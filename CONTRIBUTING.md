@@ -101,7 +101,7 @@ To list the rulings:
 Maxon is written in Maxon, so building it needs a Maxon compiler. There is no second implementation
 in this repo to fall back on — a frozen seed compiler, pinned in the repository, is what seeds a build. No binary is committed.
 
-A clone builds with the latest release installed and nothing else:
+A clone builds with a release installed and nothing else (the one that `tools/scripts/release-tag` names, which CI installs):
 
 ```sh
 git clone -c core.longpaths=true https://github.com/maxon-lang/maxon.git

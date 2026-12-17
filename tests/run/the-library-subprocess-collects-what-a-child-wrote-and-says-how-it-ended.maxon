@@ -18,6 +18,8 @@
 //> ended: timeout timedOut=true fired=true stdout=[partial] beforeDeadline=true
 //> abnormal: true
 
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 // The sleeper's run ends when it has written its marker; SleeperDeadlineMs only bounds a child that never does. The marker is
 // looked for every MarkerPollMs.
 let SleeperDeadlineMs = 30000
@@ -46,7 +48,7 @@ end 'childArguments'
 
 // configurationOf is a child of a mode, with the library's defaults for everything else.
 function configurationOf(executable Executable, mode String) returns Configuration
-	var configuration = Configuration.create(executable)
+	var configuration = Configuration.create(executable, deadline: childRunDeadlineMs)
 	configuration.arguments = childArguments(mode)
 	return configuration
 end 'configurationOf'
@@ -122,7 +124,7 @@ function abnormal() returns bool
 		arguments.push("kill -9 $$")
 		let shell = Executable.name("sh")
 	#endif
-	let out = try MxSubprocess.run(shell, arguments: arguments) otherwise return false
+	let out = try MxSubprocess.run(shell, arguments: arguments, deadline: childRunDeadlineMs) otherwise return false
 	return match out.status 'status'
 		exited(code) gives code == 9 and out.exitCode() == 9
 		signalled(signal) gives signal == 9 and out.exitCode() == 9
@@ -134,7 +136,7 @@ function main() returns ExitCode
 	if args.count() > 1 then return child(try args.get(2) otherwise "")
 	let own = try Process.executablePath() otherwise return 1
 	let executable = Executable.path(own)
-	let plain = try MxSubprocess.run(executable.clone(), arguments: childArguments("plain")) otherwise return 2
+	let plain = try MxSubprocess.run(executable.clone(), arguments: childArguments("plain"), deadline: childRunDeadlineMs) otherwise return 2
 	print("plain: {describeStatus(plain.status)} succeeded={plain.succeeded()} exitCode={plain.exitCode()} stdout=[{plain.stdout}] stderr=[{plain.stderr}] pid={plain.pid > 0} timed={plain.durationMs < 60000}\n")
 	describe("run", configuration: configurationOf(executable.clone(), mode: "plain"), capped: false)
 	var none = configurationOf(executable.clone(), mode: "echo")
@@ -162,7 +164,7 @@ function main() returns ExitCode
 	removeMarker(marker)
 	var sleeper = configurationOf(executable.clone(), mode: "sleeper")
 	sleeper.arguments.push(marker.path.clone())
-	sleeper.deadline = MxWaitDeadline.within(SleeperDeadlineMs)
+	sleeper.deadline = SleeperDeadlineMs
 	sleeper.standardError = OutputDestination.discard
 	let runEnd = spawn RunEnd.create()
 	sleeper.runEnd = Option.some(runEnd.handle)
@@ -181,7 +183,8 @@ function main() returns ExitCode
 			treeNotEnded or
 			detachRefused or
 			inputTooLarge or
-			statusLost then print("ended: failed {e.displayReason()}\n")
+			statusLost or
+			outputHeld then print("ended: failed {e.displayReason()}\n")
 		end 'kind'
 	end 'late'
 	ending.cancel()

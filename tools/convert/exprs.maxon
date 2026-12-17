@@ -648,34 +648,41 @@ function rewriteWriteStdout(toks Tokens) returns Tokens
 	return out
 end 'rewriteWriteStdout'
 
-// rewriteSubprocessDeadline writes a call of `Subprocess.run` that passes maxon's `deadline:` in the library's names, the
-// call `MxSubprocess.run` and the deadline inside its brackets (`MxWaitDeadline`), since the built-in run takes
-// no deadline: a program whose other uses keep the built-ins (removeTree's WaitDeadline) runs this child through the library.
+// rewriteSubprocessDeadline writes a call of `Subprocess.run` that passes maxon's `deadline: WaitDeadline.within(ms)` with the
+// milliseconds alone, `deadline: ms`, as the built-in run takes its deadline. A `deadline: WaitDeadline.none` and a run with no
+// deadline are left as written, so that the build names the missing bound at the call: the converter never chooses one.
 function rewriteSubprocessDeadline(toks Tokens) returns Tokens
 	var out = toks.clone()
-	for i in 0 upto toks.count() 'calls'
-		if not readsAt(toks, at: i, texts: ["Subprocess", ".", "run", "("]) then continue 'calls'
-		if i > 0 and textAt(toks, at: i - 1) == "." then continue 'calls'
-		let closing = findMatchingParen(toks, openIdx: i + 3)
+	var i = toks.count()
+	while i > 0 'calls'
+		i = i - 1
+		if not readsAt(out, at: i, texts: ["Subprocess", ".", "run", "("]) then continue 'calls'
+		if i > 0 and textAt(out, at: i - 1) == "." then continue 'calls'
+		let open = try i + 3 otherwise panic("out of range")
+		let closing = findMatchingParen(out, openIdx: open)
 		if not closing.found then continue 'calls'
 		var depth = 0 as Count
-		var deadline = false
-		for k in i + 3 upto closing.at 'args'
-			let text = textAt(toks, at: k)
-			depth = stepBracketDepth(depth, text: text)
-			if depth == 1 and text == "deadline" and textAt(toks, at: k + 1) == ":" then deadline = true
+		for k in open upto closing.at 'args'
+			depth = stepBracketDepth(depth, text: textAt(out, at: k))
+			if depth == 1 and readsAt(out, at: k, texts: ["deadline", ":", "WaitDeadline", ".", "within", "("]) 'found'
+				out = withoutWithin(out, deadline: k)
+				break 'args'
+			end 'found'
 		end 'args'
-		if not deadline then continue 'calls'
-		for k in i upto closing.at 'names'
-			if k > 0 and textAt(toks, at: k - 1) == "." then continue 'names'
-			let text = textAt(toks, at: k)
-			if text == "Subprocess" or text == "WaitDeadline" 'rename'
-				(try out.get(k) otherwise panic("convert: a token past the last")).text = "Mx{text}"
-			end 'rename'
-		end 'names'
 	end 'calls'
 	return out
 end 'rewriteSubprocessDeadline'
+
+// withoutWithin is the tokens with the `WaitDeadline.within(` and its closing parenthesis of the argument whose label is at
+// deadline taken out, so that the argument is the milliseconds it held.
+function withoutWithin(toks Tokens, deadline Count) returns Tokens
+	let closing = findMatchingParen(toks, openIdx: try deadline + 5 otherwise panic("out of range"))
+	if not closing.found then return toks.clone()
+	var out = sliceBetween(toks, start: 0, stop: try deadline + 2 otherwise panic("out of range"))
+	out.append(sliceBetween(toks, start: try deadline + 6 otherwise panic("out of range"), stop: closing.at))
+	out.append(tokensFrom(toks, start: try closing.at + 1 otherwise panic("out of range")))
+	return out
+end 'withoutWithin'
 
 // fromPostfixInText is the text of a string whose interpolated parts write `T from [..].m` with the parentheses, `(T from
 // [..]).m`, as rewriteFromPostfix writes it in code.

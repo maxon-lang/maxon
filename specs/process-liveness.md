@@ -166,7 +166,7 @@ end 'main'
 The handle is opened from the spawn while it holds the child unreaped; once the program has let the child go, its id may be
 another process's, and the handle still asks about the child.
 ```maxon
-let ChildEndsWithinMs = 30000
+let ChildEndsWithinMs = 30000 as WaitDeadlineMs
 
 function main() returns ExitCode
 	#if os(Windows)
@@ -211,7 +211,7 @@ end 'main'
 <!-- test: process-liveness.a-running-child-has-not-ended-until-it-does -->
 The child reads its standard input until the program closes it, so it runs when the handle is opened, and it ends only after.
 ```maxon
-let ChildEndsWithinMs = 30000
+let ChildEndsWithinMs = 30000 as WaitDeadlineMs
 
 function main() returns ExitCode
 	#if os(Windows)
@@ -253,16 +253,18 @@ A detached child is one this program does not wait for, and its detach gives its
 program's own. It runs far longer than the program may, so the handle finds it running; the program ends it, and its handle
 reads it ended, whether or not the child has been reaped yet.
 ```maxon
-let ChildEndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let ChildEndsWithinMs = 30000 as WaitDeadlineMs
 
 function main() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
 		config.arguments.push("-n")
 		config.arguments.push("120")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2), deadline: childRunDeadlineMs)
 		config.arguments.push("120")
 	#endif
 	let handle = try config.runDetached() otherwise return 2

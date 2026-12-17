@@ -23,11 +23,13 @@ let wslForwardedFlags = "/"
 
 let assignedValueSeparator = "="
 
-// The tail of a fed program's output after it exits, maxon's harness's (tests/support/FedProcess.maxon): how long its streams may be
-// silent, and how long the tail may last, before what still holds them open is ended.
-let fedTailSilenceMs = 1000 as DurationMs
+#if bootstrap(true)
+	// The tail of a fed program's output after it exits, maxon's harness's (tests/support/FedProcess.maxon): how long its streams may be
+	// silent, and how long the tail may last, before what still holds them open is ended.
+	let fedTailSilenceMs = 1000 as DurationMs
 
-let fedTailCapMs = 10000 as DurationMs
+	let fedTailCapMs = 10000 as DurationMs
+#endif
 
 // streamTailLines and streamTailBytes bound how much of each of a failed program's output streams its report shows.
 let streamTailLines = 20 as Count
@@ -372,15 +374,28 @@ type RunStart
 	end 'make'
 end 'RunStart'
 
+// deadlineOf is the deadline that a run of start gives its program, which the run's collecting or feeding takes as a bound.
+function deadlineOf(start RunStart) returns WaitDeadlineMs
+	return try start.launch.deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time")
+end 'deadlineOf'
+
 // collectedRun runs start, given text as its standard input, and collects its output.
 function collectedRun(start RunStart, text String) returns StartedRun
-	var config = Configuration.create(start.executable.clone(), workingDirectory: start.directory.clone())
+	#if bootstrap(true)
+		var config = Configuration.create(start.executable.clone(), workingDirectory: start.directory.clone())
+	#else
+		var config = Configuration.create(start.executable.clone(), deadline: deadlineOf(start), workingDirectory: start.directory.clone())
+	#endif
 	config.arguments = start.launch.arguments.clone()
 	config.launcherRoute = start.launch.route.clone()
 	config.environment = start.environment.clone()
 	config.standardInput = InputSource.none if text == "" else InputSource.bytes(text.clone())
-	config.deadline = MxWaitDeadline.within(try start.launch.deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
-	config.dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+	#if bootstrap(true)
+		config.deadline = MxWaitDeadline.within(deadlineOf(start))
+		config.dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+	#else
+		config.dumpGrace = WaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+	#endif
 	config.runEnd = start.runEnd.clone()
 	config.endsTreeAtExit = endsTreeAtExit(start.runner)
 	let out = try config.run() otherwise (e) 'failed'
@@ -392,14 +407,26 @@ end 'collectedRun'
 // fedRun runs start with a standard input that gets fedLine once its standard output shows the line anchor, until it exits (the
 // library's runChildFedAfterLine, as maxon's harness runs such a case): the end of its tree at its exit ends what held its output.
 function fedRun(start RunStart, anchor String, fedLine String) returns StartedRun
-	let dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-	let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.launch.arguments.clone(), workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: start.launch.deadlineMs as DurationMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: start.runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner), launcherRoute: start.launch.route.clone()) otherwise (e) 'unstarted'
-		return unranOf(start, e: e)
-	end 'unstarted'
-	return match consumes outcome 'outcome'
-		ran(report) gives fedEnded(start, report: report)
-		outputBroken(stream, reason, _) gives StartedRun.unstarted("SubprocessError.ioFailed: the program's {streamName(stream)} could not be read ({reason})")
-	end 'outcome'
+	#if bootstrap(true)
+		let dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+		let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.launch.arguments.clone(), workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: start.launch.deadlineMs as DurationMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: start.runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner), launcherRoute: start.launch.route.clone()) otherwise (e) 'unstarted'
+			return unranOf(start, e: e)
+		end 'unstarted'
+		return match consumes outcome 'outcome'
+			ran(report) gives fedEnded(start, report: report)
+			outputBroken(stream, reason, _) gives StartedRun.unstarted("SubprocessError.ioFailed: the program's {streamName(stream)} could not be read ({reason})")
+		end 'outcome'
+	#else
+		let dumpGrace = WaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+		let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.launch.arguments.clone(), workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: deadlineOf(start), anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: start.runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner), launcherRoute: start.launch.route.clone()) otherwise (e) 'unstarted'
+			return unranOf(start, e: e)
+		end 'unstarted'
+		return match consumes outcome 'outcome'
+			ran(report) gives fedEnded(start, report: report, held: ast.StringList.create(0))
+			outputBroken(stream, reason, _) gives StartedRun.unstarted("SubprocessError.ioFailed: the program's {streamName(stream)} could not be read ({reason})")
+			outputHeld(streams, report) gives fedEnded(start, report: report, held: heldEntries(streams))
+		end 'outcome'
+	#endif
 end 'fedRun'
 
 function streamName(stream StdioStream) returns String
@@ -409,15 +436,28 @@ function streamName(stream StdioStream) returns String
 	end 'stream'
 end 'streamName'
 
-// fedEnded is how a fed run of start that report tells of ended.
-function fedEnded(start RunStart, report ChildRunReport) returns StartedRun
-	return match report.ending 'ending'
-		exited(code) gives exitedRun(start, status: TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: heldOpen(report.survivors))
-		deadline gives endedRun(start, survivors: survivorsNote(report.survivors), stdout: report.stdout, stderr: report.stderr)
-		reapedElsewhere gives StartedRun.unstarted(statusLostReason.clone())
-		waitFailed(refusal) gives refusedWait(start, refusal: refusal, stdout: report.stdout, stderr: report.stderr)
-	end 'ending'
-end 'fedEnded'
+#if bootstrap(true)
+	// fedEnded is how a fed run of start that report tells of ended.
+	function fedEnded(start RunStart, report ChildRunReport) returns StartedRun
+		return match report.ending 'ending'
+			exited(code) gives exitedRun(start, status: TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: heldOpen(report.survivors))
+			deadline gives endedRun(start, survivors: survivorsNote(report.survivors), stdout: report.stdout, stderr: report.stderr)
+			reapedElsewhere gives StartedRun.unstarted(statusLostReason.clone())
+			waitFailed(refusal) gives refusedWait(start, refusal: refusal, stdout: report.stdout, stderr: report.stderr)
+		end 'ending'
+	end 'fedEnded'
+#else
+	// fedEnded is how a fed run of start that report tells of ended, held what a process outside its tree held of its output at the
+	// run's deadline, after the child's exit.
+	function fedEnded(start RunStart, report ChildRunReport, held ast.StringList) returns StartedRun
+		return match report.ending 'ending'
+			exited(code) gives exitedRun(start, status: TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: held)
+			deadline(tree) gives endedRun(start, survivors: treeEndNote(tree), stdout: report.stdout, stderr: report.stderr)
+			reapedElsewhere gives StartedRun.unstarted(statusLostReason.clone())
+			waitFailed(refusal) gives refusedWait(start, refusal: refusal, stdout: report.stdout, stderr: report.stderr)
+		end 'ending'
+	end 'fedEnded'
+#endif
 
 function refusedWait(start RunStart, refusal WaitRefusal, stdout String, stderr String) returns StartedRun
 	return match refusal 'refusal'
@@ -494,23 +534,41 @@ function unendedEntry(reason DescendantsEndError) returns String
 	end 'reason'
 end 'unendedEntry'
 
-// heldOpen is what held a fed program's output open after it exited, which the end of the run ended: a process it left running.
-function heldOpen(survivors SurvivorEnd) returns ast.StringList
-	var held = ast.StringList.create(0)
-	match survivors 'survivors'
-		noneHeld then break
-		ended(tree) then held.push("a process that held its output open after it exited ({tree.displayReason()})")
-	end 'survivors'
-	return held
-end 'heldOpen'
+#if bootstrap(true)
+	// heldOpen is what held a fed program's output open after it exited, which the end of the run ended: a process it left running.
+	function heldOpen(survivors SurvivorEnd) returns ast.StringList
+		var held = ast.StringList.create(0)
+		match survivors 'survivors'
+			noneHeld then break
+			ended(tree) then held.push("a process that held its output open after it exited ({tree.displayReason()})")
+		end 'survivors'
+		return held
+	end 'heldOpen'
 
-// survivorsNote is what a deadline's end of a fed program's tree adds to the report: nothing where it ended the whole tree.
-function survivorsNote(survivors SurvivorEnd) returns String
-	return match survivors 'survivors'
-		noneHeld gives ""
-		ended(tree) gives treeEndNote(tree)
-	end 'survivors'
-end 'survivorsNote'
+	// survivorsNote is what a deadline's end of a fed program's tree adds to the report: nothing where it ended the whole tree.
+	function survivorsNote(survivors SurvivorEnd) returns String
+		return match survivors 'survivors'
+			noneHeld gives ""
+			ended(tree) gives treeEndNote(tree)
+		end 'survivors'
+	end 'survivorsNote'
+#else
+	// heldEntries is what a program left running that held its output at its deadline, after it exited (outputHeld), which the report
+	// says as it says a process the end of its tree ended; leftRunningReport adds the fix.
+	function heldEntries(streams HeldStreams) returns ast.StringList
+		var held = ast.StringList.create(0)
+		held.push("a process outside its tree that held its {heldStreamsName(streams)} at its deadline, after it exited")
+		return held
+	end 'heldEntries'
+
+	function heldStreamsName(streams HeldStreams) returns String
+		return match streams 'streams'
+			stdout gives streamName(StdioStream.stdout)
+			stderr gives streamName(StdioStream.stderr)
+			both gives "{streamName(StdioStream.stdout)} and {streamName(StdioStream.stderr)}"
+		end 'streams'
+	end 'heldStreamsName'
+#endif
 
 function treeEndNote(tree TreeEnd) returns String
 	return match tree 'tree'
@@ -544,17 +602,32 @@ end 'programRan'
 
 // unranOf is the run of start whose start or wait failed with e.
 function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
-	return match e 'kind'
-		timeout(_, stdout, stderr) gives endedRun(start, survivors: "", stdout: stdout, stderr: stderr)
-		treeNotEnded(_, stdout, stderr, osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
-		executableNotFound gives StartedRun.unstarted("SubprocessError.executableNotFound: the system found no such program")
-		spawnFailed(reason) gives StartedRun.unstarted("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
-		busy gives StartedRun.unstarted("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
-		ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
-		detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
-		inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
-		statusLost gives StartedRun.unstarted(statusLostReason.clone())
-	end 'kind'
+	#if bootstrap(true)
+		return match e 'kind'
+			timeout(_, stdout, stderr) gives endedRun(start, survivors: "", stdout: stdout, stderr: stderr)
+			treeNotEnded(_, stdout, stderr, osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
+			executableNotFound gives StartedRun.unstarted("SubprocessError.executableNotFound: the system found no such program")
+			spawnFailed(reason) gives StartedRun.unstarted("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
+			busy gives StartedRun.unstarted("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
+			ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
+			detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
+			inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
+			statusLost gives StartedRun.unstarted(statusLostReason.clone())
+		end 'kind'
+	#else
+		return match e 'kind'
+			timeout(_, stdout, stderr) gives endedRun(start, survivors: "", stdout: stdout, stderr: stderr)
+			treeNotEnded(_, stdout, stderr, osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
+			executableNotFound gives StartedRun.unstarted("SubprocessError.executableNotFound: the system found no such program")
+			spawnFailed(reason) gives StartedRun.unstarted("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
+			busy gives StartedRun.unstarted("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
+			ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
+			detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
+			inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
+			statusLost gives StartedRun.unstarted(statusLostReason.clone())
+			outputHeld(streams, status, stdout, stderr, exitTreeEnd) gives exitedRun(start, status: status, stdout: stdout, stderr: stderr, treeEnd: exitTreeEnd, held: heldEntries(streams))
+		end 'kind'
+	#endif
 end 'unranOf'
 
 // startDirectory is the working directory of a run in directory, or in the runner's for inheritedDirectory.

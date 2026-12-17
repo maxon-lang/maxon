@@ -1046,6 +1046,8 @@ whose monitor start reads the switch on the main thread; it prints nothing, beca
 its `main` runs. Not on `wasm32-wasi`, where the subprocess band is refused at compile
 time (`subprocess-unsupported.md`).
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias Integer = int(i64.min to i64.max)
 
 service Echo
@@ -1080,7 +1082,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_PREEMPT": "maybe"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4

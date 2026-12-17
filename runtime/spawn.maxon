@@ -302,7 +302,8 @@ let standardStreams = 3 as Count
 // A child: the record that a handle names. It holds whether a wait has taken it, the run that the child's system record is (its
 // pipes, its exit and its wait), and the copy of the input that the child reads, which the run's input stream points into. A
 // streaming child's holds also how many calls use it (the users, which a release waits to be none), whether a wait for its exit is
-// parked and the copy of the payload queued for its input.
+// parked, the copy of the payload queued for its input and the green thread that watches its exit (exitWatchMain), which its release
+// awaits.
 let childKind = 1 as Count
 
 let childKindOffset = 0 as Count
@@ -321,7 +322,9 @@ let childWaitingOffset = 48 as Count
 
 let childQueueOffset = 56 as Count
 
-let childBytes = 64 as Count
+let childWatcherOffset = 64 as Count
+
+let childBytes = 72 as Count
 
 // A child's mode: whether its output is collected by a wait (the attached run's), or read on demand while the child goes on and its
 // input written by calls (the streaming child's).
@@ -365,8 +368,16 @@ let resultErrorLengthOffset = 64 as Count
 // The result also holds the usage that its run's wait measured of the child (a usage of subprocess.maxon), whole.
 let resultUsageOffset = 72 as Count
 
+// The output streams that a process other than the exited child held at the run's deadline (resultHeldStdout and resultHeldStderr,
+// heldStreams).
+let resultHeldOffset = resultUsageOffset + usageBytes
+
+let resultHeldStdout = 1 as Count
+
+let resultHeldStderr = 2 as Count
+
 // The calls that hold the result, and the table's own hold, which the release gives up (resultDrop): the last hold given back frees it.
-let resultUsersOffset = resultUsageOffset + usageBytes
+let resultUsersOffset = resultHeldOffset + wordBytes
 
 let resultBytes = resultUsersOffset + wordBytes
 
@@ -791,18 +802,11 @@ function spawnAnswer(request Count, held Count, mode Count) returns Count
 	__Raw.storeWord(child, offset: childInputOffset, value: held)
 	__Raw.storeWord(child, offset: childModeOffset, value: mode)
 	if mode == childStreaming 'streaming'
-		startReadStream(fieldAt(wait, offset: waitOutputOffset), wait: wait)
-		startReadStream(fieldAt(wait, offset: waitErrorOffset), wait: wait)
+		storeEntryKey(wait, offset: waitProgressKeyOffset, entry: eventUserNew())
+		__Raw.storeWord(child, offset: childWatcherOffset, value: startHelper(__Raw.codeAddress("exitWatchMain"), argument: child))
 	end 'streaming'
 	return handleInsert(child)
 end 'spawnAnswer'
-
-// startReadStream makes a stream that is read on demand. One with no pipe (inherited, or a duplicate of the output) is at its end
-// from the start: a read of it would otherwise wait for bytes no pipe brings.
-function startReadStream(stream Count, wait Count)
-	startStream(stream, wait: wait)
-	if wordAt(stream, offset: endKeyOffset) == noEntry then __Raw.storeWord(stream, offset: streamStateOffset, value: streamAtEof)
-end 'startReadStream'
 
 // The stream bits of a streaming spawn's flags, each a stream that is not a pipe. They are stripped before spawnRefusal's check of
 // the flags, so the attached spawn keeps refusing them.
@@ -866,9 +870,10 @@ end 'subprocessGetPid'
 
 // subprocessWaitCollect parks until the child has exited and its output has ended, or until ms milliseconds (0 for none) have
 // passed, which ends the child and every process it started and keeps the output it had written, and gives the result: what became
-// of the child and its output. A deadline that passed is timedOut, or treeNotEnded, with ERROR_GEN_FAILURE recorded, when part of the
-// tree was still running after the kill; the code is the child's own, which is the kill's for a child that it ended. A word that names no child that no wait has taken
-// is -1, with ERROR_INVALID_HANDLE recorded.
+// of the child and its output. A deadline that passed while the child ran is timedOut, or treeNotEnded, with ERROR_GEN_FAILURE
+// recorded, when part of the tree was still running after the kill; the code is the child's own, which is the kill's for a child that
+// it ended. A deadline that passed after the child's exit gives the child's own status and the streams that a process other than it
+// still held then (resultHeldOffset). A word that names no child that no wait has taken is -1, with ERROR_INVALID_HANDLE recorded.
 function subprocessWaitCollect(handle Count, ms Count) returns Count
 	let child = childHold(handle)
 	if child == 0 'none'
@@ -904,6 +909,7 @@ function subprocessWaitCollect(handle Count, ms Count) returns Count
 	end 'lost' else 'ended'
 		__Raw.storeWord(result, offset: resultStatusKindOffset, value: statusKindOf(status))
 		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: statusCodeOf(status))
+		__Raw.storeWord(result, offset: resultHeldOffset, value: heldStreams(wait))
 	end 'ended'
 	let started = wordAt(wait, offset: waitStartedOffset)
 	__Raw.storeWord(result, offset: resultDurationOffset, value: __Raw.wrappingSub(osClockNanos(), right: started) / nanosPerMilli)
@@ -915,6 +921,14 @@ function subprocessWaitCollect(handle Count, ms Count) returns Count
 	childDrop(child)
 	return handleInsert(result)
 end 'subprocessWaitCollect'
+
+// heldStreams is which output streams of a run a process other than its exited child held at the run's deadline (resultHeldOffset).
+function heldStreams(wait Count) returns Count
+	var held = 0 as Count
+	if wordAt(fieldAt(wait, offset: waitOutputOffset), offset: streamStateOffset) == streamHeld then held = held or resultHeldStdout
+	if wordAt(fieldAt(wait, offset: waitErrorOffset), offset: streamStateOffset) == streamHeld then held = held or resultHeldStderr
+	return held
+end 'heldStreams'
 
 // takeStream moves the text a stream read into a result, which owns its room from then on: the room at offset, then its length.
 function takeStream(result Count, offset Count, stream Count)
@@ -942,6 +956,10 @@ end 'subprocessResultStatusCode'
 function subprocessResultDurationMs(result Count) returns Count
 	return resultWord(result, offset: resultDurationOffset)
 end 'subprocessResultDurationMs'
+
+function subprocessResultHeld(result Count) returns Count
+	return resultWord(result, offset: resultHeldOffset)
+end 'subprocessResultHeld'
 
 // subprocessResultUsage is a figure of the usage that the reap of a result's child measured (usageFigure); 0 for a word that names no
 // result.
@@ -1030,6 +1048,27 @@ function subprocessEndRunTree(handle Count) returns Count
 	return endTreeOfHandle(handle, endsRun: true)
 end 'subprocessEndRunTree'
 
+// subprocessEndAtDeadline ends a streaming child's run as a deadline that the caller keeps has come (deadlineEnd): the child's tree
+// is ended and both output streams with what their pipes hold, and where the child had exited by then, a stream whose pipe a process
+// still held is held (outputHeld), which its read answers. It gives subprocessEndTree's answers, -1 for an attached child too, whose
+// collect keeps its own deadline.
+function subprocessEndAtDeadline(handle Count) returns Count
+	let child = streamingHold(handle)
+	if child == 0 'none'
+		setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
+		return noHandle
+	end 'none'
+	let wait = childWait(child)
+	deadlineEnd(wait, afterExit: childSettled(wait))
+	var answer = 0 as Count
+	if wordAt(wait, offset: waitSurvivedOffset) != 0 'survived'
+		treeSurvivedFailure()
+		answer = endTreeSurvived
+	end 'survived'
+	childDrop(child)
+	return answer
+end 'subprocessEndAtDeadline'
+
 // endTreeOfHandle is endTreeOf for the child that a handle names, and -1 for a word that names no live child.
 function endTreeOfHandle(handle Count, endsRun bool) returns Count
 	let child = childHold(handle)
@@ -1071,9 +1110,9 @@ function endTreeOf(wait Count, endsRun bool) returns Count
 		answer = endTreeSurvived
 		if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 	end 'survived'
-	// The run ends at its end although a process outside its tree may hold its pipes (closeRunEnds).
-	if endsRun then closeRunEnds(wait)
 	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
+	// The caller's end is the run's although a process outside its tree may hold its pipes (closeRunEnds).
+	closeRunEnds(wait)
 	return answer
 end 'endTreeOf'
 
@@ -1138,7 +1177,10 @@ function subprocessReleaseHandle(handle Count)
 	if wordAt(child, offset: childStateOffset) == childCollecting then panic("subprocessReleaseHandle: the handle is released while a wait is parked on it")
 	awaitNoUsers(child)
 	let run = wordAt(child, offset: childRunOffset)
-	if wordAt(child, offset: childStateOffset) == childIdle then renounceRun(run)
+	if wordAt(child, offset: childStateOffset) == childIdle 'uncollected'
+		renounceRun(run)
+		freeStreams(run)
+	end 'uncollected'
 	freeLeft(waitOf(run))
 	freeRoute(waitOf(run))
 	free(run)

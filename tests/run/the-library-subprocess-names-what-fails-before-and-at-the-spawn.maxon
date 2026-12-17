@@ -20,6 +20,8 @@
 //> termination: success=true code=0 failure=false code=3 signalled=false code=9
 //> both window options: exited 3
 
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let missingName = "mx-subprocess-no-such-program"
 
 // whatFailed runs the configuration and says how it failed, naming the name that a missing executable carries.
@@ -35,6 +37,7 @@ function whatFailed(configuration Configuration) returns String
 			detachRefused then return "detachRefused"
 			inputTooLarge then return "inputTooLarge"
 			statusLost then return "statusLost"
+			outputHeld then return "outputHeld"
 		end 'kind'
 	end 'failed'
 	return "exited {out.exitCode()}"
@@ -54,7 +57,7 @@ end 'pathOf'
 
 // shellOf is the host's shell found by its bare name, and the arguments that make it exit with a code.
 function shellOf(code String) returns Configuration
-	var configuration = Configuration.create(shellName())
+	var configuration = Configuration.create(shellName(), deadline: childRunDeadlineMs)
 	#if os(Windows)
 		configuration.arguments.push("/c")
 		configuration.arguments.push("exit {code}")
@@ -86,27 +89,27 @@ function main() returns ExitCode
 	if args.count() > 1 then return child(try args.get(2) otherwise "")
 	let own = try Process.executablePath() otherwise return 1
 	let executable = Executable.path(own.clone())
-	print("a name on no PATH: {whatFailed(Configuration.create(Executable.name(missingName)))}\n")
-	print("a path to a missing file: {whatFailed(Configuration.create(Executable.path(pathOf("mx-subprocess-no-such-directory/no-such-program"))))}\n")
+	print("a name on no PATH: {whatFailed(Configuration.create(Executable.name(missingName), deadline: childRunDeadlineMs))}\n")
+	print("a path to a missing file: {whatFailed(Configuration.create(Executable.path(pathOf("mx-subprocess-no-such-directory/no-such-program")), deadline: childRunDeadlineMs))}\n")
 	print("a bare name is found on the PATH: {whatFailed(shellOf("0"))}\n")
-	var missingDirectory = Configuration.create(executable.clone(), workingDirectory: WorkingDirectory.at(pathOf("mx-subprocess-no-such-directory")))
+	var missingDirectory = Configuration.create(executable.clone(), deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(pathOf("mx-subprocess-no-such-directory")))
 	print("a missing working directory: {whatFailed(missingDirectory)}\n")
-	var emptyDirectory = Configuration.create(executable.clone(), workingDirectory: WorkingDirectory.at(pathOf("")))
+	var emptyDirectory = Configuration.create(executable.clone(), deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(pathOf("")))
 	print("an empty working directory: {whatFailed(emptyDirectory)} names inherit={reasonOf(emptyDirectory).contains("inherit")}\n")
-	let nulName = Configuration.create(Executable.name("a\0b"))
+	let nulName = Configuration.create(Executable.name("a\0b"), deadline: childRunDeadlineMs)
 	print("a NUL in the program name: {whatFailed(nulName)} holds a NUL byte={reasonOf(nulName).contains("holds a NUL byte")}\n")
-	var nulArgument = Configuration.create(executable.clone())
+	var nulArgument = Configuration.create(executable.clone(), deadline: childRunDeadlineMs)
 	nulArgument.arguments.push("first")
 	nulArgument.arguments.push("se\0cond")
 	print("a NUL in an argument: {whatFailed(nulArgument)} argument 2 holds a NUL byte={reasonOf(nulArgument).contains("argument 2 holds a NUL byte")}\n")
-	var elsewhere = Configuration.create(executable.clone(), workingDirectory: WorkingDirectory.at(pathOf("..")))
+	var elsewhere = Configuration.create(executable.clone(), deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(pathOf("..")))
 	elsewhere.arguments.push("child")
 	elsewhere.arguments.push("cwd")
 	let there = try elsewhere.run() otherwise return 2
 	let here = Directory.currentPath().path.clone()
 	print("the child starts where it is told: {here.startsWith(there.stdout) and here != there.stdout}\n")
 	let hereNow = Directory.currentPath().path.clone()
-	var absolute = Configuration.create(executable.clone(), workingDirectory: WorkingDirectory.at(pathOf(hereNow)))
+	var absolute = Configuration.create(executable.clone(), deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(pathOf(hereNow)))
 	absolute.arguments.push("child")
 	absolute.arguments.push("cwd")
 	let inHere = try absolute.run() otherwise return 5
@@ -120,7 +123,7 @@ function main() returns ExitCode
 	let failure = TerminationStatus.exited(3)
 	let signalled = TerminationStatus.signalled(9)
 	print("termination: success={success.isSuccess()} code={success.code()} failure={failure.isSuccess()} code={failure.code()} signalled={signalled.isSuccess()} code={signalled.code()}\n")
-	var windowOptions = Configuration.create(executable.clone())
+	var windowOptions = Configuration.create(executable.clone(), deadline: childRunDeadlineMs)
 	windowOptions.arguments.push("child")
 	windowOptions.arguments.push("exits")
 	windowOptions.platformOptions.windowsHideWindow = true

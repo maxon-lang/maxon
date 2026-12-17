@@ -1592,6 +1592,8 @@ first=500 second=200 body=remembered
 <!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (docs/DIFFERENCES.md: the HTTP server) -->
 <!-- procs: 1 -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let ResetPath = "/reset"
 
 let RequestReadFlag = "http-throw-after-reset.read"
@@ -1652,7 +1654,7 @@ function sendThenReset(port NetworkPort) returns bool
 		argv.push("socket(my $s, PF_INET, SOCK_STREAM, 0) or die; setsockopt($s, SOL_SOCKET, SO_LINGER, pack(\"ii\", 1, 0)) or die; connect($s, pack_sockaddr_in({port}, inet_aton(\"127.0.0.1\"))) or die; syswrite($s, \"GET {ResetPath} HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n\") or die; select(undef, undef, undef, 0.02) until -e \"{RequestReadFlag}\"; close($s)")
 		let helper = Executable.name("perl")
 	#endif
-	let res = try MxSubprocess.run(helper, arguments: argv) otherwise return false
+	let res = try MxSubprocess.run(helper, arguments: argv, deadline: childRunDeadlineMs) otherwise return false
 	return res.succeeded()
 end 'sendThenReset'
 
@@ -1809,6 +1811,7 @@ function trickle(consumes client TcpClient) returns String
 				timedOut then armLeaves1 = true
 				failed or
 				closed or
+				outputHeld or
 				secure then (armLeaves2, armResult2) = (true, e.name)
 			end 'cause'
 			if armLeaves1 then continue

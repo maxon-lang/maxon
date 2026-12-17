@@ -173,6 +173,10 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 	return exitFailed
 end 'run'
 
+// shardSeedDeadlineMs is how long a shard is given for each of its seeds: twice what the fuzz command gives a worker for a seed
+// (its fuzzSeedDeadlineMs), so that the worker's bound ends a hung seed before this one ends the shard.
+let shardSeedDeadlineMs = 120000 as Count
+
 // runShard runs fuzz over the shard's seeds, its standard output into its log and then its standard error, and gives its exit
 // code.
 function runShard(consumes compiler String, consumes flags StringArray, consumes shard Shard, consumes out String) returns ExitInt
@@ -186,7 +190,8 @@ function runShard(consumes compiler String, consumes flags StringArray, consumes
 	arguments.push("--count={shard.count}")
 	arguments.push("--keep={FilePath.joinedSpelling(out, name: "keep{shard.number}")}")
 	let logFile = try FilePath.from(log) otherwise return notStarted
-	var config = Configuration.create(Executable.name(compiler.clone()))
+	let shardDeadlineMs = try (shard.count * shardSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
+	var config = Configuration.create(Executable.name(compiler.clone()), deadline: shardDeadlineMs)
 	config.arguments = arguments
 	config.standardOutput = OutputDestination.file(logFile)
 	config.standardError = OutputDestination.collect(errorLimit)

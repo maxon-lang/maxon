@@ -85,6 +85,10 @@ export function commandText(name String, args StringArray) returns String
 	return "{name} {args.joined(separator: " ")}"
 end 'commandText'
 
+// stepDeadlineMs is how long a program of a step of the gate may run: a backstop against a hang, far above the longest step on the
+// slowest host, and past the job cap of a gate run in CI, which ends the job itself.
+export let stepDeadlineMs = 7200000 as WaitDeadlineMs
+
 // ran runs the program in the directory with the gate's environment updated by env, its standard
 // input empty, and gives what it wrote to both streams and how it ended. Only a program that cannot be started fails.
 export function ran(dir String, env EnvMap, name String, args StringArray) returns Ran throws Failure
@@ -93,19 +97,19 @@ end 'ran'
 
 // ranWithInput runs the program as ran does, with the text as its standard input.
 export function ranWithInput(dir String, env EnvMap, name String, args StringArray, input String) returns Ran throws Failure
-	return try ranConfigured(dir, env: env, name: name, args: args, input: input, deadline: MxWaitDeadline.none, standardOutput: OutputDestination.collect(keptBytes))
+	return try ranConfigured(dir, env: env, name: name, args: args, input: input, deadline: stepDeadlineMs, standardOutput: OutputDestination.collect(keptBytes))
 end 'ranWithInput'
 
 // ranInto runs the program as ran does with its standard output written to the file at path, and keeps only what it wrote to
 // its standard error: for a program whose standard output is of any length, since ran keeps no more of a stream than the
 // library collects.
 export function ranInto(dir String, env EnvMap, name String, args StringArray, path String) returns Ran throws Failure
-	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: MxWaitDeadline.none, standardOutput: OutputDestination.file(try pathOf(path)))
+	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: stepDeadlineMs, standardOutput: OutputDestination.file(try pathOf(path)))
 end 'ranInto'
 
 // ranWithin runs the program as ran does, and fails when it has not ended within the deadline, after its whole process tree is
 // ended: for a program that can hang on what it waits for (a remote, a hook), which would otherwise hold the gate for good.
-export function ranWithin(dir String, env EnvMap, name String, args StringArray, deadline MxWaitDeadline) returns Ran throws Failure
+export function ranWithin(dir String, env EnvMap, name String, args StringArray, deadline WaitDeadlineMs) returns Ran throws Failure
 	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: deadline, standardOutput: OutputDestination.collect(keptBytes))
 end 'ranWithin'
 
@@ -113,11 +117,15 @@ end 'ranWithin'
 // fails: a step that read the cut text would fail for a reason that is not the program's.
 let keptBytes = 16 * 1024 * 1024
 
-function ranConfigured(dir String, env EnvMap, name String, args StringArray, input String, deadline MxWaitDeadline, consumes standardOutput OutputDestination) returns Ran throws Failure
-	var config = Configuration.create(Executable.name(name.clone()))
+function ranConfigured(dir String, env EnvMap, name String, args StringArray, input String, deadline WaitDeadlineMs, consumes standardOutput OutputDestination) returns Ran throws Failure
+	#if bootstrap(true)
+		var config = Configuration.create(Executable.name(name.clone()))
+		config.deadline = MxWaitDeadline.within(deadline)
+	#else
+		var config = Configuration.create(Executable.name(name.clone()), deadline: deadline)
+	#endif
 	config.standardOutput = standardOutput
 	config.standardError = OutputDestination.collect(keptBytes)
-	config.deadline = deadline.clone()
 	if input != "" then config.standardInput = InputSource.bytes(input.clone())
 	config.arguments = args.clone()
 	config.environment = try childEnvironment(env)

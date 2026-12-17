@@ -1,0 +1,232 @@
+// The library's run of a child that exits without reading its input, while a process it started holds the read end of that input
+// open, ends with the child's own outcome and no error, whatever input the run was to write: the run closes its end of the input
+// at the child's exit and drops what it had not written, which a holder that never reads would otherwise keep a write of more than a
+// pipe holds waiting for. A write to the input of a streaming child, made once the child's exit has been waited for, throws
+// ioFailed, as the write to the input of a child that nothing holds does. The child is the system's shell, which starts the holder
+// in the background (the shell's own start, so that the holder holds the pipe the shell hands it, its output redirected to the null
+// device) and then this program as the child in the foreground; the holder and the child are this program run again. Once the runs
+// have returned, the holder is released through a file and has ended within a bound.
+// native-only
+//> collected: ran exited 0 stdout=[out:one|] stderr=[], holder released true
+//> streaming: waited 0, later write ioFailed true, holder released true
+
+let ChildRole = "child"
+
+let HolderRole = "holder"
+
+let ChildStdout = "out:one\n"
+
+let ChildExitCode = 0
+
+let IdEnd = "\n"
+
+// RunDeadlineMs only bounds a run that never ends at the child's exit; a run that does ends far below it.
+let RunDeadlineMs = 5000
+
+let HolderLifeMs = 120000
+
+let HolderStartMs = 30000
+
+let GraceMs = 3000
+
+let PollMs = 5
+
+// The input of the collected run is far larger than any pipe holds, so a write of it needs a reader the holder never is.
+let InputDoublings = 16
+
+let LaterWrite = "late"
+
+function pathOf(spelling String) returns FilePath
+	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
+end 'pathOf'
+
+function idFile(marker String) returns FilePath
+	return pathOf("{marker}.id")
+end 'idFile'
+
+function releaseFile(marker String) returns FilePath
+	return pathOf("{marker}.release")
+end 'releaseFile'
+
+// ownIdentity is the identity of this process, opened by its own id, which no other process has.
+function ownIdentity() returns ProcessIdentity
+	let own = try Process.open(Process.id()) otherwise panic("this process could not be opened")
+	let identity = own.identity()
+	own.close()
+	return identity
+end 'ownIdentity'
+
+function removeFile(path FilePath)
+	if File.exists(path) then try File.delete(path.clone()) otherwise panic("{path.path} cannot be deleted")
+end 'removeFile'
+
+// holder says its identity, ended by a line end so that a reader never takes part of it, and then holds the input it was given, and
+// never reads it, until it is released.
+function holder(marker String) returns ExitCode
+	try File.writeText(idFile(marker), content: "{ownIdentity()}{IdEnd}") otherwise panic("the holder cannot write its identity")
+	let begun = Clock.nowMs()
+	while not File.exists(releaseFile(marker)) and Clock.elapsedMs(begun) < HolderLifeMs 'held'
+		sleep(PollMs)
+	end 'held'
+	return 0
+end 'holder'
+
+// child writes to its output, never reads its input and exits.
+function child() returns ExitCode
+	print(ChildStdout)
+	return ChildExitCode
+end 'child'
+
+// shellExecutable is the system's shell, which is the child of a run that has a holder.
+function shellExecutable() returns Executable
+	#if os(Windows)
+		return Executable.name("cmd.exe")
+	#else
+		return Executable.path(pathOf("/bin/sh"))
+	#endif
+end 'shellExecutable'
+
+// shellArguments are the arguments of the shell that start this program as the holder, in the background, with its output and error
+// sent to the null device and the input of the shell given to it by name (a background job of a shell without job control has the null
+// device for its input otherwise), and then this program as the child, in the foreground. The shell of Windows reads a script that is staged beside the marker, since cmd takes the text of a command line as it stands and not as the library
+// quotes a token.
+function shellArguments(me FilePath, marker String) returns StringArray
+	#if os(Windows)
+		let script = "{marker}.cmd"
+		try File.writeText(pathOf(script), content: "@echo off\r\nstart \"\" /b \"{me.path}\" {HolderRole} \"{marker}\" >nul 2>nul\r\n\"{me.path}\" {ChildRole} \"{marker}\"\r\n") otherwise panic("the script {script} cannot be written")
+		return ["/d".clone(), "/c".clone(), script.clone()]
+	#else
+		return ["-c".clone(), "\"$0\" {HolderRole} \"$1\" <&0 >/dev/null 2>/dev/null & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), marker.clone()]
+	#endif
+end 'shellArguments'
+
+function removeStaged(marker String)
+	removeFile(idFile(marker))
+	removeFile(releaseFile(marker))
+	#if os(Windows)
+		removeFile(pathOf("{marker}.cmd"))
+	#endif
+end 'removeStaged'
+
+function statusText(status TerminationStatus) returns String
+	return match status 'status'
+		exited(code) gives "exited {code}"
+		signalled(signal) gives "signalled {signal}"
+	end 'status'
+end 'statusText'
+
+function shown(bytes String) returns String
+	return bytes.replace("\n", with: "|")
+end 'shown'
+
+function endedWithinGrace(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the holder was not waited for")
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithinGrace'
+
+// endsWithinGrace says whether the holder of an identity has ended within the grace, and ends one that has not: an identity that no
+// process has is an ended one.
+function endsWithinGrace(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise (e) 'opened'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'opened'
+	let gone = endedWithinGrace(handle)
+	if not gone 'left'
+		try handle.kill() otherwise panic("the holder refused its kill")
+		_ = endedWithinGrace(handle)
+	end 'left'
+	handle.close()
+	return gone
+end 'endsWithinGrace'
+
+// released says whether the holder, once it has said who it is, ends within a bound after it is told to.
+function released(marker String) returns bool
+	let begun = Clock.nowMs()
+	var text = ""
+	while Clock.elapsedMs(begun) < HolderStartMs 'starting'
+		text = try File.readText(idFile(marker)) otherwise ""
+		if text.endsWith(IdEnd) then break
+		sleep(PollMs)
+	end 'starting'
+	try File.writeText(releaseFile(marker), content: "") otherwise panic("the release cannot be written")
+	if not text.endsWith(IdEnd) then return false
+	return endsWithinGrace(try ProcessIdentity.fromString(text.trim()) otherwise panic("the holder named no process identity: {text}"))
+end 'released'
+
+function markerOf(label String) returns String
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	return area.join("minimaxon-input-held-{label}-{Process.id()}").path.clone()
+end 'markerOf'
+
+function largeInput() returns String
+	var text = "0123456789abcdef"
+	for step in 0 upto InputDoublings 'grow'
+		text = "{text}{text}"
+	end 'grow'
+	return text
+end 'largeInput'
+
+// collectedText runs the child to its end, with an input larger than a pipe holds, and says how the run ended.
+function collectedText(me FilePath) returns String
+	let marker = markerOf("collected")
+	removeStaged(marker)
+	var configuration = Configuration.create(shellExecutable(), deadline: RunDeadlineMs)
+	configuration.arguments = shellArguments(me, marker: marker)
+	configuration.standardInput = InputSource.bytes(largeInput())
+	let outcome = collectedOutcome(configuration)
+	let ended = released(marker)
+	removeStaged(marker)
+	return "collected: {outcome}, holder released {ended}"
+end 'collectedText'
+
+function collectedOutcome(configuration Configuration) returns String
+	let out = try configuration.run() otherwise (e) 'failed'
+		return "failed: {e.displayReason()}"
+	end 'failed'
+	return "ran {statusText(out.status)} stdout=[{shown(out.stdout)}] stderr=[{shown(out.stderr)}]"
+end 'collectedOutcome'
+
+// laterWriteText waits for the exit of a streaming child that exits without reading its input, and says whether a write to its input
+// after that throws ioFailed (the wording of that error is the library's).
+function laterWriteText(mutates child StreamingSubprocess) returns String
+	let code = try child.wait(WaitDeadline.within(RunDeadlineMs)) otherwise (e) 'unwaited'
+		return "wait failed: {e.displayReason()}"
+	end 'unwaited'
+	try child.writeStdin(LaterWrite) otherwise (e) 'refused'
+		return "waited {code}, later write ioFailed {e.displayReason().startsWith("I/O failed")}"
+	end 'refused'
+	return "waited {code}, later write ioFailed false"
+end 'laterWriteText'
+
+// streamingText starts the child with an input the caller writes, waits for its exit and writes to its input.
+function streamingText(me FilePath) returns String
+	let marker = markerOf("streaming")
+	removeStaged(marker)
+	var child = try StreamingSubprocess.spawnTraceable(shellExecutable(), arguments: shellArguments(me, marker: marker), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false) otherwise (e) 'unstarted'
+		panic("the child did not start: {e.displayReason()}")
+	end 'unstarted'
+	let outcome = laterWriteText(child)
+	child.release()
+	let ended = released(marker)
+	removeStaged(marker)
+	return "streaming: {outcome}, holder released {ended}"
+end 'streamingText'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	let marker = (try CommandLine.args().get(2) otherwise "").clone()
+	if mode == ChildRole then return child()
+	if mode == HolderRole then return holder(marker)
+	print("{collectedText(me)}\n")
+	print("{streamingText(me)}\n")
+	return 0
+end 'main'

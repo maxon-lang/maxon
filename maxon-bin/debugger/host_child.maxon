@@ -9,9 +9,11 @@ let pumpTurnBytes = 65536 as Count
 
 let outputLineCap = 65536 as LineCap
 
-let tailSilenceMs = 1000 as DurationMs
+#if bootstrap(true)
+	let tailSilenceMs = 1000 as DurationMs
 
-let tailCapMs = 10000 as DurationMs
+	let tailCapMs = 10000 as DurationMs
+#endif
 
 typealias PumpCell = Cell with ChildPump
 
@@ -156,43 +158,79 @@ type ProgramChild
 		return Option.some(trace.held().answer(count))
 	end 'traceAnswer'
 
-	function turned(mutates self, consumes turning ChildPump, pace PumpPace) returns ChildPump
-		var pumping = turning
-		var taken = 0 as Count
-		var followed = false
-		while taken < pumpTurnBytes 'turn'
-			if followed and pace.passed() then return pumping
-			let event = pumping.next(pace.waitMs(followed))
-			followed = match event 'line'
-				said gives true
-				broke or
-				closed or
-				silent or
-				exhausted gives false
-			end 'line'
-			match event 'event'
-				said(stream, text) then taken = taken + text.byteLength()
-				broke or
-				closed then break
-				silent or
-				exhausted then return pumping
-			end 'event'
-			event.deliverTo(output)
-		end 'turn'
-		return pumping
-	end 'turned'
+	#if bootstrap(true)
+		function turned(mutates self, consumes turning ChildPump, pace PumpPace) returns ChildPump
+			var pumping = turning
+			var taken = 0 as Count
+			var followed = false
+			while taken < pumpTurnBytes 'turn'
+				if followed and pace.passed() then return pumping
+				let event = pumping.next(pace.waitMs(followed))
+				followed = match event 'line'
+					said gives true
+					broke or
+					closed or
+					silent or
+					exhausted gives false
+				end 'line'
+				match event 'event'
+					said(stream, text) then taken = taken + text.byteLength()
+					broke or
+					closed then break
+					silent or
+					exhausted then return pumping
+				end 'event'
+				event.deliverTo(output)
+			end 'turn'
+			return pumping
+		end 'turned'
+	#else
+		function turned(mutates self, consumes turning ChildPump, pace PumpPace) returns ChildPump
+			var pumping = turning
+			var taken = 0 as Count
+			var followed = false
+			while taken < pumpTurnBytes 'turn'
+				if followed and pace.passed() then return pumping
+				let event = pumping.next(pace.waitMs(followed))
+				followed = match event 'line'
+					said gives true
+					broke or
+					closed or
+					held or
+					silent or
+					exhausted gives false
+				end 'line'
+				match event 'event'
+					said(stream, text) then taken = taken + text.byteLength()
+					broke or
+					closed or
+					held then break
+					silent or
+					exhausted then return pumping
+				end 'event'
+				event.deliverTo(output)
+			end 'turn'
+			return pumping
+		end 'turned'
+	#endif
 
-	// finish is the end of the program, its tree ended first where the session ended the program: what it left in its pipe and
-	// its debug stream is delivered and the child released.
-	function finish(mutates self, endsTree bool)
+	// finish is the end of the program, its tree ended first: what it left in its pipe and its debug stream is delivered and the
+	// child released. The tree ends even where the program ended by itself, since a process it left holding its output would
+	// keep the drain parked, and with it a session whose front end has no wait to end it by; the end of the tree is the run's end,
+	// which every read of the program's output returns at.
+	function finish(mutates self)
 		ended = true
-		if endsTree then _ = child.endTree()
+		_ = child.endTree()
 		self.drainStream()
 		if pump.isFull() then self.drainAndRelease(pump.take())
 	end 'finish'
 
 	function drainAndRelease(mutates self, consumes draining ChildPump)
-		_ = PumpTail.begin(tailSilenceMs, capMs: tailCapMs).drainAndRelease(draining, child: child, into: output)
+		#if bootstrap(true)
+			_ = PumpTail.begin(tailSilenceMs, capMs: tailCapMs).drainAndRelease(draining, child: child, into: output)
+		#else
+			draining.drainAndRelease(child, into: output)
+		#endif
 	end 'drainAndRelease'
 
 	// exitPolled is the program's exit code once it has exited, finished, and none while it runs.
@@ -212,7 +250,7 @@ type ProgramChild
 			denied or
 			ended gives Option.none
 		end 'cpu'
-		self.finish(false)
+		self.finish()
 		return code as Count
 	end 'finishedWith'
 

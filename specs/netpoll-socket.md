@@ -410,6 +410,7 @@ function main() returns ExitCode
 				timedOut then timeouts = try timeouts + 1 otherwise panic("out of range")
 				failed or
 				closed or
+				outputHeld or
 				secure then panic("unreachable: a read of a peer that sent and closed ends in its bytes, its close or its deadline")
 			end 'why'
 			try client.setReadDeadline(0) otherwise panic("unreachable: the reading side is still open")
@@ -790,6 +791,7 @@ function readNothing(mutates client TcpClient, parkedFrom ParkMark) returns Read
 			closed then code = 2
 			timedOut then code = 3
 			secure then panic("unreachable: a plain socket's read throws no TLS failure")
+			outputHeld then panic("unreachable: a socket's read throws no child's held output")
 		end 'which'
 	end 'readErr'
 	return code
@@ -1532,6 +1534,8 @@ heard=after shutdown after close threw connectionClosed
 <!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- procs: 1 -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias AcceptRound = int(0 to 8)
 
 let AcceptRounds = 8 as AcceptRound
@@ -1551,7 +1555,7 @@ function resetBeforeAccept(port NetworkPort) returns bool
 		argv.push("socket(my $s, PF_INET, SOCK_STREAM, 0) or die; setsockopt($s, SOL_SOCKET, SO_LINGER, pack(\"ii\", 1, 0)) or die; connect($s, pack_sockaddr_in({port}, inet_aton(\"127.0.0.1\"))) or die; close($s)")
 		let helper = Executable.name("perl")
 	#endif
-	let res = try MxSubprocess.run(helper, arguments: argv) otherwise return false
+	let res = try MxSubprocess.run(helper, arguments: argv, deadline: childRunDeadlineMs) otherwise return false
 	return res.succeeded()
 end 'resetBeforeAccept'
 
@@ -1611,6 +1615,8 @@ reset=true served greeted=true
 <!-- procs: 1 -->
 <!-- unsupported-targets: x64-windows -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias HeldCount = int(0 to 256)
 
 let HeldLimit = 256
@@ -1659,7 +1665,7 @@ function main() returns ExitCode
 	argv.push("-c")
 	argv.push(DescriptorLimit)
 	argv.push(exe.path)
-	let res = try MxSubprocess.run(Executable.name("sh"), arguments: argv) otherwise return 3
+	let res = try MxSubprocess.run(Executable.name("sh"), arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
 	print(res.stdout)
 	return 0 if res.succeeded() else 4
 end 'main'

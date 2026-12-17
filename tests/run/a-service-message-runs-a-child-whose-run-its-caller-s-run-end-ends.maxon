@@ -6,7 +6,7 @@
 //> the message's run: timeout stdout=[written] beforeDeadline=true
 //> the end asked for: true
 
-let ChildDeadlineMs = 30000
+let ChildDeadlineMs = 30000 as WaitDeadlineMs
 
 let MarkerPollMs = 5
 
@@ -19,15 +19,14 @@ service Runner
 
 	// run runs this program as a child that writes its marker and then sleeps, in a run that runEnd ends.
 	export function run(own FilePath, marker FilePath, runEnd RunEnd.handle) returns String
-		var configuration = Configuration.create(Executable.path(own.clone()))
+		var configuration = Configuration.create(Executable.path(own.clone()), deadline: ChildDeadlineMs)
 		configuration.arguments.push(ChildRole)
 		configuration.arguments.push(marker.path.clone())
 		configuration.standardError = OutputDestination.discard
-		configuration.deadline = MxWaitDeadline.within(ChildDeadlineMs)
 		configuration.runEnd = Option.some(runEnd.clone())
 		let out = try configuration.run() otherwise (e) 'failed'
 			return match e 'kind'
-				timeout(elapsedMs, stdout, _) gives "timeout stdout=[{stdout}] beforeDeadline={elapsedMs < ChildDeadlineMs}"
+				timeout(elapsedMs, stdout, _) gives "timeout stdout=[{stdout}] beforeDeadline={elapsedMs < ChildDeadlineMs as DurationMs}"
 				executableNotFound or
 				spawnFailed or
 				busy or
@@ -35,7 +34,8 @@ service Runner
 				treeNotEnded or
 				detachRefused or
 				inputTooLarge or
-				statusLost gives "failed {e.displayReason()}"
+				statusLost or
+				outputHeld gives "failed {e.displayReason()}"
 			end 'kind'
 		end 'failed'
 		return "ran to its end with {out.stdout}"

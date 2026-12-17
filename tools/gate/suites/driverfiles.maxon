@@ -36,11 +36,45 @@ function addDriverFiles(root String, prefix String, mutates found StringArray) t
 	end 'names'
 end 'addDriverFiles'
 
+// releaseNote ends a failure of an entry of a file that the installed release compiles, which is repositoryTasks alone: it keeps to the
+// release's library and process calls, which a change of the tree's does not reach until a release ships it.
+function releaseNote(file String, step String, release compilers.Release) returns String
+	if file != repositoryTasks then return ""
+	return "\n{step}: {file} is compiled by the installed release {release.tag}, which {compilers.releasePinFile} names, against that release's library, and never by the tree's compiler: write it in what that release has, and when a release ships the new spelling, move the file and the pin together"
+end 'releaseNote'
+
+// noMainLine begins the line of the release's refusal of a file that declares no `main`: its `check` holds every file to one, and
+// compiles a file of tasks only for the task that runs, so a file of tasks that compiles is refused for that alone.
+let noMainLine = "error E3001:"
+
+let errorLine = "error "
+
+// checkByRelease has the installed release check the file, which holds it to every rule of that release but the one that wants a `main`.
+function checkByRelease(suite Suite, release compilers.Release, file String) throws sys.Failure
+	let args = ["check", file.clone()]
+	let out = try sys.ran(suite.root, env: suite.env, name: release.compiler, args: args)
+	if out.succeeded then return
+	let refusal = sys.fail("{out.output}{sys.commandText(release.compiler, args: args)}: {out.ending}{releaseNote(file, step: driverFilesStep, release: release)}")
+	var refusedForNoMain = false
+	for line in out.output.lines() 'lines'
+		let text = line.trim()
+		if text.startsWith(noMainLine) 'noMain'
+			refusedForNoMain = true
+			continue 'lines'
+		end 'noMain'
+		if text.startsWith(errorLine) then throw refusal
+	end 'lines'
+	if not refusedForNoMain then throw refusal
+end 'checkByRelease'
+
 function checkDriverFiles(suite Suite) throws sys.Failure
+	let release = try compilers.installedRelease(suite.root)
 	for file in try driverFilesUnder(suite.root) 'files'
+		if file == repositoryTasks then continue 'files'
 		var args = StringArray.create(0)
 		args.push("check")
 		args.push(file.clone())
 		try suite.compile(args)
 	end 'files'
+	try checkByRelease(suite, release: release, file: repositoryTasks)
 end 'checkDriverFiles'

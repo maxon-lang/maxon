@@ -1,22 +1,26 @@
-// The library's runChildFedAfterLine, run until the child's output ends (RunEndsWhen.outputEnds), ends at the child's exit when
-// nothing else holds the child's pipes, and at the end its caller asks for (RunEnd), with the tree of the child ended, when a
-// process the child started does: a survivor that sleeps and one that writes without pause. The end is asked for once the
-// survivor has printed its identity and written a marker file, so the run is held there, and it reports the end as it would a deadline
-// (ChildEnd.deadline); the run's deadline only bounds a survivor that never writes the marker. The child of the held runs is the
-// system's shell, which starts the survivor in the background (the shell's own start, so that it holds the child's pipes and is in
-// the run's tree, which a start made by a Maxon child would end with that child) and then this program as the child in the
-// foreground; the child and the survivors are this program run again. The shell's background job is in the run's tree on every
-// system, and the run's end ends it.
+// The library's runChildFedAfterLine ends at the child's exit when nothing holds the child's pipes, and when a process the child
+// started does (a survivor that sleeps and one that writes without pause) it waits for the output's end until its deadline, which the
+// survivor outlives, and there answers FedChildOutcome.outputHeld, naming the streams, with every byte the child and the survivor wrote
+// before it, and ends the run's tree, the survivor with it. A child that has not exited when the end its caller asks
+// for (RunEnd) comes is ended with its tree, and the run reports that end as it would a deadline (ChildEnd.deadline). The end is
+// asked for once the survivor has printed its identity and written a marker file, so the run is held there; the run's deadline only
+// bounds a survivor that never writes the marker, and the held child waits for the marker too, so its exit follows the survivor's
+// identity. The child of the held runs is the system's shell, which starts the survivor in the background (the shell's own start, so
+// that it holds the child's pipes and is in the run's tree, which a start made by a Maxon child would end with that child) and then
+// this program as the child in the foreground; the child and the survivors are this program run again. The shell's background job
+// is in the run's tree on every system, and the run's end ends it.
 // native-only
 //> clean: exit 0, stdout anchor|done|tail|, prompt true
-//> holder: ended at the end true, before the survivor's life ends true, survivor gone where the tree holds it true
-//> chatty: ended at the end true, before the survivor's life ends true, survivor gone where the tree holds it true
+//> holder: held at the deadline stdout and stderr, at the deadline true, before the survivor's life ends true, survivor gone true
+//> chatty: held at the deadline stdout and stderr, at the deadline true, before the survivor's life ends true, survivor gone true
+//> ended holder: ended at the end true, before the survivor's life ends true, survivor gone where the tree holds it true
+//> ended chatty: ended at the end true, before the survivor's life ends true, survivor gone where the tree holds it true
 
 let QuietChildRole = "quiet-child"
 
-let HolderChildRole = "holder-child"
+let ExitingChildRole = "exiting-child"
 
-let ChattyChildRole = "chatty-child"
+let WaitingChildRole = "waiting-child"
 
 let SleepingSurvivorRole = "survivor"
 
@@ -35,6 +39,10 @@ let UnterminatedLine = "tail"
 let SurvivorLifeMs = 10000
 
 let HeldDeadlineMs = 30000
+
+// ExitedDeadlineMs is the deadline of a run whose child exits while its survivor holds the output: far past the child's exit, and far
+// short of the survivor's life.
+let ExitedDeadlineMs = 3000
 
 let CleanDeadlineMs = 60000
 
@@ -139,25 +147,68 @@ function removeScript(marker String)
 	#endif
 end 'removeScript'
 
-// runChild is a child that prints its anchor, reads one line and ends.
-function runChild(tail bool) returns ExitCode
+// readFeed prints the anchor and reads the line that the run feeds.
+function readFeed()
 	print("{AnchorLine}\n")
 	var input = Console.stdin()
 	_ = try input.readLine() otherwise LineOrEnd.ended
+end 'readFeed'
+
+// runChild is a child that prints its anchor, reads one line and ends.
+function runChild(tail bool) returns ExitCode
+	readFeed()
 	print("done\n")
 	if tail then print(UnterminatedLine)
 	return 0
 end 'runChild'
 
-function fedRun(executable Executable, argv StringArray, deadlineMs DurationMs, runEnd Option with RunEnd.handle) returns ChildRunReport
-	let outcome = try runChildFedAfterLine(executable, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine, runEnd: runEnd) otherwise (e) 'failed'
+// exitingChild is a child that, once it is fed and its survivor has written the marker, ends.
+function exitingChild(marker String) returns ExitCode
+	readFeed()
+	while not File.exists(pathOf(marker)) 'survivorUp'
+		sleep(MarkerPollMs)
+	end 'survivorUp'
+	print("done\n")
+	return 0
+end 'exitingChild'
+
+// waitingChild is a child that, once it is fed, does not end by itself.
+function waitingChild() returns ExitCode
+	readFeed()
+	sleep(HeldDeadlineMs)
+	return 0
+end 'waitingChild'
+
+function fedRun(executable Executable, argv StringArray, deadlineMs WaitDeadlineMs, runEnd Option with RunEnd.handle) returns FedChildOutcome
+	return try runChildFedAfterLine(executable, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, anchor: AnchorLine, feed: FeedLine, runEnd: runEnd) otherwise (e) 'failed'
 		panic("the run threw: {e.displayReason()}")
 	end 'failed'
+end 'fedRun'
+
+function reportOf(consumes outcome FedChildOutcome) returns ChildRunReport
 	return match consumes outcome 'outcome'
 		ran(r) gives r
 		outputBroken(_, _, r) gives r
+		outputHeld(_, r) gives r
 	end 'outcome'
-end 'fedRun'
+end 'reportOf'
+
+// heldStreamsText says which streams the outcome found held at the run's deadline.
+function heldStreamsText(outcome FedChildOutcome) returns String
+	return match outcome 'outcome'
+		outputHeld(streams, _) gives namedStreams(streams)
+		ran or
+		outputBroken gives "none"
+	end 'outcome'
+end 'heldStreamsText'
+
+function namedStreams(streams HeldStreams) returns String
+	return match streams 'streams'
+		stdout gives "stdout"
+		stderr gives "stderr"
+		both gives "stdout and stderr"
+	end 'streams'
+end 'namedStreams'
 
 function exitText(ending ChildEnd) returns String
 	return match ending 'ending'
@@ -193,20 +244,35 @@ function removeMarker(marker String)
 end 'removeMarker'
 
 function clean(me FilePath) returns String
-	let report = fedRun(Executable.path(me.clone()), argv: [QuietChildRole.clone()], deadlineMs: CleanDeadlineMs, runEnd: Option.none)
+	let report = reportOf(fedRun(Executable.path(me.clone()), argv: [QuietChildRole.clone()], deadlineMs: CleanDeadlineMs as WaitDeadlineMs, runEnd: Option.none))
 	return "{exitText(report.ending)}, stdout {report.stdout.replace("\n", with: "|")}, prompt {report.elapsedMs < PromptBoundMs}"
 end 'clean'
 
-// held runs the shell that starts the survivor of its role, which writes the marker, and the child of its role, and ends the run once
-// the marker is there.
-function held(me FilePath, childRole String, survivorRole String) returns String
+// heldAtDeadline runs the shell that starts the survivor of its role, which writes the marker, and the child of the exiting role,
+// which ends once the marker is there: at its deadline the run answers that the survivor holds the child's output, and ends it.
+function heldAtDeadline(me FilePath, survivorRole String) returns String
 	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
-	let marker = area.join("minimaxon-fed-held-{childRole}-{Process.id()}").path.clone()
+	let marker = area.join("minimaxon-fed-held-{survivorRole}-{Process.id()}").path.clone()
+	removeMarker(marker)
+	let outcome = fedRun(shellExecutable(), argv: shellArguments(me, survivorRole: survivorRole, childRole: ExitingChildRole, marker: marker), deadlineMs: ExitedDeadlineMs as WaitDeadlineMs, runEnd: Option.none)
+	let streams = heldStreamsText(outcome)
+	let report = reportOf(outcome)
+	removeMarker(marker)
+	removeScript(marker)
+	let gone = endsWithinGrace(survivorIdentityIn(report.stdout))
+	return "held at the deadline {streams}, at the deadline {report.elapsedMs >= ExitedDeadlineMs}, before the survivor's life ends {report.elapsedMs < SurvivorLifeMs}, survivor gone {gone}"
+end 'heldAtDeadline'
+
+// endedByRunEnd runs the shell that starts the survivor of its role, which writes the marker, and the child of the waiting role, and
+// ends the run once the marker is there.
+function endedByRunEnd(me FilePath, survivorRole String) returns String
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let marker = area.join("minimaxon-fed-ended-{survivorRole}-{Process.id()}").path.clone()
 	removeMarker(marker)
 	let runEnd = spawn RunEnd.create()
 	let asking = runEnd.handle
 	let ending = async endAtMarker(asking, marker: marker)
-	let report = fedRun(shellExecutable(), argv: shellArguments(me, survivorRole: survivorRole, childRole: childRole, marker: marker), deadlineMs: HeldDeadlineMs, runEnd: Option.some(runEnd.handle))
+	let report = reportOf(fedRun(shellExecutable(), argv: shellArguments(me, survivorRole: survivorRole, childRole: WaitingChildRole, marker: marker), deadlineMs: HeldDeadlineMs as WaitDeadlineMs, runEnd: Option.some(runEnd.handle)))
 	ending.cancel()
 	runEnd.handle.shutdown()
 	runEnd.wait()
@@ -216,7 +282,7 @@ function held(me FilePath, childRole String, survivorRole String) returns String
 	let survivorId = survivorIdentityIn(report.stdout)
 	let gone = endsWithinGrace(survivorId)
 	return "ended at the end {atTheEnd}, before the survivor's life ends {report.elapsedMs < PromptBoundMs}, survivor gone where the tree holds it {gone}"
-end 'held'
+end 'endedByRunEnd'
 
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
@@ -225,10 +291,12 @@ function main() returns ExitCode
 	if mode == SleepingSurvivorRole then return survivor(false, marker: marker)
 	if mode == NoisySurvivorRole then return survivor(true, marker: marker)
 	if mode == QuietChildRole then return runChild(true)
-	if mode == HolderChildRole then return runChild(false)
-	if mode == ChattyChildRole then return runChild(false)
+	if mode == ExitingChildRole then return exitingChild(marker)
+	if mode == WaitingChildRole then return waitingChild()
 	print("clean: {clean(me)}\n")
-	print("holder: {held(me, childRole: HolderChildRole, survivorRole: SleepingSurvivorRole)}\n")
-	print("chatty: {held(me, childRole: ChattyChildRole, survivorRole: NoisySurvivorRole)}\n")
+	print("holder: {heldAtDeadline(me, survivorRole: SleepingSurvivorRole)}\n")
+	print("chatty: {heldAtDeadline(me, survivorRole: NoisySurvivorRole)}\n")
+	print("ended holder: {endedByRunEnd(me, survivorRole: SleepingSurvivorRole)}\n")
+	print("ended chatty: {endedByRunEnd(me, survivorRole: NoisySurvivorRole)}\n")
 	return 0
 end 'main'

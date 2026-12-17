@@ -38,9 +38,7 @@ test 'a native run starts the executable with its own arguments alone'
 end 'a native run starts the executable with its own arguments alone'
 
 // A held run's program writes a marker file when it reaches its point, and the test ends the run then (RunEnd), as its deadline
-// would: heldDeadlineMs only bounds a program that never reaches it. The test looks for the marker every markerPollMs.
-let heldDeadlineMs = 30000 as Count
-
+// would: table.toolDeadlineMs only bounds a program that never reaches it. The test looks for the marker every markerPollMs.
 let markerPollMs = 5
 
 // markerIn is the path of the marker file of a held run in its directory, written with forward slashes so that a program's source
@@ -54,7 +52,7 @@ function markerWrite(marker String) returns String
 	return "try File.writeText(try FilePath.from(\"{marker}\") otherwise panic(\"no marker path\"), content: \"\") otherwise panic(\"no marker\")"
 end 'markerWrite'
 
-// stallSource prints to each stream, writes the marker as its last act, and then sleeps far past heldDeadlineMs.
+// stallSource prints to each stream, writes the marker as its last act, and then sleeps far past table.toolDeadlineMs.
 function stallSource(marker String) returns String
 	return "function main() returns ExitCode\n\tprint(\"before the stall\\n\")\n\tprintError(\"on the error stream\\n\")\n\t{markerWrite(marker)}\n\tsleep(60000)\n\tprint(\"after the stall\\n\")\n\treturn 0\nend 'main'\n"
 end 'stallSource'
@@ -118,7 +116,7 @@ function heldRun(name String, source String, consumes made TestDirectory, marker
 	let runEnd = spawn RunEnd.create()
 	let asking = runEnd.handle
 	let ending = async endAtMarker(asking, marker: marker)
-	let run = runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: heldDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.some(runEnd.handle))
+	let run = runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.some(runEnd.handle))
 	ending.cancel()
 	runEnd.handle.shutdown()
 	runEnd.wait()
@@ -295,7 +293,7 @@ let sleeperStatements = "\t#if os(Windows)\n\t\tlet sleeper = Executable.name(\"
 
 // leaverSource starts a sleeper detached and ends by ending, a statement, without waiting for it.
 function leaverSource(ending String) returns String
-	return "function main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tprint(\"\{sleeperHandle.identity()\}\\n\")\n\tsleeperHandle.close()\n\t{ending}\nend 'main'\n"
+	return "let childRunDeadlineMs = 60000 as WaitDeadlineMs\n\nfunction main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper, deadline: childRunDeadlineMs)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tprint(\"\{sleeperHandle.identity()\}\\n\")\n\tsleeperHandle.close()\n\t{ending}\nend 'main'\n"
 end 'leaverSource'
 
 // holderSource is a program in two modes. The holder says its own identity, writes the marker and sleeps: it holds the run's pipes
@@ -465,9 +463,9 @@ test 'a run through WSL that its backstop ended is reported as a transport that 
 end 'a run through WSL that its backstop ended is reported as a transport that did not end'
 
 // groupSleeperSource starts a sleeper detached, which leads a group of its own, writes its id to the file at pidFile and then the
-// marker, and sleeps far past heldDeadlineMs.
+// marker, and sleeps far past table.toolDeadlineMs.
 function groupSleeperSource(pidFile String, marker String) returns String
-	return "function main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tlet sleeperId = sleeperHandle.identity()\n\tsleeperHandle.close()\n\ttry File.writeText(try FilePath.from(\"{pidFile}\") otherwise panic(\"no pid path\"), content: \"\{sleeperId\}\") otherwise panic(\"no pid file\")\n\t{markerWrite(marker)}\n\tsleep(60000)\n\treturn 0\nend 'main'\n"
+	return "let childRunDeadlineMs = 60000 as WaitDeadlineMs\n\nfunction main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper, deadline: childRunDeadlineMs)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tlet sleeperId = sleeperHandle.identity()\n\tsleeperHandle.close()\n\ttry File.writeText(try FilePath.from(\"{pidFile}\") otherwise panic(\"no pid path\"), content: \"\{sleeperId\}\") otherwise panic(\"no pid file\")\n\t{markerWrite(marker)}\n\tsleep(60000)\n\treturn 0\nend 'main'\n"
 end 'groupSleeperSource'
 
 // groupProbeScript is a shell of the distribution that says it is ready, waits for a line and then says whether the process whose identity

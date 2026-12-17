@@ -1,0 +1,98 @@
+// Runs made at once never hold one another's output: the iterations of a parallel loop, on as many threads, each start coroutines
+// that run a child that writes and exits, again and again, so that the spawn of one run falls between the pipe creation and the
+// close of the child's ends of another. A spawn that let its child take another run's pipe end, from its fork until its exec, would
+// hold that run's output at its child's exit, which the run answers with outputHeld; no run may, and none loses a byte.
+// native-only
+//> runs 512, errors 0, mismatches 0
+
+let ChildRole = "child"
+
+let Threads = 16
+
+let CoroutinesEach = 4
+
+let RunsEach = 8
+
+let Output = "out\n"
+
+let ErrorText = "err\n"
+
+// RunDeadlineMs only bounds a run that hangs, which is an error of the run.
+let RunDeadlineMs = 60000
+
+typealias RunCount = int(0 to 1000000)
+
+type Tally
+	var errors as RunCount
+	var mismatches as RunCount
+	var first as String
+
+	static function create() returns Tally
+		return Tally{errors: 0, mismatches: 0, first: ""}
+	end 'create'
+
+	function add(mutates self, other Tally)
+		self.errors = try self.errors + other.errors otherwise panic("more errors than runs")
+		self.mismatches = try self.mismatches + other.mismatches otherwise panic("more mismatches than runs")
+		if self.first == "" then self.first = other.first.clone()
+	end 'add'
+end 'Tally'
+
+typealias Tallies = Array with Tally
+
+typealias Runners = Array with Promise with Tally
+
+// runner runs the child RunsEach times and counts the runs that threw and those whose bytes differ.
+function runner(me FilePath, name String) returns Tally
+	var tally = Tally.create()
+	for run in 0 upto RunsEach 'runs'
+		var configuration = Configuration.create(Executable.path(me.clone()), deadline: RunDeadlineMs)
+		configuration.arguments = [ChildRole.clone()]
+		let out = try configuration.run() otherwise (e) 'failed'
+			tally.errors = try tally.errors + 1 otherwise panic("more errors than runs")
+			if tally.first == "" then tally.first = "{name} run {run} threw: {e.displayReason()}"
+			continue 'runs'
+		end 'failed'
+		if out.stdout != Output or out.stderr != ErrorText 'lost'
+			tally.mismatches = try tally.mismatches + 1 otherwise panic("more mismatches than runs")
+			if tally.first == "" then tally.first = "{name} run {run} kept {out.stdout.byteLength()} bytes of output and {out.stderr.byteLength()} of error"
+		end 'lost'
+	end 'runs'
+	return tally
+end 'runner'
+
+// thread starts CoroutinesEach runners on its green thread and adds up what they count.
+function thread(me FilePath, index Count) returns Tally
+	var started = Runners.create(0)
+	for coroutine in 0 upto CoroutinesEach 'start'
+		started.push(async runner(me.clone(), name: "thread {index} coroutine {coroutine}"))
+	end 'start'
+	var tally = Tally.create()
+	while started.count() > 0 'collect'
+		tally.add(await started.pop())
+	end 'collect'
+	return tally
+end 'thread'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	if (try CommandLine.args().get(1) otherwise "") == ChildRole 'child'
+		printError(ErrorText)
+		print(Output)
+		return 0
+	end 'child'
+	var tallies = Tallies.create(0)
+	for index in 0 upto Threads 'fill'
+		tallies.push(Tally.create())
+	end 'fill'
+	parallel (index, tally) in tallies.enumerated() 'threads'
+		tally = thread(me, index: index as Count)
+	end 'threads'
+	var total = Tally.create()
+	for tally in tallies 'sum'
+		total.add(tally)
+	end 'sum'
+	print("runs {Threads * CoroutinesEach * RunsEach}, errors {total.errors}, mismatches {total.mismatches}\n")
+	if total.first != "" then print("first failure: {total.first}\n")
+	return 0
+end 'main'

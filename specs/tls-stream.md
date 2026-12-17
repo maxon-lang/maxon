@@ -93,7 +93,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -279,7 +280,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -467,7 +469,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -654,7 +657,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -863,7 +867,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1066,7 +1071,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1274,7 +1280,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1496,7 +1503,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1722,7 +1730,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1921,7 +1930,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -2275,7 +2285,8 @@ function failure(error StreamError) returns String
 		secure(reason) gives "secure({describe(reason)})"
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'failure'
 
@@ -2433,7 +2444,8 @@ function failure(error StreamError) returns String
 		secure(reason) gives "secure({describe(reason)})"
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'failure'
 
@@ -2593,7 +2605,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -2794,7 +2807,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -2984,7 +2998,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -3179,7 +3194,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -3342,7 +3358,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -3894,7 +3911,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -4527,7 +4545,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -4696,7 +4715,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -5096,7 +5116,8 @@ function failure(error StreamError) returns String
 		secure(reason) gives "secure({describe(reason)})"
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'failure'
 
@@ -5271,7 +5292,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -5460,7 +5482,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 

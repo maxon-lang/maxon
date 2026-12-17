@@ -9,6 +9,9 @@
 //> default: status=141
 //> ignored: the write to the other pipe failed
 //> ignored: status=141
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let chunkBytes = 4096 as Count
 
 // chunkCount chunks are more than a pipe holds, so the last of them waits for the reader, or finds it gone.
@@ -71,9 +74,9 @@ end 'otherPipe'
 
 function child(name String, sh FilePath) returns ExitCode
 	let fifo = "/tmp/minimaxon_sigpipe_{Process.id()}_fifo"
-	_ = try MxSubprocess.run(Executable.path(sh.clone()), arguments: shellArguments("mkfifo \"$0\"", me: fifo)) otherwise return 6
+	_ = try MxSubprocess.run(Executable.path(sh.clone()), arguments: shellArguments("mkfifo \"$0\"", me: fifo), deadline: childRunDeadlineMs) otherwise return 6
 	let outcome = otherPipe(fifo)
-	_ = try MxSubprocess.run(Executable.path(sh.clone()), arguments: shellArguments("rm -f \"$0\"", me: fifo)) otherwise return 7
+	_ = try MxSubprocess.run(Executable.path(sh.clone()), arguments: shellArguments("rm -f \"$0\"", me: fifo), deadline: childRunDeadlineMs) otherwise return 7
 	printError("{name}: {outcome}\n")
 	var chunk = "x"
 	while chunk.byteLength() < chunkBytes 'double'
@@ -92,7 +95,7 @@ function main() returns ExitCode
 	if args.count() > 2 and args.get(1) == "child" then return child(args.get(2), sh: sh)
 	let me = try Process.executablePath() otherwise return 3
 	let script = "exec 3>&1\n( \"$0\" child default 2>&3 3>&-; echo \"default: status=$?\" >&3 ) | true\n( trap '' PIPE; ( \"$0\" child ignored 2>&3 3>&-; echo \"ignored: status=$?\" >&3 ) | true )\n"
-	let result = try MxSubprocess.run(Executable.path(sh.clone()), arguments: shellArguments(script, me: me.path)) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(sh.clone()), arguments: shellArguments(script, me: me.path), deadline: childRunDeadlineMs) otherwise return 4
 	print(result.stdout)
 	return 0
 end 'main'

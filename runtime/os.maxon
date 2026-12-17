@@ -1102,21 +1102,6 @@ let nanosPerFileTimeStep = 100 as Count
 		return isPathSeparator(__Raw.loadByte(source, offset: 0) as Count) and isPathSeparator(__Raw.loadByte(source, offset: 1) as Count) and marker == questionMarkByte and isPathSeparator(__Raw.loadByte(source, offset: 3) as Count)
 	end 'hasExtendedPrefixBytes'
 
-	// pathBytesAllowed is whether a number of bytes at an address hold no character that Windows does not allow in a path, the
-	// extended prefix not counted.
-	function pathBytesAllowed(source Count, length Count) returns bool
-		var first = 0 as Count
-		if hasExtendedPrefixBytes(source, length: length) then first = extendedPrefixUnits
-		for i in first upto length 'check'
-			let byte = __Raw.loadByte(source, offset: i)
-			if byte <= lastControlByte then return false
-			for j in 0 upto stringLength(invalidPathBytes) 'invalid'
-				if byte == stringByteAt(invalidPathBytes, index: j) then return false
-			end 'invalid'
-		end 'check'
-		return true
-	end 'pathBytesAllowed'
-
 	// startsWithDrive is whether the length bytes at bytes, from the index at, open with a drive letter and its colon.
 	function startsWithDrive(bytes Count, length Count, at Count) returns bool
 		if length < __Raw.wrappingAdd(at, right: 2) then return false
@@ -1394,18 +1379,38 @@ let nanosPerFileTimeStep = 100 as Count
 	end 'writeFile'
 #endif
 
+// pathBytesAllowed is whether a number of bytes at an address hold no character that the host does not allow in a path: a
+// zero byte, which ends a path's text in every system call and so names no file, and on Windows the other control characters
+// and `<>"|?*`, the extended prefix not counted.
+function pathBytesAllowed(source Count, length Count) returns bool
+	#if os(Windows)
+		let first = extendedPrefixUnits if hasExtendedPrefixBytes(source, length: length) else 0 as Count
+	#else
+		let first = 0 as Count
+	#endif
+	for i in first upto length 'check'
+		let byte = __Raw.loadByte(source, offset: i)
+		if byte == 0 then return false
+		#if os(Windows)
+			if byte <= lastControlByte then return false
+			for j in 0 upto stringLength(invalidPathBytes) 'invalid'
+				if byte == stringByteAt(invalidPathBytes, index: j) then return false
+			end 'invalid'
+		#endif
+	end 'check'
+	return true
+end 'pathBytesAllowed'
+
 // osPathFrom is a path, of a file URL its path, with each separator written as a backslash on Windows; on Linux and macOS
-// its bytes are kept, a backslash among them. Windows refuses a character it does not allow in a path, in the text and in a
-// file URL's decoded path; a Linux or macOS path may hold any other byte.
+// its bytes are kept, a backslash among them. Every host refuses a character it does not allow in a path, in the text and in a
+// file URL's decoded path: Windows several, Linux and macOS the zero byte alone.
 function osPathFrom(path String, errorAddress Count) returns String
 	let length = __Raw.stringLength(path)
 	let source = __Raw.stringBytes(path)
-	#if os(Windows)
-		if not pathBytesAllowed(source, length: length) 'refused'
-			failWith(errorAddress, errorCase: pathInvalidCharacter)
-			return noString()
-		end 'refused'
-	#endif
+	if not pathBytesAllowed(source, length: length) 'refused'
+		failWith(errorAddress, errorCase: pathInvalidCharacter)
+		return noString()
+	end 'refused'
 	let failure = fileURLFailure(source, length: length)
 	if failure != 0 'url'
 		__Raw.storeWord(errorAddress, offset: 0, value: failure)
@@ -1421,14 +1426,12 @@ function osPathFrom(path String, errorAddress Count) returns String
 		end 'drive'
 	#endif
 	let decoded = ownedString(dest, length: written, ascii: asciiBytes(dest, length: written))
-	#if os(Windows)
-		// A file URL's escapes can spell a character the URL's own text does not hold (`%7C` is `|`): every OS entry would
-		// refuse the path, so from refuses it here, where its caller handles the refusal.
-		if start > 0 and not pathBytesAllowed(__Raw.stringBytes(decoded), length: written) 'decodedRefused'
-			failWith(errorAddress, errorCase: pathInvalidCharacter)
-			return noString()
-		end 'decodedRefused'
-	#endif
+	// A file URL's escapes can spell a character the URL's own text does not hold (`%00` is a zero byte, `%7C` is `|` on
+	// Windows): every OS entry would refuse the path, so from refuses it here, where its caller handles the refusal.
+	if start > 0 and not pathBytesAllowed(__Raw.stringBytes(decoded), length: written) 'decodedRefused'
+		failWith(errorAddress, errorCase: pathInvalidCharacter)
+		return noString()
+	end 'decodedRefused'
 	succeed(errorAddress)
 	return decoded
 end 'osPathFrom'

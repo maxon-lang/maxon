@@ -84,8 +84,9 @@ not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' co
 builds the day-to-day compiler, `maxon-bin\.maxon\maxon.exe`, where maxon's scripts run it from: the seed builds C1 into `bin\` against its release's library, and C1
 builds `maxon-bin/` against the tree's, so it carries today's code generator and runtime. It is the one compiler of the gate and its regenerations, which build it first when it is
 not built from the sources as they are. `maxon run build` at the root (the task of `maxon.maxtasks`) starts the same launcher, so a fresh clone
-builds with only the latest release installed: `maxon.maxtasks` is compiled by that release as well as by the tree's compiler, so it
-keeps to what both compile, and the gate's step `driver tasks` runs every task it offers in one copy of the repository that git lists, at `bin/driver-tasks`.
+builds with only a release installed: `maxon.maxtasks` is compiled by the installed release the pin `tools/scripts/release-tag` names, never by the tree's
+compiler (the gate's steps `driver files` and `driver tasks` fetch that release once into `.bootstrap/release/`, and CI's job `fresh-clone` installs it), so it
+keeps to what that release compiles, and the gate's step `driver tasks` runs every task it offers in one copy of the repository that git lists, at `bin/driver-tasks`.
 
 ```powershell
 .\tools\gate.ps1 check
@@ -126,7 +127,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) with the first use of the feature. Where the seed's library and the tree's differ in
   something that `maxon-bin/`, `tools/gate/` or `tools/gen/` uses (a library rename, a type that moved), the code writes both spellings: the seed's
   under `#if bootstrap(true)` and the tree's under `#else`, since a build by a seed is given `--bootstrap` and every other build has `bootstrap(false)`;
-  the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name. No alias stands for the old spelling: a `typealias` over a nominal type
+  the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name. A case a built-in enum gains is marked by a `seedLacks` row of `maxon-bin/ast/builtins_types.tsv`, and the generated function that matches on the enum is written twice, the `bootstrap(true)` copy without it; the same commit deletes the row. No alias stands for the old spelling: a `typealias` over a nominal type
   is `E2015`, and every `typealias` is a brand, so none makes two types one. `runtime/` and `stdlib/` are compiled only by C1 and the compilers after it, never by the seed, so they may use a new row, intrinsic
   or language form in the landing that adds it.
 - **Add a test only when** a bug would otherwise come back, or nothing in the corpus covers a feature. A test of a part

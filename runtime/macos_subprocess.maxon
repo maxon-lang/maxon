@@ -66,6 +66,13 @@
 		return waited
 	end 'childExited'
 
+	// childExitSeen is childExited that leaves the child unreaped: the event queue watches a child that runs (processArm), and refuses
+	// to watch one that has exited, a zombie until it is reaped. A streaming child's exit watcher settles its run here, and the child
+	// stays a zombie, its pid its own, until a wait for it (childExited) or its release reaps it.
+	function childExitSeen(wait Count, child Count) returns bool
+		return isReaped(wait) or not processArm(entryOfWord(wait, offset: waitProcessKeyOffset))
+	end 'childExitSeen'
+
 	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address, and gives its pid,
 	// 0 for a child that has not, or -errno.
 	function waitChild(pid Count, status Count, options Count) returns Count
@@ -92,6 +99,16 @@
 		__Raw.storeWord(waitOf(run), offset: waitPidOffset, value: pid)
 		return 0
 	end 'launchChild'
+
+	// holdForkAlone takes the fork lock (forkLockMade) for a run's start, a runtime lock, since on macOS nothing holds it shared:
+	// macOS executes a file that a process holds open for writing, so a write has no spawn to keep out.
+	function holdForkAlone(forkLock Count)
+		lock(forkLock, offset: 0)
+	end 'holdForkAlone'
+
+	function releaseForkAlone(forkLock Count)
+		unlock(forkLock, offset: 0)
+	end 'releaseForkAlone'
 
 	// firstFailure is the failure of the first call of a setup that failed: the failure so far, or else the error that the next call
 	// gave, which is 0 or an errno itself.

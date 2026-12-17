@@ -36,12 +36,14 @@ compiles and runs — so it excludes the four native lanes.
 <!-- test: subprocess-unsupported-on-wasm -->
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let exe = Executable.name("cmd")
 	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("echo")
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 1
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 1
 	if not result.succeeded() 'check'
 		return 2
 	end 'check'

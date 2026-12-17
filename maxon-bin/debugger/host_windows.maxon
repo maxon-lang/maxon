@@ -49,7 +49,6 @@ export type WindowsHost implements DebugHost
 	// The debug port owns the stops, the end and the exit code, so nothing here waits on the child or signals it while the
 	// port reports the program.
 	var child as ProgramChild
-	var endedBySession as bool
 	// imageBytes is how many bytes the program's image takes from loadedAt.
 	var imageBytes as Count
 	// breakInFrom are the program's threads when a break-in was asked for, until the trap of the thread the system started for
@@ -71,7 +70,7 @@ export type WindowsHost implements DebugHost
 			return WindowsLaunch.refused("the debug port has no pages of its own")
 		end 'unready'
 		let id = child.processId()
-		var host = WindowsHost{processId: id, port: port, process: Option.none, loadedAt: 0, threads: ThreadEntries.create(0), pendingUnhandled: false, pending: false, sawLoader: false, child: child, endedBySession: false, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
+		var host = WindowsHost{processId: id, port: port, process: Option.none, loadedAt: 0, threads: ThreadEntries.create(0), pendingUnhandled: false, pending: false, sawLoader: false, child: child, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
 		while not host.process.isSome() 'created'
 			let event = host.waitEvent(sessionEventWaitMs)
 			if not arrived(event) 'none'
@@ -237,7 +236,7 @@ export type WindowsHost implements DebugHost
 
 	function exited(mutates self, exitCode DebuggeeExitCode) returns HostEvent
 		self.release()
-		child.finish(endedBySession)
+		child.finish()
 		return HostEvent.exited(try exitCode as Count otherwise panic("debugger: the exit code {exitCode} is no DWORD"))
 	end 'exited'
 
@@ -367,7 +366,6 @@ export type WindowsHost implements DebugHost
 	// terminate ends the program, whose end the next wait reports.
 	export function terminate(mutates self)
 		if child.ended or not process.isSome() then return
-		endedBySession = true
 		_ = port.terminate(process.clone().unwrap(), exitCode: terminatedExitCode)
 	end 'terminate'
 

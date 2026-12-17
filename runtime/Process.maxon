@@ -3651,14 +3651,15 @@ end 'writeFramedLines'
 		__Raw.storeWord32(mib, offset: 12, value: argument)
 		var size = 0 as Count
 		var block = 0 as Count
-		if intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procPidMibWords, arg3: 0, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) == 0 'sized'
+		// More processes than the slack may start between the size and the read, which fails the read with ENOMEM: it is sized again.
+		while intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procPidMibWords, arg3: 0, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) == 0 'sized'
 			let room = __Raw.wrappingAdd(size, right: entriesBytes(processSlack, each: kinfoProcBytes))
 			size = room
 			block = allocUncounted(room)
-			if intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procPidMibWords, arg3: block, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) != 0 'unread'
-				freeUncounted(block)
-				block = 0
-			end 'unread'
+			if intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: procPidMibWords, arg3: block, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) == 0 then break 'sized'
+			freeUncounted(block)
+			block = 0
+			if errno() != macosEnomem then break 'sized'
 		end 'sized'
 		freeUncounted(mib)
 		__Raw.storeWord(countAddress, offset: 0, value: size / kinfoProcBytes)

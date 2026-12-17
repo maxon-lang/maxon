@@ -1,0 +1,106 @@
+// The end of a run's tree (StreamingSubprocess.endTree) ends a process of the child's group that executed after the child had ended
+// and been waited for. The child, a shell, starts a job in its group, which holds none of the run's pipes, and says the job's
+// identity; the job waits until the shell's id is gone (kill -0 finds a zombie, so only once the wait has reaped the shell) and then
+// executes a sleeper. On macOS the tree is the group of the run's anchor, which the shell was started into and which the anchor
+// holds once the wait has reaped the shell: the sleeper is of it as a member of that group. A deadline cannot be the end here: a
+// wait returns at the child's exit, and no stream a process holds keeps a run past it.
+// native-only
+// unsupported-targets: x64-windows
+//> the shell said the job: true
+//> the job became the sleeper: true
+//> the end of the tree: ended
+//> the job has ended: true
+
+let identifyMode = "identify"
+
+let sleeperName = "sleep"
+
+// How long the program looks for the job to be the sleeper, and how long it pauses between two looks.
+let sleepingBoundMs = 10000 as Milliseconds
+
+let sleepingLookMs = 10 as Milliseconds
+
+// The wait that a job left running is given once this program has killed it.
+let endsWithinMs = 5000 as WaitDeadlineMs
+
+// The shell starts the job and runs this program again, which says the identity of the job while the shell, the job's parent, is
+// alive and holds it.
+function script() returns String
+	return "p=$$; (while kill -0 $p 2>/dev/null; do :; done; exec sleep 61) >/dev/null 2>&1 & \"$0\" {identifyMode} $!"
+end 'script'
+
+// identify says the identity of the process of the id it is given.
+function identify(id String) returns ExitCode
+	let pid = try Pid.fromString(id) otherwise return 2
+	let job = try Process.open(pid) otherwise return 3
+	print("{job.identity()}\n")
+	job.close()
+	return 0
+end 'identify'
+
+// jobSaid is the identity of the job that the shell said, the first line of its output.
+function jobSaid(mutates streaming StreamingSubprocess) returns ProcessIdentity throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the shell's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	return try ProcessIdentity.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the shell did not say the job")
+end 'jobSaid'
+
+// becameSleeper looks, as long as sleepingBoundMs, for the process of an id to be the sleeper.
+function becameSleeper(job Pid) returns bool
+	var waited = 0 as Milliseconds
+	while waited < sleepingBoundMs 'looks'
+		let entry = try Process.entry(job) otherwise return false
+		if entry.name() == sleeperName then return true
+		sleep(sleepingLookMs)
+		waited = waited + sleepingLookMs
+	end 'looks'
+	return false
+end 'becameSleeper'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// endedOrLeft says whether the process of an identity has ended; one that has not is ended by this program's own kill, so that
+// nothing outlives the test.
+function endedOrLeft(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise return true
+	let ended = try handle.hasEnded() otherwise (e) 'unasked'
+		handle.close()
+		return false
+	end 'unasked'
+	if not ended 'left'
+		try handle.kill() otherwise panic("the job that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the job that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 and args.get(1) == identifyMode then return identify(args.get(2))
+	let own = try Process.executablePath() otherwise return 1
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(script())
+	arguments.push(own.path.clone())
+	let shell = try FilePath.from("/bin/sh") otherwise return 1
+	var streaming = try StreamingSubprocess.spawn(Executable.path(shell), arguments: arguments) otherwise return 1
+	let job = try jobSaid(streaming) otherwise return 2
+	print("the shell said the job: true\n")
+	_ = try streaming.wait() otherwise return 3
+	print("the job became the sleeper: {becameSleeper(job.pid)}\n")
+	print("the end of the tree: {treeText(streaming.endTree())}\n")
+	streaming.release()
+	print("the job has ended: {endedOrLeft(job)}\n")
+	return 0
+end 'main'

@@ -170,6 +170,9 @@ end 'the segment of the largest serial is published under a name of 31 bytes tha
 	// publisherSleepMs outlasts every wait of the test, so the publisher ends only by its kill.
 	let publisherSleepMs = 60000 as Count
 
+	// buildDeadlineMs bounds the build of the publisher by the compiler under test.
+	let buildDeadlineMs = 120000 as WaitDeadlineMs
+
 	// publisherSource is a program that publishes the segment name, says so on its output and sleeps: killed, it leaves the name
 	// published, as a publisher that ended without withdrawing its segment does.
 	function publisherSource(name String) returns String
@@ -186,7 +189,7 @@ end 'the segment of the largest serial is published under a name of 31 bytes tha
 		arguments.push("build")
 		arguments.push(source.path.clone())
 		arguments.push("--output={exe.path}")
-		let built = try Subprocess.run(Executable.path(compiler), arguments: arguments) otherwise panic("stream test: the compiler under test cannot be run")
+		let built = try Subprocess.run(Executable.path(compiler), arguments: arguments, deadline: buildDeadlineMs) otherwise panic("stream test: the compiler under test cannot be run")
 		if built.exitCode() != 0 then panic("stream test: the publisher does not build: {built.stderr}")
 		var publisher = try StreamingSubprocess.spawn(Executable.path(exe), arguments: StringArray.create(0)) otherwise panic("stream test: the publisher does not start")
 		var output = try publisher.takeStdout() otherwise panic("stream test: the publisher's output cannot be taken")
@@ -196,7 +199,7 @@ end 'the segment of the largest serial is published under a name of 31 bytes tha
 		end 'line'
 		if said != name then panic("stream test: the publisher published {said}, not {name}")
 		try publisher.kill() otherwise panic("stream test: the publisher cannot be killed")
-		match try publisher.waitExit(MxWaitDeadline.within(childWaitMs as WaitDeadlineMs)) otherwise panic("stream test: the killed publisher cannot be waited for") 'waited'
+		match try publisher.waitExit(WaitDeadline.within(childWaitMs as WaitDeadlineMs)) otherwise panic("stream test: the killed publisher cannot be waited for") 'waited'
 			ended(_) then break
 			stillRunning then panic("stream test: the killed publisher is still running after {childWaitMs} ms")
 		end 'waited'

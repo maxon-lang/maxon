@@ -51,6 +51,8 @@ has, and the UTF-16 boundary they cross is Windows' own.
 PowerShell starts the program with the argument `日本`, and `CommandLine.args()` hands it over as the
 six bytes of its UTF-8 spelling.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
@@ -78,7 +80,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -115,6 +117,8 @@ end 'main'
 PowerShell sets `MAXON_WIDE_TEXT` to `日本` and starts the program, and `Process.environmentVariable`
 hands the value over as the six bytes of its UTF-8 spelling.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
@@ -142,7 +146,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -177,6 +181,8 @@ end 'main'
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 The program hands PowerShell the argument `'日本'`, and PowerShell reads the two characters U+65E5 U+672C.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -193,7 +199,7 @@ function main() returns ExitCode
 	argv.push("-Command")
 	argv.push("& \{ ([int[]][char[]]$args[0]) -join ',' \}")
 	argv.push("'日本'")
-	let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) otherwise return 2
+	let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
 	printLines(result.stdout)
 	return result.exitCode() as ExitCode
 end 'main'
@@ -213,6 +219,8 @@ A subprocess is refused on wasm32-wasi with E3074, ahead of E3104, which the har
 The program starts PowerShell with `MAXON_WIDE_TEXT` set to `日本` through `Environment.inheritUpdating`,
 and PowerShell reads the two characters U+65E5 U+672C.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -228,7 +236,7 @@ function main() returns ExitCode
 	argv.push("-NonInteractive")
 	argv.push("-Command")
 	argv.push("([int[]][char[]]$env:MAXON_WIDE_TEXT) -join ','")
-	var config = Configuration.create(Executable.name("powershell"))
+	var config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_WIDE_TEXT": "日本"])
 	let result = try config.run() otherwise return 2
@@ -249,6 +257,8 @@ end 'main'
 <!-- unsupported-targets: x64-linux, arm64-linux, arm64-macos -->
 The program writes `日本.txt`, and PowerShell finds a file of exactly that name in the directory.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -265,7 +275,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -307,6 +317,8 @@ PowerShell makes a directory `日本` and a file `日本.txt` holding `ok`. `Dir
 UTF-8, `File.exists`, `Directory.exists` and `File.readText` find them by their UTF-8 names, and
 `File.delete` and `Directory.delete` remove them.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -323,7 +335,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -384,6 +396,8 @@ The program makes a directory `日本`, writes `日本.txt` inside it and rename
 PowerShell finds exactly those names on disk. The program then removes both, and PowerShell finds
 nothing left.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -400,7 +414,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -456,6 +470,8 @@ end 'main'
 PowerShell copies the program into a directory `日本` and runs the copy from inside it.
 `Directory.currentPath()` and `Process.executablePath()` both name that directory in UTF-8.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
@@ -483,7 +499,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -536,6 +552,8 @@ A subprocess is refused on wasm32-wasi with E3074, ahead of E3104, which the har
 PowerShell makes a directory `日本`, and the program starts PowerShell again with that directory as its
 working directory. PowerShell finds itself in a directory named U+65E5 U+672C.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -551,7 +569,7 @@ function powershell(script String, workingDirectory FilePath) returns String
 	argv.push("-NonInteractive")
 	argv.push("-Command")
 	argv.push(script)
-	let config = Configuration.create(Executable.name("powershell"))
+	let config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.workingDirectory = WorkingDirectory.at(workingDirectory)
 	var outcome = ""
@@ -591,6 +609,8 @@ end 'main'
 PowerShell starts the program with the argument U+1F600, which UTF-16 spells as the surrogate pair
 D83D DE00. `CommandLine.args()` hands it over as one code point in four UTF-8 bytes.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
@@ -618,7 +638,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -656,6 +676,8 @@ NTFS stores a name as UTF-16 units without checking that they pair, so PowerShel
 `a`, a lone high surrogate D800, then `b.txt`. UTF-8 has no spelling for a lone surrogate, so
 `Directory.list` names it with U+FFFD REPLACEMENT CHARACTER in its place.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function codepointsOf(text String) returns String
 	var out = ""
 	for cp in text.codepoints() 'each'
@@ -683,7 +705,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -727,6 +749,8 @@ NTFS allows a name component of 255 UTF-16 units. PowerShell makes a file named 
 `MAX_PATH`, so PowerShell reaches it through the `\\?\` prefix; the directory `Directory.list` opens is
 short.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -743,7 +767,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -790,6 +814,8 @@ PowerShell copies the program into a directory `日本` as `maxon-wide-probe.exe
 itself with that directory at the head of `PATH`, and that child starts `maxon-wide-probe` by its bare
 name: the `PATH` search walks the `日本` directory and finds it.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -806,7 +832,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")
@@ -841,7 +867,7 @@ function main() returns ExitCode
 		end 'probe'
 		let argv = StringArray.create(0)
 		argv.push("probe")
-		let probe = Configuration.create(Executable.name("maxon-wide-probe"))
+		let probe = Configuration.create(Executable.name("maxon-wide-probe"), deadline: childRunDeadlineMs)
 		probe.arguments = argv
 		print(outcomeOf(probe))
 		return 0
@@ -856,7 +882,7 @@ function main() returns ExitCode
 	overrides.upsert("PATH", value: "{directory.path};{inheritedPath}")
 	let argv = StringArray.create(0)
 	argv.push("resolve")
-	let resolver = Configuration.create(Executable.path(me))
+	let resolver = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	resolver.arguments = argv
 	resolver.environment = Environment.inheritUpdating(overrides)
 	print(outcomeOf(resolver))
@@ -882,6 +908,8 @@ read from `本日.txt` (`InputSource.file`) and its standard output written to `
 (`OutputDestination.file`), and the child copies one to the other. PowerShell then finds both names on
 disk, and `ping` in `日本.txt`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -897,7 +925,7 @@ function powershellConfiguration(script String) returns Configuration
 	argv.push("-NonInteractive")
 	argv.push("-Command")
 	argv.push(script)
-	let config = Configuration.create(Executable.name("powershell"))
+	let config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	return config
 end 'powershellConfiguration'
@@ -956,6 +984,8 @@ read from `日本\in.txt` and a standard output written to `日本\out.txt` both
 stream can open: the spawn fails as `spawnFailed`, carrying the access-denied code (5) Windows answers
 for a directory opened as a file, and launches nothing.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -971,7 +1001,7 @@ function powershellConfiguration(script String) returns Configuration
 	argv.push("-NonInteractive")
 	argv.push("-Command")
 	argv.push(script)
-	let config = Configuration.create(Executable.name("powershell"))
+	let config = Configuration.create(Executable.name("powershell"), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	return config
 end 'powershellConfiguration'
@@ -1028,6 +1058,8 @@ PowerShell publishes a named section `maxon-wide-日本` through .NET's `MemoryM
 its first word and starts the program. `SharedSegment.create` under the UTF-8 name adopts that section:
 it reads the 42 and writes 7 into the second word, which PowerShell reads back once the program exits.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function printLines(text String)
 	for line in text.split("\n") 'each'
 		let trimmed = line.trim()
@@ -1044,7 +1076,7 @@ function powershell(script String) returns String
 	argv.push("-Command")
 	argv.push(script)
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout
 		if not result.succeeded() 'failed'
 			outcome.append("powershell exit {result.exitCode()}: {result.stderr}\n")

@@ -22,6 +22,8 @@ nothing; a record is handed to the handler without waiting, and a panic or the p
 The program runs itself as a child whose only statement is `Log.info("test")`, and checks the SHAPE of the
 child's stderr: the timestamp varies, so each digit is read as a digit and every other byte is pinned.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child() returns ExitCode
 	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 	Log.info("test")
@@ -48,7 +50,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let argv = StringArray.create(0)
 	argv.push("child")
-	let config = Configuration.create(Executable.path(me))
+	let config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 3
 	if not run.succeeded() 'childFailed'
@@ -675,6 +677,8 @@ The child logs three records, then `Log.error`, then returns a failing exit code
 handler write what was handed to it, so all four lines reach the child's stderr and the child's exit code is
 the one it returned.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child() returns ExitCode
 	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 	Log.info("one")
@@ -694,7 +698,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let argv = StringArray.create(0)
 	argv.push("child")
-	let config = Configuration.create(Executable.path(me))
+	let config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 3
 	if run.exitCode() != 5 'wrongExit'
@@ -729,6 +733,8 @@ ok
 The child logs three records, then `Log.error`, then panics. The panic first lets the handler write what was
 handed to it, and the handler's mailbox is FIFO, so all four lines precede the panic on the child's stderr.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child()
 	// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
 	Log.info("one")
@@ -749,7 +755,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let argv = StringArray.create(0)
 	argv.push("child")
-	let config = Configuration.create(Executable.path(me))
+	let config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 3
 	let expected = [" level=INFO msg=one", " level=INFO msg=two", " level=INFO msg=three", " level=ERROR msg=boom"]

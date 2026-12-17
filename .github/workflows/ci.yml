@@ -4,7 +4,7 @@
 # each step it leaves out); the row with `cross-built-compiler` has no seed, and runs natively the lanes of a compiler that another job
 # cross-built (docs/COMPILER.md, "Continuous integration"). Every job's tools/gate.ps1 or tools/gate.sh fetches the seed that
 # tools/scripts/seed-tag pins from its public URL (tools/scripts/fetch-seed.ps1, tools/scripts/fetch-seed.sh) into .bootstrap/ before
-# it builds anything. The job `fresh-clone` is the one flow a developer follows, with nothing but the latest release installed.
+# it builds anything. The job `fresh-clone` is the one flow a developer follows, with nothing but the release that tools/scripts/release-tag names installed.
 #
 # Every gate job has one cap, the `cap=` line of the job `lanes`: it is each job's timeout-minutes and the `--cap-minutes` of its gate,
 # which names the part that passes three quarters of it (docs/COMPILER.md, "Continuous integration").
@@ -220,7 +220,8 @@ jobs:
       - *gate-windows
       - *windows-crash-dumps-upload
 
-  # What a developer does with a clone: the latest release is installed, the repository is cloned (with no git setting of the job's
+  # What a developer does with a clone: the release that tools/scripts/release-tag names (the one the gate compiles maxon.maxtasks
+  # with, which a release cut moves) is installed, the repository is cloned (with no git setting of the job's
   # own), and `maxon run build` at its root builds the compiler. The environment holds what a developer's has and no more: the
   # system's own tools and git (no bash on Windows), no token, and a `gh` that fails where the system has one.
   fresh-clone:
@@ -232,14 +233,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - name: Install the latest release
+      - name: Install the release that tools/scripts/release-tag names
         if: runner.os != 'Windows'
-        run: MAXON_INSTALL="$RUNNER_TEMP/maxon-release" sh website/public/install.sh --no-modify-path --no-claude-plugin
-      - name: Install the latest release (Windows)
+        run: MAXON_INSTALL="$RUNNER_TEMP/maxon-release" sh website/public/install.sh --version "$(tr -d '[:space:]' < tools/scripts/release-tag)" --no-modify-path --no-claude-plugin
+      - name: Install the release that tools/scripts/release-tag names (Windows)
         if: runner.os == 'Windows'
         run: |
           $env:MAXON_INSTALL = Join-Path $env:RUNNER_TEMP 'maxon-release'
-          & .\website\public\install.ps1 -NoPathUpdate -NoClaudePlugin
+          $tag = (Get-Content tools\scripts\release-tag -Raw).Trim()
+          & .\website\public\install.ps1 -Version $tag -NoPathUpdate -NoClaudePlugin
           if (-not (Test-Path (Join-Path $env:MAXON_INSTALL 'bin\maxon.exe'))) { throw 'the release was not installed' }
       - name: maxon run build, then a program with the compiler it built
         if: runner.os != 'Windows'

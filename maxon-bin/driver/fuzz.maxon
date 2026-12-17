@@ -765,12 +765,21 @@ function workerArguments(options FuzzOptions, first Count, count Count) returns 
 	return args
 end 'workerArguments'
 
+// fuzzSeedDeadlineMs is how long a worker is given for each seed of its chunk: a backstop against a worker that hangs, far above
+// what a seed takes. the shard runner bounds a shard's run at twice this for each seed, so that this bound fires first.
+let fuzzSeedDeadlineMs = 60000 as Count
+
 // runChunk has a worker run the seeds from first, count of them, and adds what it found to the tally. A worker that dies has met an
 // internal compiler error in the program of its last marker: that program is a failure, and the seeds before it and after it are run
 // by other workers. It says whether it could go on.
 function runChunk(options FuzzOptions, compiler FilePath, first Count, count Count, mutates tally FuzzTally) returns bool
 	if count == 0 then return true
-	let result = try Subprocess.run(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count)) otherwise panic("fuzz: cannot start a worker")
+	#if bootstrap(true)
+		let result = try Subprocess.run(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count)) otherwise panic("fuzz: cannot start a worker")
+	#else
+		let chunkDeadlineMs = try (count * fuzzSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzz: a chunk of {count} seeds has no deadline")
+		let result = try Subprocess.run(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count), deadline: chunkDeadlineMs) otherwise panic("fuzz: cannot start a worker")
+	#endif
 	var counted = false
 	var started = false
 	var current = 0 as Count

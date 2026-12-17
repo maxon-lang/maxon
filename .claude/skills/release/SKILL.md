@@ -226,6 +226,25 @@ shipped.
 merge keeps the tag an ancestor of `main`; rebased copies would reappear in the next release's
 `--commits-since`.
 
+## 6b · Move `maxon.maxtasks` and its pin, when the release changed an API it calls
+
+⛔ **`maxon.maxtasks` IS COMPILED BY THE INSTALLED RELEASE THAT `tools/scripts/release-tag` NAMES, NEVER BY THE TREE'S
+COMPILER** (`docs/COMPILER.md`, "Use", where `maxon run build` is described; `maxon-bin/AGENTS.md`, "Building and testing"). The gate's steps `driver files` and `driver tasks` and CI's job
+`fresh-clone` all read that one pin. So a release that changes an API the file calls — a process call, a library function, a
+language form it spells — breaks the file for every reader of the pin the moment the pin moves, and for a developer's
+latest release at once. Read the release notes' `### Breaking changes` and `### Removed` against what `maxon.maxtasks` calls
+(`git diff <previous tag>..vX.Y.Z -- stdlib/ runtime/` for the library it names). When one of them is an API the file uses, and
+only then:
+
+1. Rewrite the file in the new spelling, which the release compiles and the previous one does not.
+2. Write `vX.Y.Z` to `tools/scripts/release-tag`, in the same commit.
+3. `./tools/gate.sh check --focused` passes: it fetches the release, compiles the file by it in `driver files` and runs every
+   task in `driver tasks`.
+
+⚠ **THIS IS A COMMIT ON `main` AFTER A CLEAN POSTFLIGHT, NOT A COMMIT ON THE RELEASE BRANCH.** The pin names a release the
+gate downloads, and the release exists only once the tag has published it; on the branch the pin would name nothing and
+`release.yml`'s `ci` job would fail the commit. A release that changed no API the file calls leaves both as they are.
+
 ## 7 · The seed does not move with a release
 
 The seed is the `seed-*` pre-release that `tools/scripts/seed-tag` pins, frozen and independent of releases:

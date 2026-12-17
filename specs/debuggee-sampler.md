@@ -489,7 +489,7 @@ function main() returns ExitCode
 		held(stopped) then print("held {stopped.registers.programCounter != 0} {stackReads(sampled, held: stopped)}\n")
 	end 'result'
 	sampled.close()
-	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
 	child.release()
 	return 0
 end 'main'
@@ -587,7 +587,7 @@ function main() returns ExitCode
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let bytes = readAndDrop(pid)
-	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
 	child.release()
 	if not bytes.isSome() then return 5
 	let read = bytes.unwrap()
@@ -666,7 +666,7 @@ function holdEveryThreadAndDrop(pid Pid) returns bool
 end 'holdEveryThreadAndDrop'
 
 function endedOnItsOwn(child StreamingSubprocess) returns bool
-	let code = try child.wait(MxWaitDeadline.within(resumeBoundMs)) otherwise return false
+	let code = try child.wait(WaitDeadline.within(resumeBoundMs as WaitDeadlineMs)) otherwise return false
 	return code == 0
 end 'endedOnItsOwn'
 ```
@@ -715,7 +715,7 @@ function main() returns ExitCode
 	try child.writeStdinLine("go") otherwise return 5
 	let unreadable = heldUntilGone(sampled, threads: threads)
 	sampled.close()
-	_ = try child.wait(MxWaitDeadline.within(GoneDeadlineMs)) otherwise 0
+	_ = try child.wait(WaitDeadline.within(GoneDeadlineMs as WaitDeadlineMs)) otherwise 0
 	child.release()
 	print("threads {threads.count() > 0}, unreadable holds {unreadable}\n")
 	return 0
@@ -892,7 +892,7 @@ function main() returns ExitCode
 	let status = seizeAndDrop(pid)
 	print("traced after the drop {isTraced(pid)}\n")
 	print("pin depth after the drop {Scheduler.pinDepth()}\n")
-	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
 	child.release()
 	return status
 end 'main'
@@ -942,6 +942,8 @@ which thread of which process it could not detach, once. The program runs the sa
 line can be pinned exactly.
 
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let arguments = CommandLine.args()
 	if arguments.count() > 2 'asTheSampler'
@@ -964,7 +966,7 @@ function main() returns ExitCode
 	let samplerArguments = StringArray.create(0)
 	samplerArguments.push("sampler")
 	samplerArguments.push("{pid}")
-	let sampler = try MxSubprocess.run(Executable.path(me), arguments: samplerArguments) otherwise return 4
+	let sampler = try MxSubprocess.run(Executable.path(me), arguments: samplerArguments, deadline: childRunDeadlineMs) otherwise return 4
 	print("stderr is the one line {sampler.stderr == "sampler: thread {pid} of process {pid} could not be detached within 10000 ms, so the process was killed rather than left stopped\n"}\n")
 	let code = try target.wait() otherwise return 8
 	print("ended {code}\n")
@@ -1223,7 +1225,7 @@ function holdTheFirstThreadAndDrop(pid DebuggeeProcessId) returns bool
 end 'holdTheFirstThreadAndDrop'
 
 function endedOnItsOwn(child StreamingSubprocess) returns bool
-	let code = try child.wait(MxWaitDeadline.within(resumeBoundMs)) otherwise return false
+	let code = try child.wait(WaitDeadline.within(resumeBoundMs as WaitDeadlineMs)) otherwise return false
 	return code == 0
 end 'endedOnItsOwn'
 ```
@@ -1283,7 +1285,7 @@ function main() returns ExitCode
 	print("{report}\n")
 	port.close()
 	pin.release()
-	let code = try child.wait(MxWaitDeadline.within(ChildEndBoundMs)) otherwise 'unended'
+	let code = try child.wait(WaitDeadline.within(ChildEndBoundMs as WaitDeadlineMs)) otherwise 'unended'
 		child.release()
 		return 5
 	end 'unended'
@@ -1412,7 +1414,7 @@ function main() returns ExitCode
 	print("exited with {exitAfter(port)}\n")
 	port.close()
 	pin.release()
-	let code = try child.wait(MxWaitDeadline.within(ChildEndBoundMs)) otherwise 'unended'
+	let code = try child.wait(WaitDeadline.within(ChildEndBoundMs as WaitDeadlineMs)) otherwise 'unended'
 		child.release()
 		return 5
 	end 'unended'
@@ -1677,7 +1679,7 @@ function acrossTheDetach(port DebugPort, thread DebugHandle, pid DebuggeeProcess
 end 'acrossTheDetach'
 
 function endedOnItsOwn(child StreamingSubprocess) returns bool
-	let code = try child.wait(MxWaitDeadline.within(ResumeBoundMs)) otherwise return false
+	let code = try child.wait(WaitDeadline.within(ResumeBoundMs as WaitDeadlineMs)) otherwise return false
 	return code == 0
 end 'endedOnItsOwn'
 ```
@@ -1736,7 +1738,7 @@ function main() returns ExitCode
 end 'main'
 
 function endedOnItsOwn(child StreamingSubprocess) returns bool
-	let code = try child.wait(MxWaitDeadline.within(ResumeBoundMs)) otherwise return false
+	let code = try child.wait(WaitDeadline.within(ResumeBoundMs as WaitDeadlineMs)) otherwise return false
 	return code == 0
 end 'endedOnItsOwn'
 ```
@@ -1809,7 +1811,7 @@ function main() returns ExitCode
 	let pid = try child.processId() otherwise return 3
 	let status = openAndDrop(pid)
 	print("caller pin depth {Scheduler.pinDepth()}\n")
-	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
 	child.release()
 	return status
 end 'main'
@@ -1849,7 +1851,7 @@ function main() returns ExitCode
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let status = releaseAndDrop(pid)
-	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
 	child.release()
 	return status
 end 'main'
@@ -1891,7 +1893,7 @@ function main() returns ExitCode
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let status = closeAndDrop(pid)
-	_ = try child.wait(MxWaitDeadline.within(1)) otherwise 0
+	_ = try child.wait(WaitDeadline.within(1)) otherwise 0
 	child.release()
 	return status
 end 'main'

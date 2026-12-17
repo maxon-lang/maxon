@@ -118,7 +118,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -264,7 +265,7 @@ function drainLines(lines StringArray, reader ChildOutputReader)
 end 'drainLines'
 
 function finish(server OpensslServer) returns String
-	let code = try server.child.wait(MxWaitDeadline.within(probeTimeoutMs)) otherwise (error) 'stuck'
+	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
 	let lines = StringArray.create(0)
@@ -445,7 +446,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -591,7 +593,7 @@ function drainLines(lines StringArray, reader ChildOutputReader)
 end 'drainLines'
 
 function finish(server OpensslServer) returns String
-	let code = try server.child.wait(MxWaitDeadline.within(probeTimeoutMs)) otherwise (error) 'stuck'
+	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
 	let lines = StringArray.create(0)
@@ -785,7 +787,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -937,7 +940,7 @@ function drainLines(lines StringArray, reader ChildOutputReader)
 end 'drainLines'
 
 function finish(server OpensslServer) returns String
-	let code = try server.child.wait(MxWaitDeadline.within(probeTimeoutMs)) otherwise (error) 'stuck'
+	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
 	let lines = StringArray.create(0)
@@ -1118,7 +1121,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1264,7 +1268,7 @@ function drainLines(lines StringArray, reader ChildOutputReader)
 end 'drainLines'
 
 function finish(server OpensslServer) returns String
-	let code = try server.child.wait(MxWaitDeadline.within(probeTimeoutMs)) otherwise (error) 'stuck'
+	let code = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise (error) 'stuck'
 		return "wait: {error.displayReason()}"
 	end 'stuck'
 	let lines = StringArray.create(0)
@@ -1451,7 +1455,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1612,6 +1617,7 @@ function clientFault(error MxSubprocessError) returns String
 		timeout(_, stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		treeNotEnded(_, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		outputHeld(_, _, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		executableNotFound or
 		spawnFailed or
 		busy or
@@ -1626,10 +1632,9 @@ function attemptClient(directory String, port NetworkPort, options StringArray, 
 	for option in options 'eachOption'
 		arguments.push(option.clone())
 	end 'eachOption'
-	var configuration = Configuration.create(opensslExecutable())
+	var configuration = Configuration.create(opensslExecutable(), deadline: timeoutMs)
 	configuration.arguments = arguments
 	configuration.standardInput = InputSource.none
-	configuration.deadline = MxWaitDeadline.within(timeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
 		return ClientOutcome.observed("s_client: {clientFault(error)}")
 	end 'failed'
@@ -1767,7 +1772,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -1928,6 +1934,7 @@ function clientFault(error MxSubprocessError) returns String
 		timeout(_, stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		treeNotEnded(_, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		outputHeld(_, _, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		executableNotFound or
 		spawnFailed or
 		busy or
@@ -1942,10 +1949,9 @@ function attemptClient(directory String, port NetworkPort, options StringArray, 
 	for option in options 'eachOption'
 		arguments.push(option.clone())
 	end 'eachOption'
-	var configuration = Configuration.create(opensslExecutable())
+	var configuration = Configuration.create(opensslExecutable(), deadline: timeoutMs)
 	configuration.arguments = arguments
 	configuration.standardInput = InputSource.none
-	configuration.deadline = MxWaitDeadline.within(timeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
 		return ClientOutcome.observed("s_client: {clientFault(error)}")
 	end 'failed'
@@ -2096,7 +2102,8 @@ function readFault(error StreamError) returns String
 		secure(reason) gives describe(reason)
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'readFault'
 
@@ -2257,6 +2264,7 @@ function clientFault(error MxSubprocessError) returns String
 		timeout(_, stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		treeNotEnded(_, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		statusLost(stdout, stderr) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
+		outputHeld(_, _, stdout, stderr, _) gives "{reason}; stdout [{stdout}] stderr [{stderr}]"
 		executableNotFound or
 		spawnFailed or
 		busy or
@@ -2271,10 +2279,9 @@ function attemptClient(directory String, port NetworkPort, options StringArray, 
 	for option in options 'eachOption'
 		arguments.push(option.clone())
 	end 'eachOption'
-	var configuration = Configuration.create(opensslExecutable())
+	var configuration = Configuration.create(opensslExecutable(), deadline: timeoutMs)
 	configuration.arguments = arguments
 	configuration.standardInput = InputSource.none
-	configuration.deadline = MxWaitDeadline.within(timeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
 		return ClientOutcome.observed("s_client: {clientFault(error)}")
 	end 'failed'
@@ -2573,7 +2580,7 @@ function drainLines(lines StringArray, reader ChildOutputReader)
 end 'drainLines'
 
 function sentCloseNotify(server OpensslServer) returns bool throws InteropError
-	_ = try server.child.wait(MxWaitDeadline.within(probeTimeoutMs)) otherwise throw InteropError.timedOut
+	_ = try server.child.wait(WaitDeadline.within(probeTimeoutMs as WaitDeadlineMs)) otherwise throw InteropError.timedOut
 	let lines = StringArray.create(0)
 	drainLines(lines, reader: server.output)
 	server.child.release()
@@ -2902,10 +2909,9 @@ function attemptClient(directory String, port NetworkPort, request String, optio
 	for option in options 'eachOption'
 		arguments.push(option)
 	end 'eachOption'
-	let configuration = Configuration.create(opensslExecutable())
+	let configuration = Configuration.create(opensslExecutable(), deadline: probeTimeoutMs)
 	configuration.arguments = arguments
 	configuration.standardInput = InputSource.bytes(request)
-	configuration.deadline = MxWaitDeadline.within(probeTimeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
 		return ClientOutcome.observed("s_client: {error.displayReason()}")
 	end 'failed'

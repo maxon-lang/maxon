@@ -811,7 +811,7 @@ end 'isRequested'
 // input none, its standard output dropped and its standard error retained up to capturedErrorLimit, so that nothing is
 // written to or read from the compiler's own streams, and ended by ending the program once stop is.
 export union ProgramStreams
-	forwarded(input InputSource)
+	forwarded(input ProgramInput)
 	captured(stop StopRequest.handle)
 
 	function forwardsOutput() returns bool
@@ -841,22 +841,67 @@ export function runProgram(path String, arguments StringArray, overrides EnvMap,
 	end 'streams'
 end 'runProgram'
 
-function forwardedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input InputSource, speaker String) returns ProgramExit
-	var config = Configuration.create(Executable.path(program.clone()))
-	config.arguments = arguments.clone()
-	config.environment = environment
-	config.workingDirectory = directory
-	config.standardInput = input.clone()
-	config.standardOutput = OutputDestination.inherit
-	config.standardError = OutputDestination.inherit
-	let ran = try config.run() otherwise (e) 'unspawnable'
+function forwardedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input ProgramInput, speaker String) returns ProgramExit
+	var child = try spawnForwarded(program, arguments: arguments, environment: environment, directory: directory, input: input) otherwise (e) 'unspawnable'
 		return ProgramExit.refused(unrunnable(path, reason: e.displayReason(), speaker: speaker))
 	end 'unspawnable'
-	return match ran.status 'status'
+	_ = try child.wait() otherwise (e) 'unwaited'
+		child.release()
+		return ProgramExit.refused(Refusal.saying("{speaker}: {path} could not be waited for ({e.displayReason()})\n"))
+	end 'unwaited'
+	let termination = child.pollTermination()
+	child.release()
+	return match termination 'termination'
+		ended(status) gives exitOfForwarded(status, path: path, speaker: speaker)
+		running or
+		reapedElsewhere panic("projectfile: a program that was waited for has not ended")
+	end 'termination'
+end 'forwardedRun'
+
+function exitOfForwarded(status TerminationStatus, path String, speaker String) returns ProgramExit
+	return match status 'status'
 		exited(code) gives ProgramExit.exited(ast.exitCodeOf(code as Count), retained: "")
 		signalled(signal) gives ProgramExit.refused(Refusal.saying("{speaker}: {path} was killed by signal {signal}\n"))
 	end 'status'
-end 'forwardedRun'
+end 'exitOfForwarded'
+
+// ProgramInput is what a program the compiler runs reads from its standard input: nothing, the compiler's own, or text the compiler
+// writes to it.
+export union ProgramInput
+	none
+	inherit
+	text(text String)
+
+	function streaming() returns StreamingInput
+		return match self 'input'
+			none gives StreamingInput.none
+			inherit gives StreamingInput.inherit
+			text(_) gives StreamingInput.pipe
+		end 'input'
+	end 'streaming'
+end 'ProgramInput'
+
+// spawnForwarded starts the program as a process handle, which no deadline bounds: its standard output and error are the compiler's
+// own and its standard input is input, which a text input is written to and closed after. The caller waits for it and releases it.
+export function spawnForwarded(program FilePath, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input ProgramInput) returns StreamingSubprocess throws MxSubprocessError
+	let child = try StreamingSubprocess.spawnTraceable(Executable.path(program.clone()), arguments: arguments.clone(), workingDirectory: directory, environment: environment, traced: false, standardInput: input.streaming(), standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit)
+	match input 'input'
+		text(text) then feedAndClose(child, text: text)
+		none or
+		inherit then break
+	end 'input'
+	return child
+end 'spawnForwarded'
+
+// feedAndClose writes text to the child's standard input and closes it. A child that ends without reading all of it breaks the
+// pipe, which its exit status reports.
+function feedAndClose(child StreamingSubprocess, text String)
+	try child.writeStdin(text) otherwise 'broken'
+		child.closeStdin()
+		return
+	end 'broken'
+	child.closeStdin()
+end 'feedAndClose'
 
 function unrunnable(path String, reason String, speaker String) returns Refusal
 	return Refusal.saying("{speaker}: could not run {path} ({reason})\n")
@@ -926,17 +971,32 @@ end 'stoppedRefusal'
 // unwaitedRefusal is the refusal of a captured run whose wait threw: the stop, which its RunEnd reports as a deadline, where the stop
 // ended it, and a wait that failed otherwise.
 function unwaitedRefusal(failure MxSubprocessError, path String, speaker String, state CapturedState) returns Refusal
-	return match failure 'failure'
-		timeout gives stoppedRefusal(path, unended: state.unendedText(), speaker: speaker, retained: state.retained)
-		treeNotEnded(_, _, _, osError) gives stoppedRefusal(path, unended: "{speaker}: {path} outlived its stop (os error {osError})\n", speaker: speaker, retained: state.retained)
-		statusLost or
-		ioFailed or
-		executableNotFound or
-		spawnFailed or
-		busy or
-		detachRefused or
-		inputTooLarge gives Refusal.make("{speaker}: {path} could not be waited for ({failure.displayReason()})\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained.clone())
-	end 'failure'
+	#if bootstrap(true)
+		return match failure 'failure'
+			timeout gives stoppedRefusal(path, unended: state.unendedText(), speaker: speaker, retained: state.retained)
+			treeNotEnded(_, _, _, osError) gives stoppedRefusal(path, unended: "{speaker}: {path} outlived its stop (os error {osError})\n", speaker: speaker, retained: state.retained)
+			statusLost or
+			ioFailed or
+			executableNotFound or
+			spawnFailed or
+			busy or
+			detachRefused or
+			inputTooLarge gives Refusal.make("{speaker}: {path} could not be waited for ({failure.displayReason()})\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained.clone())
+		end 'failure'
+	#else
+		return match failure 'failure'
+			timeout gives stoppedRefusal(path, unended: state.unendedText(), speaker: speaker, retained: state.retained)
+			treeNotEnded(_, _, _, osError) gives stoppedRefusal(path, unended: "{speaker}: {path} outlived its stop (os error {osError})\n", speaker: speaker, retained: state.retained)
+			statusLost or
+			outputHeld or
+			ioFailed or
+			executableNotFound or
+			spawnFailed or
+			busy or
+			detachRefused or
+			inputTooLarge gives Refusal.make("{speaker}: {path} could not be waited for ({failure.displayReason()})\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained.clone())
+		end 'failure'
+	#endif
 end 'unwaitedRefusal'
 
 // CapturedState is where a captured run stands: how many of its streams ended, what was retained of them, and where its stop
@@ -1016,7 +1076,7 @@ end 'stopAsked'
 // forwarded runs the program at path with the arguments as though it had been started by name, as maxon's `execute` runs one:
 // the compiler's environment, working directory, output and error are its own, its standard input is input, and its exit code
 // is the compiler's.
-export function forwarded(path String, arguments StringArray, consumes input InputSource) returns ProgramExit
+export function forwarded(path String, arguments StringArray, consumes input ProgramInput) returns ProgramExit
 	return runProgram(path, arguments: arguments, overrides: EnvMap.create(), directory: WorkingDirectory.inherit, streams: ProgramStreams.forwarded(input), speaker: forwardSpeaker)
 end 'forwarded'
 
@@ -1030,7 +1090,7 @@ let secondStageValue = "1"
 // program runs with this compiler's own arguments, as maxon's repeatedWithOutput does, unless this host cannot run it or this
 // build is already the second stage, each of which ends the build as though such a run exited 0. The program's standard input
 // is input.
-export function repeatedWithOutput(written String, target ast.Target, consumes input InputSource) returns ProgramExit
+export function repeatedWithOutput(written String, target ast.Target, consumes input ProgramInput) returns ProgramExit
 	let host = ast.Target.host()
 	if target.name() != host.name() 'cannotRunHere'
 		print("Not repeating this build with the program it wrote: {written} is built for {target.name()}, and this host is {host.name()}.\n")

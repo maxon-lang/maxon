@@ -100,7 +100,7 @@ function main() returns ExitCode
 	let other = try ProcessIdentity.fromString("{identity.pid}@{later}") otherwise panic("the other start's text was refused")
 	let opened = try other.open() otherwise (e) 'unopened'
 		let ended = try other.hasEnded() otherwise panic("the end of the other start could not be asked")
-		let waited = try other.waitExit(WaitDeadline.within(0)) otherwise panic("the wait for the other start failed")
+		let waited = try other.waitExit(WaitDeadline.within(1)) otherwise panic("the wait for the other start failed")
 		let waitEnded = match waited 'waited'
 			ended(_) gives true
 			stillRunning gives false
@@ -127,18 +127,20 @@ The program runs itself as a child that detaches a sleeper, prints the identity 
 of the handle and exits, leaving the sleeper running. The program reads the identity: the sleeper runs; the program
 opens it by the identity, kills it through that handle, and the identity answers that it has ended.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 let AnnouncerMode = "announcer"
 
 function announceSleeper() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
 		config.arguments.push("-n")
 		config.arguments.push("120")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2), deadline: childRunDeadlineMs)
 		config.arguments.push("120")
 	#endif
 	let sleeper = try config.runDetached() otherwise return 3
@@ -152,7 +154,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push(AnnouncerMode)
-	let child = try MxSubprocess.run(Executable.path(me), arguments: argv) otherwise return 3
+	let child = try MxSubprocess.run(Executable.path(me), arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
 	let identity = try ProcessIdentity.fromString(child.stdout.trim()) otherwise panic("the child printed no identity: {child.stdout}")
 	let running = not (try identity.hasEnded() otherwise panic("the end of the sleeper could not be asked"))
 	let sleeper = try identity.open() otherwise (e) 'unopened'
@@ -183,7 +185,9 @@ A detached child ends at once and is reaped (on Windows, let go of by every hand
 listing confirms: the child's id is listed no more, or is another process's. The handle its detach gave still answers
 that it has ended, and so does its identity.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 let ReapPollMs = 10
 
@@ -205,12 +209,12 @@ end 'reapedFrom'
 
 function main() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("cmd"))
+		var config = Configuration.create(Executable.name("cmd"), deadline: childRunDeadlineMs)
 		config.arguments.push("/c")
 		config.arguments.push("exit")
 		config.arguments.push("0")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), deadline: childRunDeadlineMs)
 		config.arguments.push("-c")
 		config.arguments.push("exit 0")
 	#endif

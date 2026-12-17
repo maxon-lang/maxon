@@ -272,7 +272,7 @@ access and removes what it made. Whether a denial binds is the host's to say: a 
 a directory whatever its ACL says, so `Directory.list` must answer what the host's lister answered, and a denial that
 does not bind must be one the process's own token (the backup or restore privilege on Windows, uid 0 elsewhere) explains.
 ```maxon
-let toolTimeoutMs = 30000
+let toolTimeoutMs = 30000 as WaitDeadlineMs
 
 let directoryName = "directory-unreadable-listed"
 
@@ -283,7 +283,7 @@ let directoryName = "directory-unreadable-listed"
 #endif
 
 function runTool(tool String, arguments StringArray) returns bool
-	let result = try MxSubprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise return false
+	let result = try MxSubprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: toolTimeoutMs) otherwise return false
 	return result.succeeded()
 end 'runTool'
 
@@ -293,11 +293,11 @@ function hostRefusesListing(directory FilePath) returns bool
 		arguments.push("-NoProfile")
 		arguments.push("-Command")
 		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory.path}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
-		let result = try MxSubprocess.run(Executable.name("powershell"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's lister did not run")
+		let result = try MxSubprocess.run(Executable.name("powershell"), arguments: arguments, deadline: toolTimeoutMs) otherwise panic("the host's lister did not run")
 	#else
 		arguments.push("-r")
 		arguments.push("{directory.path}")
-		let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's lister did not run")
+		let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: toolTimeoutMs) otherwise panic("the host's lister did not run")
 	#endif
 	if result.succeeded() 'listable'
 		return false
@@ -315,11 +315,11 @@ function tokenBypassesDenial() returns bool
 		arguments.push("/fo")
 		arguments.push("csv")
 		arguments.push("/nh")
-		let result = try MxSubprocess.run(Executable.name("whoami"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		let result = try MxSubprocess.run(Executable.name("whoami"), arguments: arguments, deadline: toolTimeoutMs) otherwise panic("the host's privilege report did not run")
 		return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
 	#else
 		arguments.push("-u")
-		let result = try MxSubprocess.run(Executable.name("id"), arguments: arguments, deadline: MxWaitDeadline.within(toolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		let result = try MxSubprocess.run(Executable.name("id"), arguments: arguments, deadline: toolTimeoutMs) otherwise panic("the host's privilege report did not run")
 		return result.succeeded() and result.stdout.trim() == "0"
 	#endif
 end 'tokenBypassesDenial'
@@ -580,14 +580,14 @@ end 'main'
 A symbolic link whose target is gone is still an entry at its path, so `Directory.delete` of it is `deleteFailed`
 and the link stays: nothing resolves through it, and only a lookup that does not follow links finds it.
 ```maxon
-let linkToolTimeoutMs = 30000
+let linkToolTimeoutMs = 30000 as WaitDeadlineMs
 
 function plantLink(link FilePath, target FilePath) returns bool
 	var arguments = StringArray.create(0)
 	arguments.push("-s")
 	arguments.push("{target.path}")
 	arguments.push("{link.path}")
-	let result = try MxSubprocess.run(Executable.name("ln"), arguments: arguments, deadline: MxWaitDeadline.within(linkToolTimeoutMs)) otherwise return false
+	let result = try MxSubprocess.run(Executable.name("ln"), arguments: arguments, deadline: linkToolTimeoutMs) otherwise return false
 	return result.succeeded()
 end 'plantLink'
 
@@ -630,13 +630,13 @@ folds case, a spelling of an existing file in other letters names that file, so 
 `deleteFailed` and the file stays. On a volume that does not fold case the spelling names nothing, and the
 answer is `notFound`.
 ```maxon
-let testToolTimeoutMs = 30000
+let testToolTimeoutMs = 30000 as WaitDeadlineMs
 
 function hostFindsAnEntryAt(path FilePath) returns bool
 	var arguments = StringArray.create(0)
 	arguments.push("-e")
 	arguments.push("{path.path}")
-	let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(testToolTimeoutMs)) otherwise panic("the host's existence test could not run")
+	let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: testToolTimeoutMs) otherwise panic("the host's existence test could not run")
 	if result.succeeded() 'found'
 		return true
 	end 'found'
@@ -846,7 +846,7 @@ end 'main'
 A directory link inside the tree is removed as an entry. The directory it points at, and what that holds, is
 never entered. The link is a junction on Windows and a symbolic link elsewhere.
 ```maxon
-let linkToolTimeoutMs = 30000
+let linkToolTimeoutMs = 30000 as WaitDeadlineMs
 
 function plantDirectoryLink(link FilePath, target FilePath) returns bool
 	var arguments = StringArray.create(0)
@@ -863,7 +863,7 @@ function plantDirectoryLink(link FilePath, target FilePath) returns bool
 		arguments.push("{link.path}")
 		let tool = "ln"
 	#endif
-	let result = try MxSubprocess.run(Executable.name(tool), arguments: arguments, deadline: MxWaitDeadline.within(linkToolTimeoutMs)) otherwise return false
+	let result = try MxSubprocess.run(Executable.name(tool), arguments: arguments, deadline: linkToolTimeoutMs) otherwise return false
 	return result.succeeded()
 end 'plantDirectoryLink'
 
@@ -906,7 +906,7 @@ and removes a directory whatever its ACL says, so `removeTree` must report exact
 denial that does not bind must be one the process's own token (the backup or restore privilege on Windows, uid 0
 elsewhere) explains.
 ```maxon
-let accessToolTimeoutMs = 30000
+let accessToolTimeoutMs = 30000 as WaitDeadlineMs
 
 #if os(Windows)
 	let listerRefusedExit = 5
@@ -915,7 +915,7 @@ let accessToolTimeoutMs = 30000
 #endif
 
 function runAccessTool(tool String, arguments StringArray) returns bool
-	let result = try MxSubprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise return false
+	let result = try MxSubprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: accessToolTimeoutMs) otherwise return false
 	return result.succeeded()
 end 'runAccessTool'
 
@@ -925,11 +925,11 @@ function hostRefusesListing(directory FilePath) returns bool
 		arguments.push("-NoProfile")
 		arguments.push("-Command")
 		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory.path}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
-		let result = try MxSubprocess.run(Executable.name("powershell"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
+		let result = try MxSubprocess.run(Executable.name("powershell"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's lister did not run")
 	#else
 		arguments.push("-r")
 		arguments.push("{directory.path}")
-		let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
+		let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's lister did not run")
 	#endif
 	if result.succeeded() 'listable'
 		return false
@@ -947,11 +947,11 @@ function tokenBypassesDenial() returns bool
 		arguments.push("/fo")
 		arguments.push("csv")
 		arguments.push("/nh")
-		let result = try MxSubprocess.run(Executable.name("whoami"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		let result = try MxSubprocess.run(Executable.name("whoami"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's privilege report did not run")
 		return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
 	#else
 		arguments.push("-u")
-		let result = try MxSubprocess.run(Executable.name("id"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		let result = try MxSubprocess.run(Executable.name("id"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's privilege report did not run")
 		return result.succeeded() and result.stdout.trim() == "0"
 	#endif
 end 'tokenBypassesDenial'
@@ -1041,7 +1041,7 @@ it. It denies itself the listing as `remove-tree-reports-what-it-cannot-remove` 
 whether the denial binds this process, then restores access and removes what it made; a denial that does not bind
 must be one the process's own token explains.
 ```maxon
-let accessToolTimeoutMs = 30000
+let accessToolTimeoutMs = 30000 as WaitDeadlineMs
 
 let waitForBusyMs = 60000
 
@@ -1052,7 +1052,7 @@ let waitForBusyMs = 60000
 #endif
 
 function runAccessTool(tool String, arguments StringArray) returns bool
-	let result = try MxSubprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise return false
+	let result = try MxSubprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: accessToolTimeoutMs) otherwise return false
 	return result.succeeded()
 end 'runAccessTool'
 
@@ -1062,11 +1062,11 @@ function hostRefusesListing(directory FilePath) returns bool
 		arguments.push("-NoProfile")
 		arguments.push("-Command")
 		arguments.push("try \{ [void][System.IO.Directory]::GetFileSystemEntries('{directory.path}'); exit 0 \} catch [System.UnauthorizedAccessException] \{ exit {listerRefusedExit} \}")
-		let result = try MxSubprocess.run(Executable.name("powershell"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
+		let result = try MxSubprocess.run(Executable.name("powershell"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's lister did not run")
 	#else
 		arguments.push("-r")
 		arguments.push("{directory.path}")
-		let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's lister did not run")
+		let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's lister did not run")
 	#endif
 	if result.succeeded() 'listable'
 		return false
@@ -1084,11 +1084,11 @@ function tokenBypassesDenial() returns bool
 		arguments.push("/fo")
 		arguments.push("csv")
 		arguments.push("/nh")
-		let result = try MxSubprocess.run(Executable.name("whoami"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		let result = try MxSubprocess.run(Executable.name("whoami"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's privilege report did not run")
 		return result.succeeded() and (result.stdout.contains("SeBackupPrivilege") or result.stdout.contains("SeRestorePrivilege"))
 	#else
 		arguments.push("-u")
-		let result = try MxSubprocess.run(Executable.name("id"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's privilege report did not run")
+		let result = try MxSubprocess.run(Executable.name("id"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's privilege report did not run")
 		return result.succeeded() and result.stdout.trim() == "0"
 	#endif
 end 'tokenBypassesDenial'
@@ -1134,7 +1134,7 @@ function main() returns ExitCode
 	end 'denied'
 	let hostRefuses = hostRefusesListing(locked)
 	let started = Clock.nowMs()
-	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs))
+	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs as WaitDeadlineMs))
 	let tookMs = Clock.elapsedMs(started)
 	var reportedLocked = false
 	for stuck in unremoved 'eachStuck'
@@ -1194,7 +1194,7 @@ let holdMs = 1500
 
 let waitForBusyMs = 60000
 
-let holderEndMs = 30000
+let holderEndMs = 30000 as WaitDeadlineMs
 
 let holderAnnouncement = "holding"
 
@@ -1217,7 +1217,7 @@ function heldAnnounced(mutates holder StreamingSubprocess) returns bool
 end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
-	let status = try holder.wait(deadline: MxWaitDeadline.within(holderEndMs)) otherwise return false
+	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
 	return status == 0
 end 'endedCleanly'
 
@@ -1241,7 +1241,7 @@ function main() returns ExitCode
 	let announced = heldAnnounced(holder)
 	let onePass = Directory.removeTree(base)
 	let started = Clock.nowMs()
-	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs))
+	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs as WaitDeadlineMs))
 	let tookMs = Clock.elapsedMs(started)
 	holder.closeStdin()
 	let ended = endedCleanly(holder)
@@ -1292,7 +1292,7 @@ let waitForBusyMs = 300
 
 let longestWaitMs = waitForBusyMs * 10
 
-let holderEndMs = 30000
+let holderEndMs = 30000 as WaitDeadlineMs
 
 let holderAnnouncement = "holding"
 
@@ -1315,7 +1315,7 @@ function heldAnnounced(mutates holder StreamingSubprocess) returns bool
 end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
-	let status = try holder.wait(deadline: MxWaitDeadline.within(holderEndMs)) otherwise return false
+	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
 	return status == 0
 end 'endedCleanly'
 
@@ -1338,7 +1338,7 @@ function main() returns ExitCode
 	var holder = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: holderArguments(file)) otherwise return 3
 	let announced = heldAnnounced(holder)
 	let started = Clock.nowMs()
-	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs))
+	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs as WaitDeadlineMs))
 	let tookMs = Clock.elapsedMs(started)
 	holder.closeStdin()
 	let ended = endedCleanly(holder)
@@ -1386,7 +1386,7 @@ removes it at once, and wasm32-wasi starts no child process.
 ```maxon
 let waitForBusyMs = 60000
 
-let holderEndMs = 30000
+let holderEndMs = 30000 as WaitDeadlineMs
 
 let holderAnnouncement = "holding"
 
@@ -1409,7 +1409,7 @@ function heldAnnounced(mutates holder StreamingSubprocess) returns bool
 end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
-	let status = try holder.wait(deadline: MxWaitDeadline.within(holderEndMs)) otherwise return false
+	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
 	return status == 0
 end 'endedCleanly'
 
@@ -1441,7 +1441,7 @@ function main() returns ExitCode
 	let refusal = deleteOutcome(held)
 	let onePass = Directory.removeTree(held)
 	let started = Clock.nowMs()
-	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs))
+	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs as WaitDeadlineMs))
 	let tookMs = Clock.elapsedMs(started)
 	holder.closeStdin()
 	let ended = endedCleanly(holder)
@@ -1489,7 +1489,7 @@ only while the call waits, so the call is refused the held directory as busy bef
 ```maxon
 let waitForBusyMs = 60000
 
-let holderEndMs = 30000
+let holderEndMs = 30000 as WaitDeadlineMs
 
 let holderAnnouncement = "holding"
 
@@ -1512,7 +1512,7 @@ function heldAnnounced(mutates holder StreamingSubprocess) returns bool
 end 'heldAnnounced'
 
 function endedCleanly(holder StreamingSubprocess) returns bool
-	let status = try holder.wait(deadline: MxWaitDeadline.within(holderEndMs)) otherwise return false
+	let status = try holder.wait(deadline: WaitDeadline.within(holderEndMs)) otherwise return false
 	return status == 0
 end 'endedCleanly'
 
@@ -1537,7 +1537,7 @@ function main() returns ExitCode
 	let announced = heldAnnounced(holder)
 	let refusal = deleteOutcome(held)
 	let started = Clock.nowMs()
-	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs))
+	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs as WaitDeadlineMs))
 	let tookMs = Clock.elapsedMs(started)
 	holder.closeStdin()
 	let ended = endedCleanly(holder)
@@ -1579,10 +1579,10 @@ the right to remove entries, `removeTree` reports the link by its own path. It n
 because nothing resolves through it. The case drops the directory's write permission, asks the host whether the
 denial binds this process, then restores access and removes what it made. A denial that does not bind must be uid 0's.
 ```maxon
-let accessToolTimeoutMs = 30000
+let accessToolTimeoutMs = 30000 as WaitDeadlineMs
 
 function runAccessTool(tool String, arguments StringArray) returns bool
-	let result = try MxSubprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise return false
+	let result = try MxSubprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: accessToolTimeoutMs) otherwise return false
 	return result.succeeded()
 end 'runAccessTool'
 
@@ -1605,7 +1605,7 @@ function hostRefusesWriting(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	arguments.push("-w")
 	arguments.push("{directory.path}")
-	let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's access test did not run")
+	let result = try MxSubprocess.run(Executable.name("test"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's access test did not run")
 	if result.succeeded() 'writable'
 		return false
 	end 'writable'
@@ -1618,7 +1618,7 @@ end 'hostRefusesWriting'
 function isRoot() returns bool
 	var arguments = StringArray.create(0)
 	arguments.push("-u")
-	let result = try MxSubprocess.run(Executable.name("id"), arguments: arguments, deadline: MxWaitDeadline.within(accessToolTimeoutMs)) otherwise panic("the host's identity report did not run")
+	let result = try MxSubprocess.run(Executable.name("id"), arguments: arguments, deadline: accessToolTimeoutMs) otherwise panic("the host's identity report did not run")
 	return result.succeeded() and result.stdout.trim() == "0"
 end 'isRoot'
 

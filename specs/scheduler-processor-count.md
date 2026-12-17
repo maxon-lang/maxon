@@ -81,6 +81,8 @@ itself with that text as `MAXON_MAX_PROCS` in the child's environment and prints
 The child compares against `Scheduler.machineCpuCount()`, which keeps the answer the same on every host. Not on
 `wasm32-wasi`, where the subprocess band is refused at compile time (`subprocess-unsupported.md`).
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child() returns ExitCode
 	let machine = Scheduler.processorCount() == Scheduler.machineCpuCount()
 	print("machine={machine}\n")
@@ -94,7 +96,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "18446744073709551621"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
@@ -116,6 +118,8 @@ child exit=0
 ignored rather than read as 12, and the machine's count applies. The same re-execution as its sibling
 above, with this text as `MAXON_MAX_PROCS`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child() returns ExitCode
 	let machine = Scheduler.processorCount() == Scheduler.machineCpuCount()
 	print("machine={machine}\n")
@@ -129,7 +133,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "12abc"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
@@ -150,6 +154,8 @@ child exit=0
 `+4` is a decimal, as Go's `strconv.ParseInt` reads one: a leading `+` is part of the number, so the count
 is 4. The same re-execution as the siblings above, with this text as `MAXON_MAX_PROCS`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child() returns ExitCode
 	print("procs={Scheduler.processorCount()}\n")
 	return 0
@@ -162,7 +168,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "+4"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
@@ -184,6 +190,8 @@ Forty `0`s and a `4` are 41 bytes of one decimal whose value is 4. The length of
 count; its value is, so a value longer than any first read's buffer is read whole and the count is 4. The
 same re-execution as the siblings above, with this text as `MAXON_MAX_PROCS`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child() returns ExitCode
 	print("procs={Scheduler.processorCount()}\n")
 	return 0
@@ -196,7 +204,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "00000000000000000000000000000000000000004"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4

@@ -31,23 +31,7 @@ public typealias ExitInt = int(0 to u32.max)
 // `String`, so the backing `__ManagedMemory`'s signed machine-word length bounds it.
 public typealias ByteLimit = int(0 to u64.max)
 
-public typealias WaitDeadlineMs = int(1 to u64.max)
-
-public union MxWaitDeadline
-	none
-	within(timeoutMs WaitDeadlineMs)
-end 'MxWaitDeadline'
-
-let RuntimeNoDeadlineMs = 0
-
-function runtimeWaitMs(deadline MxWaitDeadline) returns clock.DurationMs
-	return match deadline 'bound'
-		none gives RuntimeNoDeadlineMs
-		within(timeoutMs) gives timeoutMs as clock.DurationMs
-	end 'bound'
-end 'runtimeWaitMs'
-
-function expiredAfterMs(deadline MxWaitDeadline) returns clock.DurationMs
+function expiredAfterMs(deadline WaitDeadline) returns clock.DurationMs
 	match deadline 'bound'
 		none then panic("the runtime reported an expired deadline for a wait that has none")
 		within(timeoutMs) then return timeoutMs as clock.DurationMs
@@ -387,6 +371,19 @@ end 'TerminationStatus'
 /// child's status: an end of that run's tree then reaches only what descends from the child. A reaper ended from outside after
 /// it relayed the status leaves the run's answer as it was, and the child is reaped by the next subreaper (or init), not by the
 /// run's release.
+///
+/// `outputHeld` is a run whose deadline came after its child had exited, while a process other than the child
+/// still held the write end of its `stdout`, its `stderr` or both (`streams`; an error merged onto the output is
+/// the output's): a process it started in the background, or one outside its tree that it handed the pipe. A run's
+/// output ends where its pipe ends, once every process that holds the write end has let it go, so a run waits for
+/// such a process after the child's exit, as Go's `exec.Cmd.Wait` does, and a run with no deadline waits for as
+/// long as it lives. At the deadline the run takes what the pipes hold, ends the tree as every deadline does, and
+/// throws this error: it carries the child's own `status`, every byte the child wrote, and no byte the holder
+/// wrote after, and the `exitTreeEnd` that says what the exit's end of the tree ended. A deadline that comes while
+/// the child runs throws `timeout` or `treeNotEnded`, and a `RunEnd` ends the output with no error. The fix is to
+/// wait for the process that holds the pipe before the child exits, or to redirect the output of a process that is
+/// meant to outlive it. A streaming child's read throws `stream.StreamError.outputHeld` for its own stream, with
+/// this wording, once `StreamingSubprocess.endAtDeadline` has ended its run after the exit.
 public union MxSubprocessError implements Error
 	executableNotFound(name String)
 	spawnFailed(reason String)
@@ -397,6 +394,7 @@ public union MxSubprocessError implements Error
 	detachRefused(osError process.OsErrorCode)
 	inputTooLarge
 	statusLost(stdout String, stderr String)
+	outputHeld(streams HeldStreams, status TerminationStatus, stdout String, stderr String, exitTreeEnd ExitTreeEnd)
 
 	/// Human-readable rendering for diagnostics. Centralises the wording so
 	/// every callsite produces the same single-line description of a spawn /
@@ -412,6 +410,7 @@ public union MxSubprocessError implements Error
 			detachRefused(osError) gives "runDetached: the process could not leave the job this program runs in, because that job does not allow breakaway (os error {osError}); run the program outside that job or allow breakaway on it"
 			inputTooLarge gives "stdin payload too large"
 			statusLost gives "the child ended, and its exit status went to another process, so it is not available"
+			outputHeld(streams, _, _, _, _) gives streams.heldReason()
 		end 'e'
 	end 'displayReason'
 
@@ -426,7 +425,8 @@ public union MxSubprocessError implements Error
 			treeNotEnded or
 			detachRefused or
 			inputTooLarge or
-			statusLost gives false
+			statusLost or
+			outputHeld gives false
 		end 'e'
 	end 'timedOut'
 
@@ -442,10 +442,53 @@ public union MxSubprocessError implements Error
 			ioFailed or
 			detachRefused or
 			inputTooLarge or
-			statusLost gives false
+			statusLost or
+			outputHeld gives false
 		end 'e'
 	end 'deadlineFired'
 end 'MxSubprocessError'
+
+/// The output streams of a child that a process other than it held at its exit (`MxSubprocessError.outputHeld`).
+public enum HeldStreams
+	stdout
+	stderr
+	both
+
+	/// The wording of a held stream, which `MxSubprocessError.outputHeld` and a streaming read's
+	/// `stream.StreamError.outputHeld` share: it names the streams, says they are held, and says the fix.
+	public function heldReason() returns String
+		let named = match self 'streams'
+			stdout gives "stdout"
+			stderr gives "stderr"
+			both gives "stdout and stderr"
+		end 'streams'
+		return "the run's deadline came after the child had exited, while a process other than it still held its {named}, so the output was ended at the deadline; wait for the process that holds the pipe before the child exits, or redirect the output of a process that is meant to outlive it"
+	end 'heldReason'
+
+	// ofResult is the streams that a result's held word names (subprocessResultHeld), none for 0.
+	static function ofResult(word FullRangeInt) returns core.Option with HeldStreams
+		if word == ResultHeldNone then return core.Option.none
+		if word == ResultHeldStdout then return core.Option.some(HeldStreams.stdout)
+		if word == ResultHeldStderr then return core.Option.some(HeldStreams.stderr)
+		if word == ResultHeldBoth then return core.Option.some(HeldStreams.both)
+		panic("HeldStreams.ofResult: the runtime answered {word}, which names no output streams")
+	end 'ofResult'
+
+	/// The streams that are held when the held ones of `self` are joined by `stream`.
+	public function with(stream StdioStream) returns HeldStreams
+		let other = HeldStreams.ofStream(stream)
+		if self == other then return self
+		return HeldStreams.both
+	end 'with'
+
+	/// The streams that a streaming child's read of `which` found held.
+	public static function ofStream(which StdioStream) returns HeldStreams
+		return match which 'which'
+			stdout gives HeldStreams.stdout
+			stderr gives HeldStreams.stderr
+		end 'which'
+	end 'ofStream'
+end 'HeldStreams'
 
 /// What ended the child's process tree in a `treeNotEnded`: a deadline that passed
 /// after `elapsedMs`, or an attached start that failed after its child ran, whose
@@ -744,12 +787,12 @@ public type Configuration
 	public var standardError as OutputDestination
 	/// The kill-after deadline. What it kills is the child's whole process
 	/// TREE: a child that is a shell takes every process it started with it.
-	public var deadline as MxWaitDeadline
+	public var deadline as WaitDeadlineMs
 	/// The dump grace of the deadline: when it is `within`, the deadline first asks the child for the dump of its
 	/// runtime's state (SIGQUIT to the child alone on Linux and macOS, its event `Local\maxon-dump-<pid>` on Windows) and
 	/// waits that long for it to exit before it ends the tree, so a Maxon program's dump is in the collected standard error.
 	/// The run is still a `timeout`. `none`, the default, asks for no dump.
-	public var dumpGrace as MxWaitDeadline
+	public var dumpGrace as WaitDeadline
 	/// The launcher route of the run (`Wsl.maxonRun` makes it with the launch's arguments): the deadline's dump and the end of the
 	/// child's tree run it, where the child is only the transport to the program (`wsl.exe`), and the child's exit waits for its own
 	/// tree to end in place of `endsTreeAtExit` (`LauncherRoute`). `none`, the default, reaches the child's own process alone.
@@ -766,9 +809,9 @@ public type Configuration
 	public var platformOptions as PlatformOptions
 
 	/// Build a Configuration with sensible defaults: empty argv, the given working directory, inherited
-	/// env, no stdin, both output streams collected up to 16 MiB, no timeout.
-	public static function create(executable Executable, workingDirectory WorkingDirectory = WorkingDirectory.inherit) returns Configuration
-		return Configuration{executable: executable.clone(), arguments: StringArray.create(0), workingDirectory: workingDirectory.clone(), environment: Environment.inherit, standardInput: InputSource.none, standardOutput: OutputDestination.collect(defaultCaptureLimit), standardError: OutputDestination.collect(defaultCaptureLimit), deadline: MxWaitDeadline.none, dumpGrace: MxWaitDeadline.none, platformOptions: PlatformOptions.defaults()}
+	/// env, no stdin, both output streams collected up to 16 MiB, and the given deadline, which every collecting run has.
+	public static function create(executable Executable, deadline WaitDeadlineMs, workingDirectory WorkingDirectory = WorkingDirectory.inherit) returns Configuration
+		return Configuration{executable: executable.clone(), arguments: StringArray.create(0), workingDirectory: workingDirectory.clone(), environment: Environment.inherit, standardInput: InputSource.none, standardOutput: OutputDestination.collect(defaultCaptureLimit), standardError: OutputDestination.collect(defaultCaptureLimit), deadline: deadline, dumpGrace: WaitDeadline.none, platformOptions: PlatformOptions.defaults()}
 	end 'create'
 
 	/// Run the configured subprocess and collect its output. Blocks the
@@ -802,10 +845,9 @@ end 'Configuration'
 
 public type MxSubprocess
 	/// Run `executable arguments...` and collect output.
-	public static function run(executable Executable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none) returns MxCollectedOutput throws MxSubprocessError
-		var c = Configuration.create(executable, workingDirectory: workingDirectory)
+	public static function run(executable Executable, arguments StringArray, deadline WaitDeadlineMs, workingDirectory WorkingDirectory = WorkingDirectory.inherit) returns MxCollectedOutput throws MxSubprocessError
+		var c = Configuration.create(executable, deadline: deadline, workingDirectory: workingDirectory)
 		c.arguments = arguments.clone()
-		c.deadline = deadline.clone()
 		return try c.run()
 	end 'run'
 
@@ -823,13 +865,13 @@ public type MxSubprocess
 		let handle = __Builtins.subprocessSpawn(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
 		if handle == SpawnFailedAnswer or handle == StartTreeNotEndedAnswer then throw startFailure(handle, launchPath: operands.executablePath)
 		let pid = __Builtins.subprocessGetPid(handle)
-		__Builtins.subprocessDumpGrace(handle, runtimeWaitMs(config.dumpGrace))
+		__Builtins.subprocessDumpGrace(handle, process.waitMsOf(config.dumpGrace))
 		match route 'route'
 			some(given) then given.giveTo(handle)
 			none then break
 		end 'route'
 		let binding = RunEndBinding.of(config.runEnd, handle: handle)
-		let result = __Builtins.subprocessWaitCollect(handle, runtimeWaitMs(config.deadline))
+		let result = __Builtins.subprocessWaitCollect(handle, config.deadline)
 		let osError = process.lastOsErrorCode()
 		if result == WaitFailedAnswer 'waitFailed'
 			let reason = lastErrorMessage()
@@ -843,6 +885,7 @@ public type MxSubprocess
 		let stdoutManaged = __Builtins.subprocessResultStdout(result)
 		let stderrManaged = __Builtins.subprocessResultStderr(result)
 		let durationMs = __Builtins.subprocessResultDurationMs(result)
+		let held = HeldStreams.ofResult(__Builtins.subprocessResultHeld(result))
 		let usage = usageOfResult(result)
 		let exitTreeEnd = exitTreeEndOf(handle)
 		let stdout = String.init(stdoutManaged)
@@ -851,7 +894,10 @@ public type MxSubprocess
 		__Builtins.subprocessReleaseHandle(handle)
 		let statusKind = try ResultStatusKind.fromRawValue(statusKindRaw) otherwise panic("MxSubprocess.runConfiguration: runtime returned unexpected statusKind raw={statusKindRaw}")
 		let status = try terminationStatusFromKind(statusKind, statusCode: try statusCode as ExitInt otherwise panic("out of range"), durationMs: durationMs, stdout: stdout, stderr: stderr, osError: osError)
-		return MxCollectedOutput.create(status, stdout: stdout, stderr: stderr, pid: try pid as Pid otherwise panic("out of range"), durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd)
+		match held 'held'
+			some(streams) then throw MxSubprocessError.outputHeld(streams, status: status, stdout: stdout, stderr: stderr, exitTreeEnd: exitTreeEnd)
+			none then return MxCollectedOutput.create(status, stdout: stdout, stderr: stderr, pid: try pid as Pid otherwise panic("out of range"), durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd)
+		end 'held'
 	end 'runConfiguration'
 
 	/// Spawn detached. Uses the same 15-arg layout as `subprocessSpawn` with
@@ -877,18 +923,14 @@ end 'MxSubprocess'
 /// The built-in record's runs: each collects what the child writes to standard output and error, and throws the
 /// `SubprocessError` enum.
 extension Subprocess
-	/// Run `executable arguments...` in this process's working directory, and wait for it.
-	public static function run(executable Executable, arguments StringArray) returns CollectedOutput throws SubprocessError
-		return try __Builtins.subprocessRun(executable.displayName(), arguments)
+	/// Run `executable arguments...` in this process's working directory, and wait for it, terminating a child still running when
+	/// `deadline` passes and then throwing `timeout`.
+	public static function run(executable Executable, arguments StringArray, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
+		return try __Builtins.subprocessRun(executable.displayName(), arguments, deadline)
 	end 'run'
 
-	/// `run`, terminating a child still running when `deadline` passes, and then throwing `timeout`.
-	public static function runWithDeadline(executable Executable, arguments StringArray, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
-		return try __Builtins.subprocessRunWithDeadline(executable.displayName(), arguments, deadline)
-	end 'runWithDeadline'
-
-	/// `runWithDeadline`, with the child started in `directory`, relative to this process's working directory.
-	public static function runInDirectory(executable Executable, arguments StringArray, directory filepath.FilePath, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
+	/// `run`, with the child started in `directory`, relative to this process's working directory.
+	public static function runInDirectory(executable Executable, arguments StringArray, directory filepath.FilePath, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
 		return try __Builtins.subprocessRunInDirectory(executable.displayName(), arguments, directory.path, deadline)
 	end 'runInDirectory'
 end 'Subprocess'
@@ -1278,6 +1320,7 @@ public type ChildOutput implements stream.ByteSource
 			open then throw stream.StreamError.failed("a read on the child's {streamName(which)} answered nothing with the stream still open")
 			readFailed then throw stream.StreamError.failed("a read on the child's {streamName(which)} failed")
 			noSuchChild then throw stream.StreamError.closed
+			held then throw stream.StreamError.outputHeld(HeldStreams.ofStream(which).heldReason())
 		end 'state'
 	end 'requireEnded'
 end 'ChildOutput'
@@ -1292,6 +1335,7 @@ type ChildInput
 	export function write(text String) throws MxSubprocessError
 		let rc = __Builtins.subprocessWriteStdinBytes(try handle as FullRangeInt otherwise panic("out of range"), text.cstr(), text.byteLength())
 		if rc == StdinQueuePendingAnswer then throw MxSubprocessError.ioFailed(stdinQueuedReason)
+		if rc == StdinClosedAnswer then throw MxSubprocessError.ioFailed(stdinClosedReason)
 		if rc != StdinAcceptedAnswer 'writeFailed'
 			throw MxSubprocessError.ioFailed("write to child stdin failed: {lastErrorMessage()}")
 		end 'writeFailed'
@@ -1497,11 +1541,11 @@ public type StreamingSubprocess is noncopyable
 	/// streaming child's bytes belong to the caller draining the streams, and this layer never sees them.
 	/// A wait that gives the exit of a child whose `RunEnd` (`setRunEnd`) ended its tree throws what the deadline throws, carrying the
 	/// time the wait took where a deadline's carry its bound.
-	public function wait(deadline MxWaitDeadline = MxWaitDeadline.none) returns ExitInt throws MxSubprocessError
+	public function wait(deadline WaitDeadline = WaitDeadline.none) returns ExitInt throws MxSubprocessError
 		try requireLive()
 		let word = try handle as FullRangeInt otherwise panic("out of range")
 		let started = Clock.nowMs()
-		let rc = __Builtins.subprocessWaitExit(word, runtimeWaitMs(deadline))
+		let rc = __Builtins.subprocessWaitExit(word, process.waitMsOf(deadline))
 		if rc >= 0 then return try rc as ExitInt otherwise panic("out of range")
 		if rc == WaitFailedAnswer then throw MxSubprocessError.ioFailed("wait failed: {lastErrorMessage()}")
 		if rc == WaitTimedOutAnswer 'timedOut'
@@ -1535,21 +1579,30 @@ public type StreamingSubprocess is noncopyable
 	/// group (a `runDetached()`, a child of a Maxon program of the tree) is left; a group id that another process took is not
 	/// signalled, the microseconds between that look and a signal being the host's window. On every host the tree also ends when
 	/// the program that started the run ends, however it ends. A `runDetached()` this
-	/// program makes belongs to none of its runs. A handle `release()` has given back answers `unconfirmed`.
+	/// program makes belongs to none of its runs. The end is the run's: each output stream ends with what its pipe holds, one that a
+	/// process outside the tree still holds included, so a read parked on it returns. A handle `release()` has given back answers
+	/// `unconfirmed`.
 	public function endTree() returns process.TreeEnd
 		if released then return process.TreeEnd.unconfirmed("the child was released")
-		let rc = __Builtins.subprocessEndTree(try handle as FullRangeInt otherwise panic("out of range"))
-		if rc == EndTreeEndedAnswer then return process.TreeEnd.ended
-		if rc == EndTreeUnconfirmedAnswer then return process.TreeEnd.unconfirmed(lastErrorMessage())
-		if rc == EndTreeSurvivedAnswer then return process.TreeEnd.survived(process.lastOsErrorCode())
-		panic("StreamingSubprocess.endTree: the runtime answered {rc}, which is none of {EndTreeEndedAnswer}, {EndTreeUnconfirmedAnswer} and {EndTreeSurvivedAnswer}")
+		return treeEndOf(__Builtins.subprocessEndTree(try handle as FullRangeInt otherwise panic("out of range")))
 	end 'endTree'
+
+	/// End the child's run as a deadline that the caller keeps ends it: the whole tree, as `endTree` ends it, and each
+	/// output stream with what its pipe holds, so a read parked on it returns. Where the child had exited by then, a
+	/// stream whose pipe a process other than the child still held is held: its read gives what the pipe held and then
+	/// throws `stream.StreamError.outputHeld` (`MxSubprocessError.outputHeld`). Otherwise every stream reads to its end.
+	/// It answers what `endTree` answers. A read of a streaming child parks until its pipe ends or its run does, which
+	/// this, `endTree`, a `RunEnd`, a `wait` deadline and `release()` make; the child's exit alone ends no read.
+	public function endAtDeadline() returns process.TreeEnd
+		if released then return process.TreeEnd.unconfirmed("the child was released")
+		return treeEndOf(__Builtins.subprocessEndAtDeadline(try handle as FullRangeInt otherwise panic("out of range")))
+	end 'endAtDeadline'
 
 	/// Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree` first ask the child
 	/// for the dump of its runtime's state and wait up to the grace for it to exit, so a Maxon program writes its dump to the
 	/// standard error the caller drains. `none` asks for no dump, as a child that was never given a grace.
-	public function setDumpGrace(grace MxWaitDeadline)
-		if not released then __Builtins.subprocessDumpGrace(try handle as FullRangeInt otherwise panic("out of range"), runtimeWaitMs(grace))
+	public function setDumpGrace(grace WaitDeadline)
+		if not released then __Builtins.subprocessDumpGrace(try handle as FullRangeInt otherwise panic("out of range"), process.waitMsOf(grace))
 	end 'setDumpGrace'
 
 	/// Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree` reach the
@@ -1648,7 +1701,8 @@ public type StreamingSubprocess is noncopyable
 			open gives false
 			atEof or
 			readFailed or
-			noSuchChild gives true
+			noSuchChild or
+			held gives true
 		end 'state'
 	end 'streamHasEnded'
 
@@ -1742,12 +1796,11 @@ public type StreamingSubprocess is noncopyable
 	/// process, with these differences: the exit code of an ended child is always the child's own on every host, as `wait` reports it
 	/// (a code that a signal gave, 128 plus the signal, included), `unsupported` only where the child's status went to another
 	/// process; and it reaps the child, since the code is that of the child's own `wait()`, which `waitExit` calls once the child has
-	/// ended. A deadline kills nothing, unlike `wait`'s, and is at least 1 ms (`MxWaitDeadline.within` takes no 0, which
-	/// `ProcessHandle.waitExit`'s `WaitDeadline.within(0)` makes 1 ms). Throws `notFound` once the child is released, and what
+	/// ended. A deadline kills nothing, unlike `wait`'s. Throws `notFound` once the child is released, and what
 	/// `ProcessHandle.waitExit` throws.
-	public function waitExit(deadline MxWaitDeadline = MxWaitDeadline.none) returns process.ProcessWait throws process.ProcessError
+	public function waitExit(deadline WaitDeadline = WaitDeadline.none) returns process.ProcessWait throws process.ProcessError
 		try requireOpenProcess()
-		let waited = try opened.waitExit(waitDeadlineOf(deadline))
+		let waited = try opened.waitExit(deadline)
 		return match waited 'waited'
 			ended gives process.ProcessWait.ended(self.exitCode())
 			stillRunning gives process.ProcessWait.stillRunning
@@ -1772,14 +1825,6 @@ public type StreamingSubprocess is noncopyable
 		return core.Reading.value(code as process.ProcessExitCode)
 	end 'exitCode'
 end 'StreamingSubprocess'
-
-// waitDeadlineOf is the deadline of a process's wait for the deadline of a child's.
-function waitDeadlineOf(deadline MxWaitDeadline) returns WaitDeadline
-	return match deadline 'bound'
-		none gives WaitDeadline.none
-		within(timeoutMs) gives WaitDeadline.within(timeoutMs as Count)
-	end 'bound'
-end 'waitDeadlineOf'
 
 /// What `pollExit` found. A union rather than a code-plus-sentinel because "it has not finished" is not an
 /// exit code and there is no number that could stand for it: a Windows exit code is a full DWORD. A child a
@@ -1841,6 +1886,8 @@ let StdinAcceptedAnswer = 0
 
 let StdinQueuePendingAnswer = 2
 
+let StdinClosedAnswer = 3
+
 let StdinPushRefusedAnswer = -1
 
 let stdinClosedReason = "the child's stdin is closed"
@@ -1848,6 +1895,23 @@ let stdinClosedReason = "the child's stdin is closed"
 let stdinQueuedReason = "a payload is already queued for the child's stdin"
 
 let UncollectedStreamLimit = 0
+
+// A result's held word (subprocessResultHeld): a bit for the output and one for the error.
+let ResultHeldNone = 0
+
+let ResultHeldStdout = 1
+
+let ResultHeldStderr = 2
+
+let ResultHeldBoth = 3
+
+// treeEndOf is the TreeEnd of what an end of a streaming child's tree answered (subprocessEndTree, subprocessEndAtDeadline).
+function treeEndOf(rc FullRangeInt) returns process.TreeEnd
+	if rc == EndTreeEndedAnswer then return process.TreeEnd.ended
+	if rc == EndTreeUnconfirmedAnswer then return process.TreeEnd.unconfirmed(lastErrorMessage())
+	if rc == EndTreeSurvivedAnswer then return process.TreeEnd.survived(process.lastOsErrorCode())
+	panic("StreamingSubprocess: an end of the tree answered {rc}, which is none of {EndTreeEndedAnswer}, {EndTreeUnconfirmedAnswer} and {EndTreeSurvivedAnswer}")
+end 'treeEndOf'
 
 function exitPollOf(raw FullRangeInt) returns ExitPoll
 	if raw >= 0 then return ExitPoll.exited(try raw as ExitInt otherwise panic("out of range"))

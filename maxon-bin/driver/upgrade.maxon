@@ -55,6 +55,10 @@ let curlOptions = ["--proto", "=https", "--tlsv1.2", "-fsSL"]
 // keeps everything inside main, so that a copy cut short runs nothing and exits 0.
 let installScriptDownloadLimit = 1048576 as Count
 
+// installScriptDownloadDeadlineMs is how long the download of the install script may take: a backstop against a connection that
+// never ends, far above a download on the slowest link that installs maxon.
+let installScriptDownloadDeadlineMs = 300000 as WaitDeadlineMs
+
 // `sh -s` reads the script from standard input, and what follows `--` is the script's own command line.
 let shPath = "/bin/sh"
 
@@ -237,7 +241,7 @@ function upgradeScriptInstall(root String, dryRun bool) returns ExitCode
 		let installer = UpgradeStep.make(FilePath.joinedSpelling(windowsDir, name: powerShellUnderSystemRoot), arguments: argumentsEndingIn(powerShellOptions, last: script))
 		if dryRun then return printUpgradePlan(root, command: "{environment.rendered()} {installer.rendered()}")
 		announceUpgrade(root)
-		return runInstaller(installer, environment: environment, input: InputSource.none)
+		return runInstaller(installer, environment: environment, input: projectfile.ProgramInput.none)
 	end 'windows'
 	let download = UpgradeStep.make(curlName.clone(), arguments: argumentsEndingIn(curlOptions, last: posixInstallScriptUrl))
 	let installer = UpgradeStep.make(shPath.clone(), arguments: [shReadsScriptFromStdin, scriptArgumentsFollow, noModifyPathFlag])
@@ -246,14 +250,14 @@ function upgradeScriptInstall(root String, dryRun bool) returns ExitCode
 	// Two steps rather than `curl | sh`: a pipeline's status is its last command's, so a download that failed would hand sh an
 	// empty script and report success.
 	match consumes downloadScript(download) 'download'
-		fetched(script) then return runInstaller(installer, environment: environment, input: InputSource.bytes(script))
+		fetched(script) then return runInstaller(installer, environment: environment, input: projectfile.ProgramInput.text(script))
 		failed(reason) then return refuseUpgrade(reason)
 	end 'download'
 	return projectfile.refusedExitCode
 end 'upgradeScriptInstall'
 
 // runInstaller runs the installer under the environment, its standard input from input and its output the compiler's own.
-function runInstaller(installer UpgradeStep, environment UpgradeEnvironment, consumes input InputSource) returns ExitCode
+function runInstaller(installer UpgradeStep, environment UpgradeEnvironment, consumes input projectfile.ProgramInput) returns ExitCode
 	return exitOf(projectfile.runProgram(installer.program, arguments: installer.arguments, overrides: environment.overrides(), directory: WorkingDirectory.inherit, streams: projectfile.ProgramStreams.forwarded(input), speaker: upgradeAsTyped()))
 end 'runInstaller'
 
@@ -275,7 +279,11 @@ end 'ScriptDownload'
 // downloadScript fetches the install script with curl, whose standard error is the reader's, so that a failed download says why
 // in curl's own words above the refusal.
 function downloadScript(download UpgradeStep) returns ScriptDownload
-	var config = Configuration.create(Executable.name(download.program.clone()))
+	#if bootstrap(true)
+		var config = Configuration.create(Executable.name(download.program.clone()))
+	#else
+		var config = Configuration.create(Executable.name(download.program.clone()), deadline: installScriptDownloadDeadlineMs)
+	#endif
 	config.arguments = download.arguments.clone()
 	config.standardOutput = OutputDestination.collect(installScriptDownloadLimit as ByteLimit)
 	config.standardError = OutputDestination.inherit

@@ -358,6 +358,18 @@ seed_release_get() {
 	return 1
 }
 
+# The archive a tag publishes for a target: a release's tag is `v<version>` and its archives are named by the version, a seed's
+# archives by its own tag.
+seed_archive_file() {
+	local tag="$1" target="$2"
+
+	case "$tag" in
+		v[0-9]*) tag="${tag#v}" ;;
+	esac
+
+	maxon_archive_file "$tag" "$target"
+}
+
 seed_release_url() {
 	printf '%s/%s/%s' "$(seed_download_base)" "$1" "$2"
 }
@@ -412,7 +424,7 @@ seed_release_delete() {
 seed_release_download() {
 	local target="$1" directory="$2" asset found
 
-	for asset in "$(maxon_archive_file "$SeedReleaseTag" "$target")" "$ChecksumsAsset"; do
+	for asset in "$(seed_archive_file "$SeedReleaseTag" "$target")" "$ChecksumsAsset"; do
 		found=0
 		seed_release_get "$SeedReleaseTag" "$asset" "$directory/$asset" || found=$?
 

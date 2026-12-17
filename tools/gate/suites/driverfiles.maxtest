@@ -65,7 +65,7 @@ end 'copyOf'
 // with the directories and the proofs given and no seed in its copy.
 function testRuns(root String, consumes directories StringArray, consumes proofs TaskProofs) returns DriverRuns
 	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
-	return DriverRuns.make(DriverTree.make(root, directories: directories, seed: Option.none, proofs: proofs), compiler: compiler.path, node: nodeProgram)
+	return DriverRuns.make(DriverTree.make(root, directories: directories, seed: Option.none, proofs: proofs), compiler: compiler.path, release: compilers.Release.make("none", compiler: compiler.path), node: nodeProgram)
 end 'testRuns'
 
 // driverTasksFailure runs the step as testRuns have it and gives what it failed with, or "" when it passed; the tree is removed.
@@ -205,3 +205,31 @@ test 'the proof of the task build is a compiler whose stamp says the chain built
 	if not unstamped.isSome() or not other.isSome() then panic("a compiler that the chain did not stamp passed as the chain's")
 	if chained.isSome() then panic("the chain's compiler failed the proof")
 end 'the proof of the task build is a compiler whose stamp says the chain built it'
+
+// releaseSuite is a run of the suites in the root with the compiler that runs the tests.
+function releaseSuite(root String) returns Suite
+	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+	return Suite.make(root, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Option.none), compiler: compiler.path)
+end 'releaseSuite'
+
+// releaseRefusal is what the installed release's check of the root's file of tasks fails with, or "" when it passes.
+function releaseRefusal(root String, release compilers.Release) returns String
+	try checkByRelease(releaseSuite(root), release: release, file: repositoryTasks) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	return ""
+end 'releaseRefusal'
+
+// The file of tasks that the repository ships is the installed release's to compile: what that release refuses fails the step, and its
+// refusal of a file with no `main` is not one.
+test 'the installed release checks the repository file of tasks and refuses a file it cannot compile'
+	let release = try compilers.installedRelease(repositoryRoot) otherwise (error) 'fetched'
+		panic("the installed release cannot be had: {error.text()}")
+	end 'fetched'
+	let shipped = releaseRefusal(repositoryRoot, release: release)
+	if shipped != "" then panic("the installed release refused {repositoryTasks}: {shipped}")
+	let root = taskTree([repositoryTasks], texts: ["export function build() returns ExitCode\n\treturn missing()\nend 'build'\n"])
+	let failure = releaseRefusal(root, release: release)
+	sys.removeTree(root)
+	if not failure.contains("E3004") or not failure.contains("is compiled by the installed release {release.tag}") then panic("the refusal read \"{failure}\"")
+end 'the installed release checks the repository file of tasks and refuses a file it cannot compile'

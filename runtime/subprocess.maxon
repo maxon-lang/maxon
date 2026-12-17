@@ -121,6 +121,8 @@ let treeNotEnded = 5
 
 let statusLost = 8
 
+let outputHeld = 9
+
 // runStatusLost is whether the child of a wait has ended with its status lost: a Linux run whose reaper ended before it relayed it.
 function runStatusLost(wait Count) returns bool
 	return wordAt(wait, offset: waitLostKeyOffset) != noEntry and wordAt(wait, offset: waitReapedOffset) == 0
@@ -157,8 +159,8 @@ function bitsSet(base Count, offset Count, bits Count) returns bool
 end 'bitsSet'
 
 // A run's wait is a record of words that the green threads serving the run share: the key of the event entry of the child's exit (storeEntryKey), the
-// child (its pid, or its process handle on Windows) for killChild, the run's deadline (eventNoDeadline for none) as the event
-// queue's clock reads it, whether the deadline ended a wait, what the child ended with (its wait status, or on Windows its
+// child (its pid, or its process handle on Windows) for killChild, where the settle of the run at the child's exit stands
+// (settleRun), where the run's deadline came (deadlineEnd), what the child ended with (its wait status, or on Windows its
 // exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), where the end of the child's
 // tree stands (endClaim), whether part of it was still running after that, whether a POSIX child has been waited for (its status
 // kept), how many of
@@ -169,13 +171,14 @@ end 'bitsSet'
 // child has exited (lookHold), what an end of the child's run left (runEndedTree), what the end of the tree at the child's exit left
 // (exitEnd: the room and the length of its report, its verdict and the id of a process it did not end), the launcher route of the
 // child (subprocessLauncherRoute: a record of its program and arguments, 0 for none) and whether the end it made was incomplete
-// (routeEnded), what the reap that took the child's status measured of it (a usage), and a record for each of the two output streams
-// and for the input.
+// (routeEnded), the key of the user entry that a wait for the run parks on (waitForRun), kicked once the run is settled and once each
+// output stream has ended (noEntry where no such wait can come), what the reap that took the child's status measured of it (a usage),
+// and a record for each of the two output streams and for the input.
 let waitProcessKeyOffset = 0
 
 let waitChildOffset = 8
 
-let waitDeadlineOffset = 16
+let waitSettleOffset = 16
 
 let waitExpiredOffset = 24
 
@@ -215,7 +218,9 @@ let waitRouteOffset = 160
 
 let waitRouteIncompleteOffset = 168
 
-let waitUsageOffset = 176
+let waitProgressKeyOffset = 176
+
+let waitUsageOffset = 184
 
 let waitOutputOffset = waitUsageOffset + usageBytes
 
@@ -331,22 +336,36 @@ let streamWaitOffset = 32
 
 let streamLimitOffset = 40
 
-// A stream that is read on demand (a streaming child's) holds the bytes of its text that were given already (its read position), what
-// a read of it found (streamOpen, streamAtEof or streamReadFailed) and whether a read is in progress.
+// A stream holds the bytes of its text that were given already (its read position, a streaming child's), what a read of it found
+// (streamOpen, or what ended it: streamAtEof, streamReadFailed or streamHeld) and whether a read is in progress, which one green
+// thread at a time makes (streamBusy): the reader, or the end of the run (settleOutput).
 let streamReadOffset = 48
 
 let streamStateOffset = 56
 
 let streamBusyOffset = 64
 
-// A stream whose end a run's end has evicted (closeRunEnds) holds whether its reader has measured what the pipe held then
-// (drainChunk), and how many of those bytes it has yet to read.
+// A stream whose end is evicted by the end of the run (settleOutput) holds whether a read has measured what the pipe held then
+// (drainChunk), how many of those bytes it has yet to read, and which end it was (streamEndOffset).
 let streamDrainMeasuredOffset = 72
 
 let streamDrainLeftOffset = 80
 
-let streamBytes = 88
+let streamEndOffset = 88
 
+let streamBytes = 96
+
+// Which end of the run ended a stream (streamEndOffset), the first one that came: none yet; an end that answers no held stream (a
+// deadline before the child's exit, a RunEnd, the caller's end of the tree, the release of a streaming child); and a deadline after
+// the child's exit, at which a stream whose pipe a process still holds is held (outputHeld).
+let streamNotEnded = 0 as Count
+
+let streamEndedPlain = 1 as Count
+
+let streamEndedAtDeadline = 2 as Count
+
+// What a read of a stream found, a __SubprocessStreamState's ordinal: the stream is open; it ended, at the end of its pipe or with a
+// read that failed; or a process other than the exited child still held the pipe's write end at the run's deadline (drainChunk).
 let streamOpen = 0 as Count
 
 let streamAtEof = 1 as Count
@@ -354,6 +373,8 @@ let streamAtEof = 1 as Count
 let streamReadFailed = 2 as Count
 
 let streamNoSuchChild = 3 as Count
+
+let streamHeld = 4 as Count
 
 // noLimit is the limit of a stream that keeps all it reads.
 let noLimit = 0
@@ -384,7 +405,15 @@ let inputInflightOffset = 56
 
 let inputBlockedOffset = 64
 
-let inputRecordBytes = 72
+// inputUsesOffset counts the green threads that use the input's end, a step of inputUseStep each, below the bit that says it is
+// closing (inputClose): Go's fdMutex, whose last user out closes the end.
+let inputUsesOffset = 72
+
+let inputRecordBytes = 80
+
+let inputClosing = 1 as Count
+
+let inputUseStep = 2 as Count
 
 // readChunkBytes is the least room a stream's text has past its length before a read, and readMostBytes the most one read asks
 // for, which the system's counts of 32 bits hold.
@@ -392,7 +421,7 @@ let readChunkBytes = 4096
 
 let readMostBytes = 0x100000
 
-// The bit of schedTestHoldsOffset that holds each read of a run's stream before it reads (endHold), so that a test of the runtime puts
+// The bit of schedTestHoldsOffset that holds each reader of a run's stream before it claims it (readerClaim), so that a test of the runtime puts
 // the child's write and the run's end between the reader and its read.
 let testHoldRunRead = 33554432 as Count
 
@@ -589,27 +618,46 @@ function placeChildStreams(streams Count, run Count, request Count)
 end 'placeChildStreams'
 
 // openRunStreams makes what the child's streams are of a run's: the caps of the outputs and the input's bytes in the wait (prepareRun),
-// the pipes that the request asks for (openRunPipes), and the null device and the files (openStreamHandles). It gives 0, or the
+// the null device and the files (openStreamHandles), and the pipes that the request asks for (openRunPipes). It gives 0, or the
 // failure of the step that failed, with every pipe and handle it made closed.
+//
+// On Linux and macOS the pipes are made under the fork lock held alone, which closeChildStreams gives back once the child's ends are
+// closed, so that no other spawn's child is made while an end of the run's is open in this process: a child gets a copy of every
+// fd from its fork until its exec closes it, and a copy of the run's write end then would hold the run's output, which a deadline
+// after the child's exit answers as outputHeld (pipeProbe). Go's forkExec takes syscall.ForkLock around the fork alone, since a copy
+// only delays the end its Cmd.Wait reads to; a run's deadline names a writer it finds there, so its lock spans the whole window.
+// The files are opened before it, since an open may wait as long as a file system or a FIFO's reader makes it, and every spawn
+// waits for the lock. Windows needs no lock: a child inherits only the handles that its own attribute list names (createChild).
 function openRunStreams(request Count, run Count) returns Count
 	let wait = waitOf(run)
-	let pipes = pipesOf(request)
 	prepareRun(wait, request: request)
-	let made = openRunPipes(run, pipes: pipes)
-	if made != 0 then return made
-	let opened = openStreamHandles(request, handles: fieldAt(run, offset: runStreamHandlesOffset))
-	if opened != 0 'unopened'
-		closeChildEnds(run, pipes: pipes)
-		closeOurEnds(wait)
-		return opened
-	end 'unopened'
+	let handles = fieldAt(run, offset: runStreamHandlesOffset)
+	let opened = openStreamHandles(request, handles: handles)
+	if opened != 0 then return opened
+	#if os(Linux) or os(macOS)
+		let forkLock = forkLockMade()
+		enterBlocking()
+		holdForkAlone(forkLock)
+		exitBlocking()
+	#endif
+	let made = openRunPipes(run, pipes: pipesOf(request))
+	if made != 0 'unmade'
+		#if os(Linux) or os(macOS)
+			releaseForkAlone(forkLock)
+		#endif
+		closeStreamHandles(handles)
+		return made
+	end 'unmade'
 	return 0
 end 'openRunStreams'
 
 // closeChildStreams closes what a run opened for the child's streams once the child has them or will never have them: the child's
-// ends of its pipes, and the null device and the files.
+// ends of its pipes, then giving back the fork lock that openRunStreams took, and the null device and the files.
 function closeChildStreams(run Count, request Count)
 	closeChildEnds(run, pipes: pipesOf(request))
+	#if os(Linux) or os(macOS)
+		releaseForkAlone(forkLockMade())
+	#endif
 	closeStreamHandles(fieldAt(run, offset: runStreamHandlesOffset))
 end 'closeChildStreams'
 
@@ -633,13 +681,12 @@ function releaseEnd(entry Count)
 	closeSystemHandle(handle)
 end 'releaseEnd'
 
-// closeRunEnds ends every read and write that is or will be parked on the run's own ends of its pipes (eventEvict): a run's end and
-// a streaming child's release make it, since a process outside the run's tree may hold the other ends open for as long as it lives
-// (on macOS a process the child started leads a group no end holds). A read ended so takes what the pipe held (drainChunk) and then
-// ends its stream; its reader releases the end (releaseOurEnd).
+// closeRunEnds ends every read and write that is or will be parked on the run's own ends of its pipes: each output stream with what
+// its pipe holds (settleOutput, a held one no failure) and the input's (eventEvict). The caller's end of the tree, a RunEnd and a
+// streaming child's release make it, since a process outside the run's tree may hold the other ends open for as long as it lives (on
+// macOS a process the child started leads a group no end holds).
 function closeRunEnds(wait Count)
-	eventKeyed(endKeyOf(wait, stream: waitOutputOffset), evicts: true)
-	eventKeyed(endKeyOf(wait, stream: waitErrorOffset), evicts: true)
+	settleOutputs(wait, endedBy: streamEndedPlain)
 	eventKeyed(endKeyOf(wait, stream: waitInputOffset), evicts: true)
 end 'closeRunEnds'
 
@@ -656,17 +703,20 @@ function runDeadline(deadlineMs Count) returns Count
 	return eventDeadline(asked if asked < longestSleepNanos else longestSleepNanos)
 end 'runDeadline'
 
-// startStream makes a stream of its record, with an empty text.
+// startStream makes a stream of its record, with an empty text. One with no pipe (not collected, inherited, or a duplicate of the
+// output) is at its end from the start: a read of it would otherwise wait for bytes no pipe brings, and a wait for the run's output
+// for an end no read makes.
 function startStream(stream Count, wait Count)
 	__Raw.storeWord(stream, offset: streamTextOffset, value: __Raw.stringRoom(0))
 	__Raw.storeWord(stream, offset: streamLengthOffset, value: 0)
 	__Raw.storeWord(stream, offset: streamCapacityOffset, value: 0)
 	__Raw.storeWord(stream, offset: streamWaitOffset, value: wait)
 	__Raw.storeWord(stream, offset: streamReadOffset, value: 0)
-	__Raw.storeWord(stream, offset: streamStateOffset, value: streamOpen)
+	__Raw.storeWord(stream, offset: streamStateOffset, value: streamOpen if wordAt(stream, offset: endKeyOffset) != noEntry else streamAtEof)
 	__Raw.storeWord(stream, offset: streamBusyOffset, value: 0)
 	__Raw.storeWord(stream, offset: streamDrainMeasuredOffset, value: unset)
 	__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: 0)
+	__Raw.storeWord(stream, offset: streamEndOffset, value: streamNotEnded)
 end 'startStream'
 
 // streamRoom makes room for a read past a stream's text, which grows by doubling, and gives how much there is.
@@ -697,10 +747,18 @@ function freeStream(stream Count)
 	__Raw.freeStringRoom(wordAt(stream, offset: streamTextOffset))
 end 'freeStream'
 
-// markExpired says in a run's wait that its deadline ended a wait.
-function markExpired(wait Count)
-	__Raw.storeWord(wait, offset: waitExpiredOffset, value: set)
-end 'markExpired'
+// Where a run's deadline came (waitExpiredOffset): not yet; while the child ran, which the run answers as a timeout (or the tree's
+// survival); and after the child's exit, while an output stream had not ended, which the run answers as its output held.
+let deadlineNotCome = 0 as Count
+
+let deadlineBeforeExit = 1 as Count
+
+let deadlineAfterExit = 2 as Count
+
+// expiredBeforeExit is whether a run's deadline came while its child ran.
+function expiredBeforeExit(wait Count) returns bool
+	return wordAt(wait, offset: waitExpiredOffset) == deadlineBeforeExit
+end 'expiredBeforeExit'
 
 // startHelper makes the green thread that runs code with an argument, and readies it.
 function startHelper(code Count, argument Count) returns Count
@@ -740,7 +798,7 @@ function endClaim(wait Count) returns Count
 	panic("the claim of the end of a child's tree left the loop that only its answers leave")
 end 'endClaim'
 
-// endRun is the end that a run's deadline makes once it has said so in the wait (markExpired): it asks a child with a dump grace for
+// endRun is the end that a run's deadline makes once it has said so in the wait (deadlineEnd): it asks a child with a dump grace for
 // its dump and ends the child's tree, where no end has been made, and ends the tree again where the end made was the one at the
 // child's exit (exitEndMade): a run that reaches its deadline after that end was held by a process the end did not end.
 function endRun(wait Count)
@@ -974,35 +1032,172 @@ function freeRoute(wait Count)
 	if route != noRoute then freeUncounted(route)
 end 'freeRoute'
 
-// streamDeadline is the deadline of the streams of a run: the run's, past the dump grace, so that the dump the child writes as the
-// deadline asks for it is read.
-function streamDeadline(wait Count) returns Count
-	let deadline = wordAt(wait, offset: waitDeadlineOffset)
-	let grace = wordAt(wait, offset: waitDumpGraceOffset)
-	if deadline == eventNoDeadline or grace == noDumpGrace then return deadline
-	return try deadline + sleepNanos(grace) otherwise panic("a deadline past the end of the clock")
-end 'streamDeadline'
+// The states of the settle of a run at its child's exit (waitSettleOffset): not made, under way in the one green thread that makes
+// it, and made.
+let settleNotMade = 0 as Count
 
-// waitForExit parks the running green thread until the child of a wait has exited, which it says, until the wait's deadline, which
-// ends the child's tree (endRun) and is waited on, or until the entry of the child's exit is evicted or the green thread is
-// cancelled, which it says too. An event that was taken by an earlier wait is not there again, and a wake says nothing of the
-// child (childExited does), which is asked before every wait.
-function waitForExit(wait Count) returns bool
-	let child = wordAt(wait, offset: waitChildOffset)
-	var deadline = wordAt(wait, offset: waitDeadlineOffset)
-	while true 'exit'
-		if childExited(wait, child: child) then return true
-		let status = eventWait(entryOfKey(exitKeyOf(wait)), mode: eventRead, deadline: deadline)
-		if status == eventReady then continue 'exit'
+let settleUnderWay = 1 as Count
+
+let settleMade = 2 as Count
+
+// childSettled is whether the child of a wait has exited, asked without waiting (childExited), with the run settled once it has
+// (settleRun): every observer of a child's exit sees it here, so none answers an exit whose run is not settled.
+function childSettled(wait Count) returns bool
+	if not childExited(wait, child: wordAt(wait, offset: waitChildOffset)) then return false
+	settleRun(wait)
+	return true
+end 'childSettled'
+
+// exitSeenSettled is childSettled that leaves the child unreaped, so that its pid stays its own until a wait for it or its release
+// reaps it: only macOS reaps a child to learn that it has exited (childExitSeen).
+function exitSeenSettled(wait Count) returns bool
+	#if os(macOS)
+		if not childExitSeen(wait, child: wordAt(wait, offset: waitChildOffset)) then return false
+		settleRun(wait)
+		return true
+	#else
+		return childSettled(wait)
+	#endif
+end 'exitSeenSettled'
+
+// settleRun is what a run does once, at its child's exit, made by the first green thread that sees the exit and waited for by every
+// other: the end of the tree there where the run asks for it (exitEnd, a transport's wait for its tree), then the input's end is
+// closed with what was not written of it dropped (inputClose), and a wait for the run is woken. The output streams go on until their
+// pipes end, as Go's Cmd.Wait waits for its copying goroutines (awaitGoroutines) after the exit: a process the child started may
+// still write to them, or be about to let them go (a job that forks first and redirects after), which no look at the exit can tell
+// apart, so only the end of the run ends them (settleOutputs).
+function settleRun(wait Count)
+	if __Raw.compareExchange(wait, offset: waitSettleOffset, expected: settleNotMade, desired: settleUnderWay) != settleNotMade 'other'
+		while __Raw.loadAcquire(wait, offset: waitSettleOffset) != settleMade 'underWay'
+			greenYield()
+		end 'underWay'
+		return
+	end 'other'
+	exitEnd(wait)
+	inputClose(fieldAt(wait, offset: waitInputOffset))
+	__Raw.storeRelease(wait, offset: waitSettleOffset, value: settleMade)
+	runProgressed(wait)
+end 'settleRun'
+
+// settled is whether a run is settled at its child's exit (settleRun).
+function settled(wait Count) returns bool
+	return __Raw.loadAcquire(wait, offset: waitSettleOffset) == settleMade
+end 'settled'
+
+// runProgressed wakes the wait for a run that is parked on its progress entry (waitForRun), or has its next wait find the kick.
+function runProgressed(wait Count)
+	eventKeyed(__Raw.loadAcquire(wait, offset: waitProgressKeyOffset), evicts: false)
+end 'runProgressed'
+
+// settleOutputs ends both output streams of a run with what their pipes hold (settleOutput), by the end that ended the run.
+function settleOutputs(wait Count, endedBy Count)
+	settleOutput(fieldAt(wait, offset: waitOutputOffset), endedBy: endedBy)
+	settleOutput(fieldAt(wait, offset: waitErrorOffset), endedBy: endedBy)
+end 'settleOutputs'
+
+// settleOutput ends a stream at the end of its run, the only place where what its pipe holds is taken without a wait for its end: it
+// keeps which end it was where none came first (streamEndOffset), ends every wait of a read of its pipe (eventKeyed), so a read
+// parked there wakes and none parks after, and reads the stream (streamClaim) until a read takes what the pipe holds and finds what
+// ended it (drainChunk). A stream whose pipe has ended already, or that has none, has nothing to settle.
+function settleOutput(stream Count, endedBy Count)
+	_ = __Raw.compareExchange(stream, offset: streamEndOffset, expected: streamNotEnded, desired: endedBy)
+	eventKeyed(__Raw.loadAcquire(stream, offset: endKeyOffset), evicts: true)
+	streamClaim(stream)
+	var reading = true
+	while reading 'drain'
+		reading = streamPulled(stream)
+	end 'drain'
+	streamLetGo(stream)
+end 'settleOutput'
+
+// streamClaim makes the caller the one green thread that reads a stream, once no other does, until streamLetGo.
+function streamClaim(stream Count)
+	while __Raw.compareExchange(stream, offset: streamBusyOffset, expected: unset, desired: set) != unset 'busy'
+		greenYield()
+	end 'busy'
+end 'streamClaim'
+
+// readerClaim is the claim of a stream's reader (streamClaim), made where a test of the runtime holds the reader before its read
+// (testHoldRunRead): the hold comes before the claim, since a reader held after it would hold the stream from the end of the run
+// that settles it (settleOutput), which waits for the claim.
+function readerClaim(stream Count)
+	endHold(true, hold: testHoldRunRead)
+	streamClaim(stream)
+end 'readerClaim'
+
+function streamLetGo(stream Count)
+	__Raw.storeRelease(stream, offset: streamBusyOffset, value: unset)
+end 'streamLetGo'
+
+// streamPulled reads a stream's pipe once into its text (readChunk) where the stream is open, which the caller holds (streamClaim),
+// latches what ended it, and says whether a read may go on: one that took bytes. The end of a stream that ended is let go
+// (releaseOurEnd), and a wait for the run's output is woken (runProgressed). A read whose green thread was cancelled leaves the
+// stream open.
+function streamPulled(stream Count) returns bool
+	let entry = entryOfWord(stream, offset: endKeyOffset)
+	if wordAt(stream, offset: streamStateOffset) != streamOpen or entry == noEntry then return false
+	let got = readChunk(stream, entry: entry, deadline: eventNoDeadline)
+	if got == 0 then __Raw.storeWord(stream, offset: streamStateOffset, value: streamAtEof)
+	if got == transferFailed then __Raw.storeWord(stream, offset: streamStateOffset, value: streamReadFailed)
+	if wordAt(stream, offset: streamStateOffset) != streamOpen 'ended'
+		releaseOurEnd(stream)
+		runProgressed(wordAt(stream, offset: streamWaitOffset))
+		return false
+	end 'ended'
+	return got <= readMostBytes
+end 'streamPulled'
+
+// outputEnded is whether both output streams of a run have ended (or have no pipe).
+function outputEnded(wait Count) returns bool
+	return streamEnded(fieldAt(wait, offset: waitOutputOffset)) and streamEnded(fieldAt(wait, offset: waitErrorOffset))
+end 'outputEnded'
+
+function streamEnded(stream Count) returns bool
+	return __Raw.loadAcquire(stream, offset: streamStateOffset) != streamOpen
+end 'streamEnded'
+
+// What a wait for a run (waitForRun) waits for: the child's exit, seen by the one green thread that watches it (an attached run's
+// waiter, which reaps the child, and a streaming child's exitWatchMain, which leaves it unreaped: exitSeenSettled), which settles the
+// run; the settle, which a streaming child's wait waits for, since an entry has one waiter; and, once the child has exited, the end
+// of both output streams, which an attached run's waiter waits for.
+let untilExitWatched = 0 as Count
+
+let untilExitSeen = 3 as Count
+
+let untilSettled = 1 as Count
+
+let untilOutputEnded = 2 as Count
+
+// waitForRun parks the running green thread until what it waits for has come (runReached), which it says, until a deadline
+// (eventNoDeadline for none), which ends the run (deadlineEnd) and is waited on, or until the entry it parks on is evicted or the green
+// thread is cancelled, which it says too. The exit is waited for on its own entry, the rest on the run's progress entry, which the
+// settle and the end of each output stream kick. An event that was taken by an earlier wait is not there again, and a wake says
+// nothing of the run (runReached does), which is asked before every wait.
+function waitForRun(wait Count, deadline Count, until Count) returns bool
+	var bound = deadline
+	while true 'run'
+		if runReached(wait, until: until) then return true
+		let key = exitKeyOf(wait) if until == untilExitWatched or until == untilExitSeen else __Raw.loadAcquire(wait, offset: waitProgressKeyOffset)
+		let status = eventWait(entryOfKey(key), mode: eventRead, deadline: bound)
+		if status == eventReady then continue 'run'
 		if status != eventExpired then return false
-		markExpired(wait)
-		endRun(wait)
-		deadline = eventNoDeadline
-	end 'exit'
-	panic("a wait for a child's exit left the loop that only its answers leave")
-end 'waitForExit'
+		deadlineEnd(wait, afterExit: until == untilOutputEnded)
+		bound = eventNoDeadline
+	end 'run'
+	panic("a wait for a run left the loop that only its answers leave")
+end 'waitForRun'
 
-// exitKeyOf is the key of the entry that the wait for a run's child parks on (waitForExit): the run's, or the child's own once the
+// runReached is whether what a wait for a run waits for (waitForRun) has come; the exit is asked of the system (childSettled), and a
+// wait for the settle reaps the child the watcher left unreaped, whose status it answers.
+function runReached(wait Count, until Count) returns bool
+	if until == untilExitWatched then return childSettled(wait)
+	if until == untilExitSeen then return exitSeenSettled(wait)
+	if until == untilSettled then return settled(wait) and childSettled(wait)
+	if until == untilOutputEnded then return outputEnded(wait)
+	panic("a wait for a run waits for none of its exit, its settle and its output's end")
+end 'runReached'
+
+// exitKeyOf is the key of the entry that the wait for a run's child parks on (waitForRun): the run's, or the child's own once the
 // run's status is lost (markLost).
 function exitKeyOf(wait Count) returns Count
 	let lost = __Raw.loadAcquire(wait, offset: waitLostKeyOffset)
@@ -1010,42 +1205,54 @@ function exitKeyOf(wait Count) returns Count
 	return __Raw.loadAcquire(wait, offset: waitProcessKeyOffset)
 end 'exitKeyOf'
 
-// exitWaiterMain waits for the child of a run to exit, in the run's wait that is its green thread's argument (waitForExit), until
-// the run's deadline.
+// exitWaiterMain serves an attached run, in the run's wait that is its green thread's first argument, until the deadline that is its
+// second: it waits for the child's exit, which settles the run, and then for both output streams to end, as Go's exec.Cmd.Wait waits
+// for the process and then for its copying goroutines (awaitGoroutines) to reach the end of each pipe. One deadline bounds both waits,
+// where Go bounds the second by WaitDelay: a deadline before the exit ends the run as a timeout, and one after it, with a stream that
+// a process still holds, as the output held (deadlineEnd).
 function exitWaiterMain(g Count) returns Count
 	let wait = greenArgument(g, index: 0)
-	if not waitForExit(wait) 'unexpected'
+	let deadline = greenArgument(g, index: 1)
+	if not waitForRun(wait, deadline: deadline, until: untilExitWatched) 'unexpected'
 		panic("the wait for a child's exit ended otherwise than by its exit or the run's deadline")
 	end 'unexpected'
+	if expiredBeforeExit(wait) then return 0
+	if not waitForRun(wait, deadline: deadline, until: untilOutputEnded) 'unended'
+		panic("the wait for a run's output ended otherwise than by its end or the run's deadline")
+	end 'unended'
 	return 0
 end 'exitWaiterMain'
 
-// streamReaderMain reads a stream's pipe to its end, in the stream record that is its green thread's argument, until the
-// deadline of the run's streams (streamDeadline), and closes the end. A read that fails ends the stream, as the end of the data
-// does.
+// exitWatchMain watches the exit of a streaming child, whose record is its green thread's argument: it parks on the child's exit with
+// no deadline and settles the run, leaving the child unreaped (exitSeenSettled), so that the end of the tree at the exit and the close of the input come although no
+// call waits for the child, and it wakes a wait for the child (runProgressed). It wakes no read: a read of a pipe that a process the
+// child started holds parks until that process lets it go or the run ends (settleOutputs). The child's release ends it, by the
+// eviction of the exit's entry, and awaits it (releaseStreaming). Go has no such watcher: its Cmd.Wait is the one that sees the exit.
+function exitWatchMain(g Count) returns Count
+	_ = waitForRun(childWait(greenArgument(g, index: 0)), deadline: eventNoDeadline, until: untilExitSeen)
+	return 0
+end 'exitWatchMain'
+
+// streamReaderMain reads a stream's pipe, in the stream record that is its green thread's argument, until a read finds it ended
+// (streamPulled): at the end of its data, by a read that failed, or at the end of the run, which takes what the pipe held then
+// (settleOutput).
 function streamReaderMain(g Count) returns Count
 	let stream = greenArgument(g, index: 0)
-	let wait = wordAt(stream, offset: streamWaitOffset)
-	let entry = entryOfWord(stream, offset: endKeyOffset)
-	let deadline = streamDeadline(wait)
-	while true 'read'
-		let got = readChunk(stream, entry: entry, deadline: deadline)
-		if got == 0 then break 'read'
-		if got > readMostBytes 'stopped'
-			if got == transferExpired then markExpired(wait)
-			break 'read'
-		end 'stopped'
+	var reading = true
+	while reading 'read'
+		readerClaim(stream)
+		reading = streamPulled(stream)
+		if not reading then releaseOurEnd(stream)
+		streamLetGo(stream)
 	end 'read'
-	releaseOurEnd(stream)
 	return 0
 end 'streamReaderMain'
 
 // readChunk reads the pipe of a stream's entry into the stream's text past its length, as much as there is room for (streamRoom) and
 // at most readMostBytes, until a deadline, and adds what the stream keeps of it (keptOf) to its length. It gives the count read, 0 at
-// the end of the pipe, or the failure word of the transfer, which is past readMostBytes. A read of an entry that a run's end has
-// evicted still takes what the pipe held (drainChunk).
+// the end of the pipe, or the failure word of the transfer, which is past readMostBytes. A read of an entry that is evicted takes
+// what the pipe holds (drainChunk).
 function readChunk(stream Count, entry Count, deadline Count) returns Count
-	endHold(true, hold: testHoldRunRead)
 	let room = streamRoom(stream)
 	let asked = room if room < readMostBytes else readMostBytes
 	let length = wordAt(stream, offset: streamLengthOffset)
@@ -1056,19 +1263,28 @@ function readChunk(stream Count, entry Count, deadline Count) returns Count
 	return got
 end 'readChunk'
 
-// drainChunk is a read of up to asked bytes into buffer of a stream's entry that a run's end has evicted (closeRunEnds), which takes
-// the bytes the pipe held when its first such read measured it (pipeHolds) and gives transferClosed once it has taken them. Every
-// byte the child wrote before the end is among them, since only the reader takes bytes from the pipe, and no byte written after
-// that read is, so a writer outside the run's tree that writes on does not hold the end. Go's Cmd.Wait waits for its copying
-// goroutines to reach EOF (awaitGoroutines) and only after WaitDelay closes the pipes, losing what they had not read by then; a
-// run's end has no delay to give its reader, so the reader takes what the pipe held before it closes its end (releaseOurEnd).
+// drainChunk is a read of up to asked bytes into buffer of a stream's entry that the end of the run has evicted (settleOutput). Its
+// first read looks at the pipe (pipeProbe): the bytes it holds then are taken, every one the child wrote among them once the child
+// has exited, since only the stream's reader takes bytes from the pipe; then a second look says what ended the stream
+// (streamEndFound), and the drain gives transferClosed. A pipe that held no byte is ended at the first look. A byte written after the
+// first look is the holder's and is not taken, so a holder that writes on does not hold the drain. Go's Cmd.Wait, at WaitDelay, closes
+// the pipes and loses what its goroutines had not read; a run takes what the pipe holds at its end.
 function drainChunk(stream Count, entry Count, buffer Count, asked Count) returns Count
+	let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
 	if wordAt(stream, offset: streamDrainMeasuredOffset) == unset 'measure'
-		__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: pipeHolds(__Raw.loadWord(entry, offset: entryHandleOffset)))
 		__Raw.storeWord(stream, offset: streamDrainMeasuredOffset, value: set)
+		let found = pipeProbe(handle)
+		if found == pipeEnded or found == pipeHeld 'none'
+			streamEndFound(stream, found: found)
+			return transferClosed
+		end 'none'
+		__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: found)
 	end 'measure'
 	let left = wordAt(stream, offset: streamDrainLeftOffset)
-	if left == 0 then return transferClosed
+	if left == 0 'taken'
+		streamEndFound(stream, found: pipeProbe(handle))
+		return transferClosed
+	end 'taken'
 	let wanted = left if left < asked else asked
 	let got = transferThrough(entry, mode: eventRead, buffer: buffer, length: wanted, deadline: eventNoDeadline)
 	if got == 0 or got > wanted 'ended'
@@ -1078,6 +1294,17 @@ function drainChunk(stream Count, entry Count, buffer Count, asked Count) return
 	__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: __Raw.wrappingSub(left, right: got))
 	return got
 end 'drainChunk'
+
+// streamEndFound latches what ended a drained stream, by the look at its pipe after the drain took what it held: a stream is held
+// (streamHeld) where the run ended at a deadline that came after the child's exit (streamEndedAtDeadline) and the pipe was still open
+// then (a writer, or bytes that came after the first look, which only a process other than the exited child writes); every other end
+// of a drained stream is its end (streamAtEof), since the caller ended the run or the child had not exited, whose answer names no held
+// pipe. The look alone never makes a stream held.
+function streamEndFound(stream Count, found Count)
+	var state = streamAtEof
+	if found != pipeEnded and __Raw.loadAcquire(stream, offset: streamEndOffset) == streamEndedAtDeadline then state = streamHeld
+	__Raw.storeWord(stream, offset: streamStateOffset, value: state)
+end 'streamEndFound'
 
 // keptOf is how many of the got bytes that a read added after a stream's length it keeps: all of them, or the ones up to the
 // stream's limit. A limit caps what is kept and never what is read, since a child that fills a pipe that nothing reads waits for ever.
@@ -1089,33 +1316,97 @@ function keptOf(stream Count, length Count, got Count) returns Count
 	return got if got < room else room
 end 'keptOf'
 
-// inputWriterMain writes the input of a run to its pipe, in the input record that is its green thread's argument, until the
-// deadline of the run's streams (streamDeadline), and closes the end, which ends the child's input. A write that fails is a child
-// that stopped reading, which is no failure of the run, and an end that a caller closed is the end of what is written.
+// inputWriterMain writes the input of a run to its pipe, in the input record that is its green thread's argument (inputWritten),
+// and closes the end, which ends the child's input. A write that fails is a child that stopped reading, which is no failure of the
+// run, and an end that the settle of the run at the child's exit closed is the end of what is written.
 function inputWriterMain(g Count) returns Count
 	let input = greenArgument(g, index: 0)
-	let wait = wordAt(input, offset: inputWaitOffset)
-	let written = writeAllThrough(input, offset: endKeyOffset, address: wordAt(input, offset: inputTextOffset), length: wordAt(input, offset: inputLengthOffset), most: inputChunkBytes, deadline: streamDeadline(wait))
-	if written == transferExpired then markExpired(wait)
-	releaseOurEnd(input)
+	_ = inputWritten(input, address: wordAt(input, offset: inputTextOffset), length: wordAt(input, offset: inputLengthOffset))
+	inputClose(input)
 	return 0
 end 'inputWriterMain'
 
-// awaitChild serves a run whose child has started, until the child has exited, its output has ended and its input is written
-// or refused, and says whether the run's deadline ended a wait: it ends the child's tree then, and says in the wait whether part of
-// the tree was still running (waitSurvivedOffset). The caller has put in the run's wait the child, the entry of its
-// exit, the entries of the ends of its pipes that the run uses, and the bytes and the length of the input that is written. The
-// run's own green thread parks until the green threads that read, write and wait have finished: one for each pipe the run has, so
-// that a stream that is not collected has none; the ends and the exit's entry are closed and given back by then, and the
-// streams' texts are the caller's to store or free; the exit's entry is the run's until it is let go (finishRun).
+// inputWritten writes the length bytes at an address to a run's input, parked while its pipe is full, under a use of its end
+// (inputUse), and gives 0 once all are written, transferClosed for an input that is closed or whose end is evicted, or the failure
+// word of the write that stopped it.
+function inputWritten(input Count, address Count, length Count) returns Count
+	let entry = inputUse(input)
+	if entry == noEntry then return transferClosed
+	let answer = writeAllThrough(input, offset: endKeyOffset, address: address, length: length, most: inputChunkBytes, deadline: eventNoDeadline)
+	inputDone(input)
+	return answer
+end 'inputWritten'
+
+// inputUse takes a use of the input's end for a write or a wait on it, as Go's fdMutex incref does, and gives its entry, or noEntry
+// for an input that is closing (inputClose) or whose end is closed; a use given is given back with inputDone. The count is what keeps
+// a close from closing the end under a write that is in a call of the system's.
+function inputUse(input Count) returns Count
+	while true 'take'
+		let taken = __Raw.loadAcquire(input, offset: inputUsesOffset)
+		if (taken and inputClosing) != 0 then return noEntry
+		if __Raw.compareExchange(input, offset: inputUsesOffset, expected: taken, desired: __Raw.wrappingAdd(taken, right: inputUseStep)) == taken 'counted'
+			let entry = entryOfWord(input, offset: endKeyOffset)
+			if entry == noEntry then inputDone(input)
+			return entry
+		end 'counted'
+	end 'take'
+	panic("the use of an input's end left the loop that only its answers leave")
+end 'inputUse'
+
+// inputOpen is whether an input's end takes writes: it is not closing (inputClose) and it is not closed.
+function inputOpen(input Count) returns bool
+	return (__Raw.loadAcquire(input, offset: inputUsesOffset) and inputClosing) == 0 and __Raw.loadAcquire(input, offset: endKeyOffset) != noEntry
+end 'inputOpen'
+
+// inputDone gives back a use of the input's end (inputUse), as Go's fdMutex decref does: the last use of an input that is closing
+// closes its end (inputReleased).
+function inputDone(input Count)
+	let before = __Raw.atomicAdd(input, offset: inputUsesOffset, value: __Raw.wrappingSub(0, right: inputUseStep))
+	if before == __Raw.wrappingAdd(inputClosing, right: inputUseStep) then inputReleased(input)
+end 'inputDone'
+
+// inputClose closes the input's end, as Go's fdMutex increfAndClose and FD.Close do: it says the input is closing, which refuses every
+// later use, ends every wait on the end (eventKeyed), and closes the end where no use is taken, or leaves that to the last use
+// (inputDone). An input closed already is left as it is.
+function inputClose(input Count)
+	while true 'close'
+		let taken = __Raw.loadAcquire(input, offset: inputUsesOffset)
+		if (taken and inputClosing) != 0 then return
+		if __Raw.compareExchange(input, offset: inputUsesOffset, expected: taken, desired: taken or inputClosing) == taken 'closing'
+			eventKeyed(__Raw.loadAcquire(input, offset: endKeyOffset), evicts: true)
+			if taken == 0 then inputReleased(input)
+			return
+		end 'closing'
+	end 'close'
+end 'inputClose'
+
+// inputReleased closes the end of an input that no green thread uses: a write of a queued payload that is in flight is ended first
+// (drainInFlight), and the payload is dropped.
+function inputReleased(input Count)
+	drainInFlight(input)
+	releaseOurEnd(input)
+	__Raw.storeRelease(input, offset: inputQueuedOffset, value: unset)
+	__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
+end 'inputReleased'
+
+// awaitChild serves a run whose child has started, until the child has exited, the run is settled (settleRun) and both its output
+// streams have ended, or until the run's deadline, which ends it (deadlineEnd). It says whether the deadline came before the child's
+// exit, and the wait says whether part of the tree was still running after the end (waitSurvivedOffset); a deadline after the exit
+// leaves each stream that a process still held then held. The caller has put in the run's wait the child, the entry of its exit, the
+// entries of the ends of its pipes that the run uses, and the bytes and the length of the input that is written. The run's own green
+// thread parks until the green threads that read, write and wait have finished: one for each pipe the run has, so that a stream that
+// is not collected has none; the ends and the exit's entry are closed and given back by then, and the streams' texts are the
+// caller's to store or free; the exit's entry is the run's until it is let go (finishRun).
 function awaitChild(wait Count, deadlineMs Count) returns bool
-	__Raw.storeWord(wait, offset: waitDeadlineOffset, value: runDeadline(deadlineMs))
 	let outputRecord = fieldAt(wait, offset: waitOutputOffset)
 	let errorRecord = fieldAt(wait, offset: waitErrorOffset)
 	let inputRecord = fieldAt(wait, offset: waitInputOffset)
-	startStream(outputRecord, wait: wait)
-	startStream(errorRecord, wait: wait)
-	let exitWaiter = startHelper(__Raw.codeAddress("exitWaiterMain"), argument: wait)
+	let progress = eventUserNew()
+	storeEntryKey(wait, offset: waitProgressKeyOffset, entry: progress)
+	let exitWaiter = greenSpawn(__Raw.codeAddress("exitWaiterMain"))
+	greenSetArgument(exitWaiter, index: 0, value: wait)
+	greenSetArgument(exitWaiter, index: 1, value: runDeadline(deadlineMs))
+	greenReady(exitWaiter)
 	var outputReader = noGreen
 	if wordAt(outputRecord, offset: endKeyOffset) != noEntry 'output'
 		outputReader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: outputRecord)
@@ -1125,28 +1416,36 @@ function awaitChild(wait Count, deadlineMs Count) returns bool
 		errorReader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: errorRecord)
 	end 'errors'
 	var inputWriter = noGreen
-	let held = wordAt(inputRecord, offset: inputHoldOffset) != 0
-	if wordAt(inputRecord, offset: endKeyOffset) != noEntry and not held 'input'
+	if wordAt(inputRecord, offset: endKeyOffset) != noEntry and wordAt(inputRecord, offset: inputHoldOffset) == 0 'input'
 		__Raw.storeWord(inputRecord, offset: inputWaitOffset, value: wait)
 		inputWriter = startHelper(__Raw.codeAddress("inputWriterMain"), argument: inputRecord)
 	end 'input'
 	_ = greenAwait(exitWaiter)
-	if wordAt(wait, offset: waitExpiredOffset) == 0 then exitEnd(wait)
-	if held then releaseOurEnd(inputRecord)
 	if outputReader != noGreen then _ = greenAwait(outputReader)
 	if errorReader != noGreen then _ = greenAwait(errorReader)
 	if inputWriter != noGreen then _ = greenAwait(inputWriter)
-	let expired = wordAt(wait, offset: waitExpiredOffset) != 0
-	if expired then endDeadlineTree(wait)
-	return expired
+	storeEntryKey(wait, offset: waitProgressKeyOffset, entry: noEntry)
+	eventUserFree(progress)
+	return expiredBeforeExit(wait)
 end 'awaitChild'
 
-// endDeadlineTree is what a deadline that ended a wait leaves to do once the wait has: a child that exited before the deadline left
-// processes that hold its pipes, which the deadline ends too, and the wait says whether part of the tree was still running after.
-function endDeadlineTree(wait Count)
-	endRun(wait)
-	if not endComplete(wait) then __Raw.storeWord(wait, offset: waitSurvivedOffset, value: set)
-end 'endDeadlineTree'
+// deadlineEnd is what a run's deadline does, once: it says in the wait whether the child had exited by then, ends the child's tree
+// (endRun) and both output streams with what their pipes hold (settleOutputs), and says in the wait whether part of the tree was
+// still running after (waitSurvivedOffset). Before the exit the tree is ended first, so that the streams take the dump the end asks
+// for and what the child wrote as it ended, and a stream a process holds is no failure: the run answers its timeout. After the exit
+// the streams are ended first, at the deadline itself: one whose pipe a process still held then is held, which ending the tree first
+// would hide where the holder is in it. This is Go's ErrWaitDelay, with the run's deadline in place of WaitDelay.
+function deadlineEnd(wait Count, afterExit bool)
+	__Raw.storeWord(wait, offset: waitExpiredOffset, value: deadlineAfterExit if afterExit else deadlineBeforeExit)
+	if afterExit 'exited'
+		settleOutputs(wait, endedBy: streamEndedAtDeadline)
+		endRun(wait)
+	end 'exited' else 'running'
+		endRun(wait)
+		settleOutputs(wait, endedBy: streamEndedPlain)
+	end 'running'
+	__Raw.storeWord(wait, offset: waitSurvivedOffset, value: unset if endComplete(wait) else set)
+end 'deadlineEnd'
 
 // argumentAt is the address of the argument at an index of an array of strings, which stays there: its bytes are
 // __Raw.stringBytesAt and its length __Raw.stringLengthAt of it at 0.
@@ -1193,32 +1492,44 @@ function runChild(executable String, arguments Count, directory String, hasInput
 		return 0
 	end 'failed'
 	let wait = waitOf(run)
-	if runExpired(run) 'late'
-		freeStreams(run)
-		let survived = wordAt(wait, offset: waitSurvivedOffset) != 0
-		freeUncounted(run)
-		failWith(errorAddress, errorCase: treeNotEnded if survived else timedOut)
+	if expiredBeforeExit(wait) 'late'
+		runFailed(run, errorAddress: errorAddress, errorCase: treeNotEnded if wordAt(wait, offset: waitSurvivedOffset) != 0 else timedOut)
 		return 0
 	end 'late'
 	if runStatusLost(wait) 'lost'
-		freeStreams(run)
-		freeUncounted(run)
-		failWith(errorAddress, errorCase: statusLost)
+		runFailed(run, errorAddress: errorAddress, errorCase: statusLost)
 		return 0
 	end 'lost'
+	if heldStreams(wait) != 0 'held'
+		runFailed(run, errorAddress: errorAddress, errorCase: outputHeld)
+		return 0
+	end 'held'
 	storeStream(stdout, stream: fieldAt(wait, offset: waitOutputOffset))
 	storeStream(stderr, stream: fieldAt(wait, offset: waitErrorOffset))
 	return runExitCode(run, errorAddress: errorAddress)
 end 'runChild'
 
+// runFailed fails a run that runChild waited for with a case of SubprocessError, its streams' texts and the run freed.
+function runFailed(run Count, errorAddress Count, errorCase Count)
+	freeStreams(run)
+	freeUncounted(run)
+	failWith(errorAddress, errorCase: errorCase)
+end 'runFailed'
+
 // startRequest starts the child that a request describes in a run, as each system's startChild does, with the tracking of the
-// process's descendants decided before it (process.maxon), frees the request, and gives 0 or the failure of the start.
+// process's descendants decided before it (process.maxon), frees the request, and gives 0 or the failure of the start. The output
+// streams of a child that is not detached start with it, since an end of the run (closeRunEnds) may come before any wait for it.
 function startRequest(request Count, run Count) returns Count
 	let held = descendantsBeforeStart()
 	let failure = startChild(request, run: run)
+	let wait = waitOf(run)
 	// This process's own child is a Linux run's reaper, where the run has one.
-	let reaper = wordAt(waitOf(run), offset: waitReaperOffset)
-	descendantsAfterStart(held, pid: reaper if reaper != 0 else wordAt(waitOf(run), offset: waitPidOffset), started: failure == 0)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	descendantsAfterStart(held, pid: reaper if reaper != 0 else wordAt(wait, offset: waitPidOffset), started: failure == 0)
+	if failure == 0 and not isDetached(request) 'attached'
+		startStream(fieldAt(wait, offset: waitOutputOffset), wait: wait)
+		startStream(fieldAt(wait, offset: waitErrorOffset), wait: wait)
+	end 'attached'
 	freeUncounted(request)
 	return failure
 end 'startRequest'
@@ -1237,11 +1548,6 @@ function runRequest(request Count, blob Count, run Count, deadlineMs Count) retu
 	finishRun(run)
 	return 0
 end 'runRequest'
-
-// runExpired is whether the deadline of a run that runRequest waited for ended a wait.
-function runExpired(run Count) returns bool
-	return wordAt(waitOf(run), offset: waitExpiredOffset) != 0
-end 'runExpired'
 
 // freeStreams frees the texts of a run's two outputs, which no string took.
 function freeStreams(run Count)
@@ -1352,7 +1658,7 @@ function osRunCommandLine(line String, errorAddress Count) returns Count
 	end 'failed'
 	// The streams are this process's, so they hold no text: their rooms go as an expired run's do.
 	freeStreams(run)
-	if runExpired(run) or runStatusLost(waitOf(run)) 'lost'
+	if expiredBeforeExit(waitOf(run)) or runStatusLost(waitOf(run)) 'lost'
 		freeUncounted(run)
 		failWith(errorAddress, errorCase: runProcessStatusLost)
 		return 0
@@ -1926,6 +2232,7 @@ end 'osRunCommandLine'
 		if not detached then liveTreesSwept()
 		if guarded and not guardMade(run, detached: detached) 'unguarded'
 			if application != noApplication then freeUncounted(application)
+			closeChildStreams(run, request: request)
 			closeOurEnds(waitOf(run))
 			return setupFailure()
 		end 'unguarded'
@@ -2253,6 +2560,12 @@ end 'osRunCommandLine'
 #endif
 
 #if os(Linux) or os(macOS)
+	// forkLockMade is the address of the fork lock, the scheduler's word (schedForkLockOffset), which it makes when there is none yet:
+	// a spawn's, and on Linux an open's or a close's of a file open for writing, whose fd must be on the list a later clone reads.
+	function forkLockMade() returns Count
+		return __Raw.wrappingAdd(schedulerOf(__Raw.threadContext()), right: schedForkLockOffset)
+	end 'forkLockMade'
+
 	// Decoding a wait status: the low seven bits are the signal that ended the child, 0 when it exited, with its code in
 	// the eight bits after them; a child that a signal ended reports 128 plus the signal, the POSIX shell's convention, as
 	// maxon's runtime does.

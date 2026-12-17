@@ -1,0 +1,139 @@
+// A run's output ends at its pipes' end, never at the child's exit: the child is a shell that starts a job in the background, says
+// the job's id and exits, and the job holds both of the shell's pipes until it has seen the shell exit, and only then redirects them
+// to the null device and sleeps, as `cmd >/dev/null 2>&1 &` does in the window between its fork and its redirect. The run waits
+// for that end and returns the shell's own status and the job's id, with no error, every time: run after run, and as many runs at
+// once, each on a thread of a parallel loop. The job sees the exit by the shell's state in `ps`, which is gone or a zombie once the
+// shell has exited, where `kill -0` would still find the zombie that a Linux run's reaper keeps until the run is let go, and wait for
+// ever. Each job is ended by the id it was given. Windows has no such shell, no `ps` and no fork that holds the parent's handles
+// until it redirects.
+// unsupported-targets: x64-windows
+// native-only
+//> serial runs 8, ran 8, errors 0, mismatches 0
+//> loaded runs 64, ran 64, errors 0, mismatches 0
+
+let Script = "p=$$; (while ps -o stat= -p $p | grep -qv Z; do :; done; exec >/dev/null 2>&1; exec sleep 61) & echo $!"
+
+let SerialRuns = 8
+
+let Threads = 16
+
+let CoroutinesEach = 4
+
+// RunDeadlineMs only bounds a run that never ends, which is an error of the run.
+let RunDeadlineMs = 60000
+
+typealias RunCount = int(0 to 1000000)
+
+typealias Jobs = Array with Pid
+
+type Tally
+	var ran as RunCount
+	var errors as RunCount
+	var mismatches as RunCount
+	var first as String
+	var jobs as Jobs
+
+	static function create() returns Tally
+		return Tally{ran: 0, errors: 0, mismatches: 0, first: "", jobs: Jobs.create(0)}
+	end 'create'
+
+	function add(mutates self, other Tally)
+		self.ran = try self.ran + other.ran otherwise panic("more runs than counted")
+		self.errors = try self.errors + other.errors otherwise panic("more errors than runs")
+		self.mismatches = try self.mismatches + other.mismatches otherwise panic("more mismatches than runs")
+		if self.first == "" then self.first = other.first.clone()
+		for job in other.jobs 'jobs'
+			self.jobs.push(job)
+		end 'jobs'
+	end 'add'
+
+	function failed(mutates self, reason String)
+		if self.first == "" then self.first = reason.clone()
+	end 'failed'
+
+	// endJobs ends each job by the id its shell said, and says how many runs it counted.
+	function endJobs(mutates self, label String) returns String
+		for job in self.jobs 'jobs'
+			let handle = try Process.open(job) otherwise continue 'jobs'
+			try handle.kill() otherwise panic("the job {job} refused its kill")
+			handle.close()
+		end 'jobs'
+		let line = "{label}, ran {self.ran}, errors {self.errors}, mismatches {self.mismatches}"
+		if self.first == "" then return line
+		return "{line}; first failure: {self.first}"
+	end 'endJobs'
+end 'Tally'
+
+typealias Tallies = Array with Tally
+
+typealias Runners = Array with Promise with Tally
+
+function shell() returns FilePath
+	return try FilePath.from("/bin/sh") otherwise panic("/bin/sh is not a path")
+end 'shell'
+
+// runOnce runs the shell once and counts it: a run that threw, or one whose shell did not exit 0 with the job's id alone.
+function runOnce(mutates tally Tally, name String)
+	var configuration = Configuration.create(Executable.path(shell()), deadline: RunDeadlineMs)
+	configuration.arguments = ["-c".clone(), Script.clone()]
+	let out = try configuration.run() otherwise (e) 'threw'
+		tally.errors = try tally.errors + 1 otherwise panic("more errors than runs")
+		tally.failed("{name} threw: {e.displayReason()}")
+		return
+	end 'threw'
+	tally.ran = try tally.ran + 1 otherwise panic("more runs than counted")
+	let job = try Pid.fromString(out.stdout.trim()) otherwise (e) 'unsaid'
+		tally.mismatches = try tally.mismatches + 1 otherwise panic("more mismatches than runs")
+		tally.failed("{name} gave no job id: [{out.stdout}]")
+		return
+	end 'unsaid'
+	tally.jobs.push(job)
+	let exited = match out.status 'status'
+		exited(code) gives code == 0
+		signalled gives false
+	end 'status'
+	if not exited or out.stderr != "" 'mismatched'
+		tally.mismatches = try tally.mismatches + 1 otherwise panic("more mismatches than runs")
+		tally.failed("{name} ended otherwise, or wrote [{out.stderr}] to its error")
+	end 'mismatched'
+end 'runOnce'
+
+function coroutine(name String) returns Tally
+	var tally = Tally.create()
+	runOnce(tally, name: name)
+	return tally
+end 'coroutine'
+
+// thread starts CoroutinesEach runs at once on its green thread and adds up what they count.
+function thread(index Count) returns Tally
+	var started = Runners.create(0)
+	for each in 0 upto CoroutinesEach 'start'
+		started.push(async coroutine("thread {index} run {each}"))
+	end 'start'
+	var tally = Tally.create()
+	while started.count() > 0 'collect'
+		tally.add(await started.pop())
+	end 'collect'
+	return tally
+end 'thread'
+
+function main() returns ExitCode
+	var serial = Tally.create()
+	for run in 0 upto SerialRuns 'serial'
+		runOnce(serial, name: "serial run {run}")
+	end 'serial'
+	print("{serial.endJobs("serial runs {SerialRuns}")}\n")
+	var tallies = Tallies.create(0)
+	for _ in 0 upto Threads 'fill'
+		tallies.push(Tally.create())
+	end 'fill'
+	parallel (index, tally) in tallies.enumerated() 'threads'
+		tally = thread(index as Count)
+	end 'threads'
+	var loaded = Tally.create()
+	for tally in tallies 'sum'
+		loaded.add(tally)
+	end 'sum'
+	print("{loaded.endJobs("loaded runs {Threads * CoroutinesEach}")}\n")
+	return 0
+end 'main'

@@ -1,0 +1,295 @@
+// The library's Configuration.run, over a child that exits while a process it started holds its output open, waits for that output
+// to end, as Go's exec.Cmd.Wait does, until its deadline, which the holder outlives: there it throws MxSubprocessError.outputHeld,
+// which names the held stream (stdout, stderr or both), carries the child's status and the bytes it wrote to both its streams, and
+// comes no sooner than the deadline. The holder is silent, or writes without pause once the child has written, which the child says
+// by creating a gate file before it exits, so that the child's bytes come first in a stream and a chatty holder's later bytes are not
+// asserted on. The child is the system's shell, which starts the holder in the background (the shell's own start, so that the holder
+// is in the run's tree and holds the pipes the shell hands it, each redirected to the null device where the holder is to leave it)
+// and then this program as the child in the foreground; the holder and the child are this program run again. A run whose child
+// leaves no holder is no error, and ends at the child's exit. Once the run has returned, the holder is released through a file and
+// has ended within a bound.
+// native-only
+// deadline-ms: 60000
+//> no holder: ran exited 7 stdout=[out:one|] stderr=[err:one|]
+//> stdout held: held stdout at the deadline true, exited 7, stdout=[out:one|] stderr=[err:one|], holder released true
+//> stderr held: held stderr at the deadline true, exited 7, stdout=[out:one|] stderr=[err:one|], holder released true
+//> both held: held both at the deadline true, exited 7, stdout=[out:one|] stderr=[err:one|], holder released true
+//> chatty stdout held: held stdout at the deadline true, exited 7, stdout begins with the child's bytes true, stderr=[err:one|], holder released true
+//> chatty both held: held both at the deadline true, exited 7, stdout begins with the child's bytes true, stderr begins with the child's bytes true, holder released true
+
+let ChildRole = "child"
+
+let HolderRole = "holder"
+
+let ChattyHolderRole = "chatty-holder"
+
+let ChildStdout = "out:one\n"
+
+let ChildStderr = "err:one\n"
+
+let ChildExitCode = 7
+
+let NoiseLine = "noise\n"
+
+let IdEnd = "\n"
+
+// RunDeadlineMs is the deadline at which a held run ends: far past the child's exit, and far short of the holder's life.
+let RunDeadlineMs = 3000
+
+let HolderLifeMs = 120000
+
+let HolderStartMs = 30000
+
+let GraceMs = 3000
+
+let PollMs = 5
+
+enum Holding
+	stdoutOnly
+	stderrOnly
+	both
+end 'Holding'
+
+function pathOf(spelling String) returns FilePath
+	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
+end 'pathOf'
+
+function idFile(marker String) returns FilePath
+	return pathOf("{marker}.id")
+end 'idFile'
+
+function gateFile(marker String) returns FilePath
+	return pathOf("{marker}.go")
+end 'gateFile'
+
+function releaseFile(marker String) returns FilePath
+	return pathOf("{marker}.release")
+end 'releaseFile'
+
+// ownIdentity is the identity of this process, opened by its own id, which no other process has.
+function ownIdentity() returns ProcessIdentity
+	let own = try Process.open(Process.id()) otherwise panic("this process could not be opened")
+	let identity = own.identity()
+	own.close()
+	return identity
+end 'ownIdentity'
+
+function removeFile(path FilePath)
+	if File.exists(path) then try File.delete(path.clone()) otherwise panic("{path.path} cannot be deleted")
+end 'removeFile'
+
+// holder says its identity, ended by a line end so that a reader never takes part of it, and then holds the pipes it was given until
+// it is released. A chatty holder waits for the gate and then writes without pause to both its streams.
+function holder(marker String, chatty bool) returns ExitCode
+	try File.writeText(idFile(marker), content: "{ownIdentity()}{IdEnd}") otherwise panic("the holder cannot write its identity")
+	let begun = Clock.nowMs()
+	if chatty then waitFor(gateFile(marker), begun: begun)
+	while not File.exists(releaseFile(marker)) and Clock.elapsedMs(begun) < HolderLifeMs 'held'
+		if chatty 'noisy'
+			print(NoiseLine)
+			printError(NoiseLine)
+		end 'noisy' else 'quiet'
+			sleep(PollMs)
+		end 'quiet'
+	end 'held'
+	return 0
+end 'holder'
+
+function waitFor(path FilePath, begun InstantMs)
+	while not File.exists(path) and Clock.elapsedMs(begun) < HolderLifeMs 'waiting'
+		sleep(PollMs)
+	end 'waiting'
+end 'waitFor'
+
+// child writes both its streams, says it has by creating the gate file, and exits with its code.
+function child(marker String) returns ExitCode
+	print(ChildStdout)
+	printError(ChildStderr)
+	try File.writeText(gateFile(marker), content: "") otherwise panic("the child cannot write its gate")
+	return ChildExitCode
+end 'child'
+
+// shellExecutable is the system's shell, which is the child of a run that has a holder.
+function shellExecutable() returns Executable
+	#if os(Windows)
+		return Executable.name("cmd.exe")
+	#else
+		return Executable.path(pathOf("/bin/sh"))
+	#endif
+end 'shellExecutable'
+
+// holderRedirects are the redirections of the holder's start that leave it the streams it is to hold and none of the others: its
+// input never.
+function holderRedirects(holding Holding) returns String
+	#if os(Windows)
+		let null = "nul"
+	#else
+		let null = "/dev/null"
+	#endif
+	return match holding 'holding'
+		stdoutOnly gives "2>{null} <{null}"
+		stderrOnly gives ">{null} <{null}"
+		both gives "<{null}"
+	end 'holding'
+end 'holderRedirects'
+
+// shellArguments are the arguments of the shell that start this program as the holder, in the background, and then this program as
+// the child, in the foreground. The shell of Windows reads a script that is staged beside the marker, since cmd takes the text of a
+// command line as it stands and not as the library quotes a token.
+function shellArguments(me FilePath, holderRole String, redirects String, marker String) returns StringArray
+	#if os(Windows)
+		let script = "{marker}.cmd"
+		try File.writeText(pathOf(script), content: "@echo off\r\nstart \"\" /b \"{me.path}\" {holderRole} \"{marker}\" {redirects}\r\n\"{me.path}\" {ChildRole} \"{marker}\"\r\n") otherwise panic("the script {script} cannot be written")
+		return ["/d".clone(), "/c".clone(), script.clone()]
+	#else
+		return ["-c".clone(), "\"$0\" {holderRole} \"$1\" {redirects} & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), marker.clone()]
+	#endif
+end 'shellArguments'
+
+function removeStaged(marker String)
+	removeFile(idFile(marker))
+	removeFile(gateFile(marker))
+	removeFile(releaseFile(marker))
+	#if os(Windows)
+		removeFile(pathOf("{marker}.cmd"))
+	#endif
+end 'removeStaged'
+
+function statusText(status TerminationStatus) returns String
+	return match status 'status'
+		exited(code) gives "exited {code}"
+		signalled(signal) gives "signalled {signal}"
+	end 'status'
+end 'statusText'
+
+function shown(bytes String) returns String
+	return bytes.replace("\n", with: "|")
+end 'shown'
+
+// bytesText says what a run kept of the child's streams: exactly the child's bytes, or, where a holder writes without pause, that the
+// streams begin with them.
+function bytesText(stdout String, stderr String, chatty bool, noisyStderr bool) returns String
+	if not chatty then return "stdout=[{shown(stdout)}] stderr=[{shown(stderr)}]"
+	let errors = "stderr begins with the child's bytes {stderr.startsWith(ChildStderr)}" if noisyStderr else "stderr=[{shown(stderr)}]"
+	return "stdout begins with the child's bytes {stdout.startsWith(ChildStdout)}, {errors}"
+end 'bytesText'
+
+function streamsText(streams HeldStreams) returns String
+	return match streams 'streams'
+		stdout gives "stdout"
+		stderr gives "stderr"
+		both gives "both"
+	end 'streams'
+end 'streamsText'
+
+function errorText(e MxSubprocessError, atDeadline bool, chatty bool, noisyStderr bool) returns String
+	return match e 'error'
+		outputHeld(streams, status, kept, keptErrors, _) gives "held {streamsText(streams)} at the deadline {atDeadline}, {statusText(status)}, {bytesText(kept, stderr: keptErrors, chatty: chatty, noisyStderr: noisyStderr)}"
+		timeout gives "timeout"
+		executableNotFound or
+		spawnFailed or
+		busy or
+		ioFailed or
+		treeNotEnded or
+		detachRefused or
+		inputTooLarge or
+		statusLost gives "failed: {e.displayReason()}"
+	end 'error'
+end 'errorText'
+
+// outcomeText runs the configuration to its end and says how it ended, and whether a run that failed lasted until its deadline.
+function outcomeText(configuration Configuration, chatty bool, noisyStderr bool) returns String
+	let begun = Clock.nowMs()
+	let out = try configuration.run() otherwise (e) 'failed'
+		return errorText(e, atDeadline: Clock.elapsedMs(begun) >= RunDeadlineMs, chatty: chatty, noisyStderr: noisyStderr)
+	end 'failed'
+	return "ran {statusText(out.status)} {bytesText(out.stdout, stderr: out.stderr, chatty: chatty, noisyStderr: noisyStderr)}"
+end 'outcomeText'
+
+function endedWithinGrace(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the holder was not waited for")
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithinGrace'
+
+// endsWithinGrace says whether the holder of an identity has ended within the grace, and ends one that has not: an identity that no
+// process has is an ended one.
+function endsWithinGrace(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise (e) 'opened'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'opened'
+	let gone = endedWithinGrace(handle)
+	if not gone 'left'
+		try handle.kill() otherwise panic("the holder refused its kill")
+		_ = endedWithinGrace(handle)
+	end 'left'
+	handle.close()
+	return gone
+end 'endsWithinGrace'
+
+// released says whether the holder, once it has said who it is, ends within a bound after it is told to.
+function released(marker String) returns bool
+	let begun = Clock.nowMs()
+	var text = ""
+	while Clock.elapsedMs(begun) < HolderStartMs 'starting'
+		text = try File.readText(idFile(marker)) otherwise ""
+		if text.endsWith(IdEnd) then break
+		sleep(PollMs)
+	end 'starting'
+	try File.writeText(releaseFile(marker), content: "") otherwise panic("the release cannot be written")
+	if not text.endsWith(IdEnd) then return false
+	return endsWithinGrace(try ProcessIdentity.fromString(text.trim()) otherwise panic("the holder named no process identity: {text}"))
+end 'released'
+
+// heldLine runs the shell that starts a holder and the child, and says how the run ended and whether the holder ended once released.
+function heldLine(me FilePath, label String, holding Holding, chatty bool) returns String
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let marker = area.join("minimaxon-output-held-{label}-{Process.id()}").path.clone()
+	removeStaged(marker)
+	var configuration = Configuration.create(shellExecutable(), deadline: RunDeadlineMs)
+	configuration.arguments = shellArguments(me, holderRole: ChattyHolderRole if chatty else HolderRole, redirects: holderRedirects(holding), marker: marker)
+	let noisyStderr = match holding 'holding'
+		stdoutOnly gives false
+		stderrOnly or
+		both gives true
+	end 'holding'
+	let outcome = outcomeText(configuration, chatty: chatty, noisyStderr: noisyStderr)
+	let ended = released(marker)
+	removeStaged(marker)
+	return "{label}: {outcome}, holder released {ended}"
+end 'heldLine'
+
+// noHolderLine runs the child alone, which leaves nothing to hold its output, and says how the run ended.
+function noHolderLine(me FilePath) returns String
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let marker = area.join("minimaxon-output-held-none-{Process.id()}").path.clone()
+	removeStaged(marker)
+	var configuration = Configuration.create(Executable.path(me.clone()), deadline: RunDeadlineMs)
+	configuration.arguments = [ChildRole.clone(), marker.clone()]
+	let outcome = outcomeText(configuration, chatty: false, noisyStderr: false)
+	removeStaged(marker)
+	return "no holder: {outcome}"
+end 'noHolderLine'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	let marker = (try CommandLine.args().get(2) otherwise "").clone()
+	if mode == ChildRole then return child(marker)
+	if mode == HolderRole then return holder(marker, chatty: false)
+	if mode == ChattyHolderRole then return holder(marker, chatty: true)
+	print("{noHolderLine(me)}\n")
+	print("{heldLine(me, label: "stdout held", holding: Holding.stdoutOnly, chatty: false)}\n")
+	print("{heldLine(me, label: "stderr held", holding: Holding.stderrOnly, chatty: false)}\n")
+	print("{heldLine(me, label: "both held", holding: Holding.both, chatty: false)}\n")
+	print("{heldLine(me, label: "chatty stdout held", holding: Holding.stdoutOnly, chatty: true)}\n")
+	print("{heldLine(me, label: "chatty both held", holding: Holding.both, chatty: true)}\n")
+	return 0
+end 'main'

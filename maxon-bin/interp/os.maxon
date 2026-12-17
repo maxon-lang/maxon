@@ -525,8 +525,8 @@ function entryOsList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveRef(vm, x: x, o: made)
 end 'entryOsList'
 
-// The arguments of rt.os.run that are the child's deadline and the addresses its output is stored at; rt.os.runIn has the
-// directory the child starts in at runDirectoryArg, before them.
+// The arguments of rt.os.run that are the child's deadline, at least 1 ms, and the addresses its output is stored at; rt.os.runIn
+// has the directory the child starts in at runDirectoryArg, before them.
 let runDeadlineArg = 2 as Count
 
 let runStdoutArg = 3 as Count
@@ -540,9 +540,14 @@ let runInShift = 1 as Count
 
 // childOutput runs the child that the text of an executable names in directory, or in the interpreter's working directory when that
 // is empty, through the __Builtins that Subprocess's runs are, so a text the host refuses as a path fails as the executable's run does.
-function childOutput(executable String, arguments StringArray, directory String, deadline WaitDeadline) returns CollectedOutput throws SubprocessError
-	if directory == "" then return try __Builtins.subprocessRunWithDeadline(executable, arguments, deadline)
-	return try __Builtins.subprocessRunInDirectory(executable, arguments, directory, deadline)
+function childOutput(executable String, arguments StringArray, directory String, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
+	#if bootstrap(true)
+		if directory == "" then return try __Builtins.subprocessRunWithDeadline(executable, arguments, WaitDeadline.within(deadline as Count))
+		return try __Builtins.subprocessRunInDirectory(executable, arguments, directory, WaitDeadline.within(deadline as Count))
+	#else
+		if directory == "" then return try __Builtins.subprocessRun(executable, arguments, deadline)
+		return try __Builtins.subprocessRunInDirectory(executable, arguments, directory, deadline)
+	#endif
 end 'childOutput'
 
 // runArg is the index of an argument of rt.os.run in an entry whose arguments are shift past rt.os.run's.
@@ -551,9 +556,8 @@ function runArg(index Count, shift Count) returns Count
 end 'runArg'
 
 // deadlineOf is the deadline that the milliseconds of rt.os.run name.
-function deadlineOf(ms ir.Word) returns WaitDeadline
-	if ms == ir.noDeadline then return WaitDeadline.none
-	return WaitDeadline.within(try ms as Count otherwise panic("interp: a deadline past a count"))
+function deadlineOf(ms ir.Word) returns WaitDeadlineMs
+	return try ms as WaitDeadlineMs otherwise panic("interp: a deadline of no time or past a count")
 end 'deadlineOf'
 
 // output stores what the child wrote to a stream at the address the argument at index gives.
@@ -675,7 +679,7 @@ end 'CommandLineChild'
 
 // commandLineChild is the program and the arguments that take a command line on the host: /bin/sh -c and the line where a shell
 // takes it, and on Windows, where the runtime hands the line to CreateProcessW with no shell, its first word and the others.
-function commandLineChild(line String) returns CommandLineChild throws SubprocessError
+function commandLineChild(line String) returns CommandLineChild throws MxSubprocessError
 	if ast.Target.host().os() != "Windows" 'posix'
 		var args = StringArray.create(0)
 		args.push("-c")
@@ -683,7 +687,7 @@ function commandLineChild(line String) returns CommandLineChild throws Subproces
 		return CommandLineChild.make(posixShell.clone(), arguments: args)
 	end 'posix'
 	var words = splitCommandLine(line)
-	if words.count() == 0 then throw SubprocessError.spawnFailed
+	if words.count() == 0 then throw MxSubprocessError.spawnFailed("the command line names no program")
 	let first = words.get(0).clone()
 	var rest = StringArray.create(0)
 	for i in 1 upto words.count() 'rest'
@@ -691,6 +695,57 @@ function commandLineChild(line String) returns CommandLineChild throws Subproces
 	end 'rest'
 	return CommandLineChild.make(first, arguments: rest)
 end 'commandLineChild'
+
+// childExecutable is the Executable that the text of a program names: a path where the text says where the program is, else a
+// name for the system to search for.
+function childExecutable(text String) returns Executable throws MxSubprocessError
+	if not isPath(text) then return Executable.name(text.clone())
+	let path = try FilePath.from(text) otherwise throw MxSubprocessError.spawnFailed("the program is not a path")
+	return Executable.path(path)
+end 'childExecutable'
+
+// childWorkingDirectory is where a child that runs in directory starts, the interpreter's own when that is empty.
+function childWorkingDirectory(directory String) returns WorkingDirectory throws MxSubprocessError
+	if directory == "" then return WorkingDirectory.inherit
+	let path = try FilePath.from(directory) otherwise throw MxSubprocessError.spawnFailed("the working directory is not a path")
+	return WorkingDirectory.at(path)
+end 'childWorkingDirectory'
+
+let streamedReadChunk = 65536 as Count
+
+// readToEnd is everything that a child's output stream gives, up to its end.
+function readToEnd(consumes reader ChildOutputReader) returns String
+	var owned = reader
+	var bytes = ByteArray.create(0)
+	while true 'draining'
+		let chunk = try owned.readBytes(streamedReadChunk as BytePos) otherwise break 'draining'
+		if chunk.count() == 0 then break 'draining'
+		bytes.append(chunk)
+	end 'draining'
+	return String.from(bytes)
+end 'readToEnd'
+
+// streamedRun runs the program as a process handle, as runProcess's own run is: both its streams are read at once to their end,
+// and only then is it waited for, with no deadline, so a child that blocks on a full pipe or runs long is neither cut off nor
+// left unread.
+function streamedRun(mutates vm Vm, program String, arguments StringArray, directory String) returns ir.Word throws MxSubprocessError
+	var child = try StreamingSubprocess.spawnWithEnvironment(try childExecutable(program), arguments: arguments, workingDirectory: try childWorkingDirectory(directory), environment: Environment.inherit)
+	child.closeStdin()
+	let output = try child.takeStdout() otherwise panic("interp: the output of a child just spawned is taken")
+	let errors = try child.takeStderr() otherwise panic("interp: the error output of a child just spawned is taken")
+	let writtenOutput = async readToEnd(output)
+	let writtenErrors = async readToEnd(errors)
+	let stdout = await writtenOutput
+	let stderr = await writtenErrors
+	let code = try child.wait() otherwise (e) 'unwaited'
+		child.release()
+		throw e
+	end 'unwaited'
+	child.release()
+	vm.stdout.append(stdout.toByteArray())
+	vm.stderr.append(stderr.toByteArray())
+	return code as ir.Word
+end 'streamedRun'
 
 // entryOsRunCommandLine runs rt.os.runCommandLine's line as the host's runtime takes it (commandLineChild), and passes on what the
 // child wrote to the program's own streams once it has exited: a native child shares the program's, so only the order of the
@@ -701,22 +756,35 @@ function entryOsRunCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 	var code = 0 as ir.Word
 	try 'run'
 		let child = try commandLineChild(vm.h.textAt(lineAt).clone())
-		let out = try childOutput(child.program, arguments: child.arguments, directory: childDirectory(vm, directory: ""), deadline: WaitDeadline.none)
-		vm.stdout.append(out.stdout.toByteArray())
-		vm.stderr.append(out.stderr.toByteArray())
-		code = out.exitCode() as ir.Word
+		let directory = childDirectory(vm, directory: "")
+		code = try streamedRun(vm, program: child.program, arguments: child.arguments, directory: directory)
 	end 'run' otherwise (e) 'failed'
-		let errorCase = match e 'kind'
-			treeNotEnded gives ast.errorRunProcessTreeNotEnded
-			statusLost gives ast.errorRunProcessStatusLost
-			executableNotFound or
-			spawnFailed or
-			busy or
-			ioFailed or
-			timeout or
-			detachRefused or
-			inputTooLarge gives ast.errorRunProcessSpawnFailed
-		end 'kind'
+		#if bootstrap(true)
+			let errorCase = match e 'kind'
+				treeNotEnded gives ast.errorRunProcessTreeNotEnded
+				statusLost gives ast.errorRunProcessStatusLost
+				executableNotFound or
+				spawnFailed or
+				busy or
+				ioFailed or
+				timeout or
+				detachRefused or
+				inputTooLarge gives ast.errorRunProcessSpawnFailed
+			end 'kind'
+		#else
+			let errorCase = match e 'kind'
+				treeNotEnded gives ast.errorRunProcessTreeNotEnded
+				statusLost gives ast.errorRunProcessStatusLost
+				executableNotFound or
+				spawnFailed or
+				busy or
+				ioFailed or
+				timeout or
+				detachRefused or
+				inputTooLarge or
+				outputHeld gives ast.errorRunProcessSpawnFailed
+			end 'kind'
+		#endif
 		word = caseWord(errorCase)
 	end 'failed'
 	try errorWord(vm, f: f, x: x, word: word)

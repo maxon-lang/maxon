@@ -11,7 +11,7 @@ of the documentation is for the person who uses it, and [Contributing](/docs/con
 
 ## Building from a clone
 
-With the latest release installed, a clone builds in two steps:
+With the release that `tools/scripts/release-tag` names installed, a clone builds in two steps:
 
 ```bash
 git clone -c core.longpaths=true https://github.com/maxon-lang/maxon.git
@@ -25,7 +25,7 @@ launcher: `tools\gate.ps1 build` on Windows, through Windows PowerShell by its p
 through it (below). The task shows the launcher's output when the build ends and exits with its code. Beyond the release and the
 clone it needs only the system's own tools: Windows PowerShell on Windows, and `sh`, `bash`, `curl`, `tar` and `gzip` on Linux and
 macOS. No `gh`, no sign-in and no Git Bash. The seed is published for x64 Windows, x64 Linux and arm64 macOS; on arm64 Linux the
-launcher refuses, naming the host. CI's job `fresh-clone` holds this flow on each of those three: it installs the latest release,
+launcher refuses, naming the host. CI's job `fresh-clone` holds this flow on each of those three: it installs that release,
 runs `maxon run build` in an environment with no token and, on Windows, no bash, and has the compiler it built build and run
 `examples/hello.maxon`.
 

@@ -547,7 +547,7 @@
 	// writers' list. It holds the fork lock shared for the open and the list, so that no clone comes between them: a slot of the
 	// list is taken first (takeWriterSlot), so that a list that is full refuses the open with EMFILE before the file is made or
 	// emptied, as the kernel refuses an open past the process's fds, and the open's fd is put in it then, or the slot given back.
-	// The lock is the scheduler's, made when there is none yet (writersLock), so that the fd is on the list a later clone reads.
+	// The lock is the scheduler's, made when there is none yet (forkLockMade), so that the fd is on the list a later clone reads.
 	//
 	// Every spawn waits while the lock is held, so the open under it is made with O_NONBLOCK, so that it never waits for
 	// another process: a FIFO that no reader has open refuses it with ENXIO, and is opened again after the lock is given
@@ -556,7 +556,7 @@
 	// else sees it, so that it waits as an open file's fd does (fileEntryOf decides that from what it is). An open that a file
 	// system holds (a hung NFS server's, a FUSE daemon's) holds every spawn back as long.
 	function openWriterBytes(path Count, length Count, flags Count, mode Count) returns Count
-		let forkLock = writersLock()
+		let forkLock = forkLockMade()
 		let cPath = cPathOfBytes(path, length: length)
 		enterBlocking()
 		holdForkShared(forkLock)
@@ -586,7 +586,7 @@
 	// so that no clone comes between them: a clone in flight has made its child close the fd before its execve, and the clone's
 	// hold of the lock lasts till then, so the close waits for it and the file can be run once the close has returned.
 	function closeFileHandle(fd Count, writes bool) returns Count
-		let forkLock = writersLock() if writes else noForkLock
+		let forkLock = forkLockMade() if writes else noForkLock
 		enterBlocking()
 		var result = 0 as Count
 		if writes 'writer'
@@ -911,7 +911,8 @@
 	// moment and keeps it until its execve closes it, close-on-exec as every fd of the runtime is. So a file that one thread
 	// has open for writing while another clones is open for writing in that child too, and a run of the file started in that
 	// time fails with ETXTBSY, however soon the writer closes its own fd. A write of a whole file (writeFile) holds the lock
-	// shared from its open to its close and a clone holds it alone, so that no child is made holding such an fd. A file open
+	// shared from its open to its close and a run's start holds it alone, from the creation of its pipes to the close of its
+	// child's ends, its clone among them (openRunStreams), so that no child is made holding such an fd. A file open
 	// for writing through an open file holds it only for its open and for its close (openWriterBytes, closeFileHandle), and is
 	// on the writers' list between them, whose fds the child of a clone closes before anything else (closeWriters). The kernel
 	// lets go of a file whose last fd a close ends when that close returns, so the child's copies are gone before its execve,
@@ -959,7 +960,7 @@
 		end 'give'
 	end 'releaseForkShared'
 
-	// holdForkAlone takes the fork lock for a clone: it sets forkHeldBit, which keeps new shared holds out, and then waits for
+	// holdForkAlone takes the fork lock for a run's start: it sets forkHeldBit, which keeps new shared holds out, and then waits for
 	// the shared holds there are to end.
 	function holdForkAlone(forkLock Count)
 		if forkLock == noForkLock then return
@@ -978,7 +979,7 @@
 		end 'drain'
 	end 'holdForkAlone'
 
-	// releaseForkAlone gives back a clone's hold, and wakes the shared holds and the clones that wait for it.
+	// releaseForkAlone gives back a start's hold, and wakes the shared holds and the clones that wait for it.
 	function releaseForkAlone(forkLock Count)
 		if forkLock == noForkLock then return
 		_ = __Raw.atomicExchange(forkLock, offset: 0, value: 0)
@@ -993,12 +994,6 @@
 	// on it the fds of the files open for writing and only those, none of whose numbers another fd can have; the one file open
 	// for writing that is left off is a FIFO opened before its reader (openWriterBytes), which is never run. An open past the
 	// slots is refused (takeWriterSlot), since a file left off the list would be a child's to hold.
-
-	// writersLock is the fork lock of an open or a close of a file open for writing: the scheduler's, which it makes when there
-	// is none yet.
-	function writersLock() returns Count
-		return __Raw.wrappingAdd(schedulerOf(__Raw.threadContext()), right: schedForkLockOffset)
-	end 'writersLock'
 
 	// writersOf is the scheduler's record of a fork lock that is not noForkLock, which holds the writers' list.
 	function writersOf(forkLock Count) returns Count

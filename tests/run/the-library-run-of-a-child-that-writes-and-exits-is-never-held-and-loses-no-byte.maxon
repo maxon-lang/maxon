@@ -1,0 +1,117 @@
+// The race gate of a run's output read to its end after the child's exit: a child that writes and exits, run again and again with
+// nothing to hold its output, never makes the run throw (outputHeld above all, which says a process holds the output) and never
+// loses a byte, whichever of its two streams the bytes are written to and however many they are: no process holds a pipe once the
+// child has exited, so each ends long before the run's deadline. The child is this program run again, in a mode that writes a large output and a small error, a
+// small output and a small error, or a small output and a large error, each larger than a pipe holds where it is large.
+// native-only
+// runs: manual
+//> runs 2000, errors 0, mismatches 0
+
+let ChildRole = "child"
+
+let Runs = 2000
+
+let LargeDoublings = 12
+
+let Unit = "0123456789abcdef"
+
+let SmallOutput = "out\n"
+
+let SmallError = "err\n"
+
+let LineEnd = "\n"
+
+// RunDeadlineMs only bounds a run that hangs, which is an error of the run.
+let RunDeadlineMs = 60000
+
+let ModeCount = 3
+
+enum Mode
+	largeOutput
+	small
+	largeError
+end 'Mode'
+
+function modeOf(index Count) returns Mode
+	let which = index mod ModeCount
+	if which == 0 then return Mode.largeOutput
+	if which == 1 then return Mode.small
+	return Mode.largeError
+end 'modeOf'
+
+function modeName(mode Mode) returns String
+	return match mode 'mode'
+		largeOutput gives "large-output"
+		small gives "small"
+		largeError gives "large-error"
+	end 'mode'
+end 'modeName'
+
+// largeText is a text larger than a pipe holds, ended by a line end: sixteen bytes doubled LargeDoublings times, which is 64 KiB, and
+// the line end.
+function largeText() returns String
+	var text = Unit
+	for step in 0 upto LargeDoublings 'grow'
+		text = "{text}{text}"
+	end 'grow'
+	return "{text}{LineEnd}"
+end 'largeText'
+
+function outputOf(mode Mode, large String) returns String
+	return match mode 'mode'
+		largeOutput gives large.clone()
+		small or
+		largeError gives SmallOutput.clone()
+	end 'mode'
+end 'outputOf'
+
+function errorOf(mode Mode, large String) returns String
+	return match mode 'mode'
+		largeOutput or
+		small gives SmallError.clone()
+		largeError gives large.clone()
+	end 'mode'
+end 'errorOf'
+
+function modeNamed(name String) returns Mode
+	if name == modeName(Mode.largeOutput) then return Mode.largeOutput
+	if name == modeName(Mode.small) then return Mode.small
+	if name == modeName(Mode.largeError) then return Mode.largeError
+	panic("the child has no mode {name}")
+end 'modeNamed'
+
+// child writes the output and the error of its mode, the error first, and exits.
+function child(name String) returns ExitCode
+	let large = largeText()
+	let mode = modeNamed(name)
+	printError(errorOf(mode, large: large))
+	print(outputOf(mode, large: large))
+	return 0
+end 'child'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == ChildRole then return child((try CommandLine.args().get(2) otherwise "").clone())
+	let large = largeText()
+	var errors = 0 as Count
+	var mismatches = 0 as Count
+	var first = ""
+	for index in 0 upto Runs 'runs'
+		let which = modeOf(index)
+		var configuration = Configuration.create(Executable.path(me.clone()), deadline: RunDeadlineMs)
+		configuration.arguments = [ChildRole.clone(), modeName(which)]
+		let out = try configuration.run() otherwise (e) 'failed'
+			errors = try errors + 1 otherwise panic("more errors than runs")
+			if first == "" then first = "run {index} ({modeName(which)}) threw: {e.displayReason()}"
+			continue 'runs'
+		end 'failed'
+		if out.stdout != outputOf(which, large: large) or out.stderr != errorOf(which, large: large) 'lost'
+			mismatches = try mismatches + 1 otherwise panic("more mismatches than runs")
+			if first == "" then first = "run {index} ({modeName(which)}) kept {out.stdout.byteLength()} bytes of output and {out.stderr.byteLength()} of error"
+		end 'lost'
+	end 'runs'
+	print("runs {Runs}, errors {errors}, mismatches {mismatches}\n")
+	if first != "" then print("first failure: {first}\n")
+	return 0
+end 'main'

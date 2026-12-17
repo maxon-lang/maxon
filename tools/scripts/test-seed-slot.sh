@@ -48,6 +48,13 @@ stage_dummy_dist "$work/dist-b" "$tag_b" "$host_target" "seed-b"
 stage_dummy_dist "$work/dist-other" "$tag_a" "$other_target" "seed-other"
 stage_dummy_dist "$work/dist-lib-a" "$tag_a" "$host_target" "seed-lib-a" "$MaxonLibraryDirectories"
 stage_dummy_dist "$work/dist-lib-b" "$tag_b" "$host_target" "seed-lib-b" "$MaxonLibraryDirectories"
+
+# A release is tagged `v<version>` and its archives are named by the version: the tag of a release installs from them.
+stage_dummy_dist "$work/dist-release" "1.2.3" "$host_target" "release-lib" "$MaxonLibraryDirectories"
+release_slot="$work/release/maxon$exe_ext"
+bash tools/scripts/fetch-seed.sh v1.2.3 --from="$work/dist-release" --output="$release_slot" > "$work/release-fetch.log" 2>&1 || fail "a release's tag must install from the archives named by its version: $(cat "$work/release-fetch.log")"
+assert_eq "$(seed_read_record "$release_slot")" "v1.2.3 $host_target" "the record of an installed release"
+assert_file_contains "$(seed_library_seed "$release_slot" v1.2.3 "$host_target")" "release-lib" "the release's own compiler, staged beside its library"
 stage_dummy_dist "$work/dist-lib-part" "$tag_b" "$host_target" "seed-lib-part" "stdlib"
 
 mkdir -p "$work/dist-bad-sum"

@@ -7,7 +7,8 @@
 //> missing=executableNotFound
 //> sleeper=timeout
 //> quick=ran 0
-//> unbounded=ran 0
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 // The host's shell, the flag that has it run a command, the end of the lines it prints, and a command that writes a line
 // to each stream and exits 3.
@@ -30,9 +31,9 @@
 #endif
 
 // outcome runs a program under a deadline and says how it ended.
-function outcome(name String, arguments StringArray, deadline WaitDeadline) returns String
+function outcome(name String, arguments StringArray, deadline WaitDeadlineMs) returns String
 	try 'run'
-		let out = Subprocess.runWithDeadline(Executable.name(name.clone()), arguments: arguments, deadline: deadline)
+		let out = Subprocess.run(Executable.name(name.clone()), arguments: arguments, deadline: deadline)
 		return "ran {out.exitCode()}"
 	end 'run' otherwise (e) 'failed'
 		match e 'kind'
@@ -45,6 +46,7 @@ function outcome(name String, arguments StringArray, deadline WaitDeadline) retu
 			detachRefused then return "detachRefused"
 			inputTooLarge then return "inputTooLarge"
 			statusLost then return "statusLost"
+			outputHeld then return "outputHeld"
 		end 'kind'
 	end 'failed'
 	return "unreachable"
@@ -52,7 +54,7 @@ end 'outcome'
 
 // pauseFor runs a program that waits a number of seconds: ping on Windows, which takes about a second for each of its
 // pings after the first, and sleep elsewhere.
-function pauseFor(seconds Count, deadline WaitDeadline) returns String
+function pauseFor(seconds Count, deadline WaitDeadlineMs) returns String
 	var args = StringArray.create(0)
 	#if os(Windows)
 		let pings = try seconds + 1 otherwise panic("too many seconds")
@@ -105,15 +107,14 @@ function main() returns ExitCode
 	var script = StringArray.create(0)
 	script.push(shellRuns)
 	script.push(failingScript)
-	let out = try Subprocess.run(Executable.name(shellName), arguments: script) otherwise panic("cannot run {shellName}")
+	let out = try Subprocess.run(Executable.name(shellName), arguments: script, deadline: childRunDeadlineMs) otherwise panic("cannot run {shellName}")
 	print("code={out.exitCode()} succeeded={out.succeeded()} stdout={out.stdout == "out{lineEnd}"} stderr={out.stderr == "err{lineEnd}"}\n")
-	let spaced = try Subprocess.run(echoProgram(false), arguments: echoArguments()) otherwise panic("cannot run echo")
+	let spaced = try Subprocess.run(echoProgram(false), arguments: echoArguments(), deadline: childRunDeadlineMs) otherwise panic("cannot run echo")
 	print("spaced={spaced.stdout == spacedLine} code={spaced.exitCode()} succeeded={spaced.succeeded()}\n")
-	let byPath = try Subprocess.run(echoProgram(true), arguments: echoArguments()) otherwise panic("cannot run echo by its path")
+	let byPath = try Subprocess.run(echoProgram(true), arguments: echoArguments(), deadline: childRunDeadlineMs) otherwise panic("cannot run echo by its path")
 	print("path={byPath.stdout == spaced.stdout}\n")
-	print("missing={outcome("minimaxon_no_such_exe_98765", arguments: StringArray.create(0), deadline: WaitDeadline.none)}\n")
-	print("sleeper={pauseFor(10, deadline: WaitDeadline.within(300))}\n")
-	print("quick={pauseFor(0, deadline: WaitDeadline.within(30000))}\n")
-	print("unbounded={pauseFor(0, deadline: WaitDeadline.none)}\n")
+	print("missing={outcome("minimaxon_no_such_exe_98765", arguments: StringArray.create(0), deadline: childRunDeadlineMs)}\n")
+	print("sleeper={pauseFor(10, deadline: 300 as WaitDeadlineMs)}\n")
+	print("quick={pauseFor(0, deadline: 30000 as WaitDeadlineMs)}\n")
 	return 0
 end 'main'

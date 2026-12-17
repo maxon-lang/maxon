@@ -35,7 +35,9 @@ process is its parent, and not once its parent has ended.
 <!-- test: process-descendants.a-detached-sleeper-is-listed-ended-and-named -->
 <!-- process: own -->
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 function endsWithin(handle ProcessHandle) returns bool
 	let found = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the process failed")
@@ -47,12 +49,12 @@ end 'endsWithin'
 
 function main() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2), deadline: childRunDeadlineMs)
 		config.arguments.push("30")
 	#endif
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
@@ -88,7 +90,9 @@ A POSIX executable name may hold a newline, and the host reports that name as th
 copies itself to a file named so, runs the copy detached and lists its descendants: the report has one entry,
 and the newline is a `?` in its name.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 let CopyName = "nl\nself"
 
@@ -105,7 +109,7 @@ function runShell(script String, exePath FilePath) returns ExitCode
 	argv.push("-c")
 	argv.push(script.clone())
 	argv.push("{exePath.path}")
-	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
 	return try result.status.code() as ExitCode otherwise panic("result.status.code() is not an exit code")
 end 'runShell'
 
@@ -119,7 +123,7 @@ end 'endsWithin'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'asTheChild'
-		sleep(EndsWithinMs)
+		sleep(EndsWithinMs as Milliseconds)
 		return 0
 	end 'asTheChild'
 	let me = try Process.executablePath() otherwise return 2
@@ -128,7 +132,7 @@ function main() returns ExitCode
 	if copied != 0 'copyFailed'
 		return 4
 	end 'copyFailed'
-	var config = Configuration.create(Executable.path(try FilePath.from("./{CopyName}") otherwise return 5))
+	var config = Configuration.create(Executable.path(try FilePath.from("./{CopyName}") otherwise return 5), deadline: childRunDeadlineMs)
 	config.arguments.push(ChildMode)
 	let handle = try config.runDetached() otherwise return 6
 	let pid = handle.identity().pid
@@ -156,6 +160,8 @@ armed=0 removed=0 named=true onlyOne=true ended=true
 <!-- test: process-descendants.a-waited-child-is-not-listed -->
 <!-- process: own -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
@@ -170,7 +176,7 @@ function main() returns ExitCode
 		argv.push("exit 0")
 	#endif
 	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 3
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	print("armed={armed.count()} ran={result.pid != 0} found={found.count()}\n")
 	return 0
@@ -188,13 +194,15 @@ armed=0 ran=true found=0
 A child that removes a flag file and only then lingers has signalled, not ended: it is still running and still
 a descendant. `Process.endDescendants()` lists it and answers once it has ended.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let FlagName = "process-descendants-signalled-child.flag"
 
 function main() returns ExitCode
 	let flag = try FilePath.from(FlagName) otherwise return 2
 	try File.writeText(flag, content: "go") otherwise return 3
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("cmd"))
+		var config = Configuration.create(Executable.name("cmd"), deadline: childRunDeadlineMs)
 		config.arguments.push("/c")
 		config.arguments.push("del")
 		config.arguments.push(FlagName)
@@ -205,7 +213,7 @@ function main() returns ExitCode
 		config.arguments.push("127.0.0.1")
 		config.arguments.push(">nul")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 4))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 4), deadline: childRunDeadlineMs)
 		config.arguments.push("-c")
 		config.arguments.push("rm -f {FlagName}; sleep 30")
 	#endif
@@ -241,7 +249,9 @@ armed=0 aliveAtSignal=true listed=true ended=true
 A detached child that has ended is not listed, whether or not it has been reaped yet: the program asks the handle its
 detach gave until the child has ended, and then lists its descendants.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 function endedWithin(handle ProcessHandle) returns bool
 	let found = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the wait for the end of the child failed")
@@ -253,12 +263,12 @@ end 'endedWithin'
 
 function main() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("cmd"))
+		var config = Configuration.create(Executable.name("cmd"), deadline: childRunDeadlineMs)
 		config.arguments.push("/c")
 		config.arguments.push("exit")
 		config.arguments.push("0")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), deadline: childRunDeadlineMs)
 		config.arguments.push("-c")
 		config.arguments.push("exit 0")
 	#endif
@@ -287,18 +297,20 @@ nearest subreaper, which is the process that asked to track its descendants; und
 job the tracking created. Either way it is found, named and ended. On macOS a detached process leads a session
 of its own and its parent has ended, so the call does not find it, and the program ends it by its own kill.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 let SleeperLabel = "sleeper="
 
 function detachSleeper() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2), deadline: childRunDeadlineMs)
 		config.arguments.push("30")
 	#endif
 	let sleeper = try config.runDetached() otherwise return 3
@@ -315,7 +327,7 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("child")
 	let me = try Process.executablePath() otherwise return 2
-	let child = try MxSubprocess.run(Executable.path(me), arguments: argv) otherwise return 3
+	let child = try MxSubprocess.run(Executable.path(me), arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
 	let sleeper = try ProcessIdentity.fromString(child.stdout.trim().replace(SleeperLabel, with: "")) otherwise return 4
 	let alive = not (try sleeper.hasEnded() otherwise panic("the end of the sleeper could not be asked"))
 	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
@@ -375,7 +387,9 @@ sleeper, which was started before the call, and the second, whose parent had end
 second leads a session of its own and its parent has ended, so the call does not find it, and the probe ends it by
 its own kill.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 let SleeperLabel = "sleeper="
 
@@ -389,12 +403,12 @@ let OrphanerMode = "orphaner"
 
 function startSleeper() returns ProcessHandle
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is a valid path")))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is a valid path")), deadline: childRunDeadlineMs)
 		config.arguments.push("30")
 	#endif
 	return try config.runDetached() otherwise panic("the sleeper did not start")
@@ -413,7 +427,7 @@ function runAsProbe() returns ExitCode
 	let directPid = direct.identity().pid
 	var argv = StringArray.create(0)
 	argv.push(OrphanerMode)
-	let orphaner = try MxSubprocess.run(Executable.path(me), arguments: argv) otherwise (e) 'unrun'
+	let orphaner = try MxSubprocess.run(Executable.path(me), arguments: argv, deadline: childRunDeadlineMs) otherwise (e) 'unrun'
 		direct.close()
 		return 3
 	end 'unrun'
@@ -472,7 +486,7 @@ function main() returns ExitCode
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: UntrackedValue)
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments.push(ProbeMode)
 	config.environment = Environment.inheritUpdating(overrides)
 	let probe = try config.run() otherwise return 3
@@ -497,7 +511,9 @@ and any program may arm one on every host. The child detaches a long sleeper, pr
 detach gave, by which the program asks whether the sleeper has ended, and returns 0. Its exit gate finds the sleeper, ends it, and writes one framed line to its stderr naming it and
 ending with a tab and the token the child was armed with; the exit code stays 0.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 let SleeperLabel = "sleeper="
 
@@ -523,12 +539,12 @@ end 'endedWithin'
 
 function detachSleeper() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2), deadline: childRunDeadlineMs)
 		config.arguments.push("30")
 	#endif
 	let sleeper = try config.runDetached() otherwise return 3
@@ -571,7 +587,7 @@ function main() returns ExitCode
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments.push("child")
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
@@ -613,7 +629,9 @@ leaves running: the tree of an attached run, released or not, ends with the prog
 that a signal kills runs no gate, and what it held is left running: #660's
 stated limit of macOS, where no exact tree outlives the process that holds it.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 let SleeperLifeMs = 30000
 
@@ -644,7 +662,7 @@ end 'argumentsFor'
 // startSleeper is the child: it detaches a sleeper, prints its identity, and ends by a panic or by Process.exit. A detach is what a
 // program leaves running: the tree of an attached run ends with the program, and the gate names none of it.
 function startSleeper(me Executable, panics bool) returns ExitCode
-	var config = Configuration.create(me.clone())
+	var config = Configuration.create(me.clone(), deadline: childRunDeadlineMs)
 	config.arguments = argumentsFor(SleeperMode)
 	let sleeper = try config.runDetached() otherwise return 2
 	print("{sleeper.identity()}\n")
@@ -679,7 +697,7 @@ end 'endedWithin'
 function armedRun(me Executable, mode String) returns String
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
-	var config = Configuration.create(me.clone())
+	var config = Configuration.create(me.clone(), deadline: childRunDeadlineMs)
 	config.arguments = argumentsFor(mode)
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise panic("the armed {mode} child's run threw")
@@ -715,7 +733,9 @@ The armed child starts a short detached process and waits on the handle its deta
 its exit gate. It also reports the token it sees in its own environment: arming turned the first byte from `A`
 into `D`.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 let TrackVariable = "MAXON_TRACK_DESCENDANTS"
 
@@ -733,12 +753,12 @@ end 'endedWithin'
 
 function waitForShortChild() returns ExitCode
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
 		config.arguments.push("-n")
 		config.arguments.push("2")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise return 2), deadline: childRunDeadlineMs)
 		config.arguments.push("1")
 	#endif
 	let child = try config.runDetached() otherwise return 3
@@ -756,7 +776,7 @@ function main() returns ExitCode
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments.push("child")
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
@@ -781,7 +801,9 @@ line. It names none of the grandchild's sleeper: a member's detach stays in the 
 Windows and Linux, which ends with the child, and on macOS that sleeper leads a session of its own and its parent has
 ended, so the gate does not find it, and the parent ends it by its own kill.
 ```maxon
-let EndsWithinMs = 30000
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let EndsWithinMs = 30000 as WaitDeadlineMs
 
 let SleeperLabel = "sleeper="
 
@@ -802,12 +824,12 @@ typealias PidArray = Array with Pid
 // sleeperDetached detaches a long sleeper and gives its identity.
 function sleeperDetached() returns ProcessIdentity
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
 		config.arguments.push("-n")
 		config.arguments.push("30")
 		config.arguments.push("127.0.0.1")
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise panic("the sleeper's path is no path")))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sleep") otherwise panic("the sleeper's path is no path")), deadline: childRunDeadlineMs)
 		config.arguments.push("30")
 	#endif
 	let sleeper = try config.runDetached() otherwise panic("the sleeper did not start")
@@ -840,7 +862,7 @@ end 'framedPids'
 // runAsChild runs the grandchild in an attached run, then detaches a sleeper of its own, which its exit gate names.
 function runAsChild() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments.push(GrandchildMode)
 	let grandchild = try config.run() otherwise return 3
 	print("{grandchild.stdout.trim()}\n")
@@ -859,7 +881,7 @@ function main() returns ExitCode
 	var overrides = EnvMap.create()
 	overrides.upsert(TrackVariable, value: ArmedValue)
 	let me = try Process.executablePath() otherwise return 2
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments.push(ChildMode)
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
@@ -922,6 +944,8 @@ A detached shell runs `sleep` as a command of its own, so the shell forks while 
 audit ends the shell and whatever the shell forked, whichever side of the stop the fork fell on: a second
 audit right after each first one finds nothing, over a hundred shells started and audited back to back.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let Laps = 100
 
 function main() returns ExitCode
@@ -930,7 +954,7 @@ function main() returns ExitCode
 	var missed = 0 as Count
 	var lap = 0 as Count
 	while lap < Laps 'laps'
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), deadline: childRunDeadlineMs)
 		config.arguments.push("-c")
 		config.arguments.push("sleep 60; true")
 		let shell = try config.runDetached() otherwise return 3

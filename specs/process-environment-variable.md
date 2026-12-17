@@ -91,6 +91,8 @@ end 'main'
 contains an `=`, and the child echoes what it read back: a split that stopped at the first separator
 would answer `a` where the whole value is `a=b`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child() returns ExitCode
 	let value = try Process.environmentVariable("MAXON_SPEC_ENV_EQ") otherwise 'unset'
 		print("unset\n")
@@ -107,7 +109,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_SPEC_ENV_EQ": "a=b"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4

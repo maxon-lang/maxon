@@ -2,6 +2,33 @@ let childWaitMs = 10000 as Count
 
 let childPollMs = 5 as Milliseconds
 
+// ChildEnd is how a program child ended: its exit code and the lines of its output taken from the first poll to its exit.
+type ChildEnd
+	var code as Count
+	var lines as Count
+
+	static function make(code Count, lines Count) returns ChildEnd
+		return ChildEnd{code: code, lines: lines}
+	end 'make'
+end 'ChildEnd'
+
+// polledToExit takes a program child's output and polls for its exit until it comes, and panics, as the test named by label,
+// where none comes in childWaitMs.
+function polledToExit(mutates child ProgramChild, label String) returns ChildEnd
+	var lines = 0 as Count
+	var exit as Option with Count
+	exit = Option.none
+	let started = Clock.nowMs()
+	while not exit.isSome() 'running'
+		lines = try lines + child.takeOutput().count() otherwise panic("{label}: the lines of the output passed a count")
+		exit = child.exitPolled()
+		if Clock.remainingMs(started, deadlineMs: childWaitMs as DurationMs) == 0 then panic("{label}: the program did not end in {childWaitMs} ms")
+		sleep(childPollMs)
+	end 'running'
+	lines = try lines + child.takeOutput().count() otherwise panic("{label}: the lines of the output passed a count")
+	return ChildEnd.make(exit.unwrap(), lines: lines)
+end 'polledToExit'
+
 let foreignTarget = "no-such-target"
 
 // LaunchRegistry is the scratch.Registry that a launch's copies are held in, as a process's is in the one its entry point creates;
@@ -55,20 +82,9 @@ test 'a profile starts a program untraced and takes its output and its exit'
 		launched(started) then profiled = started
 		refused(why) then panic("profile launch test: the program is refused: {why}")
 	end 'launch'
-	var lines = 0 as Count
-	var exit as Option with Count
-	exit = Option.none
-	let started = Clock.nowMs()
-	while not exit.isSome() 'running'
-		lines = lines + profiled.child.takeOutput().count()
-		exit = profiled.child.exitPolled()
-		if Clock.remainingMs(started, deadlineMs: childWaitMs as DurationMs) == 0 then panic("profile launch test: the program did not end in {childWaitMs} ms")
-		sleep(childPollMs)
-	end 'running'
-	lines = lines + profiled.child.takeOutput().count()
-	let code = exit.unwrap()
-	if code != 0 then panic("profile launch test: the program ended with {code}")
-	if lines == 0 then panic("profile launch test: the program's line of output was not taken")
+	let ended = polledToExit(profiled.child, label: "profile launch test")
+	if ended.code != 0 then panic("profile launch test: the program ended with {ended.code}")
+	if ended.lines == 0 then panic("profile launch test: the program's line of output was not taken")
 	deleteHeldCopy(profiled.copy, scratches: profiled.scratches)
 	process.ended()
 end 'a profile starts a program untraced and takes its output and its exit'

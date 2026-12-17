@@ -1569,7 +1569,12 @@ type FedSession
 		child.closeStdin()
 		let ending = self.readUntil(pump, until: Option.none, waitMs: detachedAnswerMs)
 		if ending != ReadEnd.ended then return Option.some("after the end of its input its output {readEndText(ending)}")
-		let code = try child.wait(MxWaitDeadline.within(detachedAnswerMs as WaitDeadlineMs)) otherwise (e) 'unwaited'
+		#if bootstrap(true)
+			let limit = MxWaitDeadline.within(detachedAnswerMs as WaitDeadlineMs)
+		#else
+			let limit = WaitDeadline.within(detachedAnswerMs as WaitDeadlineMs)
+		#endif
+		let code = try child.wait(limit) otherwise (e) 'unwaited'
 			return Option.some("its exit was not had: {e.displayReason()}")
 		end 'unwaited'
 		if code != 0 then return Option.some("it exited with code {code}")
@@ -1587,15 +1592,28 @@ type FedSession
 		panic("gate: the read of a session's output ended")
 	end 'readUntil'
 
-	function took(mutates self, event PumpEvent, until Option with String) returns Option with ReadEnd
-		return match event 'event'
-			said(stream, text) gives self.heard(stream, text: text, until: until)
-			closed(stream) gives Option.some(ReadEnd.ended) if stream == StdioStream.stdout else Option.none
-			broke(stream, reason) gives self.broken(stream, reason: reason)
-			silent gives Option.some(ReadEnd.timedOut)
-			exhausted gives Option.some(ReadEnd.ended)
-		end 'event'
-	end 'took'
+	#if bootstrap(true)
+		function took(mutates self, event PumpEvent, until Option with String) returns Option with ReadEnd
+			return match event 'event'
+				said(stream, text) gives self.heard(stream, text: text, until: until)
+				closed(stream) gives Option.some(ReadEnd.ended) if stream == StdioStream.stdout else Option.none
+				broke(stream, reason) gives self.broken(stream, reason: reason)
+				silent gives Option.some(ReadEnd.timedOut)
+				exhausted gives Option.some(ReadEnd.ended)
+			end 'event'
+		end 'took'
+	#else
+		function took(mutates self, event PumpEvent, until Option with String) returns Option with ReadEnd
+			return match event 'event'
+				said(stream, text) gives self.heard(stream, text: text, until: until)
+				closed(stream) gives Option.some(ReadEnd.ended) if stream == StdioStream.stdout else Option.none
+				broke(stream, reason) gives self.broken(stream, reason: reason)
+				held(stream) gives self.broken(stream, reason: HeldStreams.ofStream(stream).heldReason())
+				silent gives Option.some(ReadEnd.timedOut)
+				exhausted gives Option.some(ReadEnd.ended)
+			end 'event'
+		end 'took'
+	#endif
 
 	function heard(mutates self, stream StdioStream, text String, until Option with String) returns Option with ReadEnd
 		if stream != StdioStream.stdout 'error'

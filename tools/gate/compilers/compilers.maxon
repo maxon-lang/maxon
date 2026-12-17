@@ -54,6 +54,30 @@ export function librarySeed(root String, table hosts.Targets) returns String thr
 	return try stagedSeed(root, tree: repositoryTree, target: hosts.target(), table: table, fetcher: fetcher)
 end 'librarySeed'
 
+// releasePinFile names the installed release, the one `maxon.maxtasks` is compiled by and CI's job `fresh-clone` installs.
+export let releasePinFile = "tools/scripts/release-tag"
+
+// Release is an installed release: the tag that releasePinFile names, and its compiler for the host, which finds the runtime/ and
+// stdlib/ of that release beside it, as an installed release does.
+export type Release
+	export var tag as String
+	export var compiler as String
+
+	export static function make(tag String, compiler String) returns Release
+		return Release{tag: tag.clone(), compiler: compiler.clone()}
+	end 'make'
+end 'Release'
+
+// installedRelease is the release that releasePinFile names, fetched by tools/scripts/fetch-seed.sh into its own slot unless the slot
+// holds it, with its compiler as an absolute path.
+export function installedRelease(root String) returns Release throws sys.Failure
+	let target = hosts.target()
+	let slot = try SeedSlot.ofRelease(root, target: target)
+	var fetcher = ReleaseFetcher.make(slot.pin, slot: try sys.absolute(root, path: try hosts.releaseSlotPath(target)))
+	try fetchUnlessHeld(slot, fetcher: fetcher)
+	return Release.make(slot.pin, compiler: slot.library)
+end 'installedRelease'
+
 // stagedSeed is the tree's copy of its seed beside the library of the seed's release, fetched first unless the tree holds the release
 // it pins; a release that carries no library is refused, naming the renewal.
 function stagedSeed(root String, tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
@@ -102,29 +126,35 @@ function copySeed(root String, seedPath String, slot SeedSlot, target String) th
 	_ = try sys.capture(root, env: sys.noEnvironment(), name: try hosts.bashProgram(root), args: args)
 end 'copySeed'
 
-// SeedSlot is a tree's place for its seed of a target, and the release that the tree's pin names, read when it is made. Its paths are
-// absolute, since a script that installs a seed into it runs in the repository's root.
+// SeedSlot is a place for a pinned release of a target, and the release that the pin names, read when it is made: a tree's seed, or the
+// installed release. Its paths are absolute, since a script that installs a release into it runs in the repository's root.
 type SeedSlot
 	var tree as String
 	var seed as String
-	// library is the copy of the seed staged beside its release's runtime/ and stdlib/.
+	// library is the copy of the seed staged beside its release's runtime/ and stdlib/; an installed release has that one compiler alone,
+	// and its seed is it.
 	var library as String
 	var pin as String
-	// expected is the record of a seed of the pinned release for the target, as fetch-seed.sh writes it.
+	// pinFile names the file that holds the pin, for a message.
+	var pinFile as String
+	// expected is the record of a staging of the pinned release for the target, as fetch-seed.sh writes it.
 	var expected as String
 
 	// of is the tree's slot for the target; fix ends the refusal of a tree that pins no release.
 	static function of(root String, tree String, target String, table hosts.Targets, fix String) returns SeedSlot throws sys.Failure
 		let pinPath = FilePath.joinedSpelling(tree, name: seedPinFile)
-		let pinAt = try sys.absolute(root, path: pinPath)
-		if not File.exists(try sys.pathOf(pinAt)) then throw sys.fail("gate: {tree} has no {seedPinFile}, so no seed to build it with (a revision from before the move to tools/ keeps its pin at scripts/seed-tag){fix}")
-		let pin = (try sys.readText(pinAt)).trim().clone()
-		if pin == "" then throw sys.fail("gate: {pinPath} is empty, so there is no seed to build {tree} with{fix}")
-		let expected = "{pin} {target}"
+		let pin = try readPin(root, path: pinPath, missing: "gate: {tree} has no {seedPinFile}, so no seed to build it with (a revision from before the move to tools/ keeps its pin at scripts/seed-tag){fix}", empty: "gate: {pinPath} is empty, so there is no seed to build {tree} with{fix}")
 		let library = try sys.absolute(root, path: FilePath.joinedSpelling(tree, name: try table.librarySeedPath(target, release: pin)))
 		let seed = try sys.absolute(root, path: FilePath.joinedSpelling(tree, name: try table.seedPath(target)))
-		return SeedSlot{tree: try sys.absolute(root, path: tree), seed: seed, library: library, pin: pin, expected: expected}
+		return SeedSlot{tree: try sys.absolute(root, path: tree), seed: seed, library: library, pin: pin.clone(), pinFile: seedPinFile.clone(), expected: "{pin} {target}"}
 	end 'of'
+
+	// ofRelease is the slot of the installed release that releasePinFile names, for the target.
+	static function ofRelease(root String, target String) returns SeedSlot throws sys.Failure
+		let pin = try readPin(root, path: releasePinFile, missing: "gate: {releasePinFile} is missing: it names the release that compiles maxon.maxtasks", empty: "gate: {releasePinFile} is empty: it names the release that compiles maxon.maxtasks")
+		let compiler = try sys.absolute(root, path: try hosts.releaseCompilerPath(target, release: pin))
+		return SeedSlot{tree: try sys.absolute(root, path: repositoryTree), seed: compiler.clone(), library: compiler, pin: pin.clone(), pinFile: releasePinFile.clone(), expected: "{pin} {target}"}
+	end 'ofRelease'
 
 	// holdsParts is whether the slot holds a seed of the pinned release and the record of the staging of its release's library, which
 	// fetch-seed.sh writes with it.
@@ -134,6 +164,7 @@ type SeedSlot
 
 	// state is what the slot holds, for a message.
 	function state() returns String throws sys.Failure
+		if seed == library then return "{library} is {try seedRecordOf(library)}"
 		return "{seed} is {try seedRecordOf(seed)} and the staging of its library is {try recordText(library)}"
 	end 'state'
 end 'SeedSlot'
@@ -157,16 +188,50 @@ type ScriptFetcher implements SeedFetcher
 	end 'fetch'
 end 'ScriptFetcher'
 
+// ReleaseFetcher installs the release into the slot at the output, an absolute path, with tools/scripts/fetch-seed.sh.
+type ReleaseFetcher implements SeedFetcher
+	var tag as String
+	var slot as String
+
+	static function make(tag String, slot String) returns ReleaseFetcher
+		return ReleaseFetcher{tag: tag.clone(), slot: slot.clone()}
+	end 'make'
+
+	function fetch(mutates self, tree String) throws sys.Failure
+		var args = StringArray.create(0)
+		args.push(fetchSeedScript)
+		args.push(tag.clone())
+		args.push("--output={slot}")
+		try sys.execute(tree, env: sys.noEnvironment(), name: try hosts.bashProgram(tree), args: args)
+	end 'fetch'
+end 'ReleaseFetcher'
+
 // currentSlot is the tree's slot for the target, fetched first unless it holds the parts of the release that the tree pins now.
 function currentSlot(root String, tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns SeedSlot throws sys.Failure where F implements SeedFetcher
 	let slot = try SeedSlot.of(root, tree: tree, target: target, table: table, fix: "")
-	if not (try slot.holdsParts()) 'stale'
-		print("gate: {try slot.state()}, not {slot.expected}, which {seedPinFile} names: fetching it\n")
-		try fetcher.fetch(slot.tree)
-		if not (try slot.holdsParts()) then throw sys.fail("gate: {fetchSeedScript} left {try slot.state()}, not {slot.expected}, which {seedPinFile} names")
-	end 'stale'
+	try fetchUnlessHeld(slot, fetcher: fetcher)
 	return slot
 end 'currentSlot'
+
+// fetchUnlessHeld has the fetcher fetch into the slot unless it holds the parts of the release that its pin names, and refuses a fetch
+// that leaves it without them.
+function fetchUnlessHeld(slot SeedSlot, mutates fetcher F) uses F throws sys.Failure where F implements SeedFetcher
+	if not (try slot.holdsParts()) 'stale'
+		print("gate: {try slot.state()}, not {slot.expected}, which {slot.pinFile} names: fetching it\n")
+		try fetcher.fetch(slot.tree)
+		if not (try slot.holdsParts()) then throw sys.fail("gate: {fetchSeedScript} left {try slot.state()}, not {slot.expected}, which {slot.pinFile} names")
+	end 'stale'
+end 'fetchUnlessHeld'
+
+// readPin is the release that the pin file at path, relative to root, names; a file that is missing or empty fails with the message
+// that is given for it.
+function readPin(root String, path String, missing String, empty String) returns String throws sys.Failure
+	let at = try sys.absolute(root, path: path)
+	if not File.exists(try sys.pathOf(at)) then throw sys.fail(missing)
+	let pin = (try sys.readText(at)).trim().clone()
+	if pin == "" then throw sys.fail(empty)
+	return pin
+end 'readPin'
 
 // seedHolds is whether the seed is there and its record is the line "<release tag> <target>" that is given, as fetch-seed.sh writes it.
 function seedHolds(seedPath String, record String) returns bool throws sys.Failure

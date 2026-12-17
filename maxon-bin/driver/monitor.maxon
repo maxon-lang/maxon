@@ -15,7 +15,7 @@ let tracePollMs = 5
 // of them by default) as the ring gives it, `[+SSSS.mmm] <line>` on standard output, and the summary on standard error once the
 // program has ended, and exits with the program's code. log is a --debugstream build's events and sched an --async-trace build's.
 // The program's standard input is input.
-function monitorCommand(args StringArray, consumes input InputSource) returns ExitCode
+function monitorCommand(args StringArray, consumes input projectfile.ProgramInput) returns ExitCode
 	var at = 1 as Count
 	var filter = debugger.TraceFilter.all
 	while at < args.count() and args.get(at).startsWith(traceFilterPrefix) 'filters'
@@ -53,16 +53,13 @@ function monitorCommand(args StringArray, consumes input InputSource) returns Ex
 		printError("{commandline.programName} {commandline.monitorCommandName}: the shared segment {name} could not be published ({e})\n")
 		return monitorFailedExitCode
 	end 'noRing'
-	var config = Configuration.create(Executable.path(path.clone()))
-	config.arguments = arguments
-	config.environment = debugger.streamEnvironment(name)
-	config.standardInput = input
-	config.standardOutput = OutputDestination.inherit
-	config.standardError = OutputDestination.inherit
-	let child = async MxSubprocess.runConfiguration(config)
+	var child = try projectfile.spawnForwarded(path, arguments: arguments, environment: debugger.streamEnvironment(name), directory: WorkingDirectory.inherit, input: input) otherwise (e) 'unstarted'
+		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
+		return monitorFailedExitCode
+	end 'unstarted'
 	var fault as Option with debugger.TraceFault
 	fault = Option.none
-	while not child.isComplete() 'running'
+	while not hasEnded(child) 'running'
 		var drained = 0 as Count
 		if not fault.isSome() 'drain'
 			let drain = try debugger.drainTrace(segment, names: names, ended: false, filter: filter) otherwise (e) 'refused'
@@ -74,16 +71,27 @@ function monitorCommand(args StringArray, consumes input InputSource) returns Ex
 		end 'drain'
 		if drained == 0 then sleep(tracePollMs)
 	end 'running'
-	let ran = try await child otherwise (e) 'failed'
-		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e})\n")
+	let code = try child.wait() otherwise (e) 'failed'
+		child.release()
+		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
 		return monitorFailedExitCode
 	end 'failed'
+	child.release()
 	if not fault.isSome() then fault = endTrace(segment, names: names, filter: filter)
 	match fault 'fault'
 		some(e) then return refusedTrace(e)
-		none then return (ran.exitCode() as Count and 255) as ExitCode
+		none then return (code as Count and 255) as ExitCode
 	end 'fault'
 end 'monitorCommand'
+
+// hasEnded is whether the program has ended, which a poll answers without waiting for it or ending it.
+function hasEnded(child StreamingSubprocess) returns bool
+	return match child.pollExit() 'poll'
+		running gives false
+		reapedElsewhere or
+		exited gives true
+	end 'poll'
+end 'hasEnded'
 
 // traceNamesOrNone is the table of the names of the executable at path, empty for one that carries none, which then writes no
 // event to name: the monitor runs any program, as maxon's does.

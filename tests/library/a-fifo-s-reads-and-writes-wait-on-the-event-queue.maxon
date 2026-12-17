@@ -20,6 +20,9 @@
 //> read: 4 then 0: ping
 //> wrote: 4, the reader got pong
 //> /dev/null: read 0, wrote 3
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias Bytes = __ManagedMemory with Byte
 
 let tries = 80 as Count
@@ -59,14 +62,14 @@ end 'shellArguments'
 // shell runs a script to its end and says whether it ran and exited with 0.
 function shell(script String) returns bool
 	let sh = try FilePath.from("/bin/sh") otherwise return false
-	let out = try Subprocess.run(Executable.path(sh), arguments: shellArguments(script)) otherwise return false
+	let out = try Subprocess.run(Executable.path(sh), arguments: shellArguments(script), deadline: childRunDeadlineMs) otherwise return false
 	return out.succeeded()
 end 'shell'
 
 // detached starts a script that this program does not wait for, and gives its identity.
 function detached(script String) returns ProcessIdentity throws MxSubprocessError
 	let sh = try FilePath.from("/bin/sh") otherwise throw MxSubprocessError.spawnFailed("the path of the shell is none")
-	var configuration = Configuration.create(Executable.path(sh))
+	var configuration = Configuration.create(Executable.path(sh), deadline: childRunDeadlineMs)
 	configuration.arguments = shellArguments(script)
 	let started = try configuration.runDetached()
 	let identity = started.identity()
@@ -88,7 +91,7 @@ end 'ownIdentity'
 // ends no process that has taken an id. The watchdog's handler may not start it (E3221), so it is started beside each child.
 function guard(child ProcessIdentity, paths StringArray) throws MxSubprocessError
 	let me = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
-	var configuration = Configuration.create(Executable.path(me))
+	var configuration = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	configuration.arguments.push(GuardWord)
 	configuration.arguments.push("{ownIdentity()}")
 	configuration.arguments.push("{child}")

@@ -552,15 +552,31 @@ function failuresText(t Types) returns String
 		for e in t.enums 'enums'
 			if e.key != key then continue 'enums'
 			let name = "{output.lowerFirst(key)}Word"
-			sb = "{sb}// {name} is the error word of the host's failure e: the program's case of the same name.\nfunction {name}(e {e.name}) returns ir.Word\n\treturn match e 'kind'\n"
-			for c in e.cases 'cases'
-				sb = "{sb}\t\t{c.name} gives caseWord(ast.{output.lowerFirst(c.constant)})\n"
-			end 'cases'
-			sb = "{sb}\tend 'kind'\nend '{name}'\n"
+			sb = "{sb}// {name} is the error word of the host's failure e: the program's case of the same name.\nfunction {name}(e {e.name}) returns ir.Word\n"
+			if e.cases.containsWhere(function(c Case) gives c.seedLacks) 'seeded'
+				let seeds = failureMatch(e, tabs: "\t\t", withSeedLacks: false)
+				let tree = failureMatch(e, tabs: "\t\t", withSeedLacks: true)
+				sb = "{sb}\t#if bootstrap(true)\n{seeds}\t#else\n{tree}\t#endif\n"
+			end 'seeded' else 'whole'
+				let whole = failureMatch(e, tabs: "\t", withSeedLacks: true)
+				sb = "{sb}{whole}"
+			end 'whole'
+			sb = "{sb}end '{name}'\n"
 		end 'enums'
 	end 'failures'
 	return sb
 end 'failuresText'
+
+// failureMatch is the match of an error word indented by tabs, over the cases of e: the ones the pinned seed's library has, and
+// with withSeedLacks the ones it lacks as well.
+function failureMatch(e EnumType, tabs String, withSeedLacks bool) returns String
+	var sb = "{tabs}return match e 'kind'\n"
+	for c in e.cases 'cases'
+		if c.seedLacks and not withSeedLacks then continue 'cases'
+		sb = "{sb}{tabs}\t{c.name} gives caseWord(ast.{output.lowerFirst(c.constant)})\n"
+	end 'cases'
+	return "{sb}{tabs}end 'kind'\n"
+end 'failureMatch'
 
 // builtinNames are the names the table declares at the top level, in the table's order, each once.
 function builtinNames(t Types, built Built) returns StringArray

@@ -167,20 +167,20 @@ end 'the maxon Slot is Cell unless the program declares its own'
 
 test 'a type of the library beside the built-ins is renamed in the braces of a string as in code'
 	let own = StringArray.create(0)
-	let got = besideBuiltinsInText("\"WaitDeadline \{f(WaitDeadline.within(x))\} \{a.WaitDeadline\}\"", own: own)
-	expectText(got, want: "\"WaitDeadline \{f(MxWaitDeadline.within(x))\} \{a.WaitDeadline\}\"", what: "the renamed string")
+	let got = besideBuiltinsInText("\"CollectedOutput \{f(CollectedOutput.empty(x))\} \{a.CollectedOutput\}\"", own: own)
+	expectText(got, want: "\"CollectedOutput \{f(MxCollectedOutput.empty(x))\} \{a.CollectedOutput\}\"", what: "the renamed string")
 end 'a type of the library beside the built-ins is renamed in the braces of a string as in code'
 
-test 'a program keeps the built-in deadline of removeTree beside the library types of its own child'
+test 'a program keeps the built-in deadline for the child that it runs through the library and for removeTree'
 	let src = "function main() returns ExitCode\n\tlet unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(1))\n\tlet holder = try StreamingSubprocess.spawn(Executable.name(\"p\"), arguments: argv) otherwise return 3\n\t_ = try holder.wait(deadline: WaitDeadline.within(2)) otherwise return 4\n\treturn 0\nend 'main'\n"
 	let res = programConverted(src)
 	expectHolds(res.text, part: "removeTree(base, waitForBusy: WaitDeadline.within(1))", what: "the built-in deadline")
 	expectHolds(res.text, part: "StreamingSubprocess.spawn(Executable.name(\"p\")", what: "the library's executable, which is no built-in")
-	expectHolds(res.text, part: "holder.wait(deadline: MxWaitDeadline.within(2))", what: "the library's deadline")
+	expectHolds(res.text, part: "holder.wait(deadline: WaitDeadline.within(2))", what: "the deadline of the child")
 	let bound = programConverted("function main() returns ExitCode\n\tlet busy = WaitDeadline.within(1)\n\tlet unremoved = Directory.removeTree(base, waitForBusy: busy)\n\tlet child = try StreamingSubprocess.spawn(Executable.name(\"p\"), arguments: argv) otherwise return 3\n\tlet ends = WaitDeadline.within(2)\n\t_ = try child.wait(deadline: ends) otherwise return 4\n\treturn 0\nend 'main'\n")
 	expectHolds(bound.text, part: "let busy = WaitDeadline.within(1)", what: "the built-in deadline a local gives removeTree")
-	expectHolds(bound.text, part: "let ends = MxWaitDeadline.within(2)", what: "the library's deadline a local gives the child")
-end 'a program keeps the built-in deadline of removeTree beside the library types of its own child'
+	expectHolds(bound.text, part: "let ends = WaitDeadline.within(2)", what: "the deadline a local gives the child")
+end 'a program keeps the built-in deadline for the child that it runs through the library and for removeTree'
 
 test 'a tuple element spelled with an underscore is written by its number in the braces of a string as in code'
 	let got = rewriteInterpolatedTupleElements("\"\{p._0\} \{f(q)._12\} \{r[i]._1.x\} p._0 \\\{p._0\} \{p._0x\} \{a._b\}\"")
@@ -318,11 +318,11 @@ end 'a merge is the value it merges'
 test 'a source file names the library types beside the built-ins when another file of its run runs a child through the library'
 	var texts = StringArray.create(0)
 	texts.push("function start() returns ExitCode\n\tlet child = try StreamingSubprocess.spawn(Executable.name(\"p\"), arguments: argv) otherwise return 1\n\treturn 0\nend 'start'\n")
-	let waits = "function deadline() returns WaitDeadline\n\treturn WaitDeadline.within(2)\nend 'deadline'\n"
+	let waits = "function collected() returns CollectedOutput\n\treturn CollectedOutput.empty()\nend 'collected'\n"
 	texts.push(waits.clone())
 	var run = Run.create()
 	let res = convertProgram(run, file: "test.maxon", src: waits, kind: InputKind.sourceFile, names: runNamesOf(texts))
-	expectHolds(res.text, part: "returns MxWaitDeadline\n\treturn MxWaitDeadline.within(2)", what: "the library's deadline")
+	expectHolds(res.text, part: "returns MxCollectedOutput\n\treturn MxCollectedOutput.empty()", what: "the library's output")
 end 'a source file names the library types beside the built-ins when another file of its run runs a child through the library'
 
 test 'a string that holds Maxon source is converted as a program, and a piece joined to another keeps its ends'
@@ -338,10 +338,10 @@ end 'a string that holds Maxon source is converted as a program, and a piece joi
 
 test 'a deadline in milliseconds keeps its name in a program that names the library types beside the built-ins'
 	let library = programConverted("function wait(child StreamingSubprocess, ms WaitDeadlineMs) returns ExitCode\n\t_ = try child.wait(deadline: WaitDeadline.within(ms)) otherwise return 1\n\treturn 0\nend 'wait'\n")
-	expectHolds(library.text, part: "ms WaitDeadlineMs) returns ExitCode", what: "the library's milliseconds")
-	expectHolds(library.text, part: "MxWaitDeadline.within(ms)", what: "the library's deadline")
+	expectHolds(library.text, part: "ms WaitDeadlineMs) returns ExitCode", what: "the milliseconds of the child's deadline")
+	expectHolds(library.text, part: "WaitDeadline.within(ms)", what: "the child's deadline")
 	let builtin = programConverted("function wait(ms WaitDeadlineMs) returns WaitDeadline\n\treturn WaitDeadline.within(ms)\nend 'wait'\n")
-	expectHolds(builtin.text, part: "function wait(ms Count) returns WaitDeadline", what: "the built-in deadline's milliseconds")
+	expectHolds(builtin.text, part: "function wait(ms WaitDeadlineMs) returns WaitDeadline", what: "the deadline's milliseconds")
 end 'a deadline in milliseconds keeps its name in a program that names the library types beside the built-ins'
 
 test 'a type that is unique is noncopyable, in a file and in the Maxon source of a string'
@@ -488,12 +488,18 @@ test 'an escaped brace in a string literal does not interpolate a socket name'
 	if not interpolates("\"\{name\}\"", name: "name") then panic("real interpolation missed")
 end 'an escaped brace in a string literal does not interpolate a socket name'
 
-test 'rewriteSubprocessDeadline ignores deadline fields inside braces and still renames top-level deadline arguments'
-	let braced = splitLines("Subprocess.run(Cfg\{deadline: 1\})\n").get(0).clone()
-	expectText(renderCodeTokens(rewriteSubprocessDeadline(braced.code)), want: "Subprocess.run(Cfg\{deadline: 1\})", what: "braced deadline field")
+test 'rewriteSubprocessDeadline ignores deadline fields inside braces and writes the milliseconds of a top-level deadline argument alone'
+	let braced = splitLines("Subprocess.run(Cfg\{deadline: WaitDeadline.within(1)\})\n").get(0).clone()
+	expectText(renderCodeTokens(rewriteSubprocessDeadline(braced.code)), want: "Subprocess.run(Cfg\{deadline: WaitDeadline.within(1)\})", what: "braced deadline field")
 	let top = splitLines("Subprocess.run(Executable.name(\"p\"), deadline: WaitDeadline.within(1))\n").get(0).clone()
-	expectText(renderCodeTokens(rewriteSubprocessDeadline(top.code)), want: "MxSubprocess.run(Executable.name(\"p\"), deadline: MxWaitDeadline.within(1))", what: "top-level deadline argument")
-end 'rewriteSubprocessDeadline ignores deadline fields inside braces and still renames top-level deadline arguments'
+	expectText(renderCodeTokens(rewriteSubprocessDeadline(top.code)), want: "Subprocess.run(Executable.name(\"p\"), deadline: 1)", what: "top-level deadline argument")
+	let nested = splitLines("Subprocess.run(Executable.name(\"p\"), deadline: WaitDeadline.within(f(2)))\n").get(0).clone()
+	expectText(renderCodeTokens(rewriteSubprocessDeadline(nested.code)), want: "Subprocess.run(Executable.name(\"p\"), deadline: f(2))", what: "deadline argument that is a call")
+	let none = splitLines("Subprocess.run(Executable.name(\"p\"), deadline: WaitDeadline.none)\n").get(0).clone()
+	expectText(renderCodeTokens(rewriteSubprocessDeadline(none.code)), want: "Subprocess.run(Executable.name(\"p\"), deadline: WaitDeadline.none)", what: "deadline argument of none")
+	let unbounded = splitLines("Subprocess.run(Executable.name(\"p\"))\n").get(0).clone()
+	expectText(renderCodeTokens(rewriteSubprocessDeadline(unbounded.code)), want: "Subprocess.run(Executable.name(\"p\"))", what: "run with no deadline")
+end 'rewriteSubprocessDeadline ignores deadline fields inside braces and writes the milliseconds of a top-level deadline argument alone'
 
 test 'programParameters does not split on commas inside brackets or braces'
 	let lines = splitLines("function f(a Map[String, Int], b Box\{1, 2\}, consumes s TcpClient) returns ExitCode\n\treturn 0\nend 'f'\n")

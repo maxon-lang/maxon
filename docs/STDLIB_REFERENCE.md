@@ -116,7 +116,7 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `HttpByteCap` | `int(0 to 1099511627776)` | HttpServer |
 | `Pid`, `ByteLimit` | `int(0 to u64.max)` | Subprocess |
 | `ExitInt` | `int(0 to u32.max)` | Subprocess |
-| `WaitDeadlineMs` | `int(1 to u64.max)` — the milliseconds a `WaitDeadline.within` allows | Subprocess |
+| `WaitDeadlineMs` | `int(1 to u64.max)` — the milliseconds a `WaitDeadline.within` allows, and the finite deadline of every run that collects a child's output | Subprocess |
 | `OsErrorCode` | `int(0 to u32.max)` — the Windows error code a `SubprocessError` case carries: `GetLastError` on Windows; on Linux and macOS the errno mapped onto its Windows equivalent, 31 when it has none | Subprocess |
 | `EnvSourceValue` | `int(0 to 1)` | Subprocess |
 | `StdioKindValue` | `int(0 to 4)` | Subprocess |
@@ -1822,7 +1822,7 @@ already spelled `\\?\` or `\\.\` is passed as written.
 |--------|---------|-------------|
 | `FilePath from "a/b.txt"` | `FilePath` | From a literal; an invalid path panics. |
 | `FilePath.init(value String)` | `FilePath` | The literal initializer that `FilePath from "a/b.txt"` calls: `from`, which panics on a path it would refuse. |
-| `FilePath.from(path String)` | `FilePath` | Throws `FilePathError.invalidCharacter` on Windows for a control character (NUL included) or one of `< > " \| ? *` (the `?` of a leading `\\?\` is no such character), `notFileURL` for a URL whose scheme is other than `file`, or `malformedURL` for text holding `://` that `URL.parse` refuses. |
+| `FilePath.from(path String)` | `FilePath` | Throws `FilePathError.invalidCharacter` for a NUL on every host, and on Windows for any other control character or one of `< > " \| ? *` (the `?` of a leading `\\?\` is no such character), `notFileURL` for a URL whose scheme is other than `file`, or `malformedURL` for text holding `://` that `URL.parse` refuses. |
 | `FilePath.empty()` | `FilePath` | The empty path. |
 | `FilePath.separator()` | `String` | The host separator. |
 | `FilePath.isSeparator(byte Byte)` | `bool` | Whether `byte` separates a path's names on this host: `/` on Linux and macOS, `\` or `/` on Windows. |
@@ -2113,6 +2113,7 @@ union StreamError implements Error
 	closed
 	failed(reason String)
 	secure(error TlsError)
+	outputHeld(reason String)
 end 'StreamError'
 ```
 
@@ -2122,6 +2123,7 @@ end 'StreamError'
 | `closed` | The source was closed: a `TlsStream` after `close()`, or a child released while its reader was out |
 | `failed(reason)` | The read failed, for `reason` |
 | `secure(error)` | The TLS session failed, its handshake included, with its `TlsError`: `truncated` for a connection that ended without a close_notify |
+| `outputHeld(reason)` | A streaming child's output pipe: the run's deadline came after the child had exited, while a process other than it still held the pipe's write end (`StreamingSubprocess.endAtDeadline`). The read gave every byte the pipe held first. `reason` is `HeldStreams.heldReason()`'s wording for the stream |
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -3218,18 +3220,26 @@ end 'main'
 `Configuration` gives full control; `StreamingSubprocess` keeps the child's pipes open for line-by-line
 conversation. A spawn from a green thread parks that green thread, so others keep running.
 
-The library's four types of this page carry the prefix `Mx` (`MxSubprocess`, `MxWaitDeadline`, `MxCollectedOutput` and
-`MxSubprocessError`), because the compiler builds in types of its own named `Subprocess`, `WaitDeadline`, `CollectedOutput` and
-`SubprocessError`, which take no `Configuration`, `workingDirectory:` or `deadline:`. A program that runs a child names the `Mx`
-types, except where a call takes a built-in: `Directory.removeTree` and `Directory.removeContents` take the built-in
-`WaitDeadline`. [Executable](#executable) is the library's alone, and the built-in `Subprocess.run`, `runWithDeadline` and
-`runInDirectory` take it too.
+A run that collects a child's output takes a finite deadline, a `WaitDeadlineMs` of at least one millisecond that is
+required, never defaulted: `MxSubprocess.run`, `Configuration.create`, the built-in `Subprocess.run` and `runInDirectory` and
+`runChildFedAfterLine` each name it, and a child still running when it passes has its whole process tree ended and the run
+throws `timeout`. A child meant to live long (a server driven over its standard input and output, a watcher, a program under
+a debugger) is no collecting run: `StreamingSubprocess` holds it as a process handle that waits for it with no deadline
+unless `wait` is given one, and `runDetached` starts it outside the program's tree. `maxon run` and `maxon monitor` run the
+program they are given as such a handle, with no deadline.
+
+The library's three types of this page that the compiler also builds in carry the prefix `Mx` (`MxSubprocess`,
+`MxCollectedOutput` and `MxSubprocessError`), because the compiler builds in types of its own named `Subprocess`,
+`CollectedOutput` and `SubprocessError`, which take no `Configuration` or `workingDirectory:`. A program that runs a child names
+the `Mx` types, except where a call takes a built-in. `WaitDeadline` is the built-in's alone (`none` or `within(timeoutMs)`),
+which `StreamingSubprocess.wait`, `ProcessHandle.waitExit`, `Directory.removeTree` and `Directory.removeContents` take.
+[Executable](#executable) is the library's alone, and the built-in `Subprocess.run` and `runInDirectory` take it too.
 
 ```maxon
 function main() returns ExitCode
 	var args = StringArray.create(0)
 	args.push("--version")
-	let result = try MxSubprocess.run(Executable.name("git"), arguments: args) otherwise (e) 'failed'
+	let result = try MxSubprocess.run(Executable.name("git"), arguments: args, deadline: 60000) otherwise (e) 'failed'
 		print("could not run git: {e.displayReason()}\n")
 		return 1
 	end 'failed'
@@ -3241,13 +3251,16 @@ end 'main'
 With `git` on `PATH`, it prints `true 0 true`.
 
 The built-in `Subprocess` runs a child with no `Configuration`, collects what it writes to standard output and error into the
-built-in `CollectedOutput`, and throws the built-in `SubprocessError`.
+built-in `CollectedOutput`, and throws the built-in `SubprocessError`. Its case `outputHeld` (which carries nothing, as `timeout`
+carries nothing there) is a run whose deadline came after its child had exited, while a process other than it still held its standard
+output or error: after the exit the run waits for its output's end until its deadline, as Go's `exec.Cmd.Wait` does; the fix is
+to wait for that process before the child exits, or to redirect the output of a process that is meant to outlive it
+([MxSubprocessError](#mxsubprocesserror)).
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Subprocess.run(executable Executable, arguments StringArray)` | `CollectedOutput` | `SubprocessError` | Run `executable arguments...` in this process's working directory, and wait for it. |
-| `Subprocess.runWithDeadline(executable Executable, arguments StringArray, deadline WaitDeadline)` | `CollectedOutput` | `SubprocessError` | `run`, terminating a child still running when `deadline` passes, and then throwing `timeout`. |
-| `Subprocess.runInDirectory(executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadline)` | `CollectedOutput` | `SubprocessError` | `runWithDeadline`, with the child started in `directory`, relative to this process's working directory. |
+| `Subprocess.run(executable Executable, arguments StringArray, deadline WaitDeadlineMs)` | `CollectedOutput` | `SubprocessError` | Run `executable arguments...` in this process's working directory, and wait for it, terminating a child still running when `deadline` passes and then throwing `timeout`. |
+| `Subprocess.runInDirectory(executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadlineMs)` | `CollectedOutput` | `SubprocessError` | `run`, with the child started in `directory`, relative to this process's working directory. |
 
 ### MxSubprocess
 
@@ -3261,25 +3274,26 @@ once it has exited, so the dump of a Linux program that runs under WSL, where th
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `MxSubprocess.run(executable Executable, arguments StringArray, workingDirectory WorkingDirectory = WorkingDirectory.inherit, deadline MxWaitDeadline = MxWaitDeadline.none)` | `MxCollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child as `deadline` allows ([MxWaitDeadline](#mxwaitdeadline)). |
+| `MxSubprocess.run(executable Executable, arguments StringArray, deadline WaitDeadlineMs, workingDirectory WorkingDirectory = WorkingDirectory.inherit)` | `MxCollectedOutput` | Inherit the environment, no stdin, collect stdout and stderr up to 16 MiB each, and wait for the child for `deadline` milliseconds ([WaitDeadline](#waitdeadline)). |
 | `MxSubprocess.runConfiguration(config Configuration)` | `MxCollectedOutput` | Run a configuration; `config.run()` calls this. |
 | `MxSubprocess.runDetachedConfiguration(config Configuration)` | `ProcessHandle` | Start detached; `config.runDetached()` calls this. |
 
 All of them throw `MxSubprocessError`. A run that fails on macOS after its child ran, where its end of the child's tree
 did not finish, throws `treeNotEnded` with the cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 
-### MxWaitDeadline
+### WaitDeadline
 
 ```maxon
-union MxWaitDeadline
+union WaitDeadline
 	none
 	within(timeoutMs WaitDeadlineMs)
-end 'MxWaitDeadline'
+end 'WaitDeadline'
 ```
 
-How long a run or a `StreamingSubprocess.wait` waits for the child: `none` until it exits, `within(timeoutMs)`
-at most `timeoutMs` milliseconds, which is at least one (`WaitDeadlineMs` is `int(1 to u64.max)`). A deadline
-that passes kills the child's whole process tree and throws `timeout`, or `treeNotEnded` when that tree cannot
+How long a `StreamingSubprocess.wait` or a `waitExit` waits: `none` until the process ends, `within(timeoutMs)` at most
+`timeoutMs` milliseconds, which is at least one (`WaitDeadlineMs` is `int(1 to u64.max)`, so a `Count` takes `as WaitDeadlineMs`
+to be one). A run that collects a child's output takes the `WaitDeadlineMs` itself, never `none`. A deadline that passes on a run
+or on `StreamingSubprocess.wait` kills the child's whole process tree and throws `timeout`, or `treeNotEnded` when that tree cannot
 be fully ended ([MxSubprocessError](#mxsubprocesserror)). `Directory.removeTree` and `Directory.removeContents` take
 one as `waitForBusy`, the time they wait for an entry another process holds ([Directory](#directory)).
 
@@ -3316,7 +3330,7 @@ enum ExecutableError implements Error
 end 'ExecutableError'
 ```
 
-What `MxExecutable.resolve()` throws for a name that is not a well-formed path. A missing executable is not this error: the
+What `Executable.resolve()` throws for a name that is not a well-formed path. A missing executable is not this error: the
 spawn reports it as `MxSubprocessError.executableNotFound`.
 
 ### Wsl
@@ -3342,12 +3356,12 @@ function main() returns ExitCode
 	var args = StringArray.create(0)
 	args.push("--version")
 	let run = try Wsl.maxonRun("C:\\out\\app", arguments: args, token: "app-run", ends: WslLauncherEnds.atHangup) otherwise return 1
-	var config = Configuration.create(Wsl.executable())
+	var config = Configuration.create(Wsl.executable(), deadline: 60000)
 	config.arguments = run.arguments.clone()
 	config.launcherRoute = Option.some(run.route.clone())
 	let result = try config.run() otherwise return 1
 	return match result.status 'status'
-		exited(code) gives code as ExitCode
+		exited(code) gives try code as ExitCode otherwise 1
 		signalled(signal) gives 1
 	end 'status'
 end 'main'
@@ -3372,8 +3386,8 @@ takes with them. No launch line is built without the route that matches it.
 |-----------------|------|-------------|
 | `arguments` | `StringArray` | The arguments of `wsl.exe` that start the program. |
 | `route` | [`LauncherRoute`](#launcherroute) | The route that reaches the program's Linux tree for the deadline of the Windows run, its `RunEnd` and `endTree()`. |
-| `transportDeadline` | `MxWaitDeadline` | The deadline to give the Windows run of `wsl.exe`. `none` where the launcher holds no deadline. With `WslLauncherEnds.atExitOrDeadline`, a backstop that fires only for a transport that did not end: the program's deadline and dump grace, which the launcher counts from the program's start inside Linux, then 60 s for WSL's own start and end of its session, as `go test` kills a test binary a minute past the `-timeout` that the binary holds itself; `none` for one past the end of the clock. |
-| `WslRun.create(arguments StringArray, route LauncherRoute, transportDeadline MxWaitDeadline)` | `WslRun` | Takes all three. |
+| `transportDeadline` | `WaitDeadline` | The deadline to give the Windows run of `wsl.exe`. `none` where the launcher holds no deadline. With `WslLauncherEnds.atExitOrDeadline`, a backstop that fires only for a transport that did not end: the program's deadline and dump grace, which the launcher counts from the program's start inside Linux, then 60 s for WSL's own start and end of its session, as `go test` kills a test binary a minute past the `-timeout` that the binary holds itself; `none` for one past the end of the clock. |
+| `WslRun.create(arguments StringArray, route LauncherRoute, transportDeadline WaitDeadline)` | `WslRun` | Takes all three. |
 
 ### WslLauncherEnds
 
@@ -3381,7 +3395,7 @@ takes with them. No launch line is built without the route that matches it.
 union WslLauncherEnds
 	atHangup
 	atExit
-	atExitOrDeadline(deadlineMs WaitDeadlineMs, dumpGrace MxWaitDeadline)
+	atExitOrDeadline(deadlineMs WaitDeadlineMs, dumpGrace WaitDeadline)
 end 'WslLauncherEnds'
 ```
 
@@ -3439,8 +3453,8 @@ A program's own path has no such limit.
 
 ### Configuration
 
-Create one with `Configuration.create(executable)` (or `Configuration.create(executable, workingDirectory: WorkingDirectory.at(dir))`),
-assign the fields you need, then run it.
+Create one with `Configuration.create(executable, deadline: ms)` (or `Configuration.create(executable, deadline: ms, workingDirectory: WorkingDirectory.at(dir))`),
+assign the fields you need, then run it. `ms` is the run's deadline, a `WaitDeadlineMs` that every run which collects the child's output requires.
 
 | Field | Type | Default |
 |-------|------|---------|
@@ -3451,8 +3465,8 @@ assign the fields you need, then run it.
 | `standardInput` | `InputSource` | `none` |
 | `standardOutput` | `OutputDestination` | `collect` up to 16 MiB |
 | `standardError` | `OutputDestination` | `collect` up to 16 MiB |
-| `deadline` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
-| `dumpGrace` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
+| `deadline` | `WaitDeadlineMs` | as given |
+| `dumpGrace` | [`WaitDeadline`](#waitdeadline) | `none` |
 | `launcherRoute` | `Option with` `LauncherRoute` | `none` |
 | `runEnd` | `Option with` [`RunEnd`](#runend)`.handle` | `none` |
 | `endsTreeAtExit` | `bool` | `false` |
@@ -3460,7 +3474,7 @@ assign the fields you need, then run it.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `Configuration.create(executable MxExecutable, workingDirectory WorkingDirectory = WorkingDirectory.inherit)` | `Configuration` | A configuration with an empty argument list, the given working directory, the inherited environment, no stdin, both output streams collected up to 16 MiB and no deadline. |
+| `Configuration.create(executable Executable, deadline WaitDeadlineMs, workingDirectory WorkingDirectory = WorkingDirectory.inherit)` | `Configuration` | A configuration with an empty argument list, the given working directory, the inherited environment, no stdin, both output streams collected up to 16 MiB and the given deadline. |
 | `run()` | `MxCollectedOutput` | Run and collect. Throws `MxSubprocessError`. |
 | `runDetached()` | `ProcessHandle` | Start without waiting and return the child's handle, opened before the program lets go of the child, so it names the child however soon the child ends; the program closes it (the child outlives it), and `identity()` of it is what another process opens the child by. Standard streams are discarded. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program, as no process of an attached run's tree does: that tree ends with the program. It belongs to none of this program's runs, so no deadline or `endTree()` of theirs ends it. Where this program is itself of the tree of another program's run, the detach belongs to that tree on Windows and Linux and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)): on Windows through the run's job, and on Linux through the run's reaper even when the detach's parent has exited. On macOS a run's tree is the process groups the run holds, and the detach, which leads a session of its own, is outside it: that run's end leaves it running. Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, and `spawnFailed` on Linux when the child cannot start its own session. |
 
@@ -3502,9 +3516,9 @@ for a tree that ended by itself.
 
 | `LauncherRoute` member | Type | Description |
 |------------------------|------|-------------|
-| `executable` | `MxExecutable` | The command that does the verb. |
+| `executable` | `Executable` | The command that does the verb. |
 | `arguments` | `StringArray` | Its arguments, before the verb. |
-| `LauncherRoute.create(executable MxExecutable, arguments StringArray)` | `LauncherRoute` | Takes both. |
+| `LauncherRoute.create(executable Executable, arguments StringArray)` | `LauncherRoute` | Takes both. |
 
 ### RunEnd
 
@@ -3666,7 +3680,14 @@ union MxSubprocessError implements Error
 	detachRefused(osError OsErrorCode)
 	inputTooLarge
 	statusLost(stdout String, stderr String)
+	outputHeld(streams HeldStreams, status TerminationStatus, stdout String, stderr String, exitTreeEnd ExitTreeEnd)
 end 'MxSubprocessError'
+
+enum HeldStreams
+	stdout
+	stderr
+	both
+end 'HeldStreams'
 ```
 
 `executableNotFound` is thrown on every target when the executable does not exist: a bare name no search
@@ -3777,6 +3798,23 @@ output, and its reason is
 breakaway. It carries the `GetLastError` code, and its reason says to run the program outside that job or allow
 breakaway on it.
 
+`outputHeld(streams, status, stdout, stderr, exitTreeEnd)` is what `MxSubprocess.run` and a `Configuration`'s `run()` throw for a run
+whose deadline came after its child had exited, while a process other than it still held the write end of its `stdout`, its
+`stderr` or both (`streams`; an error merged onto the output is the output's): a process it started in the background, or one
+outside its tree that it handed the pipe. After the child's exit the run reads each stream to its end, as Go's `exec.Cmd.Wait`
+waits for its copying goroutines, so a process that lets the pipe go before the deadline (a job that redirects its output once it
+runs) is no failure; at the deadline the run takes what each pipe holds, then ends its tree: each stream holds every byte read, the
+holder's included; `status` is the child's own and `exitTreeEnd` is what the end of its tree at the exit ended. Its reason names
+the streams, says they are held, and gives the fix: wait for the process that holds the pipe before the child exits, or redirect
+the output of a process that is meant to outlive it. A deadline before the child's exit, and a `RunEnd`, throw `timeout` or
+`treeNotEnded` instead, held pipe or not. A streaming child's read of a held stream throws `StreamError.outputHeld` with the same
+wording, for that stream alone, once `StreamingSubprocess.endAtDeadline()` has ended its run after the exit.
+`HeldStreams.heldReason()` gives the wording.
+
+At the child's exit the run also closes its end of the child's input and drops what it had not written, with no error, so a
+process that holds the input's read end and never reads it does not hold the run. A later `writeStdin` or `writeStdinLine` of a
+streaming child throws `ioFailed` (`the child's stdin is closed`).
+
 `statusLost(stdout, stderr)` is what `MxSubprocess.run` and `StreamingSubprocess.wait` throw for a
 child that has ended while another process took its exit status, so the status is unavailable, before any
 deadline fired; once a deadline has fired the answer is `timeout` or `treeNotEnded` wherever the status went. It carries the
@@ -3848,19 +3886,20 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `takeStderr()` | `ChildOutputReader` | `MxSubprocessError` | As `takeStdout()`, for the child's stderr, which throws `ioFailed` as well when it is not a pipe (`the child's stderr goes onto its stdout`, or `the child's stderr is inherited`). Reading stderr beside stdout keeps a child that writes a lot of it from blocking on a full pipe. |
 | `pollExit()` | `ExitPoll` | — | Whether the child has exited, without blocking or killing it: `running`, `exited(code)`, or `reapedElsewhere` when another process has taken its exit status, so this process cannot tell whether it still runs. Whether a status is available depends on whether the child finished dying before the process holding it, such as a debugger's stub, let it go. A released handle answers `running`. On Linux and macOS a child a signal killed reports `exited(128 + signal)`. |
 | `pollTermination()` | `TerminationPoll` | — | As `pollExit()`, answering how the child ended: `signalled(signal)` for a child a signal killed on Linux and macOS, `exited(code)` otherwise. |
-| `streamHasEnded(stream StdioStream)` | `bool` | — | Whether a read of the child's `stdout` or `stderr` has found the end of that stream, answering at once. A read latches the end, so reading the stream through its reader moves this to `true`; a stream nothing reads stays `false`. A read that failed and a released handle answer `true`. |
+| `streamHasEnded(stream StdioStream)` | `bool` | — | Whether a read of the child's `stdout` or `stderr` has found the end of that stream, answering at once. A read latches the end, so reading the stream through its reader moves this to `true`; a stream nothing reads stays `false`. A read that failed, a stream held at the run's deadline and a released handle answer `true`. |
 | `outputHasEnded()` | `bool` | — | Whether reads have found the end of both `stdout` and `stderr`: `streamHasEnded` for each. |
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
-| `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
+| `wait(deadline WaitDeadline = WaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([WaitDeadline](#waitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
 | `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, or the wait for the tree of a child given a launcher route: [LauncherRoute](#launcherroute); [ExitTreeEnd](#exittreeend)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
-| `setDumpGrace(grace MxWaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
+| `endAtDeadline()` | `TreeEnd` | — | Ends the child's run as a deadline the caller keeps ends it: the whole tree, as `endTree()` ends it, and each output stream with what its pipe holds, so a read parked on it returns. Where the child had exited by then, a stream whose pipe a process other than the child still held is held: its read gives what the pipe held and then throws `StreamError.outputHeld`; otherwise every stream reads to its end. Answers what `endTree()` answers. A read parks until its pipe ends or its run does, which this, `endTree()`, a `RunEnd`, a `wait` deadline and `release()` make; the child's exit alone ends no read. |
+| `setDumpGrace(grace WaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `setLauncherRoute(route Option with LauncherRoute)` | — | `MxSubprocessError` | Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree()` reach the child's program through it, the dump asked within the grace and the tree below the program's launcher ended before the child's own process. Throws what starting the route's command would. Nothing after `release()`. |
 | `setRunEnd(runEnd Option with RunEnd.handle)` | — | — | Make the child's run one that the [`RunEnd`](#runend) of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. |
 | `usage()` | `ProcessUse` | — | What the child used, as the reap that took it measured it: its processor time, its peak resident memory and, on Windows, the most memory it had committed. It is known once `wait`, `pollExit` or `pollTermination` has taken the child's status; every figure is `unsupported` before that, after `release()`, where the system gives none, and for a child whose status nothing takes. |
 | `details()` | `ProcessDetails` | `ProcessError` | What the host says of the child now, as `ProcessHandle.details` does of any process. Throws `notFound` once the child is released. |
 | `hasEnded()` | `bool` | `ProcessError` | Whether the child has ended, as `ProcessHandle.hasEnded` answers for any process: true once it has, whether or not it has been waited for. It reaps nothing and kills nothing. Throws `notFound` once the child is released. |
-| `waitExit(deadline MxWaitDeadline = MxWaitDeadline.none)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the child has ended or `deadline` has passed, as `ProcessHandle.waitExit` does of any process, with these differences: the exit code of an ended child is the child's own on every host as `wait` reports it (`unsupported` only where its status went to another process), the child is reaped, and a deadline kills nothing and is at least 1 ms. Throws `notFound` once the child is released. |
+| `waitExit(deadline WaitDeadline = WaitDeadline.none)` | `ProcessWait` | `ProcessError` | Parks the calling green thread until the child has ended or `deadline` has passed, as `ProcessHandle.waitExit` does of any process, with these differences: the exit code of an ended child is the child's own on every host as `wait` reports it (`unsupported` only where its status went to another process), the child is reaped, and a deadline kills nothing and is at least 1 ms. Throws `notFound` once the child is released. |
 | `notifyExit(message PostedMessage)` | `ExitWatch` | `ProcessError` | Arms `message` to be posted to its service once the child has ended, as `ProcessHandle.notifyExit` does of any process, which it shares the cost and the watch of (one parked green thread of the runtime for each armed watch). The child is left for `wait` or `pollExit` to reap, and `release()` drops a watch that is armed, its message never handled. Throws `notFound` once the child is released; the message is dropped then. |
 | `kill()` | — | `ProcessError` | Ends the child alone, as `ProcessHandle.kill` ends any process; `endTree()` ends its whole tree. The child is left for `wait` or `pollExit` to reap. Throws `notFound` once the child is released, and for a child that ended and has not been waited for. |
 | `signal(signal Signal)` | — | `ProcessError` | Sends a signal to the child, as `ProcessHandle.signal` sends one to any process: a signal that ends a POSIX child makes its `wait` give 128 plus the number and `pollTermination` name it (`TerminationStatus.signalled`). Throws `notFound` once the child is released. |
@@ -3996,7 +4035,7 @@ One of a streaming child's output pipes as a byte source, which `takeStdout()` a
 
 | `ChildOutput` member | Returns | Throws | Description |
 |----------------------|---------|--------|-------------|
-| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes that the pipe holds; an empty array is the end of the stream. Throws `failed` when the read failed or answered nothing with the stream still open, and `closed` once the child is released. |
+| `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes that the pipe holds, parking until some arrive, the stream ends or the run ends; an empty array is the end of the stream. The child's exit alone ends no read: a process other than the child that holds the pipe keeps it open, as Go's copying goroutines wait for it. Throws `failed` when the read failed or answered nothing with the stream still open, `outputHeld` once the run ended after the child's exit (`StreamingSubprocess.endAtDeadline`) while a process other than it held the pipe (the bytes the pipe held come first), and `closed` once the child is released. |
 
 ### ChildOutputReader
 
@@ -4014,6 +4053,7 @@ One of a streaming child's output pipes as a byte source, which `takeStdout()` a
 | `nextWithin(waitMs DurationMs, started InstantMs, deadlineMs DurationMs)` | `PumpEvent` | — | As `next(waitMs)`, with the wait cut to the time left of `deadlineMs` counted from `started`. |
 | `stop()` | — | — | Consumes the pump and cancels every read that is parked on the child's streams, whether or not they have ended. |
 | `release(child StreamingSubprocess)` | — | — | Consumes the pump, as `stop()`, and releases the child. |
+| `drainAndRelease(child StreamingSubprocess, into Sink)` | — | — | Delivers every event to `into` until every stream has ended, with no bound but the child's exit, then releases the pump and the child. |
 
 ### PumpEvent
 
@@ -4022,17 +4062,18 @@ union PumpEvent
 	said(stream StdioStream, text String)
 	closed(stream StdioStream)
 	broke(stream StdioStream, reason String)
+	held(stream StdioStream)
 	silent
 	exhausted
 end 'PumpEvent'
 ```
 
 What a `ChildPump` found: a line, or a piece of one past the cap, of `stream` (`said`); the end of `stream` (`closed`); a read of
-`stream` that failed, with the reason (`broke`); nothing yet (`silent`); or the end of every stream (`exhausted`).
+`stream` that failed, with the reason (`broke`); a `stream` that a process other than the child held when the run ended after the child's exit (`held`); nothing yet (`silent`); or the end of every stream (`exhausted`).
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `deliverTo(sink Sink)` | — | Hands `said` to the sink's `heard` and `broke` to its `broken`; every other event is not delivered. `Sink` is any type that implements [`ChildLineSink`](#childlinesink). |
+| `deliverTo(sink Sink)` | — | Hands `said` to the sink's `heard`, `broke` to its `broken` and `held` to its `held`; every other event is not delivered. `Sink` is any type that implements [`ChildLineSink`](#childlinesink). |
 
 ### ChildLineSink
 
@@ -4042,28 +4083,7 @@ What hears a pump's lines.
 |-------------|-------------|
 | `heard(stream StdioStream, text String)` | A line, or a piece of one, that `stream` gave. |
 | `broken(stream StdioStream, reason String)` | A read of `stream` that failed. |
-
-### TailEnd
-
-```maxon
-enum TailEnd
-	drained
-	stillOpen
-end 'TailEnd'
-```
-
-How a `PumpTail`'s drain ended: with every stream at its end (`drained`), or while some stream was still open (`stillOpen`).
-
-### PumpTail
-
-What is left to read once the child has ended: `PumpTail.begin(silenceMs, capMs: capMs)` starts the clock, and a drain delivers to a
-sink every event that arrives until every stream has ended, no event comes for `silenceMs`, or `capMs` have passed since the
-begin, and then reads what has already arrived without waiting.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `PumpTail.begin(silenceMs DurationMs, capMs DurationMs)` | `PumpTail` | The tail that starts counting now. |
-| `drainAndRelease(pump ChildPump, child StreamingSubprocess, into Sink)` | `TailEnd` | Drains `pump` into `into`, then releases the pump and the child. |
+| `held(stream StdioStream)` | A read of `stream` that found it held by a process other than the child when the run ended after the child's exit (`endAtDeadline`). |
 
 ### CappedRetention
 
@@ -4075,17 +4095,6 @@ from the first one that does not fit, which it drops.
 | `CappedRetention.create(capBytes Count)` | `CappedRetention` | An empty retention that holds at most `capBytes` bytes. |
 | `keep(line String)` | — | Retains `line` and a newline, or counts it as omitted once a line has not fit. |
 | `take()` | `String` | The retained text, followed by a line `(<n> further lines omitted)` when any were dropped, and the retention is empty again. |
-
-### RunEndsWhen
-
-```maxon
-enum RunEndsWhen
-	childExits
-	outputEnds
-end 'RunEndsWhen'
-```
-
-What ends a fed run: the child's exit, or the end of its output.
 
 ### WaitRefusal
 
@@ -4108,25 +4117,13 @@ Why a wait on the child failed: its process tree could not be fully ended (`os e
 union ChildEnd
 	exited(code ExitInt)
 	reapedElsewhere
-	deadline
+	deadline(tree TreeEnd)
 	waitFailed(refusal WaitRefusal)
 end 'ChildEnd'
 ```
 
 How a fed run's child ended: with its exit code, with its status taken by another process, at the run's deadline (also where a
-`RunEnd` ended the run), or with a wait that failed.
-
-### SurvivorEnd
-
-```maxon
-union SurvivorEnd
-	noneHeld
-	ended(tree TreeEnd)
-end 'SurvivorEnd'
-```
-
-What the run did about processes the child left holding its output: `noneHeld` when the output ended with nothing holding it, and
-`ended(tree)` with the answer of `endTree()` when the run ended the child's tree.
+`RunEnd` ended the run), with `tree` the answer of the end of the child's tree that ended it, or with a wait that failed.
 
 ### ChildRunReport
 
@@ -4135,11 +4132,10 @@ What `runChildFedAfterLine` gives of a run.
 | `ChildRunReport` member | Type | Description |
 |-------------------------|------|-------------|
 | `ending` | `ChildEnd` | How the child ended. |
-| `survivors` | `SurvivorEnd` | What became of processes that held the output. |
 | `stdout`, `stderr` | `String` | The lines each stream gave, each ended by a newline. |
 | `elapsedMs` | `DurationMs` | How long the run took. |
 | `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did ([MxCollectedOutput](#mxcollectedoutput)). |
-| `ChildRunReport.create(ending ChildEnd, survivors SurvivorEnd, stdout String, stderr String, elapsedMs DurationMs, exitTreeEnd ExitTreeEnd = ExitTreeEnd.notAsked)` | `ChildRunReport` | A report of the given parts. |
+| `ChildRunReport.create(ending ChildEnd, stdout String, stderr String, elapsedMs DurationMs, exitTreeEnd ExitTreeEnd = ExitTreeEnd.notAsked)` | `ChildRunReport` | A report of the given parts. |
 
 ### FedChildOutcome
 
@@ -4147,15 +4143,36 @@ What `runChildFedAfterLine` gives of a run.
 union FedChildOutcome
 	ran(report ChildRunReport)
 	outputBroken(stream StdioStream, reason String, report ChildRunReport)
+	outputHeld(streams HeldStreams, report ChildRunReport)
 end 'FedChildOutcome'
 ```
 
-What `runChildFedAfterLine` gives: the report of a run whose output was read to its end (`ran`), or of one in which a read of
-`stream` failed (`outputBroken`).
+What `runChildFedAfterLine` gives: the report of a run whose output was read to its end (`ran`), of one in which a read of
+`stream` failed (`outputBroken`), or of one whose deadline came after its child had exited, while a process other than it still held `streams` (`outputHeld`;
+the report holds every byte read, the holder's included). A run that ended at a deadline before the child's exit, at a `RunEnd`
+or on a wait that failed is `ran` whether or not a process holds the output.
 
 | Function | Returns | Throws | Description |
 |----------|---------|--------|-------------|
-| `runChildFedAfterLine(exe MxExecutable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs DurationMs, endsWhen RunEndsWhen, tailSilenceMs DurationMs, tailCapMs DurationMs, anchor String, feed String, dumpGrace MxWaitDeadline = MxWaitDeadline.none, runEnd Option with RunEnd.handle = Option.none, endsTreeAtExit bool = false, launcherRoute Option with LauncherRoute = Option.none)` | `FedChildOutcome` | `MxSubprocessError` | Runs a child, reads its lines, writes `feed` and a newline to its stdin once a line of its stdout is `anchor`, and ends the run as `endsWhen` says or at `deadlineMs` (a `RunEnd` ends it too, where `runEnd` holds one). The output that is still to come once the child has ended is read for `tailSilenceMs` of silence, at most `tailCapMs`, and a process that still holds it is ended with the child's tree. `dumpGrace`, `launcherRoute` and `endsTreeAtExit` are those of `Configuration`. |
+| `runChildFedAfterLine(exe Executable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs WaitDeadlineMs, anchor String, feed String, dumpGrace WaitDeadline = WaitDeadline.none, runEnd Option with RunEnd.handle = Option.none, endsTreeAtExit bool = false, launcherRoute Option with LauncherRoute = Option.none)` | `FedChildOutcome` | `MxSubprocessError` | Runs a child, reads its lines, writes `feed` and a newline to its stdin once a line of its stdout is `anchor`, and ends the run at the child's exit, at `deadlineMs`, or where a `RunEnd` ends it (where `runEnd` holds one). All the child wrote is read once it has exited; a process other than the child that still holds a pipe of its output then fails the run as `FedChildOutcome.outputHeld`, and a deadline, a failed wait or an exit taken elsewhere ends the run without it. `dumpGrace`, `launcherRoute` and `endsTreeAtExit` are those of `Configuration`. |
+
+### HeldStreams
+
+```maxon
+enum HeldStreams
+	stdout
+	stderr
+	both
+end 'HeldStreams'
+```
+
+The output streams of a child that a process other than it held at its exit (`MxSubprocessError.outputHeld`).
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `heldReason()` | `String` | The wording of a held stream: it names the streams, says they are held, and gives the fix. `MxSubprocessError.outputHeld` and a streaming read's `StreamError.outputHeld` share it. |
+| `with(stream StdioStream)` | `HeldStreams` | The streams held once the held ones of `self` are joined by `stream`. |
+| `HeldStreams.ofStream(which StdioStream)` | `HeldStreams` | The streams that a streaming child's read of `which` found held. |
 
 ## SharedMemory
 

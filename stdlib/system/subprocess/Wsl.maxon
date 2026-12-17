@@ -111,7 +111,7 @@ public type Wsl
 		var probe = try StreamingSubprocess.spawn(Wsl.executable(), arguments: Wsl.distributionProgram(wslProbeProgram, arguments: StringArray.create(0))) otherwise (error) 'unstarted'
 			return WslReadiness.unstarted(error)
 		end 'unstarted'
-		let code = try probe.wait(deadline: MxWaitDeadline.within(wslProbeDeadlineMs)) otherwise (error) 'unanswered'
+		let code = try probe.wait(deadline: WaitDeadline.within(wslProbeDeadlineMs)) otherwise (error) 'unanswered'
 			probe.release()
 			return WslReadiness.unstarted(error)
 		end 'unanswered'
@@ -163,9 +163,9 @@ public type WslRun
 	/// fires only for a transport that did not end: the program's deadline and dump grace, which the launcher counts from the
 	/// program's start inside Linux, then 60 s for WSL's own start and end of its session, which the launcher cannot count, as
 	/// Go's `go test` kills a test binary a minute past the `-timeout` that the binary holds itself.
-	public let transportDeadline as MxWaitDeadline
+	public let transportDeadline as WaitDeadline
 
-	public static function create(consumes arguments StringArray, consumes route LauncherRoute, consumes transportDeadline MxWaitDeadline) returns Self
+	public static function create(consumes arguments StringArray, consumes route LauncherRoute, consumes transportDeadline WaitDeadline) returns Self
 		return Self{arguments: arguments, route: route, transportDeadline: transportDeadline}
 	end 'create'
 end 'WslRun'
@@ -182,7 +182,7 @@ end 'WslRun'
 public union WslLauncherEnds
 	atHangup
 	atExit
-	atExitOrDeadline(deadlineMs WaitDeadlineMs, dumpGrace MxWaitDeadline)
+	atExitOrDeadline(deadlineMs WaitDeadlineMs, dumpGrace WaitDeadline)
 end 'WslLauncherEnds'
 
 /// What `Wsl.readiness` found: whether WSL's default distribution runs a Linux program.
@@ -294,7 +294,7 @@ function wslExecLine(words StringArray) returns StringArray
 end 'wslExecLine'
 
 // wslGraceMs is the dump grace that the launcher's deadline form is given.
-function wslGraceMs(dumpGrace MxWaitDeadline) returns Count
+function wslGraceMs(dumpGrace WaitDeadline) returns Count
 	return match dumpGrace 'grace'
 		none gives wslNoDumpGrace
 		within(timeoutMs) gives timeoutMs as Count
@@ -303,18 +303,18 @@ end 'wslGraceMs'
 
 // wslTransportDeadline is the deadline of the Windows run of a launch (WslRun.transportDeadline). One past the end of the clock
 // never comes, which is no deadline.
-function wslTransportDeadline(ends WslLauncherEnds) returns MxWaitDeadline
+function wslTransportDeadline(ends WslLauncherEnds) returns WaitDeadline
 	return match ends 'ends'
 		atHangup or
-		atExit gives MxWaitDeadline.none
+		atExit gives WaitDeadline.none
 		atExitOrDeadline(deadlineMs, dumpGrace) gives wslBackstop(deadlineMs, graceMs: wslGraceMs(dumpGrace))
 	end 'ends'
 end 'wslTransportDeadline'
 
-function wslBackstop(deadlineMs WaitDeadlineMs, graceMs Count) returns MxWaitDeadline
-	let past = try deadlineMs as Count + graceMs otherwise return MxWaitDeadline.none
-	let backstop = try past + wslTransportBoundMs otherwise return MxWaitDeadline.none
-	return MxWaitDeadline.within(backstop as WaitDeadlineMs)
+function wslBackstop(deadlineMs WaitDeadlineMs, graceMs Count) returns WaitDeadline
+	let past = try deadlineMs as Count + graceMs otherwise return WaitDeadline.none
+	let backstop = try past + wslTransportBoundMs otherwise return WaitDeadline.none
+	return WaitDeadline.within(backstop as WaitDeadlineMs)
 end 'wslBackstop'
 
 // wslPosixQuoted is text as one word of a POSIX shell: in single quotes, which take every byte but the single quote literally.

@@ -1,0 +1,67 @@
+let HeldCaseDirName = "cli-spec-test-a-case-that-leaves-a-process-outside-its-tree-holding-its-output-fails-naming-it"
+
+let HeldSpecName = "held"
+
+let HeldPidFile = "holder.pid"
+
+let HeldCaseName = "held.holds-its-output"
+
+// How long the process the case leaves would run if nothing ended it, past the case's deadline (the runner's 10 seconds), at which
+// the runner's wait for the case's output ends; and how long it is waited for once it is killed.
+let HolderLifeSeconds = 30
+
+let HolderEndsWithinMs = 30000
+
+// heldCaseStatements are the statements of a case that runs the system's shell as a child that shares the case's output and error,
+// and that starts a process in the background, which leaves its group (perl's setpgrp, which is setpgid(0, 0)) and holds those
+// pipes, and writes its id beside the specs directory, and then ends: the case returns and the process holds the pipes the runner
+// reads, outside the tree the runner ends at the case's exit. The shell waits until the process has left the group, since the end
+// at the case's exit reaches a member of the run's group that has not left it yet, which a process is until perl has started.
+function heldCaseStatements() returns StringArray
+	var statements = ["var command = Configuration.create(Executable.name(\"sh\"), deadline: {harness.ChildRunDeadlineMs})"]
+	statements.push("command.arguments.push(\"-c\")")
+	statements.push("command.arguments.push(\"/usr/bin/perl -e 'setpgrp(0, 0); exec @ARGV' sleep {HolderLifeSeconds} </dev/null & holder=$!; echo $holder > ../{HeldPidFile}; while [ x$(ps -o pgid= -p $holder | tr -d ' ') != x$holder ]; do sleep 0.01; done\")")
+	statements.push("command.standardOutput = OutputDestination.inherit")
+	statements.push("command.standardError = OutputDestination.inherit")
+	statements.push("_ = try command.run() otherwise return 3")
+	statements.push("print(\"started\\n\")")
+	statements.push("return 0")
+	return statements
+end 'heldCaseStatements'
+
+// endHolder ends the process the case left, which the runner's tree does not reach on macOS, and waits for it.
+function endHolder(staged harness.StagedSpecs, ran MxCollectedOutput)
+	let path = staged.dir.join(HeldPidFile)
+	if not File.exists(path) then panic("the case wrote no {path.path}, so it did not run to there. The run said: {ran.stdout}{ran.stderr}")
+	let text = try File.readText(path.clone()) otherwise panic("{path.path} cannot be read")
+	try File.delete(path.clone()) otherwise panic("{path.path} cannot be deleted")
+	let pid = try Pid.fromString(text.trim()) otherwise panic("{path.path} holds '{text}', which is not a process id")
+	let handle = try Process.open(pid) otherwise return
+	try handle.kill() otherwise 'unended'
+		handle.close()
+		return
+	end 'unended'
+	_ = try handle.waitExit(WaitDeadline.within(HolderEndsWithinMs)) otherwise panic("the process {pid} that the case left was not waited for")
+	handle.close()
+end 'endHolder'
+
+// On macOS a run's tree is the process groups the run holds, so a process the case's child starts that leaves its group is outside it
+// and holds the case's output pipes after the case has ended; the run waits for that output until the case's deadline, which the
+// process outlives, and says the case left it running, holding its output. On
+// Linux and Windows the tree holds every process the case starts, whatever became of its parent, and the library's runDetached, which
+// leaves the tree of no run, gives its process the null device for every stream, so no process can hold a case's pipes from outside
+// the tree there.
+test 'a case that leaves a process outside its tree holding its output fails, naming it, where the tree is groups, and the process is ended'
+	#if os(macOS)
+		let holding = harness.specCase(HeldCaseName, directives: StringArray.create(0), source: harness.functionSource("main", statements: heldCaseStatements()), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("started")])
+		let staged = harness.StagedSpecs.stage(HeldCaseDirName, files: [harness.specFile(HeldSpecName, cases: [holding])])
+		let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+		endHolder(staged, ran: ran)
+		staged.discard()
+		try Expect.equal(ran.exitCode(), expected: 1, message: "the run exits 1 for the case that left a process holding its output: {ran.stdout}{ran.stderr}")
+		try Expect.contains(ran.stdout, needle: "FAIL {HeldSpecName}.md: {HeldCaseName}: the case left ", message: "the failure says the case left a process running, and does not say it ran past its deadline: {ran.stdout}")
+		try Expect.contains(ran.stdout, needle: " running: ", message: "the failure counts what the case left: {ran.stdout}")
+		try Expect.contains(ran.stdout, needle: "a process outside its tree that held its standard output and standard error at its deadline, after it exited", message: "the failure names the held output: {ran.stdout}")
+		try Expect.contains(ran.stdout, needle: harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0)), message: "the run ends with the case failed: {ran.stdout}")
+	#endif
+end 'a case that leaves a process outside its tree holding its output fails, naming it, where the tree is groups, and the process is ended'

@@ -22,6 +22,7 @@ enum RowKind
 	enum = tsv.Shape.of(3)
 	case = tsv.Shape.of(4)
 	payload = tsv.Shape.of(4)
+	seedLacks = tsv.Shape.of(3)
 	hostFailure = tsv.Shape.of(2)
 	capability = tsv.Shape.of(2)
 	marker = tsv.Shape.of(2)
@@ -266,15 +267,16 @@ end 'View'
 
 export typealias Views = Array with View
 
-// Case is a case of a built-in union or enum: its name, the Go constant of its index, and the declarations of its payload's
-// fields, none for an enum's.
+// Case is a case of a built-in union or enum: its name, the Go constant of its index, the declarations of its payload's
+// fields, none for an enum's, and whether the pinned seed's library lacks it (a seedLacks row).
 export type Case
 	export var name as String
 	export var constant as String
 	export var payload as StringArray
+	export var seedLacks as bool
 
 	static function fromRow(row tsv.Row) returns Case
-		return Case{name: row.column(2), constant: row.column(3), payload: StringArray.create(0)}
+		return Case{name: row.column(2), constant: row.column(3), payload: StringArray.create(0), seedLacks: false}
 	end 'fromRow'
 end 'Case'
 
@@ -360,7 +362,8 @@ export type Types
 			marker then markers.push(row.column(1))
 			field or
 			case or
-			payload panic("builtin: a {kind.name} row nests in a row above it, where parseTypes adds it")
+			payload or
+			seedLacks panic("builtin: a {kind.name} row nests in a row above it, where parseTypes adds it")
 		end 'kind'
 	end 'add'
 
@@ -385,6 +388,17 @@ export type Types
 		throw TableError.strayCase(row.line, owner: owner)
 	end 'addCase'
 
+	// addSeedLacks marks the last case of the enum above it as one that the pinned seed's library lacks.
+	function addSeedLacks(mutates self, row tsv.Row, casesOf CasesOf) throws TableError
+		let owner = row.column(1)
+		let name = row.column(2)
+		if casesOf != CasesOf.enum or enums.count() == 0 or enums.last().key != owner then throw TableError.straySeedLacks(row.line, owner: owner, name: name)
+		var e = enums.pop()
+		if e.cases.count() == 0 or e.cases.last().name != name then throw TableError.straySeedLacks(row.line, owner: owner, name: name)
+		e.cases.get(e.cases.count() - 1).seedLacks = true
+		enums.push(e)
+	end 'addSeedLacks'
+
 	// addPayload adds a payload row to the last case of the union above it.
 	function addPayload(mutates self, row tsv.Row, casesOf CasesOf) throws TableError
 		let owner = row.column(1)
@@ -403,6 +417,7 @@ export union TableError implements Error
 	strayField(line Count, record String)
 	strayCase(line Count, owner String)
 	strayPayload(line Count, owner String, name String)
+	straySeedLacks(line Count, owner String, name String)
 
 	export function text() returns String
 		return match self 'error'
@@ -410,6 +425,7 @@ export union TableError implements Error
 			strayField(line, record) gives "{tablePath}:{line}: a field of {record}, which is not the record above it"
 			strayCase(line, owner) gives "{tablePath}:{line}: a case of {owner}, which is not the union or enum above it"
 			strayPayload(line, owner, name) gives "{tablePath}:{line}: a payload of {owner}.{name}, which is not the union case above it"
+			straySeedLacks(line, owner, name) gives "{tablePath}:{line}: a seedLacks mark of {owner}.{name}, which is not the enum case above it"
 		end 'error'
 	end 'text'
 end 'TableError'
@@ -429,6 +445,7 @@ export function parseTypes(src String) returns Types throws TableError
 			field then try t.addField(row)
 			case then try t.addCase(row, casesOf: casesOf)
 			payload then try t.addPayload(row, casesOf: casesOf)
+			seedLacks then try t.addSeedLacks(row, casesOf: casesOf)
 			prim or
 			rawPrim or
 			library or

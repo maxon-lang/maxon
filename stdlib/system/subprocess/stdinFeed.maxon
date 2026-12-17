@@ -34,6 +34,7 @@ type StdinFeed
 			said(stream, text) then self.queueIfAnchor(stream, text: text, child: child, pump: pump, anchor: anchor, line: line)
 			closed or
 			broke or
+			held or
 			silent or
 			exhausted then self.state = FeedState.waiting(anchor, line: line)
 		end 'event'
@@ -55,7 +56,11 @@ type StdinFeed
 	function push(mutates self, child StreamingSubprocess, mutates pump ChildPump, left BytePos)
 		var pending = left
 		while pending > 0 'draining'
-			let remaining = try child.pushQueuedStdin() otherwise panic("StdinFeed.push: a feed that is pushing holds a live child")
+			// The reap closes the child's input end and drops what was not written, with no error.
+			let remaining = try child.pushQueuedStdin() otherwise 'closed'
+				self.state = FeedState.fed
+				return
+			end 'closed'
 			if remaining >= pending then break
 			pending = remaining
 		end 'draining'

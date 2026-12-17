@@ -1,0 +1,179 @@
+// A read of a run's pipe that is parked waiting for bytes while it holds its stream (streamClaim), on a pipe whose write end a holder
+// keeps open, ends at the run's end, which waits for that claim (settleOutput): the end's eviction wakes the parked read, which takes
+// what the pipe held and lets the stream go. At a deadline after the child's exit (deadlineEnd's settle) the stream ends held
+// (outputHeld), and at the caller's end of the tree, a RunEnd or a release (closeRunEnds) it ends at its end. The reader is a collected
+// run's (streamReaderMain), a streaming child's read on a green thread of its own (readStream), or one in a coroutine of the strand
+// that ends the run, as the library's read of a streaming child is; the pipe holds no byte at the end, or bytes written after the read
+// parked. The read is seen parked holding the stream (its claim, and its wait on the entry) before the end; this test holds the write
+// end throughout, as the holder.
+//> collected, at a deadline after the exit, empty: took 0 of 0 as written true, ended held, its end closed true
+//> collected, at a deadline after the exit, written: took 9900 of 9900 as written true, ended held, its end closed true
+//> collected, at the end of the tree, empty: took 0 of 0 as written true, ended at its end, its end closed true
+//> collected, at the end of the tree, written: took 9900 of 9900 as written true, ended at its end, its end closed true
+//> streamed, at a deadline after the exit, empty: took 0 of 0 as written true, ended held, its end closed true
+//> streamed, at a deadline after the exit, written: took 9900 of 9900 as written true, ended held, its end closed true
+//> streamed, at the end of the tree, empty: took 0 of 0 as written true, ended at its end, its end closed true
+//> streamed, at the end of the tree, written: took 9900 of 9900 as written true, ended at its end, its end closed true
+//> in a coroutine, at a deadline after the exit, empty: took 0 of 0 as written true, ended held, its end closed true
+//> in a coroutine, at a deadline after the exit, written: took 9900 of 9900 as written true, ended held, its end closed true
+//> in a coroutine, at the end of the tree, empty: took 0 of 0 as written true, ended at its end, its end closed true
+//> in a coroutine, at the end of the tree, written: took 9900 of 9900 as written true, ended at its end, its end closed true
+
+let payloadLine = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz\n"
+
+let payloadLines = 100 as Count
+
+// Who reads the stream.
+let collectedReader = 0 as Count
+
+let streamedReader = 1 as Count
+
+let coroutineReader = 2 as Count
+
+function main() returns ExitCode
+	for reader in collectedReader to coroutineReader 'readers'
+		sayParked(reader, atDeadline: true, written: false)
+		sayParked(reader, atDeadline: true, written: true)
+		sayParked(reader, atDeadline: false, written: false)
+		sayParked(reader, atDeadline: false, written: true)
+	end 'readers'
+	return 0
+end 'main'
+
+function sayParked(reader Count, atDeadline bool, written bool)
+	say("{readerName(reader)}, {endName(atDeadline)}, {"written" if written else "empty"}: {parkedRead(reader, atDeadline: atDeadline, written: written)}\n")
+end 'sayParked'
+
+function readerName(reader Count) returns String
+	if reader == collectedReader then return "collected"
+	if reader == streamedReader then return "streamed"
+	if reader == coroutineReader then return "in a coroutine"
+	panic("a reader that is none of the three")
+end 'readerName'
+
+function endName(atDeadline bool) returns String
+	return "at a deadline after the exit" if atDeadline else "at the end of the tree"
+end 'endName'
+
+function stateName(state Count) returns String
+	if state == streamOpen then return "open"
+	if state == streamAtEof then return "at its end"
+	if state == streamReadFailed then return "by a failed read"
+	if state == streamHeld then return "held"
+	panic("a stream state that is none of the four")
+end 'stateName'
+
+// parkedRead starts a reader of a run's pipe, waits until its read is parked holding the stream, writes the payload where written,
+// ends the run, and says what the reader took and how the stream ended.
+function parkedRead(reader Count, atDeadline bool, written bool) returns String
+	let wait = allocUncounted(waitBytes)
+	__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
+	__Raw.storeWord(fieldAt(wait, offset: waitErrorOffset), offset: endKeyOffset, value: noEntry)
+	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset, value: noEntry)
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	let ends = allocUncounted(pipeEndBytes)
+	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
+	let entry = eventRegister(endOf(ends, writeEnd: false))
+	if entry == noEntry then panic("cannot register a pipe")
+	storeEntryKey(output, offset: endKeyOffset, entry: entry)
+	startStream(output, wait: wait)
+	__Raw.storeWord(output, offset: streamLimitOffset, value: noLimit)
+	let collected = bytesNew()
+	let writer = endOf(ends, writeEnd: true)
+	if reader == coroutineReader 'coroutine'
+		let promise = async streamedRead(output, collected: collected)
+		endParked(wait, entry: entry, writer: writer, atDeadline: atDeadline, written: written)
+		_ = await promise
+	end 'coroutine' else 'green'
+		var green = noGreen
+		if reader == collectedReader 'collecting'
+			green = startHelper(__Raw.codeAddress("streamReaderMain"), argument: output)
+		end 'collecting' else 'streaming'
+			green = greenSpawn(__Raw.codeAddress("streamingReaderMain"))
+			greenSetArgument(green, index: 0, value: output)
+			greenSetArgument(green, index: 1, value: collected)
+			greenReady(green)
+		end 'streaming'
+		endParked(wait, entry: entry, writer: writer, atDeadline: atDeadline, written: written)
+		_ = greenAwait(green)
+	end 'green'
+	closeSystemHandle(writer)
+	if reader == collectedReader then appendBytesOf(collected, address: wordAt(output, offset: streamTextOffset), length: wordAt(output, offset: streamLengthOffset))
+	let lines = payloadLines if written else 0
+	let expected = try __Raw.stringLength(payloadLine) * lines otherwise panic("a payload past memory")
+	let took = bytesLength(collected)
+	let asWritten = took == expected and holdsPayload(collectionData(collected), lines: lines)
+	let state = stateName(wordAt(output, offset: streamStateOffset))
+	let closed = endKeyOf(wait, stream: waitOutputOffset) == noEntry
+	bytesDropped(collected)
+	freeStream(output)
+	freeUncounted(ends)
+	freeUncounted(wait)
+	return "took {took} of {expected} as written {asWritten}, ended {state}, its end closed {closed}"
+end 'parkedRead'
+
+// endParked waits until the read of a run's output is parked holding the stream (its claim, and its wait on the pipe's entry), writes
+// the payload to the pipe where written, and ends the run: as its deadline after the child's exit, whose settle ends a stream a
+// holder holds as held (deadlineEnd), or as the caller's end of the tree (closeRunEnds).
+function endParked(wait Count, entry Count, writer Count, atDeadline bool, written bool)
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	while __Raw.loadAcquire(output, offset: streamBusyOffset) != set or __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) == 0 'parking'
+		greenYield()
+	end 'parking'
+	if written 'writing'
+		for _ in 0 upto payloadLines 'lines'
+			writeTo(writer, text: payloadLine)
+		end 'lines'
+	end 'writing'
+	if atDeadline 'deadline'
+		settleOutputs(wait, endedBy: streamEndedAtDeadline)
+	end 'deadline' else 'tree'
+		closeRunEnds(wait)
+	end 'tree'
+end 'endParked'
+
+// streamingReaderMain reads the stream that is its first argument as a streaming child's caller does (streamedRead), into the byte
+// array that is its second.
+function streamingReaderMain(g Count) returns Count
+	return streamedRead(greenArgument(g, index: 0), collected: greenArgument(g, index: 1))
+end 'streamingReaderMain'
+
+// streamedRead reads a stream as a streaming child's caller does (readStream) into a byte array, until a read gives nothing and the
+// stream's state says it ended.
+function streamedRead(stream Count, collected Count) returns Count
+	while true 'read'
+		let got = readStream(stream, most: readMostBytes)
+		let count = bytesLength(got)
+		bytesAppend(collected, other: got)
+		bytesDropped(got)
+		if count == 0 and wordAt(stream, offset: streamStateOffset) != streamOpen then break 'read'
+	end 'read'
+	return 0
+end 'streamedRead'
+
+// bytesDropped frees a byte array that the runtime made (bytesNew) and its buffer, where the buffer is apart from the box.
+function bytesDropped(array Count)
+	let data = collectionData(array)
+	if data != noBox and not heldInBox(array, buffer: data) then free(data)
+	free(array)
+end 'bytesDropped'
+
+// holdsPayload is whether the text at an address is payloadLine a number of times.
+function holdsPayload(text Count, lines Count) returns bool
+	let lineBytes = __Raw.stringLength(payloadLine)
+	for line in 0 upto lines 'lines'
+		if not bytesEqual(__Raw.wrappingAdd(text, right: try line * lineBytes otherwise panic("a payload past memory")), other: __Raw.stringBytes(payloadLine), count: lineBytes) then return false
+	end 'lines'
+	return true
+end 'holdsPayload'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'
+
+// writeTo writes a text whole to a pipe's end through a slot of its own, as the runtime writes every handle.
+function writeTo(handle Count, text String)
+	let slot = __Raw.frameBuffer(slotBytes)
+	initSlot(slot, handle: handle)
+	_ = writeSlotBlocking(slot, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+end 'writeTo'

@@ -153,6 +153,8 @@ end 'TaskProof'
 
 typealias TaskProofs = Array with TaskProof
 
+// repositoryTasks is the repository's file of tasks, which the installed release compiles and runs, as a developer's `maxon run` does:
+// the tree's compiler never sees it.
 let repositoryTasks = "maxon.maxtasks"
 
 // repositoryProofs are the proofs of the tasks of the repository's files of tasks: one for every task they offer.
@@ -232,16 +234,29 @@ type DriverTree
 	end 'proofOf'
 end 'DriverTree'
 
-// DriverRuns is a run of the step: the tree, the compiler that runs its driver files, and Node.js, which finds the VS Code that the
-// extension is installed with.
+// DriverRuns is a run of the step: the tree, the compiler that runs its driver files but repositoryTasks, which the installed release
+// runs, and Node.js, which finds the VS Code that the extension is installed with.
 type DriverRuns
 	var tree as DriverTree
 	var compiler as String
+	var release as compilers.Release
 	var node as String
 
-	static function make(consumes tree DriverTree, compiler String, node String) returns DriverRuns
-		return DriverRuns{tree: tree, compiler: compiler.clone(), node: node.clone()}
+	static function make(consumes tree DriverTree, compiler String, release compilers.Release, node String) returns DriverRuns
+		return DriverRuns{tree: tree, compiler: compiler.clone(), release: release.clone(), node: node.clone()}
 	end 'make'
+
+	// compilerOf is the compiler that runs the driver file.
+	function compilerOf(file String) returns String
+		if file == repositoryTasks then return release.compiler.clone()
+		return compiler.clone()
+	end 'compilerOf'
+
+	// failure is the failure of a run of an entry of the file: what it wrote, then the file, the entry, the command and how it ended,
+	// and for the file of the installed release, whose compiler that was.
+	function failure(out sys.Ran, file String, entry String, args StringArray, dir String) returns sys.Failure
+		return sys.fail("{out.output}\n{driverTasksStep}: {file}: {entry}: `{sys.commandText(self.compilerOf(file), args: args)}` in {dir}: {out.ending}{releaseNote(file, step: driverTasksStep, release: release)}")
+	end 'failure'
 
 	// run does every entry in the tree's one copy, which a pass removes and a failure keeps and names.
 	function run() throws sys.Failure
@@ -278,8 +293,8 @@ type DriverRuns
 	function tasksOf(copy String, file String) returns StringArray throws sys.Failure
 		let dir = try directoryIn(copy, file: file)
 		let args = [runCommand]
-		let out = try sys.ran(dir, env: sys.noEnvironment(), name: compiler, args: args)
-		if not out.succeeded then throw sys.fail("{out.output}\n{driverTasksStep}: {file}: `{sys.commandText(compiler, args: args)}` in {dir} lists no task: {out.ending}")
+		let out = try sys.ran(dir, env: sys.noEnvironment(), name: self.compilerOf(file), args: args)
+		if not out.succeeded then throw sys.fail("{out.output}\n{driverTasksStep}: {file}: `{sys.commandText(self.compilerOf(file), args: args)}` in {dir} lists no task: {out.ending}{releaseNote(file, step: driverTasksStep, release: release)}")
 		var tasks = StringArray.create(0)
 		for line in out.standardOutput.lines() 'lines'
 			let task = line.trim()
@@ -334,14 +349,14 @@ type DriverRuns
 		let started = sys.now()
 		let dir = try directoryIn(copy, file: file)
 		let args = [buildCommand]
-		let out = try sys.ran(dir, env: sys.noEnvironment(), name: compiler, args: args)
+		let out = try sys.ran(dir, env: sys.noEnvironment(), name: self.compilerOf(file), args: args)
 		if out.succeeded 'built'
 			try requireOutput(out, file: file, entry: "its target", dir: dir)
 			reportTime("{file} {buildCommand}", since: started)
 			return
 		end 'built'
 		let targets = targetsListed(out.output, standardOutput: out.standardOutput)
-		if targets.count() == 0 then throw runFailure(out, file: file, entry: "its target", args: args, dir: dir, compiler: compiler)
+		if targets.count() == 0 then throw self.failure(out, file: file, entry: "its target", args: args, dir: dir)
 		for target in targets 'targets'
 			try self.buildTarget(copy, file: file, target: target)
 		end 'targets'
@@ -358,8 +373,8 @@ type DriverRuns
 	// succeeded runs the compiler with the arguments in the file's directory of the copy, and fails unless it exits with 0.
 	function succeeded(copy String, file String, entry String, args StringArray, env EnvMap) returns sys.Ran throws sys.Failure
 		let dir = try directoryIn(copy, file: file)
-		let out = try sys.ran(dir, env: env, name: compiler, args: args)
-		if not out.succeeded then throw runFailure(out, file: file, entry: entry, args: args, dir: dir, compiler: compiler)
+		let out = try sys.ran(dir, env: env, name: self.compilerOf(file), args: args)
+		if not out.succeeded then throw self.failure(out, file: file, entry: entry, args: args, dir: dir)
 		return out
 	end 'succeeded'
 end 'DriverRuns'
@@ -372,11 +387,6 @@ end 'reportTime'
 function preferOffline(mutates env EnvMap)
 	env.upsert(preferOfflineVariable.clone(), value: "true")
 end 'preferOffline'
-
-// runFailure is the failure of a run of an entry of the file: what it wrote, then the file, the entry, the command and how it ended.
-function runFailure(out sys.Ran, file String, entry String, args StringArray, dir String, compiler String) returns sys.Failure
-	return sys.fail("{out.output}\n{driverTasksStep}: {file}: {entry}: `{sys.commandText(compiler, args: args)}` in {dir}: {out.ending}")
-end 'runFailure'
 
 // requireOutput fails unless the program that the build says it wrote, from the directory it ran in, is there.
 function requireOutput(out sys.Ran, file String, entry String, dir String) throws sys.Failure
@@ -416,6 +426,7 @@ function checkDriverTasks(suite Suite) throws sys.Failure
 		skip(driverTasksStep, why: "{suite.host.target} has no seed, and the launcher that the task `build` starts refuses a host without one")
 		return
 	end 'crossBuilt'
-	var runs = DriverRuns.make(DriverTree.repository(suite.root, table: suite.host.table), compiler: suite.compiler, node: nodeProgram)
+	let release = try compilers.installedRelease(suite.root)
+	var runs = DriverRuns.make(DriverTree.repository(suite.root, table: suite.host.table), compiler: suite.compiler, release: release, node: nodeProgram)
 	try runs.run()
 end 'checkDriverTasks'

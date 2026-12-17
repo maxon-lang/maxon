@@ -159,7 +159,7 @@ copy_local_release() {
 
 	[ -d "$from" ] || { echo "fetch-seed.sh: --from=$from is not a directory" >&2; exit 1; }
 
-	archive_file="$(maxon_archive_file "$tag" "$target")"
+	archive_file="$(seed_archive_file "$tag" "$target")"
 	archive="$from/$archive_file"
 	[ -f "$archive" ] || { echo "fetch-seed.sh: $from holds no $(basename "$archive") — no $target archive frozen as $tag" >&2; exit 1; }
 	[ -f "$from/$ChecksumsAsset" ] || { echo "fetch-seed.sh: $from holds no $ChecksumsAsset" >&2; exit 1; }

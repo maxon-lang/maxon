@@ -318,6 +318,7 @@ function describeStream(e StreamError) returns String
 		closed gives "closed"
 		failed(reason) gives "failed: {reason}"
 		secure gives "secure"
+		outputHeld(reason) gives "outputHeld: {reason}"
 	end 'kind'
 end 'describeStream'
 

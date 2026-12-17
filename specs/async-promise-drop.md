@@ -574,6 +574,8 @@ about the reaping. Counting every child that is a zombie or still runs the loop 
 exited and been reaped. The pattern `[w]hile` matches the children's command line and not the checker's own, whose
 command line spells it with brackets.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 
 let flagName = "async-promise-drop-posix-reaped.flag"
 
@@ -601,7 +603,7 @@ function psCount(condition String) returns String
 	let argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("ps -A -o ppid=,stat=,args= | awk -v me=$PPID '$1 == me && ({condition}) \{ n++ \} END \{ print n + 0 \}'")
-	let result = try MxSubprocess.run(shell, arguments: argv) otherwise panic("ps could not run")
+	let result = try MxSubprocess.run(shell, arguments: argv, deadline: childRunDeadlineMs) otherwise panic("ps could not run")
 	return result.stdout
 end 'psCount'
 
@@ -648,6 +650,8 @@ is the experiment's variable and not a margin, since the claim holds on whicheve
 pattern `[s]leep` matches the children's command line and not the checker's own, whose command line spells it with
 brackets.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 
 function shortProc() returns Integer
 	return try __Builtins.runProcess("sleep 0.01") otherwise 99
@@ -658,7 +662,7 @@ function psCount(condition String) returns String
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("ps -A -o ppid=,stat=,args= | awk -v me=$PPID '$1 == me && ({condition}) \{ n++ \} END \{ print n + 0 \}'")
-	let result = try MxSubprocess.run(shell, arguments: argv) otherwise panic("ps could not run")
+	let result = try MxSubprocess.run(shell, arguments: argv, deadline: childRunDeadlineMs) otherwise panic("ps could not run")
 	return result.stdout
 end 'psCount'
 

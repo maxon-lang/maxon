@@ -1159,6 +1159,8 @@ member of the group lives. Before it exits, the shell runs this program again to
 identity, read from a handle it opens while the shell holds the `sleep`, and after the deadline the program
 gives the `sleep` of that identity two seconds to be gone, which only a kill can do.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias Byte = int(0 to u8.max)
 
 typealias ByteArray = Array with Byte
@@ -1181,7 +1183,7 @@ function isZombie(pid Pid) returns bool
 	argv.push("stat=")
 	argv.push("-p")
 	argv.push("{pid}")
-	let result = try MxSubprocess.run(ps, arguments: argv) otherwise panic("/bin/ps could not run")
+	let result = try MxSubprocess.run(ps, arguments: argv, deadline: childRunDeadlineMs) otherwise panic("/bin/ps could not run")
 	return result.stdout.trim().startsWith("Z")
 end 'isZombie'
 
@@ -2984,8 +2986,10 @@ one: `/bin/sh -c 'printf ok'` is echoed back through a collected stdout. On a ho
 arm64-macOS the harness reports it COMPILED but NOT RUN, which is still the whole of what a lowering
 panic would make impossible.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
-	var config = Configuration.create(Executable.name("/bin/sh"))
+	var config = Configuration.create(Executable.name("/bin/sh"), deadline: childRunDeadlineMs)
 	config.arguments = ["-c", "printf ok"]
 	config.workingDirectory = WorkingDirectory.inherit
 	let r = try MxSubprocess.runConfiguration(config) otherwise return 2
@@ -3007,8 +3011,10 @@ pins the cross-compile, and this one is the same door with its ANSWER checked on
 execute. Between them the stdlib's `Configuration` + `runConfiguration` path — which nothing else in
 `specs` exercises — is covered on both lanes the `subprocess` facility serves.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
-	var config = Configuration.create(Executable.name("cmd"))
+	var config = Configuration.create(Executable.name("cmd"), deadline: childRunDeadlineMs)
 	config.arguments = ["/c", "echo ok"]
 	config.workingDirectory = WorkingDirectory.inherit
 	let r = try MxSubprocess.runConfiguration(config) otherwise return 2
@@ -3191,4 +3197,42 @@ end 'main'
 ```
 ```stdout
 child: kind=0 code=0 fds=1
+```
+
+<!-- test: subprocess-builtins.a-run-of-a-child-that-leaves-a-process-holding-its-output-throws-output-held -->
+<!-- unsupported-targets: x64-windows -->
+`Subprocess.runWithDeadline` of a child that exits while a process it started still holds its output waits for that output
+until its deadline, which the process outlives, and there throws the built-in `SubprocessError.outputHeld`, and not `timeout` or
+`ioFailed`: the child had exited, and what failed is that a process other than the child held a pipe. The case ends its own
+descendants before it returns.
+```maxon
+function main() returns ExitCode
+	let args = ["-c".clone(), "sleep 120 & exit 0".clone()]
+	let out = try Subprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: args, deadline: 1000) otherwise (e) 'failed'
+		let held = match e 'error'
+			outputHeld gives true
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			timeout or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost gives false
+		end 'error'
+		_ = try Process.endDescendants() otherwise return 3
+		print("held {held}\n")
+		return 0
+	end 'failed'
+	_ = try Process.endDescendants() otherwise return 3
+	print("ran {out.succeeded()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+held true
 ```

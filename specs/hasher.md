@@ -355,6 +355,8 @@ an agreement is a seed that was not drawn. Each child's
 environment would otherwise hand every child the one seed. Not on `wasm32-wasi`, where the subprocess band
 is refused at compile time (`subprocess-unsupported.md`).
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function spelled(hash HashValue) returns String
 	return "{hash:08x}"
 end 'spelled'
@@ -369,7 +371,7 @@ end 'child'
 function spawnChild(me FilePath) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": ""])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -407,6 +409,8 @@ naming the host's best tier, the tiers the host can run give pairwise different 
 `MAXON_HASH_TIER` is the host's best tier. The answers are written so they are the same on every host. Not
 on `wasm32-wasi`, where the subprocess band is refused at compile time and the tier is always `software`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias TierList = Array with String
 
 function digit(symbol Byte) returns Byte
@@ -466,7 +470,7 @@ end 'bestTier'
 function runUnder(me FilePath, tier String, seedHex String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": tier.clone(), "SEED": seedHex.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -529,6 +533,8 @@ line to stderr and exits 1. Silently falling back to the best tier would hide a 
 re-executes itself with `fast` as the value and prints what the child did. Not on `wasm32-wasi`, where the
 subprocess band is refused at compile time.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		if CommandLine.args().count() > 8 'neverReached'
@@ -540,7 +546,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": "fast"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
@@ -570,6 +576,8 @@ written in, so one seed, one tier and one program reproduce one hash in every pr
 `fedcba9876543210` prints another. The parent prints the hashes only as equalities, because the tier, and with
 it the hash, differs between hosts. Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child() returns ExitCode
 	var hasher = Hasher.create()
 	hasher.combineBytes("abc".toByteArray())
@@ -581,7 +589,7 @@ end 'child'
 function spawnPinned(me FilePath, seed String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -622,6 +630,8 @@ nothing to stdout, one line to stderr and exits 1. Reading a short value as a pa
 the setting does not spell. The program re-executes itself with `0123` as the value and prints what the
 child did. Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		if CommandLine.args().count() > 8 'neverReached'
@@ -633,7 +643,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
@@ -1049,6 +1059,8 @@ Each child's report is compared with the one an intact hash gives, so the summar
 and a tier that differs is named with what its child wrote. Not on `wasm32-wasi`, where the subprocess band
 is refused at compile time and the tier is always `software`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias DigestList = Array with HashDigest
 
 typealias TierList = Array with String
@@ -1113,7 +1125,7 @@ end 'hostRuns'
 function runUnder(me FilePath, tier String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": tier.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -1157,6 +1169,8 @@ in the second word, and two 64-byte messages that start each 16-byte lane of the
 lane's word and differ only in the second word of each lane. For two seeds drawn from `HashSeed.random()`
 each pair must reach two digests. Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias Word = int(0 to u64.max)
 
 typealias WordList = Array with Word
@@ -1223,7 +1237,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": "software"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
@@ -1460,6 +1474,8 @@ and each child prints the 8 bytes of four successive draws. The two children pri
 draw that ignored the pin would make the two runs agree with a chance of about 2^-256. Not on `wasm32-wasi`,
 where the subprocess band is refused at compile time.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let DrawsPerChild = 4
 
 let SpelledSeedLength = 17
@@ -1482,7 +1498,7 @@ end 'child'
 function spawnPinned(me FilePath) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123456789abcdef"])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -1520,6 +1536,8 @@ refused before `main` naming the host's best tier, and there is nothing to compa
 they are the same on every host. Not on `wasm32-wasi`, where the subprocess band is refused at compile time and
 the tier is always `software`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let DrawsPerChild = 4
 
 let SpelledSeedLength = 17
@@ -1546,7 +1564,7 @@ end 'hostRunsAes'
 function runUnder(me FilePath, tier String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": "0123456789abcdef", "MAXON_HASH_TIER": tier.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -1585,6 +1603,8 @@ different `HashSeed.random()` seeds, the first draw already. The program re-exec
 each child prints the 8 bytes of four successive draws. How a pin maps to its seeds is unspecified, so only
 the difference is asserted. Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let DrawsPerChild = 4
 
 let SpelledSeedLength = 17
@@ -1607,7 +1627,7 @@ end 'child'
 function spawnPinned(me FilePath, seed String) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
@@ -1651,6 +1671,8 @@ differ and so do the two of the one expression, and the discarding child's two l
 child's draws 1 and 3, where a dropped draw would make them its draws 1 and 2. A discard through `_ =` is not
 refused: a draw is an effect. Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let SpelledDrawLength = 16
 
 function toHex(bytes ByteArray) returns String
@@ -1681,7 +1703,7 @@ function spawnUnder(me FilePath, mode String, seed String) returns MxCollectedOu
 	var argv = StringArray.create(0)
 	argv.push("child")
 	argv.push(mode.clone())
-	var config = Configuration.create(Executable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": seed.clone()])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")

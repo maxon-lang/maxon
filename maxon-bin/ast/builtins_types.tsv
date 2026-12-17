@@ -81,6 +81,9 @@
 #   name in lowerCamelCase.
 # payload	type	case	declaration
 #   a field of the payload of the union case of the row above, `name Type`.
+# seedLacks	enum	case
+#   the case of the enum above, which the pinned seed's compiler lacks: where a generated function matches on every case of the
+#   host's enum, its copy under `#if bootstrap(true)` leaves the marked case out. The commit that renews the seed deletes the row.
 # hostFailure	enum
 #   an enum whose failure the interpreter receives from its host's function of the same row (its own compiler's built-in of the
 #   same name) and gives the program as the case of the same name: tools/gen/builtin writes <enum>Word into
@@ -106,6 +109,7 @@ prim	FullRangeInt	b.fullRangeIntTy
 prim	Codepoint	b.codepointTy
 prim	AsciiValue	b.asciiValueTy
 prim	WorkerCount	b.workerCountTy
+prim	WaitDeadlineMs	b.waitDeadlineMsTy
 prim	MatchStride	b.matchStrideTy
 prim	CodepointDelta	b.codepointDeltaTy
 prim	NetworkPort	b.networkPortTy
@@ -209,6 +213,10 @@ ranged	Codepoint	codepointTy	I128.zero()	I128.fromCount(1114111 as Count)	-	-	-
 # WorkerCount is how many workers a parallel loop's @workers setting allows it and Scheduler.processorCount gives: at least 1,
 # so that a cap of 0 is a value the type refuses and nothing aborts at run time.
 ranged	WorkerCount	workerCountTy	I128.one()	I128.u64Max()	-	-	countTy
+
+# WaitDeadlineMs is the milliseconds after which a run that collects a child's output ends the child, at least 1, so that a
+# deadline of 0 is a value the type refuses.
+ranged	WaitDeadlineMs	waitDeadlineMsTy	I128.one()	I128.u64Max()	-	-	countTy
 
 # MatchStride is the bits that vectorMatchMask gives each byte of a vector: 1 where one bit gathers a byte (x64), 4 where a
 # nibble does (arm64). A quotient by it needs no try, since it is never 0.
@@ -473,7 +481,7 @@ view	Promise	inner	promiseHandle	Count	a promise's raw green-thread handle is re
 union	WaitDeadline	WaitDeadline	-
 case	WaitDeadline	none	WaitDeadlineNone
 case	WaitDeadline	within	WaitDeadlineWithin
-payload	WaitDeadline	within	timeoutMs Count
+payload	WaitDeadline	within	timeoutMs WaitDeadlineMs
 
 # FileCreatedTime is when a file was made: a Timestamp on its file system's clock, or notReported where the system gives no
 # birth time (a Linux file system that records none, or a kernel without statx). maxon's FileInfo gives a Timestamp there.
@@ -638,6 +646,8 @@ case	SubprocessError	treeNotEnded	ErrorTreeNotEnded
 case	SubprocessError	detachRefused	ErrorDetachRefused
 case	SubprocessError	inputTooLarge	ErrorInputTooLarge
 case	SubprocessError	statusLost	ErrorStatusLost
+case	SubprocessError	outputHeld	ErrorOutputHeld
+seedLacks	SubprocessError	outputHeld
 
 # RunProcessError is maxon's (stdlib/Subprocess.maxon), which __Builtins.runProcess throws: the child could not be started, its
 # status could not be read, or the start failed after the child ran and its end of the child's tree did not finish.
@@ -646,12 +656,14 @@ case	RunProcessError	spawnFailed	ErrorRunProcessSpawnFailed
 case	RunProcessError	statusLost	ErrorRunProcessStatusLost
 case	RunProcessError	treeNotEnded	ErrorRunProcessTreeNotEnded
 
-# SubprocessStreamState is maxon's (stdlib/Builtins.maxon): what a read of a streaming child's output or error answers next.
+# SubprocessStreamState is maxon's (stdlib/Builtins.maxon): what a read of a streaming child's output or error answers next. Its
+# ordinals are the runtime's stream states (streamOpen to streamHeld).
 enum	SubprocessStreamState	__SubprocessStreamState
 case	SubprocessStreamState	open	StreamStateOpen
 case	SubprocessStreamState	atEof	StreamStateAtEof
 case	SubprocessStreamState	readFailed	StreamStateReadFailed
 case	SubprocessStreamState	noSuchChild	StreamStateNoSuchChild
+case	SubprocessStreamState	held	StreamStateHeld
 
 # DebuggeeError is maxon's: what a read or a write of a debuggee's memory or registers fails with.
 enum	DebuggeeError	DebuggeeError

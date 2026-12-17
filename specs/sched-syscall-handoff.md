@@ -227,6 +227,8 @@ head of this file carries what was withdrawn and why. The assertion here is, and
 `cmd /c exit 0` does no IO, writes nothing and depends on nothing, so the eight are interchangeable and
 their sum is fixed however the scheduler interleaves them.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias Integer = int(i64.min to i64.max)
 
 typealias RunnerHandleArray = Array with Runner.owner
@@ -250,7 +252,7 @@ service Runner
 		argv.push("/c")
 		argv.push("exit")
 		argv.push("0")
-		let result = try MxSubprocess.run(exe, arguments: argv) otherwise 'e'
+		let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise 'e'
 			return 0
 		end 'e'
 		if result.succeeded() 'ok'

@@ -62,18 +62,38 @@ end 'endBoundMs'
 
 // waitOf is what a wait for the child's exit within deadlineMs gave.
 function waitOf(mutates process StreamingSubprocess, deadlineMs WaitDeadlineMs) returns ChildWait
-	let code = try process.wait(MxWaitDeadline.within(deadlineMs)) otherwise (failure) 'unwaited'
-		return match failure 'failure'
-			timeout gives ChildWait.timedOut
-			treeNotEnded gives ChildWait.treeNotEnded(failure.displayReason())
-			statusLost or
-			ioFailed gives ChildWait.lost(failure.displayReason())
-			executableNotFound or
-			spawnFailed or
-			busy or
-			detachRefused or
-			inputTooLarge panic("toolchild.waitOf: a wait failed as only a start fails: {failure.displayReason()}")
-		end 'failure'
+	#if bootstrap(true)
+		let limit = MxWaitDeadline.within(deadlineMs)
+	#else
+		let limit = WaitDeadline.within(deadlineMs)
+	#endif
+	let code = try process.wait(limit) otherwise (failure) 'unwaited'
+		#if bootstrap(true)
+			return match failure 'failure'
+				timeout gives ChildWait.timedOut
+				treeNotEnded gives ChildWait.treeNotEnded(failure.displayReason())
+				statusLost or
+				ioFailed gives ChildWait.lost(failure.displayReason())
+				executableNotFound or
+				spawnFailed or
+				busy or
+				detachRefused or
+				inputTooLarge panic("toolchild.waitOf: a wait failed as only a start fails: {failure.displayReason()}")
+			end 'failure'
+		#else
+			return match failure 'failure'
+				timeout gives ChildWait.timedOut
+				treeNotEnded gives ChildWait.treeNotEnded(failure.displayReason())
+				statusLost or
+				ioFailed gives ChildWait.lost(failure.displayReason())
+				executableNotFound or
+				spawnFailed or
+				busy or
+				detachRefused or
+				inputTooLarge panic("toolchild.waitOf: a wait failed as only a start fails: {failure.displayReason()}")
+				outputHeld panic("toolchild.waitOf: a wait failed as only a collected run fails: {failure.displayReason()}")
+			end 'failure'
+		#endif
 	end 'unwaited'
 	return ChildWait.exited(code)
 end 'waitOf'

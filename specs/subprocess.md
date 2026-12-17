@@ -65,6 +65,8 @@ byte-transparency of both capture paths.
 
 <!-- test: subprocess-run-collect -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
@@ -77,7 +79,7 @@ function main() returns ExitCode
 		var argv = StringArray.create(0)
 		argv.push("hello")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 2
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
 	if not result.succeeded() 'check-success'
 		return 3
 	end 'check-success'
@@ -103,6 +105,8 @@ end 'main'
 
 <!-- test: subprocess-run-path -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.path(try FilePath.from("C:/Windows/System32/cmd.exe") otherwise return 2)
@@ -115,7 +119,7 @@ function main() returns ExitCode
 		var argv = StringArray.create(0)
 		argv.push("via-path")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 3
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
 	if not result.succeeded() 'check-success'
 		return 4
 	end 'check-success'
@@ -131,6 +135,8 @@ end 'main'
 
 <!-- test: subprocess-cwd -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let cwd = Directory.currentPath()
 	#if os(Windows)
@@ -142,7 +148,7 @@ function main() returns ExitCode
 		let exe = Executable.path(try FilePath.from("/bin/pwd") otherwise return 2)
 		let argv = StringArray.create(0)
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(cwd.clone())) otherwise return 2
+	let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(cwd.clone()), deadline: childRunDeadlineMs) otherwise return 2
 	if not result.succeeded() 'check-success'
 		return 3
 	end 'check-success'
@@ -164,14 +170,16 @@ end 'main'
 
 <!-- test: subprocess-stdin-bytes -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	// `findstr .` (Windows) / `grep .` (POSIX) echoes any line containing at
 	// least one character — i.e. every non-empty line of stdin. We feed it two
 	// lines and expect both back on stdout.
 	#if os(Windows)
-		var c = Configuration.create(Executable.name("findstr"))
+		var c = Configuration.create(Executable.name("findstr"), deadline: childRunDeadlineMs)
 	#else
-		var c = Configuration.create(Executable.path(try FilePath.from("/usr/bin/grep") otherwise return 2))
+		var c = Configuration.create(Executable.path(try FilePath.from("/usr/bin/grep") otherwise return 2), deadline: childRunDeadlineMs)
 	#endif
 	var argv = StringArray.create(0)
 	argv.push(".")
@@ -524,7 +532,7 @@ function main() returns ExitCode
 	#endif
 	let cwd = Directory.currentPath()
 	var sawTimeout = false
-	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(cwd), deadline: MxWaitDeadline.within(200)) otherwise (e) 'handler'
+	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(cwd), deadline: 200) otherwise (e) 'handler'
 		match e 'kind'
 			timeout then sawTimeout = true
 			executableNotFound then sawTimeout = false
@@ -532,7 +540,8 @@ function main() returns ExitCode
 			busy then sawTimeout = false
 			ioFailed then sawTimeout = false
 			inputTooLarge then sawTimeout = false
-			statusLost then sawTimeout = false
+			statusLost or
+			outputHeld then sawTimeout = false
 			treeNotEnded then sawTimeout = false
 			detachRefused then sawTimeout = false
 		end 'kind'
@@ -579,7 +588,7 @@ function main() returns ExitCode
 	#endif
 	let cwd = Directory.currentPath()
 	var partial = ""
-	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(cwd), deadline: MxWaitDeadline.within(2000)) otherwise (e) 'handler'
+	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(cwd), deadline: 2000) otherwise (e) 'handler'
 		partial = match e 'kind'
 			timeout(_, out, _) gives out.clone()
 			executableNotFound or
@@ -588,6 +597,7 @@ function main() returns ExitCode
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused gives ""
 		end 'kind'
@@ -654,7 +664,7 @@ function streamingVerdict(me Executable) returns String throws MxSubprocessError
 	var reader = try child.takeStdout()
 	let grandchild = grandchildFrom(textOf(try reader.readLine() otherwise panic("the child's stdout is readable")))
 	var timedOut = false
-	try child.wait(MxWaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
+	try child.wait(WaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
 		timedOut = e.timedOut()
 	end 'expired'
 	child.release()
@@ -687,7 +697,7 @@ end 'endLeft'
 function collectedVerdict(me Executable) returns String
 	var partial = ""
 	var timedOut = false
-	try MxSubprocess.run(me, arguments: argumentsFor("child"), deadline: MxWaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
+	try MxSubprocess.run(me, arguments: argumentsFor("child"), deadline: deadlineMs) otherwise (e) 'expired'
 		timedOut = e.timedOut()
 		partial = match e 'kind'
 			timeout(_, out, _) gives out.clone()
@@ -697,6 +707,7 @@ function collectedVerdict(me Executable) returns String
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused gives ""
 		end 'kind'
@@ -850,7 +861,7 @@ function main() returns ExitCode
 		var argv = StringArray.create(0)
 		argv.push("-c")
 		argv.push("echo hello; sleep 60")
-		try MxSubprocess.run(exe, arguments: argv, deadline: MxWaitDeadline.within((1 + lap mod DeadlineSpanMs) as WaitDeadlineMs)) otherwise (e) 'expired'
+		try MxSubprocess.run(exe, arguments: argv, deadline: (1 + lap mod DeadlineSpanMs) as WaitDeadlineMs) otherwise (e) 'expired'
 			if e.timedOut() 'counted'
 				timedOut = try timedOut + 1 otherwise panic("out of range")
 			end 'counted'
@@ -1143,6 +1154,8 @@ gives and sleeps far past the deadline. The parent ends the child with a `deadli
 identity: it is gone. A grandchild that survived is ended through its identity, and its end waited for, so no process
 outlives the case.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let childSleepMs = 30000
 
 let detachedLifeMs = 30000
@@ -1177,7 +1190,7 @@ function argumentsFor(mode String) returns StringArray
 end 'argumentsFor'
 
 function startDetached(me Executable) returns ExitCode
-	var config = Configuration.create(me)
+	var config = Configuration.create(me, deadline: childRunDeadlineMs)
 	config.arguments = argumentsFor("detached")
 	let detached = try config.runDetached() otherwise return 3
 	print("{detached.identity()}\n")
@@ -1199,7 +1212,7 @@ function main() returns ExitCode
 	end 'child'
 	var partial = ""
 	var timedOut = false
-	try MxSubprocess.run(me, arguments: argumentsFor("child"), deadline: MxWaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
+	try MxSubprocess.run(me, arguments: argumentsFor("child"), deadline: deadlineMs) otherwise (e) 'expired'
 		timedOut = e.timedOut()
 		partial = match e 'kind'
 			timeout(_, out, _) gives out.clone()
@@ -1209,6 +1222,7 @@ function main() returns ExitCode
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused gives ""
 		end 'kind'
@@ -1243,6 +1257,8 @@ ends: by returning, or by a panic. The parent runs it flagged twice, once each w
 sleeper of that identity whether it has ended. A sleeper that is still running is ended through its identity, and its
 end waited for, so no process outlives the case.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let sleeperLifeMs = 30000
 
 let endBoundMs = 5000
@@ -1261,7 +1277,7 @@ end 'argumentsFor'
 
 // startSleeper is the child: it detaches a sleeper, prints its identity and ends, by a panic where it panics.
 function startSleeper(me Executable, panics bool) returns ExitCode
-	var config = Configuration.create(me.clone())
+	var config = Configuration.create(me.clone(), deadline: childRunDeadlineMs)
 	config.arguments = argumentsFor(sleeperMode)
 	let sleeper = try config.runDetached() otherwise return 3
 	print("{sleeper.identity()}\n")
@@ -1304,7 +1320,7 @@ function endLeft(sleeper ProcessIdentity)
 end 'endLeft'
 
 function verdict(me Executable, label String, mode String, endsTreeAtExit bool) returns String
-	var config = Configuration.create(me.clone())
+	var config = Configuration.create(me.clone(), deadline: childRunDeadlineMs)
 	config.arguments = argumentsFor(mode)
 	config.endsTreeAtExit = endsTreeAtExit
 	let ran = try config.run() otherwise panic("the run of the {label} threw")
@@ -1352,6 +1368,8 @@ the child, which waits until the holder has said it runs); the run's deadline is
 holder's identity, which this program, run again by the shell to name the sleep it started, reads from the handle it
 opens while the shell holds the sleep (on Windows the holder prints its own).
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let holderLifeMs = 30000
 
 let deadlineMs = 20000
@@ -1408,17 +1426,17 @@ function heldRun(path String, ready String) returns Configuration
 	#if os(Windows)
 		let script = "{ready}.cmd"
 		try File.writeText(try FilePath.from(script) otherwise panic("{script} is no path"), content: "@echo off\r\nstart \"\" /b \"{path}\" {holderMode} \"{ready}\"\r\n\"{path}\" {childMode} \"{ready}\"\r\n") otherwise panic("the script {script} cannot be written")
-		var config = Configuration.create(Executable.name("cmd.exe"))
+		var config = Configuration.create(Executable.name("cmd.exe"), deadline: childRunDeadlineMs)
 		config.arguments.push("/d")
 		config.arguments.push("/c")
 		config.arguments.push(script.clone())
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is no path")))
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is no path")), deadline: childRunDeadlineMs)
 		config.arguments.push("-c")
 		config.arguments.push("sleep 30 & \"$0\" {identifyMode} $!")
 		config.arguments.push(path.clone())
 	#endif
-	config.deadline = MxWaitDeadline.within(deadlineMs)
+	config.deadline = deadlineMs
 	config.endsTreeAtExit = true
 	return config
 end 'heldRun'
@@ -1489,6 +1507,8 @@ success true, ended 1, the holder among them true, the holder has ended true
 that outlives its deadline, or whose `RunEnd` has ended, is a `timeout` whether or not it asks to end its tree at the
 child's exit: the end that the deadline or the `RunEnd` made is the run's end. The child sleeps far past both.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let lingerMs = 30000
 
 let deadlineMs = 1000
@@ -1496,7 +1516,7 @@ let deadlineMs = 1000
 let lingeringMode = "lingering"
 
 function lingeringRun(me Executable) returns Configuration
-	var config = Configuration.create(me.clone())
+	var config = Configuration.create(me.clone(), deadline: childRunDeadlineMs)
 	config.arguments.push(lingeringMode)
 	config.endsTreeAtExit = true
 	return config
@@ -1518,7 +1538,7 @@ function main() returns ExitCode
 		return 0
 	end 'lingering'
 	var deadlined = lingeringRun(me)
-	deadlined.deadline = MxWaitDeadline.within(deadlineMs)
+	deadlined.deadline = deadlineMs
 	print("deadline: timed out {timedOut(deadlined)}\n")
 	let runEnd = spawn RunEnd.create()
 	_ = try await runEnd.handle.end() otherwise false
@@ -1546,6 +1566,8 @@ detached sleeper leads a session of its own, outside the groups the run holds, a
 limit). The child prints the identity of the handle its detach gives, and a sleeper of that identity that is still
 running is ended through it, so no process outlives the case.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let sleeperLifeMs = 30000
 
 let endBoundMs = 5000
@@ -1571,7 +1593,7 @@ function spawned(me Executable, mode String, endsTreeAtExit bool) returns Stream
 end 'spawned'
 
 function startSleeper(me Executable) returns ExitCode
-	var config = Configuration.create(me.clone())
+	var config = Configuration.create(me.clone(), deadline: childRunDeadlineMs)
 	config.arguments = argumentsFor(sleeperMode)
 	let sleeper = try config.runDetached() otherwise return 3
 	print("{sleeper.identity()}\n")
@@ -1641,7 +1663,7 @@ end 'atExit'
 function afterDeadline(me Executable) returns String throws MxSubprocessError
 	var child = try spawned(me, mode: lingeringMode, endsTreeAtExit: true)
 	var timedOut = false
-	try child.wait(MxWaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
+	try child.wait(WaitDeadline.within(deadlineMs)) otherwise (e) 'expired'
 		timedOut = e.timedOut()
 	end 'expired'
 	let found = try child.exitTreeEnd()
@@ -1718,6 +1740,8 @@ then it ends, or sleeps until the hangup the case sends its launcher. At the pro
 left running: the run's tree ends with the program, ended by the run's reaper, which the launcher's end waits for, so the
 launcher names the sleeper alone, and both have ended once the launcher has.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let sleeperLifeMs = 30000
 
 let endBoundMs = 5000
@@ -1750,7 +1774,7 @@ function startLeftovers(me Executable, lingers bool) returns ExitCode
 	let grandchildIdentity = heldGrandchild.identity()
 	heldGrandchild.close()
 	grandchild.release()
-	var detached = Configuration.create(me.clone())
+	var detached = Configuration.create(me.clone(), deadline: childRunDeadlineMs)
 	detached.arguments = argumentsFor(sleeperMode)
 	let sleeper = try detached.runDetached() otherwise return 5
 	print("{grandchildIdentity} {sleeper.identity()}\n")
@@ -1809,7 +1833,7 @@ function textOf(read LineOrEnd) returns String
 end 'textOf'
 
 function ending(shell Executable, path String) returns String
-	var config = Configuration.create(shell.clone())
+	var config = Configuration.create(shell.clone(), deadline: childRunDeadlineMs)
 	config.arguments = launchArguments(path, mode: programMode, endsTree: true)
 	let ran = try config.run() otherwise panic("the launcher's run threw")
 	let identities = ran.stdout.trim().split(" ")
@@ -1860,8 +1884,10 @@ A detached launch whose executable is a directory is refused by the operating sy
 `runDetached()` throws `spawnFailed` with that refusal as its reason. Only a job that does not allow breakaway
 throws `detachRefused`; a launch the operating system itself refuses never does.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
-	let config = Configuration.create(Executable.path(Directory.currentPath()))
+	let config = Configuration.create(Executable.path(Directory.currentPath()), deadline: childRunDeadlineMs)
 	if let started = try config.runDetached() 'started'
 		started.close()
 		print("started\n")
@@ -1900,6 +1926,7 @@ function main() returns ExitCode
 		timeout or
 		inputTooLarge or
 		statusLost or
+		outputHeld or
 		detachRefused gives "other {e.name}"
 	end 'kind'
 	print("{payload}\n")
@@ -1957,6 +1984,7 @@ function main() returns ExitCode
 		timeout or
 		inputTooLarge or
 		statusLost or
+		outputHeld or
 		treeNotEnded gives "other {e.name}"
 	end 'kind'
 	print("{payload}\n")
@@ -1981,6 +2009,8 @@ searches `PATH` — `Executable.name("git")` would fail to spawn on x64-linux an
 succeeding on Windows and macOS, and the release pipeline, which reads its version out of `git`, would
 build compilers that call themselves `dev`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
@@ -1994,7 +2024,7 @@ function main() returns ExitCode
 		argv.push("-c")
 		argv.push("exit 7")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 2
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
 	return try result.exitCode() as ExitCode otherwise panic("result.exitCode() is not an exit code")
 end 'main'
 ```
@@ -2013,11 +2043,13 @@ so the name is not found.
 
 Windows is excluded because searching the working directory IS that platform's behaviour.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let probe = try FilePath.from("maxon-cwd-shadow-probe") otherwise return 2
 	try File.writeText(probe, content: "#!/bin/sh\nexit 99\n", mode: FilePermission.executable) otherwise return 3
 	var refused = false
-	try MxSubprocess.run(Executable.name("maxon-cwd-shadow-probe"), arguments: StringArray.create(0)) otherwise (e) 'handler'
+	try MxSubprocess.run(Executable.name("maxon-cwd-shadow-probe"), arguments: StringArray.create(0), deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then refused = true
 			spawnFailed or
@@ -2026,6 +2058,7 @@ function main() returns ExitCode
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused then refused = false
 		end 'kind'
@@ -2056,11 +2089,13 @@ every entry of its own environment whose name is that variable's.
 
 Only Windows runs it: POSIX names are case-sensitive, and there two spellings are two variables.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function outcomeOf(role String, environment Environment) returns String
 	let me = try Process.executablePath() otherwise panic("the running program has a path")
 	var argv = StringArray.create(0)
 	argv.push(role.clone())
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = environment.clone()
 	var outcome = ""
@@ -2124,9 +2159,11 @@ variable, and its `PATH` is the parent's with that directory in front.
 
 Only Windows runs it: `PATHEXT` is that platform's convention, and POSIX tries a name only as given.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function outcomeOf(name String) returns String
 	var outcome = ""
-	if let result = try MxSubprocess.run(Executable.name(name.clone()), arguments: StringArray.create(0)) 'ran'
+	if let result = try MxSubprocess.run(Executable.name(name.clone()), arguments: StringArray.create(0), deadline: childRunDeadlineMs) 'ran'
 		outcome = "exit {result.exitCode()}"
 	end 'ran' else (e) 'failed'
 		outcome = e.displayReason()
@@ -2151,7 +2188,7 @@ function main() returns ExitCode
 	let inheritedPath = try Process.environmentVariable("PATH") otherwise return 3
 	var overrides = EnvMap.create()
 	overrides.upsert("PATH", value: "{shimDir.path};{inheritedPath}")
-	var config = Configuration.create(Executable.path(try Process.executablePath() otherwise return 4))
+	var config = Configuration.create(Executable.path(try Process.executablePath() otherwise return 4), deadline: childRunDeadlineMs)
 	var argv = StringArray.create(0)
 	argv.push("resolve")
 	config.arguments = argv
@@ -2202,6 +2239,8 @@ working directory out of the search for a name with no path.
 Only Windows runs it: POSIX searches `PATH` alone, and `subprocess-bare-name-is-never-found-in-the-working-directory`
 pins the working directory POSIX leaves out.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias FilePathArray = Array with FilePath
 
 function writeProbe(dir FilePath, name String, code ExitCode, placed FilePathArray)
@@ -2221,7 +2260,7 @@ function makeDirectory(dir FilePath, made FilePathArray)
 end 'makeDirectory'
 
 function exitOf(name String, workingDirectory WorkingDirectory) returns String
-	let config = Configuration.create(Executable.name(name))
+	let config = Configuration.create(Executable.name(name), deadline: childRunDeadlineMs)
 	config.workingDirectory = workingDirectory
 	var outcome = ""
 	if let result = try config.run() 'ran'
@@ -2303,7 +2342,7 @@ function main() returns ExitCode
 	writeProbe(workingDir, name: "maxon-spec-order-drive", code: 88, placed: placed)
 	writeProbe(elsewhere, name: "maxon-spec-order-drive", code: 99, placed: placed)
 	writeProbe(pathDir, name: "maxon-spec-order-third", code: 33, placed: placed)
-	let config = Configuration.create(Executable.path(me))
+	let config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	let argv = StringArray.create(0)
 	argv.push(pathDir.path)
 	config.arguments = argv
@@ -2343,11 +2382,13 @@ the `PATH` walk misses is known not to exist before any spawn. Windows cannot kn
 (`__Builtins.subprocessLastErrorCode`), and a file-not-found code is the same `executableNotFound` rather
 than a generic `spawnFailed`.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let exe = Executable.name("definitely-not-a-real-binary-xyzzy")
 	let argv = StringArray.create(0)
 	var sawNotFound = false
-	try MxSubprocess.run(exe, arguments: argv) otherwise (e) 'handler'
+	try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then sawNotFound = true
 			spawnFailed or
@@ -2356,6 +2397,7 @@ function main() returns ExitCode
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused then sawNotFound = false
 		end 'kind'
@@ -2376,13 +2418,15 @@ involved — the path is taken as given — so the only evidence is the spawn's 
 must not depend on which road reached it. The path is absolute, under the working directory, so no
 `PATH` entry can supply a file of that name.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let missing = Directory.currentPath().join("maxon-spec-no-such-executable-xyzzy")
 	if File.exists(missing) 'present'
 		return 2
 	end 'present'
 	var sawNotFound = false
-	try MxSubprocess.run(Executable.path(missing), arguments: StringArray.create(0)) otherwise (e) 'handler'
+	try MxSubprocess.run(Executable.path(missing), arguments: StringArray.create(0), deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then sawNotFound = true
 			spawnFailed or
@@ -2391,6 +2435,7 @@ function main() returns ExitCode
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused then sawNotFound = false
 		end 'kind'
@@ -2411,6 +2456,8 @@ and Linux refuse to start it, and the spawn throws `busy`; macOS starts it, and 
 program prints `as the operating system answers` when the spawn did what its OS does, and the outcome it
 saw otherwise.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function verdictOf(config Configuration) returns String
 	var verdict = "ran"
 	try config.run() otherwise (e) 'handler'
@@ -2422,6 +2469,7 @@ function verdictOf(config Configuration) returns String
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused then verdict = "other"
 		end 'kind'
@@ -2444,7 +2492,7 @@ function main() returns ExitCode
 	#endif
 	var writer = try FileWriter.open(copy, mode: FilePermission.executable) otherwise panic("the scratch image can be opened for writing")
 	try writer.write(image) otherwise panic("the scratch image can be written")
-	var config = Configuration.create(Executable.path(copy.clone()))
+	var config = Configuration.create(Executable.path(copy.clone()), deadline: childRunDeadlineMs)
 	config.arguments.push("child")
 	config.standardOutput = OutputDestination.discard
 	let verdict = verdictOf(config)
@@ -2478,6 +2526,8 @@ executable here is one the spawn really finds — the control line proves it run
 `CreateProcessW` finds in the application's own directory, where the `PATH` walk never looks, so no check of
 the executable's file can stand in for the runtime's answer.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function verdictOf(config Configuration) returns String
 	var verdict = "ran"
 	try config.run() otherwise (e) 'handler'
@@ -2489,6 +2539,7 @@ function verdictOf(config Configuration) returns String
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused then verdict = "other"
 		end 'kind'
@@ -2507,11 +2558,11 @@ function main() returns ExitCode
 	#else
 		let exe = Executable.name("sh")
 	#endif
-	var control = Configuration.create(exe)
+	var control = Configuration.create(exe, deadline: childRunDeadlineMs)
 	control.standardOutput = OutputDestination.discard
-	var missingStdin = Configuration.create(exe)
+	var missingStdin = Configuration.create(exe, deadline: childRunDeadlineMs)
 	missingStdin.standardInput = InputSource.file(Directory.currentPath().join("maxon-spec-no-such-stdin-xyzzy.txt"))
-	var missingStdoutDir = Configuration.create(exe)
+	var missingStdoutDir = Configuration.create(exe, deadline: childRunDeadlineMs)
 	missingStdoutDir.standardOutput = OutputDestination.file(Directory.currentPath().join("maxon-spec-no-such-dir-xyzzy").join("out.txt"))
 	print("control={verdictOf(control)} stdin={verdictOf(missingStdin)} stdout={verdictOf(missingStdoutDir)}\n")
 	#if os(Windows)
@@ -2538,8 +2589,10 @@ has already entered it. An `Executable.name` that carries a directory part names
 something to search for, so it is resolved exactly as the same relative `Executable.path` is, and the second
 line answers what the first does.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function verdictOf(executable Executable, workingDirectory FilePath) returns String
-	var config = Configuration.create(executable)
+	var config = Configuration.create(executable, deadline: childRunDeadlineMs)
 	config.workingDirectory = WorkingDirectory.at(workingDirectory.clone())
 	var verdict = "ran"
 	try config.run() otherwise (e) 'handler'
@@ -2551,6 +2604,7 @@ function verdictOf(executable Executable, workingDirectory FilePath) returns Str
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused then verdict = "other"
 		end 'kind'
@@ -2616,6 +2670,8 @@ name parent-cwd-only=executableNotFound name child-cwd-only=ran name relative-di
 fails with a not-found code on POSIX, so it too is a step only the runtime can tell apart from the launch.
 The executable is one every lane finds, so `executableNotFound` would be a wrong answer about it.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
@@ -2629,7 +2685,7 @@ function main() returns ExitCode
 		argv.push("exit 0")
 	#endif
 	var verdict = "ran"
-	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath().join("maxon-spec-no-such-working-directory-xyzzy"))) otherwise (e) 'handler'
+	try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath().join("maxon-spec-no-such-working-directory-xyzzy")), deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			executableNotFound then verdict = "executableNotFound"
 			spawnFailed then verdict = "spawnFailed"
@@ -2638,6 +2694,7 @@ function main() returns ExitCode
 			ioFailed or
 			inputTooLarge or
 			statusLost or
+			outputHeld or
 			treeNotEnded or
 			detachRefused then verdict = "other"
 		end 'kind'
@@ -2657,13 +2714,15 @@ spawnFailed
 An empty path names no directory, so `WorkingDirectory.at` of one is refused as `spawnFailed` before the spawn, and the
 message names `WorkingDirectory.inherit`, the way to start the child in the parent's working directory.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
 	#else
 		let exe = Executable.name("sh")
 	#endif
-	try MxSubprocess.run(exe, arguments: StringArray.create(0), workingDirectory: WorkingDirectory.at(FilePath.empty())) otherwise (e) 'handler'
+	try MxSubprocess.run(exe, arguments: StringArray.create(0), workingDirectory: WorkingDirectory.at(FilePath.empty()), deadline: childRunDeadlineMs) otherwise (e) 'handler'
 		match e 'kind'
 			spawnFailed(reason) then print("spawnFailed names inherit {reason.contains("WorkingDirectory.inherit")}\n")
 			default panic("an empty working directory is refused as spawnFailed")
@@ -2681,6 +2740,8 @@ spawnFailed names inherit true
 
 <!-- test: subprocess-exit-code -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
@@ -2693,7 +2754,7 @@ function main() returns ExitCode
 		argv.push("-c")
 		argv.push("exit 42")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 2
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
 	if result.exitCode() != 42 'check-exit'
 		return 3
 	end 'check-exit'
@@ -2720,12 +2781,14 @@ A child that a signal ends is reported as `signalled` with the signal's number, 
 `128 + signal`: the shell below kills itself with SIGKILL, so the status is `signalled 9`. A runtime that
 reported only exit codes answers `exited 137` here.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("kill -9 $$")
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 3
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
 	let described = match result.status 'status'
 		exited(c) gives "exited {c}"
 		signalled(c) gives "signalled {c}"
@@ -2796,6 +2859,8 @@ ended as expected
 
 <!-- test: subprocess-stderr-collect -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	// `echo err 1>&2` writes "err" to stderr only (shell redirection works the
 	// same in cmd and sh).
@@ -2810,7 +2875,7 @@ function main() returns ExitCode
 		argv.push("-c")
 		argv.push("echo err 1>&2")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 2
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
 	if not result.succeeded() 'check-success'
 		return 3
 	end 'check-success'
@@ -2831,6 +2896,8 @@ end 'main'
 
 <!-- test: subprocess-collect-exceeds-pipe-buffer -->
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	// A child writing FAR more than one OS pipe buffer (65,536 bytes on macOS,
 	// ~4 KiB on Windows), on BOTH streams at once: 1,100 lines of 100 characters
@@ -2852,7 +2919,7 @@ function main() returns ExitCode
 		argv.push("-c")
 		argv.push("i=1; while [ $i -le 1100 ]; do echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789; echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 1>&2; i=$((i+1)); done; echo stdout-tail; echo stderr-tail 1>&2")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 2
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
 	if not result.succeeded() 'check-success'
 		return 3
 	end 'check-success'
@@ -2893,7 +2960,7 @@ function main() returns ExitCode
 		var argv = StringArray.create(0)
 		argv.push("ok")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath()), deadline: MxWaitDeadline.within(5000)) otherwise return 3
+	let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath()), deadline: 5000) otherwise return 3
 	if result.succeeded() 'check'
 		return 0
 	end 'check'
@@ -2915,6 +2982,8 @@ behaviour proves the trampoline's managed-arg incref + the TIB
 save/restore in `EmitCallImportOnSystemStack` keep state consistent
 across the green-thread entry to Win32.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
@@ -2927,7 +2996,7 @@ function main() returns ExitCode
 		let argv = StringArray.create(0)
 		argv.push("hello")
 	#endif
-	let p = async MxSubprocess.run(exe, arguments: argv)
+	let p = async MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs)
 	let result = try await p otherwise return 2
 	if not result.succeeded() 'check-success'
 		return 3
@@ -2959,6 +3028,8 @@ loop's interaction with multiple in-flight promises sitting on the
 P's local queue; and the TIB save/restore around each child's
 Win32 calls.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias SubP = Promise with (MxCollectedOutput, MxSubprocessError)
 
 typealias SubPArray = Array with SubP
@@ -2979,7 +3050,7 @@ function main() returns ExitCode
 			argv.push("echo")
 		#endif
 		argv.push("child-{i}")
-		promises.push(async MxSubprocess.run(exe.clone(), arguments: argv.clone()))
+		promises.push(async MxSubprocess.run(exe.clone(), arguments: argv.clone(), deadline: childRunDeadlineMs))
 		i = i + 1
 	end 'spawn'
 	var j = 0 as FullRangeInt
@@ -3032,6 +3103,8 @@ about three durations, which that bound refuses; a loaded parallel run
 spreads them only by its spawn and wake-up skew, which stays far below
 two full child-durations.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias SubP = Promise with (MxCollectedOutput, MxSubprocessError)
 
 typealias SubPArray = Array with SubP
@@ -3066,7 +3139,7 @@ function main() returns ExitCode
 	let start = Clock.nowMs()
 	var spawned = 0 as ChildTally
 	while spawned < ChildCount 'spawn'
-		promises.push(async MxSubprocess.run(exe.clone(), arguments: sleepArgs()))
+		promises.push(async MxSubprocess.run(exe.clone(), arguments: sleepArgs(), deadline: childRunDeadlineMs))
 		spawned = spawned + 1
 	end 'spawn'
 	var awaited = 0 as ChildTally
@@ -3112,6 +3185,8 @@ standing in for stderr is a visible failure rather than a coincidence. The bytes
 NUL are printed individually: a length alone would pass for a reader that answered five bytes of
 the wrong thing.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function describe(label String, text String) returns String
 	let bytes = text.toByteArray()
 	var line = "{label} len={bytes.count()} ["
@@ -3149,7 +3224,7 @@ function main() returns ExitCode
 	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("emit")
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 3
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
 	print("{describe("stdout", text: result.stdout)}\n")
 	print("{describe("stderr", text: result.stderr)}\n")
 	return 0
@@ -3265,6 +3340,8 @@ An argument holding a NUL cannot reach a child intact on any OS, so the spawn is
 before anything starts, and the child never runs. The child is this case's own executable, which prints
 every argument it was given, so a spawn that went ahead shows exactly how the argument list arrived.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function runChild()
 	let args = CommandLine.args()
 	var line = "child ran"
@@ -3286,7 +3363,7 @@ function main() returns ExitCode
 	argv.push("child")
 	argv.push("a\0b")
 	argv.push("after")
-	if let result = try MxSubprocess.run(exe, arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		print("ran: {result.stdout}")
 	end 'ran' else (e) 'refused'
 		print("refused {e.name}\n")
@@ -3305,6 +3382,8 @@ refused spawnFailed
 An environment variable whose name or value holds a NUL cannot reach a child intact on any OS, so the spawn
 is refused as `spawnFailed` before anything starts, for every arm that hands the child variables of its own.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function attempt(label String, config Configuration)
 	if let result = try config.run() 'ran'
 		print("{label}: ran: {result.stdout}")
@@ -3321,19 +3400,19 @@ function main() returns ExitCode
 	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var value = Configuration.create(exe)
+	var value = Configuration.create(exe, deadline: childRunDeadlineMs)
 	value.arguments = argv.clone()
 	var valueVars = EnvMap.create()
 	valueVars.upsert("MAXON_SPEC_NUL_VALUE", value: "a\0b")
 	value.environment = Environment.inheritUpdating(valueVars)
 	attempt("value", config: value)
-	var name = Configuration.create(exe)
+	var name = Configuration.create(exe, deadline: childRunDeadlineMs)
 	name.arguments = argv.clone()
 	var nameVars = EnvMap.create()
 	nameVars.upsert("MAXON_SPEC\0NUL_NAME", value: "v")
 	name.environment = Environment.inheritUpdating(nameVars)
 	attempt("name", config: name)
-	var custom = Configuration.create(exe)
+	var custom = Configuration.create(exe, deadline: childRunDeadlineMs)
 	custom.arguments = argv
 	var customVars = EnvMap.create()
 	customVars.upsert("MAXON_SPEC_NUL_CUSTOM", value: "a\0b")
@@ -3356,6 +3435,8 @@ A working directory holding a NUL names no directory, never the one named by the
 the spawn is refused as `spawnFailed` and the child never runs, even when that prefix is a directory that
 exists.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'childMode'
 		print("child ran in {Directory.currentPath().filename()}\n")
@@ -3368,7 +3449,7 @@ function main() returns ExitCode
 	let exe = Executable.path(try Process.executablePath() otherwise return 3)
 	var argv = StringArray.create(0)
 	argv.push("child")
-	if let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath().join("subprocess-nul-working-directory\0x"))) 'ran'
+	if let result = try MxSubprocess.run(exe, arguments: argv, workingDirectory: WorkingDirectory.at(Directory.currentPath().join("subprocess-nul-working-directory\0x")), deadline: childRunDeadlineMs) 'ran'
 		print("ran: {result.stdout}")
 	end 'ran' else (e) 'refused'
 		print("refused {e.name}\n")
@@ -3388,6 +3469,8 @@ refused spawnFailed
 A program path holding a NUL names no program, never the one named by the bytes before the NUL — so the
 spawn is refused as `spawnFailed` and nothing runs, even when that prefix is this case's own executable.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'childMode'
 		print("child ran\n")
@@ -3398,7 +3481,7 @@ function main() returns ExitCode
 	let exe = Executable.path(folder.join("{me.filename()}\0x"))
 	var argv = StringArray.create(0)
 	argv.push("child")
-	if let result = try MxSubprocess.run(exe, arguments: argv) 'ran'
+	if let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		print("ran: {result.stdout}")
 	end 'ran' else (e) 'refused'
 		print("refused {e.name}\n")
@@ -3418,6 +3501,8 @@ A redirect file whose path holds a NUL names no file, never the one named by the
 a spawn that reads stdin from one, or writes stdout or stderr to one, is refused as `spawnFailed` and the
 child never runs. The prefix is a file that exists, and it is neither read from nor written to.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function attempt(label String, config Configuration)
 	if let result = try config.run() 'ran'
 		print("{label}: ran: {result.stdout}")
@@ -3438,15 +3523,15 @@ function main() returns ExitCode
 	let exe = Executable.path(try Process.executablePath() otherwise return 3)
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var input = Configuration.create(exe)
+	var input = Configuration.create(exe, deadline: childRunDeadlineMs)
 	input.arguments = argv.clone()
 	input.standardInput = InputSource.file(holding.clone())
 	attempt("stdin", config: input)
-	var output = Configuration.create(exe)
+	var output = Configuration.create(exe, deadline: childRunDeadlineMs)
 	output.arguments = argv.clone()
 	output.standardOutput = OutputDestination.file(holding.clone())
 	attempt("stdout", config: output)
-	var errors = Configuration.create(exe)
+	var errors = Configuration.create(exe, deadline: childRunDeadlineMs)
 	errors.arguments = argv
 	errors.standardError = OutputDestination.file(holding)
 	attempt("stderr", config: errors)
@@ -3472,6 +3557,8 @@ A stdin payload is bytes, and a zero byte is one of them: every door that feeds 
 payload holding a NUL whole, never cut at the NUL. The child is this case's own executable, which reads its
 stdin to the end and prints the count and the value of every byte it received.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function readAllStdin() returns String
 	let stdin = Console.stdin()
 	let read = try stdin.readToEnd() otherwise (e) 'unread'
@@ -3498,7 +3585,7 @@ function main() returns ExitCode
 	let exe = Executable.path(try Process.executablePath() otherwise return 2)
 	let argv = StringArray.create(0)
 	argv.push("child")
-	let fed = Configuration.create(exe)
+	let fed = Configuration.create(exe, deadline: childRunDeadlineMs)
 	fed.arguments = argv.clone()
 	fed.standardInput = InputSource.bytes("a\0b")
 	let fedResult = try fed.run() otherwise return 3
@@ -3535,6 +3622,8 @@ fails, so every descriptor the process may hold is in use; then it spawns once f
 collecting stdout, every other stream inherited so that pipe is the only descriptor the spawn needs. The
 case is POSIX-only because Windows has no per-process handle limit a program can lower and reach in a test.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function attempt(label String, config Configuration)
 	if let result = try config.run() 'ran'
 		print("{label}: ran: {result.stdout}")
@@ -3546,13 +3635,13 @@ end 'attempt'
 function spawnWithoutDescriptors(exe Executable)
 	var argv = StringArray.create(0)
 	argv.push("grandchild")
-	var fed = Configuration.create(exe)
+	var fed = Configuration.create(exe, deadline: childRunDeadlineMs)
 	fed.arguments = argv.clone()
 	fed.standardInput = InputSource.bytes("x")
 	fed.standardOutput = OutputDestination.inherit
 	fed.standardError = OutputDestination.inherit
 	attempt("stdin pipe", config: fed)
-	var collected = Configuration.create(exe)
+	var collected = Configuration.create(exe, deadline: childRunDeadlineMs)
 	collected.arguments = argv
 	collected.standardInput = InputSource.inherit
 	collected.standardError = OutputDestination.inherit
@@ -3584,7 +3673,7 @@ function main() returns ExitCode
 	argv.push("-c")
 	argv.push("ulimit -n 64; exec \"$0\" child")
 	argv.push(me.path)
-	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv, deadline: childRunDeadlineMs) otherwise return 4
 	print(result.stdout)
 	print("child exit {result.exitCode()}\n")
 	return 0
@@ -3612,6 +3701,8 @@ spelling the digits 10 to 15 as `a` to `f`. The next
 spawn's stdin pipe takes one of those names, and Windows refuses a second instance of a single-instance pipe with
 `ERROR_PIPE_BUSY`, 231.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	var holderArgv = StringArray.create(0)
 	holderArgv.push("-NoProfile")
@@ -3628,7 +3719,7 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("exit")
-	var fed = Configuration.create(Executable.name("cmd"))
+	var fed = Configuration.create(Executable.name("cmd"), deadline: childRunDeadlineMs)
 	fed.arguments = argv
 	fed.standardInput = InputSource.bytes("x")
 	if let result = try fed.run() 'ran'
@@ -3659,10 +3750,12 @@ becomes its standard input. The case runs itself under `/bin/sh` with `<&-`, and
 feeding its stdin, then runs `/bin/cat` with stdin inherited: on the null device `cat` reads end of file at once
 and exits 0 having written nothing to either stream.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function spawnWithStdinClosed(exe Executable)
 	var fedArgv = StringArray.create(0)
 	fedArgv.push("fed")
-	var fed = Configuration.create(exe)
+	var fed = Configuration.create(exe, deadline: childRunDeadlineMs)
 	fed.arguments = fedArgv
 	fed.standardInput = InputSource.bytes("xyz")
 	if let result = try fed.run() 'ran'
@@ -3670,7 +3763,7 @@ function spawnWithStdinClosed(exe Executable)
 	end 'ran' else (e) 'refused'
 		print("fed: refused {e.displayReason()}\n")
 	end 'refused'
-	var inherited = Configuration.create(Executable.path(try FilePath.from("/bin/cat") otherwise panic("/bin/cat is a valid path")))
+	var inherited = Configuration.create(Executable.path(try FilePath.from("/bin/cat") otherwise panic("/bin/cat is a valid path")), deadline: childRunDeadlineMs)
 	inherited.standardInput = InputSource.inherit
 	if let result = try inherited.run() 'catRan'
 		print("inherited: cat exit {result.exitCode()} stdout {result.stdout.byteLength()} bytes stderr {result.stderr.byteLength()} bytes\n")
@@ -3700,7 +3793,7 @@ function main() returns ExitCode
 	argv.push("-c")
 	argv.push("exec \"$0\" child <&-")
 	argv.push(me.path)
-	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv, deadline: childRunDeadlineMs) otherwise return 4
 	print(result.stdout)
 	print("child exit {result.exitCode()}\n")
 	return 0
@@ -3722,6 +3815,8 @@ writes one mebibyte to stdout, then reads its stdin to the end and reports the c
 four times a pipe's capacity, so a push that waited for the child to read would wait on a child that is itself
 waiting for its stdout to be drained. The run carries a ten-second deadline, which a healthy run never nears.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias Tally = int(0 to i64.max)
 
 let stdoutBlocks = 16
@@ -3768,10 +3863,10 @@ function main() returns ExitCode
 	end 'fill'
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(exe)
+	var config = Configuration.create(exe, deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.standardInput = InputSource.bytes(payload)
-	config.deadline = MxWaitDeadline.within(deadlineMs)
+	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
 		print("exit {result.exitCode()}\nstdout {result.stdout.byteLength()} bytes\n{result.stderr}")
 	end 'ran' else (e) 'refused'
@@ -3798,6 +3893,8 @@ two seconds, while `main` collects `cmd /c echo hi` thirty times. A collected ch
 copy of its write end is closed, so if a `ping` child inherited one of those write ends, that collect would last
 until the `ping` exits. Every collect must finish well inside the `ping` children's lifetime.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias Tally = int(0 to 30)
 
 let rounds = 30 as Tally
@@ -3823,7 +3920,7 @@ service Spawner
 		argv.push("-n")
 		argv.push("3")
 		argv.push("127.0.0.1")
-		var config = Configuration.create(Executable.name("ping"))
+		var config = Configuration.create(Executable.name("ping"), deadline: childRunDeadlineMs)
 		config.arguments = argv
 		for _ in 0 upto rounds 'spawn'
 			let ping = try config.runDetached() otherwise panic("ping starts")
@@ -3859,7 +3956,7 @@ function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("/c")
 	argv.push("echo hi")
-	var echo = Configuration.create(Executable.name("cmd"))
+	var echo = Configuration.create(Executable.name("cmd"), deadline: childRunDeadlineMs)
 	echo.arguments = argv
 	var slow = 0 as Tally
 	var answered = 0 as Tally
@@ -3919,7 +4016,8 @@ function secondTakeIsRefused(mutates child StreamingSubprocess) returns bool
 			treeNotEnded or
 			detachRefused or
 			inputTooLarge or
-			statusLost gives false
+			statusLost or
+			outputHeld gives false
 		end 'why'
 	end 'refused'
 	return false
@@ -4557,6 +4655,8 @@ A redirect file is opened by the parent before the child starts, and its path is
 path: a layout past the legacy Windows limit opens. The child is this case's own executable; the parent redirects its
 standard output into a file at the end of a path past 260 units and reads it back through the same path.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'childMode'
 		print("child ran\n")
@@ -4574,7 +4674,7 @@ function main() returns ExitCode
 	let exe = Executable.path(try Process.executablePath() otherwise return 3)
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(exe)
+	var config = Configuration.create(exe, deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.standardOutput = OutputDestination.file(target.clone())
 	if let result = try config.run() 'ran'
@@ -4662,6 +4762,8 @@ A collected run feeds a payload larger than a pipe holds to a child that exits a
 a POSIX host a write to a pipe whose read end is closed raises SIGPIPE, whose default action ends the writer, so
 the parent must not die of it: the feed ends, the child's own exit status is the answer, and the program goes on.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let payloadBlocks = 16
 
 let deadlineMs = 20000
@@ -4687,10 +4789,10 @@ function main() returns ExitCode
 	for _ in 0 upto payloadBlocks 'fill'
 		payload = "{payload}{chunk}"
 	end 'fill'
-	var config = Configuration.create(exe)
+	var config = Configuration.create(exe, deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.standardInput = InputSource.bytes(payload)
-	config.deadline = MxWaitDeadline.within(deadlineMs)
+	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
 		print("child exit {result.exitCode()}\n")
 	end 'ran' else (e) 'refused'
@@ -4714,6 +4816,8 @@ The first part of the payload fills the pipe and the push waits for room; the ch
 without having read it. The wait ends with the pipe broken, the push stops, and the run reports the child's exit
 status instead of ending the parent with SIGPIPE.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let payloadBlocks = 16
 
 let deadlineMs = 20000
@@ -4734,10 +4838,10 @@ function main() returns ExitCode
 	for _ in 0 upto payloadBlocks 'fill'
 		payload = "{payload}{chunk}"
 	end 'fill'
-	var config = Configuration.create(exe)
+	var config = Configuration.create(exe, deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.standardInput = InputSource.bytes(payload)
-	config.deadline = MxWaitDeadline.within(deadlineMs)
+	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
 		print("child exit {result.exitCode()}\n")
 	end 'ran' else (e) 'refused'
@@ -4759,6 +4863,8 @@ parent continues
 A payload that fits in the pipe may be accepted or refused depending on whether the child has already gone, and
 the run answers the same either way: the child's exit status.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
@@ -4767,7 +4873,7 @@ function main() returns ExitCode
 		let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 		let argv = StringArray from ["-c", "exit 5"]
 	#endif
-	var config = Configuration.create(exe)
+	var config = Configuration.create(exe, deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.standardInput = InputSource.bytes("hello\n")
 	if let result = try config.run() 'ran'
@@ -4792,6 +4898,8 @@ parent continues
 The output a child wrote before it exited without reading its input is collected whole when the feed of a payload
 larger than a pipe is cut short.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let payloadBlocks = 16
 
 let deadlineMs = 20000
@@ -4812,10 +4920,10 @@ function main() returns ExitCode
 	for _ in 0 upto payloadBlocks 'fill'
 		payload = "{payload}{chunk}"
 	end 'fill'
-	var config = Configuration.create(exe)
+	var config = Configuration.create(exe, deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.standardInput = InputSource.bytes(payload)
-	config.deadline = MxWaitDeadline.within(deadlineMs)
+	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
 		print("child exit {result.exitCode()} stdout {result.stdout}")
 	end 'ran' else (e) 'refused'
@@ -5059,10 +5167,11 @@ function main() returns ExitCode
 		filled = filled + 1
 	end 'fill'
 	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: 200, tailCapMs: 1000, anchor: "ready", feed: builder) otherwise return 3
+	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, anchor: "ready", feed: builder) otherwise return 3
 	match outcome 'outcome'
 		ran(report) then print(report.stdout)
 		outputBroken(_, reason, _) then print("output broke: {reason}\n")
+		outputHeld(streams, _) then print("output held: {streams.heldReason()}\n")
 	end 'outcome'
 	print("parent continues\n")
 	return 0
@@ -5083,6 +5192,8 @@ does, whatever the runtime does with SIGPIPE on any other descriptor. The child 
 writing standard output until `head` has read its first line and gone; the shell reports how the child ended:
 128 + 13, SIGPIPE.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 'childMode'
@@ -5097,7 +5208,7 @@ function main() returns ExitCode
 	argv.push("-c")
 	argv.push("( \"$0\" child; echo \"child=$?\" >&2 ) | head -n 1 >/dev/null")
 	argv.push(me.path)
-	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv, deadline: childRunDeadlineMs) otherwise return 4
 	print(result.stderr)
 	return 0
 end 'main'
@@ -5114,6 +5225,8 @@ child=141
 The same for standard error: the child's standard error is a pipe whose reader has gone, and its next write ends it
 with SIGPIPE.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 'childMode'
@@ -5128,7 +5241,7 @@ function main() returns ExitCode
 	argv.push("-c")
 	argv.push("\{ ( \"$0\" child 2>&1 >/dev/null; echo \"child=$?\" >&3 ) | head -n 1 >/dev/null; \} 3>&2")
 	argv.push(me.path)
-	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv) otherwise return 4
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv, deadline: childRunDeadlineMs) otherwise return 4
 	print(result.stderr)
 	return 0
 end 'main'
@@ -5148,11 +5261,13 @@ would hand every child a SIGPIPE it cannot die of. The child here is a shell tha
 that was handed the default is ended by it and its parent shell reports 128 + 13, while one that was handed an
 ignored SIGPIPE survives and says so.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push("sh -c 'kill -PIPE $$; echo survived'; echo status=$?")
-	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv) otherwise return 3
+	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
 	print(result.stdout)
 	return 0
 end 'main'
@@ -5210,6 +5325,7 @@ function main() returns ExitCode
 			closed or
 			silent then continue
 			broke(_, reason) then panic("a stream of the child broke: {reason}")
+			held then panic("a process other than the child held its output")
 			exhausted then pumping = false
 		end 'event'
 	end 'pumping'

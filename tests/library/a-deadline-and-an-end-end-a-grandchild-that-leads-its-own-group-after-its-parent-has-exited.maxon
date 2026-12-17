@@ -13,6 +13,8 @@
 //> the end of the tree: ended
 //> after the end the grandchild has ended as the host's rule says: true
 
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 #if os(macOS)
 	let endReachesGrandchild = false
 #else
@@ -22,9 +24,9 @@
 let idleMs = 60000 as Milliseconds
 
 // The wait that a process that is to have ended is given.
-let endsWithinMs = 5000 as Count
+let endsWithinMs = 5000 as WaitDeadlineMs
 
-let deadlineMilliseconds = 300
+let deadlineMilliseconds = 300 as WaitDeadlineMs
 
 function selfArguments(mode String) returns StringArray
 	var arguments = StringArray.create(0)
@@ -59,7 +61,7 @@ end 'idOfFirstLine'
 // middle detaches the grandchild, says its id and ends at once, so that the grandchild's parent has exited while it runs.
 function middle() returns ExitCode
 	let own = try Process.executablePath() otherwise return 3
-	var config = Configuration.create(Executable.path(own.clone()))
+	var config = Configuration.create(Executable.path(own.clone()), deadline: childRunDeadlineMs)
 	config.arguments = selfArguments("idle")
 	let grandchild = try config.runDetached() otherwise return 4
 	print("{grandchild.identity().pid}\n")
@@ -91,7 +93,7 @@ end 'child'
 // deadline.
 function kindOf(mutates streaming StreamingSubprocess) returns Count
 	try 'wait'
-		_ = streaming.wait(MxWaitDeadline.within(deadlineMilliseconds))
+		_ = streaming.wait(WaitDeadline.within(deadlineMilliseconds))
 		return 0
 	end 'wait' otherwise (e) 'ended'
 		match e 'kind'
@@ -103,7 +105,8 @@ function kindOf(mutates streaming StreamingSubprocess) returns Count
 			ioFailed or
 			detachRefused or
 			inputTooLarge or
-			statusLost then return 0
+			statusLost or
+			outputHeld then return 0
 		end 'kind'
 	end 'ended'
 end 'kindOf'

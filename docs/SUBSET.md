@@ -2375,7 +2375,7 @@ The OS functions are maxon's stdlib, names, labels, results and errors, declared
 records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program calls them as maxon's does. The functions of
 `File` and `Directory` that take or give a path, and `Process.executablePath()`, are the library's (`stdlib/system/file`,
 `directory` and `process`), each over a `__Builtins` row that takes and gives the path's text as a String (`fileReadText`,
-`directoryList`, `processExecutablePath` and the rest), and so are `Subprocess.run`, `runWithDeadline` and `runInDirectory`
+`directoryList`, `processExecutablePath` and the rest), and so are `Subprocess.run` and `runInDirectory`
 (`stdlib/system/subprocess`) and `Debuggee.launch` (`stdlib/system/debuggee`), over rows that take the text of the
 `Executable` (`subprocessRun`, `subprocessRunWithDeadline`, `subprocessRunInDirectory` and `debuggeeLaunch`, whose
 `instead` names the library's form, `E3185` elsewhere):
@@ -2409,7 +2409,7 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
 | `Scheduler.processorCount()` | `WorkerCount` (a count from 1, which implements `Count` and is what a parallel loop's `@workers` setting takes), the workers the runtime runs behaviours on: `MAXON_MAX_PROCS` when it holds a count, else the processors available to the process (see "Where it differs from Maxon" in DIFFERENCES.md); maxon's `SchedulerProcessorCount` is the same unsigned 64-bit integer; the interpreter has one worker and answers 1 | — |
 | `Scheduler.quiesce()` | `Count` (maxon's `GreenThreadCount`): parks the calling green thread until every other processor is idle with no timer, event or blocking call pending, and gives how many green threads and behaviours are left live; a second waiter ends the program with the runtime abort 123 (see the `Scheduler` bullet of "Where it differs from Maxon") | — |
 | `Scheduler.counters()` | `SchedulerCounters`, maxon's: the scheduler's counts of its events (`steals`, `retakes`, `syscalls`, `preempts`, `parkWakes`, `netpollBlocks`, `idleProcessors`, ...), each a `SchedulerEventCount` read on its own; asking runs the scheduler (see "Main with or without the scheduler" in COMPILER.md and the `Scheduler` bullet of "Where it differs from Maxon") | — |
-| `FilePath.from(path)` | `FilePath`, with `/` made `\` | `FilePathError.invalidCharacter` for a control character or one of `<>"\|?*` |
+| `FilePath.from(path)` | `FilePath`, with `/` made `\` | `FilePathError.invalidCharacter` for a NUL on every host, and on Windows for any other control character or one of `<>"\|?*` |
 | `path.toString()` | `String` | — |
 | `File.readText(path)` | `String` | `FileAccessError` |
 | `File.readBinary(path)` | `Array with Byte`, the whole content of the file, read as `readText` reads it (the same system calls; the bytes are copied from the read buffer to the array) | `FileAccessError` |
@@ -2431,9 +2431,8 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
 | `Directory.createTemporary(pattern, parent: p)` | `FilePath`, a new directory in `p` (default `Directory.temporary()`) named by the pattern, as Go's `os.MkdirTemp` does | `TemporaryDirectoryError` |
 | `Directory.currentPath()` | `FilePath`, the working directory; a panic when Windows cannot give it | — |
 | `Directory.list(path)` | `Array with FilePath`, each the path joined to an entry's name (no `.` or `..`) | `DirectoryListError` |
-| `Subprocess.run(executable, arguments: args)` | `CollectedOutput`: `exitCode()`, `succeeded()`, `stdout`, `stderr` | `SubprocessError` |
-| `Subprocess.runWithDeadline(executable, arguments: args, deadline: d)` | as `run`; a child still running when `d` (maxon's `WaitDeadline`: `WaitDeadline.none` or `WaitDeadline.within(ms)`) passes is terminated | `SubprocessError`, `timeout` for the deadline |
-| `Subprocess.runInDirectory(executable, arguments: args, directory: p, deadline: d)` | as `runWithDeadline`, the child starting in the directory `p`, relative to the caller's working directory: maxon's `run` with `workingDirectory: WorkingDirectory.at(p)` | `SubprocessError`, `spawnFailed` for a directory the child cannot start in |
+| `Subprocess.run(executable, arguments: args, deadline: d)` | `CollectedOutput`: `exitCode()`, `succeeded()`, `stdout`, `stderr`; `d` is a `WaitDeadlineMs`, at least 1, and a child still running when it passes is terminated | `SubprocessError`, `timeout` for the deadline |
+| `Subprocess.runInDirectory(executable, arguments: args, directory: p, deadline: d)` | as `run`, the child starting in the directory `p`, relative to the caller's working directory: maxon's `run` with `workingDirectory: WorkingDirectory.at(p)` | `SubprocessError`, `spawnFailed` for a directory the child cannot start in |
 | `Scheduler.pinToMachine()`, `Scheduler.unpinFromMachine()` | `Bool`, and —: maxon's, Go's `LockOSThread` and `UnlockOSThread`. The calling green thread runs only on the thread running it now, and that thread runs no other green thread, until as many unpins as pins; a green thread that finishes pinned frees its thread, and an unpin with no pin is maxon's fatal error (`fatal error: a machine pin was released by a green thread that holds none`, exit code 2, `runtimeFatal`). A pin answers whether there is a machine to pin to, which in a program without the scheduler is its one thread, whose pins the link's single-thread forms count (see "Main with or without the scheduler" in COMPILER.md); the interpreter runs one machine, so a pin there holds trivially, and it counts each thread's pins for the depth and the fatal error | — |
 | `Debuggee.launch(executable, arguments: args, outputToError: b)` | `Count`, the process id of the program started as the caller's debuggee (`DEBUG_ONLY_THIS_PROCESS`), its standard input the caller's and its output the caller's own or, with `b`, the caller's error, as its error is | `SubprocessError` |
 
@@ -2510,7 +2509,7 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
   `accessDenied`, `listFailed`), `DirectoryDeleteError` (`notFound`, `notEmpty`, `deleteFailed`, `busy`),
   `ProcessIntrospectionError` (`pathUnavailable`, `variableUnset`, `environmentUnreadable`), `FilePathError`
   (`invalidCharacter`, `notFileURL`, `malformedURL`, `noParent`) and `SubprocessError` (`executableNotFound`,
-  `spawnFailed`, `busy`, `ioFailed`, `timeout`, `treeNotEnded`, `detachRefused`, `inputTooLarge`, `statusLost`). Which
+  `spawnFailed`, `busy`, `ioFailed`, `timeout`, `treeNotEnded`, `detachRefused`, `inputTooLarge`, `statusLost`, `outputHeld`). Which
   case a failure is comes from the Win32 error, as maxon's runtime tells them: not found (2, 3), access denied (5),
   busy (32), already exists (80, and 145 for a directory that is not empty), and the operation's catch-all for any other. Cases that nothing here fails with are
   kept so that a `match` is the one maxon needs. Each of the five `File` errors has maxon's `failure()`, which answers a `FileFailure` (`notFound`, `accessDenied`, `alreadyExists`, `busy`, `failed`; `partialFileLeft` is `failed`) whichever operation failed: the library's `stdlib/system/file`, converted from maxon's `File.maxon`, extends the built-in enums, as `stdlib/system/directory` extends `Directory`, and declares `FileFailure`; `FileSize` and `Timestamp` are built in, since `FileInfo`'s fields have them (`Timestamp`'s conformances, order and text form are `stdlib/core/Timestamp.maxon`, and its constructors and conversions to and from the clocks' counts `stdlib/system/clock`).
@@ -2528,8 +2527,9 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
   `runtime/debuggee.maxon`; the interpreter drives no debuggee, so a program that does is `// native-only`.
   `tests/run/debuggee-drives-a-child-through-the-debug-port.maxon` starts a child as its debuggee, reads its image and
   registers, plants and lifts a breakpoint at its entry and lets it run to its exit.
-- **`Subprocess.runWithDeadline`** is maxon's `Subprocess.run` with its `deadline:`, a function of its own because a built-in's only
-  default argument is the case of an enum (`mode:` of the writes). When the deadline passes the run ends the child with `TerminateProcess` and throws `timeout`; it
+- **`Subprocess.run`'s `deadline:` is required**, a `WaitDeadlineMs` and never `none`, where maxon's is an optional `WaitDeadline`, since every run that collects a child's output has a
+  bound (a built-in's only default argument is the case of an enum, `mode:` of the writes). A child meant to live long is a
+  `StreamingSubprocess` or a `runDetached`. When the deadline passes the run ends the child with `TerminateProcess` and throws `timeout`; it
   ends the child alone, not the process tree it started (maxon's ends the tree), and the output the child had written is
   lost with it.
 - **Natively**, the entries are Maxon source in `runtime/` (`os.maxon`, `subprocess.maxon` and `spawn.maxon`), which calls the `W` Win32

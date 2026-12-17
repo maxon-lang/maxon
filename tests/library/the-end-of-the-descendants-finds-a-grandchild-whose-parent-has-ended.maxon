@@ -21,6 +21,8 @@
 //> the gate names the sleeper: true
 //> the gate's sleeper no longer runs: true
 
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 typealias Blob = Array with Byte
 
 let idleMs = 30000 as Milliseconds
@@ -210,7 +212,7 @@ let gateLookMs = 10 as Count
 	// gateMiddle is the middle process that the gate's child detaches: this program's middle mode, which writes the sleeper's
 	// identity to the file it is given.
 	function gateMiddle(own FilePath, said FilePath) returns Configuration
-		var config = Configuration.create(Executable.path(own.clone()))
+		var config = Configuration.create(Executable.path(own.clone()), deadline: childRunDeadlineMs)
 		config.arguments.push("child")
 		config.arguments.push("middle")
 		config.arguments.push(said.path.clone())
@@ -225,7 +227,7 @@ let gateLookMs = 10 as Count
 	// given.
 	function gateMiddle(own FilePath, said FilePath) returns Configuration
 		let shell = try FilePath.from("/bin/sh") otherwise panic("the path of the shell is none")
-		var config = Configuration.create(Executable.path(shell))
+		var config = Configuration.create(Executable.path(shell), deadline: childRunDeadlineMs)
 		config.arguments.push("-c")
 		config.arguments.push(gateSleeperScript)
 		config.arguments.push(own.path.clone())
@@ -242,7 +244,7 @@ function gateChild() returns ExitCode
 	let temporary = try Directory.temporary() otherwise return 3
 	let said = try FilePath.from("{temporary.path}/maxon-gate-sleeper-{Process.id()}") otherwise return 3
 	let middle = try gateMiddle(own, said: said).runDetached() otherwise return 3
-	let found = try middle.waitExit(WaitDeadline.within(gateWithinMs)) otherwise (e) 'unwaited'
+	let found = try middle.waitExit(WaitDeadline.within(gateWithinMs as WaitDeadlineMs)) otherwise (e) 'unwaited'
 		middle.close()
 		return 3
 	end 'unwaited'
@@ -270,7 +272,7 @@ function theGate()
 	var overrides = EnvMap.create()
 	overrides.upsert(trackVariable, value: armedValue)
 	let me = try Process.executablePath() otherwise return
-	var config = Configuration.create(Executable.path(me))
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments.push("child")
 	config.arguments.push("gate")
 	config.environment = Environment.inheritUpdating(overrides)

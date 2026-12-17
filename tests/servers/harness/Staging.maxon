@@ -57,7 +57,7 @@ public function discardStagedDir(dir FilePath)
 	requireNothingStays(stagedRemoval(dir, reach: StagedReach.tree), what: "the staged directory {dir.path}")
 end 'discardStagedDir'
 
-public let StagedRemovalBoundMs = 10000
+public let StagedRemovalBoundMs = 10000 as WaitDeadlineMs
 
 // An image whose program ended a moment ago may stay busy to a delete on Windows, with no signal of its release, so the
 // delete asks again until the bound passes.
@@ -83,7 +83,7 @@ public type StuckReport
 	export let elapsedMs as DurationMs
 	export let boundMs as DurationMs
 
-	static function of(text String, elapsedMs DurationMs, boundMs Count) returns StuckReport
+	static function of(text String, elapsedMs DurationMs, boundMs WaitDeadlineMs) returns StuckReport
 		return Self{text: text.clone(), elapsedMs: elapsedMs, boundMs: boundMs as DurationMs}
 	end 'of'
 end 'StuckReport'
@@ -100,7 +100,7 @@ public union StagedRemoval
 	end 'stuckReport'
 end 'StagedRemoval'
 
-public function stagedRemoval(dir FilePath, reach StagedReach, boundMs Count = StagedRemovalBoundMs) returns StagedRemoval
+public function stagedRemoval(dir FilePath, reach StagedReach, boundMs WaitDeadlineMs = StagedRemovalBoundMs) returns StagedRemoval
 	requireAbsoluteStaging(dir)
 	let waitForBusy = WaitDeadline.within(boundMs)
 	let started = Clock.nowMs()
@@ -118,7 +118,7 @@ public function lastAskRefusalOf(entry FilePath, refusal String) returns String
 	return "{entry.path}: {refusal} {OnTheLastAskWording}"
 end 'lastAskRefusalOf'
 
-public function boundWording(boundMs Count) returns String
+public function boundWording(boundMs WaitDeadlineMs) returns String
 	return "ms of the {boundMs} ms bound"
 end 'boundWording'
 
@@ -322,7 +322,7 @@ end 'directoryRefusalMeaning'
 			arguments.push("{entry.path}")
 		end 'eachEntry'
 		lines.push("{HolderProbeHeading} ({script.path}):")
-		let ran = try runIn(Executable.name(WindowsShellName), arguments: arguments, staged: checkoutRoot(), deadline: MxWaitDeadline.within(HolderProbeDeadlineMs as WaitDeadlineMs)) otherwise (failure) 'probeFailed'
+		let ran = try runIn(Executable.name(WindowsShellName), arguments: arguments, staged: checkoutRoot(), deadline: HolderProbeDeadlineMs as WaitDeadlineMs) otherwise (failure) 'probeFailed'
 			lines.push(probeNotRun(failure.displayReason()))
 			pushProbeOutputOf(failure, lines: lines)
 			return
@@ -340,6 +340,7 @@ end 'directoryRefusalMeaning'
 			timeout(_, stdout, stderr) then pushProbeLines(stdout, stderr: stderr, lines: lines)
 			treeNotEnded(_, stdout, stderr, _) then pushProbeLines(stdout, stderr: stderr, lines: lines)
 			statusLost(stdout, stderr) then pushProbeLines(stdout, stderr: stderr, lines: lines)
+			outputHeld(_, _, stdout, stderr, _) then pushProbeLines(stdout, stderr: stderr, lines: lines)
 			executableNotFound or
 			spawnFailed or
 			busy or

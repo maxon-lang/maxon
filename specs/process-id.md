@@ -128,6 +128,8 @@ This process is alive for the whole case, so its id belongs to no other process 
 that was the child's id, or the same id for every process cannot pass. wasm32-wasi cannot host a child process
 and answers `E3074`, which no skip counts, so the case is pinned on the other lanes.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	#if os(Windows)
 		let exe = Executable.name("cmd")
@@ -141,7 +143,7 @@ function main() returns ExitCode
 		argv.push("-c")
 		argv.push("exit 0")
 	#endif
-	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 21
+	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 21
 	let childPid = result.pid
 	let selfPid = Process.id()
 	var score = 0 as Count

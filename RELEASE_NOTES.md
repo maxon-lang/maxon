@@ -45,6 +45,39 @@ release's version as its heading when the release is cut.
   around that conversion builds on every target, and `maxon fix` writes it. A value of `ExitCode` is taken to lie anywhere
   in 0 to `u32.max` on every target, so narrowing one to a narrower type takes a `try` or a guard there too.
   Fix: `return try code as ExitCode otherwise panic("…")`, or run `maxon fix`.
+- A run whose deadline comes after its child has exited, while a process the child started (or one outside its tree that it
+  handed the pipe) still holds its output open, throws `MxSubprocessError.outputHeld(streams, status, stdout, stderr,
+  exitTreeEnd)` (the built-in `SubprocessError.outputHeld`, which carries nothing, for `Subprocess.run` and
+  `runInDirectory`), which names the held streams (`HeldStreams`: `stdout`, `stderr` or `both`) and carries the child's status,
+  every byte read and the end of its tree at the exit, where 0.6.0 threw `timeout`. The run waits for its output's end, as Go's
+  `exec.Cmd.Wait` does, until its deadline. A streaming child's read of such a stream throws the new
+  `StreamError.outputHeld(reason)` once `StreamingSubprocess.endAtDeadline()` has ended the run, and the pump gives it as
+  `PumpEvent.held(stream)`. The run closes the child's input at its exit, dropping what it had not written. A `match` over `SubprocessError`, `MxSubprocessError`, `StreamError` or `PumpEvent` that
+  names every case no longer compiles.
+  Fix: add an `outputHeld` (or `held`) arm to each such `match`; wait for the process that holds the pipe before the child
+  exits, or redirect the output of a process that is meant to outlive it.
+- A run that collects a child's output takes a deadline, and the library has one type for a deadline. `Subprocess.run(executable,
+  arguments)` takes `deadline` (a `WaitDeadlineMs`, at least 1 millisecond), `Subprocess.runWithDeadline` is gone,
+  `Subprocess.runInDirectory`'s `deadline` is a `WaitDeadlineMs`, `Configuration.create(executable, workingDirectory)` takes
+  `deadline` before its working directory, `Configuration.deadline` is a `WaitDeadlineMs`, and `MxSubprocess.run`'s `deadline`
+  is a `WaitDeadlineMs` with no default, where 0.6.0 ran with no deadline unless one was given and a run whose child's
+  output a process held waited for ever. `MxWaitDeadline` is removed: `StreamingSubprocess.wait` and `waitExit` take the
+  built-in `WaitDeadline` (`none` or `within`), and `WaitDeadline.within` takes a `WaitDeadlineMs`, now a built-in type, where it
+  took a `Count`, so a deadline of 0 is refused where `ProcessHandle.waitExit`, `InterruptWatch.next` and `Directory.removeTree`
+  read it as 1 millisecond. `runChildFedAfterLine`'s `deadlineMs` is a `WaitDeadlineMs`. A program that runs a child without a
+  bound starts a `StreamingSubprocess` and reads and waits as it likes.
+  Fix: pass a deadline, or run detached (`Configuration.runDetached`); write `WaitDeadline` where `MxWaitDeadline` was, and
+  `Subprocess.run(executable, arguments, deadline: ms)` where `runWithDeadline` was; give `within` a number of at least 1 (a
+  `Count` takes `as WaitDeadlineMs`).
+- `PumpTail`, `TailEnd`, `SurvivorEnd`, `RunEndsWhen` and `runChildFedAfterLine`'s `endsWhen`, `tailSilenceMs` and
+  `tailCapMs` are removed: a child's output is read to its end or to the run's deadline, and a process that still holds it at a
+  deadline after the exit is `PumpEvent.held` and `FedChildOutcome.outputHeld`, with no timer of its own. `ChildEnd.deadline` carries the end of the child's tree
+  (`ChildEnd.deadline(tree)`), where `ChildRunReport.survivors` said it, and `ChildRunReport` no longer has `survivors`.
+  `ChildLineSink` has a `held(stream)` method.
+  Fix: delete the `endsWhen:`, `tailSilenceMs:` and `tailCapMs:` arguments; replace
+  `PumpTail.begin(..).drainAndRelease(pump, child:, into:)` with `pump.drainAndRelease(child, into:)`; add a `held` arm to each
+  `PumpEvent` match and a `held(stream)` method to each `ChildLineSink`; read `ChildEnd.deadline(tree)` where
+  `report.survivors` was read, and handle `FedChildOutcome.outputHeld`.
 - On Windows, `FilePath.from` throws `FilePathError` for a file URL whose escape spells a character Windows does not allow in
   a path (`file:///C:/a%7Cb`, `|`), as it throws for the plain text `C:\a|b`, where 0.6.0 gave a path that every file
   operation then refused.

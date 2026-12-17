@@ -16,9 +16,9 @@
 let idleMs = 60000 as Milliseconds
 
 // The wait that a process that is to have ended is given.
-let endsWithinMs = 5000 as Count
+let endsWithinMs = 5000 as WaitDeadlineMs
 
-let deadlineMilliseconds = 300
+let deadlineMilliseconds = 300 as WaitDeadlineMs
 
 function selfArguments(mode String) returns StringArray
 	var arguments = StringArray.create(0)
@@ -133,7 +133,7 @@ end 'endsProcess'
 
 // kindOf is the kind that a wait gave, with the deadline: 2 for timedOut, 3 for treeNotEnded, 4 for statusLost, and 0 for a wait that
 // ended in none of them.
-function kindOf(mutates streaming StreamingSubprocess, deadline MxWaitDeadline) returns Count
+function kindOf(mutates streaming StreamingSubprocess, deadline WaitDeadline) returns Count
 	try 'wait'
 		_ = streaming.wait(deadline)
 		return 0
@@ -141,7 +141,8 @@ function kindOf(mutates streaming StreamingSubprocess, deadline MxWaitDeadline) 
 		match e 'kind'
 			timeout then return 2
 			treeNotEnded then return 3
-			statusLost then return 4
+			statusLost or
+			outputHeld then return 4
 			executableNotFound or
 			spawnFailed or
 			busy or
@@ -169,7 +170,7 @@ function main() returns ExitCode
 	let lostReaperEnded = endsReaper(lostIds.reaper)
 	print("the child's parent is the run's reaper and not this program: {lostIds.reaper != Process.id() and lostReaperEnded}\n")
 	lost.closeStdin()
-	print("the child's end after the reaper was ended: {"statusLost" if kindOf(lost, deadline: MxWaitDeadline.none) == 4 else "answered otherwise"}\n")
+	print("the child's end after the reaper was ended: {"statusLost" if kindOf(lost, deadline: WaitDeadline.none) == 4 else "answered otherwise"}\n")
 	lost.release()
 	endsProcess(lostGrandchild)
 	lostGrandchild.close()
@@ -178,7 +179,7 @@ function main() returns ExitCode
 	let deadlineMember = openProcess(deadlineIds.member)
 	let deadlineGrandchild = openProcess(deadlineIds.grandchild)
 	_ = endsReaper(deadlineIds.reaper)
-	let kind = kindOf(deadline, deadline: MxWaitDeadline.within(deadlineMilliseconds))
+	let kind = kindOf(deadline, deadline: WaitDeadline.within(deadlineMilliseconds))
 	print("the deadline ended the run: kind={kind}, the child and the grandchild ended: {hasEnded(deadlineMember) and hasEnded(deadlineGrandchild)}\n")
 	deadline.release()
 	endsProcess(deadlineMember)

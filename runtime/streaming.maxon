@@ -6,7 +6,8 @@
 // fills a pipe and waits as it would on any pipe.
 //
 // A read gives the bytes that were read and not given yet, up to the count asked, and parks the calling green thread only while there
-// are none, until some arrive or the pipe ends; the rest of what a read of the pipe brought stays in the stream's text for the next.
+// are none, until some arrive, the pipe ends or the run ends (settleOutputs); the rest of what a read of the pipe brought stays in the
+// stream's text for the next.
 // The end of a stream is latched by the read that found it, which is what the stream's state says (the reader's, not the child's).
 //
 // Every row of a streaming child counts itself as a user of the child's record for as long as it runs (childHold, childDrop), so that
@@ -14,13 +15,16 @@
 // back only once no call is in it. A word that names no live streaming child (a released one, one that was never given, -1, the
 // handle of an attached child) is a failure answered, never a fault.
 
-// What a write of the child's input answers: the bytes were written, the input is closed or the child no longer reads it, and a
-// payload that is queued is not written out yet. -1 is a word that names no live streaming child.
+// What a write of the child's input answers: the bytes were written, the child no longer reads it, a payload that is queued is not
+// written out yet, and the input is closed, by the caller or at the child's exit (settleRun). -1 is a word that names no live
+// streaming child.
 let stdinAccepted = 0 as Count
 
 let stdinBroken = 1 as Count
 
 let stdinQueuePending = 2 as Count
+
+let stdinClosed = 3 as Count
 
 // What a wait for the child's exit answers besides its exit code: the deadline ended the child's tree (-2), or part of the tree still
 // ran afterwards (-3, endTreeSurvived); the end of the child's run (subprocessEndRunTree) ended it (-6), or part of it still ran
@@ -85,14 +89,13 @@ function streamOf(child Count, which Count) returns Count
 end 'streamOf'
 
 // readStream gives a new byte array of at most most of the bytes of a stream that were read and not given yet, reading the pipe
-// where there are none, parked until some arrive or the pipe ends, or the run's own end of it is closed (closeRunEnds), whose bytes
-// held at the end it gives first (drainChunk) and which it then latches in the stream's state as the end. The array is empty at the
-// end and for a pipe whose read failed. Reads of one stream follow each other.
+// where there are none (streamPulled), parked until some arrive, the pipe ends, or the run ends (settleOutputs: a deadline, a RunEnd,
+// the caller's end of the tree, the release), at which the bytes the pipe held come first (drainChunk) and then what ended the
+// stream, which its state says. The child's exit ends no read: a process it started may hold the pipe, and let it go later.
+// The array is empty once the stream has ended. Reads of one stream follow each other, and the settle's (streamClaim).
 function readStream(stream Count, most Count) returns Count
 	let bytes = bytesNew()
-	while __Raw.compareExchange(stream, offset: streamBusyOffset, expected: 0, desired: set) != 0 'busy'
-		greenYield()
-	end 'busy'
+	readerClaim(stream)
 	while true 'fill'
 		let length = wordAt(stream, offset: streamLengthOffset)
 		let cursor = wordAt(stream, offset: streamReadOffset)
@@ -108,23 +111,9 @@ function readStream(stream Count, most Count) returns Count
 			end 'kept'
 			break 'fill'
 		end 'buffered'
-		let entry = entryOfWord(stream, offset: endKeyOffset)
-		if wordAt(stream, offset: streamStateOffset) != streamOpen or entry == noEntry then break 'fill'
-		let got = readChunk(stream, entry: entry, deadline: eventNoDeadline)
-		if got == 0 or got == transferClosed 'atEnd'
-			__Raw.storeWord(stream, offset: streamStateOffset, value: streamAtEof)
-			releaseOurEnd(stream)
-			break 'fill'
-		end 'atEnd'
-		if got > readMostBytes 'stopped'
-			if got == transferFailed 'failed'
-				__Raw.storeWord(stream, offset: streamStateOffset, value: streamReadFailed)
-				releaseOurEnd(stream)
-			end 'failed'
-			break 'fill'
-		end 'stopped'
+		if not streamPulled(stream) then break 'fill'
 	end 'fill'
-	__Raw.storeRelease(stream, offset: streamBusyOffset, value: unset)
+	streamLetGo(stream)
 	return bytes
 end 'readStream'
 
@@ -147,11 +136,14 @@ function subprocessReadAvailable(handle Count, stream Count, most Count) returns
 end 'subprocessReadAvailable'
 
 // streamStateOf is what a read of a stream of a child would answer next (a __SubprocessStreamState's ordinal), noSuchChild for a
-// word that names no live streaming child.
+// word that names no live streaming child: open while bytes that were read are not given yet, which the end of the run reads before
+// it latches the end (settleOutput), and otherwise what a read found.
 function streamStateOf(handle Count, which Count) returns Count
 	let child = streamingHold(handle)
 	if child == 0 then return streamNoSuchChild
-	let state = wordAt(streamOf(child, which: which), offset: streamStateOffset)
+	let stream = streamOf(child, which: which)
+	var state = __Raw.loadAcquire(stream, offset: streamStateOffset)
+	if wordAt(stream, offset: streamLengthOffset) != wordAt(stream, offset: streamReadOffset) then state = streamOpen
 	childDrop(child)
 	return state
 end 'streamStateOf'
@@ -164,12 +156,13 @@ function subprocessStderrState(handle Count) returns Count
 	return streamStateOf(handle, which: streamErrorWord)
 end 'subprocessStderrState'
 
-// writeToInput writes the length bytes at an address to the child's input, parked while its pipe is full, and says whether it did
-// (stdinAccepted) or the input is closed or the child no longer reads it (stdinBroken).
+// writeToInput writes the length bytes at an address to the child's input, parked while its pipe is full (inputWritten), and says
+// whether it did (stdinAccepted), the input is closed (stdinClosed), or the child no longer reads it (stdinBroken).
 function writeToInput(input Count, address Count, length Count) returns Count
-	if wordAt(input, offset: endKeyOffset) == noEntry then return stdinBroken
-	if writeAllThrough(input, offset: endKeyOffset, address: address, length: length, most: inputChunkBytes, deadline: eventNoDeadline) != 0 then return stdinBroken
-	return stdinAccepted
+	let written = inputWritten(input, address: address, length: length)
+	if written == 0 then return stdinAccepted
+	if written == transferClosed then return stdinClosed
+	return stdinBroken
 end 'writeToInput'
 
 // inputChunk is what the next write of a queued payload offers, of what is left of it past the bytes done: at most inputChunkBytes.
@@ -179,7 +172,7 @@ function inputChunk(input Count, done Count) returns Count
 end 'inputChunk'
 
 // writeStdin is a write of the length bytes at an address to the input of the child that a word names, which a payload that is
-// queued for it refuses (stdinQueuePending).
+// queued for it refuses (stdinQueuePending) where the input is open.
 function writeStdin(handle Count, address Count, length Count) returns Count
 	let child = streamingHold(handle)
 	if child == 0 then return noHandle
@@ -191,8 +184,8 @@ function writeStdin(handle Count, address Count, length Count) returns Count
 end 'writeStdin'
 
 // subprocessWriteStdinAll writes the text of a cstring up to its NUL to the child's input as it takes it, parking while the pipe is
-// full, and answers 0, or 1 for an input that is closed or a child that no longer reads, 2 while a payload queued for it is not
-// written out, and -1 for a word that names no live streaming child. No newline is added.
+// full, and answers 0, 1 for a child that no longer reads, 2 while a payload queued for it is not written out, 3 for an input that is
+// closed, by the caller or at the child's exit, and -1 for a word that names no live streaming child. No newline is added.
 function subprocessWriteStdinAll(handle Count, data String) returns Count
 	return writeStdin(handle, address: __Raw.stringBytes(data), length: cstringLength(data))
 end 'subprocessWriteStdinAll'
@@ -293,34 +286,19 @@ let stepFailed = 2 as Count
 	end 'drainInFlight'
 #endif
 
-// closeInput closes the caller's end of a child's input, which ends the payload queued for it, with a write in flight ended first.
-function closeInput(input Count)
-	drainInFlight(input)
-	releaseOurEnd(input)
-	__Raw.storeRelease(input, offset: inputQueuedOffset, value: unset)
-	__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
-end 'closeInput'
-
-// pushInput is a turn of the payload queued for an input: the one write that the pipe takes now, and no wait. A payload that is
-// written out ends the turn by closing the input, which the child sees as the end of what it reads; one whose child no longer
-// reads, or whose input was closed, is dropped.
+// pushInput is a turn of the payload queued for an input, under a use of its end (inputUse): the one write that the pipe takes now,
+// and no wait. A payload that is written out ends the turn by closing the input, which the child sees as the end of what it reads;
+// one whose child no longer reads, or whose input was closed, is dropped.
 function pushInput(input Count) returns Count
-	if wordAt(input, offset: inputQueuedOffset) == 0 then return 0
-	let entry = entryOfWord(input, offset: endKeyOffset)
-	if entry == noEntry 'closed'
-		__Raw.storeRelease(input, offset: inputQueuedOffset, value: unset)
-		return 0
-	end 'closed'
+	if __Raw.loadAcquire(input, offset: inputQueuedOffset) == 0 then return 0
+	let entry = inputUse(input)
+	if entry == noEntry then return 0
 	let length = wordAt(input, offset: inputLengthOffset)
 	if wordAt(input, offset: inputDoneOffset) < length 'unwritten'
-		if writeStep(input, entry: entry) == stepFailed 'failed'
-			closeInput(input)
-			return 0
-		end 'failed'
+		if writeStep(input, entry: entry) == stepFailed then inputClose(input)
 	end 'unwritten'
-	if wordAt(input, offset: inputDoneOffset) >= length and wordAt(input, offset: inputInflightOffset) == 0 'writtenOut'
-		closeInput(input)
-	end 'writtenOut'
+	if wordAt(input, offset: inputDoneOffset) >= length and wordAt(input, offset: inputInflightOffset) == 0 then inputClose(input)
+	inputDone(input)
 	return pendingOf(input)
 end 'pushInput'
 
@@ -335,7 +313,7 @@ function subprocessQueueStdin(handle Count, data String, length Count) returns C
 	var answer = noHandle
 	if wordAt(input, offset: inputQueuedOffset) != 0 'queued'
 		answer = stdinQueuePending
-	end 'queued' else if wordAt(input, offset: endKeyOffset) != noEntry and length <= __Raw.stringLength(data) 'open'
+	end 'queued' else if inputOpen(input) and length <= __Raw.stringLength(data) 'open'
 		var payload = 0 as Count
 		if length != 0 then payload = bytesHeldOf(data, length: length)
 		__Raw.storeWord(input, offset: inputTextOffset, value: payload)
@@ -370,11 +348,14 @@ function subprocessAwaitStdinWritable(handle Count, passes Count) returns Count
 	let child = streamingHold(handle)
 	if child == 0 then return noHandle
 	let input = inputOf(child)
-	let entry = entryOfWord(input, offset: endKeyOffset)
-	if pendingOf(input) != 0 and entry != noEntry and wordAt(input, offset: inputBlockedOffset) != 0 'blocked'
-		_ = eventWait(entry, mode: eventWrite, deadline: eventNoDeadline)
-		__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
-	end 'blocked'
+	let entry = inputUse(input)
+	if entry != noEntry 'used'
+		if pendingOf(input) != 0 and wordAt(input, offset: inputBlockedOffset) != 0 'blocked'
+			_ = eventWait(entry, mode: eventWrite, deadline: eventNoDeadline)
+			__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
+		end 'blocked'
+		inputDone(input)
+	end 'used'
 	childDrop(child)
 	return stdinAccepted
 end 'subprocessAwaitStdinWritable'
@@ -384,13 +365,15 @@ end 'subprocessAwaitStdinWritable'
 function subprocessCloseStdin(handle Count)
 	let child = streamingHold(handle)
 	if child == 0 then return
-	closeInput(inputOf(child))
+	inputClose(inputOf(child))
 	childDrop(child)
 end 'subprocessCloseStdin'
 
-// subprocessWaitExit parks the calling green thread until the child has exited, and gives its exit code (a POSIX child that a
-// signal ended gives 128 plus the signal), or until ms milliseconds (0 for none) have passed, which ends the child's tree: it gives
-// -2 then, and -3 where part of the tree still ran after the bound. A child whose run's end ended its tree gives -6, or -7 where part
+// subprocessWaitExit parks the calling green thread until the child has exited and its run is settled (settleRun, which the child's
+// exit watcher makes: exitWatchMain), and gives its exit code (a POSIX child that a signal ended gives 128 plus the signal), or until
+// ms milliseconds (0 for none) have passed, which ends the run as its deadline (deadlineEnd: the tree, and the output streams with
+// what their pipes hold): it gives -2 then, and -3 where part of the tree still ran after the bound. It waits for no output stream,
+// which is the caller's to read. A child whose run's end ended its tree gives -6, or -7 where part
 // of it still ran, to this wait and every later one. It gives -1 for a word that names no live streaming child, for a wait that
 // another is parked in and for a child that was released while it waited. The child may be waited for again, and gives its exit code
 // again.
@@ -406,16 +389,14 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 		return noHandle
 	end 'parked'
 	let wait = childWait(child)
-	__Raw.storeWord(wait, offset: waitDeadlineOffset, value: runDeadline(ms))
 	__Raw.storeWord(wait, offset: waitExpiredOffset, value: unset)
 	// An end made before this wait leaves its deadline free to end what of the tree survived; one under way stays its maker's.
 	_ = __Raw.compareExchange(wait, offset: waitKilledOffset, expected: endMade, desired: endNotMade)
 	__Raw.storeWord(wait, offset: waitSurvivedOffset, value: unset)
 	var answer = noHandle
-	if waitForExit(wait) 'exited'
+	if waitForRun(wait, deadline: runDeadline(ms), until: untilSettled) 'exited'
 		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
-		if wordAt(wait, offset: waitExpiredOffset) != 0 'late'
-			endDeadlineTree(wait)
+		if expiredBeforeExit(wait) 'late'
 			answer = waitTimedOutAnswer
 			if wordAt(wait, offset: waitSurvivedOffset) != 0 'survived'
 				treeSurvivedFailure()
@@ -427,7 +408,6 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 		end 'runSurvived' else if runEnded == runEndedTree 'runEnded'
 			answer = waitRunEndedAnswer
 		end 'runEnded' else 'ended'
-			exitEnd(wait)
 			answer = exitAnswer(wait, signal: false)
 		end 'ended'
 	end 'exited' else 'aborted'
@@ -438,18 +418,14 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 	return answer
 end 'subprocessWaitExit'
 
-// hasExited says whether a streaming child has exited, which it asks without waiting, and keeps what it ended with in the wait. A
-// child that has exited has its tree ended where its run asks for that (exitEnd).
+// hasExited says whether a streaming child has exited, which it asks without waiting, with its run settled (childSettled).
 function hasExited(child Count) returns bool
-	let wait = childWait(child)
-	if not childExited(wait, child: wordAt(wait, offset: waitChildOffset)) then return false
-	exitEnd(wait)
-	return true
+	return childSettled(childWait(child))
 end 'hasExited'
 
 // subprocessPollExit gives the child's exit code once it has exited, -1 while it runs and -5 for a word that names no live
 // streaming child. It never waits for the child and never ends it; one that sees the exit of a child whose run asks for it ends the
-// tree the child left, or a transport's waits for it (exitEnd).
+// tree the child left, or a transport's waits for it, and closes its input (settleRun).
 function subprocessPollExit(handle Count) returns Count
 	let child = streamingHold(handle)
 	if child == 0 then return pollNoSuchChildAnswer
@@ -480,11 +456,13 @@ function subprocessChildUsage(handle Count, figure Count) returns Count
 	return answer
 end 'subprocessChildUsage'
 
-// releaseStreaming gives back a streaming child that a release has taken out of the table, so that no call finds it: it
-// evicts what a call may be parked on (a read, a write, a wait for the input or for the exit), waits for the calls that use the
-// child to have returned, ends a write of a queued payload that is in flight, ends the tree of a child that has exited where its run
-// asks for that and no exit was answered (exitEnd), closes its pipes and leaves the child where it still runs, as maxon's release
-// does, for the event queue to wait for once it ends (renounceRun), and frees what it held.
+// releaseStreaming gives back a streaming child that a release has taken out of the table, so that no call finds it: it ends the
+// run's output streams with what their pipes hold, a held one no failure (closeRunEnds), and evicts what a call may be parked on (a
+// read, a write, a wait for the input, for the exit or for the settle), waits for the calls
+// that use the child and its exit watcher (exitWatchMain) to have returned, closes its input (inputClose, which ends a write of a queued payload that
+// is in flight), settles the run of a child that has exited where its run asks for an end of its tree and none was made (settleRun),
+// closes its pipes and leaves the child where it still runs, as maxon's release does, for the event queue to wait for once it ends
+// (renounceRun), and frees what it held.
 function releaseStreaming(child Count)
 	let run = wordAt(child, offset: childRunOffset)
 	let wait = waitOf(run)
@@ -492,9 +470,14 @@ function releaseStreaming(child Count)
 	eventKeyed(__Raw.loadAcquire(wait, offset: waitProcessKeyOffset), evicts: true)
 	// A wait for the exit of a child whose status is lost parks on the child's own entry, which markLost evicts where it comes later.
 	eventKeyed(__Raw.loadAcquire(wait, offset: waitLostKeyOffset), evicts: true)
+	let settledEntry = entryOfWord(wait, offset: waitProgressKeyOffset)
+	eventKeyed(__Raw.loadAcquire(wait, offset: waitProgressKeyOffset), evicts: true)
 	awaitNoUsers(child)
-	drainInFlight(fieldAt(wait, offset: waitInputOffset))
+	_ = greenAwait(wordAt(child, offset: childWatcherOffset))
+	inputClose(fieldAt(wait, offset: waitInputOffset))
 	if exitEndAsked(wait) then _ = hasExited(child)
+	storeEntryKey(wait, offset: waitProgressKeyOffset, entry: noEntry)
+	eventUserFree(settledEntry)
 	renounceRun(run)
 	freeLeft(wait)
 	freeRoute(wait)

@@ -1017,7 +1017,7 @@
   program that waits is `// native-only`.
   A `StreamingSubprocess` holds its child as an open process (`process.OpenProcess`, the word that a `ProcessHandle` is made of,
   opened as the child starts, while nothing has reaped it, so its id is the child's own, and closed by `release()`): `details()`,
-  `hasEnded()` and `waitExit(deadline)` read and wait through it, with `MxWaitDeadline` as the deadline, and `waitExit` gives the
+  `hasEnded()` and `waitExit(deadline)` read and wait through it, with `WaitDeadline` as the deadline, and `waitExit` gives the
   child's own exit code on every host (the one `wait` reports, 128 plus the signal for a child that a signal ended), after the process
   has ended, from the child's own `wait()`, which takes its status. All three throw `ProcessError.notFound` once the child is released, and a second
   `release()` is as safe as it was. A child that cannot be opened ends the spawn (`spawnFailed`) through `release()` after `endTree()`.
@@ -1757,7 +1757,7 @@
   maxon's library declares them (`String.from`, `toByteArray`, `File.readBinary`, the crypto and byte-order built-ins),
   so a value of a program's `typealias Bytes = Array with Byte` reaches them as `bytes as ByteArray`. So is the library's
   `StringArray`, which `CommandLine.args()` gives and the `arguments` of
-  `Subprocess.run`, `runWithDeadline` and `runInDirectory` take (`ByteArrays` and `FullRangeIntArray` are built in too, but
+  `Subprocess.run` and `runInDirectory` take (`ByteArrays` and `FullRangeIntArray` are built in too, but
   no built-in names them), so a program's own `typealias StringArray = Array with String` is another type there; where the
   two sides of a mismatch print alike each is named with its module, as maxon names them (`expected 'stdlib.StringArray',
   got 'StringArray'`, the root's bare), and no cast is offered. Only an array of an integer type that fits in a byte or of an enum of at most 256 cases packs its
@@ -1769,7 +1769,7 @@
   stdlib code: `FilePath`'s built-in `from` does not resolve a `file://` URL (one is taken as a path); `File` has no `openRead`,
   `Directory.exists`, `removeTree` and `removeContents` are maxon's (`stdlib/system/directory` extends the built-in with the last two), and
   `Directory.list` lists in the order the system gives; `Process` has `environmentVariable`, `executablePath`, `id`, `setExitCode` and `exit` built in, and the library's environment functions (see "The OS" in SUBSET.md); `Subprocess.run`
-  takes no `workingDirectory:` or `deadline:` (`runWithDeadline` takes the deadline), and `CollectedOutput` has no `status`, `pid` or `durationMs`;
+  takes no `workingDirectory:` (`runInDirectory` takes a directory) and requires a finite `deadline:`, and `CollectedOutput` has no `status`, `pid` or `durationMs`;
   `SubprocessError` is an enum without maxon's payloads (the name, the reason, the output). Natively the runtime uses
   the `A` Win32 calls, so a path or an argument is bytes in the system's code page rather than UTF-8 turned into
   UTF-16, and `CommandLine.args()` splits only a token quoted whole, not by every `CommandLineToArgvW` rule; the port
@@ -2352,12 +2352,14 @@
   program, the working directory unless `NoDefaultCurrentDirectoryInExePath` is set, the system directory, `System` of the Windows
   directory, the Windows directory, `PATH`, each name with the extensions of `PATHEXT` unless its last component has one), and on
   Linux and macOS walks `PATH` as `execvp` does. `subprocessSpawnStreaming` starts a child whose input is a pipe that
-  `subprocessWriteStdinAll` and `subprocessWriteStdinBytes` write (parking while it is full: 0, 1 for an input that is closed or a
-  child that no longer reads it, 2 while a payload is queued) and whose output and error are pipes that `subprocessReadAvailable`
-  reads when the caller chooses: at most the count asked of what was read and not given yet, parking only while there is none,
-  empty at the end of the stream, for a count of 0 or less and for a handle that names nothing, which `subprocessStdoutState`
+  `subprocessWriteStdinAll` and `subprocessWriteStdinBytes` write (parking while it is full: 0, 1 for a child that no longer reads it,
+  2 while a payload is queued, 3 for an input that is closed, by `subprocessCloseStdin` or at the child's exit) and whose output and error are pipes that `subprocessReadAvailable`
+  reads when the caller chooses: at most the count asked of what was read and not given yet, parking only while there is none
+  and the run has not ended (the child's exit alone ends no read, as Go's copying goroutines wait for the pipe's end), empty at the end of the stream, for a count of 0 or less and for a handle that names nothing, which `subprocessStdoutState`
   and `subprocessStderrState` tell apart (`__SubprocessStreamState`: `open`, `atEof` and `readFailed` as the reads latched them,
-  `noSuchChild`). Its flags also carry the stream bits of `SpawnFlag` (`inputNone`, `inputInherit`, `outputInherit`,
+  `noSuchChild`, and `held` for a pipe that a process other than the exited child held when `subprocessEndAtDeadline` ended the
+  run after the exit: the runtime settles both pipes there, taking what they hold, and drops what a holder writes after, an
+  addition beyond maxon; it is Go's `ErrWaitDelay`). Its flags also carry the stream bits of `SpawnFlag` (`inputNone`, `inputInherit`, `outputInherit`,
   `errorsOntoOutput`, `errorsInherit`: minimaxon's, an addition beyond maxon), each choosing a stream that is no pipe, which
   then reads as at its end; a stream's two bits together are refused. `subprocessWaitExit` parks until the child has exited (-2 or -3 for a deadline that ended the tree, as the
   collect's), `subprocessPollExit` and `subprocessExitSignal` ask without waiting, `subprocessCloseStdin` closes the input, and
@@ -2383,17 +2385,21 @@
 - **maxon's Subprocess is the library's `MxSubprocess`, beside the built-in `Subprocess`.** `stdlib/system/subprocess` is maxon's
   `Subprocess.maxon` converted over the subprocess rows and graduated since (`stdlib/files.txt`), with `helpers/file/osErrorCodes.maxon`, and gives
   `MxSubprocess` (`run`, `runConfiguration`), `Configuration` (`create`, `run`) with `Executable`, `WorkingDirectory`,
-  `Environment` (`inherit`, `inheritUpdating`, `custom`), `InputSource`, `OutputDestination`, `MxWaitDeadline`,
+  `Environment` (`inherit`, `inheritUpdating`, `custom`), `InputSource`, `OutputDestination`,
   `PlatformOptions`, `MxCollectedOutput` with its `TerminationStatus` (`exited` or `signalled`, the signal's number), `Pid` and the
   `MxSubprocessError` union that carries the output and the codes, as maxon's does. `Executable` is the library's alone, and the
-  built-in `Subprocess.run`, `runWithDeadline` and `runInDirectory` and `Debuggee.launch` take it. The four types that the compiler
-  also builds in (`Subprocess`, `CollectedOutput`, `SubprocessError`, `WaitDeadline`) are written with the prefix `Mx` where the
+  built-in `Subprocess.run` and `runInDirectory` and `Debuggee.launch` take it. The three types that the compiler
+  also builds in (`Subprocess`, `CollectedOutput`, `SubprocessError`) are written with the prefix `Mx` where the
   library declares them (and where the spec conversion names them: `libraryBesideBuiltins` of the converter), so that a program and the compiler's own source go on using
-  the built-ins until they are retired; the built-ins take no `Configuration`, `workingDirectory:` or `deadline:` of maxon's, and
-  throw an enum. A spec test whose program runs a child (it names `Subprocess`, `Configuration` or another type only the library
-  has) names the library's types (`MxSubprocess`, `MxWaitDeadline`, and so on), unless it calls a built-in that takes the built-in
-  `WaitDeadline` (`Directory.removeTree` and `removeContents`, waiting), and then the arguments of that call alone keep the
-  built-in, and the library's own calls beside it name the library's types.
+  the built-ins until they are retired; the built-ins take no `Configuration` or `workingDirectory:` of maxon's, and
+  throw an enum. `WaitDeadline` is the built-in's alone, as maxon declares it (`none` or `within(timeoutMs)`, with a
+  `WaitDeadlineMs` of at least 1 in place of maxon's `Count`). Every run that collects a child's output requires a finite
+  `deadline` of that type (`MxSubprocess.run`, `Configuration.create`, the built-in `Subprocess.run` and `runInDirectory`,
+  `runChildFedAfterLine`), where maxon's default is `none`, an addition beyond maxon; a child meant to live long is a
+  `StreamingSubprocess` or a `runDetached`, which take none. A spec test whose program runs a child (it names `Subprocess`, `Configuration` or another type only the library
+  has) names the library's types (`MxSubprocess`, `MxCollectedOutput`, and so on), unless it calls a built-in that takes the built-in
+  `Subprocess` or `CollectedOutput`, and then the arguments of that call alone keep the built-in, and the library's own
+  calls beside it name the library's types.
   `__Builtins.runProcess` is maxon's: a whole command line, which Windows hands to `CreateProcessW` as it stands, with no shell (a line
   that names no program is the start that fails, `spawnFailed`, and `cmd /c exit 3` runs the shell by naming it; Windows reads the
   line's program itself, so a program path over 260 characters fails there, and a longer program is run with `Subprocess.run`), and the other systems
@@ -2430,13 +2436,16 @@
   The pumps over a streaming child are maxon's `helpers/stream/childPump.maxon`, `stdinFeed.maxon`, `childRun.maxon` and
   `streamCapture.maxon`, written by hand in the module (`childPump.maxon`, `stdinFeed.maxon`, `childRun.maxon`,
   `streamCapture.maxon` of `stdlib/system/subprocess`; not converted, so not in `stdlib/files.txt`): `ChildPump` (`of`, `next`,
-  `nextWithin`, `poll`, `pollWithoutRearming`, `stop`, `release`) with `PumpEvent`, `ChildLineSink`, `TailEnd`, `PumpTail`
-  (`drainAndRelease`, `drainAndEndHolders`) and `DefaultPumpWaitMs`; `StdinFeed` (`never`, `afterLine`, `offer`), which queues
+  `nextWithin`, `poll`, `stop`, `release`, `drainAndRelease`) with `PumpEvent`, `ChildLineSink` and `DefaultPumpWaitMs`; `StdinFeed` (`never`, `afterLine`, `offer`), which queues
   its line on the anchor and pushes it as the pipe takes it, the pump watching the child's stdin while a push is blocked;
-  `StreamCapture` with `OutputHealth`; and `awaitChildEnd`, `concludeChild` and `runChildFedAfterLine` with `RunEndsWhen`,
-  `WaitRefusal`, `ChildEnd`, `SurvivorEnd`, `ChildRunReport`, `FedChildOutcome` and `ChildProbeMs`, with maxon's names,
-  behaviour and edge cases (next bullet for how the pump differs). What ends a pump takes it `consumes` (`stop`, `release`,
-  `PumpTail`'s drains, `concludeChild`), and a sink is a type parameter bound by `ChildLineSink`, since a `mutates` parameter
+  `StreamCapture` with `OutputHealth`; and `awaitChildEnd`, `concludeChild` and `runChildFedAfterLine` with
+  `WaitRefusal`, `ChildEnd`, `ChildRunReport` and `FedChildOutcome`, with maxon's names, behaviour and edge cases (next bullet
+  for how the pump differs). A run's output is read to its end or to the run's deadline: the pump delivers every byte read and says
+  `held` of a stream that a process other than the child still held at a deadline after the child's exit, which
+  `runChildFedAfterLine` answers as `FedChildOutcome.outputHeld`; a deadline before the exit, a `RunEnd`, a failed wait or an
+  exit taken elsewhere ignores a held stream. What ends a pump takes
+  it `consumes` (`stop`, `release`, `drainAndRelease`, `concludeChild`), and a sink is a type parameter bound by `ChildLineSink`,
+  since a `mutates` parameter
   of an interface type takes only an interface value.
 - **The child pump is a plain record and needs no services.** maxon's `ChildPump` spawns a `ChildLineReader` service per
   stream and keeps an `async` call of each one's next line in its array of promises; here there is no `ChildLineReader`, and

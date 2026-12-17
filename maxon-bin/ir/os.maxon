@@ -1,4 +1,4 @@
-// payloadField is the index, in the payload of a case of WaitDeadline or FileCreatedTime, of the one field it has.
+// payloadField is the index, in the payload of a case of FileCreatedTime, of the one field it has.
 export let payloadField = 0 as Count
 
 // Path characters that FilePath.from refuses besides the control characters, as maxon's does on Windows.
@@ -292,48 +292,17 @@ function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	return builtinRecord(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node), values: fields)
 end 'lowerFileInfo'
 
-// noDeadline is the deadline of rt.os.run that never passes.
-export let noDeadline = 0 as Word
-
 function lowerSubprocessRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let never = konst(l, value: noDeadline)
-	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: noReg, input: noReg, deadlineMs: never)
+	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: noReg, input: noReg, deadlineMs: argAt(args, index: 2))
 end 'lowerSubprocessRun'
 
-function lowerSubprocessRunWithDeadline(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let millis = deadlineMs(l, p: p, ms: ms, deadline: argAt(args, index: 2))
-	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: noReg, input: noReg, deadlineMs: millis)
-end 'lowerSubprocessRunWithDeadline'
-
 function lowerSubprocessRunInDirectory(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let millis = deadlineMs(l, p: p, ms: ms, deadline: argAt(args, index: 3))
-	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: argAt(args, index: 2), input: noReg, deadlineMs: millis)
+	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: argAt(args, index: 2), input: noReg, deadlineMs: argAt(args, index: 3))
 end 'lowerSubprocessRunInDirectory'
 
 function lowerSubprocessRunWithInput(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let millis = deadlineMs(l, p: p, ms: ms, deadline: argAt(args, index: 3))
-	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: noReg, input: argAt(args, index: 2), deadlineMs: millis)
+	return runSubprocess(l, p: p, ms: ms, c: c, args: args, directory: noReg, input: argAt(args, index: 2), deadlineMs: argAt(args, index: 3))
 end 'lowerSubprocessRunWithInput'
-
-// payloadWhen branches to holds when the union v of type t holds the case caseIndex, and to other when not, and goes on in
-// holds with that case's payload.
-function payloadWhen(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg, caseIndex Count, kind IrKind, holds BlockID, other BlockID) returns Reg
-	let tag = tagReg(l, p: p, ms: ms, t: t, v: v)
-	let isCase = compareWith(l, op: CmpOp.cmpEq, a: tag, value: try caseIndex as Word otherwise panic("lower: a union's case past a word"), unsigned: false)
-	branch(l, cond: isCase, ifTrue: holds, ifFalse: other, next: holds)
-	return unionPayload(l, p: p, ms: ms, t: t, v: v, caseIndex: caseIndex, index: payloadField, kind: kind)
-end 'payloadWhen'
-
-// deadlineMs is the milliseconds a WaitDeadline gives, noDeadline for none.
-function deadlineMs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, deadline Reg) returns Reg
-	let millis = slotHolding(l, value: noDeadline)
-	let within = l.b.newBlock()
-	let join = l.b.newBlock()
-	let payload = payloadWhen(l, p: p, ms: ms, t: p.builtins.waitDeadlineTy, v: deadline, caseIndex: ast.waitDeadlineWithin, kind: IrKind.kindScalar, holds: within, other: join)
-	emit(l, i: newStoreSlot(millis, src: payload, borrow: false))
-	goTo(l, target: join)
-	return load(l, slot: millis)
-end 'deadlineMs'
 
 // runSubprocess runs the child that the call's first argument, the executable's text, and second, the arguments, name, and
 // makes the CollectedOutput of what the entry stored and returned. A run in a directory, which is noReg for the caller's working

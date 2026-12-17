@@ -20,6 +20,18 @@ let transferClosed = 0xFFFFFFFFFFFFFFFD as Count
 
 let transferCancelled = 0xFFFFFFFFFFFFFFFC as Count
 
+// What a look at the read end of a pipe (pipeProbe) answers where it holds no byte: no process holds its write end, which ends what
+// the pipe brings, or one does. Both are above any count.
+let pipeEnded = 0xFFFFFFFFFFFFFFFF as Count
+
+let pipeHeld = 0xFFFFFFFFFFFFFFFE as Count
+
+// probeAnswer is what pipeProbe answers of a pipe that holds a count of bytes, and whose write end no process holds where writerGone.
+function probeAnswer(held Count, writerGone bool) returns Count
+	if held != 0 then return held
+	return pipeEnded if writerGone else pipeHeld
+end 'probeAnswer'
+
 // transferOf is the result of a transfer whose wait ended with a status other than eventReady.
 function transferOf(status Count) returns Count
 	if status == eventExpired then return transferExpired
@@ -97,12 +109,25 @@ end 'eventTransfer'
 		return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: length)
 	end 'transferCall'
 
-	// pipeHolds is how many bytes the read end of a pipe holds that no read has taken (FIONREAD).
-	function pipeHolds(fd Count) returns Count
+	// pipeProbe looks at the read end of a pipe without waiting: the count of the bytes it holds that no read has taken (FIONREAD), or
+	// where it holds none, pipeEnded once no process holds its write end (POLLHUP) and pipeHeld while one does. The poll comes before
+	// the count: a writer that writes and closes between them leaves bytes, which the count gives. Go's internal/poll has no such
+	// look: its Cmd.Wait closes the pipes after WaitDelay whatever holds them, where a run asks the pipe whether a writer lives.
+	function pipeProbe(fd Count) returns Count
+		let block = allocUncounted(pollProbeBytes)
+		__Raw.storeWord32(block, offset: 0, value: fd)
+		__Raw.storeWord16(block, offset: linuxPollFdEventsOffset, value: linuxPollIn)
+		var ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
+		while interrupted(ready) 'again'
+			ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
+		end 'again'
+		let hungUp = (__Raw.loadWord16(block, offset: linuxPollFdReventsOffset) and linuxPollHup) != 0
+		freeUncounted(block)
+		if failed(ready) then panic("runtime: the system refused a look at a pipe")
 		var held = 0 as Count
 		if failed(__Raw.syscall3(linuxSysIoctl, arg1: fd, arg2: linuxFionread, arg3: __Raw.addressOf(held))) then panic("runtime: the system refused to say what a pipe holds")
-		return held and lowHalfMask
-	end 'pipeHolds'
+		return probeAnswer(held and lowHalfMask, writerGone: hungUp)
+	end 'pipeProbe'
 
 	// pipeCreated makes a pipe with the flags into ends, its read end and then its write end, and gives 0, or the failure that
 	// carries the errno of pipe2.
@@ -140,16 +165,25 @@ end 'eventTransfer'
 		return sysRead(fd, buffer: buffer, length: length)
 	end 'transferCall'
 
-	// pipeHolds is how many bytes the read end of a pipe holds that no read has taken: the size fstat gives a pipe, its buffer's count
-	// (XNU's pipe_stat), since ioctl is no import the runtime has.
-	function pipeHolds(fd Count) returns Count
+	// pipeProbe looks at the read end of a pipe without waiting, as Linux's does: poll(2) says whether a process holds its write end,
+	// which XNU answers with POLLHUP for a pipe that has no writer, held bytes or none; then the count is the size fstat gives a
+	// pipe, its buffer's count (XNU's pipe_stat), since ioctl is no import the runtime has.
+	function pipeProbe(fd Count) returns Count
+		// A struct pollfd: the fd in its first 32 bits, the events wanted in the next 16, those that came in the last 16.
+		var pollfd = __Raw.wrappingAdd(fd and lowHalfMask, right: macosPollIn shl 32)
+		var ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: 0))
+		while interrupted(ready) 'again'
+			ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: 0))
+		end 'again'
+		if failed(ready) then panic("runtime: the system refused a look at a pipe")
+		let hungUp = ((pollfd shr pollReventsShift) and macosPollHup) != 0
 		let stat = newStat()
 		let result = sysFstat(fd, stat: stat)
 		let held = __Raw.loadWord(stat, offset: statSizeOffset)
 		freeUncounted(stat)
 		if failed(result) then panic("runtime: the system refused to say what a pipe holds")
-		return held
-	end 'pipeHolds'
+		return probeAnswer(held, writerGone: hungUp)
+	end 'pipeProbe'
 
 	// eventPipe makes a pipe whose ends do not wait (O_NONBLOCK) and close in a child that execs, into ends; a write to it
 	// once its reader closed it fails with EPIPE, since the runtime ignores SIGPIPE (ignoreBrokenPipes).
@@ -257,14 +291,15 @@ end 'eventTransfer'
 		return transferFailed
 	end 'transferThrough'
 
-	// pipeHolds is how many bytes the read end of a pipe holds that no read has taken (PeekNamedPipe's total), none once every writer
-	// has closed it and its reads have taken all it held, which the system says as a broken pipe.
-	function pipeHolds(handle Count) returns Count
+	// pipeProbe looks at the read end of a pipe without waiting, as Linux's does, by PeekNamedPipe's total: the bytes it holds that no
+	// read has taken, none with the pipe held while a process holds its write end, and a broken pipe once every writer has closed it
+	// and its reads have taken all it held. A pipe that holds bytes says nothing of its writers.
+	function pipeProbe(handle Count) returns Count
 		var held = 0 as Count
-		if dword(__Raw.callImport6("PeekNamedPipe", arg1: handle, arg2: 0, arg3: 0, arg4: 0, arg5: __Raw.addressOf(held), arg6: 0)) != 0 then return held and lowHalfMask
-		if dword(win32Error()) == errorBrokenPipe then return 0
+		if dword(__Raw.callImport6("PeekNamedPipe", arg1: handle, arg2: 0, arg3: 0, arg4: 0, arg5: __Raw.addressOf(held), arg6: 0)) != 0 then return probeAnswer(held and lowHalfMask, writerGone: false)
+		if dword(win32Error()) == errorBrokenPipe then return pipeEnded
 		panic("runtime: the system refused to say what a pipe holds")
-	end 'pipeHolds'
+	end 'pipeProbe'
 
 	// eventPipe makes a pipe of two overlapped ends, which no child inherits, into ends: a named pipe, the one Windows pipe
 	// that overlapped I/O works on, of a name of the process's and a serial, whose server end reads and whose client end

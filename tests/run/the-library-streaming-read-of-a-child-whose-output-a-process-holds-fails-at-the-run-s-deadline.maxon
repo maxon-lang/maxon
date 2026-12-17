@@ -1,0 +1,301 @@
+// The read loop of a streaming child (StreamingSubprocess.takeStdout and takeStderr, read line by line, each in a coroutine of its
+// own) gets the lines the child wrote and then parks past the child's exit while a process the child started holds the stream: the
+// exit ends no read. The caller waits for the exit and then ends the run as its deadline (endAtDeadline), which the holder outlives;
+// there a read of the held stream throws an error that says the stream it reads is held (outputHeld), for that stream alone: the other
+// stream reads to its end. A child whose error goes onto its output has one stream, which is the output, and the error names it. A
+// child that nothing holds reads to its end with no end of its run. The child is the system's shell, which starts the holder in the
+// background (the shell's own start, so that the holder holds the pipes the shell hands it, each redirected to the null device where
+// the holder is to leave it) and then this program as the child in the foreground; the holder and the child are this program run
+// again. Once the reads are over, the holder is released through a file and has ended within a bound.
+//
+// The error a read of a held stream throws is told by what its text says (it names the stream, and says it is held), since the
+// reader's own error type is the library's to choose.
+// native-only
+//> no holder: stdout out:one| then ended
+//> stdout held: exited 0, stdout ended at the exit false; stdout out:one| then held (names stdout true, names stderr false) and says held true; stderr err:one| then ended; holder released true
+//> stderr held: exited 0, stderr ended at the exit false; stdout out:one| then ended; stderr err:one| then held (names stdout false, names stderr true) and says held true; holder released true
+//> merged stderr held: exited 0, stdout ended at the exit false; stdout out:one|err:one| then held (names stdout true, names stderr false) and says held true; holder released true
+
+let ChildRole = "child"
+
+let HolderRole = "holder"
+
+let ChildStdout = "out:one\n"
+
+let ChildStderr = "err:one\n"
+
+let IdEnd = "\n"
+
+let HolderLifeMs = 120000
+
+let HolderStartMs = 30000
+
+let GraceMs = 3000
+
+let PollMs = 5
+
+// PauseMs is how long the caller waits after the child's exit before it looks at the held stream, which no wait makes end.
+let PauseMs = 200
+
+enum Holding
+	stdoutOnly
+	stderrOnly
+end 'Holding'
+
+function pathOf(spelling String) returns FilePath
+	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
+end 'pathOf'
+
+function idFile(marker String) returns FilePath
+	return pathOf("{marker}.id")
+end 'idFile'
+
+function releaseFile(marker String) returns FilePath
+	return pathOf("{marker}.release")
+end 'releaseFile'
+
+// ownIdentity is the identity of this process, opened by its own id, which no other process has.
+function ownIdentity() returns ProcessIdentity
+	let own = try Process.open(Process.id()) otherwise panic("this process could not be opened")
+	let identity = own.identity()
+	own.close()
+	return identity
+end 'ownIdentity'
+
+function removeFile(path FilePath)
+	if File.exists(path) then try File.delete(path.clone()) otherwise panic("{path.path} cannot be deleted")
+end 'removeFile'
+
+// holder says its identity, ended by a line end so that a reader never takes part of it, and then holds the pipes it was given until
+// it is released.
+function holder(marker String) returns ExitCode
+	try File.writeText(idFile(marker), content: "{ownIdentity()}{IdEnd}") otherwise panic("the holder cannot write its identity")
+	let begun = Clock.nowMs()
+	while not File.exists(releaseFile(marker)) and Clock.elapsedMs(begun) < HolderLifeMs 'held'
+		sleep(PollMs)
+	end 'held'
+	return 0
+end 'holder'
+
+// child writes a line to each of its streams and exits.
+function child() returns ExitCode
+	print(ChildStdout)
+	printError(ChildStderr)
+	return 0
+end 'child'
+
+// shellExecutable is the system's shell, which is the child of a run that has a holder.
+function shellExecutable() returns Executable
+	#if os(Windows)
+		return Executable.name("cmd.exe")
+	#else
+		return Executable.path(pathOf("/bin/sh"))
+	#endif
+end 'shellExecutable'
+
+// holderRedirects are the redirections of the holder's start that leave it the streams it is to hold and none of the others: its
+// input never.
+function holderRedirects(holding Holding) returns String
+	#if os(Windows)
+		let null = "nul"
+	#else
+		let null = "/dev/null"
+	#endif
+	return match holding 'holding'
+		stdoutOnly gives "2>{null} <{null}"
+		stderrOnly gives ">{null} <{null}"
+	end 'holding'
+end 'holderRedirects'
+
+// shellArguments are the arguments of the shell that start this program as the holder, in the background, and then this program as
+// the child, in the foreground. The shell of Windows reads a script that is staged beside the marker, since cmd takes the text of a
+// command line as it stands and not as the library quotes a token.
+function shellArguments(me FilePath, redirects String, marker String) returns StringArray
+	#if os(Windows)
+		let script = "{marker}.cmd"
+		try File.writeText(pathOf(script), content: "@echo off\r\nstart \"\" /b \"{me.path}\" {HolderRole} \"{marker}\" {redirects}\r\n\"{me.path}\" {ChildRole} \"{marker}\"\r\n") otherwise panic("the script {script} cannot be written")
+		return ["/d".clone(), "/c".clone(), script.clone()]
+	#else
+		return ["-c".clone(), "\"$0\" {HolderRole} \"$1\" {redirects} & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), marker.clone()]
+	#endif
+end 'shellArguments'
+
+function removeStaged(marker String)
+	removeFile(idFile(marker))
+	removeFile(releaseFile(marker))
+	#if os(Windows)
+		removeFile(pathOf("{marker}.cmd"))
+	#endif
+end 'removeStaged'
+
+function shown(bytes String) returns String
+	return bytes.replace("\n", with: "|")
+end 'shown'
+
+function endedWithinGrace(handle ProcessHandle) returns bool
+	let found = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the holder was not waited for")
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'endedWithinGrace'
+
+// endsWithinGrace says whether the holder of an identity has ended within the grace, and ends one that has not: an identity that no
+// process has is an ended one.
+function endsWithinGrace(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise (e) 'opened'
+		return match e 'error'
+			notFound gives true
+			notPermitted or
+			unsupported or
+			failed gives false
+		end 'error'
+	end 'opened'
+	let gone = endedWithinGrace(handle)
+	if not gone 'left'
+		try handle.kill() otherwise panic("the holder refused its kill")
+		_ = endedWithinGrace(handle)
+	end 'left'
+	handle.close()
+	return gone
+end 'endsWithinGrace'
+
+// released says whether the holder, once it has said who it is, ends within a bound after it is told to.
+function released(marker String) returns bool
+	let begun = Clock.nowMs()
+	var text = ""
+	while Clock.elapsedMs(begun) < HolderStartMs 'starting'
+		text = try File.readText(idFile(marker)) otherwise ""
+		if text.endsWith(IdEnd) then break
+		sleep(PollMs)
+	end 'starting'
+	try File.writeText(releaseFile(marker), content: "") otherwise panic("the release cannot be written")
+	if not text.endsWith(IdEnd) then return false
+	return endsWithinGrace(try ProcessIdentity.fromString(text.trim()) otherwise panic("the holder named no process identity: {text}"))
+end 'released'
+
+function markerOf(label String) returns String
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	return area.join("minimaxon-stream-held-{label}-{Process.id()}").path.clone()
+end 'markerOf'
+
+// readText reads a stream line by line, as far as it goes, and says what it gave: the lines, and then either its end or the error
+// that ended the read, told by whether its text names each stream.
+function readText(mutates reader ChildOutputReader) returns String
+	var lines = ""
+	while true 'reading'
+		let read = try reader.readLine() otherwise (e) 'failed'
+			let reason = e.displayReason()
+			return "{lines} then held (names stdout {reason.contains("stdout")}, names stderr {reason.contains("stderr")}) and says held {reason.contains("held")}"
+		end 'failed'
+		match consumes read 'read'
+			line(text) then lines = "{lines}{text}|"
+			ended then return "{lines} then ended"
+		end 'read'
+	end 'reading'
+	panic("the read loop of a stream ended without an end")
+end 'readText'
+
+function readAll(consumes reader ChildOutputReader) returns String
+	var owned = reader
+	return readText(owned)
+end 'readAll'
+
+function heldStream(holding Holding) returns StdioStream
+	return match holding 'holding'
+		stdoutOnly gives StdioStream.stdout
+		stderrOnly gives StdioStream.stderr
+	end 'holding'
+end 'heldStream'
+
+function streamName(which StdioStream) returns String
+	return match which 'which'
+		stdout gives "stdout"
+		stderr gives "stderr"
+	end 'which'
+end 'streamName'
+
+// endedAtDeadline waits for the child's exit, says whether the held stream had ended a pause after it, and then ends the run as its
+// deadline.
+function endedAtDeadline(mutates child StreamingSubprocess, held StdioStream) returns String
+	let code = try child.wait(WaitDeadline.within(HolderStartMs)) otherwise (e) 'unwaited'
+		panic("the child was not waited for: {e.displayReason()}")
+	end 'unwaited'
+	sleep(PauseMs)
+	let endedAtExit = child.streamHasEnded(held)
+	_ = child.endAtDeadline()
+	return "exited {code}, {streamName(held)} ended at the exit {endedAtExit}"
+end 'endedAtDeadline'
+
+// startedWithHolder starts the shell with the holder that holds the streams of holding, and this program as the child, and the error
+// of the child onto its output where onto says so.
+function startedWithHolder(me FilePath, marker String, holding Holding, onto bool) returns StreamingSubprocess
+	let errors = StreamingErrorOutput.ontoOutput if onto else StreamingErrorOutput.pipe
+	return try StreamingSubprocess.spawnTraceable(shellExecutable(), arguments: shellArguments(me, redirects: holderRedirects(holding), marker: marker), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.pipe, standardError: errors) otherwise (e) 'unstarted'
+		panic("the child did not start: {e.displayReason()}")
+	end 'unstarted'
+end 'startedWithHolder'
+
+function takenStdout(mutates child StreamingSubprocess) returns ChildOutputReader
+	return try child.takeStdout() otherwise panic("the output of the child could not be taken")
+end 'takenStdout'
+
+function takenStderr(mutates child StreamingSubprocess) returns ChildOutputReader
+	return try child.takeStderr() otherwise panic("the error of the child could not be taken")
+end 'takenStderr'
+
+// heldLine reads the streams of a child that a holder holds, each in a coroutine, ends the run as its deadline once the child has
+// exited, and says what each read gave.
+function heldLine(me FilePath, label String, holding Holding) returns String
+	let marker = markerOf(label.replace(" ", with: "-"))
+	removeStaged(marker)
+	var child = startedWithHolder(me, marker: marker, holding: holding, onto: false)
+	let outputRead = async readAll(takenStdout(child))
+	let errorRead = async readAll(takenStderr(child))
+	let deadline = endedAtDeadline(child, held: heldStream(holding))
+	let outputText = await outputRead
+	let errorText = await errorRead
+	child.release()
+	let ended = released(marker)
+	removeStaged(marker)
+	return "{label}: {deadline}; stdout {outputText}; stderr {errorText}; holder released {ended}"
+end 'heldLine'
+
+// mergedLine reads the output of a child whose error goes onto it, which a holder holds, in a coroutine, and ends the run as its
+// deadline once the child has exited.
+function mergedLine(me FilePath) returns String
+	let marker = markerOf("merged")
+	removeStaged(marker)
+	var child = startedWithHolder(me, marker: marker, holding: Holding.stdoutOnly, onto: true)
+	let outputRead = async readAll(takenStdout(child))
+	let deadline = endedAtDeadline(child, held: StdioStream.stdout)
+	let outputText = await outputRead
+	child.release()
+	let ended = released(marker)
+	removeStaged(marker)
+	return "merged stderr held: {deadline}; stdout {outputText}; holder released {ended}"
+end 'mergedLine'
+
+// noHolderLine reads the output of a child that nothing holds, with no wait for the child and no end of its run.
+function noHolderLine(me FilePath) returns String
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(me.clone()), arguments: [ChildRole.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none) otherwise (e) 'unstarted'
+		panic("the child did not start: {e.displayReason()}")
+	end 'unstarted'
+	var output = takenStdout(child)
+	let outputText = readText(output)
+	child.release()
+	return "no holder: stdout {outputText}"
+end 'noHolderLine'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	let marker = (try CommandLine.args().get(2) otherwise "").clone()
+	if mode == ChildRole then return child()
+	if mode == HolderRole then return holder(marker)
+	print("{noHolderLine(me)}\n")
+	print("{heldLine(me, label: "stdout held", holding: Holding.stdoutOnly)}\n")
+	print("{heldLine(me, label: "stderr held", holding: Holding.stderrOnly)}\n")
+	print("{mergedLine(me)}\n")
+	return 0
+end 'main'

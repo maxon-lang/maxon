@@ -1,11 +1,12 @@
-// The library's runChildFedAfterLine, run to the exit of its child (RunEndsWhen.childExits), sees that exit while a process the
-// child started goes on writing to the pipes it shares with the child, and ends that process. The child is the system's shell, which
+// The library's runChildFedAfterLine, run to the exit of its child with the end of the child's tree at its exit (endsTreeAtExit),
+// sees that exit while a process the child started goes on writing to the pipes it shares with the child, and ends that process, so
+// the output is not held. The child is the system's shell, which
 // starts a survivor in the background (the shell's own start, so that it is in the run's tree, which a start made by a Maxon child
 // would end with that child), this program run again, that writes without pause, and then this program run once more as the child,
 // which prints its anchor once the survivor has said it runs and, once it is fed its line, exits; the run reports the exit, ends the
 // survivor, and does so within a bound that the survivor's own life, ninety seconds, is far above.
 // native-only
-//> ending exited 0, survivors ended, survivor gone true, prompt true
+//> ending exited 0, tree ended at the exit, survivor gone true, prompt true
 
 let ChildRole = "chatty-child"
 
@@ -113,14 +114,6 @@ function runChild(marker String) returns ExitCode
 	return 0
 end 'runChild'
 
-function treeEnded(tree TreeEnd) returns bool
-	return match tree 'tree'
-		ended gives true
-		survived or
-		unconfirmed gives false
-	end 'tree'
-end 'treeEnded'
-
 function endingText(ending ChildEnd) returns String
 	return match ending 'ending'
 		exited(code) gives "exited {code}"
@@ -130,12 +123,13 @@ function endingText(ending ChildEnd) returns String
 	end 'ending'
 end 'endingText'
 
-function survivorsEnded(survivors SurvivorEnd) returns bool
-	return match survivors 'survivors'
-		noneHeld gives false
-		ended(tree) gives treeEnded(tree)
-	end 'survivors'
-end 'survivorsEnded'
+function treeEndedAtExit(atExit ExitTreeEnd) returns bool
+	return match atExit 'atExit'
+		ended gives true
+		notAsked or
+		notEnded gives false
+	end 'atExit'
+end 'treeEndedAtExit'
 
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
@@ -146,16 +140,17 @@ function main() returns ExitCode
 	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
 	let staged = area.join("minimaxon-fed-chatty-{Process.id()}").path.clone()
 	removeStaged(staged)
-	let outcome = try runChildFedAfterLine(shellExecutable(), argv: shellArguments(me, marker: staged), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: DeadlineMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine) otherwise (e) 'failed'
+	let outcome = try runChildFedAfterLine(shellExecutable(), argv: shellArguments(me, marker: staged), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: DeadlineMs, anchor: AnchorLine, feed: FeedLine, endsTreeAtExit: true) otherwise (e) 'failed'
 		print("the run threw: {e.displayReason()}\n")
 		return 1
 	end 'failed'
 	let report = match consumes outcome 'outcome'
 		ran(r) gives r
 		outputBroken(_, _, r) gives r
+		outputHeld(streams, _) panic("the output was held: {streams.heldReason()}")
 	end 'outcome'
 	removeStaged(staged)
-	let ended = "survivors ended" if survivorsEnded(report.survivors) else "survivors not ended"
+	let ended = "tree ended at the exit" if treeEndedAtExit(report.exitTreeEnd) else "tree not ended at the exit"
 	print("ending {endingText(report.ending)}, {ended}, survivor gone {endsWithinGrace(survivorIdentityIn(report.stdout))}, prompt {report.elapsedMs < PromptBoundMs}\n")
 	return 0
 end 'main'

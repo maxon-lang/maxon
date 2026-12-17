@@ -492,6 +492,8 @@ child prints `"abc".hash()`; three 32-bit hashes that all agree are a chance of 
 would otherwise hand every child the one seed. Not on `wasm32-wasi`, where the subprocess band is refused at
 compile time (`subprocess-unsupported.md`).
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function child() returns ExitCode
 	print("{"abc".hash()}\n")
 	return 0
@@ -500,7 +502,7 @@ end 'child'
 function spawnChild(me FilePath) returns MxCollectedOutput
 	var argv = StringArray.create(0)
 	argv.push("child")
-	var config = Configuration.create(Executable.path(me.clone()))
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": ""])
 	return try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")

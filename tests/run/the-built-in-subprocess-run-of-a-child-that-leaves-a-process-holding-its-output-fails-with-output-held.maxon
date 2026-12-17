@@ -1,0 +1,68 @@
+// The built-in Subprocess.run, over a child that exits while a process it started holds its output open, waits for that
+// output to end until its deadline, which the holder outlives, and there throws SubprocessError.outputHeld, which the program tells
+// from timeout and ioFailed: it carries no payload, as timeout carries none. A child that leaves no holder is no error. The holder is a
+// process of the child's own tree, so the program ends its descendants before it returns.
+// native-only
+//> no holder: ran
+//> holder: held
+//> held at the deadline: true
+
+let HolderLifeSeconds = 120
+
+// RunDeadlineMs is the deadline at which the held run ends: far past the child's exit, and far short of the holder's life.
+let RunDeadlineMs = 3000
+
+#if os(Windows)
+	function holderArguments() returns StringArray
+		return ["/c".clone(), "start /b ping -n {HolderLifeSeconds} 127.0.0.1 > nul & exit 0".clone()]
+	end 'holderArguments'
+
+	function quietArguments() returns StringArray
+		return ["/c".clone(), "exit 0".clone()]
+	end 'quietArguments'
+
+	function shellExecutable() returns Executable
+		return Executable.name("cmd.exe")
+	end 'shellExecutable'
+#else
+	function holderArguments() returns StringArray
+		return ["-c".clone(), "sleep {HolderLifeSeconds} & exit 0".clone()]
+	end 'holderArguments'
+
+	function quietArguments() returns StringArray
+		return ["-c".clone(), "exit 0".clone()]
+	end 'quietArguments'
+
+	function shellExecutable() returns Executable
+		return Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
+	end 'shellExecutable'
+#endif
+
+// outcomeOf says how a run of the shell with the arguments ended, telling a held output from every other failure.
+function outcomeOf(arguments StringArray) returns String
+	let out = try Subprocess.run(shellExecutable(), arguments: arguments, deadline: RunDeadlineMs) otherwise (e) 'failed'
+		return match e 'error'
+			outputHeld gives "held"
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			timeout or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost gives "failed: {e.name}"
+		end 'error'
+	end 'failed'
+	return "ran" if out.succeeded() else "exited with a failure"
+end 'outcomeOf'
+
+function main() returns ExitCode
+	print("no holder: {outcomeOf(quietArguments())}\n")
+	let begun = Clock.nowMs()
+	print("holder: {outcomeOf(holderArguments())}\n")
+	let atDeadline = Clock.elapsedMs(begun) >= RunDeadlineMs
+	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
+	print("held at the deadline: {atDeadline}\n")
+	return 0
+end 'main'

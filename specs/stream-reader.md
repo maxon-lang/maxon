@@ -419,6 +419,7 @@ function main() returns ExitCode
 			said or
 			silent then continue
 			closed then streamsClosed = try streamsClosed + 1 otherwise panic("out of range")
+			held then panic("a stream was held with no end of the run")
 			broke(_, reason) then panic("a stream of the child broke: {reason}")
 			exhausted then panic("the grandchild did not hold the child's output open")
 		end 'event'
@@ -496,10 +497,11 @@ function main() returns ExitCode
 		filled = filled + 1
 	end 'fill'
 	let exe = Executable.path(try Process.executablePath() otherwise return 2)
-	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: 200, tailCapMs: 1000, anchor: "ready", feed: builder) otherwise return 3
+	let outcome = try runChildFedAfterLine(exe, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: 20000, anchor: "ready", feed: builder) otherwise return 3
 	match outcome 'outcome'
 		ran(report) then print(report.stdout)
 		outputBroken(_, reason, _) then print("output broke: {reason}\n")
+		outputHeld(streams, _) then print("output held: {streams.heldReason()}\n")
 	end 'outcome'
 	return 0
 end 'main'
@@ -515,10 +517,10 @@ ready
 <!-- test: a-tail-reads-the-output-that-is-left-when-the-stdin-watch-finishes-first -->
 <!-- tier: stdlib/system/subprocess -->
 A feed the child never reads leaves the owner watching for the pipe to become writable. The watch finishes
-long before the child, which exits without reading, writes its last line. The tail that follows must keep
-reading until both streams end, so the line arrives and the tail reports `drained`: a finished watch is not a
-quiet stream. The streams end when the child closes its pipes, which is before the child has ended, and the
-tail releases the child without waiting for it, so the case waits through a handle of the child until the child has ended.
+long before the child, which exits without reading, writes its last line. The `drainAndRelease` that follows must keep
+reading until both streams end, so the line arrives and no stream is held: a finished watch is not a quiet stream. The
+streams end at their pipes' end, which the child's exit makes since no other process holds them, and the drain releases the
+child, so the case waits through a handle of the child until the child has ended.
 ```maxon
 let ChildEndsWithinMs = 30000
 
@@ -547,15 +549,15 @@ function main() returns ExitCode
 	var feed = StdinFeed.afterLine("anchor", line: builder)
 	feed.offer(PumpEvent.said(StdioStream.stdout, text: "anchor"), child: child, pump: pump)
 	var capture = StreamCapture.create()
-	let tail = PumpTail.begin(2000, capMs: 10000).drainAndRelease(pump, child: child, into: capture)
+	pump.drainAndRelease(child, into: capture)
 	_ = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child {pid} failed")
 	handle.close()
-	print("{tail.name} {capture.stdout}")
+	print("held {capture.heldStreams.isSome()} {capture.stdout}")
 	return 0
 end 'main'
 ```
 ```stdout
-drained late
+held false late
 ```
 ```exitcode
 0
@@ -685,6 +687,7 @@ function main() returns ExitCode
 			closed or
 			silent then continue
 			broke(_, reason) then panic("a stream of the child broke: {reason}")
+			held then panic("a process other than the child held its output")
 			exhausted then pumping = false
 		end 'event'
 	end 'pumping'
@@ -728,6 +731,7 @@ function main() returns ExitCode
 			closed or
 			silent then continue
 			broke(_, reason) then panic("a stream of the child broke: {reason}")
+			held then panic("a process other than the child held its output")
 			exhausted then pumping = false
 		end 'event'
 	end 'pumping'
@@ -879,7 +883,8 @@ function failure(error StreamError) returns String
 		secure(reason) gives "secure({describe(reason)})"
 		failed(reason) gives "failed({reason})"
 		timedOut or
-		closed gives error.name
+		closed or
+		outputHeld gives error.name
 	end 'error'
 end 'failure'
 

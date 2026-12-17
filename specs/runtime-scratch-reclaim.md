@@ -162,6 +162,8 @@ the traffic (`total` grew by at least one region per round) and must have it all
 less than one region per round, so a single region kept per spawn fails the door). Each door reports
 its three facts on a line of its own.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let Rounds = 16
 
 enum Door
@@ -191,17 +193,17 @@ function exitZero() returns StringArray
 end 'exitZero'
 
 function childRuns() returns bool
-	let result = try MxSubprocess.run(shell(), arguments: exitZero()) otherwise return false
+	let result = try MxSubprocess.run(shell(), arguments: exitZero(), deadline: childRunDeadlineMs) otherwise return false
 	return result.exitCode() == 0
 end 'childRuns'
 
 function executableMissing() returns bool
-	_ = try MxSubprocess.run(Executable.path(Directory.currentPath().join("maxon-spec-no-such-executable-xyzzy")), arguments: StringArray.create(0)) otherwise return true
+	_ = try MxSubprocess.run(Executable.path(Directory.currentPath().join("maxon-spec-no-such-executable-xyzzy")), arguments: StringArray.create(0), deadline: childRunDeadlineMs) otherwise return true
 	return false
 end 'executableMissing'
 
 function workingDirectoryMissing() returns bool
-	_ = try MxSubprocess.run(shell(), arguments: exitZero(), workingDirectory: WorkingDirectory.at(Directory.currentPath().join("maxon-spec-no-such-working-directory-xyzzy"))) otherwise return true
+	_ = try MxSubprocess.run(shell(), arguments: exitZero(), deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(Directory.currentPath().join("maxon-spec-no-such-working-directory-xyzzy"))) otherwise return true
 	return false
 end 'workingDirectoryMissing'
 

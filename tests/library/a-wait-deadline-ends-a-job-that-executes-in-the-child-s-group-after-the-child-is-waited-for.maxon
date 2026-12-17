@@ -1,27 +1,32 @@
-// A deadline of a run's wait ends a process of the child's group that executed after the child had ended and been waited for. The
-// child, a shell, starts a job in its group and says the job's id; the job waits until the shell's id is gone (kill -0 finds a
-// zombie, so only once the run's wait has reaped the shell) and then executes a sleeper, which holds the shell's output, so the run
-// waits on until its deadline. On macOS the tree is the group of the run's anchor, which the shell was started into and which the
-// anchor holds once the wait has reaped the shell: the sleeper is of it as a member of that group.
+// A deadline of a run's wait that comes after the child's exit ends a process of the child's group that holds the child's output.
+// The child, a shell, starts a job in its group, says the job's id and exits; the job waits until the shell's id is gone (kill -0
+// finds a zombie) and then executes a sleeper. On macOS the run's wait reaps the shell at its exit, so the job executes the sleeper,
+// which is of the group of the run's anchor, the tree there; on Linux the run's reaper keeps the shell a zombie until the run is let
+// go, so the job goes on waiting. Either way the job holds the shell's output past the exit, so the run waits for that output until
+// its deadline, where it fails with outputHeld, which carries what the shell wrote, and ends the tree, the job with it.
 // native-only
 // unsupported-targets: x64-windows
-//> the deadline ended the tree: kind=2
+//> the deadline ended the run with its output held: true
 //> the shell said the job: true
 //> the job has ended: true
 
 let identifyMode = "identify"
 
-let deadlineMilliseconds = 1000
+let deadlineMilliseconds = 1000 as WaitDeadlineMs
 
 // The wait that a job left running is given once this program has killed it.
-let endsWithinMs = 5000 as Count
+let endsWithinMs = 5000 as WaitDeadlineMs
 
-// kindOf is the kind of a deadline's end: 2 for timedOut, 3 for treeNotEnded, 0 for any other failure.
-function kindOf(e MxSubprocessError) returns Count
-	if e.timedOut() then return 2
-	if e.deadlineFired() then return 3
-	return 0
-end 'kindOf'
+// reportHeld says that the deadline ended the run with its output held, and of the job that the shell said in that output.
+function reportHeld(output String)
+	print("the deadline ended the run with its output held: true\n")
+	let job = try ProcessIdentity.fromString(output.trim()) otherwise 'unsaid'
+		print("the shell said the job: false\n")
+		return
+	end 'unsaid'
+	print("the shell said the job: true\n")
+	print("the job has ended: {endedOrLeft(job)}\n")
+end 'reportHeld'
 
 // The shell starts the job and runs this program again, which says the identity of the job while the shell, the job's parent, is
 // alive and holds it.
@@ -64,28 +69,22 @@ function main() returns ExitCode
 	arguments.push(own.path.clone())
 	let shell = try FilePath.from("/bin/sh") otherwise return 1
 	try 'run'
-		_ = MxSubprocess.run(Executable.path(shell), arguments: arguments, deadline: MxWaitDeadline.within(deadlineMilliseconds))
+		_ = MxSubprocess.run(Executable.path(shell), arguments: arguments, deadline: deadlineMilliseconds)
 		print("the run ended before its deadline\n")
 		return 1
 	end 'run' otherwise (e) 'ended'
-		let output = match e 'kind'
-			timeout(_, out, _) gives out.clone()
-			treeNotEnded(_, out, _, _) gives out.clone()
+		match e 'kind'
+			outputHeld(_, _, output, _, _) then reportHeld(output)
+			timeout or
+			treeNotEnded or
 			executableNotFound or
 			spawnFailed or
 			busy or
 			ioFailed or
 			detachRefused or
 			inputTooLarge or
-			statusLost gives ""
+			statusLost then print("the deadline ended the run with its output held: false ({e.displayReason()})\n")
 		end 'kind'
-		print("the deadline ended the tree: kind={kindOf(e)}\n")
-		let job = try ProcessIdentity.fromString(output.trim()) otherwise 'unsaid'
-			print("the shell said the job: false\n")
-			return 0
-		end 'unsaid'
-		print("the shell said the job: true\n")
-		print("the job has ended: {endedOrLeft(job)}\n")
 	end 'ended'
 	return 0
 end 'main'

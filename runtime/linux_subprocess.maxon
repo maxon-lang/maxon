@@ -3,7 +3,7 @@
 // child out of clone, pipe2, dup3 and execve. The child runs in the run's memory, on its stack, while the run's thread waits in the
 // clone until the child has executed or exited (CLONE_VM | CLONE_VFORK, as glibc's posix_spawn and Go's forkExec make a child), so a
 // start copies no page tables and costs the same however large the run's process is; what the child may do in that time is
-// execChild's. The clone holds the fork lock (linux.maxon), so that the child never gets a copy of a file that a write has open, and
+// execChild's. The clone is made under the fork lock that the run's start holds (openRunStreams), so that the child never gets a copy of a file that a write has open, and
 // the child first closes its copy of each file open for writing through an open file (the writers' list), so that it never holds one
 // that a run of that file then fails on as busy. The status pipe, closed on exec, tells the run whether the execve failed and with
 // what errno: a child that executed closes it unwritten.
@@ -125,11 +125,8 @@
 			imageVector = fieldAt(arguments, offset: wordBytes)
 		end 'reaper'
 		prepareClone(run)
-		let lock = forkLock()
 		enterBlocking()
-		holdForkAlone(lock)
-		let pid = cloneExec(run, path: image, vector: imageVector, directory: directory, envp: envp, writers: lock, kept: noKeptSignals)
-		releaseForkAlone(lock)
+		let pid = cloneExec(run, path: image, vector: imageVector, directory: directory, envp: envp, writers: forkLock(), kept: noKeptSignals)
 		exitBlocking()
 		closeFd(pipeFd(status, writeEnd: true))
 		if not detached then releaseReaperArguments(run)
@@ -288,7 +285,7 @@
 	end 'reapClone'
 
 	// cloneExec clones the process as vfork does, with every signal blocked, and has the child execute (execChild); it gives the
-	// child's pid or -errno once the child has executed or exited. The caller holds what orders the clone (launchChild's fork lock).
+	// child's pid or -errno once the child has executed or exited. The caller holds what orders the clone (the fork lock of the run's start).
 	// The caller keeps the signals of the set kept blocked from the clone on, with no moment between in which one could come, and
 	// the child executes with the mask the caller had before.
 	function cloneExec(run Count, path Count, vector Count, directory Count, envp Count, writers Count, kept Count) returns Count

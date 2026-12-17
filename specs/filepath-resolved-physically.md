@@ -26,6 +26,8 @@ A link, a link whose target runs through another link, and a `..` taken after a 
 physical file. The directory holding the case is resolved first, so a working directory that is itself reached
 through a link does not matter.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let base = (FilePath from "resolved-physically-links").resolve(Directory.currentPath())
 	let inner = base.join("real").join("inner")
@@ -35,7 +37,7 @@ function main() returns ExitCode
 	try File.writeText(inner.join("f.txt"), content: "x") otherwise return 2
 	let shell = try FilePath.from("/bin/sh") otherwise return 3
 	let script = "cd '{base.path}' && rm -f link nested && ln -s real link && ln -s link/inner nested"
-	let made = try MxSubprocess.run(Executable.path(shell.clone()), arguments: ["-c", script]) otherwise return 4
+	let made = try MxSubprocess.run(Executable.path(shell.clone()), arguments: ["-c", script], deadline: childRunDeadlineMs) otherwise return 4
 	if not made.succeeded() 'noLinks'
 		return 5
 	end 'noLinks'
@@ -49,7 +51,7 @@ function main() returns ExitCode
 	print("{viaNested.equals(file)}\n")
 	print("{viaDotDot.equals(file)}\n")
 	print("{aLinkItself.equals(root.join("real"))}\n")
-	let cleaned = try MxSubprocess.run(Executable.path(shell), arguments: ["-c", "rm -rf '{base.path}'"]) otherwise return 11
+	let cleaned = try MxSubprocess.run(Executable.path(shell), arguments: ["-c", "rm -rf '{base.path}'"], deadline: childRunDeadlineMs) otherwise return 11
 	if not cleaned.succeeded() 'notCleaned'
 		return 12
 	end 'notCleaned'
@@ -71,6 +73,8 @@ true
 A Windows directory junction, and a file reached through one, resolve to the one physical file, spelled with
 a drive letter and no `\\?\` prefix. The junction is made with `mklink /J`, which needs no elevation.
 ```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 function main() returns ExitCode
 	let base = (FilePath from "resolved-physically-junction").resolve(Directory.currentPath())
 	let inner = base.join("real").join("inner")
@@ -82,7 +86,7 @@ function main() returns ExitCode
 	if Directory.exists(link) 'stale'
 		try Directory.delete(link) otherwise return 3
 	end 'stale'
-	let made = try MxSubprocess.run(Executable.name("cmd"), arguments: ["/c", "mklink", "/J", "{link.path}", "{base.join("real").path}"]) otherwise (e) 'notRun'
+	let made = try MxSubprocess.run(Executable.name("cmd"), arguments: ["/c", "mklink", "/J", "{link.path}", "{base.join("real").path}"], deadline: childRunDeadlineMs) otherwise (e) 'notRun'
 		print("mklink was not run: {e.displayReason()}\n")
 		return 4
 	end 'notRun'

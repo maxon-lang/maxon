@@ -12,6 +12,8 @@
 //> first: accepted, s_client exit=0 heard=true
 //> second: accepted, s_client exit=0 heard=true
 
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
 let probeTimeoutMs = 4000
 
 let coldStartTimeoutMs = 20000
@@ -61,7 +63,7 @@ function actAsOpenssl(given StringArray) returns ExitCode
 		try File.writeText(pathOf(coldMarker), content: "started\n") otherwise panic("could not write the marker")
 		sleep(coldStartDelayMs)
 	end 'cold'
-	var configuration = Configuration.create(Executable.name("openssl"))
+	var configuration = Configuration.create(Executable.name("openssl"), deadline: childRunDeadlineMs)
 	var arguments = StringArray.create(0)
 	for i in 1 upto given.count() 'eachArgument'
 		arguments.push(given.get(i).clone())
@@ -92,10 +94,9 @@ function exchange(label String, directory String, timeoutMs WaitDeadlineMs) retu
 	let port = listener.port()
 	let peer = async serveOnce(listener)
 	let program = try Process.executablePath() otherwise panic("no executable path")
-	var configuration = Configuration.create(Executable.path(program))
+	var configuration = Configuration.create(Executable.path(program), deadline: timeoutMs)
 	configuration.arguments = ["s_client", "-connect", "127.0.0.1:{port}", "-servername", "example.com", "-CAfile", "{directory}/root.pem", "-verify_return_error", "-verify_hostname", "example.com", "-attime", "{verificationTime}", "-ign_eof", "-tls1_3"]
 	configuration.standardInput = InputSource.none
-	configuration.deadline = MxWaitDeadline.within(timeoutMs)
 	let result = try configuration.run() otherwise (error) 'failed'
 		let unserved = await peer
 		listener.close()
