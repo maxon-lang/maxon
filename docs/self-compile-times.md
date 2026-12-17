@@ -994,6 +994,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | bf92115d | An attached run's process tree ends with the program that started it, however that program dies, on every host | 275507 | 4854 | 4887 | 4831 | 12434468 | 1125.7 | 1172.0 | eric-pc x64-windows |  | 3099 | 81562 | 1.8 | 1.4 | 1.9 |
 | 2026-12-16 | 0b5d26dc | The build cache keeps each compiler's entries apart and drops a superseded compiler's | 275773 | 4177 | 4151 | 4174 | 12445732 | 1127.1 | 1175.3 | desky x64-windows |  | 2381 | 81562 | 2.6 | 2.8 | 0.3 |
 | 2026-12-16 | 23ab2b2f | An end at a program's exit names none of its own runs' members on Windows either, and the cases that expected an attached run's tree to outlive its program state what bf92115d allows | 275773 | 5515 | 5539 | 5486 | 12446692 | 1128.2 | 1176.1 | eric-pc x64-windows | busy machine | 2972 | 81600 | 1.1 | 9.2 | 1.6 |
+| 2026-12-16 | bccf74d0 | A Windows child is created suspended inside the program's own job and joins its run's jobs before it runs, so a packaged program starts again; an armed end's orphan case is restated for detaches that outlive their run | 275773 | 5312 | 5235 | 7097 | 12447204 | 1122.4 | 1171.7 | eric-pc x64-windows | busy machine | 2971 | 81623 | 53.6 | 19.5 | 1.8 |
 
 ## Growth with the size of a program
 
@@ -1145,6 +1146,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | bf92115d | eric-pc x64-windows | 6 | 64382278 | 10335.3 | 10515 | 1115.4 | 1.999 | 2.11 | 1.84 | — | 167592038 | 2.015 |
 | 2026-12-16 | 0b5d26dc | desky x64-windows | 6 | 64384085 | 10345.9 | 8593 | 1119.3 | 1.999 | 2.36 | 1.92 | — | 167594207 | 2.015 |
 | 2026-12-16 | 23ab2b2f | eric-pc x64-windows | 6 | 64391959 | 10335.6 | 11640 | 1114.9 | 1.999 | 2.09 | 1.86 | — | 167592042 | 2.015 |
+| 2026-12-16 | bccf74d0 | eric-pc x64-windows | 6 | 64393299 | 10336.1 | 10953 | 1114.4 | 1.999 | 2.30 | 1.87 | — | 167592040 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
