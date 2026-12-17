@@ -905,3 +905,1128 @@ end 'main'
 ```maxoncstderr
 error E3926: specs/lazy-static/error.a-function-returns-no-borrow-of-an-element-of-an-array-constant.maxon:18:13: 'firstRec' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
 ```
+
+### What a constant of each holding form is read as
+
+<!-- test: a-constant-of-an-array-of-empty-options-of-an-array-binds-each-element -->
+An array constant whose elements are an Option of an array, one of them its empty case: the null form's empty case is the word 0 in the data, and each element is bound by the loop.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias MaybeNums = Option with Nums
+
+type K
+	static let arr2 = [MaybeNums.none, MaybeNums.some([5])]
+end 'K'
+
+function main() returns ExitCode
+	for x in K.arr2 'a2'
+		match x 'x'
+			some(s) then print("{s.count()} ")
+			none then print("- ")
+		end 'x'
+	end 'a2'
+	print("\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+- 1 
+```
+
+<!-- test: a-constant-of-an-array-of-empty-options-of-a-record-held-in-place-binds-each-element -->
+An array constant of an Option of a record held in place, one of them its empty case, which the data holds as the word 0.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+type P
+	export var x as Num
+	export var y as Num
+	static let origin = P{x: 1, y: 2}
+end 'P'
+
+typealias MaybeP = Option with P
+
+type K
+	static let mps = [MaybeP.none, MaybeP.some(P.origin)]
+end 'K'
+
+function main() returns ExitCode
+	for mp in K.mps 'mp'
+		match mp 'm'
+			some(p) then print("{p.x}{p.y}\n")
+			none then print("none\n")
+		end 'm'
+	end 'mp'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+none
+12
+```
+
+<!-- test: a-record-constant-with-an-empty-option-field-copies-and-lends-it -->
+A record constant laid out in the data whose field is an Option of an array left empty: a copy of the field, an argument and a match read the word 0 the data holds.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias MaybeNums = Option with Nums
+
+type Rec
+	export var n as Num
+	export var more as MaybeNums
+	static let one = Rec{n: 5, more: MaybeNums.none}
+end 'Rec'
+
+function has(m MaybeNums) returns bool
+	return m.isSome()
+end 'has'
+
+function main() returns ExitCode
+	let r = Rec.one
+	let m = r.more.clone()
+	var v = Rec.one.more.clone()
+	print("{v.isSome()} {m.isSome()} {has(r.more)} {has(Rec.one.more)}\n")
+	match r.more 'x'
+		some(xs) then print("{xs.count()}\n")
+		none then print("none\n")
+	end 'x'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+false false false false
+none
+```
+
+<!-- test: constants-of-unions-in-every-holding-form-read-in-lets-and-loops -->
+Constants of unions held in no box (a niche, the String niche, a payload's word, the null form) and in a box, alone and in arrays, bound to lets and read by loops.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Small = int(0 to 100)
+
+typealias Nums = Array with Num
+
+typealias Strs = Array with String
+
+typealias MaybeText = Option with String
+
+typealias MaybeNums = Option with Nums
+
+typealias MaybeSmall = Option with Small
+
+typealias MaybeNum = Option with Num
+
+typealias MaybeBool = Option with bool
+
+typealias MaybeMaybeText = Option with MaybeText
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+typealias MaybeColor = Option with Color
+
+type Inner
+	export var k as Num
+	export var label = "inner"
+	static function make(k Num) returns Inner
+		return Inner{k: k}
+	end 'make'
+	static let two = Inner{k: 2, label: "two"}
+end 'Inner'
+
+typealias MaybeInner = Option with Inner
+
+typealias Inners = Array with Inner
+
+union Shape
+	circle(r Num)
+	square(s Num)
+	dot
+end 'Shape'
+
+union Flag
+	on
+	off
+end 'Flag'
+
+type K
+	static let t1 = MaybeText.none
+	static let t2 = MaybeText.some("abc")
+	static let n1 = MaybeNums.none
+	static let n2 = MaybeNums.some([1, 2, 3])
+	static let s1 = MaybeSmall.none
+	static let s2 = MaybeSmall.some(7)
+	static let w1 = MaybeNum.none
+	static let w2 = MaybeNum.some(9)
+	static let b1 = MaybeBool.none
+	static let b2 = MaybeBool.some(true)
+	static let mm1 = MaybeMaybeText.none
+	static let mm2 = MaybeMaybeText.some(MaybeText.none)
+	static let mm3 = MaybeMaybeText.some(MaybeText.some("deep"))
+	static let c1 = MaybeColor.none
+	static let c2 = MaybeColor.some(Color.blue)
+	static let i1 = MaybeInner.none
+	static let i2 = MaybeInner.some(Inner.two)
+	static let i3 = MaybeInner.some(Inner.make(6))
+	static let sh1 = Shape.dot
+	static let sh2 = Shape.circle(3)
+	static let f1 = Flag.on
+	static let arr1 = [MaybeText.none, MaybeText.some("x")]
+	static let arr2 = [MaybeNums.some([5])]
+	static let arr3 = [Shape.dot, Shape.square(2)]
+	static let arr4 = [MaybeInner.some(Inner.make(8))]
+	static let arr5 = [Inner.make(1), Inner.two]
+	static let ref1 = K.t2
+	static let ref2 = [K.i3, K.i2]
+end 'K'
+
+function showText(m MaybeText) returns String
+	return match m 'm'
+		some(s) gives s.clone()
+		none gives "-"
+	end 'm'
+end 'showText'
+
+function showNums(m MaybeNums) returns String
+	return match m 'm'
+		some(s) gives "{s.count()}"
+		none gives "-"
+	end 'm'
+end 'showNums'
+
+function showInner(m MaybeInner) returns String
+	return match m 'm'
+		some(s) gives "{s.k}{s.label}"
+		none gives "-"
+	end 'm'
+end 'showInner'
+
+function showShape(s Shape) returns String
+	return match s 's'
+		circle(r) gives "c{r}"
+		square(r) gives "s{r}"
+		dot gives "d"
+	end 's'
+end 'showShape'
+
+function main() returns ExitCode
+	let a = K.t1
+	let b = K.t2
+	let c = K.n1
+	let d = K.n2
+	print("{showText(a)} {showText(b)} {showNums(c)} {showNums(d)}\n")
+	let e = K.s1
+	let f = K.s2
+	let g = K.w1
+	let h = K.w2
+	let i = K.b1
+	let j = K.b2
+	print("{e.isSome()} {f.isSome()} {g.isSome()} {h.isSome()} {i.isSome()} {j.isSome()}\n")
+	let k = K.mm1
+	let l = K.mm2
+	let m = K.mm3
+	match m 'm'
+		some(inner) then print("mm3 {showText(inner)}\n")
+		none then print("mm3 none\n")
+	end 'm'
+	print("{k.isSome()} {l.isSome()}\n")
+	let n = K.c1
+	let o = K.c2
+	print("{n.isSome()} {o.isSome()}\n")
+	let p = K.i1
+	let q = K.i2
+	let r = K.i3
+	print("{showInner(p)} {showInner(q)} {showInner(r)}\n")
+	let s = K.sh1
+	let t = K.sh2
+	print("{showShape(s)} {showShape(t)}\n")
+	let u = K.f1
+	match u 'u'
+		on then print("on\n")
+		off then print("off\n")
+	end 'u'
+	for x in K.arr1 'a1'
+		print("{showText(x)} ")
+	end 'a1'
+	for x in K.arr2 'a2'
+		print("{showNums(x)} ")
+	end 'a2'
+	for x in K.arr3 'a3'
+		print("{showShape(x)} ")
+	end 'a3'
+	for x in K.arr4 'a4'
+		print("{showInner(x)} ")
+	end 'a4'
+	for x in K.arr5 'a5'
+		print("{x.k}{x.label} ")
+	end 'a5'
+	print("\n{showText(K.ref1)}\n")
+	for x in K.ref2 'r2'
+		print("{showInner(x)} ")
+	end 'r2'
+	print("\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+- abc - 3
+false true false true false true
+mm3 deep
+false true
+false true
+- 2two 6inner
+d c3
+on
+- x 1 d s2 8inner 1inner 2two 
+abc
+6inner 2two 
+```
+
+<!-- test: a-factory-constant-built-where-it-is-read-in-every-position -->
+A literal factory whose body interpolates is assumed by the checker and built where it is read by lowering: each position that reads it owns or keeps what it reads.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Strs = Array with String
+
+type Rec
+	export var n as Num
+	export var tag as String
+	static function make(n Num) returns Rec
+		return Rec{n: n, tag: "n{n}"}
+	end 'make'
+	static let one = Rec.make(5)
+	static let all = [Rec.make(1), Rec.make(2)]
+end 'Rec'
+
+type Holder
+	export var r as Rec
+	export var rs as Array with Rec
+	static function make(r Rec, rs Array with Rec) returns Holder
+		return Holder{r: r.clone(), rs: rs.clone()}
+	end 'make'
+end 'Holder'
+
+function churn()
+	var scratch = Nums from [999, 888, 777, 666]
+	scratch.push(555)
+	var t = Strs.create(0)
+	t.push("x{1}")
+	t.push("y{2}")
+end 'churn'
+
+function byLet(r Rec) returns Num
+	churn()
+	return r.n
+end 'byLet'
+
+function byConsumes(consumes r Rec) returns Num
+	churn()
+	return r.n
+end 'byConsumes'
+
+function byMutates(mutates r Rec) returns Num
+	churn()
+	r.n = try r.n + 100 otherwise 0
+	return r.n
+end 'byMutates'
+
+function giveOne() returns Rec
+	return Rec.one
+end 'giveOne'
+
+function giveFirst() returns Rec
+	return (try Rec.all.get(0) otherwise panic("empty")).clone()
+end 'giveFirst'
+
+function main() returns ExitCode
+	let a = Rec.one
+	churn()
+	var b = Rec.one
+	churn()
+	b.n = 50
+	var c = try Rec.all.get(1) otherwise panic("1")
+	churn()
+	let d = try Rec.all.get(0) otherwise panic("0")
+	churn()
+	var h = Holder.make(Rec.one, rs: Rec.all)
+	churn()
+	h.r = Rec.one
+	h.rs = Rec.all
+	churn()
+	let e = byLet(Rec.one)
+	let f = byConsumes(Rec.one)
+	var g = Rec.one
+	let gg = byMutates(g)
+	let i = giveOne()
+	let j = giveFirst()
+	churn()
+	var total = 0 as Num
+	for x in Rec.all 'each'
+		churn()
+		total = try total + x.n otherwise 0
+	end 'each'
+	let fallback = Rec.make(9)
+	let k = try Rec.all.get(5) otherwise fallback
+	let m = try Rec.all.get(1) otherwise fallback
+	churn()
+	let same = Rec.one.n == a.n
+	print("{a.n}{a.tag} {b.n}{b.tag} {c.n}{c.tag} {d.n}{d.tag} {h.r.tag} {h.rs.count()} {e} {f} {gg} {i.tag} {j.tag} {total} {k.tag} {m.tag} {same} {Rec.one.tag} {(try Rec.all.get(1) otherwise fallback).tag}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5n5 50n5 2n2 1n1 n5 2 5 5 105 n5 n1 3 n9 n2 true n5 n2
+```
+
+<!-- test: a-factory-constant-laid-out-in-the-data-in-every-position -->
+A literal factory whose body is plain is assumed by the checker and laid out in the data by lowering: each position that reads it copies what it must own.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Strs = Array with String
+
+type Rec
+	export var n as Num
+	export var tag as String
+	static function make(n Num) returns Rec
+		return Rec{n: n, tag: "plain"}
+	end 'make'
+	static let one = Rec.make(5)
+	static let all = [Rec.make(1), Rec.make(2)]
+end 'Rec'
+
+type Holder
+	export var r as Rec
+	export var rs as Array with Rec
+	static function make(r Rec, rs Array with Rec) returns Holder
+		return Holder{r: r.clone(), rs: rs.clone()}
+	end 'make'
+end 'Holder'
+
+function churn()
+	var scratch = Nums from [999, 888, 777, 666]
+	scratch.push(555)
+	var t = Strs.create(0)
+	t.push("x{1}")
+	t.push("y{2}")
+end 'churn'
+
+function byLet(r Rec) returns Num
+	churn()
+	return r.n
+end 'byLet'
+
+function byConsumes(consumes r Rec) returns Num
+	churn()
+	return r.n
+end 'byConsumes'
+
+function byMutates(mutates r Rec) returns Num
+	churn()
+	r.n = try r.n + 100 otherwise 0
+	return r.n
+end 'byMutates'
+
+function giveOne() returns Rec
+	return Rec.one
+end 'giveOne'
+
+function giveFirst() returns Rec
+	return (try Rec.all.get(0) otherwise panic("empty")).clone()
+end 'giveFirst'
+
+function main() returns ExitCode
+	let a = Rec.one
+	churn()
+	var b = Rec.one
+	churn()
+	b.n = 50
+	var c = try Rec.all.get(1) otherwise panic("1")
+	churn()
+	let d = try Rec.all.get(0) otherwise panic("0")
+	churn()
+	var h = Holder.make(Rec.one, rs: Rec.all)
+	churn()
+	h.r = Rec.one
+	h.rs = Rec.all
+	churn()
+	let e = byLet(Rec.one)
+	let f = byConsumes(Rec.one)
+	var g = Rec.one
+	let gg = byMutates(g)
+	let i = giveOne()
+	let j = giveFirst()
+	churn()
+	var total = 0 as Num
+	for x in Rec.all 'each'
+		churn()
+		total = try total + x.n otherwise 0
+	end 'each'
+	let fallback = Rec.make(9)
+	let k = try Rec.all.get(5) otherwise fallback
+	let m = try Rec.all.get(1) otherwise fallback
+	churn()
+	let same = Rec.one.n == a.n
+	print("{a.n}{a.tag} {b.n}{b.tag} {c.n}{c.tag} {d.n}{d.tag} {h.r.tag} {h.rs.count()} {e} {f} {gg} {i.tag} {j.tag} {total} {k.tag} {m.tag} {same} {Rec.one.tag} {(try Rec.all.get(1) otherwise fallback).tag}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5plain 50plain 2plain 1plain plain 2 5 5 105 plain plain 3 plain plain true plain plain
+```
+
+<!-- test: record-defaults-and-factories-of-another-module-in-constants -->
+Constants of a record of another module that leave fields to defaults calling a factory, through factories built or laid out, read in lets, loops and lent tries.
+```maxon
+// --- file: lib/lib.maxon
+export typealias Num = int(i64.min to i64.max)
+
+export typealias Nums = Array with Num
+
+export typealias MaybeNums = Option with Nums
+
+export typealias MaybeText = Option with String
+
+export type Inner
+	export var k as Num
+	export var label as String
+
+	export static function create(k Num) returns Self
+		return Self{k: k, label: "inner{k}"}
+	end 'create'
+
+	export static function built(k Num) returns Self
+		return Self{k: k, label: "inner{k}"}
+	end 'built'
+end 'Inner'
+
+export type Rec
+	export var n as Num
+	export var tag = "lib"
+	export var more = MaybeNums.none
+	export var text = MaybeText.none
+	export var inner = Inner.create(3)
+	export var nums = Nums.create(0)
+
+	export static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+
+	export static function withBuilt(n Num) returns Self
+		return Self{n: n, tag: "t{n}"}
+	end 'withBuilt'
+
+	export static let one = Rec{n: 1}
+	export static let ones = [Rec{n: 2}, Rec.create(3)]
+	export static let built = Rec.withBuilt(4)
+end 'Rec'
+
+export let libText = MaybeText.some("libtext")
+
+export let libRecs = [Rec.create(10), Rec.withBuilt(11)]
+
+// --- file: main.maxon
+typealias Strs = Array with String
+
+type K
+	static let viaFactory = lib.Rec.create(5)
+	static let viaBuilt = lib.Rec.withBuilt(6)
+	static let list = [lib.Rec.create(7), lib.Rec.one, lib.Rec.withBuilt(8)]
+	static let again = lib.Rec.one
+	static let texts = [lib.libText, lib.MaybeText.none]
+end 'K'
+
+function churn()
+	var scratch = lib.Nums from [999, 888, 777, 666]
+	scratch.push(555)
+	var t = Strs.create(0)
+	t.push("x{1}")
+	t.push("y{2}")
+end 'churn'
+
+function show(r lib.Rec) returns String
+	let m = match r.more 'm'
+		some(xs) gives xs.count()
+		none gives 0 as Count
+	end 'm'
+	let t = match r.text 't'
+		some(s) gives s.clone()
+		none gives "-"
+	end 't'
+	return "{r.n}:{r.tag}:{m}:{t}:{r.inner.k}{r.inner.label}:{r.nums.count()}"
+end 'show'
+
+function main() returns ExitCode
+	let a = K.viaFactory
+	let b = K.viaBuilt
+	let c = lib.Rec.one
+	let d = lib.Rec.built
+	let e = K.again
+	churn()
+	print("{show(a)} {show(b)} {show(c)} {show(d)} {show(e)}\n")
+	for r in K.list 'l'
+		churn()
+		print("{show(r)} ")
+	end 'l'
+	for r in lib.Rec.ones 'o'
+		churn()
+		print("{show(r)} ")
+	end 'o'
+	for r in lib.libRecs 'lr'
+		churn()
+		print("{show(r)} ")
+	end 'lr'
+	print("\n")
+	var f = try K.list.get(2) otherwise panic("2")
+	churn()
+	print("{show(f)} ")
+	f = try lib.Rec.ones.get(1) otherwise panic("o")
+	let g = try lib.libRecs.get(1) otherwise panic("1")
+	churn()
+	print("{show(f)} {show(g)}\n")
+	for t in K.texts 't'
+		match t 'm'
+			some(s) then print("{s} ")
+			none then print("- ")
+		end 'm'
+	end 't'
+	print("\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5:lib:0:-:3inner3:0 6:t6:0:-:3inner3:0 1:lib:0:-:3inner3:0 4:t4:0:-:3inner3:0 1:lib:0:-:3inner3:0
+7:lib:0:-:3inner3:0 1:lib:0:-:3inner3:0 8:t8:0:-:3inner3:0 2:lib:0:-:3inner3:0 3:lib:0:-:3inner3:0 10:lib:0:-:3inner3:0 11:t11:0:-:3inner3:0 
+8:t8:0:-:3inner3:0 3:lib:0:-:3inner3:0 11:t11:0:-:3inner3:0
+libtext - 
+```
+
+<!-- test: raw-values-of-records-with-empty-option-fields -->
+Raw values of an enum and a union that are records with Option fields left empty, of which one case's raw value is built, read whole and by field.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Strs = Array with String
+
+typealias MaybeNums = Option with Nums
+
+typealias MaybeText = Option with String
+
+type Meta
+	export var latency as Num
+	export var label as String
+	export var more as MaybeNums
+	export var text as MaybeText
+
+	static function create(latency Num, consumes label String) returns Self
+		return Self{latency: latency, label: label, more: MaybeNums.none, text: MaybeText.none}
+	end 'create'
+end 'Meta'
+
+enum Timing
+	fast = Meta.create(1, label: "fast")
+	slow = Meta.create(5, label: "slow")
+end 'Timing'
+
+enum Mixed
+	one = Meta.create(1, label: "one")
+	two = Meta.create(2, label: "t{2}")
+end 'Mixed'
+
+union Job
+	run(n Num) = Meta.create(7, label: "run")
+	stop = Meta.create(8, label: "stop")
+end 'Job'
+
+
+function churn()
+	var scratch = Nums from [999, 888, 777, 666]
+	scratch.push(555)
+	var t = Strs.create(0)
+	t.push("x{1}")
+	t.push("y{2}")
+end 'churn'
+
+function show(m Meta) returns String
+	let more = match m.more 'm'
+		some(xs) gives xs.count()
+		none gives 0 as Count
+	end 'm'
+	let text = match m.text 't'
+		some(s) gives s.clone()
+		none gives "-"
+	end 't'
+	return "{m.latency}:{m.label}:{more}:{text}"
+end 'show'
+
+function pick(t Timing) returns Meta
+	return t.rawValue
+end 'pick'
+
+function main() returns ExitCode
+	let a = Timing.fast.rawValue
+	let b = Timing.slow.rawValue
+	let c = Mixed.one.rawValue
+	let d = Mixed.two.rawValue
+	let e = Job.stop.rawValue
+	let j = Job.run(3)
+	let f = j.rawValue
+	churn()
+	print("{show(a)} {show(b)} {show(c)} {show(d)} {show(e)} {show(f)}\n")
+	let g = pick(Timing.slow)
+	var h = Timing.fast.rawValue
+	h.latency = 40
+	churn()
+	print("{show(g)} {show(h)} {Timing.slow.latency} {Mixed.two.latency} {Timing.slow.rawValue.label}\n")
+	let ts = [Timing.fast, Timing.slow]
+	for t in ts 'each'
+		let m = t.rawValue
+		churn()
+		print("{show(m)} ")
+	end 'each'
+	print("\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1:fast:0:- 5:slow:0:- 1:one:0:- 2:t2:0:- 8:stop:0:- 7:run:0:-
+5:slow:0:- 40:fast:0:- 5 2 slow
+1:fast:0:- 5:slow:0:- 
+```
+
+<!-- test: constants-matched-consumed-and-lent-by-calls -->
+Constants of an Option of an array, of a record and of an array of records matched, consumed and lent by calls, compared, and copied into a var.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Strs = Array with String
+
+typealias MaybeNums = Option with Nums
+
+typealias MaybeText = Option with String
+
+type Inner
+	export var k as Num
+	export var label as String
+
+	static function make(k Num) returns Self
+		return Self{k: k, label: "made"}
+	end 'make'
+
+	static let base = Inner{k: 1, label: "base"}
+end 'Inner'
+
+typealias MaybeInner = Option with Inner
+
+typealias Inners = Array with Inner
+
+type K
+	static let nums = [1, 2, 3] as Nums
+	static let n2 = MaybeNums.some(K.nums)
+	static let t2 = MaybeText.some("abc")
+	static let i3 = MaybeInner.some(Inner.make(6))
+	static let i4 = MaybeInner.some(Inner.base)
+	static let i0 = MaybeInner.none
+	static let inners = [Inner.make(2), Inner.base] as Inners
+	static let label = "label"
+end 'K'
+
+function churn()
+	var scratch = Nums from [999, 888, 777, 666]
+	scratch.push(555)
+	var t = Strs.create(0)
+	t.push("x{1}")
+	t.push("y{2}")
+end 'churn'
+
+function churned() returns String
+	churn()
+	return ""
+end 'churned'
+
+function takeNums(consumes m MaybeNums) returns Count
+	churn()
+	return match m 'm'
+		some(xs) gives xs.count()
+		none gives 0 as Count
+	end 'm'
+end 'takeNums'
+
+function takeInner(consumes m MaybeInner) returns String
+	churn()
+	return match m 'm'
+		some(i) gives "{i.k}{i.label}"
+		none gives "-"
+	end 'm'
+end 'takeInner'
+
+function lendInner(m MaybeInner) returns String
+	churn()
+	return match m 'm'
+		some(i) gives "{i.k}{i.label}"
+		none gives "-"
+	end 'm'
+end 'lendInner'
+
+function takeAll(consumes xs Inners) returns Count
+	churn()
+	return xs.count()
+end 'takeAll'
+
+function main() returns ExitCode
+	match K.n2 'a'
+		some(xs) then print("{churned()}{xs.count()} ")
+		none then print("- ")
+	end 'a'
+	match K.i3 'b'
+		some(i) then print("{churned()}{i.k}{i.label} ")
+		none then print("- ")
+	end 'b'
+	match K.i4 'c'
+		some(i) then print("{churned()}{i.k}{i.label} ")
+		none then print("- ")
+	end 'c'
+	print("{takeNums(K.n2)} {takeInner(K.i3)} {takeInner(K.i4)} {takeInner(K.i0)} {lendInner(K.i3)} {lendInner(K.i0)} {takeAll(K.inners)}\n")
+	let same = K.label == "label"
+	let t = K.t2
+	let u = t.isSome()
+	print("{same} {u} {K.label} {K.nums.count()}\n")
+	var held = K.inners
+	held.push(Inner.make(9))
+	churn()
+	for i in K.inners 'i'
+		print("{i.k}{i.label} ")
+	end 'i'
+	print("{held.count()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+3 6made 1base 3 6made 1base - 6made - 2
+true true label 3
+2made 1base 3
+```
+
+<!-- test: arrays-of-options-held-by-a-niche-in-constants -->
+Arrays of Options held by a niche (a range below and above, a negative range, a bool, an enum) and a packed array of an enum, in constants.
+```maxon
+typealias Small = int(0 to 100)
+
+typealias Signed = int(-5 to 5)
+
+typealias High = int(200 to 255)
+
+typealias MaybeSmall = Option with Small
+
+typealias MaybeSigned = Option with Signed
+
+typealias MaybeHigh = Option with High
+
+typealias MaybeBool = Option with bool
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+typealias MaybeColor = Option with Color
+
+type K
+	static let smalls = [MaybeSmall.none, MaybeSmall.some(100), MaybeSmall.some(0)]
+	static let signeds = [MaybeSigned.none, MaybeSigned.some(-5), MaybeSigned.some(5)]
+	static let highs = [MaybeHigh.none, MaybeHigh.some(200), MaybeHigh.some(255)]
+	static let bools = [MaybeBool.none, MaybeBool.some(true), MaybeBool.some(false)]
+	static let colors = [MaybeColor.none, MaybeColor.some(Color.blue), MaybeColor.some(Color.red)]
+	static let packed = [Color.blue, Color.red]
+	static let ranges = [-5, 5, 0] as Array with Signed
+end 'K'
+
+function main() returns ExitCode
+	for m in K.smalls 's'
+		match m 'm'
+			some(v) then print("{v} ")
+			none then print("- ")
+		end 'm'
+	end 's'
+	for m in K.signeds 'g'
+		match m 'm'
+			some(v) then print("{v} ")
+			none then print("- ")
+		end 'm'
+	end 'g'
+	for m in K.highs 'h'
+		match m 'm'
+			some(v) then print("{v} ")
+			none then print("- ")
+		end 'm'
+	end 'h'
+	for m in K.bools 'b'
+		match m 'm'
+			some(v) then print("{v} ")
+			none then print("- ")
+		end 'm'
+	end 'b'
+	for m in K.colors 'c'
+		match m 'm'
+			some(v) then print("{v.name} ")
+			none then print("- ")
+		end 'm'
+	end 'c'
+	for c in K.packed 'p'
+		print("{c.name} ")
+	end 'p'
+	for r in K.ranges 'r'
+		print("{r} ")
+	end 'r'
+	print("\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+- 100 0 - -5 5 - 200 255 - true false - blue red blue red -5 5 0 
+```
+
+<!-- test: constants-of-records-held-in-place-and-tuples -->
+Constants of a record held in place, of tuples and of a record holding one beside Option fields, bound, copied and read in loops.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias MaybeNums = Option with Nums
+
+type P
+	export var x as Num
+	export var y as Num
+	static let origin = P{x: 1, y: 2}
+	static let all = [P{x: 3, y: 4}, P.origin]
+end 'P'
+
+typealias MaybeP = Option with P
+
+type Q
+	export var p as P
+	export var name as String
+	export var more as MaybeNums
+	export var mp as MaybeP
+	static let one = Q{p: P.origin, name: "q", more: MaybeNums.none, mp: MaybeP.none}
+	static let two = Q{p: P.origin, name: "q2", more: MaybeNums.some([1]), mp: MaybeP.some(P.origin)}
+	static let qs = [Q.one, Q.two]
+end 'Q'
+
+type K
+	static let pair = (1, 2)
+	static let mixed = (3, "three")
+	static let deep = ((1, 2), "x")
+end 'K'
+
+function showQ(q Q) returns String
+	let m = match q.more 'm'
+		some(xs) gives xs.count()
+		none gives 0 as Count
+	end 'm'
+	let mp = match q.mp 'mp'
+		some(pp) gives pp.x
+		none gives -1 as Num
+	end 'mp'
+	return "{q.p.x}{q.p.y}{q.name}{m}{mp}"
+end 'showQ'
+
+function main() returns ExitCode
+	let o = P.origin
+	var v = P.origin
+	v.x = 10
+	let (a, b) = K.pair
+	let (c, d) = K.mixed
+	let (ef, g) = K.deep
+	let (e, f) = ef
+	print("{o.x}{o.y} {v.x} {a}{b} {c}{d} {e}{f}{g}\n")
+	for p in P.all 'p'
+		print("{p.x}{p.y} ")
+	end 'p'
+	print("\n{showQ(Q.one)} {showQ(Q.two)}\n")
+	for q in Q.qs 'q'
+		print("{showQ(q)} ")
+	end 'q'
+	print("\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+12 10 12 3three 12x
+34 12 
+12q0-1 12q211
+12q0-1 12q211 
+```
+
+<!-- test: a-constant-built-from-a-literal-of-bare-numbers-refit-to-bytes -->
+A constant that a literal factory and an array literal build from a module let of bare numbers, refit to a byte array and a narrow range.
+```maxon
+typealias Small = int(0 to 255)
+
+typealias Smalls = Array with Small
+
+typealias Rows = Array with ByteArray
+
+let primes = [2, 3, 5, 250]
+
+type H
+	export var b as ByteArray
+	export var s as Smalls
+
+	static function create(consumes b ByteArray, consumes s Smalls) returns Self
+		return Self{b: b, s: s}
+	end 'create'
+end 'H'
+
+type K
+	static let one = H.create(primes, s: primes)
+	static let rows = [primes, primes] as Rows
+end 'K'
+
+function main() returns ExitCode
+	let h = K.one
+	var total = 0 as Count
+	for x in h.b 'b'
+		total = try total + x as Count otherwise 0
+	end 'b'
+	for x in h.s 's'
+		total = try total + x as Count otherwise 0
+	end 's'
+	for r in K.rows 'r'
+		for x in r 'x'
+			total = try total + x as Count otherwise 0
+		end 'x'
+	end 'r'
+	print("{h.b.count()} {h.s.count()} {total}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+4 4 1040
+```
+
+<!-- test: constants-passed-to-async-calls -->
+Constants built where they are read and laid out in the data, passed to async calls that run while the caller churns the heap.
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias Strs = Array with String
+
+type Rec
+	export var n as Num
+	export var tag as String
+	static function make(n Num) returns Rec
+		return Rec{n: n, tag: "n{n}"}
+	end 'make'
+	static function plain(n Num) returns Rec
+		return Rec{n: n, tag: "plain"}
+	end 'plain'
+	static let built = Rec.make(5)
+	static let boxed = Rec.plain(6)
+	static let builts = [Rec.make(1), Rec.make(2)]
+	static let boxeds = [Rec.plain(3), Rec.plain(4)]
+end 'Rec'
+
+function churn()
+	var scratch = Nums from [999, 888, 777, 666]
+	scratch.push(555)
+	var t = Strs.create(0)
+	t.push("x{1}")
+	t.push("y{2}")
+end 'churn'
+
+function work(r Rec) returns String
+	churn()
+	return "{r.n}{r.tag}"
+end 'work'
+
+function workAll(rs Array with Rec) returns String
+	churn()
+	var out = ""
+	for r in rs 'r'
+		out = "{out}{r.n}{r.tag},"
+	end 'r'
+	return out
+end 'workAll'
+
+function main() returns ExitCode
+	let p1 = async work(Rec.built)
+	let p2 = async work(Rec.boxed)
+	let p3 = async workAll(Rec.builts)
+	let p4 = async workAll(Rec.boxeds)
+	let p5 = async work(Rec.boxed)
+	churn()
+	let r1 = await p1
+	let r2 = await p2
+	let r3 = await p3
+	let r4 = await p4
+	let r5 = await p5
+	print("{r1} {r2} {r3} {r4} {r5}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5n5 6plain 1n1,2n2, 3plain,4plain, 6plain
+```
