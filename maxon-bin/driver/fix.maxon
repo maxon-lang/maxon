@@ -426,18 +426,44 @@ function knownTargetIndex(target ast.Target) returns Count
 	panic("fix: {target.name()} is no target of the compiler")
 end 'knownTargetIndex'
 
-// checkFixing is the diagnostics of the program for each of its targets, located in its files, each once and in order.
-function checkFixing(prog FixProgram, libraries FixLibraries) returns diag.ErrorList
+// FixTargets is which of a program's targets checkFixing checks it for.
+enum FixTargets
+	// whereVerdictsDiffer is the first, and every other one only where that check read what another target may answer otherwise
+	// (ast.TargetReads): a check that read none of it gives the same diagnostics on every target.
+	whereVerdictsDiffer
+	// every is each of them, which the comparison of the two holds the first to (fixtargets.maxtest).
+	every
+end 'FixTargets'
+
+// checkFixing is the diagnostics of the program for each of its targets that checked tells it to check, located in its files,
+// each once and in order: the verdict of the program on every target it may run on.
+function checkFixing(prog FixProgram, libraries FixLibraries, checked FixTargets) returns diag.ErrorList
 	var all = diag.ErrorList.create(0)
+	var reads = fixFileReads(prog)
 	for t in 0 upto prog.targets.count() 'targets'
-		let errs = checkFixingFor(prog, libraries: libraries, target: prog.targets.get(t), reported: t == 0)
-		for i in 0 upto errs.count() 'errors'
-			if not holdsError(all, e: errs.get(i)) then all.push(errs.get(i).clone())
+		if t > 0 and checked == FixTargets.whereVerdictsDiffer and not reads.any() then break 'targets'
+		var found = checkFixingFor(prog, libraries: libraries, target: prog.targets.get(t))
+		reads.merge(found.reads)
+		for i in 0 upto found.errs.count() 'errors'
+			if not holdsError(all, e: found.errs.get(i)) then all.push(found.errs.get(i).clone())
 		end 'errors'
 	end 'targets'
 	diag.sortErrors(all)
 	return all
 end 'checkFixing'
+
+// fixFileReads is what the program's files read of the target before any check: a conditional (`#if`), whose branches the
+// target chooses.
+function fixFileReads(prog FixProgram) returns ast.TargetReads
+	var reads = ast.TargetReads.none()
+	for file in prog.files 'files'
+		if file.text.contains(conditionalMark) then reads.note(ast.TargetRead.conditional)
+	end 'files'
+	return reads
+end 'fixFileReads'
+
+// conditionalMark begins a conditional of the source (`#if os(...)`).
+let conditionalMark = "#if"
 
 // holdsError is whether the list has an error of the same code, place and message, which another target's check found.
 function holdsError(errs diag.ErrorList, e diag.CompileError) returns bool
@@ -449,17 +475,29 @@ function holdsError(errs diag.ErrorList, e diag.CompileError) returns bool
 	return false
 end 'holdsError'
 
-// checkFixingFor is the diagnostics of the program compiled for a target, located in its files, on the library the run shares
-// for the target when there is one and the program gets the library. Only the compile that is reported prints its timings: the
-// text of a report is allocated before the next compile reads the process's heap figures (HeapUse), so a second report would
-// make those figures depend on its digits.
-function checkFixingFor(prog FixProgram, libraries FixLibraries, target ast.Target, reported bool) returns diag.ErrorList
+// FixCheck is what a check of a program for one target found: its diagnostics, and what the program's modules read whose answer
+// another target may give otherwise.
+type FixCheck
+	var errs as diag.ErrorList
+	var reads as ast.TargetReads
+
+	static function of(consumes errs diag.ErrorList, consumes reads ast.TargetReads) returns FixCheck
+		return FixCheck{errs: errs, reads: reads}
+	end 'of'
+end 'FixCheck'
+
+// checkFixingFor is the check of the program compiled for a target, its diagnostics located in its files, on the library the run
+// shares for the target when there is one and the program gets the library.
+function checkFixingFor(prog FixProgram, libraries FixLibraries, target ast.Target) returns FixCheck
 	var errs = diag.ErrorList.create(0)
 	var loaded = loadedForFixing(prog, libraries: libraries, target: target, errs: errs)
-	loaded.options.timings = loaded.options.timings and reported
 	compileLoaded(loaded.project, first: loaded.first, ready: Ready.none(), output: "", options: loaded.options, errs: errs)
 	diag.sortErrors(errs)
-	return errs
+	var reads = ast.TargetReads.none()
+	for m in loaded.first upto loaded.project.moduleCount() 'modules'
+		if loaded.project.moduleAt(m).tier.isAuthored() then reads.merge(loaded.project.moduleAt(m).targetReads)
+	end 'modules'
+	return FixCheck.of(errs, reads: reads)
 end 'checkFixingFor'
 
 // LoadedFix is a program loaded for a target to be fixed: the project, the index of its first own module, and its options.
@@ -854,7 +892,7 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 		if not choice.isEmpty() then _ = applyRound(current, choice: choice, changed: changed, fixed: fixed, applied: applied, kinds: kinds)
 	end 'qualifies'
 	for round in 0 upto table.successor(rounds) 'rounds'
-		let errs = checkFixing(current, libraries: libraries)
+		let errs = checkFixing(current, libraries: libraries, checked: FixTargets.whereVerdictsDiffer)
 		if errs.count() == 0 'clean'
 			left = Option.none
 			break 'rounds'

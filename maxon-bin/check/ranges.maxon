@@ -69,6 +69,8 @@ typealias RangeFrameList = Array with RangeFrame
 type Ranges
 	export var modID as diag.ModuleID
 	export var modIdx as Count
+	// reads are the checker's (Checker.reads), which the walk holds until it gives them back.
+	export var reads as ast.TargetReads
 	// typing is the module's, which the analysis holds while it runs and records the failures in.
 	export var typing as ast.Typing
 	export var errs as diag.ErrorList
@@ -118,12 +120,13 @@ type Ranges
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: BoolIntMap.new(), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new())}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: BoolIntMap.new(), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new())}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, and into the errors the walk found.
 	function handBack(mutates self, mutates c Checker, mutates into diag.ErrorList)
 		c.typing = exchange(typing, value: ast.Typing.new(c.modID))
+		c.reads = exchange(reads, value: ast.TargetReads.none())
 		c.declMembers = exchange(declMembers, value: ast.DeclMembersByDecl.new())
 		for i in 0 upto errs.count() 'each'
 			into.push(errs.get(i).clone())
@@ -1238,7 +1241,7 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 				v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), converts: converts, unfit: unfit)
 			end 'nested' else 'value'
 				v = rangeEval(r, p: p, ms: ms, e: value)
-				if converts != ast.noType and not isDead(r, s: r.st) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) and conversionFails(p, ms: ms, v: v, src: typeOf(r, e: value), ty: converts).here != ast.failNone 'unfit'
+				if converts != ast.noType and not isDead(r, s: r.st) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) and conversionFails(p, ms: ms, v: v, src: typeOf(r, e: value), ty: converts, targetReads: r.reads).here != ast.failNone 'unfit'
 					unfit.push(value as diag.U32)
 				end 'unfit'
 			end 'value'

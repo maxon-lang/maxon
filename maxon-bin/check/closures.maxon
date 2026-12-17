@@ -52,16 +52,16 @@ end 'signatureType'
 // conventions, each parameter that is only read or taken at least as wide as dst's, each one passed by address exactly
 // dst's, a result that fits dst's, no writes to what it captured unless dst allows them, and, as in maxon, not one brand
 // where another is needed.
-function funcFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
+function funcFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID, mutates targetReads ast.TargetReads) returns bool
 	if ast.funcIsBrand(ms.types, reads: p.types, t: src) and ast.funcIsBrand(ms.types, reads: p.types, t: dst) and ast.originOf(ms.types, reads: p.types, t: src) != ast.originOf(ms.types, reads: p.types, t: dst) 'brands'
 		return false
 	end 'brands'
-	return shapeFits(p, ms: ms, src: src, dst: dst)
+	return shapeFits(p, ms: ms, src: src, dst: dst, targetReads: targetReads)
 end 'funcFits'
 
 // sameShape is whether two function types differ at most by their own brands.
-function sameShape(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
-	return shapeFits(p, ms: ms, src: a, dst: b) and shapeFits(p, ms: ms, src: b, dst: a)
+function sameShape(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns bool
+	return shapeFits(p, ms: ms, src: a, dst: b, targetReads: targetReads) and shapeFits(p, ms: ms, src: b, dst: a, targetReads: targetReads)
 end 'sameShape'
 
 // clashName is how a message names the type t that it holds against other, as maxon's do: a function type by its brand
@@ -69,9 +69,9 @@ end 'sameShape'
 // another type, with where it comes from (clashOrigin). Any other type is named as always (nameOfType), by the brand b
 // where the value or place carries one, as other by otherBrand. Every message that names two types it holds against each
 // other goes through clashNames.
-function clashName(p ast.Project, ms ast.ModuleState, t ast.TypeID, other ast.TypeID, b ast.Brand = ast.noBrand, otherBrand ast.Brand = ast.noBrand) returns String
-	let spelling = clashSpelling(p, ms: ms, t: t, other: other, b: b)
-	if t != other and spelling == clashSpelling(p, ms: ms, t: other, other: t, b: otherBrand) then return "{spelling} ({clashOrigin(p, ms: ms, t: t, other: other)})"
+function clashName(p ast.Project, ms ast.ModuleState, t ast.TypeID, other ast.TypeID, b ast.Brand = ast.noBrand, otherBrand ast.Brand = ast.noBrand, mutates targetReads ast.TargetReads) returns String
+	let spelling = clashSpelling(p, ms: ms, t: t, other: other, b: b, targetReads: targetReads)
+	if t != other and spelling == clashSpelling(p, ms: ms, t: other, other: t, b: otherBrand, targetReads: targetReads) then return "{spelling} ({clashOrigin(p, ms: ms, t: t, other: other)})"
 	return spelling
 end 'clashName'
 
@@ -86,14 +86,14 @@ type ClashNames
 end 'ClashNames'
 
 // clashNames names the type a, of the brand aBrand, and the type b, of the brand bBrand, against each other.
-function clashNames(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, aBrand ast.Brand = ast.noBrand, bBrand ast.Brand = ast.noBrand) returns ClashNames
-	return ClashNames.make(clashName(p, ms: ms, t: a, other: b, b: aBrand, otherBrand: bBrand), second: clashName(p, ms: ms, t: b, other: a, b: bBrand, otherBrand: aBrand))
+function clashNames(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, aBrand ast.Brand = ast.noBrand, bBrand ast.Brand = ast.noBrand, mutates targetReads ast.TargetReads) returns ClashNames
+	return ClashNames.make(clashName(p, ms: ms, t: a, other: b, b: aBrand, otherBrand: bBrand, targetReads: targetReads), second: clashName(p, ms: ms, t: b, other: a, b: bBrand, otherBrand: aBrand, targetReads: targetReads))
 end 'clashNames'
 
 // clashSpelling is how the type t, of the brand b, is spelled against other: a function type by its shape where more than
 // the brands differs from the other function type, and any other type by its name.
-function clashSpelling(p ast.Project, ms ast.ModuleState, t ast.TypeID, other ast.TypeID, b ast.Brand) returns String
-	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: other, kind: ast.TypeKind.funcTy) and not sameShape(p, ms: ms, a: t, b: other) 'shapes'
+function clashSpelling(p ast.Project, ms ast.ModuleState, t ast.TypeID, other ast.TypeID, b ast.Brand, mutates targetReads ast.TargetReads) returns String
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: other, kind: ast.TypeKind.funcTy) and not sameShape(p, ms: ms, a: t, b: other, targetReads: targetReads) 'shapes'
 		return ast.funcShapeSpelling(ms.types, reads: p.types, t: t)
 	end 'shapes'
 	return nameOfType(p, ms: ms, t: t, b: b)
@@ -143,16 +143,16 @@ end 'declFileName'
 
 // joinFunctions is the type of a conditional or a match whose values are function values: the brand where one value
 // has it and the other fits it, and either one where they fit each other. Two brands do not join.
-function joinFunctions(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
-	if funcFits(p, ms: ms, src: b, dst: a) and (ast.funcIsBrand(ms.types, reads: p.types, t: a) or not funcFits(p, ms: ms, src: a, dst: b)) 'first'
+function joinFunctions(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID
+	if funcFits(p, ms: ms, src: b, dst: a, targetReads: targetReads) and (ast.funcIsBrand(ms.types, reads: p.types, t: a) or not funcFits(p, ms: ms, src: a, dst: b, targetReads: targetReads)) 'first'
 		return a
 	end 'first'
-	if funcFits(p, ms: ms, src: a, dst: b) then return b
+	if funcFits(p, ms: ms, src: a, dst: b, targetReads: targetReads) then return b
 	return ast.noType
 end 'joinFunctions'
 
 // shapeFits is funcFits without the brands, which a cast changes and a return changes implicitly.
-function shapeFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
+function shapeFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID, mutates targetReads ast.TargetReads) returns bool
 	if ast.funcMutatesCaptures(ms.types, reads: p.types, t: src) and not ast.funcMutatesCaptures(ms.types, reads: p.types, t: dst) 'captures'
 		return false
 	end 'captures'
@@ -165,25 +165,25 @@ function shapeFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.Ty
 		let need = ast.funcParamType(ms.types, reads: p.types, t: dst, index: i)
 		if ast.isByAddress(conv) 'exact'
 			if not ast.sameType(ms.types, reads: p.types, a: have, b: need) then return false
-		end 'exact' else if not positionFits(p, ms: ms, src: need, dst: have) 'narrower'
+		end 'exact' else if not positionFits(p, ms: ms, src: need, dst: have, targetReads: targetReads) 'narrower'
 			return false
 		end 'narrower'
 	end 'params'
 	let result = ast.funcResult(ms.types, reads: p.types, t: src)
 	let wanted = ast.funcResult(ms.types, reads: p.types, t: dst)
 	if wanted == p.builtins.voidTy or result == p.builtins.voidTy then return result == wanted
-	return positionFits(p, ms: ms, src: result, dst: wanted)
+	return positionFits(p, ms: ms, src: result, dst: wanted, targetReads: targetReads)
 end 'shapeFits'
 
 // positionFits is whether every value of src that goes through a parameter or a result of a function type is one of dst:
 // for two integer ranges, whatever their aliases, when the range of dst holds the range of src, as maxon
 // has it (a function over a wider parameter, or with a narrower result, stands for another); otherwise when src goes where
 // dst is expected.
-function positionFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
+function positionFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID, mutates targetReads ast.TargetReads) returns bool
 	if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.intRange) and typeHasKind(p, ms: ms, t: dst, kind: ast.TypeKind.intRange) and not ast.isWordPattern(ms.types, reads: p.types, t: src) and not ast.isWordPattern(ms.types, reads: p.types, t: dst) 'ranges'
-		return intRangeCovers(ms.types, reads: p.types, dst: dst, src: src)
+		return intRangeCovers(ms.types, reads: p.types, dst: dst, src: src, targetReads: targetReads)
 	end 'ranges'
-	return assignable(p, ms: ms, src: src, dst: dst)
+	return assignable(p, ms: ms, src: src, dst: dst, targetReads: targetReads)
 end 'positionFits'
 
 // refuseUnofferedParam refuses, as maxon does, the first parameter written without a type past the offered ones of the

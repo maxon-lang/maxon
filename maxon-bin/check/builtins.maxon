@@ -1,7 +1,7 @@
 // hasZero is whether zero is a value of t, so that a slot nothing wrote holds one: an integer or a float whose range takes
 // 0, a bool, an enum whose 0 is its first case (ast.enumZeroIsFirstCase), and a record that maxon packs into a word, all of
 // its fields zero (ast.packedRecordHasZero). Any other managed value, a slot key and a type parameter have none.
-function hasZero(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+function hasZero(p ast.Project, ms ast.ModuleState, t ast.TypeID, mutates targetReads ast.TargetReads) returns bool
 	if t == p.builtins.boolTy then return true
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) then return ast.packedRecordHasZero(ms.types, reads: p.types, t: t)
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.floatRange) 'float'
@@ -10,7 +10,7 @@ function hasZero(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.enumTy) 'enum'
 		return ast.enumZeroIsFirstCase(ms.types, reads: p.types, t: t)
 	end 'enum'
-	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and intRangeHolds(ms.types, reads: p.types, dst: t, v: ast.I128.zero())
+	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.intRange) and intRangeHolds(ms.types, reads: p.types, dst: t, v: ast.I128.zero(), targetReads: targetReads)
 end 'hasZero'
 
 // ZeroSlotSite is a place that makes slots of an array's element start as zero.
@@ -22,8 +22,8 @@ end 'ZeroSlotSite'
 
 // refusesZeroSlots refuses, at off, the zero slots that site makes of the element type elem, where zero is no value of it, and
 // is whether it did. A generic body is checked once, so an element of a type parameter has no zero there.
-function refusesZeroSlots(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, site ZeroSlotSite, elem ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if hasZero(p, ms: ms, t: elem) then return false
+function refusesZeroSlots(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, site ZeroSlotSite, elem ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if hasZero(p, ms: ms, t: elem, targetReads: c.reads) then return false
 	let name = nameOfType(p, ms: ms, t: elem)
 	let parameter = typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam)
 	let managed = ast.isManagedType(ms.types, reads: p.types, t: elem)
@@ -61,8 +61,9 @@ end 'checkArrayCreateZeroedArgs'
 // refusesUnreachedIntrinsic refuses a call of a __Raw intrinsic that the target's system does not lower (E3104) and names the
 // systems that do, since the runtime keeps such a call in the `#if` arm of them.
 function refusesUnreachedIntrinsic(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
+	let compiled = p.targetReadBy(c.reads).clone()
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
-	if ast.intrinsicRunsOn(entry.intrinsic, system: p.target.system) then return false
+	if ast.intrinsicRunsOn(entry.intrinsic, system: compiled.system) then return false
 	var names = ast.StringList.create(0)
 	var arms = ast.StringList.create(0)
 	for system in ast.TargetSystem.allCases 'systems'
@@ -70,7 +71,7 @@ function refusesUnreachedIntrinsic(mutates c Checker, p ast.Project, ms ast.Modu
 		names.push(ast.systemName(system))
 		arms.push("os({ast.systemName(system)})")
 	end 'systems'
-	failAt(c, p: p, ms: ms, node: call, code: diag.errTargetUnsupported, msg: "'__Raw.{entry.name}' is not available for {p.target.name()}: it is lowered only on {names.joined(separator: " and ")}; keep the call in the '#if {arms.joined(separator: " or ")}' arm of the function", errs: errs)
+	failAt(c, p: p, ms: ms, node: call, code: diag.errTargetUnsupported, msg: "'__Raw.{entry.name}' is not available for {compiled.name()}: it is lowered only on {names.joined(separator: " and ")}; keep the call in the '#if {arms.joined(separator: " or ")}' arm of the function", errs: errs)
 	return true
 end 'refusesUnreachedIntrinsic'
 
@@ -87,10 +88,10 @@ end 'checkRawCallImportArgs'
 
 // refusesUnlistedImport refuses (E3993) a library function that the target's system has no import row for, and a variadic one
 // given fewer words than its fixed ones: the executable imports only the rows of maxon-bin/backend/abi.tsv.
-function refusesUnlistedImport(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+function refusesUnlistedImport(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let name = try ordered.get(0) otherwise panic("ordered: index out of range")
 	let text = literalText(ms, node: name)
-	let system = p.target.system
+	let system = p.targetReadBy(c.reads).system
 	let row = ast.hostImportNamed(system, name: text)
 	if not row.isSome() 'unlisted'
 		var variadic = ""
