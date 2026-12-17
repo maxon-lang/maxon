@@ -1010,6 +1010,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-17 | 5f7ccfe4 | The ownership check asks one predicate what a type may lend and one what an expression holds | 278804 | 6756 | 8340 | 8196 | 12572708 | 1136.2 | 1186.0 | eric-pc x64-windows | busy machine | 3102 | 84528 | 18.8 | 115.3 | 2.4 |
 | 2026-12-17 | 873db471 | An extension adds no service member and no service or policy interface (E3994) | 279221 | 4208 | 4278 | 4297 | 12589860 | 1142.6 | 1191.0 | desky x64-windows |  | 2566 | 84539 | 4.8 | 5.2 | 0.5 |
 | 2026-12-17 | 874062cd | A multi-file spec case's paths are spelled with a slash on every host, the LSP server tests return no wide value as ExitCode, and the cache step's tiers case holds on a checkout of its own | 279250 | 5210 | 5480 | 5316 | 12590500 | 1142.8 | 1192.3 | eric-pc x64-windows |  | 3144 | 84539 | 7.6 | 7.2 | 1.3 |
+| 2026-12-17 | 79f84d72 | A kept value is retired only where its statement kept one before | 279257 | 5193 | 5087 | 4994 | 12588772 | 1145.2 | 1191.6 | eric-pc x64-windows |  | 3149 | 84539 | 1.8 | 6.2 | 0.4 |
 
 ## Growth with the size of a program
 
@@ -1177,6 +1178,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-17 | 5f7ccfe4 | eric-pc x64-windows | 6 | 65706076 | 10400.2 | 11453 | 1117.0 | 1.999 | 2.46 | 1.98 | — | 168620319 | 2.015 |
 | 2026-12-17 | 873db471 | desky x64-windows | 6 | 65787715 | 10407.5 | 8531 | 1120.4 | 1.999 | 1.90 | 1.78 | — | 168664661 | 2.015 |
 | 2026-12-17 | 874062cd | eric-pc x64-windows | 6 | 65787612 | 10402.6 | 11125 | 1119.2 | 1.999 | 2.26 | 1.88 | — | 168664582 | 2.015 |
+| 2026-12-17 | 79f84d72 | eric-pc x64-windows | 6 | 65786843 | 10401.8 | 11125 | 1119.8 | 1.999 | 2.28 | 1.93 | — | 168664581 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
