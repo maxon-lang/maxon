@@ -997,6 +997,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | bccf74d0 | A Windows child is created suspended inside the program's own job and joins its run's jobs before it runs, so a packaged program starts again; an armed end's orphan case is restated for detaches that outlive their run | 275773 | 5312 | 5235 | 7097 | 12447204 | 1122.4 | 1171.7 | eric-pc x64-windows | busy machine | 2971 | 81623 | 53.6 | 19.5 | 1.8 |
 | 2026-12-16 | 393514fb | Name resolution and dialing work as Go's resolver does, and a cancel reaches the coroutines it awaits | 275927 | 2730 | 2617 | 2666 | 12235948 | 1140.0 | — | joyces-macbook-pro.local arm64-macos |  | 1554 | 83847 | 1.6 | 3.8 | 1.2 |
 | 2026-12-16 | 6f4e7291 | The gate's cache step asks the compiler whether a build kept a checked state | 275946 | 4261 | 4399 | 4303 | 12460644 | 1136.2 | 1184.3 | desky x64-windows |  | 2542 | 83904 | 3.4 | 6.3 | 1.3 |
+| 2026-12-16 | 383080e6 | A green thread's new stack on Windows lays guard pages sized for the host's fault frame, so a fault on it reaches its handler | 275954 | 4890 | 5001 | 5001 | 12461412 | 1126.1 | 1174.4 | eric-pc x64-windows | busy machine | 3014 | 83947 | 8.7 | 22.7 | 1.1 |
 
 ## Growth with the size of a program
 
@@ -1151,6 +1152,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | bccf74d0 | eric-pc x64-windows | 6 | 64393299 | 10336.1 | 10953 | 1114.4 | 1.999 | 2.30 | 1.87 | — | 167592040 | 2.015 |
 | 2026-12-16 | 393514fb | joyces-macbook-pro.local arm64-macos | 6 | 64189342 | 10347.0 | 5290 | 1132.9 | 1.999 | 2.17 | 1.89 | — | 167623849 | 2.015 |
 | 2026-12-16 | 6f4e7291 | desky x64-windows | 6 | 64472095 | 10345.7 | 9781 | 1113.6 | 1.999 | 2.52 | 2.03 | — | 167634185 | 2.015 |
+| 2026-12-16 | 383080e6 | eric-pc x64-windows | 6 | 64479124 | 10342.0 | 10562 | 1117.0 | 1.999 | 1.98 | 1.81 | — | 167634002 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
