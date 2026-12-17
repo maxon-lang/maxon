@@ -360,15 +360,18 @@ function runAllocated(mutates p ast.Project, consumes fns MirFunctionList, entry
 	linkAndRun(p, fns: all, entry: entry, name: name, expectedCode: expectedCode)
 end 'runAllocated'
 
-// x64TestTarget is the target of the x64 code that these tests run: the host's on an x64 host, else x64 Linux.
-function x64TestTarget() returns ast.Target
+// x64Project is the project of the x64 code that these tests encode, link and run: of the host's target on an x64 host, else of
+// x64 Linux. A test that links x64 code starts from it and never from the host's target, which on another architecture links
+// the code as that architecture's.
+function x64Project() returns ast.Project
 	let host = ast.Target.host()
-	if host.arch == ast.TargetArch.x64 then return host
-	return ast.Target.linuxX64()
-end 'x64TestTarget'
+	if host.arch == ast.TargetArch.x64 then return ir.irProject(target: host)
+	return ir.irProject(target: ast.Target.linuxX64())
+end 'x64Project'
 
 // linkX64Functions encodes allocated functions into one unit and links it with the entry stub and the test runtime.
 function linkX64Functions(mutates p ast.Project, fns MirFunctionList, entry ast.FuncID) returns Linked
+	if p.target.arch != ast.TargetArch.x64 then panic("x64 code is linked in a project of another architecture: start from x64Project")
 	var u = CodeUnit.new()
 	var lay = BlockLayout.new()
 	for i in 0 upto fns.count() 'each'
@@ -419,7 +422,7 @@ end 'testMachineForms'
 
 test 'machine ir'
 	testMachineForms()
-	var p = ir.irProject(target: x64TestTarget())
+	var p = x64Project()
 	let arithmetic = addFunction(p, name: "main", errTy: ast.noType)
 	runMir(p, fns: [mirArithmetic(ast.funcLinkName(p, fid: arithmetic))], entry: arithmetic, name: "minimaxon_mir_arithmetic.exe", expectedCode: 42)
 	let loop = addFunction(p, name: "main", errTy: ast.noType)

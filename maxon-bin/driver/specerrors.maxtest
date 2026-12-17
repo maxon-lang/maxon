@@ -21,6 +21,12 @@ function errorsFound(code String, message String, line Count, col Count) returns
 	return errs
 end 'errorsFound'
 
+// errorsOwner is the target whose run writes the unqualified block of a case with no directive, which is the only target that
+// a mint rewrites it for (errorsMint): a test that mints names it, since the host's own run may be another target's.
+function errorsOwner() returns ast.Target
+	return unqualifiedTarget(SpecTest.make("errors.case"))
+end 'errorsOwner'
+
 // errorsChecked is the verdict on the case of spec for the compile that found errs, on target.
 function errorsChecked(spec String, errs diag.ErrorList, target ast.Target) returns TestResult
 	var found = errs.clone()
@@ -31,7 +37,7 @@ function errorsChecked(spec String, errs diag.ErrorList, target ast.Target) retu
 end 'errorsChecked'
 
 function requireFailsOn(spec String, errs diag.ErrorList, what String)
-	let verdict = errorsChecked(spec, errs: errs, target: hostTarget())
+	let verdict = errorsChecked(spec, errs: errs, target: errorsOwner())
 	if verdict.outcome != TestOutcome.testFailed then panic("{what} passed")
 	if not verdict.detail.startsWith("wrong compile error: ") then panic("{what} failed with {verdict.detail}")
 end 'requireFailsOn'
@@ -58,7 +64,7 @@ end 'mintedSpec'
 
 test 'a block that is the compiler diagnostics exactly passes'
 	let spec = errorsSpec(errorsLine("E3102", line: 5, col: 3, message: errorsWords))
-	let verdict = errorsChecked(spec, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), target: hostTarget())
+	let verdict = errorsChecked(spec, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), target: errorsOwner())
 	if verdict.outcome != TestOutcome.testPassed then panic("an exact block failed: {verdict.detail}")
 	if verdict.mint.count() > 0 then panic("an exact block is minted")
 end 'a block that is the compiler diagnostics exactly passes'
@@ -83,38 +89,38 @@ test 'a block lists the errors the compiler printed, all of them, in its order'
 	var two = errorsFound("E3102", message: errorsWords, line: 7, col: 3)
 	diag.pushLocatedError(two, code: "E3102", message: errorsWords, file: fragmentToken, line: 5, col: 3)
 	let ordered = "{errorsLine("E3102", line: 5, col: 3, message: errorsWords)}\n{errorsLine("E3102", line: 7, col: 3, message: errorsWords)}"
-	let verdict = errorsChecked(errorsSpec(ordered), errs: two, target: hostTarget())
+	let verdict = errorsChecked(errorsSpec(ordered), errs: two, target: errorsOwner())
 	if verdict.outcome != TestOutcome.testPassed then panic("the compiler's order of two errors failed: {verdict.detail}")
 	requireFailsOn(errorsSpec(errorsLine("E3102", line: 5, col: 3, message: errorsWords)), errs: two, what: "one error of two")
 end 'a block lists the errors the compiler printed, all of them, in its order'
 
 test 'a failure that lists the compiler codes in order carries the block that mints it'
 	let reworded = errorsSpec(errorsLine("E3102", line: 4, col: 1, message: "old words"))
-	let verdict = errorsChecked(reworded, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), target: hostTarget())
+	let verdict = errorsChecked(reworded, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), target: errorsOwner())
 	let want = errorsSpec(errorsMintedLine("E3102", line: 5, col: 3, message: errorsWords))
 	let got = mintedSpec(reworded, verdict: verdict)
 	if got != want then panic("the minted spec is\n{got}\nwant\n{want}")
-	let again = errorsChecked(got, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), target: hostTarget())
+	let again = errorsChecked(got, errs: errorsFound("E3102", message: errorsWords, line: 5, col: 3), target: errorsOwner())
 	if again.outcome != TestOutcome.testPassed then panic("the minted block does not pass: {again.detail}")
 end 'a failure that lists the compiler codes in order carries the block that mints it'
 
 test 'a block that lists other codes, or the codes in another order, or another count, is not minted'
 	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
-	let other = errorsChecked(errorsSpec(errorsLine("E3103", line: 5, col: 3, message: errorsWords)), errs: found, target: hostTarget())
+	let other = errorsChecked(errorsSpec(errorsLine("E3103", line: 5, col: 3, message: errorsWords)), errs: found, target: errorsOwner())
 	requireNotMinted(other, what: "a block of another code")
 	var two = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
 	diag.pushLocatedError(two, code: "E3103", message: errorsWords, file: fragmentToken, line: 7, col: 3)
 	let swapped = "{errorsLine("E3103", line: 7, col: 3, message: errorsWords)}\n{errorsLine("E3102", line: 5, col: 3, message: errorsWords)}"
-	let reordered = errorsChecked(errorsSpec(swapped), errs: two, target: hostTarget())
+	let reordered = errorsChecked(errorsSpec(swapped), errs: two, target: errorsOwner())
 	requireNotMinted(reordered, what: "a block of the codes in another order")
-	let fewer = errorsChecked(errorsSpec(errorsLine("E3102", line: 5, col: 3, message: errorsWords)), errs: two, target: hostTarget())
+	let fewer = errorsChecked(errorsSpec(errorsLine("E3102", line: 5, col: 3, message: errorsWords)), errs: two, target: errorsOwner())
 	requireNotMinted(fewer, what: "a block of fewer errors")
 end 'a block that lists other codes, or the codes in another order, or another count, is not minted'
 
 test 'a run that updates errors counts a mintable failure as passed and keeps its edit, and any other failure stays one'
 	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
-	let words = errorsChecked(errorsSpec(errorsLine("E3102", line: 5, col: 3, message: "old words")), errs: found, target: hostTarget())
-	let codes = errorsChecked(errorsSpec(errorsLine("E3103", line: 5, col: 3, message: errorsWords)), errs: found, target: hostTarget())
+	let words = errorsChecked(errorsSpec(errorsLine("E3102", line: 5, col: 3, message: "old words")), errs: found, target: errorsOwner())
+	let codes = errorsChecked(errorsSpec(errorsLine("E3103", line: 5, col: 3, message: errorsWords)), errs: found, target: errorsOwner())
 	let job = SpecJob.make(0, key: "errors.md: errors.case", test: SpecTest.make("errors.case"), listed: false, byHand: false, replayed: Option.none)
 	var updating = SpecOptions.new()
 	updating.updatesErrors = true
@@ -130,7 +136,7 @@ end 'a run that updates errors counts a mintable failure as passed and keeps its
 test 'a text that differs on a target of its own is a block of that target, and the target that owns the unqualified block rewrites it'
 	let runs = runTargets(SpecTest.make("errors.case"))
 	if runs.count() < 2 then panic("a case with no directive runs for one target")
-	let owner = runs.get(0).clone()
+	let owner = errorsOwner()
 	let other = runs.get(1).clone()
 	let spec = errorsSpec(errorsLine("E3102", line: 4, col: 1, message: "old words"))
 	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
@@ -167,7 +173,7 @@ end 'a block of a target that the compiler text now repeats from the unqualified
 
 test 'an unqualified block that is rewritten takes the blocks of other targets that now have its text with it'
 	let runs = runTargets(SpecTest.make("errors.case"))
-	let owner = runs.get(0).clone()
+	let owner = errorsOwner()
 	let other = runs.get(1).clone()
 	let found = errorsFound("E3102", message: errorsWords, line: 5, col: 3)
 	let compiler = errorsMintedLine("E3102", line: 5, col: 3, message: errorsWords)
