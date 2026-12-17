@@ -1012,6 +1012,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-17 | 874062cd | A multi-file spec case's paths are spelled with a slash on every host, the LSP server tests return no wide value as ExitCode, and the cache step's tiers case holds on a checkout of its own | 279250 | 5210 | 5480 | 5316 | 12590500 | 1142.8 | 1192.3 | eric-pc x64-windows |  | 3144 | 84539 | 7.6 | 7.2 | 1.3 |
 | 2026-12-17 | 79f84d72 | A kept value is retired only where its statement kept one before | 279257 | 5193 | 5087 | 4994 | 12588772 | 1145.2 | 1191.6 | eric-pc x64-windows |  | 3149 | 84539 | 1.8 | 6.2 | 0.4 |
 | 2026-12-17 | 6d52b85c | A var's new value may not lie in what its statement kept the run before, and a var of the block may hold what it keeps | 279293 | 5409 | 5884 | 5263 | 12590244 | 1143.6 | 1191.6 | eric-pc x64-windows |  | 3040 | 84539 | 5.2 | 2.3 | 1.9 |
+| 2026-12-17 | 6084e3a0 | The interpreter runs socket programs on a loopback network of its own, so the oracles check networking code | 280648 | 2879 | 2803 | 2799 | 12414764 | 1157.1 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1636 | 84481 | 2.6 | 2.8 | 1.7 |
 
 ## Growth with the size of a program
 
@@ -1181,6 +1182,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-17 | 874062cd | eric-pc x64-windows | 6 | 65787612 | 10402.6 | 11125 | 1119.2 | 1.999 | 2.26 | 1.88 | — | 168664582 | 2.015 |
 | 2026-12-17 | 79f84d72 | eric-pc x64-windows | 6 | 65786843 | 10401.8 | 11125 | 1119.8 | 1.999 | 2.28 | 1.93 | — | 168664581 | 2.015 |
 | 2026-12-17 | 6d52b85c | eric-pc x64-windows | 6 | 65787207 | 10401.8 | 10734 | 1127.8 | 1.999 | 2.16 | 1.86 | — | 168664945 | 2.015 |
+| 2026-12-17 | 6084e3a0 | joyces-macbook-pro.local arm64-macos | 6 | 65501748 | 10409.0 | 5421 | 1136.4 | 1.999 | 2.23 | 1.90 | — | 168655649 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
