@@ -1,0 +1,51 @@
+// `==` on two Probes calls their equals, which awaits a reply: the message that compares them holds its service while it
+// waits on another party (E3221).
+typealias Tag = int(0 to 100)
+
+service Peer
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function ping() returns Tag
+		return 1
+	end 'ping'
+end 'Peer'
+
+type Probe
+	var peer as Peer.handle
+	var tag as Tag
+
+	static function make(consumes peer Peer.handle, tag Tag) returns Self
+		return Self{peer: peer, tag: tag}
+	end 'make'
+
+	function equals(other Probe) returns bool
+		let reply = try self.peer.ping() otherwise panic("the mailbox has room")
+		return await reply == other.tag
+	end 'equals'
+end 'Probe'
+
+service Judge
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function same(peer Peer.handle) returns bool
+		let a = Probe.make(peer.clone(), tag: 1)
+		let b = Probe.make(peer.clone(), tag: 2)
+		return a == b
+	end 'same'
+end 'Judge'
+
+function main() returns ExitCode
+	let judge = spawn Judge.create()
+	judge.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 38:2

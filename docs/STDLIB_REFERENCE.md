@@ -1193,7 +1193,7 @@ Output: `true 3` and `3 true`.
 | `replace(mutates self, at ElementIndex, consumes value T)` | — | `SlotError` | Puts `value` in the slot at `at`, dropping what it held; `outOfRange` past the last slot, dropping `value`. `T` is `Droppable`. |
 | `take(mutates self, at ElementIndex)` | `T` | `SlotError` | Moves the value at `at` out, leaving its slot empty; `empty` where the slot holds none, `outOfRange` past the last slot. |
 | `get(at ElementIndex)` | `borrowed T` | `SlotError` | Lends the value at `at`, which stays in its slot; `empty` where the slot holds none, `outOfRange` past the last slot. |
-| `awaitAny()` | `ElementIndex` | — | Waits until the promise of a slot has finished and gives that slot's index, consuming none, as an array's `awaitAny` does: each is still awaited after, the winner too. A slot that holds no promise is skipped. `T` is `Awaitable`. |
+| `awaitAny()` | `ElementIndex` | — | Waits until the promise of a slot has finished and gives that slot's index, consuming none, as an array's `awaitAny` does: each is still awaited after, the winner too. A slot that holds no promise is skipped, and a `Slots` in which none holds one panics, as an array with no promise does. `T` is `Awaitable`. |
 | `drain(mutates self)` | `Array with T` | — | Moves every value out, in the order of their slots, and leaves every slot empty. |
 
 ### SlotError

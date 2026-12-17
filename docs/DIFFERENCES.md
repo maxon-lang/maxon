@@ -579,8 +579,8 @@
   for an operand that is no promise array), `schedMaxActiveWorkers` (`counters().maxActiveWorkers`), `schedIdleProcessorCount`
   (`counters().idleProcessors`), `schedGtRecordsCarved` (`counters().threadRecordsCarved`) and `schedProcessorCount`
   (`processorCount()`, a `WorkerCount` as that is, where maxon's is a `Count`), each refusing an argument (`E3036`).
-  The scheduler's deadlock is maxon's: when main has not returned and nothing can run again of itself (an `awaitAny` of an
-  empty array, a wait that nothing can end), the thread that is counted idle last lets the scheduler's lock go and ends
+  The scheduler's deadlock is maxon's: when main has not returned and nothing can run again of itself (a wait that nothing can end; an `awaitAny` of an array with no promise
+  panics instead, `awaitAny of an array that holds no promise to wait for`), the thread that is counted idle last lets the scheduler's lock go and ends
   the program through the fatal door with Go's text in Maxon's words, `fatal error: all green threads are asleep - deadlock!`,
   the stack of each green thread and exit code 2, as Go's `checkdead` does (`checkDead`, `runtime/deadlock.maxon`; the quiesce waiter is answered before it). It counts threads,
   as maxon and Go do, not processors: the threads that run green threads (`schedMachinesOffset`) less those on the list of

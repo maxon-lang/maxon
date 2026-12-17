@@ -3113,7 +3113,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
     published. A send through an `I.handle` names no policy and is refused.
 
   A call of a requirement of such an interface, through a value of it or a bound `where T implements Route`, may sleep or do
-  I/O and nothing more (`noteCallWaits`): it adds no wait on another party and no send. The flag is part of the interface's
+  I/O and nothing more (`noteCall`): it adds no wait on another party and no send. The flag is part of the interface's
   declaration (`ast.TypeEntry.requiresService`), so a module that names the interface reads it from there, and of the public
   text that the build cache's summary of a module digests (`publicDigest`), whose header line holds it. It holds for the
   requirements that the interface declares, and for those that an interface extending it inherits, but an interface that

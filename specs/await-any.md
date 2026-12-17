@@ -114,14 +114,18 @@ overwrite a consumed slot, exactly as `Testing/SpecWorkerPool.sendAndDrain` re-a
 The registration writes the awaiter word of every slot it parks on, so a stale handle there is a write
 into a recycled struct, not only a wrong read.
 
-### An EMPTY array is a scheduler deadlock, and that is Go's answer too
+### An array with NO promise to wait for panics at once
 
-Awaiting any of zero promises can never complete. The scan finds nothing, the registration has no slot to
-register on, and the caller parks with nothing that can ever ready it. Once every machine is idle, the last
-one to join the idle list runs the deadlock check (`__sched_checkdead`, Go's `checkdead` at `mput`): no
-machine running, no timer, child or read pending, and `main` not finished — the deadlock, **exit 2**, the same answer a
-plain `await` of a thread nobody can run gets. Go's `select {}` reaches its own deadlock detector for
-exactly this reason. `an-empty-array-is-a-scheduler-deadlock` pins it.
+Awaiting any of zero promises can never complete, and neither can awaiting any of an array whose every slot a
+take has emptied (the `0` a consume leaves, which the scan skips). Parking would leave the caller with nothing
+that can ever ready it. The deadlock check (`__sched_checkdead`, Go's `checkdead` at `mput`) ends such a park
+only when no machine runs and no timer, child or read is pending, so a service or a pending timer hides the
+deadlock and the program hangs for good. So the wait looks at the slots once, before it parks, and panics —
+**exit 2**, in a message and outside one, in native code and under the interpreter alike — with `awaitAny of an
+array that holds no promise to wait for (empty, or every promise taken); push a promise or do not wait`. The text
+is one row of `maxon-bin/backend/abi.tsv` (`awaitAnyOfNothing`) that the runtime and the interpreter both read. A
+caller that may run out of promises checks `count()` or keeps a promise in the array. `an-empty-array-panics`,
+`an-exhausted-array-panics` and `an-empty-array-panics-while-a-timer-is-pending` pin it.
 
 ### Why it is a member the compiler serves
 
@@ -480,11 +484,10 @@ end 'main'
 50
 ```
 
-<!-- test: await-any.an-empty-array-is-a-scheduler-deadlock -->
-⭐ **A SELECT OVER NOTHING PARKS ON NOTHING.** The registration has no slot to store `main` on, so `main`
-parks with nothing that can ready it and the machine running it goes idle. As the last machine joins the
-idle list, `__sched_checkdead` finds no machine running, no timer, child or read pending, and `main`
-unfinished — exit **92**, promptly, rather than a hang or an index naming a promise that never completed.
+<!-- test: await-any.an-empty-array-panics -->
+⭐ **A SELECT OVER NOTHING NEVER PARKS.** The array holds no slot a promise could finish in, so nothing could
+ever ready `main`: `awaitAny` panics at once, exit **2**, rather than park, hang or give an index naming a promise
+that never completed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -502,7 +505,80 @@ end 'main'
 2
 ```
 ```stderr
-fatal error: all green threads are asleep - deadlock!
+panic: awaitAny of an array that holds no promise to wait for (empty, or every promise taken); push a promise or do not wait
+```
+
+<!-- test: await-any.an-exhausted-array-panics -->
+⭐ **EVERY SLOT TAKEN IS AN EMPTY ARRAY TO WAIT ON.** A `Slots` drained by `awaitAny` and `take`, one promise at a
+time, still has its three slots, each holding the `0` a take leaves. The scan skips every one, so a fourth `awaitAny`
+has no promise that could ever finish: it panics, as the empty array does, where the three before it each gave the
+index of a promise that had.
+```maxon
+typealias Tag = int(0 to 1000)
+
+typealias TagPromises = Array with Promise with Tag
+
+typealias Naps = Slots with Promise with Tag
+
+function nap(delay Milliseconds, tag Tag) returns Tag
+	sleep(delay)
+	return tag
+end 'nap'
+
+function main() returns ExitCode
+	var made = TagPromises.create(0)
+	made.push(async nap(30, tag: 0))
+	made.push(async nap(10, tag: 1))
+	made.push(async nap(20, tag: 2))
+	var naps = Naps.from(made)
+	var total = 0 as Tag
+	for round in 0 upto 3 'drain'
+		let at = naps.awaitAny()
+		let tag = await (try naps.take(at) otherwise panic("a slot awaitAny gives holds its promise"))
+		total = try total + tag otherwise panic("three tags below 1000")
+	end 'drain'
+	print("drained {total}\n")
+	let ready = naps.awaitAny()
+	return try ready as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```stdout
+drained 3
+```
+```exitcode
+2
+```
+```stderr
+panic: awaitAny of an array that holds no promise to wait for (empty, or every promise taken); push a promise or do not wait
+```
+
+<!-- test: await-any.an-empty-array-panics-while-a-timer-is-pending -->
+⭐ **A PENDING TIMER DOES NOT HIDE IT.** While a coroutine sleeps, the scheduler's deadlock check finds a timer
+pending and stays quiet, so an `awaitAny` that parked on nothing would hang until the sleep ended, and for good
+where a service held it. The panic comes before the park, at once, with the sleeper still pending.
+```maxon
+typealias Tag = int(0 to 1000)
+
+typealias TagPromises = Array with Promise with Tag
+
+function longNap() returns Tag
+	sleep(600000)
+	return 1
+end 'longNap'
+
+function main() returns ExitCode
+	let sleeping = async longNap()
+	let none = TagPromises.create(0)
+	let ready = none.awaitAny()
+	let slept = await sleeping
+	return try (ready as Count + slept as Count) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+2
+```
+```stderr
+panic: awaitAny of an array that holds no promise to wait for (empty, or every promise taken); push a promise or do not wait
 ```
 
 <!-- test: await-any.the-losers-are-dropped-when-the-array-dies -->

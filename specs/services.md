@@ -11258,16 +11258,13 @@ is the scheduler's `checkdead` (Go's, at `mput`): the deadlock's fatal error on 
 harness timeout; a 92 names the condition.
 
 ⭐⭐ **THE DETECTOR DECIDES UNDER `__sched_lock`, SO THE ANSWER IS THE SAME AT EVERY PROCESSOR COUNT.** `main`
-parks on a select over nothing while four idle services keep every other processor free to go idle. The last
-machine to join the idle list runs `checkdead` in the same hold of the lock: no machine running, no timer,
-child or read pending, and `main` not finished is the deadlock, exit 2, at once. `procs: 4` is what makes this case take that
-decision on the fourth idle machine rather than the only one.
+waits for the end of a service that nothing shuts down while the other idle service keeps every other processor free
+to go idle. The last machine to join the idle list runs `checkdead` in the same hold of the lock: no machine running,
+no timer, child or read pending, and `main` not finished is the deadlock, exit 2, at once. `procs: 4` is what makes this
+case take that decision on the fourth idle machine rather than the only one. (A wait on an array that holds no promise is
+no such wait: `awaitAny` panics before it parks, `specs/await-any.md`.)
 ```maxon
 typealias Integer = int(i64.min to i64.max)
-
-typealias IntPromise = Promise with Integer
-
-typealias IntPromiseArray = Array with IntPromise
 
 service Idle
 	var n as Integer
@@ -11286,14 +11283,10 @@ function main() returns ExitCode
 	let second = spawn Idle.create()
 	try first.touch() otherwise panic("an open mailbox with room takes the send")
 	try second.touch() otherwise panic("an open mailbox with room takes the send")
-	let arr = IntPromiseArray.create(0)
-	let ready = arr.awaitAny()
-	let result = try ready as ExitCode otherwise panic("out of range")
-	second.handle.shutdown()
 	second.wait()
 	first.handle.shutdown()
 	first.wait()
-	return result
+	return 0
 end 'main'
 ```
 ```exitcode

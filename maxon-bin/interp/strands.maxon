@@ -442,12 +442,21 @@ function elementPromise(vm Vm, data Count, i Count) returns Count
 	return p
 end 'elementPromise'
 
+// holdsPromise is whether any of the n elements of an array holds a promise, as the runtime's awaitAny reads it.
+function holdsPromise(vm Vm, data Count, n Count) returns bool
+	for i in 0 upto n 'each'
+		if elementPromise(vm, data: data, i: i) != 0 then return true
+	end 'each'
+	return false
+end 'holdsPromise'
+
 // entryAsyncAwaitAny gives the index of the first promise of an array that has finished, and else waits as the waiter of
 // each, as the runtime's select does; once readied it takes itself off every promise before it looks again.
 function entryAsyncAwaitAny(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let arr = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "awaitAny")
 	let data = vm.h.oDataAt(arr)
 	let n = vm.h.elementAt(data).count()
+	if not holdsPromise(vm, data: data, n: n) then throw trap(vm, message: ir.awaitAnyOfNothing)
 	for i in 0 upto n 'deregister'
 		let p = elementPromise(vm, data: data, i: i)
 		if p != 0 and vm.promises.waiterAt(vm.h.oDataAt(p)) == vm.cur then try vm.promises.waiter.set(vm.h.oDataAt(p), value: 0) otherwise panic("Promises.waiter: an index past the end")

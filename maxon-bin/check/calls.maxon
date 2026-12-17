@@ -4,9 +4,49 @@ function checkCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if t == ast.noType then return ast.noType
 	if not refuseFactoryCall(c, p: p, ms: ms, call: e, errs: errs) then return ast.noType
 	recordCallFailure(c, p: p, ms: ms, call: e)
-	noteCallWaits(c, p: p, ms: ms, call: e)
+	recordTypedCall(c, p: p, ms: ms, call: e)
 	return t
 end 'checkCall'
+
+// RecordedCall is a call the function being checked makes, by the table of the typing that keeps it: a call an expression
+// makes, an interpolation's call of a value's toString, and a for's calls of the iteration protocol.
+union RecordedCall
+	call(info ast.CallInfo)
+	hook(info ast.CallInfo)
+	iteration(info ast.IterationInfo)
+end 'RecordedCall'
+
+// recordCall keeps record at the node at, and notes each call it holds among the calls of the function being checked
+// (noteCall). The wait inference follows only the calls noted, so a call kept without this is one that a message may wait
+// through unrefused.
+function recordCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, consumes record RecordedCall)
+	match record 'noted'
+		call(info) then noteCall(c, p: p, ms: ms, at: at, info: info)
+		hook(info) then noteCall(c, p: p, ms: ms, at: at, info: info)
+		iteration(info) then noteIteration(c, p: p, ms: ms, at: at, info: info)
+	end 'noted'
+	match consumes record 'kept'
+		call(info) then c.typing.calls.insert(at as Count, value: info)
+		hook(info) then c.typing.hooks.insert(at as Count, value: info)
+		iteration(info) then c.typing.iterations.insert(at as Count, value: info)
+	end 'kept'
+end 'recordCall'
+
+// noteIteration notes the calls of the iteration protocol that the for at makes at every pass (noteCall).
+function noteIteration(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, info ast.IterationInfo)
+	if info.hasFactory then noteCall(c, p: p, ms: ms, at: at, info: info.factory)
+	noteCall(c, p: p, ms: ms, at: at, info: info.current)
+	noteCall(c, p: p, ms: ms, at: at, info: info.advance)
+end 'noteIteration'
+
+// recordTypedCall records the call that typeCall typed and the entry that typed it keeps (a call, an async start, the spawn of
+// a factory that throws): typeCall writes its record in steps, and only the entry knows which call the function makes.
+function recordTypedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID)
+	match consumes c.typing.calls.remove(call as Count) 'typed'
+		some(info) then recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.call(info))
+		none then panic("check: a call was typed without a record of what it calls")
+	end 'typed'
+end 'recordTypedCall'
 
 // refuseFactoryCall refuses a call of a service's static factory, and says whether the call is none: a factory makes the
 // state of the service a spawn starts, and runs as its first behaviour where it throws nothing, so it is called only as the
@@ -1618,7 +1658,7 @@ function recordOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	call.ordered = ordered.clone()
 	let intrinsic = call.intrinsic
 	let target = call.fn
-	c.typing.calls.insert(e as Count, value: call)
+	recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(call))
 	if intrinsic != ast.Intrinsic.intrNone 'builtIn'
 		let mark = errs.count()
 		checkIntrinsicArgs(c, p: p, ms: ms, call: e, target: target, ordered: ordered, errs: errs)

@@ -1,0 +1,58 @@
+// A for over a cursor calls its advance, which awaits a reply: the message that walks it holds its service while it waits
+// on another party (E3221).
+typealias Tag = int(0 to 100)
+
+service Peer
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function ping() returns Tag
+		return 1
+	end 'ping'
+end 'Peer'
+
+type Ticks
+	var peer as Peer.handle
+	var tag as Tag
+
+	static function make(consumes peer Peer.handle) returns Self
+		return Self{peer: peer, tag: 0}
+	end 'make'
+
+	function current() returns Tag
+		return self.tag
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		let reply = try self.peer.ping() otherwise throw IterationError.exhausted
+		if await reply > 0 then throw IterationError.exhausted
+	end 'advance'
+end 'Ticks'
+
+service Walker
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function walk(peer Peer.handle) returns Tag
+		var ticks = Ticks.make(peer.clone())
+		var last = 0 as Tag
+		for t in ticks 'ticks'
+			last = t
+		end 'ticks'
+		return last
+	end 'walk'
+end 'Walker'
+
+function main() returns ExitCode
+	let walker = spawn Walker.create()
+	walker.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 42:2

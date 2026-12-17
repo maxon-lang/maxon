@@ -494,6 +494,18 @@ release's version as its heading when the release is cut.
   result, and the `awaitAny` the index of one that finished.
   Fix: start and await a coroutine that must finish outside the coroutine that may be cancelled, or send its work to a
   service, whose message runs on whatever cancels the awaiter of its reply.
+- A message, a finish or a `spawn` factory that waits on another party through a call it does not write as one is E3221, as
+  one that writes the call is: a `for` over a value whose `createIterator`, `current` or `advance` awaits a reply (or
+  `awaitAny` over a coroutine that does), an interpolation `"{x}"` whose `toString` does, a comparison (`==`, `!=`, `<`,
+  ...) whose `equals` or `compare` does, or a `Type from value` whose init does. 0.6.0 compiled these, and the message held
+  its service while it waited.
+  Fix: send the request with the service's handle and handle the reply in another message, or make the wait from `main`,
+  a test body or a coroutine, which hold no service; or take the wait out of the method the loop, the interpolation or the
+  comparison calls.
+- `awaitAny` of an array that holds no promise to wait for, one that is empty or whose every slot a take has emptied,
+  panics at once. Under 0.6.0 it parked for good, ending only in the scheduler's deadlock (exit 2), which a service or a
+  pending timer hid, so the program hung.
+  Fix: do not `awaitAny` an array with no promise left: check `count()`, or keep a promise in the array.
 
 ### Fixed
 

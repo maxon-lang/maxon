@@ -1,0 +1,71 @@
+// A for over a cursor calls its advance, whose pick selects with awaitAny over an `async relay(peer)` that awaits
+// a reply: the message that walks it holds its service while it waits on another party (E3221).
+typealias Tag = int(0 to 100)
+
+typealias TagPromises = Array with Promise with Tag
+
+service Peer
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function ping() returns Tag
+		return 1
+	end 'ping'
+end 'Peer'
+
+function relay(consumes peer Peer.handle) returns Tag
+	let reply = try peer.ping() otherwise panic("the mailbox has room")
+	return await reply
+end 'relay'
+
+function pick(consumes peer Peer.handle) returns Tag
+	var held = TagPromises.create(0)
+	held.push(async relay(peer))
+	let at = held.awaitAny() as Count
+	return await (try held.remove(at) otherwise panic("awaitAny gives an index inside the array"))
+end 'pick'
+
+type Ticks
+	var peer as Peer.handle
+	var tag as Tag
+
+	static function make(consumes peer Peer.handle) returns Self
+		return Self{peer: peer, tag: 0}
+	end 'make'
+
+	function current() returns Tag
+		return self.tag
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if pick(self.peer.clone()) > 0 then throw IterationError.exhausted
+	end 'advance'
+end 'Ticks'
+
+service Walker
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function walk(peer Peer.handle) returns Tag
+		var ticks = Ticks.make(peer.clone())
+		var last = 0 as Tag
+		for t in ticks 'ticks'
+			last = t
+		end 'ticks'
+		return last
+	end 'walk'
+end 'Walker'
+
+function main() returns ExitCode
+	let walker = spawn Walker.create()
+	walker.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 55:2

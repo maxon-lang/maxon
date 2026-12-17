@@ -1,0 +1,48 @@
+// A coroutine that selects over an array that holds no promise panics at once, as main does, though a service and a timer are
+// pending that would hide the scheduler's deadlock from a wait that parked: the program ends with the panic's line and exit
+// code 2, where it would wait for good. The interpreter writes the same line.
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: panic: awaitAny of an array that holds no promise to wait for (empty, or every promise taken); push a promise or do not wait
+//> waiting
+
+typealias Tally = int(0 to 1000)
+
+typealias TallyPromises = Array with Promise with Tally
+
+service Idle
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function touch(mutates self)
+		self.n = 1
+	end 'touch'
+end 'Idle'
+
+function longNap() returns Tally
+	sleep(600000)
+	return 1
+end 'longNap'
+
+function selectNothing() returns Count
+	let none = TallyPromises.create(0)
+	return none.awaitAny() as Count
+end 'selectNothing'
+
+function main() returns ExitCode
+	let idle = spawn Idle.create()
+	try idle.touch() otherwise panic("an open mailbox with room takes the send")
+	let sleeping = async longNap()
+	let waiting = async selectNothing()
+	print("waiting\n")
+	let index = await waiting
+	print("unreached {index}\n")
+	let slept = await sleeping
+	print("unreached {slept}\n")
+	idle.handle.shutdown()
+	idle.wait()
+	return 0
+end 'main'

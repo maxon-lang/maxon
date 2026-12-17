@@ -1,0 +1,49 @@
+// An interpolation of a Probe calls its toString, which awaits a reply: the message that interpolates it holds its service
+// while it waits on another party (E3221).
+typealias Tag = int(0 to 100)
+
+service Peer
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function ping() returns Tag
+		return 1
+	end 'ping'
+end 'Peer'
+
+type Probe
+	var peer as Peer.handle
+
+	static function make(consumes peer Peer.handle) returns Self
+		return Self{peer: peer}
+	end 'make'
+
+	function toString() returns String
+		let reply = try self.peer.ping() otherwise panic("the mailbox has room")
+		return "probe {await reply}"
+	end 'toString'
+end 'Probe'
+
+service Shower
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function show(peer Peer.handle) returns String
+		let probe = Probe.make(peer.clone())
+		return "{probe}"
+	end 'show'
+end 'Shower'
+
+function main() returns ExitCode
+	let shower = spawn Shower.create()
+	shower.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 37:2

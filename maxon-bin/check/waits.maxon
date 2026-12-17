@@ -180,20 +180,20 @@ function finishWaits(mutates c Checker)
 	c.waits.insert(c.rootFn as Count, value: fact)
 end 'finishWaits'
 
-// noteCallWaits notes what a call says of whether the function being checked may wait.
-function noteCallWaits(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID)
-	var slot as Count
-	if not c.typing.calls.find(call as Count, slot: slot) then return
-	let k = c.typing.calls.valueAt(slot).kind
-	let callee = c.typing.calls.valueAt(slot).fn
+// noteCall notes what the call info, which the node at makes, says of whether the function being checked may wait. Every
+// call the function makes reaches it through recordCall, whatever node makes it: a call written as one, an operator, an
+// interpolation's hook or a for's call of the iteration protocol.
+function noteCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, info ast.CallInfo)
+	let k = info.kind
+	let callee = info.fn
 	if k == ast.CallKind.callSend 'send'
-		noteSend(c, p: p, ms: ms, call: call, kind: callee)
+		noteSend(c, p: p, ms: ms, call: at, kind: callee)
 		return
 	end 'send'
 	if k == ast.CallKind.callValue 'unknown'
-		let callee = ast.callExprCallee(ms.tree(), id: call)
-		if isOwnParam(c, ms: ms, value: callee) 'param'
-			let index = ownParamIndex(c, p: p, ms: ms, value: callee)
+		let value = ast.callExprCallee(ms.tree(), id: at)
+		if isOwnParam(c, ms: ms, value: value) 'param'
+			let index = ownParamIndex(c, p: p, ms: ms, value: value)
 			if not c.waitParams.contains(index) then c.waitParams.push(index)
 			return
 		end 'param'
@@ -203,49 +203,56 @@ function noteCallWaits(mutates c Checker, p ast.Project, ms ast.ModuleState, cal
 		return
 	end 'unknown'
 	if k == ast.CallKind.callBound 'bound'
-		let requirement = c.typing.calls.valueAt(slot).method
-		let receiver = c.typing.calls.valueAt(slot).receiverTy
 		// Every method that meets a requirement of an interface that requires service is held to a message's rules where it
 		// meets it (requirements.maxon), so the call may sleep or do I/O and waits on no other party and sends no unpoliced kind.
-		if ast.requirementRequiresService(ms.types, reads: p.types, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).ownerTy) 'service'
+		if ast.requirementRequiresService(ms.types, reads: p.types, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).ownerTy) 'service'
 			c.waitNow = true
 			return
 		end 'service'
-		noteBoundCall(c, p: p, ms: ms, call: call, receiver: receiver, via: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).ownerTy)
+		noteBoundCall(c, p: p, ms: ms, at: at, receiver: info.receiverTy, requirement: info.method)
 		return
 	end 'bound'
 	if not k.runsItsFunction() then return
-	noteForeignSends(c, p: p, ms: ms, call: call, callee: callee)
-	noteCallee(c, p: p, ms: ms, callee: callee, args: calleeArgs(p, ms: ms, info: c.typing.calls.valueAt(slot)))
-	notePassedValues(c, p: p, ms: ms, call: call, callee: callee)
-end 'noteCallWaits'
+	noteForeignSends(c, p: p, ms: ms, call: at, callee: callee)
+	noteCallee(c, p: p, ms: ms, callee: callee, args: calleeArgs(p, ms: ms, info: info))
+	notePassedValues(c, p: p, ms: ms, at: at, callee: callee, ordered: info.ordered)
+end 'noteCall'
 
-// notePassedValues notes the function values a call passes to its callee, each judged where it is written: a closure's body
-// is the caller's own code, a function named there is one the caller calls, and any other is kept for the verify, which
-// knows by then which parameters of the callee a call of it calls.
-function notePassedValues(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee ast.FuncID)
-	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
-	for i in 0 upto ms.tree().listLen(argsRef) 'args'
-		let value = ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: i) as ast.NodeID)
-		let t = c.typing.types.at(value as Count)
-		if t == ast.noType or ms.tree().kindOf(value) == ast.NodeKind.closureExpr then continue 'args'
-		if ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)) != ast.TypeKind.funcTy 'notFunction'
-			continue 'args'
-		end 'notFunction'
-		let named = namedFunction(c, ms: ms, value: value)
-		if named != ast.noFunc 'named'
-			noteForeignSends(c, p: p, ms: ms, call: value, callee: named)
-			noteCallee(c, p: p, ms: ms, callee: named, args: ast.TypeIDList.create(0))
-			c.waitNamed.push(named)
-			continue 'args'
-		end 'named'
-		if isOwnParam(c, ms: ms, value: value) 'param'
-			c.waitPasses.push(PassedValue.make(call, callee: callee, value: value, isParam: true, param: ownParamIndex(c, p: p, ms: ms, value: value)))
-			continue 'args'
-		end 'param'
-		c.waitPasses.push(PassedValue.make(call, callee: callee, value: value, isParam: false, param: 0 as Count))
-	end 'args'
+// notePassedValues notes the function values a call passes to its callee: the arguments written at a call, or the operands
+// ordered gives the parameters of a call no call expression makes.
+function notePassedValues(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, callee ast.FuncID, ordered ast.NodeIDList)
+	if ms.tree().kindOf(at) == ast.NodeKind.callExpr 'written'
+		let argsRef = ast.callExprArgsRef(ms.tree(), id: at)
+		for i in 0 upto ms.tree().listLen(argsRef) 'args'
+			notePassedValue(c, p: p, ms: ms, call: at, callee: callee, value: ast.argValue(ms.tree(), id: ms.tree().listAt(argsRef, index: i) as ast.NodeID))
+		end 'args'
+		return
+	end 'written'
+	for value in ordered 'operands'
+		if value != 0 then notePassedValue(c, p: p, ms: ms, call: at, callee: callee, value: value)
+	end 'operands'
 end 'notePassedValues'
+
+// notePassedValue notes value, an argument a call passes to its callee, where it is a function value, judged where it is
+// written: a closure's body is the caller's own code, a function named there is one the caller calls, and any other is kept
+// for the verify, which knows by then which parameters of the callee a call of it calls.
+function notePassedValue(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee ast.FuncID, value ast.NodeID)
+	let t = c.typing.types.at(value as Count)
+	if t == ast.noType or ms.tree().kindOf(value) == ast.NodeKind.closureExpr then return
+	if ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)) != ast.TypeKind.funcTy then return
+	let named = namedFunction(c, ms: ms, value: value)
+	if named != ast.noFunc 'named'
+		noteForeignSends(c, p: p, ms: ms, call: value, callee: named)
+		noteCallee(c, p: p, ms: ms, callee: named, args: ast.TypeIDList.create(0))
+		c.waitNamed.push(named)
+		return
+	end 'named'
+	if isOwnParam(c, ms: ms, value: value) 'param'
+		c.waitPasses.push(PassedValue.make(call, callee: callee, value: value, isParam: true, param: ownParamIndex(c, p: p, ms: ms, value: value)))
+		return
+	end 'param'
+	c.waitPasses.push(PassedValue.make(call, callee: callee, value: value, isParam: false, param: 0 as Count))
+end 'notePassedValue'
 
 // namedFunction is the function that value names, where it is a function named as a value, and noFunc otherwise.
 function namedFunction(c Checker, ms ast.ModuleState, value ast.NodeID) returns ast.FuncID
@@ -367,20 +374,32 @@ function passesUnseen(c Checker, p ast.Project, ms ast.ModuleState, fact WaitFac
 	return false
 end 'passesUnseen'
 
-// noteBoundCall notes a call through a bound of a type parameter: it may wait, as an unknown may, and what it waits for is
-// judged at each instance's type argument. A receiver that is no type parameter of the function stays an unknown.
-function noteBoundCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, via ast.TypeID)
+// noteBoundCall notes a call through the requirement of a bound of a type parameter, which the node at makes: it may wait, as
+// an unknown may, and what it waits for is judged at each instance's type argument. A receiver that is no type parameter of
+// the function stays an unknown.
+function noteBoundCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, receiver ast.TypeID, requirement ast.FuncID)
 	c.waitNow = true
-	let callee = ast.callExprCallee(ms.tree(), id: call)
+	let via = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).ownerTy
 	let param = ast.contentType(ms.types, reads: p.types, t: receiver)
-	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr or ast.typeKind(ms.types, reads: p.types, t: param) != ast.TypeKind.typeParam 'unknown'
+	let member = boundMember(p, ms: ms, at: at, requirement: requirement)
+	if not member.isSome() or ast.typeKind(ms.types, reads: p.types, t: param) != ast.TypeKind.typeParam 'unknown'
 		if c.blindViaNow == ast.noType and via != ast.noType and ast.typeKind(ms.types, reads: p.types, t: via) == ast.TypeKind.interfaceTy then c.blindViaNow = via
 		c.partyWaitNow = true
 		c.blindNow = true
 		return
 	end 'unknown'
-	c.waitBounds.push(ast.BoundCall.make(param, member: ast.memberExprName(ms.tree(), id: callee).clone()))
+	c.waitBounds.push(ast.BoundCall.make(param, member: member.unwrap()))
 end 'noteBoundCall'
+
+// boundMember is the member a bound call at the node at names on its receiver: the member a call expression writes, none
+// where it writes no member, and the requirement's own name for a call the program does not write as one (an operator, an
+// interpolation's hook, a for's call of the iteration protocol), whose receiver is the value it is made on.
+function boundMember(p ast.Project, ms ast.ModuleState, at ast.NodeID, requirement ast.FuncID) returns Option with String
+	if ms.tree().kindOf(at) != ast.NodeKind.callExpr then return Option.some(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).name.clone())
+	let callee = ast.callExprCallee(ms.tree(), id: at)
+	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return Option.none
+	return Option.some(ast.memberExprName(ms.tree(), id: callee).clone())
+end 'boundMember'
 
 // calleeArgs are the type arguments a call gives its generic callee, in the caller's terms: the call's own, or a method's
 // receiver's; empty where the callee is not generic or they are neither.
@@ -402,17 +421,22 @@ end 'calleeArgs'
 function noteCallee(mutates c Checker, p ast.Project, ms ast.ModuleState, callee ast.FuncID, consumes args ast.TypeIDList)
 	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).intrinsic
 	if intrinsic != ast.Intrinsic.intrNone 'intrinsic'
-		if waitingIntrinsic(intrinsic) then c.waitNow = true
-		// quiesce waits for every other green thread, so on another party; awaitAny waits for promises, each charged where it is
-		// made.
-		if waitsOnParty(intrinsic) 'party'
-			c.waitNow = true
-			c.partyWaitNow = true
-		end 'party'
+		let w = intrinsicWaiting(intrinsic)
+		if w != ast.Waiting.waitsNever then c.waitNow = true
+		if w == ast.Waiting.waitsOnParty then c.partyWaitNow = true
 		return
 	end 'intrinsic'
 	c.waitCalls.push(WaitCall.make(callee, args: args))
 end 'noteCallee'
+
+// intrinsicWaiting is what a built-in may wait for, whether it is called by name or is the method a bound call reaches at an
+// instance's type argument: quiesce waits for every other green thread, so on another party, and awaitAny waits for promises,
+// each charged where it is made.
+function intrinsicWaiting(op ast.Intrinsic) returns ast.Waiting
+	if waitsOnParty(op) then return ast.Waiting.waitsOnParty
+	if waitingIntrinsic(op) then return ast.Waiting.waitsParked
+	return ast.Waiting.waitsNever
+end 'intrinsicWaiting'
 
 // waitsOnParty is whether a built-in waits on another party that the check cannot see: quiesce, on every other green thread.
 // awaitAny is judged as await is, by where its promises are made: a kept send charges its function, and an async start adds
@@ -476,6 +500,12 @@ end 'partyVerdict'
 // its callees' alone.
 function waitingOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, args ast.TypeIDList, roots ast.TypeIDList, mutates walk WaitWalk, mutates unresolved ast.BoundCallList, mutates visited BoolIntMap) returns ast.Waiting
 	if visited.has(f as Count) then return ast.Waiting.waitsNever
+	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).intrinsic
+	if intrinsic != ast.Intrinsic.intrNone 'builtIn'
+		let w = intrinsicWaiting(intrinsic)
+		if w == ast.Waiting.waitsOnParty then walk.why.note(PartyCause.replyKept, place: f)
+		return w
+	end 'builtIn'
 	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).genericOrigin
 	if origin == ast.noFunc 'plain'
 		return waitingAt(c, p: p, ms: ms, fid: f, given: args, roots: roots, walk: walk, unresolved: unresolved, visited: visited)

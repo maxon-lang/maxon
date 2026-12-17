@@ -195,8 +195,10 @@ end 'main'
 ```
 
 Output: `first finished: index 1`, then `sum of tags=6`. `promises.awaitAny()` parks until any promise of the array has
-finished and returns its index; it consumes none of them. A value that holds a promise is not put in an interface
-value (**E3919**) and never crosses to another thread.
+finished and returns its index; it consumes none of them. An array with no promise in any slot, one that is empty or whose
+every slot a take has emptied, has nothing to wait for: `awaitAny` of it panics at once with `awaitAny of an array that holds no
+promise to wait for (empty, or every promise taken); push a promise or do not wait`, so check `count()` first. A value that
+holds a promise is not put in an interface value (**E3919**) and never crosses to another thread.
 
 ## Cancellation and Dropped Promises
 
@@ -492,7 +494,9 @@ error E3221: the message 'ask' may wait on another party (it awaits a reply from
 
 These wait on another party: an `await` of a message's reply, `o.wait()`, the spawn of a factory that
 throws, a call through a function value or an interface whose target the check cannot see, and a call of a function
-that does any of these. An `await` of a coroutine the message started itself is allowed when the coroutine waits on
+that does any of these, whether the program writes the call or a form of the language makes it: a `for` calls the
+iterated value's `createIterator`, `current` and `advance`, an interpolation `"{x}"` calls `x.toString()`, a comparison
+(`==`, `!=`, `<`, ...) calls `equals` or `compare`, and `Type from value` calls the type's init. An `await` of a coroutine the message started itself is allowed when the coroutine waits on
 no other party. `awaitAny` is judged by its promises' origins, as `await` is: over the replies of messages it sends or
 the coroutines it started that wait on another party it is refused, and over coroutines it started itself that wait on
 no other party it is allowed. A closure written as the argument of a call (`sortBy`, `map`, `filter`) is checked as the caller's
