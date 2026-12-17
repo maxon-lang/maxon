@@ -25,7 +25,7 @@ category: type-system
 ### Instance Methods
 
 - `sendFrom(managed, offset, length)` — Sends bytes from managed memory at the given offset. Throws `__ManagedSocketError.bufferOutOfBounds` if `offset + length > capacity`, `sendFailed` on OS error.
-- `recv(managed)` — Receives up to `managed.capacity` bytes. Returns 0 if the peer closed gracefully. Throws `recvFailed` on OS error.
+- `recv(managed, most:)` — Receives up to `most` bytes into `managed`. Returns 0 if the peer closed gracefully. Throws `recvFailed` on OS error.
 - `close()` — Explicitly closes the socket handle. Idempotent. Also called automatically via destructor. Does not throw.
 
 ## Tests

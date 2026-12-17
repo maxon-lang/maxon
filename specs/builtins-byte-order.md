@@ -512,7 +512,7 @@ end 'main'
 ```maxon
 public function receive(mutates socket __ManagedSocket) returns ExitCode
 	var managed = try ByteMemory.create(16, 1) otherwise return 1
-	let got = try socket.recv(managed) otherwise return 1
+	let got = try socket.recv(managed, most: 16) otherwise return 1
 	print("{got}\n")
 	return 0
 end 'receive'
