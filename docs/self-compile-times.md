@@ -1003,6 +1003,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | d8b5a211 | The segstore test's builds keep their cache apart from their output, which on Linux and macOS is the same path | 277026 | 4591 | 4333 | 4225 | 12503332 | 1142.2 | 1189.7 | desky x64-windows |  | 2577 | 84062 | 1.1 | 12.3 | 1.5 |
 | 2026-12-16 | 1d54758f | Main is green again after the Go resolver: an awaitAny over a message's own coroutines is judged as await is | 277027 | 2827 | 2782 | 2910 | 12279084 | 1149.6 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1647 | 84005 | 7.8 | 7.9 | 1.5 |
 | 2026-12-16 | 75a83d86 | Every call the checker records notes its callee, so a message that waits through an operator, an interpolation or an iteration is refused, and an awaitAny with no promise left panics | 277098 | 2755 | 2646 | 2680 | 12282028 | 1148.5 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1629 | 84016 | 2.3 | 38.1 | 1.6 |
+| 2026-12-16 | fa80d907 | A spec's compile errors are compared exactly, and ExitCode's range is the target's | 277501 | 4898 | 4942 | 4946 | 12530404 | 1137.7 | 1185.5 | eric-pc x64-windows |  | 3016 | 84080 | 2.0 | 3.1 | 1.8 |
 
 ## Growth with the size of a program
 
@@ -1163,6 +1164,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | d8b5a211 | desky x64-windows | 6 | 64491196 | 10346.8 | 8703 | 1120.0 | 1.999 | 2.05 | 1.83 | — | 167635201 | 2.015 |
 | 2026-12-16 | 1d54758f | joyces-macbook-pro.local arm64-macos | 6 | 64215987 | 10353.6 | 6145 | 1124.7 | 1.999 | 2.42 | 2.05 | — | 167633543 | 2.015 |
 | 2026-12-16 | 75a83d86 | joyces-macbook-pro.local arm64-macos | 6 | 64271420 | 10354.6 | 5356 | 1128.0 | 1.999 | 2.24 | 1.91 | — | 167673148 | 2.015 |
+| 2026-12-16 | fa80d907 | eric-pc x64-windows | 6 | 64324313 | 10360.2 | 10562 | 1129.8 | 1.999 | 2.09 | 1.85 | — | 167460727 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
