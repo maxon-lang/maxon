@@ -1,0 +1,97 @@
+// The empty case of a union in the null form, an Option of an array or a union of a record and a case without a payload,
+// reads back as itself from every place a constant holds it: the constant itself, the payload of a case of a union held in a
+// box, an element of an array that `create` fills, an argument of a literal factory whose record is a field of another, an
+// element of an array of arrays and of a tuple.
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+typealias MaybeNums = Option with Nums
+
+typealias MaybeNumsRow = FixedArray with MaybeNums
+
+type Thing
+	export var n as Num
+
+	static function make(n Num) returns Thing
+		return Thing{n: n}
+	end 'make'
+end 'Thing'
+
+union Slot
+	held(thing Thing)
+	lent
+end 'Slot'
+
+union Held
+	one(m MaybeNums)
+	two
+end 'Held'
+
+type Pair
+	export var a as Slot
+	export var b as Num
+
+	static function make(consumes a Slot, b Num) returns Pair
+		return Pair{a: a, b: b}
+	end 'make'
+end 'Pair'
+
+type Outer
+	export var inner as Pair
+	export var c as Num
+	static let one = Outer{inner: Pair.make(Slot.lent, b: 2), c: 3}
+end 'Outer'
+
+let NO_NUMS = MaybeNums.none
+
+let HELD = [Held.one(MaybeNums.none), Held.two]
+
+let FILLED = MaybeNumsRow.create(2, value: MaybeNums.none)
+
+let NESTED = [[Slot.lent], [Slot.held(Thing.make(4))]]
+
+let PAIR = (MaybeNums.none, Slot.lent)
+
+function slotText(s Slot) returns String
+	return match s 's'
+		held(t) gives "held {t.n}"
+		lent gives "lent"
+	end 's'
+end 'slotText'
+
+function main() returns ExitCode
+	let none = NO_NUMS.clone()
+	print("{none.isSome()} {NO_NUMS.isSome()}\n")
+	for h in HELD 'held'
+		match h 'h'
+			one(m) then print("one {m.clone().isSome()}\n")
+			two then print("two\n")
+		end 'h'
+	end 'held'
+	for m in FILLED 'filled'
+		let kept = m.clone()
+		print("filled {kept.isSome()}\n")
+	end 'filled'
+	let o = Outer.one
+	let s = o.inner.a.clone()
+	print("{slotText(s)} {slotText(Outer.one.inner.a)} {o.inner.b}{o.c}\n")
+	for row in NESTED 'rows'
+		for slot in row 'slots'
+			print("{slotText(slot)}\n")
+		end 'slots'
+	end 'rows'
+	let (m, slot) = PAIR
+	print("{m.isSome()} {slotText(slot)}\n")
+	return 0
+end 'main'
+
+//> false false
+//> one false
+//> two
+//> filled false
+//> filled false
+//> lent lent 23
+//> lent
+//> held 4
+//> false lent

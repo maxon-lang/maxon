@@ -66,11 +66,12 @@ function layOutDatum(mutates data DataSection, d ir.Datum) returns Count
 	return try boxAt.get(d.root) otherwise panic("boxAt: index out of range")
 end 'layOutDatum'
 
-// pushDatumWord writes the word w of the datum: a number as it is, a string or a box as its address.
+// pushDatumWord writes the word w of the datum: a number or the null form's 0 as it is, a string or a box as its address.
 function pushDatumWord(mutates data DataSection, d ir.Datum, w Count, boxAt project.CountList, textAt project.CountList)
 	let word = d.wordAt(w).clone()
 	match word.part 'part'
-		scalar then target.pushU64(data.bytes, v: ir.bitsOfWord(word.value))
+		scalar or
+		nullNiche then target.pushU64(data.bytes, v: ir.bitsOfWord(word.value))
 		text then pushText(data, d: d, index: textIndexOf(word), textAt: textAt)
 		box then pushPointer(data, address: try boxAt.get(try word.value as Count otherwise panic("backend: a box of a constant that is not one")) otherwise panic("boxAt: index out of range"))
 		stringNiche then pushStringNiche(data)
@@ -103,12 +104,13 @@ function pushWords(mutates bytes ByteArray, words project.CountList)
 end 'pushWords'
 
 // plainBits are the bits of the word w of d where no address is among them, which are the same wherever the link puts the
-// datum: a number's, the String niche's two, and the two of a String that holds its bytes. A box's address and a String's
-// bytes are none.
+// datum: a number's, the null form's 0, the String niche's two, and the two of a String that holds its bytes. A box's
+// address and a String's bytes are none.
 function plainBits(d ir.Datum, w Count) returns Option with project.CountList
 	let word = d.wordAt(w)
 	return match word.part 'part'
-		scalar gives Option.some([ir.bitsOfWord(word.value)] as project.CountList)
+		scalar or
+		nullNiche gives Option.some([ir.bitsOfWord(word.value)] as project.CountList)
 		stringNiche gives Option.some(stringNicheBits())
 		text gives inlineTextBits(d.textAt(textIndexOf(word)))
 		box gives Option.none

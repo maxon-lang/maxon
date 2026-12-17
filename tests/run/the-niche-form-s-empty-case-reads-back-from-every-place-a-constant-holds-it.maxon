@@ -1,0 +1,125 @@
+// The empty case of a union in the niche form, an Option of a bool, of an enum or of an integer with a word below its least,
+// reads back as itself from every place a constant holds it: the constant itself, an element of an array literal and of one
+// that `create` fills, a field of a record held in place among its owner's words, a field of a record in a box, an argument
+// of a literal factory, the payload of a case of a union held in a box, an element of a nested array and of a tuple.
+typealias Small = int(0 to 100)
+
+enum Tone
+	low
+	high
+end 'Tone'
+
+typealias MaybeFlag = Option with bool
+
+typealias MaybeTone = Option with Tone
+
+typealias MaybeSmall = Option with Small
+
+typealias SmallRow = FixedArray with MaybeSmall
+
+type Inner
+	export var flag as MaybeFlag
+	export var tone as MaybeTone
+	static let empty = Inner{flag: MaybeFlag.none, tone: MaybeTone.none}
+
+	static function make(consumes flag MaybeFlag, consumes tone MaybeTone) returns Inner
+		return Inner{flag: flag, tone: tone}
+	end 'make'
+end 'Inner'
+
+type Named
+	export var name as String
+	export var inner as Inner
+	export var small as MaybeSmall
+	static let plain = Named{name: "n", inner: Inner.empty, small: MaybeSmall.none}
+	static let made = Named.make("m", inner: Inner.make(MaybeFlag.none, tone: MaybeTone.some(Tone.high)), small: MaybeSmall.none)
+
+	static function make(consumes name String, consumes inner Inner, consumes small MaybeSmall) returns Named
+		return Named{name: name, inner: inner, small: small}
+	end 'make'
+end 'Named'
+
+union Wrap
+	flag(f MaybeFlag)
+	small(s MaybeSmall)
+	neither
+end 'Wrap'
+
+let NO_FLAG = MaybeFlag.none
+
+let FLAGS = [MaybeFlag.none, MaybeFlag.some(false), MaybeFlag.some(true)]
+
+let SMALLS = SmallRow.create(2, value: MaybeSmall.none)
+
+let WRAPS = [Wrap.flag(MaybeFlag.none), Wrap.small(MaybeSmall.none), Wrap.neither]
+
+let NESTED = [[MaybeTone.none], [MaybeTone.some(Tone.low)]]
+
+let PAIR = (MaybeSmall.none, "p")
+
+function flagText(f MaybeFlag) returns String
+	return match f 'f'
+		some(b) gives "{b}"
+		none gives "-"
+	end 'f'
+end 'flagText'
+
+function toneText(t MaybeTone) returns String
+	return match t 't'
+		some(x) gives "{x}"
+		none gives "-"
+	end 't'
+end 'toneText'
+
+function smallText(s MaybeSmall) returns String
+	return match s 's'
+		some(n) gives "{n}"
+		none gives "-"
+	end 's'
+end 'smallText'
+
+function namedText(n Named) returns String
+	return "{n.name} {flagText(n.inner.flag)} {toneText(n.inner.tone)} {smallText(n.small)}"
+end 'namedText'
+
+function main() returns ExitCode
+	print("{flagText(NO_FLAG)}\n")
+	for f in FLAGS 'flags'
+		print("{flagText(f)};")
+	end 'flags'
+	print("\n")
+	for s in SMALLS 'smalls'
+		print("{smallText(s)};")
+	end 'smalls'
+	print("\n")
+	let named = Named.plain.clone()
+	let inner = Named.plain.inner.clone()
+	print("{namedText(named)} {namedText(Named.plain)} {flagText(inner.flag)}\n")
+	print("{namedText(Named.made)}\n")
+	for w in WRAPS 'wraps'
+		match w 'w'
+			flag(f) then print("flag {flagText(f)};")
+			small(s) then print("small {smallText(s)};")
+			neither then print("neither")
+		end 'w'
+	end 'wraps'
+	print("\n")
+	for row in NESTED 'rows'
+		for t in row 'tones'
+			print("{toneText(t)};")
+		end 'tones'
+	end 'rows'
+	print("\n")
+	let (s, label) = PAIR
+	print("{smallText(s)} {label}\n")
+	return 0
+end 'main'
+
+//> -
+//> -;false;true;
+//> -;-;
+//> n - - - n - - - -
+//> m - high -
+//> flag -;small -;neither
+//> -;low;
+//> - p

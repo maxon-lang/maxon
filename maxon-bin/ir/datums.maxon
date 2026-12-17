@@ -9,6 +9,9 @@ export enum DatumPart
 	// stringNiche is the two words of the String niche (ast.stringNiche), the empty case of a union held as its payload's
 	// String words.
 	stringNiche
+	// nullNiche is the word 0 of the empty case of a union in the null form (ast.UnionForm.unionNull), held as its payload's
+	// address: a managed word that names no value, which a reader that takes it for a scalar misreads.
+	nullNiche
 end 'DatumPart'
 
 export type DatumWord
@@ -27,8 +30,9 @@ export function datumWordWidth(w DatumWord) returns Count
 	return match w.part 'part'
 		text or
 		stringNiche gives stringValueBytes / wordBytes
-		scalar gives 1
-		box gives 1
+		scalar or
+		box or
+		nullNiche gives 1
 	end 'part'
 end 'datumWordWidth'
 
@@ -413,12 +417,24 @@ function datumUnionWord(mutates b DatumBuild, p ast.Project, ms ast.ModuleState,
 	if values.count() > 0 then panic("ir: a case of a union held in no box that carries a payload and is not its payload case")
 	match ast.unionForm(ms.types, reads: p.types, t: t) 'form'
 		unionCases then w = DatumWord.make(DatumPart.scalar, value: wordAt(caseIndex))
-		unionNiche then w = DatumWord.make(DatumPart.scalar, value: unionNicheWord(ms.types, reads: p.types, t: t))
-		unionNull then w = DatumWord.make(DatumPart.scalar, value: 0 as Word)
-		unionString then w = DatumWord.make(DatumPart.stringNiche, value: 0 as Word)
+		unionNiche or
+		unionNull or
+		unionString then w = emptyCaseWord(ms.types, reads: p.types, t: t)
 		unionBoxed panic("ir: a union held in a box is no word")
 	end 'form'
 end 'datumUnionWord'
+
+// emptyCaseWord is the word of the case without a payload of the union t held as its payload (ast.heldAsPayload): its
+// payload's niche, the null form's 0 or the String niche, each as the part that says what it holds.
+function emptyCaseWord(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns DatumWord
+	return match ast.unionForm(tt, reads: reads, t: t) 'form'
+		unionNiche gives DatumWord.make(DatumPart.scalar, value: emptyMarker(tt, reads: reads, t: t))
+		unionNull gives DatumWord.make(DatumPart.nullNiche, value: emptyMarker(tt, reads: reads, t: t))
+		unionString gives DatumWord.make(DatumPart.stringNiche, value: 0 as Word)
+		unionBoxed or
+		unionCases gives panic("ir: a union not held as its payload has no empty case of its payload's words")
+	end 'form'
+end 'emptyCaseWord'
 
 // pushInPlace adds to parts the words of the box that w addresses, a record held in place, which its owner keeps among its
 // own words: the box is padded as boxBytes pads a record of words alone, which is the inPlaceWords its owner gives it. The
@@ -443,13 +459,14 @@ end 'caseBoxDatum'
 // without a payload: the box of the one-element tuple errorBoxType makes, holding the null form's 0 or the String niche. It
 // names no type, so the executable holds one of each.
 export function emptyErrorDatum(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Datum
-	return match ast.unionForm(tt, reads: reads, t: t) 'form'
-		unionNull gives oneWordDatum("error null", word: DatumWord.make(DatumPart.scalar, value: 0 as Word), tagged: false)
-		unionString gives oneWordDatum("error niche", word: DatumWord.make(DatumPart.stringNiche, value: 0 as Word), tagged: false)
+	let symbol = match ast.unionForm(tt, reads: reads, t: t) 'form'
+		unionNull gives "error null"
+		unionString gives "error niche"
 		unionBoxed or
 		unionCases or
 		unionNiche gives panic("ir: an error of no box of its own has no box of the data")
 	end 'form'
+	return oneWordDatum(symbol, word: emptyCaseWord(tt, reads: reads, t: t), tagged: false)
 end 'emptyErrorDatum'
 
 // oneWordDatum is the shared datum of one box that holds the one value word, the box's case index when tagged.

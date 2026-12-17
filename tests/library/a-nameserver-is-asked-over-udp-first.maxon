@@ -117,8 +117,6 @@ end 'reply'
 
 let acceptProbeMs = 1 as Count
 
-let listenAttempts = 8 as Count
-
 // respond is the nameserver's answer: 10.1.2.3 for the A query, and no record for the AAAA query.
 function respond(query ByteArray) returns ByteArray
 	var rdata = ByteArray.create(0)
@@ -192,21 +190,6 @@ function shownAsked(log AskedList) returns String
 	return text
 end 'shownAsked'
 
-// listenBoth is a listening stream socket and a datagram socket bound to the same port, which the system picks for the first
-// and the second then takes, another port where the second is taken.
-function listenBoth() returns (Count, Count) throws __ManagedListenerError
-	for _ in 0 upto listenAttempts 'attempts'
-		let stream = try __Builtins.socketListen(loopback().managed, 0, false)
-		let port = try __Builtins.socketBoundPort(stream)
-		let datagram = try __Builtins.socketListen(loopback().managed, port, true) otherwise (e) 'taken'
-			try __Builtins.socketClose(stream) otherwise ignore
-			continue 'attempts'
-		end 'taken'
-		return (stream, datagram)
-	end 'attempts'
-	throw __ManagedListenerError.bindFailed
-end 'listenBoth'
-
 // connected is whether a connection waits at a listening stream socket, which is closed.
 function connected(stream Count) returns bool
 	__Builtins.socketSetReadDeadline(stream, acceptProbeMs)
@@ -216,7 +199,7 @@ function connected(stream Count) returns bool
 end 'connected'
 
 function main() returns ExitCode
-	let (stream, datagram) = try listenBoth() otherwise return 1
+	let (stream, datagram) = try listenBoth(loopback()) otherwise return 1
 	let port = try __Builtins.socketBoundPort(datagram) otherwise return 2
 	__Builtins.socketSetReadDeadline(datagram, idleMs)
 	var config = ResolverConfig.defaults()

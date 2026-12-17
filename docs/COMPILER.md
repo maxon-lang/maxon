@@ -4014,8 +4014,9 @@ form, `ast.UnionForm.unionNull`): it is a managed word that
 drops as its payload, whose drop skips 0, and copies as it (`copyNullUnion`, which keeps 0), so `Option.some` of a box is
 the box and `Option.none` is 0, and taking such a union out of a field and putting it back allocates nothing; the interpreter
 holds that 0 as one object of its own (`kindNone`, which a comparison sees as 0), since a managed register that holds 0 holds
-no value there. Where that one payload is held as a String's two words (a String, a Character or a cstring, whose words are
-those of the String it was made of), as in `Option with String`, the union is those two words, with the String niche for the
+no value there, and a constant of the data holds it as the datum part `nullNiche`, never as a number. Where that one payload
+is held as a String's two words (a String, a Character or a cstring, whose words are those of the String it was made of), as
+in `Option with String`, the union is those two words, with the String niche for the
 other case (`ast.UnionForm.unionString`, `ast.Niche.nicheString`): a first word of 0 and a second of
 `ast.stringNiche`, the bit at `stringInlineShift`, a count of 0 and the lowest bit of the bytes after the eighth, which
 no String's word is (the one row `stringNiche` of `abi.tsv`, its invariant stated in `runtime/inline.maxon`: a String of
