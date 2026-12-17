@@ -1,0 +1,50 @@
+// A service's handle that an async call moves into its coroutine, a value the statement makes for a let parameter, is a word
+// that holds nothing: the coroutine's end drops nothing of it, and the service runs on for every other handle.
+//> bumped 7
+//> bumped 8
+service Counter
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function bump(mutates self) returns Count
+		n = try n + 1 otherwise 0
+		return n
+	end 'bump'
+end 'Counter'
+
+type Keeper
+	var counter as Counter.owner
+
+	static function start() returns Keeper
+		return Keeper{counter: spawn Counter.create()}
+	end 'start'
+
+	function handle() returns Counter.handle
+		return counter.handle.clone()
+	end 'handle'
+
+	function ended(destructs self)
+		counter.handle.shutdown()
+		counter.wait()
+	end 'ended'
+end 'Keeper'
+
+function bumpLater(name String, counter Counter.handle) returns Count
+	sleep(5)
+	let n = await (try counter.bump() otherwise panic("the counter ended"))
+	return try n + name.byteLength() otherwise 0
+end 'bumpLater'
+
+function main() returns ExitCode
+	var keeper = Keeper.start()
+	let name = "bumped"
+	let first = async bumpLater(name, counter: keeper.handle())
+	print("{name} {await first}\n")
+	let second = async bumpLater(name, counter: keeper.handle())
+	print("{name} {await second}\n")
+	keeper.ended()
+	return 0
+end 'main'

@@ -16,6 +16,15 @@
 
 	// Where a UNC root's server name starts, after its two leading separators.
 	let UncServerStart = 2
+
+	// The `\\?\` or `\\.\` that opens a device path, and the name of its volume that `UNC` makes a network share's.
+	let DevicePrefixLength = 4
+
+	let QuestionMarkByte = 63
+
+	let DeviceDotByte = 46
+
+	let DeviceUncVolume = "unc"
 #else
 	let pathSeparator = "/"
 
@@ -128,18 +137,15 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 	end 'isSeparator'
 
 	/// How many leading bytes of `spelling` are its root, which `normalize` keeps as it is and `parent` stops at: every
-	/// leading `/` on Linux and macOS; on Windows `C:\`, a drive-relative `C:`, a UNC `\\server\share\` or a leading `\`.
+	/// leading `/` on Linux and macOS; on Windows `C:\`, a drive-relative `C:`, a UNC `\\server\share\`, a device path's
+	/// `\\?\C:\`, `\\.\C:\` or `\\?\UNC\server\share\`, or a leading `\`.
 	public static function rootLengthOf(spelling String) returns BytePos
 		let len = spelling.byteLength()
 		#if os(Windows)
 			if hasDriveRoot(spelling) then return DrivePrefixLength + PathSeparatorByteLength
 			if hasDrivePrefix(spelling) then return DrivePrefixLength
-			if len >= UncServerStart and isSeparator(spelling.byteAtOrPanic(0)) and isSeparator(spelling.byteAtOrPanic(1)) 'unc'
-				let serverEnd = separatorAtOrEnd(spelling, from: UncServerStart)
-				if serverEnd == len then return len
-				let shareEnd = separatorAtOrEnd(spelling, from: try serverEnd + 1 otherwise panic("out of range"))
-				return len if shareEnd == len else (try shareEnd + 1 otherwise panic("out of range"))
-			end 'unc'
+			if hasDevicePrefix(spelling) then return deviceRootLength(spelling)
+			if len >= UncServerStart and isSeparator(spelling.byteAtOrPanic(0)) and isSeparator(spelling.byteAtOrPanic(1)) then return uncRootLength(spelling, serverStart: UncServerStart)
 		#endif
 		var rootEnd = 0 as BytePos
 		while rootEnd < len and isSeparator(spelling.byteAtOrPanic(rootEnd as Count)) 'leadingSeparators'
@@ -149,9 +155,9 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 	end 'rootLengthOf'
 
 	/// `name` joined onto `base` with one separator between them. An empty `base` gives `name`, and `.` gives `./name`.
-	/// The separators that end `base` after its root are dropped, and a `base` that is only a root is followed directly
-	/// by `name`. On Windows each `/` of `name` is written as `\`. `name` is not cleaned and no `..` is folded, so a `..`
-	/// after a symbolic link is left for the filesystem to answer.
+	/// The separators that end `base` after its root are dropped, and a `base` that is only a root that ends in a separator
+	/// (or a drive-relative `C:`) is followed directly by `name`. On Windows each `/` of `name` is written as `\`. `name`
+	/// is not cleaned and no `..` is folded, so a `..` after a symbolic link is left for the filesystem to answer.
 	public static function joinedSpelling(base String, name String) returns String
 		let written = fromSlash(name)
 		if base.isEmpty() then return written
@@ -163,9 +169,21 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 			baseEnd = last
 		end 'trailingSeparators'
 		let kept = urlsyntax.urlByteRange(base, from: 0, until: baseEnd)
-		if baseEnd == rootLength then return "{kept}{written}"
+		if baseEnd == rootLength and nameFollowsRoot(base, rootLength: rootLength) then return "{kept}{written}"
 		return "{kept}{pathSeparator}{written}"
 	end 'joinedSpelling'
+
+	/// Whether a name joins directly onto the `rootLength` bytes that open `base`: a root that ends in a separator, and on
+	/// Windows a drive-relative `C:`, whose names are the drive's own. Any other root, a network share or a device volume
+	/// (`\\server\share`, `\\?\C:`), is followed by a separator.
+	static function nameFollowsRoot(base String, rootLength BytePos) returns bool
+		if isSeparator(base.byteAtOrPanic((try rootLength - 1 otherwise panic("FilePath.nameFollowsRoot: asked of a base with a root")) as Count)) then return true
+		#if os(Windows)
+			return hasDrivePrefix(base) and rootLength == DrivePrefixLength
+		#else
+			return false
+		#endif
+	end 'nameFollowsRoot'
 
 	/// Where the last name of `spelling` starts: after its last separator, or at 0 when it holds none.
 	static function nameStartOf(spelling String) returns BytePos
@@ -240,6 +258,34 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 			if spelled.byteLength() < DrivePrefixLength then return false
 			return urlsyntax.urlIsAlpha(spelled.byteAtOrPanic(0)) and spelled.byteAtOrPanic(1) == DriveColonByte
 		end 'hasDrivePrefix'
+
+		/// Does `spelled` open with `\\?\` or `\\.\`, a separator of either kind in each place of the backslashes?
+		static function hasDevicePrefix(spelled String) returns bool
+			if spelled.byteLength() < DevicePrefixLength then return false
+			let marker = spelled.byteAtOrPanic(2)
+			return isSeparator(spelled.byteAtOrPanic(0)) and isSeparator(spelled.byteAtOrPanic(1)) and (marker == QuestionMarkByte or marker == DeviceDotByte) and isSeparator(spelled.byteAtOrPanic(3))
+		end 'hasDevicePrefix'
+
+		/// The root length of a device path: its prefix and its volume, the next name (`C:`, `Volume{…}`), with the separator
+		/// after it, as a drive's `C:\` is; where that name is `UNC` the volume is the network share that follows it.
+		static function deviceRootLength(spelling String) returns BytePos
+			let len = spelling.byteLength()
+			let volumeEnd = separatorAtOrEnd(spelling, from: DevicePrefixLength)
+			if volumeEnd == len then return len
+			let afterVolume = try volumeEnd + 1 otherwise panic("out of range")
+			if urlsyntax.urlByteRange(spelling, from: DevicePrefixLength, until: volumeEnd).toLower() == DeviceUncVolume then return uncRootLength(spelling, serverStart: afterVolume)
+			return afterVolume
+		end 'deviceRootLength'
+
+		/// The root length of a network share whose server name starts at `serverStart`: the server, the share and the
+		/// separator after it, or all of `spelling` where it ends first.
+		static function uncRootLength(spelling String, serverStart BytePos) returns BytePos
+			let len = spelling.byteLength()
+			let serverEnd = separatorAtOrEnd(spelling, from: serverStart)
+			if serverEnd == len then return len
+			let shareEnd = separatorAtOrEnd(spelling, from: try serverEnd + 1 otherwise panic("out of range"))
+			return len if shareEnd == len else (try shareEnd + 1 otherwise panic("out of range"))
+		end 'uncRootLength'
 
 		/// The offset of the first separator of `spelling` at or after `from`, or its length when there is none.
 		static function separatorAtOrEnd(spelling String, from BytePos) returns BytePos

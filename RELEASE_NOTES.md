@@ -15,6 +15,26 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- Only the compiler's own corpus has the tiers of a test of the runtime and of the library. `maxon test`, `check`, `build`,
+  `interp`, `fix`, `corpus` and the language server gave a source file below `tests/runtime/` or `tests/library/` of any
+  directory called `tests` the runtime tier (`__Raw`, any load or store) or the library tier (`__Builtins`, `.managed`), where
+  0.6.0 decided it by that spelling; now the file is one only when it lies below the `tests/runtime/` or `tests/library/` of the
+  checkout that holds the running compiler, and any other is an ordinary program, refused `E3152` or `E3185` where it names the
+  raw surface. A compiler that is installed, or was built from a release's runtime and library, has no corpus of its own, so no
+  directory above it called `tests` is one.
+  Fix: keep a test that calls the raw surface in the checkout's `runtime/` or `stdlib/`, or in its `tests/runtime/` or
+  `tests/library/`.
+- `maxon spec-test` and `maxon fix` stage a case in the library or runtime (a `tier:` directive, a `// --- stdlib-overlay:` or
+  a `// --- runtime-file:` section) only for a spec file below the `specs/` of the compiler's home, where 0.6.0 staged it for any
+  `.md` file; in any other, each is a fault of the file, refused at its line.
+  Fix: a spec case that stages itself belongs in the checkout's `specs/`.
+- The compiler's own tier, whose programs may call the raw surface, is the `maxon-bin/` of the checkout the running compiler
+  belongs to: one built in that checkout, whose runtime and library are the checkout's, or the seed the checkout pins, whose
+  record `<executable>.tag` names the release `tools/scripts/seed-tag` pins. 0.6.0 gave it to the nearest directory called
+  `maxon-bin` above the compiler, so a program of a `maxon-bin/` above an installed compiler, or below which a compiler was
+  copied, could call `__Builtins`; now it is an ordinary program, refused `E3185`.
+  Fix: build a checkout's `maxon-bin/` with a compiler built in that checkout or with the seed it pins; any other program uses
+  the public API that `E3185` names.
 - An array whose size overflows a word panics with `panic: array size overflows`, as an index out of range does, where 0.6.0
   wrote `panic at arrays.maxon:<line>: array size overflows`. An allocation past 2^48 bytes (the largest user address space of
   the targets) ends `fatal error: runtime: out of memory`, exit 2, on every target, where 0.6.0 left it to the system, which
@@ -29,6 +49,14 @@ release's version as its heading when the release is cut.
   a path (`file:///C:/a%7Cb`, `|`), as it throws for the plain text `C:\a|b`, where 0.6.0 gave a path that every file
   operation then refused.
   Fix: handle the `FilePathError`, or escape only characters a Windows path may hold.
+- On Windows a device path, `\\?\C:\a`, `\\.\C:\a` or `\\?\UNC\server\share\a` (a `/` for any `\` too), is read like any other:
+  `FilePath.from` takes the `?` of its prefix, where 0.6.0 threw `FilePathError.invalidCharacter` for it (`maxon check
+  \\?\C:\a\main.maxon` ended `E1904`), and `rootLengthOf` gives the prefix and its volume (`\\?\C:\`, `\\?\UNC\server\share\`)
+  as the root, so `parent`, `join`, `relativeTo` and `normalize` stop at it. A `FilePath.join` or `joinedSpelling` onto a
+  root that is a network share or a device volume and ends in no separator (`\\server\share`) writes the separator, where
+  0.6.0 wrote `\\server\sharex`.
+  Fix: a program that refused a device path on `FilePathError` takes it now; one that joined a name onto such a root and
+  added the separator itself writes it once.
 - `maxon fix` leaves three more repairs to the author, as it leaves a copy: `mutates` on a `let` parameter whose type does
   not change in place (a number, a `String`), or that the body replaces whole, which 0.6.0 wrote although it makes the change
   reach the caller; the end of a value before an exit where its type has more than one destructor that takes nothing, where

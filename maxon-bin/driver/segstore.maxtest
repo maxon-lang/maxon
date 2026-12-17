@@ -40,6 +40,13 @@ function expectMiss(index StoreIndex, text String, what String)
 	if storeGet(index, store: Option.none, kind: SealedKind.entry, key: keyOf(text), now: Option.none, check: ContentsCheck.onRead).isSome() then panic("segstore test: {what}: the record of {text} is a hit")
 end 'expectMiss'
 
+// expectLoadedMissAndHit loads the store at dir and holds the record of missed to be a miss and the record of kept to be a hit.
+function expectLoadedMissAndHit(dir String, missed String, missedWhat String, kept String, keptWhat String)
+	let index = StoreIndex.load(dir)
+	expectMiss(index, text: missed, what: missedWhat)
+	expectHit(index, text: kept, what: keptWhat)
+end 'expectLoadedMissAndHit'
+
 // flipByte changes the byte at place of the file at path.
 function flipByte(path String, place Count)
 	let at = try FilePath.from(path) otherwise panic("segstore test: {path} is not a path")
@@ -318,9 +325,7 @@ test 'the indexes of more than sixteen ended writers fold into one merged index,
 	let goneSegment = (try made.get(0) otherwise panic("segstore test: no ended writer put a record")).segment.clone()
 	let gone = try FilePath.from(goneSegment) otherwise panic("segstore test: {goneSegment} is not a path")
 	try File.delete(gone) otherwise panic("segstore test: {goneSegment} cannot be deleted")
-	let after = StoreIndex.load(dir)
-	expectMiss(after, text: "ended 0", what: "a record of a merged index whose segment is deleted")
-	expectHit(after, text: "ended 1", what: "a record of a merged index whose segment stays")
+	expectLoadedMissAndHit(dir, missed: "ended 0", missedWhat: "a record of a merged index whose segment is deleted", kept: "ended 1", keptWhat: "a record of a merged index whose segment stays")
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'the indexes of more than sixteen ended writers fold into one merged index, under which every record still hits'
 
@@ -412,3 +417,45 @@ test 'a put of a record that a fresh segment holds with the same bytes adds noth
 	process.ended()
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'a put of a record that a fresh segment holds with the same bytes adds nothing, and one of other bytes or over an old segment adds a record'
+
+// identityStoreDir is the directory of an identity's entries in the build cache of the cache root root, made, as takeIdentity
+// makes it.
+function identityStoreDir(root String) returns String
+	let dir = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: moduleCacheFolder), name: "00112233445566778899aabbccddeeff")
+	try project.makeDirectories(dir) otherwise panic("segstore test: {dir} cannot be made")
+	return dir
+end 'identityStoreDir'
+
+test 'a writer whose empty directory a trim deleted makes it again, and its record hits'
+	let root = storeDir("trimmed")
+	let dir = identityStoreDir(root)
+	var writer = SegmentWriter.own(dir.clone())
+	_ = trimTree(root, tree: cacheTree(root), now: 0)
+	if project.isDirectoryPath(dir) then panic("segstore test: the trim left the empty directory {dir}")
+	_ = putText(writer, text: "after the trim")
+	expectHit(StoreIndex.load(dir), text: "after the trim", what: "a record put after a trim deleted its directory")
+	_ = Directory.removeTree(try FilePath.from(root) otherwise panic("segstore test: {root} is not a path"))
+end 'a writer whose empty directory a trim deleted makes it again, and its record hits'
+
+test 'a writer whose segment a clear deleted starts the next one, and its next record hits'
+	let root = storeDir("cleared")
+	let dir = identityStoreDir(root)
+	var writer = SegmentWriter.own(dir.clone())
+	let before = putText(writer, text: "before the clear").segment.clone()
+	try File.delete(try FilePath.from(before) otherwise panic("segstore test: {before} is not a path")) otherwise panic("segstore test: {before} cannot be deleted")
+	let after = putText(writer, text: "after the clear").segment.clone()
+	if after == before then panic("segstore test: a writer whose segment was deleted wrote its next record into a file made again under that segment's name")
+	expectLoadedMissAndHit(dir, missed: "before the clear", missedWhat: "a record whose segment a clear deleted", kept: "after the clear", keptWhat: "a record put after a clear deleted its writer's segment")
+	_ = Directory.removeTree(try FilePath.from(root) otherwise panic("segstore test: {root} is not a path"))
+end 'a writer whose segment a clear deleted starts the next one, and its next record hits'
+
+test 'a writer whose directory a trim removed with its stale segment makes it again, and its next record hits'
+	let root = storeDir("trimmed-stale")
+	let dir = identityStoreDir(root)
+	var writer = SegmentWriter.own(dir.clone())
+	_ = putText(writer, text: "before the trim")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+	_ = putText(writer, text: "after the trim")
+	expectLoadedMissAndHit(dir, missed: "before the trim", missedWhat: "a record whose segment the trim removed", kept: "after the trim", keptWhat: "a record put after a trim removed its directory")
+	_ = Directory.removeTree(try FilePath.from(root) otherwise panic("segstore test: {root} is not a path"))
+end 'a writer whose directory a trim removed with its stale segment makes it again, and its next record hits'

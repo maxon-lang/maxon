@@ -16,7 +16,7 @@ let MissingTierDirectory = "stdlib/helpers/nowhere"
 
 let UnexportedProbePin = "error E3008: <fragment>:8:9: 'tierProbe' is not exported from module stdlib.collections.array: mark it 'export' to use it from the project root"
 
-let RawIntrinsicRefusal = "error E3185: <fragment>:10:16: call to '__Builtins.currentProcessId' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Process.id()'"
+let RawIntrinsicRefusal = "error E3185: <fragment>:10:16: call to '__Builtins.currentProcessId' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Process.id()'"
 
 let UndefinedTwinPin = "error E3004: <fragment>:3:9: call to undefined function 'twin'"
 
@@ -58,19 +58,18 @@ end 'overlayProgram'
 test 'a library-tier case staged in a module of the library sees that module, and the same case at the library root is refused'
 	let sees = tierCase("tier.sees-the-module", directive: ArrayTierDirective, source: tierProbeSource(ArrayModuleOverlay), blocks: [harness.exitCodeBlock(7)])
 	let control = tierCase("tier.control", directive: TierRootDirective, source: tierProbeSource(ArrayModuleOverlay), blocks: [harness.compileErrorBlock(UnexportedProbePin)])
-	harness.specRunEnds(TierCaseDirName, files: oneFile([sees, control]), arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(2))
+	homedSpecRunEnds(TierCaseDirName, files: oneFile([sees, control]), exitCode: 0, stdout: harness.passedSummary(2))
 end 'a library-tier case staged in a module of the library sees that module, and the same case at the library root is refused'
 
 test 'a library-tier case that names a directory that is no module of the library is refused, naming the file, its line and the directory'
 	let missing = tierCase("tier.missing-directory", directive: MissingTierDirective, source: harness.functionSource("main", statements: ["return 0"]), blocks: [harness.exitCodeBlock(0)])
 	let file = harness.specFile(TierSpecName, cases: [missing])
-	let staged = harness.StagedSpecs.stage(TierCaseDirName, files: [file.clone()])
-	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
-	staged.discard()
+	let run = homedSpecRun(TierCaseDirName, files: [file.clone()])
+	let ran = run.ran
 	let line = lineNumberOf(file.content, line: "<!-- {MissingTierDirective} -->")
 	try Expect.equal(ran.exitCode(), expected: 1, message: "the run is refused with a diagnostic's exit code: {ran.stdout}{ran.stderr}")
 	try Expect.isTrue(ran.stdout.isEmpty(), message: "a refused run says nothing on standard output: {ran.stdout}")
-	let refusal = harness.normalizedOutput(ran.stderr, staged: staged.dir)
+	let refusal = harness.normalizedOutput(ran.stderr, staged: run.tree)
 	try Expect.contains(refusal, needle: "{harness.TreePlaceholder}/{file.path}:{line}:", message: "the refusal names the file and the line of the directive: {refusal}")
 	try Expect.contains(ran.stderr, needle: MissingTierDirectory, message: "the refusal names the directory that is not there: {ran.stderr}")
 end 'a library-tier case that names a directory that is no module of the library is refused, naming the file, its line and the directory'
@@ -78,8 +77,13 @@ end 'a library-tier case that names a directory that is no module of the library
 test 'a library-tier case with an overlay sees the overlaid module and may name an intrinsic, and the same case with no tier is refused'
 	let sees = tierCase("tier.sees-the-overlay", directive: TierRootDirective, source: overlayProgram(), blocks: [harness.exitCodeBlock(7)])
 	let control = harness.specCase("tier.control", directives: StringArray.create(0), source: overlayProgram(), blocks: [harness.compileErrorBlock(RawIntrinsicRefusal)])
-	harness.specRunEnds(TierCaseDirName, files: oneFile([sees, control]), arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(2))
+	homedSpecRunEnds(TierCaseDirName, files: oneFile([sees, control]), exitCode: 0, stdout: harness.passedSummary(2))
 end 'a library-tier case with an overlay sees the overlaid module and may name an intrinsic, and the same case with no tier is refused'
+
+test 'a spec reached through a link into the specs of the home stages its case as a spec below them does'
+	let sees = tierCase("tier.through-a-link", directive: TierRootDirective, source: overlayProgram(), blocks: [harness.exitCodeBlock(7)])
+	homedSpecRunEnds(TierCaseDirName, files: oneFile([sees]), exitCode: 0, stdout: harness.passedSummary(1), reach: SpecsReach.throughLink)
+end 'a spec reached through a link into the specs of the home stages its case as a spec below them does'
 
 function twinSource(code Count) returns String
 	return harness.sourceText(["typealias Integer = int(i64.min to i64.max)", "", "function twin() returns Integer", "\treturn {code}", "end 'twin'", "", harness.functionSource("main", statements: ["return try twin() as ExitCode otherwise panic(\"the code does not fit\")"])])
@@ -89,7 +93,7 @@ test 'two library-tier cases that declare one function each compile, and a third
 	let first = tierCase("tier.first", directive: TierRootDirective, source: twinSource(3), blocks: [harness.exitCodeBlock(3)])
 	let second = tierCase("tier.second", directive: TierRootDirective, source: twinSource(5), blocks: [harness.exitCodeBlock(5)])
 	let neither = tierCase("tier.neither-is-still-there", directive: TierRootDirective, source: harness.functionSource("main", statements: ["return twin()"]), blocks: [harness.compileErrorBlock(UndefinedTwinPin)])
-	harness.specRunEnds(TierCaseDirName, files: oneFile([first, second, neither]), arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(3))
+	homedSpecRunEnds(TierCaseDirName, files: oneFile([first, second, neither]), exitCode: 0, stdout: harness.passedSummary(3))
 end 'two library-tier cases that declare one function each compile, and a third sees neither'
 
 function overlayErrorProgram() returns String
@@ -99,19 +103,10 @@ end 'overlayErrorProgram'
 
 test 'a library-tier case with an overlay stages its private copy of the library below a temporary area with a long path and compiles'
 	let refused = tierCase("tier.long-staged-path", directive: TierRootDirective, source: overlayErrorProgram(), blocks: [harness.compileErrorBlock(OverlayUndefinedPin)])
-	let staged = harness.StagedSpecs.stage(TierCaseDirName, files: oneFile([refused]))
-	let area = harness.stagingDir("{staged.dir.join(LongTemporaryAreaName).path}")
-	var overrides = harness.pinnedHashOverrides()
-	harness.nameTemporaryArea(overrides, dir: area)
-	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0), environment: Environment.inheritUpdating(overrides))
-	harness.expectSpecRun(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: "")
-	staged.discard()
+	homedSpecRunEnds(TierCaseDirName, files: oneFile([refused]), exitCode: 0, stdout: harness.passedSummary(1), temporaryAreaNamed: Option.some(LongTemporaryAreaName))
 end 'a library-tier case with an overlay stages its private copy of the library below a temporary area with a long path and compiles'
 
 test 'a diagnostic raised inside a staged source tier names the fragment, not the staged path, when the spec directory is named through a link'
 	let refused = tierCase("tier.overlay-error", directive: TierRootDirective, source: overlayErrorProgram(), blocks: [harness.compileErrorBlock(OverlayUndefinedPin)])
-	let staged = harness.StagedSpecs.stageLinked(TierCaseDirName, files: oneFile([refused]))
-	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
-	harness.expectSpecRun(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: "")
-	staged.discard()
+	homedSpecRunEnds(TierCaseDirName, files: oneFile([refused]), exitCode: 0, stdout: harness.passedSummary(1), linksSpecs: true)
 end 'a diagnostic raised inside a staged source tier names the fragment, not the staged path, when the spec directory is named through a link'

@@ -1,0 +1,48 @@
+let ScratchSpecCaseDirName = "cli-spec-test-of-a-spec-outside-the-home-refuses-a-case-that-stages-itself-in-a-tier"
+
+let ScratchSpecName = "scratch"
+
+let ScratchOverlay = "system/clock/Clock.maxon"
+
+let ScratchRuntimeFile = "zzscratch.maxon"
+
+let ScratchTierDirective = "tier: stdlib"
+
+let ScratchProbeExitCode = 7 as Count
+
+let StagingRefusal = "only a spec below the specs of the compiler's checkout may stage a case in the library or runtime"
+
+// overlayCalling is a case whose library overlay names a __Builtins door and whose program calls what the overlay declares.
+function overlayCalling() returns String
+	let overlay = ["// --- stdlib-overlay: {ScratchOverlay}", "public function scratchProbe() returns ExitCode", "\tif __Builtins.currentProcessId() == 0 then return 99", "\treturn {ScratchProbeExitCode}", "end 'scratchProbe'", "// --- file: main.maxon"]
+	return harness.sourceText([harness.sourceText(overlay), harness.functionSource("main", statements: ["return scratchProbe()"])])
+end 'overlayCalling'
+
+// runtimeFileStoring is a case whose runtime file stores through a __Raw door.
+function runtimeFileStoring() returns String
+	let runtimeFile = ["// --- runtime-file: {ScratchRuntimeFile}", "export function scratchPoke(s String)", "\t__Raw.storeByte(__Raw.stringBytes(s), offset: 0, value: 88)", "end 'scratchPoke'", "// --- file: main.maxon"]
+	return harness.sourceText([harness.sourceText(runtimeFile), harness.functionSource("main", statements: ["return {ScratchProbeExitCode}"])])
+end 'runtimeFileStoring'
+
+// A spec below a link inside the home's specs that leads out of them lies outside them, whatever its path says.
+test 'spec-test of a spec reached through a link inside the specs of the home that leads out of them refuses its tier directive'
+	let spec = harness.specFile(ScratchSpecName, cases: [harness.specCase("scratch.tier", directives: [ScratchTierDirective], source: harness.functionSource("main", statements: ["return {ScratchProbeExitCode}"]), blocks: [harness.exitCodeBlock(ScratchProbeExitCode)])])
+	let run = homedSpecRun(ScratchSpecCaseDirName, files: [spec.clone()], reach: SpecsReach.linkedOut)
+	let line = harness.specLineOf(spec, text: "<!-- {ScratchTierDirective} -->", occurrence: 1)
+	let shown = harness.TreeFile.make("{harness.SpecsDirName}/{LinkedOutDirName}/{ScratchSpecName}.md", content: spec.content.clone())
+	let expected = "{harness.specReadRefusalHead(shown, line: line)}<!-- {ScratchTierDirective} -->: {StagingRefusal}\n"
+	let found = harness.normalizedOutput(run.ran.stderr, staged: run.tree)
+	if run.ran.exitCode() != harness.SpecReadRefusalExitCode or not run.ran.stdout.isEmpty() or found != expected then panic("spec-test of a spec below a link that leads out of the home's specs did not refuse its tier directive with {expected}. {run.said()}")
+end 'spec-test of a spec reached through a link inside the specs of the home that leads out of them refuses its tier directive'
+
+// A spec file outside the home's specs is no spec of the compiler: every way a case stages itself in the library or the runtime
+// is a fault of the file at read, the line of the directive or section, and the case never runs, so it reaches no door of
+// either tier (docs/CLI_REFERENCE.md, "spec-test").
+test 'spec-test of a spec outside the home refuses a tier directive, a library overlay and a runtime file, each at its line'
+	let directed = harness.specFile(ScratchSpecName, cases: [harness.specCase("scratch.tier", directives: [ScratchTierDirective], source: harness.functionSource("main", statements: ["return {ScratchProbeExitCode}"]), blocks: [harness.exitCodeBlock(ScratchProbeExitCode)])])
+	harness.specReadRefused(ScratchSpecCaseDirName, spec: directed, at: "<!-- {ScratchTierDirective} -->", reason: "<!-- {ScratchTierDirective} -->: {StagingRefusal}")
+	let overlay = harness.specFile(ScratchSpecName, cases: [harness.specCase("scratch.overlay", directives: StringArray.create(0), source: overlayCalling(), blocks: [harness.exitCodeBlock(ScratchProbeExitCode)])])
+	harness.specReadRefused(ScratchSpecCaseDirName, spec: overlay, at: "// --- stdlib-overlay: {ScratchOverlay}", reason: "`// --- stdlib-overlay: {ScratchOverlay}`: {StagingRefusal}")
+	let runtime = harness.specFile(ScratchSpecName, cases: [harness.specCase("scratch.runtime-file", directives: StringArray.create(0), source: runtimeFileStoring(), blocks: [harness.exitCodeBlock(ScratchProbeExitCode)])])
+	harness.specReadRefused(ScratchSpecCaseDirName, spec: runtime, at: "// --- runtime-file: {ScratchRuntimeFile}", reason: "`// --- runtime-file: {ScratchRuntimeFile}`: {StagingRefusal}")
+end 'spec-test of a spec outside the home refuses a tier directive, a library overlay and a runtime file, each at its line'

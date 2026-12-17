@@ -144,7 +144,8 @@ export let runtimeDirName = "runtime"
 // compiled with.
 export let libraryDirName = "stdlib"
 
-// compilerDirName is the directory of the compiler's own source, a library tier (isCompilerDirectory).
+// compilerDirName is the name of the directory of the compiler's own source in a checkout. It is the compiler's tier only as the
+// directory of the checkout the running compiler belongs to (CheckoutRole), never as a directory of that name found anywhere else.
 export let compilerDirName = "maxon-bin"
 
 // isCheckoutDirectory is whether dir is the root of a checkout of the repository: it holds the runtime's, the library's and the
@@ -161,41 +162,154 @@ export let specsDirName = "specs"
 
 export let testsDirName = "tests"
 
-// findHome is the home of the compiler that runs (ast.Home), found from homeStart as maxon finds its library tiers, so that a
-// compiler built in a checkout finds the checkout's and an installed one those installed beside it. The driver calls it once,
-// when it starts.
+// findHome is the home of the compiler that runs (ast.Home), found from its executable's homeStartOf as maxon finds its library
+// tiers, so that a compiler built in a checkout finds the checkout's and an installed one those installed beside it. The driver
+// calls it once, when it starts.
 export function findHome() returns ast.Home
-	let start = homeStart()
-	if not start.isSome() then return ast.Home.none()
-	return homeFrom(start.unwrap())
+	let exe = try Process.executablePath() otherwise return ast.Home.none()
+	return homeFrom(homeStartOf(exe), executable: Option.some(exe))
 end 'findHome'
 
 // homeStartSuffix ends the name of the file beside an executable that names the directory its home is found from: a run's copy
 // of the compiler (checkout.compilerOfRun) sits in a scratch directory, and finds the home of the image it was copied from.
 export let homeStartSuffix = ".home"
 
-// homeStart is the directory the running compiler's home is found from (homeFrom): the one that the file of homeStartSuffix
-// beside its executable names, or else the executable's own; none where the executable has no path.
+// homeStart is the directory the running compiler's home is found from (homeStartOf), none where the executable has no path.
 export function homeStart() returns Option with String
 	let exe = try Process.executablePath() otherwise return Option.none
-	let named = homeStartFileOf(exe)
-	if not File.exists(named) then return Option.some(parentDir(exe.path))
-	return Option.some(try File.readText(named) otherwise panic("project: the file {named.path} beside the running compiler cannot be read"))
+	return Option.some(homeStartOf(exe))
 end 'homeStart'
+
+// homeStartOf is the directory the home of the compiler at executable is found from (homeFrom): the one that the file of
+// homeStartSuffix beside it names, or else its own.
+function homeStartOf(executable FilePath) returns String
+	let named = homeStartFileOf(executable)
+	if not File.exists(named) then return parentDir(executable.path)
+	return try File.readText(named) otherwise panic("project: the file {named.path} beside the running compiler cannot be read")
+end 'homeStartOf'
 
 // homeStartFileOf is the file beside executable that names the directory its home is found from (homeStart).
 export function homeStartFileOf(executable FilePath) returns FilePath
 	return try FilePath.from("{executable.path}{homeStartSuffix}") otherwise panic("project: {executable.path} names a file and refuses a suffix")
 end 'homeStartFileOf'
 
-// homeFrom is the home found from the directory start: each of its directories the one of its name nearest to start, from start
-// upward. It is the one discovery of a home: an executable of tests that compiles as the build does finds the checkout's from the
-// working directory, which its paths are named from.
-export function homeFrom(start String) returns ast.Home
+// homeFrom is the home found from the directory start for the compiler at executable, where it runs from one: its runtime and
+// library each the directory of its name nearest to start, from start upward, and its compiler tier, spec tests and corpus those
+// of the checkout the compiler belongs to (CheckoutRole). It is the one discovery of a home: an executable of tests that compiles
+// as the build does finds the checkout's from the working directory, which its paths are named from.
+export function homeFrom(start String, executable Option with FilePath) returns ast.Home
+	let runtime = nearestDirectory(start, name: runtimeDirName)
 	let library = nearestDirectory(start, name: libraryDirName)
+	let role = checkoutRoleOf(start, runtime: runtime, library: library, executable: executable)
 	let scriptlib = scriptlibBeside(library)
-	return ast.Home.make(nearestDirectory(start, name: runtimeDirName), library: library, scriptlib: scriptlib, compiler: nearestDirectory(start, name: compilerDirName), specs: nearestDirectory(start, name: specsDirName), tests: nearestDirectory(start, name: testsDirName))
+	return ast.Home.make(runtime, library: library, scriptlib: scriptlib, compiler: role.compilerSource(), specs: role.corpusDirectory(specsDirName), tests: role.corpusDirectory(testsDirName))
 end 'homeFrom'
+
+// seedPinPath is the file of a checkout that names the seed release it pins, and seedRecordSuffix ends the name of the record
+// beside a seed that names its release and target (`<tag> <target>`), each as tools/scripts/fetch-seed.sh and fetch-seed.ps1
+// write them: a renewed seed is the pinned seed only while they agree, and builds no C1 otherwise.
+let seedPinPath = "tools/scripts/seed-tag"
+
+let seedRecordSuffix = ".tag"
+
+// CheckoutRole is how the running compiler belongs to the checkout whose compiler's source is its compiler tier: a build of the
+// checkout, whose runtime and library are the checkout's own, and which has its spec tests and corpus; the seed the checkout
+// pins, which builds C1 against its release's runtime and library and has the compiler tier alone; or neither. A tier guards
+// against a name that coincides, not a forgery: a directory called maxon-bin, runtime or stdlib above an installed compiler
+// belongs to no checkout of it.
+union CheckoutRole
+	own(root String)
+	pinnedSeed(root String)
+	none
+
+	// compilerSource is the checkout's compiler's source, the compiler tier, which every role but none has.
+	function compilerSource() returns Option with String
+		return match self 'role'
+			own(root) gives Option.some(FilePath.joinedSpelling(root, name: compilerDirName))
+			pinnedSeed(root) gives Option.some(FilePath.joinedSpelling(root, name: compilerDirName))
+			none gives Option.none
+		end 'role'
+	end 'compilerSource'
+
+	// corpusDirectory is the checkout's directory called name, of its spec tests or its corpus, which only a build of the checkout
+	// has, where the checkout holds one.
+	function corpusDirectory(name String) returns Option with String
+		return match self 'role'
+			own(root) gives directoryIn(root, name: name)
+			pinnedSeed(_) gives Option.none
+			none gives Option.none
+		end 'role'
+	end 'corpusDirectory'
+end 'CheckoutRole'
+
+// checkoutRoleOf is how the compiler at executable, whose home is found from start with the runtime and library found, belongs to
+// a checkout that holds the compiler's source: its own where that runtime and library are the checkout's as places, else its
+// pinned seed where executable is.
+function checkoutRoleOf(start String, runtime Option with String, library Option with String, executable Option with FilePath) returns CheckoutRole
+	match consumes ownCheckout(runtime, library: library) 'own'
+		some(root) then return CheckoutRole.own(root)
+		none then break
+	end 'own'
+	return match executable 'executable'
+		some(exe) gives pinnedSeedRole(start, executable: exe)
+		none gives CheckoutRole.none
+	end 'executable'
+end 'checkoutRoleOf'
+
+// ownCheckout is the directory whose runtime and library are the ones found, as places, where it holds the compiler's source.
+function ownCheckout(runtime Option with String, library Option with String) returns Option with String
+	var root as String
+	match runtime 'runtime'
+		some(dir) then root = parentDir(dir)
+		none then return Option.none
+	end 'runtime'
+	return Option.some(root) if isHomeDirectory(FilePath.joinedSpelling(root, name: libraryDirName), found: library) and holdsCompiler(root) else Option.none
+end 'ownCheckout'
+
+// pinnedSeedRole is the checkout that pins the compiler at executable as its seed: the nearest directory, from start upward, that
+// holds a pin (seedPinPath), where the record beside executable names the release that pin names and the directory holds the
+// compiler's source.
+function pinnedSeedRole(start String, executable FilePath) returns CheckoutRole
+	var walk = Walk.new()
+	let pinPath = FilePath.fromSlash(seedPinPath)
+	var root as String
+	match consumes ancestorHolding(start, relative: pinPath, kind: EntryKind.file, walk: walk) 'pinned'
+		some(dir) then root = dir
+		none then return CheckoutRole.none
+	end 'pinned'
+	var pin as String
+	match consumes walk.text(FilePath.joinedSpelling(root, name: pinPath)) 'pin'
+		some(text) then pin = text.trim().clone()
+		none then return CheckoutRole.none
+	end 'pin'
+	let namesPin = match consumes walk.text("{executable.path}{seedRecordSuffix}") 'record'
+		some(text) gives recordNames(text, release: pin)
+		none gives false
+	end 'record'
+	return CheckoutRole.pinnedSeed(root) if namesPin and holdsCompiler(root) else CheckoutRole.none
+end 'pinnedSeedRole'
+
+// recordNames is whether a seed's record, text, names release: its one line is `<tag> <target>`, read as
+// tools/scripts/lib/seed.sh reads it, and any other text names none.
+function recordNames(text String, release String) returns bool
+	var line = text.clone()
+	if line.endsWith("\n") then line = (try line.cutSuffix("\n") otherwise panic("project: a record that ends in a newline refuses its cut")).clone()
+	if line.endsWith("\r") then line = (try line.cutSuffix("\r") otherwise panic("project: a record that ends in a return refuses its cut")).clone()
+	if line.contains("\n") then return false
+	let words = line.split(" ")
+	if words.count() != 2 then return false
+	return not words.get(0).isEmpty() and not words.get(1).isEmpty() and words.get(0) == release
+end 'recordNames'
+
+// holdsCompiler is whether root holds the compiler's source.
+function holdsCompiler(root String) returns bool
+	return isDirectoryPath(FilePath.joinedSpelling(root, name: compilerDirName))
+end 'holdsCompiler'
+
+function directoryIn(root String, name String) returns Option with String
+	let dir = FilePath.joinedSpelling(root, name: name)
+	return Option.some(dir) if isDirectoryPath(dir) else Option.none
+end 'directoryIn'
 
 // scriptlibBeside is where the scriptlib packages are for the library found at library: the directory of that name beside it,
 // whether or not one is there (ast.Home.scriptlib).
@@ -208,16 +322,35 @@ end 'scriptlibBeside'
 
 // nearestDirectory is the directory called name of the nearest directory, from start upward, that has one.
 function nearestDirectory(start String, name String) returns Option with String
+	var walk = Walk.new()
+	return match consumes ancestorHolding(start, relative: name, kind: EntryKind.directory, walk: walk) 'found'
+		some(dir) gives Option.some(FilePath.joinedSpelling(dir, name: name))
+		none gives Option.none
+	end 'found'
+end 'nearestDirectory'
+
+// EntryKind is what a walk up from a directory looks for (ancestorHolding).
+enum EntryKind
+	directory
+	file
+end 'EntryKind'
+
+// ancestorHolding is the nearest directory, from start upward, that holds an entry of kind at relative.
+function ancestorHolding(start String, relative String, kind EntryKind, mutates walk Walk) returns Option with String
 	var dir = start.clone()
 	while true 'up'
-		let candidate = FilePath.joinedSpelling(dir, name: name)
-		if isDirectoryPath(candidate) then return Option.some(candidate)
+		let candidate = FilePath.joinedSpelling(dir, name: relative)
+		let holds = match kind 'kind'
+			directory gives walk.isDirectory(candidate)
+			file gives walk.isFile(candidate)
+		end 'kind'
+		if holds then return Option.some(dir)
 		let parent = parentDir(dir)
 		if parent == dir or parent == "." then return Option.none
 		dir = parent
 	end 'up'
 	return Option.none
-end 'nearestDirectory'
+end 'ancestorHolding'
 
 // isHomeDirectory is whether path is the directory found, where one was. A home is found from the executable's physical path,
 // and path is spelled as its caller was given it, through any link, so the two are compared as places.
@@ -238,25 +371,13 @@ export function isLibraryGiven(home ast.Home) returns bool
 	end 'given'
 end 'isLibraryGiven'
 
-// isRuntimeDirectory is whether a project's directory is the runtime's source of home, which is then checked as the runtime: it
-// may call the __Raw intrinsics, and it is a library with no main.
-export function isRuntimeDirectory(home ast.Home, path String) returns bool
-	return isHomeDirectory(path, found: home.runtime)
-end 'isRuntimeDirectory'
-
-// isLibraryDirectory is whether a project's directory is the standard library's source of home, which is then the library
-// alone, as every program has it, rather than a program with a second copy of it.
+// isLibraryDirectory is whether a project's directory is the standard library's source of home (FileTier.isRootOf).
 export function isLibraryDirectory(home ast.Home, path String) returns bool
-	return isHomeDirectory(path, found: home.library)
+	var places = Places.new()
+	return tierOf(home, path: path, places: places).isRootOf(HomeTier.library)
 end 'isLibraryDirectory'
 
-// isScriptlibDirectory is whether a project's directory is the scriptlib of home, which is then checked as the packages
-// alone, every one of them (`maxon check scriptlib`), rather than as a program.
-export function isScriptlibDirectory(home ast.Home, path String) returns bool
-	return isHomeDirectory(path, found: home.scriptlib)
-end 'isScriptlibDirectory'
-
-// HomeTier is a tier of the compiler's home, a directory found above the running compiler (homeFrom).
+// HomeTier is a tier of the compiler's home, a directory that homeFrom found.
 export enum HomeTier
 	library
 	compiler
@@ -272,6 +393,16 @@ export enum HomeTier
 			scriptlib gives ast.scriptlibQualifier
 		end 'tier'
 	end 'dirName'
+
+	// foundIn is the tier's directory that home found, where it found one.
+	export function foundIn(home ast.Home) returns Option with String
+		return match self 'tier'
+			library gives home.library.clone()
+			compiler gives home.compiler.clone()
+			runtime gives home.runtime.clone()
+			scriptlib gives home.scriptlib.clone()
+		end 'tier'
+	end 'foundIn'
 
 	// isProgram is whether the tier is a program: the compiler's own source is built as one, and every other tier is a part of
 	// each program, never a program of its own.
@@ -300,55 +431,32 @@ end 'HeldTier'
 // tierHolding is the tier of home that path is or lies below, with its root: the standard library's, the compiler's or the
 // runtime's source, each one project, so that a module of it is checked and tested inside the whole tier, as Go builds a
 // package's tests against its imports; and below the scriptlib, the package that holds path, each package being
-// `scriptlib.<package>` of its own, or the scriptlib itself. A home is found from the executable's physical path, and path is
-// spelled as its caller was given it, through any link, so path is held below a tier as a place (Places.placeBelow).
+// `scriptlib.<package>` of its own, or the scriptlib itself (tierOf).
 export function tierHolding(home ast.Home, path String) returns Option with HeldTier
 	var places = Places.new()
-	match consumes heldBelow(places, found: home.library, tier: HomeTier.library, path: path) 'library'
-		some(held) then return Option.some(held)
-		none then break
-	end 'library'
-	match consumes heldBelow(places, found: home.compiler, tier: HomeTier.compiler, path: path) 'compiler'
-		some(held) then return Option.some(held)
-		none then break
-	end 'compiler'
-	match consumes heldBelow(places, found: home.runtime, tier: HomeTier.runtime, path: path) 'runtime'
-		some(held) then return Option.some(held)
-		none then break
-	end 'runtime'
-	return match home.scriptlib 'scriptlib'
-		some(root) gives scriptlibPackageHolding(places, root: root, path: path)
-		none gives Option.none
-	end 'scriptlib'
+	return match consumes tierOf(home, path: path, places: places) 'tier'
+		runtime(_) gives heldIn(home, tier: HomeTier.runtime, package: Option.none)
+		library(_) gives heldIn(home, tier: HomeTier.library, package: Option.none)
+		compiler(_) gives heldIn(home, tier: HomeTier.compiler, package: Option.none)
+		scriptlib(package) gives heldIn(home, tier: HomeTier.scriptlib, package: package)
+		runtimeTest or
+		libraryTest or
+		ordinary gives Option.none
+	end 'tier'
 end 'tierHolding'
 
-// heldBelow is the tier at the directory found, where one was, when it is the place of path or lies above it.
-function heldBelow(mutates places Places, found Option with String, tier HomeTier, path String) returns Option with HeldTier
-	return match found 'found'
-		some(dir) gives Option.some(HeldTier.make(tier, dir: dir.clone(), root: dir.clone())) if places.placeBelow(path, dir: dir).isSome() else Option.none
-		none gives Option.none
+// heldIn is the tier of home that holds a path, rooted at its package where it names one.
+function heldIn(home ast.Home, tier HomeTier, package Option with String) returns Option with HeldTier
+	let dir = match consumes tier.foundIn(home) 'found'
+		some(found) gives found
+		none panic("project: a path is held in the {tier.dirName()} tier of a home that found none")
 	end 'found'
-end 'heldBelow'
-
-// scriptlibPackageHolding is the directory of the scriptlib at root whose package holds path, or root where path is root.
-function scriptlibPackageHolding(mutates places Places, root String, path String) returns Option with HeldTier
-	var rest as String
-	match consumes places.placeBelow(path, dir: root) 'below'
-		some(held) then rest = held
-		none then return Option.none
-	end 'below'
-	if rest.isEmpty() then return Option.some(HeldTier.make(HomeTier.scriptlib, dir: root.clone(), root: root.clone()))
-	let names = FilePath.toSlash(rest).split("/")
-	let package = try names.first() otherwise panic("tierHolding: a path below the scriptlib names no package")
-	return Option.some(HeldTier.make(HomeTier.scriptlib, dir: root.clone(), root: FilePath.joinedSpelling(root, name: package)))
-end 'scriptlibPackageHolding'
-
-// isCompilerDirectory is whether a project's directory is the compiler's own source of home: a library tier that is compiled
-// with the standard library, as any program is, of which a compile parses only the modules it reaches, so a library module that
-// the compiler names, and what that names, must compile with the seed.
-function isCompilerDirectory(home ast.Home, path String) returns bool
-	return isHomeDirectory(path, found: home.compiler)
-end 'isCompilerDirectory'
+	let root = match package 'package'
+		some(name) gives FilePath.joinedSpelling(dir, name: name)
+		none gives dir.clone()
+	end 'package'
+	return Option.some(HeldTier.make(tier, dir: dir, root: root))
+end 'heldIn'
 
 // markCompiler marks every module of p but the standard library's as the compiler's own source, a library tier
 // (ast.ModuleTier.isCompiler).
@@ -363,8 +471,8 @@ end 'markCompiler'
 // path below that one, so no program module, which may not be called so (E3182), shares a path with it. A program that is the
 // runtime's source or the library's own gets none, and so does a compiler with no library beside it. A
 // project that holds the library already, checked once for many programs, keeps that one.
-function addLibrary(mutates p ast.Project, rootPath String, mutates walk Walk, mutates errs diag.ErrorList)
-	if p.library.isSome() or not getsLibrary(p.home, rootPath: rootPath) then return
+function addLibrary(mutates p ast.Project, rootTier FileTier, mutates walk Walk, mutates errs diag.ErrorList)
+	if p.library.isSome() or not rootTier.getsLibrary() then return
 	match consumes p.home.library.clone() 'found'
 		some(dir) then _ = addTierAt(p, dir: dir, tier: SourceTier.library, memory: SourceFiles.disk(), walk: walk, errs: errs)
 		none then return
@@ -382,34 +490,30 @@ end 'addLibraryFrom'
 // addLibraryFiles adds the modules of the library's source at dir, whose files are the ones in memory when there are any, to a
 // project that has no library, and parses none of them: a compile that reaches a module parses it.
 export function addLibraryFiles(mutates p ast.Project, dir String, files SourceFiles, mutates errs diag.ErrorList)
-	if p.library.isSome() or not getsLibrary(p.home, rootPath: p.root) then return
 	var walk = Walk.new()
+	if p.library.isSome() or not tierOf(p.home, path: p.root, places: walk.places).getsLibrary() then return
 	_ = addTierAt(p, dir: dir, tier: SourceTier.library, memory: files, walk: walk, errs: errs)
 end 'addLibraryFiles'
 
-// getsLibrary is whether the program at rootPath is compiled with the standard library: any but the runtime's source and the
-// library's own.
+// getsLibrary is whether the program at rootPath is compiled with the standard library (FileTier.getsLibrary).
 export function getsLibrary(home ast.Home, rootPath String) returns bool
-	return not (compilesAsRuntime(home, path: rootPath) or isLibraryDirectory(home, path: rootPath))
+	var places = Places.new()
+	return tierOf(home, path: rootPath, places: places).getsLibrary()
 end 'getsLibrary'
 
-// seesScriptlib is whether the program at rootPath is compiled with the scriptlib packages of home: a program that is one
-// source file on disk, as build, run, check and lint of a file and the language server on one compile it, and that is no
-// test of the runtime or of the library and no file of the scriptlib itself. A directory or a project sees none, and nor
-// does a program held only in memory, a spec case or a generated one, whose root names no file. It is the one decision of
-// it, which every discovery of a program asks (discoverSingleFile).
-export function seesScriptlib(home ast.Home, rootPath String, mutates walk Walk) returns bool
-	if not endsWithMaxon(rootPath) or not getsLibrary(home, rootPath: rootPath) or isLibraryTest(rootPath) then return false
-	return match home.scriptlib 'tier'
-		some(dir) gives not walk.places.placeBelow(rootPath, dir: dir).isSome() and walk.isFile(rootPath)
-		none gives false
-	end 'tier'
+// seesScriptlib is whether the program at rootPath, in rootTier, is compiled with the scriptlib packages: a program that is one
+// source file on disk, as build, run, check and lint of a file and the language server on one compile it, in a tier that sees
+// them (FileTier.seesScriptlib). A directory or a project sees none, and nor does a program held only in memory, a spec case or
+// a generated one, whose root names no file. It is the one decision of it, which every discovery of a program asks
+// (discoverSingleFile).
+function seesScriptlib(rootTier FileTier, rootPath String, mutates walk Walk) returns bool
+	return endsWithMaxon(rootPath) and rootTier.seesScriptlib() and walk.isFile(rootPath)
 end 'seesScriptlib'
 
-// addScriptlib adds the scriptlib's packages of p's home to p, after the library, where the program at rootPath sees them
-// (seesScriptlib).
-function addScriptlib(mutates p ast.Project, rootPath String, mutates walk Walk, mutates errs diag.ErrorList)
-	if p.scriptlib.isSome() or not seesScriptlib(p.home, rootPath: rootPath, walk: walk) then return
+// addScriptlib adds the scriptlib's packages of p's home to p, after the library, where the program at rootPath, in rootTier,
+// sees them (seesScriptlib).
+function addScriptlib(mutates p ast.Project, rootTier FileTier, rootPath String, mutates walk Walk, mutates errs diag.ErrorList)
+	if p.scriptlib.isSome() or not seesScriptlib(rootTier, rootPath: rootPath, walk: walk) then return
 	var dir as String
 	match consumes p.home.scriptlib.clone() 'found'
 		some(found) then dir = found
@@ -2135,21 +2239,24 @@ end 'discoverFilesInto'
 // any, and is whether its root became the root module of p: it is not where the root's listing was refused in errs, a refusal
 // that ends the compile, as no module of the project is there to compile.
 function discoverDirectory(mutates p ast.Project, rootPath String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns bool
+	let rootTier = tierOf(p.home, path: rootPath, places: walk.places)
+	let stagedTier = FileTier.ordinary if p.stagedFrom == "" else tierOf(p.home, path: p.stagedFrom, places: walk.places)
 	// A run of tests of the library compiles a staged copy of the whole library, which is then the library itself: a second
 	// copy beside it would declare every module twice.
-	if isLibraryDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isLibraryDirectory(p.home, path: p.stagedFrom)) 'library'
+	if rootTier.isRootOf(HomeTier.library) or stagedTier.isRootOf(HomeTier.library) 'library'
 		match addTierAt(p, dir: rootPath, tier: SourceTier.library, memory: memory, walk: walk, errs: errs) 'root'
 			some(root) then p.rootModule = root
 			none then return false
 		end 'root'
 		return true
 	end 'library'
-	if isScriptlibDirectory(p.home, path: rootPath) 'scriptlib'
+	// The scriptlib's own directory is checked as its packages alone, every one of them (`maxon check scriptlib`).
+	if rootTier.isRootOf(HomeTier.scriptlib) 'scriptlib'
 		match addTierAt(p, dir: rootPath, tier: SourceTier.scriptlib, memory: memory, walk: walk, errs: errs) 'root'
 			some(root) then p.rootModule = root
 			none then return false
 		end 'root'
-		addLibrary(p, rootPath: rootPath, walk: walk, errs: errs)
+		addLibrary(p, rootTier: rootTier, walk: walk, errs: errs)
 		return true
 	end 'scriptlib'
 	var nodes = DiscDirList.create(0)
@@ -2160,9 +2267,9 @@ function discoverDirectory(mutates p ast.Project, rootPath String, memory Source
 	end 'mode'
 	let rootMid = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
 	p.rootModule = rootMid
-	p.moduleToChange(ast.modIndex(rootMid)).tier.isRuntime = isRuntimeDirectory(p.home, path: rootPath)
-	if isCompilerDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isCompilerDirectory(p.home, path: p.stagedFrom)) then markCompiler(p)
-	addLibrary(p, rootPath: rootPath, walk: walk, errs: errs)
+	p.moduleToChange(ast.modIndex(rootMid)).tier.isRuntime = rootTier.isRootOf(HomeTier.runtime)
+	if rootTier.isRootOf(HomeTier.compiler) or stagedTier.isRootOf(HomeTier.compiler) then markCompiler(p)
+	addLibrary(p, rootTier: rootTier, walk: walk, errs: errs)
 	return true
 end 'discoverDirectory'
 
@@ -2182,20 +2289,30 @@ export function discoverSourceInto(mutates p ast.Project, path String, text Stri
 end 'discoverSourceInto'
 
 // discoverSingleFile adds a module that is the one file at path, whose text is given, makes it the root, adds the library and
-// the scriptlib's packages where it sees them (seesScriptlib), and gives the file. A test of the runtime is a module of its own beside the runtime's instead, and a test of the library is staged in it, so that
-// the tier of a file is decided here alone, by its path and its text, for every command.
+// the scriptlib's packages where it sees them (seesScriptlib), and gives the file. A test of the runtime is a module of its own
+// beside the runtime's instead, and a test of the library is staged in it, so that the tier of a file is decided here alone, by
+// its place (tierOf) and its text, for every command.
 function discoverSingleFile(mutates p ast.Project, path String, text String, mutates walk Walk, mutates errs diag.ErrorList) returns SourceFiles
 	var held = SourceFileList.create(0)
 	held.push(SourceFile.make(path.clone(), text: text.clone()))
 	let files = SourceFiles.whole(held)
-	if isRuntimeTest(path) 'runtimeTest'
+	let tier = tierOf(p.home, path: path, places: walk.places)
+	if tier.compilesAsRuntime() 'runtimeTest'
 		discoverRuntimeTest(p, path: path, walk: walk)
 		return files
 	end 'runtimeTest'
 	let rootMid = addRootFile(p, path: path, tier: ast.ModuleTier.new())
-	addLibrary(p, rootPath: path, walk: walk, errs: errs)
-	addScriptlib(p, rootPath: path, walk: walk, errs: errs)
-	if isLibraryTest(path) then stageLibraryTest(p, first: ast.modIndex(rootMid), path: path, text: text, memory: files, walk: walk, errs: errs)
+	addLibrary(p, rootTier: tier, walk: walk, errs: errs)
+	addScriptlib(p, rootTier: tier, rootPath: path, walk: walk, errs: errs)
+	match tier 'staged'
+		libraryTest then stageLibraryTest(p, first: ast.modIndex(rootMid), path: path, text: text, memory: files, walk: walk, errs: errs)
+		runtime(_) then break
+		library(_) then break
+		compiler(_) then break
+		scriptlib(_) then break
+		runtimeTest or
+		ordinary then break
+	end 'staged'
 	return files
 end 'discoverSingleFile'
 
@@ -2260,7 +2377,7 @@ export function discoverRuntime(mutates p ast.Project, mutates walk Walk)
 	p.rootModule = mid
 end 'discoverRuntime'
 
-// discoverRuntimeTest makes p the runtime and, as its root, the test of it at path (isRuntimeTest): a module of its own in the
+// discoverRuntimeTest makes p the runtime and, as its root, the test of it at path (tierOf): a module of its own in the
 // runtime's tier (ast.ModuleTier.testsRuntime).
 export function discoverRuntimeTest(mutates p ast.Project, path String, mutates walk Walk)
 	discoverRuntime(p, walk: walk)

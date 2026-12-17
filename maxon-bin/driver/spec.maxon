@@ -313,6 +313,8 @@ type SpecTest
 	// skips are the kinds of skip line that the conversion wrote, and directives the other comment lines.
 	var skips as ast.StringList
 	var directives as ast.StringList
+	// grantsStaging is whether the test's file may stage it in the library or runtime (parseSpec).
+	var grantsStaging as bool
 	// manual is whether the test is run by hand (manualKey).
 	var manual as bool
 	// longDeadline is whether the test starts a tool that takes most of ten seconds to start (deadlineKey).
@@ -325,7 +327,7 @@ type SpecTest
 	var facilities as ast.StringList
 
 	static function make(consumes name String) returns SpecTest
-		return SpecTest{name: name, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), manual: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
+		return SpecTest{name: name, grantsStaging: false, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), manual: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
 	end 'make'
 
 	function setSource(mutates self, text String, start Count, finish Count)
@@ -406,22 +408,23 @@ type LoadedSpec
 	var text as String
 	var tests as SpecTests
 
-	// fromText validates display and parses text, or returns the bare refusal reason.
-	static function fromText(path String, display String, consumes text String) returns SpecFileLoad
+	// fromText validates display and parses text, or returns the bare refusal reason. A case stages itself in the library or runtime
+	// only where grantsStaging is (project.grantsStaging); where it is not, one that does is a fault of the file.
+	static function fromText(path String, display String, consumes text String, grantsStaging bool) returns SpecFileLoad
 		let nameFault = validateSpecName(path, display: display)
 		if nameFault.isSome() then return SpecFileLoad.refused(nameFault.unwrap())
-		return match consumes parseSpec(text) 'parsed'
+		return match consumes parseSpec(text, grantsStaging: grantsStaging) 'parsed'
 			ok(tests) gives SpecFileLoad.loaded(Self{path: path.clone(), display: display.clone(), text: text, tests: tests})
 			malformed(line, reason) gives SpecFileLoad.refused(specRefusalReason(path, line: Option.some(line), reason: reason))
 		end 'parsed'
 	end 'fromText'
 
 	// load validates path's display name, reads it and parses its tests, or returns the bare refusal reason.
-	static function load(path String) returns SpecFileLoad
+	static function load(path String, home ast.Home) returns SpecFileLoad
 		let display = ast.lastComponent(path).clone()
 		let nameFault = validateSpecName(path, display: display)
 		if nameFault.isSome() then return SpecFileLoad.refused(nameFault.unwrap())
-		return LoadedSpec.fromText(path, display: display, text: readText(path))
+		return LoadedSpec.fromText(path, display: display, text: readText(path), grantsStaging: project.grantsStaging(home, path: path))
 	end 'load'
 end 'LoadedSpec'
 
@@ -1530,7 +1533,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	var loaded = LoadedSpecs.create(0)
 	for specPath in paths 'named'
 		if not options.namesFile(ast.lastComponent(specPath)) then continue 'named'
-		match consumes LoadedSpec.load(specPath) 'spec'
+		match consumes LoadedSpec.load(specPath, home: compiling.base.home) 'spec'
 			loaded(parsed) then loaded.push(parsed)
 			refused(message) then return refusedSpec(message)
 		end 'spec'
@@ -1680,7 +1683,7 @@ function loadStagedCases(mutates p ast.Project, target ast.Target, mutates memor
 		// A case is staged by a comment whose key is the directive's word, which most spec files never write: their parse would be
 		// most of the cost of the load.
 		if not text.contains(project.tierDirective) then continue 'files'
-		let tests = match consumes parseSpec(text) 'parsed'
+		let tests = match consumes parseSpec(text, grantsStaging: true) 'parsed'
 			ok(found) gives found
 			malformed(_, _) gives SpecTests.create(0) // the spec step refuses the file, naming the line
 		end 'parsed'

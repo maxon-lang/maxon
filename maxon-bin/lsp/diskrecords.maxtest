@@ -20,7 +20,7 @@ test 'the record reads a place once in an event, and again in the next'
 	let file = base.join("kept.maxon")
 	writtenFile(file, text: "first")
 	let kept = keptOf(file)
-	let records = spawn DiskRecords.create(project.WorkGates.none())
+	let records = spawn DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
 	let unchanged = movedIn(records.handle, kept: kept, event: 1)
 	writtenFile(file, text: "second, and longer")
 	let sameEvent = movedIn(records.handle, kept: kept, event: 1)
@@ -39,11 +39,13 @@ let CompilerDocumentUri = "compiler"
 
 let ProgramDocumentUri = "program"
 
-// climbsIn are the placed climbs, in event, of a document of the library, one of the compiler and one beside them in the
-// directory at base.
+let LibraryLinkName = "library-link"
+
+// climbsIn are the placed climbs, in event, of a document of the library, as it is reached through the link of that name in the
+// directory at base, one of the compiler and one beside them.
 function climbsIn(records DiskRecords.handle, base FilePath, event Count) returns Climbs
 	var asked = ClimbsAsked.create(0)
-	asked.push(ClimbAsked.make(LibraryDocumentUri, path: base.join(project.libraryDirName).join("a.maxon").path.clone()))
+	asked.push(ClimbAsked.make(LibraryDocumentUri, path: base.join(LibraryLinkName).join("a.maxon").path.clone()))
 	asked.push(ClimbAsked.make(CompilerDocumentUri, path: base.join(project.compilerDirName).join("b.maxon").path.clone()))
 	asked.push(ClimbAsked.make(ProgramDocumentUri, path: base.join("c.maxon").path.clone()))
 	return await (try records.climbs(asked, folders: Folders.create(0), event: event) otherwise panic("the record of the disk ended before its question"))
@@ -68,15 +70,45 @@ test 'the parse tier of a document is read once in an event, and again in the ne
 	table.madeDirectory(base.join(project.runtimeDirName))
 	table.madeDirectory(base.join(project.libraryDirName))
 	table.madeDirectory(base.join(project.compilerDirName))
-	let records = spawn DiskRecords.create(project.WorkGates.none())
+	table.madeDirectory(base.join("elsewhere"))
+	let link = base.join(LibraryLinkName)
+	table.plantedLink(link, target: base.join(project.libraryDirName))
+	let records = spawn DiskRecords.create(project.WorkGates.none(), home: project.homeFrom(base.path, executable: Option.none))
 	let checkout = tiersOf(climbsIn(records.handle, base: base, event: 1))
-	_ = Directory.removeTree(base.join(project.runtimeDirName))
+	table.removedLink(link)
+	table.plantedLink(link, target: base.join("elsewhere"))
 	let sameEvent = tiersOf(climbsIn(records.handle, base: base, event: 1))
 	let nextEvent = tiersOf(climbsIn(records.handle, base: base, event: 2))
 	records.handle.shutdown()
 	records.wait()
+	table.removedLink(link)
 	_ = Directory.removeTree(base)
 	if checkout != "true true false" then panic("the tiers of a checkout's documents are {checkout}")
-	if sameEvent != checkout then panic("a second question of one event read the checkout again: {sameEvent}")
-	if nextEvent != "false false false" then panic("the next event did not see the checkout gone: {nextEvent}")
+	if sameEvent != checkout then panic("a second question of one event read the link again: {sameEvent}")
+	if nextEvent != "false true false" then panic("the next event did not see the library's link retargeted: {nextEvent}")
 end 'the parse tier of a document is read once in an event, and again in the next'
+
+test 'a runtime or library test file of a directory called tests outside the home is parsed as an ordinary file'
+	let base = try ast.outputPathOf(try ast.temporaryPath("lsp-{Process.id()}-scratch-tests")) otherwise panic("the scratch path is not a path")
+	_ = Directory.removeTree(base)
+	let home = base.join("checkout")
+	table.madeDirectory(home.join(project.runtimeDirName))
+	table.madeDirectory(home.join(project.libraryDirName))
+	table.madeDirectory(home.join(project.compilerDirName))
+	table.madeDirectory(home.join(project.testsDirName).join(project.runtimeDirName))
+	table.madeDirectory(home.join(project.testsDirName).join(project.libraryTestsDirName))
+	table.madeDirectory(base.join("scratch").join(project.testsDirName).join(project.runtimeDirName))
+	table.madeDirectory(base.join("scratch").join(project.testsDirName).join(project.libraryTestsDirName))
+	var asked = ClimbsAsked.create(0)
+	asked.push(ClimbAsked.make("home-runtime-test", path: home.join(project.testsDirName).join(project.runtimeDirName).join("a.maxon").path.clone()))
+	asked.push(ClimbAsked.make("home-library-test", path: home.join(project.testsDirName).join(project.libraryTestsDirName).join("a.maxon").path.clone()))
+	asked.push(ClimbAsked.make("scratch-runtime-test", path: base.join("scratch").join(project.testsDirName).join(project.runtimeDirName).join("a.maxon").path.clone()))
+	asked.push(ClimbAsked.make("scratch-library-test", path: base.join("scratch").join(project.testsDirName).join(project.libraryTestsDirName).join("a.maxon").path.clone()))
+	let records = spawn DiskRecords.create(project.WorkGates.none(), home: project.homeFrom(home.path, executable: Option.none))
+	let climbs = await (try records.handle.climbs(asked, folders: Folders.create(0), event: 1) otherwise panic("the record of the disk ended before its question"))
+	records.handle.shutdown()
+	records.wait()
+	_ = Directory.removeTree(base)
+	let tiers = "{tierOf(climbs, uri: "home-runtime-test")} {tierOf(climbs, uri: "home-library-test")} {tierOf(climbs, uri: "scratch-runtime-test")} {tierOf(climbs, uri: "scratch-library-test")}"
+	if tiers != "true true false false" then panic("the parse tiers of the home's and a scratch directory's tests are {tiers}")
+end 'a runtime or library test file of a directory called tests outside the home is parsed as an ordinary file'

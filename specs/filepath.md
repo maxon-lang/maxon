@@ -1179,6 +1179,110 @@ joinedSpelling [C:\]
 join [C:\]
 ```
 
+<!-- test: filepath-device-prefix-is-part-of-the-root -->
+On Windows a path that opens with `\\?\` or `\\.\` is a device path: the prefix and the volume that follows it (`C:`, a volume's name, or for `UNC` the server and share) are its root, which `parent` stops at, `join` follows with a separator, and `normalize` and `relativeTo` keep. `from` takes the `?` of the prefix, and refuses one anywhere else. Elsewhere a `\` is a byte of a name.
+```maxon
+function expect(label String, got String, windows String, other String)
+	#if os(Windows)
+		let wanted = windows.clone()
+	#else
+		let wanted = other.clone()
+	#endif
+	if got == wanted 'same'
+		print("{label}\n")
+	end 'same' else 'differs'
+		print("{label}: [{got}], not [{wanted}]\n")
+	end 'differs'
+end 'expect'
+
+function spelled(text String) returns String
+	let p = try FilePath.from(text) otherwise return "refused"
+	return p.path.clone()
+end 'spelled'
+
+function parentOf(text String) returns String
+	let p = try FilePath.from(text) otherwise return "refused"
+	let parent = try p.parent() otherwise return "none"
+	return parent.path.clone()
+end 'parentOf'
+
+function relativeOf(text String, base String) returns String
+	let p = try FilePath.from(text) otherwise return "refused"
+	let root = try FilePath.from(base) otherwise return "refused"
+	let relative = try p.relativeTo(root) otherwise return "none"
+	return relative.path.clone()
+end 'relativeOf'
+
+function normalizedOf(text String) returns String
+	let p = try FilePath.from(text) otherwise return "refused"
+	return p.normalize().path.clone()
+end 'normalizedOf'
+
+function main() returns ExitCode
+	expect("from \\\\?\\C:\\a\\b", got: spelled("\\\\?\\C:\\a\\b"), windows: "\\\\?\\C:\\a\\b", other: "\\\\?\\C:\\a\\b")
+	expect("from //?/C:/a/b", got: spelled("//?/C:/a/b"), windows: "\\\\?\\C:\\a\\b", other: "//?/C:/a/b")
+	expect("from \\\\?\\C:\\a?b", got: spelled("\\\\?\\C:\\a?b"), windows: "refused", other: "\\\\?\\C:\\a?b")
+	expect("from C:\\a?b", got: spelled("C:\\a?b"), windows: "refused", other: "C:\\a?b")
+	expect("root \\\\?\\C:\\a\\b", got: "{FilePath.rootLengthOf("\\\\?\\C:\\a\\b")}", windows: "7", other: "0")
+	expect("root \\\\?\\C:", got: "{FilePath.rootLengthOf("\\\\?\\C:")}", windows: "6", other: "0")
+	expect("root \\\\.\\C:\\x", got: "{FilePath.rootLengthOf("\\\\.\\C:\\x")}", windows: "7", other: "0")
+	expect("root \\\\?\\UNC\\server\\share\\x", got: "{FilePath.rootLengthOf("\\\\?\\UNC\\server\\share\\x")}", windows: "21", other: "0")
+	expect("root \\\\?\\unc\\server\\share", got: "{FilePath.rootLengthOf("\\\\?\\unc\\server\\share")}", windows: "20", other: "0")
+	expect("root \\\\?\\UNC", got: "{FilePath.rootLengthOf("\\\\?\\UNC")}", windows: "7", other: "0")
+	expect("root \\\\?\\Volume1\\x", got: "{FilePath.rootLengthOf("\\\\?\\Volume1\\x")}", windows: "12", other: "0")
+	expect("root //?/C:/a", got: "{FilePath.rootLengthOf("//?/C:/a")}", windows: "7", other: "2")
+	expect("parent \\\\?\\C:\\a\\b", got: parentOf("\\\\?\\C:\\a\\b"), windows: "\\\\?\\C:\\a", other: "none")
+	expect("parent \\\\?\\C:\\a", got: parentOf("\\\\?\\C:\\a"), windows: "\\\\?\\C:\\", other: "none")
+	expect("parent \\\\?\\C:\\", got: parentOf("\\\\?\\C:\\"), windows: "none", other: "none")
+	expect("parent \\\\?\\UNC\\server\\share\\x", got: parentOf("\\\\?\\UNC\\server\\share\\x"), windows: "\\\\?\\UNC\\server\\share\\", other: "none")
+	expect("parent \\\\?\\UNC\\server\\share\\", got: parentOf("\\\\?\\UNC\\server\\share\\"), windows: "none", other: "none")
+	expect("parent \\\\.\\C:\\x", got: parentOf("\\\\.\\C:\\x"), windows: "\\\\.\\C:\\", other: "none")
+	expect("join \\\\?\\C:", got: FilePath.joinedSpelling("\\\\?\\C:", name: "x"), windows: "\\\\?\\C:\\x", other: "\\\\?\\C:/x")
+	expect("join \\\\?\\C:\\", got: FilePath.joinedSpelling("\\\\?\\C:\\", name: "x"), windows: "\\\\?\\C:\\x", other: "\\\\?\\C:\\/x")
+	expect("join \\\\?\\UNC\\server\\share", got: FilePath.joinedSpelling("\\\\?\\UNC\\server\\share", name: "x"), windows: "\\\\?\\UNC\\server\\share\\x", other: "\\\\?\\UNC\\server\\share/x")
+	expect("join \\\\server\\share", got: FilePath.joinedSpelling("\\\\server\\share", name: "x"), windows: "\\\\server\\share\\x", other: "\\\\server\\share/x")
+	expect("relative \\\\?\\UNC\\server\\share\\a\\b", got: relativeOf("\\\\?\\UNC\\server\\share\\a\\b", base: "\\\\?\\UNC\\server\\share\\a"), windows: "b", other: "none")
+	expect("relative \\\\?\\C:\\a\\b", got: relativeOf("\\\\?\\C:\\a\\b", base: "\\\\?\\C:\\"), windows: "a\\b", other: "none")
+	expect("normalize \\\\?\\UNC\\server\\share\\x\\..\\..\\y", got: normalizedOf("\\\\?\\UNC\\server\\share\\x\\..\\..\\y"), windows: "\\\\?\\UNC\\server\\share\\y", other: "\\\\?\\UNC\\server\\share\\x\\..\\..\\y")
+	expect("normalize \\\\?\\C:\\a\\.\\b\\\\c", got: normalizedOf("\\\\?\\C:\\a\\.\\b\\\\c"), windows: "\\\\?\\C:\\a\\b\\c", other: "\\\\?\\C:\\a\\.\\b\\\\c")
+	let absolute = FilePath from "\\\\?\\C:\\a"
+	expect("absolute \\\\?\\C:\\a", got: "{absolute.isAbsolute()}", windows: "true", other: "false")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+from \\?\C:\a\b
+from //?/C:/a/b
+from \\?\C:\a?b
+from C:\a?b
+root \\?\C:\a\b
+root \\?\C:
+root \\.\C:\x
+root \\?\UNC\server\share\x
+root \\?\unc\server\share
+root \\?\UNC
+root \\?\Volume1\x
+root //?/C:/a
+parent \\?\C:\a\b
+parent \\?\C:\a
+parent \\?\C:\
+parent \\?\UNC\server\share\x
+parent \\?\UNC\server\share\
+parent \\.\C:\x
+join \\?\C:
+join \\?\C:\
+join \\?\UNC\server\share
+join \\server\share
+relative \\?\UNC\server\share\a\b
+relative \\?\C:\a\b
+normalize \\?\UNC\server\share\x\..\..\y
+normalize \\?\C:\a\.\b\\c
+absolute \\?\C:\a
+```
+
 <!-- test: filepath-path-immutable -->
 ```maxon
 function main() returns ExitCode

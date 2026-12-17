@@ -4644,7 +4644,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:5:14: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use the 'Array' methods
+error E3185: <fragment>:5:14: '.managed' read from outside the library tiers: a value's raw '__ManagedMemory' buffer is reachable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use the 'Array' methods
 ```
 
 <!-- test: error.buffer-makeCharFromBytes-is-library-tier -->
@@ -4668,7 +4668,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:15: '__ManagedMemory' named outside the library tiers: the raw buffer type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Array'
+error E3185: <fragment>:3:15: '__ManagedMemory' named outside the library tiers: the raw buffer type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Array'
 ```
 
 <!-- test: error.buffer-makeCharFromBytes-needs-a-byte-record-receiver -->

@@ -1414,11 +1414,31 @@ function replaceFile(path String, bytes ByteArray)
 	try replaceWhole(at, bytes: bytes, mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise ignore
 end 'replaceFile'
 
-// readRetryMilliseconds bounds how long readCacheFile reads a refused file again, and firstReadPauseMilliseconds is its first
-// pause, each later one twice the last: the Go command's robustio, which retries for two seconds from a pause of a millisecond.
+// readRetryMilliseconds bounds a wait for what another process does to the cache (CacheWait), and firstReadPauseMilliseconds is
+// its first pause, each later one twice the last: the Go command's robustio, which retries for two seconds from a pause of a
+// millisecond.
 let readRetryMilliseconds = 2000 as Count
 
 let firstReadPauseMilliseconds = 1 as Count
+
+type CacheWait
+	var waited as Count
+	var pause as Count
+
+	static function start() returns CacheWait
+		return CacheWait{waited: 0, pause: firstReadPauseMilliseconds}
+	end 'start'
+
+	// paused is whether the wait had time left for its next pause, which it then took.
+	function paused(mutates self) returns bool
+		let after = try waited + pause otherwise return false
+		if after > readRetryMilliseconds then return false
+		sleep(pause as Milliseconds)
+		waited = after
+		pause = try pause + pause otherwise readRetryMilliseconds
+		return true
+	end 'paused'
+end 'CacheWait'
 
 // CacheRead is how much of a file of the cache a read takes: all of it, or its first bytes, which hold its head (headKeyOf).
 union CacheRead
@@ -1432,16 +1452,11 @@ end 'CacheRead'
 // is not there is not waited for, since it may never be.
 function readCacheFile(path String, extent CacheRead) returns Option with String
 	let at = try FilePath.from(path) otherwise return Option.none
-	var waited = 0 as Count
-	var pause = firstReadPauseMilliseconds
+	var wait = CacheWait.start()
 	while true 'attempts'
 		let text = try readExtent(at.clone(), extent: extent) otherwise (e) 'refused'
 			if e != FileAccessError.busy and e != FileAccessError.accessDenied then return Option.none
-			let after = try waited + pause otherwise return Option.none
-			if after > readRetryMilliseconds then return Option.none
-			sleep(pause as Milliseconds)
-			waited = after
-			pause = try pause + pause otherwise readRetryMilliseconds
+			if not wait.paused() then return Option.none
 			continue 'attempts'
 		end 'refused'
 		return Option.some(text)
@@ -1780,7 +1795,7 @@ type CacheTree
 end 'CacheTree'
 
 // cacheTree is every file and directory below the cache root root, whatever wrote it: a link is one entry and never followed.
-// The directories of cacheFolderRows are not among its folders, since a compile makes them once as it starts.
+// The directories of cacheFolderRows and those above them are not among its folders, since a compile makes them as it starts.
 function cacheTree(root String) returns CacheTree
 	var tree = CacheTree.empty()
 	let rows = cacheFolderRows()
@@ -1806,10 +1821,18 @@ function addTree(mutates tree CacheTree, dir String, root String, rows CacheFold
 	end 'each'
 end 'addTree'
 
+// isRowFolder is whether path is a directory of rows in root or one between it and root, which a compile makes with it.
 function isRowFolder(path String, root String, rows CacheFolderRows) returns bool
 	let at = FilePath.init(path)
+	let top = FilePath.init(root)
 	for row in rows 'rows'
-		if at.equals(row.at(root)) then return true
+		var dir = row.at(root).path.clone()
+		while not FilePath.init(dir).equals(top) 'up'
+			if at.equals(FilePath.init(dir)) then return true
+			let parent = project.parentDir(dir)
+			if parent == dir then panic("cache: the row directory {row.name} lies outside the cache root {root}")
+			dir = parent
+		end 'up'
 	end 'rows'
 	return false
 end 'isRowFolder'
@@ -1982,8 +2005,12 @@ end 'rootUnlessBlocked'
 function fileInTheWay(dir String) returns Option with String
 	var at = dir.clone()
 	while true 'up'
-		if project.isDirectoryPath(at) then return Option.none
-		if project.isOnDisk(at) then return Option.some(at.clone())
+		let path = try FilePath.from(at) otherwise FilePath.empty()
+		match ast.lookAt(path) 'found'
+			directory then return Option.none
+			other then return Option.some(at.clone())
+			nothing then break
+		end 'found'
 		let parent = project.parentDir(at)
 		if parent == at then return Option.none
 		at = parent

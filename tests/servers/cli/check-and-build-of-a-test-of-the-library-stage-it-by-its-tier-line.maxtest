@@ -12,23 +12,21 @@ let LibraryTierLineAtItsLine = ":1:1:"
 
 let RawSurfaceOutsideCode = "E3185"
 
+// The corpus of a home is the `tests/` of the checkout that holds the running compiler: the staged tree is that checkout's layout,
+// run by a copy of the compiler that finds it as its home (CorpusHomeCase).
 test 'check and build of a test of the library stage it by its tier line'
-	let root = harness.freshOutsideCheckoutDir(LibraryTestCaseDirName)
-	let libraryTests = harness.stagingDir("{root.join("tests").join("library").path}")
-	let unstaged = libraryTests.join("a-test-in-the-root.maxon")
-	let staged = libraryTests.join("a-test-in-a-module.maxon")
-	let unknown = libraryTests.join("a-test-of-no-module.maxon")
-	let malformed = libraryTests.join("a-test-of-no-tier.maxon")
-	harness.writeStagedFile(unstaged, content: harness.ManagedMemoryAliasSource)
-	harness.writeStagedFile(staged, content: "{LibraryTestStagedLine}{harness.ManagedMemoryAliasSource}")
-	harness.writeStagedFile(unknown, content: "{LibraryTestUnknownModuleLine}{harness.ManagedMemoryAliasSource}")
-	harness.writeStagedFile(malformed, content: "{LibraryTestMalformedLine}{harness.ManagedMemoryAliasSource}")
-	let checkedRoot = harness.spawnCompiler([harness.CheckCommandName, "{unstaged.path}"], staged: root)
-	let checkedModule = harness.spawnCompiler([harness.CheckCommandName, "{staged.path}"], staged: root)
-	let builtModule = harness.spawnCompiler([harness.BuildCommandName, "{staged.path}", "--output={harness.stagedOutput(root, stem: harness.ProgramOutputStem).path}"], staged: root)
-	let checkedUnknown = harness.spawnCompiler([harness.CheckCommandName, "{unknown.path}"], staged: root)
-	let checkedMalformed = harness.spawnCompiler([harness.CheckCommandName, "{malformed.path}"], staged: root)
-	harness.discardStagedDir(root)
+	let unstaged = "tests/library/a-test-in-the-root.maxon"
+	let staged = "tests/library/a-test-in-a-module.maxon"
+	let unknown = "tests/library/a-test-of-no-module.maxon"
+	let malformed = "tests/library/a-test-of-no-tier.maxon"
+	let files = [harness.TreeFile.make(unstaged.clone(), content: harness.ManagedMemoryAliasSource), harness.TreeFile.make(staged.clone(), content: "{LibraryTestStagedLine}{harness.ManagedMemoryAliasSource}"), harness.TreeFile.make(unknown.clone(), content: "{LibraryTestUnknownModuleLine}{harness.ManagedMemoryAliasSource}"), harness.TreeFile.make(malformed.clone(), content: "{LibraryTestMalformedLine}{harness.ManagedMemoryAliasSource}")]
+	let home = CorpusHomeCase.staged(LibraryTestCaseDirName, files: files)
+	let checkedRoot = home.run([harness.CheckCommandName, unstaged.clone()])
+	let checkedModule = home.run([harness.CheckCommandName, staged.clone()])
+	let builtModule = home.run([harness.BuildCommandName, staged.clone(), "--output={harness.stagedOutput(home.commands.root, stem: harness.ProgramOutputStem).path}"])
+	let checkedUnknown = home.run([harness.CheckCommandName, unknown.clone()])
+	let checkedMalformed = home.run([harness.CheckCommandName, malformed.clone()])
+	home.discard()
 	requireLibraryTestClean(checkedRoot, what: "`maxon check` of a test of the library with no tier line, which is staged in the library's root,")
 	requireLibraryTestClean(checkedModule, what: "`maxon check` of a test of the library staged in stdlib/crypto/sha2")
 	requireLibraryTestClean(builtModule, what: "`maxon build` of a test of the library staged in stdlib/crypto/sha2")

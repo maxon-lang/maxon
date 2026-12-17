@@ -1,0 +1,319 @@
+let mainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// sourceMade writes a source file at the path of relative, written with "/", below dir, making the directories above it.
+function sourceMade(dir FilePath, relative String) returns FilePath
+	return textMade(dir, relative: relative, text: mainSource)
+end 'sourceMade'
+
+// textMade writes text at the path of relative, written with "/", below dir, making the directories above it.
+function textMade(dir FilePath, relative String, text String) returns FilePath
+	let file = belowDir(dir, relative: relative)
+	table.madeDirectory(try FilePath.from(parentDir(file.path)) otherwise panic("the directory of {file.path} is no path"))
+	try File.writeText(file, content: text) otherwise panic("{file.path} cannot be written")
+	return file
+end 'textMade'
+
+// checkoutMade makes at dir the trees of a checkout: the runtime's, the library's and the compiler's, with the directory the
+// compiler's build writes its executable to, and its spec tests and corpus, each test tier holding one source.
+function checkoutMade(dir FilePath)
+	for tree in [runtimeDirName, libraryDirName, specsDirName] 'trees'
+		table.madeDirectory(dir.join(tree))
+	end 'trees'
+	table.madeDirectory(dir.join(compilerDirName).join(".maxon"))
+	_ = sourceMade(dir, relative: "tests/runtime/r.maxon")
+	_ = sourceMade(dir, relative: "tests/library/l.maxon")
+end 'checkoutMade'
+
+// checkoutHomeMade makes the checkout at dir and gives the home of a compiler built in its slot.
+function checkoutHomeMade(dir FilePath) returns ast.Home
+	checkoutMade(dir)
+	return homeFrom(dir.join(compilerDirName).join(".maxon").path, executable: Option.none)
+end 'checkoutHomeMade'
+
+// corpusTierNamed names the corpus tier of the file at path under home: a test of the runtime, of the library, or neither.
+function corpusTierNamed(home ast.Home, path FilePath) returns String
+	var places = Places.new()
+	return match tierOf(home, path: path.path, places: places) 'tier'
+		runtimeTest gives "a test of the runtime"
+		libraryTest gives "a test of the library"
+		ordinary gives "ordinary"
+		runtime(_) gives "a tier of the home's own source"
+		library(_) gives "a tier of the home's own source"
+		compiler(_) gives "a tier of the home's own source"
+		scriptlib(_) gives "a tier of the home's own source"
+	end 'tier'
+end 'corpusTierNamed'
+
+typealias TierChecks = Array with TierCheck
+
+// TierCheck is a file whose corpus tier under a home a test expects.
+type TierCheck
+	var path as FilePath
+	var expected as String
+	var what as String
+
+	static function make(consumes path FilePath, consumes expected String, consumes what String) returns TierCheck
+		return TierCheck{path: path, expected: expected, what: what}
+	end 'make'
+end 'TierCheck'
+
+// wrongTiers are the checks whose file is not in the corpus tier each expects under home.
+function wrongTiers(home ast.Home, checks TierChecks) returns ast.StringList
+	var wrong = ast.StringList.create(0)
+	for check in checks 'checks'
+		let found = corpusTierNamed(home, path: check.path)
+		if found != check.expected then wrong.push("{check.what}: {check.path.path} is {found}, not {check.expected}")
+	end 'checks'
+	return wrong
+end 'wrongTiers'
+
+// corpusHeld are the directories of the corpus and the spec tests of home, where it has them.
+function corpusHeld(home ast.Home) returns ast.StringList
+	var held = ast.StringList.create(0)
+	for found in [home.tests.clone(), home.specs.clone()] 'found'
+		match found 'dir'
+			some(dir) then held.push(dir.clone())
+			none then continue 'found'
+		end 'dir'
+	end 'found'
+	return held
+end 'corpusHeld'
+
+function isAt(found Option with String, expected FilePath) returns bool
+	return match found 'found'
+		some(dir) gives samePlace(dir, b: expected.path)
+		none gives false
+	end 'found'
+end 'isAt'
+
+test 'a test of the runtime or the library is a file below the corpus of the home, and a directory called tests elsewhere gives no tier'
+	let base = linkScratch("tier-of")
+	let checkout = base.join("checkout")
+	let home = checkoutHomeMade(checkout)
+	let ownCorpus = isAt(home.tests, expected: checkout.join(testsDirName)) and isAt(home.specs, expected: checkout.join(specsDirName))
+	let linked = base.join("linked")
+	table.plantedLink(linked, target: checkout.join(testsDirName))
+	let fake = base.join("fake")
+	for tree in [runtimeDirName, libraryDirName] 'fakeTrees'
+		table.madeDirectory(fake.join(tree))
+	end 'fakeTrees'
+	let fakeRuntime = sourceMade(fake, relative: "tests/runtime/f.maxon")
+	let fakeHome = homeFrom(fake.join("bin").path, executable: Option.none)
+	let above = base.join("above")
+	let installed = above.join(testsDirName).join("installed")
+	for tree in [runtimeDirName, libraryDirName] 'installedTrees'
+		table.madeDirectory(installed.join(tree))
+	end 'installedTrees'
+	table.madeDirectory(above.join(specsDirName))
+	let installedHome = homeFrom(installed.path, executable: Option.none)
+	var checks = TierChecks.create(0)
+	checks.push(TierCheck.make(belowDir(checkout, relative: "tests/runtime/r.maxon"), expected: "a test of the runtime", what: "the home's own"))
+	checks.push(TierCheck.make(belowDir(checkout, relative: "tests/library/l.maxon"), expected: "a test of the library", what: "the home's own"))
+	checks.push(TierCheck.make(belowDir(linked, relative: "runtime/r.maxon"), expected: "a test of the runtime", what: "the home's own through a link"))
+	checks.push(TierCheck.make(belowDir(linked, relative: "library/l.maxon"), expected: "a test of the library", what: "the home's own through a link"))
+	checks.push(TierCheck.make(sourceMade(base, relative: "scratch/tests/runtime/s.maxon"), expected: "ordinary", what: "a scratch directory's"))
+	checks.push(TierCheck.make(sourceMade(base, relative: "scratch/tests/library/s.maxon"), expected: "ordinary", what: "a scratch directory's"))
+	checks.push(TierCheck.make(fakeRuntime.clone(), expected: "ordinary", what: "a fake checkout's"))
+	checks.push(TierCheck.make(sourceMade(fake, relative: "tests/library/f.maxon"), expected: "ordinary", what: "a fake checkout's"))
+	var wrong = wrongTiers(home, checks: checks)
+	var fakeChecks = TierChecks.create(0)
+	fakeChecks.push(TierCheck.make(fakeRuntime.clone(), expected: "ordinary", what: "a fake checkout's under its own home"))
+	wrong.append(wrongTiers(fakeHome, checks: fakeChecks))
+	var installedChecks = TierChecks.create(0)
+	installedChecks.push(TierCheck.make(sourceMade(above, relative: "tests/runtime/a.maxon"), expected: "ordinary", what: "a corpus above an installed home"))
+	installedChecks.push(TierCheck.make(sourceMade(above, relative: "tests/library/a.maxon"), expected: "ordinary", what: "a corpus above an installed home"))
+	wrong.append(wrongTiers(installedHome, checks: installedChecks))
+	table.removedLink(linked)
+	_ = Directory.removeTree(base)
+	if not ownCorpus then wrong.push("a checkout's home does not have its own corpus and spec tests")
+	for held in corpusHeld(fakeHome) 'fake'
+		wrong.push("a fake checkout, with no compiler, has {held}")
+	end 'fake'
+	for held in corpusHeld(installedHome) 'installed'
+		wrong.push("an installed home below a directory called tests has {held}")
+	end 'installed'
+	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+end 'a test of the runtime or the library is a file below the corpus of the home, and a directory called tests elsewhere gives no tier'
+
+// pinnedRelease is the release a scratch checkout pins, and otherRelease one it does not; seedTarget is their records' target.
+let pinnedRelease = "seed-2026-01-01-000000000000"
+
+let otherRelease = "seed-2026-01-02-000000000000"
+
+let seedTarget = "x64-windows"
+
+// seedStaged stages below the checkout at dir a seed of the release it pins with its release's runtime and library, as
+// fetch-seed does, the seed's record naming release where one is given, and gives the seed's executable.
+function seedStaged(dir FilePath, release Option with String) returns FilePath
+	let staging = dir.join(".bootstrap").join("lib-{pinnedRelease}-{seedTarget}")
+	for tree in [runtimeDirName, libraryDirName] 'trees'
+		table.madeDirectory(staging.join(tree))
+	end 'trees'
+	let exe = staging.join("maxon.exe")
+	match release 'release'
+		some(tag) then _ = textMade(staging, relative: "maxon.exe.tag", text: "{tag} {seedTarget}\n")
+		none then break
+	end 'release'
+	return exe
+end 'seedStaged'
+
+// roleWrongs is what is wrong with home, found for a compiler that what names, where it should grant the compiler tier of the
+// checkout at dir where compiler holds and its corpus where corpus holds.
+function roleWrongs(home ast.Home, dir FilePath, compiler bool, corpus bool, what String) returns ast.StringList
+	var checks = TierChecks.create(0)
+	checks.push(TierCheck.make(belowDir(dir, relative: "maxon-bin/c.maxon"), expected: "a tier of the home's own source" if compiler else "ordinary", what: what.clone()))
+	checks.push(TierCheck.make(belowDir(dir, relative: "tests/runtime/r.maxon"), expected: "a test of the runtime" if corpus else "ordinary", what: what.clone()))
+	var wrong = wrongTiers(home, checks: checks)
+	if compiler and not isAt(home.compiler, expected: dir.join(compilerDirName)) then wrong.push("{what}: its home has not the compiler tier of the checkout")
+	if not compiler and home.compiler.isSome() then wrong.push("{what}: its home has a compiler tier")
+	let held = corpusHeld(home)
+	if corpus and held.count() != 2 then wrong.push("{what}: its home has not the checkout's corpus and spec tests")
+	if not corpus 'noCorpus'
+		for found in held 'held'
+			wrong.push("{what}: its home has {found}")
+		end 'held'
+	end 'noCorpus'
+	return wrong
+end 'roleWrongs'
+
+test 'the compiler tier is the checkout of a build of it or of the seed it pins, and a directory called maxon-bin elsewhere is ordinary'
+	let base = linkScratch("compiler-tier")
+	let bare = base.join("bare")
+	table.madeDirectory(bare.join("start"))
+	_ = sourceMade(bare, relative: "maxon-bin/c.maxon")
+	let bareHome = homeFrom(bare.join("start").path, executable: Option.none)
+	let checkout = base.join("checkout")
+	checkoutMade(checkout)
+	_ = textMade(checkout, relative: "tools/scripts/seed-tag", text: "{pinnedRelease}\n")
+	let pinnedSeed = seedStaged(checkout, release: Option.some(pinnedRelease))
+	let pinnedHome = homeFrom(parentDir(pinnedSeed.path), executable: Option.some(pinnedSeed.clone()))
+	let unpinned = base.join("unpinned")
+	checkoutMade(unpinned)
+	_ = textMade(unpinned, relative: "tools/scripts/seed-tag", text: "{pinnedRelease}\n")
+	let unpinnedSeed = seedStaged(unpinned, release: Option.some(otherRelease))
+	let unpinnedHome = homeFrom(parentDir(unpinnedSeed.path), executable: Option.some(unpinnedSeed.clone()))
+	let unrecorded = base.join("unrecorded")
+	checkoutMade(unrecorded)
+	_ = textMade(unrecorded, relative: "tools/scripts/seed-tag", text: "{pinnedRelease}\n")
+	let unrecordedSeed = seedStaged(unrecorded, release: Option.none)
+	let unrecordedHome = homeFrom(parentDir(unrecordedSeed.path), executable: Option.some(unrecordedSeed.clone()))
+	let fake = base.join("fake")
+	checkoutMade(fake)
+	let prefix = fake.join("prefix")
+	for tree in [runtimeDirName, libraryDirName] 'installed'
+		table.madeDirectory(prefix.join(tree))
+	end 'installed'
+	_ = textMade(prefix, relative: "maxon.exe.tag", text: "{pinnedRelease} {seedTarget}\n")
+	let fakeHome = homeFrom(prefix.path, executable: Option.some(prefix.join("maxon.exe")))
+	let c2 = checkout.join(compilerDirName).join(".maxon")
+	let c2Home = homeFrom(c2.path, executable: Option.some(c2.join("maxon.exe")))
+	table.madeDirectory(checkout.join("bin"))
+	let c1Home = homeFrom(checkout.join("bin").path, executable: Option.some(checkout.join("bin").join("maxon.exe")))
+	var wrong = roleWrongs(bareHome, dir: bare, compiler: false, corpus: false, what: "a start below a directory holding only maxon-bin")
+	wrong.append(roleWrongs(pinnedHome, dir: checkout, compiler: true, corpus: false, what: "the seed the checkout pins"))
+	wrong.append(roleWrongs(unpinnedHome, dir: unpinned, compiler: false, corpus: false, what: "a seed whose record names another release"))
+	wrong.append(roleWrongs(unrecordedHome, dir: unrecorded, compiler: false, corpus: false, what: "a seed with no record"))
+	wrong.append(roleWrongs(fakeHome, dir: fake, compiler: false, corpus: false, what: "an installed compiler below a checkout's directories"))
+	wrong.append(roleWrongs(c2Home, dir: checkout, compiler: true, corpus: true, what: "a build of the checkout in its slot"))
+	wrong.append(roleWrongs(c1Home, dir: checkout, compiler: true, corpus: true, what: "a build of the checkout in bin"))
+	_ = Directory.removeTree(base)
+	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+end 'the compiler tier is the checkout of a build of it or of the seed it pins, and a directory called maxon-bin elsewhere is ordinary'
+
+// A path's `..` and a separator after its last name are taken out by its spelling before its place is asked, as the system
+// opens it on Windows: a path that passes through the home's corpus and climbs out of it is where it ends.
+test 'a path that climbs into the home corpus is a test of it, and one that climbs out of it is ordinary'
+	let base = linkScratch("tier-of-climbs")
+	let checkout = base.join("checkout")
+	let home = checkoutHomeMade(checkout)
+	let scratch = sourceMade(base, relative: "scratch/s.maxon")
+	var checks = TierChecks.create(0)
+	checks.push(TierCheck.make(belowDir(checkout, relative: "tests/library/../runtime/r.maxon"), expected: "a test of the runtime", what: "a climb into the home's corpus"))
+	checks.push(TierCheck.make(belowDir(base, relative: "scratch/../checkout/tests/library/l.maxon"), expected: "a test of the library", what: "a climb from a scratch directory into the home's corpus"))
+	checks.push(TierCheck.make(belowDir(checkout, relative: "tests/runtime/../../../scratch/s.maxon"), expected: "ordinary", what: "a climb out of the home's corpus"))
+	checks.push(TierCheck.make(scratch.clone(), expected: "ordinary", what: "a scratch file"))
+	var wrong = wrongTiers(home, checks: checks)
+	let runtimeRoot = "{checkout.join(runtimeDirName).path}{FilePath.separator()}"
+	var places = Places.new()
+	if not tierOf(home, path: runtimeRoot, places: places).isRootOf(HomeTier.runtime) then wrong.push("the runtime's directory spelled with a separator after it is not the runtime's root")
+	_ = Directory.removeTree(base)
+	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+end 'a path that climbs into the home corpus is a test of it, and one that climbs out of it is ordinary'
+
+// A test of the home is decided by the file's physical place: a link to a test of the home is that test wherever the link lies.
+test 'a file link that resolves into the tests of the home is a test of them'
+	let base = linkScratch("tier-of-file-link-in")
+	let checkout = base.join("checkout")
+	let home = checkoutHomeMade(checkout)
+	let toRuntime = base.join("to-runtime.maxon")
+	let toLibrary = base.join("to-library.maxon")
+	table.plantedFileLink(toRuntime, target: belowDir(checkout, relative: "tests/runtime/r.maxon"))
+	table.plantedFileLink(toLibrary, target: belowDir(checkout, relative: "tests/library/l.maxon"))
+	var checks = TierChecks.create(0)
+	checks.push(TierCheck.make(toRuntime.clone(), expected: "a test of the runtime", what: "a file link to a test of the runtime"))
+	checks.push(TierCheck.make(toLibrary.clone(), expected: "a test of the library", what: "a file link to a test of the library"))
+	let wrong = wrongTiers(home, checks: checks)
+	try File.delete(toRuntime) otherwise panic("the link {toRuntime.path} cannot be removed")
+	try File.delete(toLibrary) otherwise panic("the link {toLibrary.path} cannot be removed")
+	_ = Directory.removeTree(base)
+	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+end 'a file link that resolves into the tests of the home is a test of them'
+
+// A link inside the tests of the home that leads out of them names a place that is no test of the home: its spelling decides nothing.
+test 'a link inside the tests of the home that resolves out of them is ordinary'
+	let base = linkScratch("tier-of-link-out")
+	let checkout = base.join("checkout")
+	let home = checkoutHomeMade(checkout)
+	let scratch = sourceMade(base, relative: "scratch/s.maxon")
+	let runtimeOut = belowDir(checkout, relative: "tests/runtime/out")
+	let libraryOut = belowDir(checkout, relative: "tests/library/out")
+	let runtimeFile = belowDir(checkout, relative: "tests/runtime/out-file.maxon")
+	let libraryFile = belowDir(checkout, relative: "tests/library/out-file.maxon")
+	table.plantedLink(runtimeOut, target: base.join("scratch"))
+	table.plantedLink(libraryOut, target: base.join("scratch"))
+	table.plantedFileLink(runtimeFile, target: scratch)
+	table.plantedFileLink(libraryFile, target: scratch)
+	var checks = TierChecks.create(0)
+	checks.push(TierCheck.make(runtimeOut.join("s.maxon"), expected: "ordinary", what: "a directory link out of the runtime's tests"))
+	checks.push(TierCheck.make(libraryOut.join("s.maxon"), expected: "ordinary", what: "a directory link out of the library's tests"))
+	checks.push(TierCheck.make(runtimeFile.clone(), expected: "ordinary", what: "a file link out of the runtime's tests"))
+	checks.push(TierCheck.make(libraryFile.clone(), expected: "ordinary", what: "a file link out of the library's tests"))
+	checks.push(TierCheck.make(belowDir(checkout, relative: "tests/runtime/r.maxon"), expected: "a test of the runtime", what: "a test beside the links"))
+	let wrong = wrongTiers(home, checks: checks)
+	table.removedLink(runtimeOut)
+	table.removedLink(libraryOut)
+	try File.delete(runtimeFile) otherwise panic("the link {runtimeFile.path} cannot be removed")
+	try File.delete(libraryFile) otherwise panic("the link {libraryFile.path} cannot be removed")
+	_ = Directory.removeTree(base)
+	if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+end 'a link inside the tests of the home that resolves out of them is ordinary'
+
+#if os(Windows)
+	let uncHostPrefix = "\\\\localhost\\"
+
+	let uncAdminShareMark = "$"
+
+	// uncAliasOf is the path of the drive path path through the administrative share of its drive on this host, which names the
+	// same file as a network path.
+	function uncAliasOf(path FilePath) returns FilePath
+		let drive = path.path.sliceBytes(0, endPos: 1)
+		let below = path.path.sliceBytes(2, endPos: path.path.byteLength())
+		return try FilePath.from("{uncHostPrefix}{drive}{uncAdminShareMark}{below}") otherwise panic("the network alias of {path.path} is no path")
+	end 'uncAliasOf'
+#endif
+
+// A network path is another place than the drive path it names, whatever share it is reached through: its tier is ordinary.
+test 'a network alias of a test of the home is ordinary'
+	#if os(Windows)
+		let base = linkScratch("tier-of-network-alias")
+		let checkout = base.join("checkout")
+		let home = checkoutHomeMade(checkout)
+		var checks = TierChecks.create(0)
+		checks.push(TierCheck.make(uncAliasOf(belowDir(checkout, relative: "tests/runtime/r.maxon")), expected: "ordinary", what: "a network alias of a test of the runtime"))
+		checks.push(TierCheck.make(uncAliasOf(belowDir(checkout, relative: "tests/library/l.maxon")), expected: "ordinary", what: "a network alias of a test of the library"))
+		checks.push(TierCheck.make(belowDir(checkout, relative: "tests/runtime/r.maxon"), expected: "a test of the runtime", what: "the drive path"))
+		let wrong = wrongTiers(home, checks: checks)
+		_ = Directory.removeTree(base)
+		if wrong.count() > 0 then panic("{wrong.joined(separator: "\n")}")
+	#endif
+end 'a network alias of a test of the home is ordinary'

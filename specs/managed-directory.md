@@ -307,7 +307,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: specs/managed-directory/managed-directory.error-direct-construction.maxon:3:10: '__ManagedDirectory' named outside the library tiers: the raw OS directory type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Directory' or 'FilePath'
+error E3185: specs/managed-directory/managed-directory.error-direct-construction.maxon:3:10: '__ManagedDirectory' named outside the library tiers: the raw OS directory type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Directory' or 'FilePath'
 ```
 
 <!-- test: managed-directory.error-direct-construction-in-the-library-tier -->

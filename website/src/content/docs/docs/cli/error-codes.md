@@ -1200,13 +1200,13 @@ The compiler reports it as:
 
 ### E3185 — `rawSurfaceOutsideLibraryTier`
 
-A source file outside the library tiers names a part of the raw surface or of the library tiers' machinery: a \_\_Builtins call, a .managed read, or a \_\_ManagedMemory type or a method of one. A copy of the compiler's source is built as a library tier only by a compiler built inside that copy.
+A source file outside the library tiers names a part of the raw surface or of the library tiers' machinery: a \_\_Builtins call, a .managed read, or a \_\_ManagedMemory type or a method of one. The library tiers are the stdlib/ and runtime/ the compiler compiles with, and the maxon-bin/ of the checkout that built the compiler (the runtime and library it found are that checkout's) or that pins it as its seed (the record \<executable\>.tag beside it names the release tools/scripts/seed-tag pins); a directory called maxon-bin anywhere else is ordinary. Use the public API the message names, or build the compiler's source with a compiler of its own checkout.
 
 The compiler reports it as:
 
-- `call to '{callee}' from outside the library tiers: '{owner}' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — {replacement}`
-- `'.{member}' read from outside the library tiers: {what} only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — {instead}`
-- `'{typeName}' named outside the library tiers: {what} only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — {instead}`
+- `call to '{callee}' from outside the library tiers: '{owner}' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — {replacement}`
+- `'.{member}' read from outside the library tiers: {what} only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — {instead}`
+- `'{typeName}' named outside the library tiers: {what} only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — {instead}`
 
 ### E3186 — `argumentOverlapsWrittenParameter`
 

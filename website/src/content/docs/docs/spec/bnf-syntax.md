@@ -537,7 +537,7 @@ constraint_iface
                                                             associated types *)
 
 type_ref      = 'bool'
-              | 'cstring'                    (* only in a source file of the stdlib/, runtime/ or maxon-bin/ found above the running compiler; E3185 elsewhere *)
+              | 'cstring'                    (* only in a source file of the stdlib/ or runtime/ the running compiler compiles with, or of the maxon-bin/ of the checkout that built it or pins it as its seed; E3185 elsewhere *)
               | 'Self'
               | IDENTIFIER { '.' IDENTIFIER }
               | tuple_type

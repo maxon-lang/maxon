@@ -1822,12 +1822,12 @@ already spelled `\\?\` or `\\.\` is passed as written.
 |--------|---------|-------------|
 | `FilePath from "a/b.txt"` | `FilePath` | From a literal; an invalid path panics. |
 | `FilePath.init(value String)` | `FilePath` | The literal initializer that `FilePath from "a/b.txt"` calls: `from`, which panics on a path it would refuse. |
-| `FilePath.from(path String)` | `FilePath` | Throws `FilePathError.invalidCharacter` on Windows for a control character (NUL included) or one of `< > " \| ? *`, `notFileURL` for a URL whose scheme is other than `file`, or `malformedURL` for text holding `://` that `URL.parse` refuses. |
+| `FilePath.from(path String)` | `FilePath` | Throws `FilePathError.invalidCharacter` on Windows for a control character (NUL included) or one of `< > " \| ? *` (the `?` of a leading `\\?\` is no such character), `notFileURL` for a URL whose scheme is other than `file`, or `malformedURL` for text holding `://` that `URL.parse` refuses. |
 | `FilePath.empty()` | `FilePath` | The empty path. |
 | `FilePath.separator()` | `String` | The host separator. |
 | `FilePath.isSeparator(byte Byte)` | `bool` | Whether `byte` separates a path's names on this host: `/` on Linux and macOS, `\` or `/` on Windows. |
-| `FilePath.rootLengthOf(spelling String)` | `BytePos` | How many leading bytes of `spelling` are its root: every leading `/` on Linux and macOS; on Windows `C:\`, a drive-relative `C:`, a UNC `\\server\share\` or a leading `\`. |
-| `FilePath.joinedSpelling(base String, name String)` | `String` | `name` joined onto `base`: an empty `base` gives `name` and `.` gives `./name`; the separators ending `base` after its root are dropped and one is written, and a `base` that is only a root is followed directly by `name`. On Windows each `/` of `name` is written as `\`. `name` is not cleaned and no `..` is folded. |
+| `FilePath.rootLengthOf(spelling String)` | `BytePos` | How many leading bytes of `spelling` are its root: every leading `/` on Linux and macOS; on Windows `C:\`, a drive-relative `C:`, a UNC `\\server\share\`, a device path's `\\?\C:\`, `\\.\C:\` or `\\?\UNC\server\share\` (`/` for any `\`), or a leading `\`. |
+| `FilePath.joinedSpelling(base String, name String)` | `String` | `name` joined onto `base`: an empty `base` gives `name` and `.` gives `./name`; the separators ending `base` after its root are dropped and one is written, and a `base` that is only a root that ends in a separator (or a drive-relative `C:`) is followed directly by `name`. On Windows each `/` of `name` is written as `\`. `name` is not cleaned and no `..` is folded. |
 | `FilePath.toSlash(path String)` | `String` | `path` with each host separator written as `/`, as Go's `filepath.ToSlash`. Only the host's separator is replaced: on Linux and macOS the text comes back unchanged, so a `\` in a file name is kept. |
 | `FilePath.fromSlash(path String)` | `String` | `path` with each `/` written as the host separator, as Go's `filepath.FromSlash`; unchanged on Linux and macOS. |
 | `path` | field, `String` | The text, its separators written as `\` on Windows. |

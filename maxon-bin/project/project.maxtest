@@ -1,6 +1,6 @@
 test 'project'
 	var errs = diag.ErrorList.create(0)
-	let optProj = loadProject("..", home: homeFrom(Directory.currentPath().path), target: ast.Target.host(), errs: errs)
+	let optProj = loadProject("..", home: homeFrom(Directory.currentPath().path, executable: Option.none), target: ast.Target.host(), errs: errs)
 	var p as ast.Project
 	match consumes optProj 'pr'
 		some(pv) then p = pv
@@ -234,60 +234,30 @@ function requireModulesFound(root String, app String, util String)
 	if not found.contains("app") or not found.contains("util") then panic("the project at {root} held {app} and {util} and found {found.count()} modules")
 end 'requireModulesFound'
 
-#if os(Windows)
-	let linkToolName = "cmd"
-
-	let linkToolArguments = ["/c", "mklink", "/J"]
-#else
-	let linkToolName = "ln"
-
-	let linkToolArguments = ["-s"]
-#endif
-
-// plantedLink makes link name the directory target: a junction on Windows, which needs no elevation, and a symbolic link elsewhere.
-function plantedLink(link FilePath, target FilePath)
-	var arguments = linkToolArguments.clone()
-	#if os(Windows)
-		arguments.push(link.path.clone())
-		arguments.push(target.path.clone())
-	#else
-		arguments.push(target.path.clone())
-		arguments.push(link.path.clone())
-	#endif
-	let made = try Subprocess.run(Executable.name(linkToolName), arguments: arguments) otherwise panic("{linkToolName} could not be run to link {link.path} to {target.path}")
-	if not made.succeeded() then panic("{linkToolName} could not link {link.path} to {target.path}: {made.stderr}")
-end 'plantedLink'
-
-// removedLink removes the link that plantedLink made, and not what it names.
-function removedLink(link FilePath)
-	#if os(Windows)
-		try Directory.delete(link) otherwise panic("the junction {link.path} cannot be removed")
-	#else
-		try File.delete(link) otherwise panic("the link {link.path} cannot be removed")
-	#endif
-end 'removedLink'
-
 test 'a home directory reached through a link is the home: the compiler loaded through one is the compiler tier'
 	let base = try ast.outputPathOf(try ast.temporaryPath("project-{Process.id()}-home-link")) otherwise panic("the scratch path is not a path")
 	_ = Directory.removeTree(base)
 	let real = base.join("real")
-	table.madeDirectory(real)
-	try File.writeText(real.join("Main.maxon"), content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("the source in {real.path} cannot be written")
-	let link = base.join("link")
-	plantedLink(link, target: real)
-	let home = ast.Home.make(Option.some(real.path.clone()), library: Option.some(real.path.clone()), scriptlib: Option.none, compiler: Option.some(real.path.clone()), specs: Option.none, tests: Option.none)
-	let elsewhere = base.path.clone()
-	let runtimeThroughLink = isRuntimeDirectory(home, path: link.path) and not isRuntimeDirectory(home, path: elsewhere)
-	let libraryThroughLink = isLibraryDirectory(home, path: link.path) and not isLibraryDirectory(home, path: elsewhere)
-	let compilerThroughLink = isCompilerDirectory(home, path: link.path) and not isCompilerDirectory(home, path: elsewhere)
-	let compilerHome = ast.Home.make(Option.none, library: Option.none, scriptlib: Option.none, compiler: Option.some(real.path), specs: Option.none, tests: Option.none)
+	let home = ast.Home.make(Option.some(real.join(runtimeDirName).path.clone()), library: Option.some(real.join(libraryDirName).path.clone()), scriptlib: Option.none, compiler: Option.some(real.join(compilerDirName).path.clone()), specs: Option.none, tests: Option.none)
+	var places = Places.new()
+	let linkedTiers = [HomeTier.runtime, HomeTier.library, HomeTier.compiler]
+	var notThroughLink = ast.StringList.create(0)
+	for tier in linkedTiers 'tiers'
+		table.madeDirectory(real.join(tier.dirName()))
+		let link = base.join("link-{tier.dirName()}")
+		table.plantedLink(link, target: real.join(tier.dirName()))
+		if not tierOf(home, path: link.path, places: places).isRootOf(tier) or tierOf(home, path: base.path, places: places).isRootOf(tier) then notThroughLink.push(tier.dirName())
+	end 'tiers'
+	let link = base.join("link-{compilerDirName}")
+	try File.writeText(link.join("Main.maxon"), content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("the source in {link.path} cannot be written")
+	let compilerHome = ast.Home.make(Option.none, library: Option.none, scriptlib: Option.none, compiler: Option.some(real.join(compilerDirName).path.clone()), specs: Option.none, tests: Option.none)
 	var errs = diag.ErrorList.create(0)
 	let loaded = loadProject(link.path, home: compilerHome, target: ast.Target.host(), errs: errs)
-	removedLink(link)
+	for tier in linkedTiers 'links'
+		table.removedLink(base.join("link-{tier.dirName()}"))
+	end 'links'
 	_ = Directory.removeTree(base)
-	if not runtimeThroughLink then panic("the runtime's directory is not the runtime through {link.path}")
-	if not libraryThroughLink then panic("the library's directory is not the library through {link.path}")
-	if not compilerThroughLink then panic("the compiler's directory is not the compiler through {link.path}")
+	if notThroughLink.count() > 0 then panic("the tiers {notThroughLink.joined(separator: ", ")} are not found through a link to their directory, or are found at another")
 	let p = match consumes loaded 'loaded'
 		some(pv) gives pv
 		none panic("the project through {link.path} was not loaded")
@@ -382,7 +352,7 @@ function linkedProject(scratch String, beside Array with String, gone Array with
 		moduleMade(base.join(name), name: name)
 	end 'gone'
 	for link in links 'links'
-		plantedLink(belowDir(root, relative: link.at), target: belowDir(base, relative: link.to))
+		table.plantedLink(belowDir(root, relative: link.at), target: belowDir(base, relative: link.to))
 	end 'links'
 	for name in gone 'removed'
 		_ = Directory.removeTree(base.join(name))
@@ -393,7 +363,7 @@ end 'linkedProject'
 // linksRemoved removes each link of plans, then the scratch directory base, so that no removal goes through a link.
 function linksRemoved(base FilePath, links Array with LinkPlan)
 	for link in links 'links'
-		removedLink(belowDir(base.join(projectDirName), relative: link.at))
+		table.removedLink(belowDir(base.join(projectDirName), relative: link.at))
 	end 'links'
 	_ = Directory.removeTree(base)
 end 'linksRemoved'
@@ -478,13 +448,13 @@ test 'a link and its physical path are one place, and so are a file not yet made
 	let real = base.join("real")
 	moduleMade(real, name: "Real")
 	let link = base.join("link")
-	plantedLink(link, target: real)
+	table.plantedLink(link, target: real)
 	let sameDir = samePlace(link.path, b: real.path)
 	let sameFile = samePlace(link.join("Real.maxon").path, b: real.join("Real.maxon").path)
 	let sameUnmade = samePlace(link.join("later").join("Later.maxon").path, b: real.join("later").join("Later.maxon").path)
 	let below = placeBelow(link.join("later").path, dir: real.path)
 	let apart = samePlace(link.path, b: base.path)
-	removedLink(link)
+	table.removedLink(link)
 	_ = Directory.removeTree(base)
 	if not sameDir then panic("{link.path} and {real.path} are not one place")
 	if not sameFile then panic("a file through {link.path} and the same file in {real.path} are not one place")
@@ -500,20 +470,20 @@ test 'a file below a link out of a directory lies below the directory under the 
 	moduleMade(proj, name: "Main")
 	moduleMade(outside, name: "Leaf")
 	let link = proj.join("linked")
-	plantedLink(link, target: outside)
+	table.plantedLink(link, target: outside)
 	let projLink = base.join("proj-link")
-	plantedLink(projLink, target: proj)
+	table.plantedLink(projLink, target: proj)
 	let leaf = projLink.join("linked").join("Leaf.maxon")
 	let below = placeBelow(leaf.path, dir: proj.path)
 	let outsideBelow = placeBelow(outside.join("Leaf.maxon").path, dir: proj.path)
 	let sub = proj.join("Sub")
 	moduleMade(sub, name: "Inner")
 	let entering = base.join("entering")
-	plantedLink(entering, target: sub)
+	table.plantedLink(entering, target: sub)
 	let enteringBelow = placeBelow(entering.join("Inner.maxon").path, dir: proj.path)
-	removedLink(entering)
-	removedLink(projLink)
-	removedLink(link)
+	table.removedLink(entering)
+	table.removedLink(projLink)
+	table.removedLink(link)
 	_ = Directory.removeTree(base)
 	let expected = FilePath.joinedSpelling("linked", name: "Leaf.maxon")
 	if not below.isSome() or below.unwrap() != expected then panic("{leaf.path}, through the links {projLink.path} and {link.path}, does not lie below {proj.path} as {expected}")

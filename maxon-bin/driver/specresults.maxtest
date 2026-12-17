@@ -76,7 +76,7 @@ function requireSpecRefusal(reason String, pathNeedle String, reasonNeedle Strin
 end 'requireSpecRefusal'
 
 function expectSpecRefused(path String, home ast.Home, pathNeedle String, reasonNeedle String)
-	match LoadedSpec.load(path) 'loaded'
+	match LoadedSpec.load(path, home: home) 'loaded'
 		loaded(_) panic("specresults: {path} was accepted")
 		refused(reason) then requireSpecRefusal(reason, pathNeedle: pathNeedle, reasonNeedle: reasonNeedle)
 	end 'loaded'
@@ -103,6 +103,29 @@ test 'spec-test and fix refuse an empty test marker and a spec file name holding
 	expectSpecRefused(colonSpec, home: home, pathNeedle: colonSpec, reasonNeedle: "`: `")
 	made.ended()
 end 'spec-test and fix refuse an empty test marker and a spec file name holding the key separator'
+
+test 'fix refuses the text of a case that stages itself in the library or runtime, which lies below no specs of a home'
+	var made = TestDirectory.make("spec-results", of: "staged")
+	let head = "# staged\n\n## Tests\n\n<!-- test: staged.case -->\n"
+	let tail = "```exitcode\n0\n```\n"
+	let main = "// --- file: main.maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+	let directed = "{head}<!-- tier: stdlib -->\n```maxon\n{main}```\n{tail}"
+	let overlaid = "{head}```maxon\n// --- stdlib-overlay: system/clock/Clock.maxon\npublic function overlayProbe() returns ExitCode\n\treturn 0\nend 'overlayProbe'\n{main}```\n{tail}"
+	let runtime = "{head}```maxon\n{main}// --- runtime-file: zzscratch.maxon\nexport function scratchProbe()\nend 'scratchProbe'\n```\n{tail}"
+	let home = project.findHome()
+	requireFixRefusesStaging(directed, line: 6, written: "<!-- tier: stdlib -->", given: made.process.options(home.clone()))
+	requireFixRefusesStaging(overlaid, line: 7, written: "`// --- stdlib-overlay: system/clock/Clock.maxon`", given: made.process.options(home.clone()))
+	requireFixRefusesStaging(runtime, line: 11, written: "`// --- runtime-file: zzscratch.maxon`", given: made.process.options(home.clone()))
+	made.ended()
+end 'fix refuses the text of a case that stages itself in the library or runtime, which lies below no specs of a home'
+
+// requireFixRefusesStaging is that fixSpecText refuses text at line, naming written as what stages the case.
+function requireFixRefusesStaging(text String, line Count, written String, given Options)
+	match fixSpecText("staged.md", text: text, exe: "", given: given, choices: false) 'fixText'
+		fixed(_) panic("specresults: fixSpecText accepted {written}")
+		refused(reason) then requireSpecRefusal(reason, pathNeedle: "staged.md:{line}:", reasonNeedle: "{written}: only a spec below the specs of the compiler's checkout may stage a case in the library or runtime")
+	end 'fixText'
+end 'requireFixRefusesStaging'
 
 test 'leftOutReason keeps summary priority: passed before, then expects no compile error, then not scoped elsewhere'
 	var bothErrorAndElsewhere = SpecOptions.new()

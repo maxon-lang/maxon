@@ -517,12 +517,31 @@ end 'DirectoryMaking'
 // makeOne makes the one directory path names, as Go's os.Mkdir does, and takes one that is there already, another creator's
 // included, as made: it never makes the directory path lies in.
 function makeOne(path FilePath) returns DirectoryMaking
-	if __Builtins.directoryCreate(path.path) or Directory.isDirectory(path) then return DirectoryMaking.made
-	if File.exists(path) then return DirectoryMaking.refused(DirectoryCreateError.notADirectory(path.clone()))
+	if __Builtins.directoryCreate(path.path) then return DirectoryMaking.made
+	match lookAt(path) 'found'
+		directory then return DirectoryMaking.made
+		other then return DirectoryMaking.refused(DirectoryCreateError.notADirectory(path.clone()))
+		nothing then break
+	end 'found'
 	let parent = try path.parent() otherwise return DirectoryMaking.refused(DirectoryCreateError.createFailed(path.clone()))
 	if not Directory.isDirectory(parent) then return missingParent(parent)
 	return DirectoryMaking.refused(DirectoryCreateError.createFailed(path.clone()))
 end 'makeOne'
+
+// FoundEntry is what one look at a path found there (lookAt). Whether a path is a directory or another entry is asked of one look:
+// a directory another process makes between two looks is nothing to the first and an entry to the second.
+export enum FoundEntry
+	directory
+	other
+	nothing
+end 'FoundEntry'
+
+// lookAt is what is at path, a link's target where path is one, as Go's os.Stat reads it; what it cannot read is nothing.
+export function lookAt(path FilePath) returns FoundEntry
+	let mode = try File.mode(path) otherwise return FoundEntry.nothing
+	if mode.kind == FileKind.directory then return FoundEntry.directory
+	return FoundEntry.other
+end 'lookAt'
 
 // missingParent is what makeOne found of parent, a directory to make a directory in that is no directory it sees: one the
 // system will not let it reach, as below a directory it may not search, or one that is not there.

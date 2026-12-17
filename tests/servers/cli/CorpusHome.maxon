@@ -1,0 +1,183 @@
+// CorpusHomeCase is a command case whose tree is a checkout with a corpus: its runtime and library are links to the running
+// checkout's own, its compiler's source directory is empty, and the files it was staged with (below `tests/` and `specs/`) are
+// the home's corpus and spec files. A copy of the compiler under test outside the tree finds the tree as its home, by the file of
+// HomeStartSuffix beside it, as HomeTiersCase's does.
+public type CorpusHomeCase
+	public let commands as harness.CommandCase
+	public let compiler as FilePath
+	let linksTests as bool
+	let linksSpecs as bool
+
+	// staged is the home with the files below its tree. With linksSpecs the files below `specs/` are staged in a directory that
+	// `specs/` is a link to, so that a path below the home's specs is spelled through a link.
+	public static function staged(caseDirName String, files harness.TreeFileArray, linksTests bool = false, linksSpecs bool = false) returns CorpusHomeCase
+		var placed = files.clone()
+		if linksSpecs then placed = filesMovedTo(files, dir: LinkedSpecsDirName)
+		let commands = harness.CommandCase.stagedIn(caseDirName, files: placed)
+		if linksSpecs then harness.plantedDirectoryLink(specsIn(commands.tree), target: LinkedSpecsDirName)
+		_ = harness.stagingDir("{harness.compilerDirIn(commands.tree).path}")
+		harness.plantedDirectoryLink(harness.stdlibTierIn(commands.tree), target: "{harness.stdlibTierIn(harness.checkoutRoot()).path}")
+		harness.plantedDirectoryLink(harness.runtimeTierIn(commands.tree), target: "{harness.runtimeTierIn(harness.checkoutRoot()).path}")
+		if linksTests then harness.plantedDirectoryLink(testsIn(commands.tree), target: "{testsIn(harness.checkoutRoot()).path}")
+		let compiler = harness.executableIn(harness.stagingDir("{commands.root.join(HomedCompilerDirName).path}"), stem: HomedCompilerStem)
+		harness.copyTestedCompilerTo(compiler)
+		let homeStart = try FilePath.from("{compiler.path}{HomeStartSuffix}") otherwise panic("the gate could not run — {compiler.path} takes no suffix.")
+		harness.writeStagedFile(homeStart, content: "{commands.tree.path}")
+		return Self{commands: commands, compiler: compiler, linksTests: linksTests, linksSpecs: linksSpecs}
+	end 'staged'
+
+	public function run(arguments StringArray, overrides EnvMap = EnvMap.create()) returns MxCollectedOutput
+		return self.commands.runWithEnvironment(arguments, overrides: overrides, binary: self.compiler)
+	end 'run'
+
+	// discard removes the links to the checkout's runtime and library, and not what they name, and then the tree.
+	public function discard()
+		if self.linksSpecs then harness.removedDirectoryLink(specsIn(self.commands.tree))
+		harness.removedDirectoryLink(harness.stdlibTierIn(self.commands.tree))
+		harness.removedDirectoryLink(harness.runtimeTierIn(self.commands.tree))
+		if self.linksTests then harness.removedDirectoryLink(testsIn(self.commands.tree))
+		self.commands.discard()
+	end 'discard'
+end 'CorpusHomeCase'
+
+let CorpusTestsDirName = "tests"
+
+function testsIn(checkout FilePath) returns FilePath
+	return checkout.join(CorpusTestsDirName)
+end 'testsIn'
+
+let TierDirectiveText = "tier:"
+
+// copiedTierSpecs copies into the staged specs the checkout's own spec files that stage a case in the library: the uses of the
+// library that they make count for the lint tier, which judges the library whole, so that a run of the staged files alone does not
+// find a declaration they use unused (E3219).
+function copiedTierSpecs(specs FilePath)
+	for file in harness.filesUnderEndingWith(harness.checkoutFile(harness.SpecsDirName), suffix: ".md") 'checkoutSpecs'
+		let text = harness.fileText(file)
+		if not text.contains(TierDirectiveText) or Directory.exists(specs.join(file.filename())) then continue 'checkoutSpecs'
+		harness.writeStagedFile(specs.join(file.filename()), content: text)
+	end 'checkoutSpecs'
+end 'copiedTierSpecs'
+
+let LinkedSpecsDirName = "real"
+
+function specsIn(tree FilePath) returns FilePath
+	return tree.join(harness.SpecsDirName)
+end 'specsIn'
+
+// filesMovedTo is the files with those below `specs/` moved to the directory dir of the tree.
+function filesMovedTo(files harness.TreeFileArray, dir String) returns harness.TreeFileArray
+	var moved = harness.TreeFileArray.create(0)
+	for file in files 'eachFile'
+		moved.push(harness.TreeFile.make(file.path.replaceFirst(harness.SpecsDirName, with: dir), content: file.content.clone()))
+	end 'eachFile'
+	return moved
+end 'filesMovedTo'
+
+// specsSnapshot is the files below the specs, which a run holds to leaving as they were.
+function specsSnapshot(specs FilePath) returns harness.TreeFileArray
+	var held = harness.TreeFileArray.create(0)
+	for file in harness.filesUnder(specs) 'eachFile'
+		let relative = try file.relativeTo(specs) otherwise panic("the gate could not run — {file.path} is not below {specs.path}")
+		held.push(harness.TreeFile.make(FilePath.toSlash("{relative.path}"), content: harness.fileText(file)))
+	end 'eachFile'
+	return held
+end 'specsSnapshot'
+
+// HomedSpecRun is what a run of spec-test in a home with a corpus wrote, and the tree it ran in, which is gone.
+type HomedSpecRun
+	let ran as MxCollectedOutput
+	let tree as FilePath
+
+	static function of(consumes ran MxCollectedOutput, tree FilePath) returns HomedSpecRun
+		return Self{ran: ran, tree: tree.clone()}
+	end 'of'
+
+	function said() returns String
+		return "It wrote to stdout: {self.ran.stdout} and to stderr: {self.ran.stderr}"
+	end 'said'
+end 'HomedSpecRun'
+
+// temporaryAreaOverrides is the variables that name a temporary area, called named, made below the case's root: none for no name.
+function temporaryAreaOverrides(root FilePath, named Option with String) returns EnvMap
+	return match named 'area'
+		some(name) gives namedTemporaryArea(root.join(name))
+		none gives EnvMap.create()
+	end 'area'
+end 'temporaryAreaOverrides'
+
+function namedTemporaryArea(area FilePath) returns EnvMap
+	_ = harness.stagingDir("{area.path}")
+	var overrides = harness.pinnedHashOverrides()
+	harness.nameTemporaryArea(overrides, dir: area)
+	return overrides
+end 'namedTemporaryArea'
+
+// homedSpecRun is harness.ranSpecTest in a home with a corpus: the spec files are the home's own, below its `specs/`, and its
+// `tests/` is the checkout's. The run takes the staged files alone (`--only=`) and leaves the specs as they were.
+function homedSpecRun(caseDirName String, files harness.TreeFileArray, linksSpecs bool = false, temporaryAreaNamed Option with String = Option.none, reach SpecsReach = SpecsReach.direct) returns HomedSpecRun
+	var placed = files.clone()
+	if reach == SpecsReach.linkedOut then placed = filesMovedTo(files, dir: OutsideSpecsDirName)
+	let home = CorpusHomeCase.staged(caseDirName, files: placed, linksTests: true, linksSpecs: linksSpecs)
+	let overrides = temporaryAreaOverrides(home.commands.root, named: temporaryAreaNamed)
+	let tree = home.commands.tree.clone()
+	let specs = specsIn(tree)
+	let over = reachedSpecs(tree, reach: reach)
+	var arguments = [harness.SpecTestCommandWord, "{over.path}"]
+	for file in files 'staged'
+		arguments.push("{OnlyFlagPrefix}{(try FilePath.from(file.path) otherwise panic("the staged spec file {file.path} is no path")).filename()}")
+	end 'staged'
+	copiedTierSpecs(specs)
+	let before = specsSnapshot(specs)
+	let ran = home.run(arguments, overrides: overrides)
+	harness.expectTree(specs, tree: before, what: "the spec-test run in a home with a corpus")
+	if reach != SpecsReach.direct then harness.removedDirectoryLink(over)
+	home.discard()
+	return HomedSpecRun.of(ran, tree: tree)
+end 'homedSpecRun'
+
+// SpecsReach is the way a run of spec-test reaches the specs of a home: by their own directory, by a link of the home's tree to
+// them, or by a link inside them to a directory of the tree that is not below them (which holds the spec files then).
+enum SpecsReach
+	direct
+	throughLink
+	linkedOut
+end 'SpecsReach'
+
+let ThroughLinkDirName = "via"
+
+let OutsideSpecsDirName = "outside"
+
+let LinkedOutDirName = "out"
+
+// reachedSpecs is the directory a run over the reach names, with the link it needs planted: removedDirectoryLink takes it away.
+function reachedSpecs(tree FilePath, reach SpecsReach) returns FilePath
+	let specs = specsIn(tree)
+	return match reach 'reach'
+		direct gives specs
+		throughLink gives plantedLink(tree.join(ThroughLinkDirName), target: specs)
+		linkedOut gives plantedLink(harness.stagingDir("{specs.path}").join(LinkedOutDirName), target: tree.join(OutsideSpecsDirName))
+	end 'reach'
+end 'reachedSpecs'
+
+function plantedLink(link FilePath, target FilePath) returns FilePath
+	harness.plantedDirectoryLink(link, target: "{target.path}")
+	return link.clone()
+end 'plantedLink'
+
+// homedSpecReadRefused is harness.specReadRefused in a home with a corpus (homedSpecRun): the strict read refuses the spec file at
+// the line of at with the reason, which only a file the home grants staging can reach for a directive that stages a case.
+function homedSpecReadRefused(caseDirName String, spec harness.TreeFile, at String, reason String)
+	let run = homedSpecRun(caseDirName, files: [spec.clone()])
+	let line = harness.specLineOf(spec, text: at, occurrence: 1)
+	let found = harness.normalizedOutput(run.ran.stderr, staged: run.tree)
+	let expected = "{harness.specReadRefusalHead(spec, line: line)}{reason}\n"
+	if run.ran.exitCode() != harness.SpecReadRefusalExitCode or not run.ran.stdout.isEmpty() or found != expected then panic("the spec-test run in a home with a corpus did not refuse the spec file at line {line} as it should, with {expected}. {run.said()}")
+end 'homedSpecReadRefused'
+
+// homedSpecRunEnds is harness.specRunEnds in a home with a corpus (homedSpecRun).
+function homedSpecRunEnds(caseDirName String, files harness.TreeFileArray, exitCode ExitInt, stdout String, linksSpecs bool = false, temporaryAreaNamed Option with String = Option.none, reach SpecsReach = SpecsReach.direct)
+	let run = homedSpecRun(caseDirName, files: files, linksSpecs: linksSpecs, temporaryAreaNamed: temporaryAreaNamed, reach: reach)
+	if run.ran.exitCode() != exitCode then panic("the spec-test run in a home with a corpus exited {run.ran.exitCode()}, expected {exitCode}. {run.said()}")
+	if run.ran.stdout != stdout or not run.ran.stderr.isEmpty() then panic("the spec-test run in a home with a corpus did not write what it should, {stdout}, and nothing on standard error. {run.said()}")
+end 'homedSpecRunEnds'

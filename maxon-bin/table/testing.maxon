@@ -11,6 +11,53 @@ export function madeDirectory(path FilePath)
 	try Directory.createAll(path) otherwise panic("the directory {path.path} cannot be made")
 end 'madeDirectory'
 
+#if os(Windows)
+	let linkToolName = "cmd"
+
+	let linkToolArguments = ["/c", "mklink", "/J"]
+
+	let fileLinkToolArguments = ["/c", "mklink"]
+#else
+	let linkToolName = "ln"
+
+	let linkToolArguments = ["-s"]
+
+	let fileLinkToolArguments = ["-s"]
+#endif
+
+// plantedLink makes link name the directory target: a junction on Windows, which needs no elevation, and a symbolic link elsewhere.
+export function plantedLink(link FilePath, target FilePath)
+	plantedWith(linkToolArguments.clone(), link: link, target: target)
+end 'plantedLink'
+
+// plantedFileLink makes link name the file target: a symbolic link, which Windows lets a process make only with developer mode
+// or elevation.
+export function plantedFileLink(link FilePath, target FilePath)
+	plantedWith(fileLinkToolArguments.clone(), link: link, target: target)
+end 'plantedFileLink'
+
+function plantedWith(consumes tool Array with String, link FilePath, target FilePath)
+	var arguments = tool
+	#if os(Windows)
+		arguments.push(link.path.clone())
+		arguments.push(target.path.clone())
+	#else
+		arguments.push(target.path.clone())
+		arguments.push(link.path.clone())
+	#endif
+	let made = try Subprocess.run(Executable.name(linkToolName), arguments: arguments) otherwise panic("{linkToolName} could not be run to link {link.path} to {target.path}")
+	if not made.succeeded() then panic("{linkToolName} could not link {link.path} to {target.path}: {made.stderr}")
+end 'plantedWith'
+
+// removedLink removes the link that plantedLink made, and not what it names.
+export function removedLink(link FilePath)
+	#if os(Windows)
+		try Directory.delete(link) otherwise panic("the junction {link.path} cannot be removed")
+	#else
+		try File.delete(link) otherwise panic("the link {link.path} cannot be removed")
+	#endif
+end 'removedLink'
+
 let holdToolDeadlineMs = 30000 as Count
 
 #if os(Windows)

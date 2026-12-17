@@ -4,18 +4,16 @@ let RuntimeTestRawCallerName = "a-test-reads-its-thread-context.maxon"
 
 let RuntimeTestOutsideTierCode = "E3152"
 
+// The corpus of a home is the `tests/` of the checkout that holds the running compiler: the staged tree is that checkout's layout,
+// run by a copy of the compiler that finds it as its home (CorpusHomeCase).
 test 'check and build of a test of the runtime compile it in the runtimes tier'
-	let root = harness.freshOutsideCheckoutDir(RuntimeTestCaseDirName)
-	let runtimeTests = harness.stagingDir("{root.join("tests").join("runtime").path}")
-	let programs = harness.stagingDir("{root.join("tests").join("run").path}")
-	let runtimeTest = runtimeTests.join(RuntimeTestRawCallerName)
-	let program = programs.join(RuntimeTestRawCallerName)
-	harness.writeStagedFile(runtimeTest, content: harness.RuntimeRawCallerSource)
-	harness.writeStagedFile(program, content: harness.RuntimeRawCallerSource)
-	let checked = harness.spawnCompiler([harness.CheckCommandName, "{runtimeTest.path}"], staged: root)
-	let built = harness.spawnCompiler([harness.BuildCommandName, "{runtimeTest.path}", "--output={harness.stagedOutput(root, stem: harness.ProgramOutputStem).path}"], staged: root)
-	let refused = harness.spawnCompiler([harness.CheckCommandName, "{program.path}"], staged: root)
-	harness.discardStagedDir(root)
+	let runtimeTest = "tests/runtime/{RuntimeTestRawCallerName}"
+	let program = "tests/run/{RuntimeTestRawCallerName}"
+	let home = CorpusHomeCase.staged(RuntimeTestCaseDirName, files: [harness.TreeFile.make(runtimeTest.clone(), content: harness.RuntimeRawCallerSource), harness.TreeFile.make(program.clone(), content: harness.RuntimeRawCallerSource)])
+	let checked = home.run([harness.CheckCommandName, runtimeTest.clone()])
+	let built = home.run([harness.BuildCommandName, runtimeTest.clone(), "--output={harness.stagedOutput(home.commands.root, stem: harness.ProgramOutputStem).path}"])
+	let refused = home.run([harness.CheckCommandName, program.clone()])
+	home.discard()
 	if not checked.succeeded() then panic("`maxon check` of a file below tests/runtime/ that calls __Raw failed, as the corpus, which compiles it as a file of the runtime's module, does not: {checked.stdout}{checked.stderr}")
 	if not built.succeeded() then panic("`maxon build` of a file below tests/runtime/ that calls __Raw failed, as the corpus does not: {built.stdout}{built.stderr}")
 	if refused.succeeded() then panic("`maxon check` of a program below tests/run/ that calls __Raw succeeded: only the runtime's tier may call it")

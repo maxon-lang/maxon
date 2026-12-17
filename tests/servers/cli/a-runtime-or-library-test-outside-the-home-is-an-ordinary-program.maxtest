@@ -1,0 +1,39 @@
+let ScratchTestsCaseDirName = "cli-a-runtime-or-library-test-outside-the-home"
+
+let ScratchRuntimeTest = "tests/runtime/rawpoke.maxon"
+
+let ScratchLibraryTest = "tests/library/builtins.maxon"
+
+let CorpusCommandName = "corpus"
+
+let RuntimeSurfaceErrorCode = "E3152"
+
+let LibrarySurfaceErrorCode = "E3185"
+
+function scratchTestsFiles() returns harness.TreeFileArray
+	let rawPoke = harness.functionSource("main", statements: ["let s = \"first string on the heap\"", "__Raw.storeByte(__Raw.stringBytes(s), offset: 0, value: 88)", "return 0"])
+	let builtins = harness.functionSource("main", statements: ["if __Builtins.currentProcessId() == 0 then return 99", "return 0"])
+	return [harness.TreeFile.make(ScratchRuntimeTest, content: rawPoke), harness.TreeFile.make(ScratchLibraryTest, content: builtins)]
+end 'scratchTestsFiles'
+
+function expectRawSurfaceRefused(staged harness.CommandCase, arguments StringArray, code String)
+	let ran = staged.run(arguments)
+	let command = "`maxon {harness.joined(arguments, separator: harness.Space)}`"
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	if ran.exitCode() == 0 then panic("{command} of a test of the runtime or the library outside the home succeeded. {said}")
+	if not (ran.stdout.contains(code) or ran.stderr.contains(code)) then panic("{command} of a test of the runtime or the library outside the home did not refuse it with {code}. {said}")
+end 'expectRawSurfaceRefused'
+
+// A directory called tests below a directory that is no checkout is the home's corpus of nothing: a file under its runtime or
+// library directory is an ordinary program, which has no raw surface (docs/CLI_REFERENCE.md, "Which project a path is in").
+test 'check, build, execute and corpus of a file under tests/runtime or tests/library outside the home refuse the raw surface'
+	let staged = harness.CommandCase.stagedIn(ScratchTestsCaseDirName, files: scratchTestsFiles())
+	expectRawSurfaceRefused(staged, arguments: [harness.CheckCommandName, ScratchRuntimeTest], code: RuntimeSurfaceErrorCode)
+	expectRawSurfaceRefused(staged, arguments: [harness.BuildCommandName, ScratchRuntimeTest], code: RuntimeSurfaceErrorCode)
+	expectRawSurfaceRefused(staged, arguments: [harness.ExecuteCommandName, ScratchRuntimeTest], code: RuntimeSurfaceErrorCode)
+	expectRawSurfaceRefused(staged, arguments: [CorpusCommandName, ScratchRuntimeTest], code: RuntimeSurfaceErrorCode)
+	expectRawSurfaceRefused(staged, arguments: [harness.CheckCommandName, ScratchLibraryTest], code: LibrarySurfaceErrorCode)
+	expectRawSurfaceRefused(staged, arguments: [harness.BuildCommandName, ScratchLibraryTest], code: LibrarySurfaceErrorCode)
+	expectRawSurfaceRefused(staged, arguments: [CorpusCommandName, ScratchLibraryTest], code: LibrarySurfaceErrorCode)
+	staged.discard()
+end 'check, build, execute and corpus of a file under tests/runtime or tests/library outside the home refuse the raw surface'

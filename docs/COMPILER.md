@@ -810,8 +810,8 @@ A program under `tests/library/` is staged in the library tier, as maxon's spec 
 so it may go through the doors of maxon's raw surface (see "Modules"), the buffer cursor of "Borrowing values" among them;
 it is run as any other program is, natively and under the interpreter. A line `// tier: stdlib/<module>`, a module that `stdlib/files.txt`
 lists, stages it in that module instead, which it sees as a file of the module does, the files of tests that `test` of the module compiles
-without `--manual` included, whose helpers it may call (`project.addStagedTestFiles`; see "The lint tier"). Its path and that line decide
-it, at its discovery (`project.isLibraryTest`, `project.libraryStagingOf`, read from the text discovery has: the file, or an editor's
+without `--manual` included, whose helpers it may call (`project.addStagedTestFiles`; see "The lint tier"). Its place and that line decide
+it, at its discovery (`project.tierOf`, `project.libraryStagingOf`, read from the text discovery has: the file, or an editor's
 buffer), so the corpus, `maxon check <file>`, `maxon build <file>`, `fix` and the language server stage it alike; `Options.stagesInLibrary`
 stages only a source at no such path (a spec case, a generated program), and every stage after discovery reads the modules' tier. A
 line that names no tier of the library (neither `stdlib` nor `stdlib/` and a listed module) is `E1910` on that line, and the file is still
@@ -852,8 +852,12 @@ names and tiers, its projects of `tests/modules/` included; only `tests/bench/`,
 
 A program under `tests/runtime/` is a test of the runtime: it is
 compiled as a module of its own in the runtime's tier (`compileRuntimeTest`, `ModuleTier.testsRuntime`) that sees every declaration of the runtime's module behind its own names, so a name it declares is its own where the runtime declares one too, now or later, and it may call the runtime's functions and the
-`__Raw` intrinsics, and holds `main`. Its path alone makes it one (`project.isRuntimeTest`: a `.maxon` file below the `runtime`
-directory of the nearest `tests` directory above it), and the corpus, `maxon check <file>`, `maxon build <file>` and the language
+`__Raw` intrinsics, and holds `main`. Its place alone makes it one (`project.tierOf`: a `.maxon` file below the `runtime`
+directory of the home's own corpus, the file's physical place compared with the physical place of each tier's directory, every
+link along it and the file itself followed: a link that leads into the tier makes its file a test, a link inside the tier that
+leads out of it does not, and a network path to a file of the corpus, `\\localhost\c$\...` on Windows, is another place and so
+ordinary; only a checkout's home has a corpus, `project.homeFrom`, and a directory called `tests` anywhere else grants no
+tier), and the corpus, `maxon check <file>`, `maxon build <file>` and the language
 server's check of the open document all ask that one predicate and load it the same way (`project.discoverRuntimeTest`), so no
 command reports a call there as `E3152` that the corpus compiles. It is run natively only, since the interpreter does not run the runtime's source. It may
 carry `// expect-ir:` directives as well, which are held, before it runs, to the host's IR of the compile, its own functions' and
@@ -1333,7 +1337,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   scan cannot read is reached always, so that its parse reports it. Each parsed module is a module of the build cache like
   any other, with its own key, and is compiled for the compile's target. A project that is the runtime's source or `stdlib/`
   itself is compiled without a second library, and the compiler's
-  own source, `maxon-bin/` (found as `runtime/` is, `project.isCompilerDirectory`), without any: it names nothing of the library, so
+  own source, `maxon-bin/` (found as `runtime/` is, `project.tierOf`), without any: it names nothing of the library, so
   its build never reads `stdlib/` and a library file may use syntax that the compiler building `maxon-bin/` (the seed) does not
   parse once that compiler has this rule; a seed from before it still parses every library module when it builds `maxon-bin/`. A
   compile of `stdlib/` compiles every module of it, which is how the gate checks the library.
@@ -1401,7 +1405,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   (`EntryNames.named`, read by its own kind, never through a listing of the parent), so the build record, which holds listings,
   recompiles a program once a scriptlib appears or goes, no sibling of it changes the record, and every file a build read, a
   package's included, is in it.
-  `check scriptlib` (`project.isScriptlibDirectory`) checks every package as one project, whether a program reaches it or not.
+  `check scriptlib` (`project.tierOf`) checks every package as one project, whether a program reaches it or not.
 
 A module is named by a handle, `diag.ModuleID`, its index in `ast.Project.modules`: the root, then each module's children in
 name order, depth first (`project.loadProjectInto`; a directory with no source and no module below it is no module). A single
@@ -2460,9 +2464,15 @@ an hour while it is used, so the lineages in use are the newest. A compile that 
 not name writes the record anew and sweeps: it keeps the 16 newest records, deletes the older ones, and then deletes the directory
 of every identity that no kept record names and no running process holds. A process holds its identity with an entry of
 `modules/holders/`, `<identity>-<space>-<pid>-held`, made through the pid space door (`ownEntryAfterSweep`), so a sweep never
-deletes the entries of a compiler another process still runs, of any lineage. The process's own end removes its entry (`scratch.Registry`'s holds:
+deletes the entries of a compiler another process still runs, of any lineage. The look and the deletion are one decision: a sweep
+marks the identity (`<identity>-<space>-<pid>-sweep`, made only where this process has no such mark) before it looks at the holds,
+and keeps the mark until the directory has left its name, by one rename to `<identity>-<space>-<pid>-swept`, which it then deletes;
+a compile makes its hold before it looks for marks, and makes the directory only once none is left, so whichever looks last
+sees the other, and no compile is given a directory a sweep then removes. A compile that finds a mark still there after two
+seconds, one a killed process of another pid space left, compiles without the cache. The process's own end removes its entry (`scratch.Registry`'s holds:
 its command's return, a build's exit as it finishes, an order's exit), and an entry a killed or crashed process left goes at the next
-look; a file another process holds open is asked again for two seconds, and what stays is the next sweep's. A compiler that runs
+look; a directory the system will not rename, or a file of it another process holds open, which the deletion asks again for two
+seconds, stays for the next sweep. A compiler that runs
 from the directory of temporary files, as the copy a run of `test` or `corpus` makes of its compiler, records no lineage: its
 identity is its original's. Go keys its cache by the toolchain's content ID as well and never drops a superseded toolchain's
 entries; maxon's compiler is rebuilt hundreds of times a day, so its cache drops them, as the old compiler's
@@ -5327,8 +5337,20 @@ takes it. The compiler finds it from `Process.executablePath()`, and a project's
 paths, made with `Directory.currentPath()`, are equal as the host compares paths (`FilePath.canonicalForCompare`: without case
 on Windows, exactly elsewhere), or when the file system names both alike, every link along them followed
 (`FilePath.resolvedPhysically`), so a project named through a symbolic link or a junction is still the runtime; the library and
-the compiler's own source are recognised the same way (`project.isHomeDirectory`). A compiler must sit in or below the directory that
-holds `runtime/`. A `build` or `execute` first loads the runtime as module 0 (`project.addRuntime`, from `prepareRuntime` in
+the compiler's own source are recognised the same way (`project.tierOf`). A compiler must sit in or below the directory that
+holds `runtime/`. The compiler's own source is not found by its name: it is the `maxon-bin/` of the checkout the running compiler
+belongs to (`project.CheckoutRole`, decided once by `project.homeFrom`), and there are two ways to belong to one. A build of the
+checkout is its own: the runtime and library the compiler found are, as places, the `runtime/` and `stdlib/` of a directory that
+holds `maxon-bin/` (C1 in `bin/`, C2 in `maxon-bin/.maxon/`, a copy under `temp/<task>/` or one whose `<executable>.home` names
+such a place), and it has that `maxon-bin/` as its compiler tier and the checkout's `specs/` and `tests/` as its spec tests and
+corpus. The seed the checkout pins is the other: the nearest directory at or above the compiler's start that holds
+`tools/scripts/seed-tag`, when the record beside the running executable (`<executable>.tag`, `<tag> <target>`, as
+`tools/scripts/fetch-seed.sh` and `fetch-seed.ps1` write it) names the release that file pins and the directory holds
+`maxon-bin/`; it builds C1 from `.bootstrap/lib-<tag>-<target>/` against its release's runtime and library, and has the
+`maxon-bin/` as its compiler tier and no spec tests or corpus. Any other compiler has no compiler tier, so a directory called
+`maxon-bin` anywhere else, beside a `runtime/` and a `stdlib/` above an installed compiler or with a copy of a compiler built below
+it, is an ordinary directory whose programs may not go through the raw surface (`E3185`). The rule guards against a name that
+coincides, not against a forged record. A `build` or `execute` first loads the runtime as module 0 (`project.addRuntime`, from `prepareRuntime` in
 `maxon-bin/driver/compile.maxon`) and takes it through resolve, check, lowering and emit alone, and the program's modules are
 added after it; no module is its parent, so no program names it. The compile holds it to the table
 (`checkRuntimeFunctions` in `maxon-bin/driver/runtime.maxon`, also run by `check runtime`), and the linker keeps of it only what the

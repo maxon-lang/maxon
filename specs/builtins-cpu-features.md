@@ -147,7 +147,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: specs/builtins-cpu-features/builtins-cpu-features.error.refused-outside-the-library-tiers.maxon:3:26: call to '__Builtins.cpuHasAes' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Aes.create(key)'
+error E3185: specs/builtins-cpu-features/builtins-cpu-features.error.refused-outside-the-library-tiers.maxon:3:26: call to '__Builtins.cpuHasAes' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Aes.create(key)'
 ```
 
 <!-- test: builtins-cpu-features.error.rejected-on-wasm -->

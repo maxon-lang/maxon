@@ -3671,7 +3671,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:10: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'File'
+error E3185: <fragment>:3:10: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'File'
 ```
 
 <!-- test: error.a-raw-handle-static-stored-to-in-user-code-is-not-reachable -->
@@ -3682,7 +3682,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:2: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'File'
+error E3185: <fragment>:3:2: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'File'
 ```
 
 <!-- test: error.a-raw-handle-static-at-module-scope-in-user-code-is-not-reachable -->
@@ -3695,7 +3695,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:2:9: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'File'
+error E3185: <fragment>:2:9: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'File'
 ```
 
 <!-- test: error.a-raw-handle-unknown-static-called-in-user-code-is-not-reachable -->
@@ -3706,7 +3706,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:10: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'File'
+error E3185: <fragment>:3:10: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'File'
 ```
 
 <!-- test: error.an-instance-method-read-through-its-type-is-an-instance-method -->
@@ -4190,7 +4190,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: specs/first-class-functions/error.the-raw-cursor-type-named-as-a-static-base-is-not-reachable.maxon:3:10: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — walk an 'Array' with 'for'
+error E3185: specs/first-class-functions/error.the-raw-cursor-type-named-as-a-static-base-is-not-reachable.maxon:3:10: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — walk an 'Array' with 'for'
 ```
 
 
@@ -4202,7 +4202,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: specs/first-class-functions/error.the-raw-cursor-type-named-as-a-spawn-base-is-not-reachable.maxon:3:16: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — walk an 'Array' with 'for'
+error E3185: specs/first-class-functions/error.the-raw-cursor-type-named-as-a-spawn-base-is-not-reachable.maxon:3:16: '__ManagedMemoryCursor' named outside the library tiers: the raw buffer cursor type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — walk an 'Array' with 'for'
 ```
 
 

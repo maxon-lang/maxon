@@ -558,6 +558,16 @@ function appendTo(path String, bytes ByteArray) throws FileAccessError
 	try w.close() otherwise throw FileAccessError.failed
 end 'appendTo'
 
+// recordAttempts is how many segments a writer tries a record in: its own, and the next where its own was made again.
+let recordAttempts = 2 as Count
+
+// fileEndsAt is whether the file at path is size bytes long.
+function fileEndsAt(path String, size Count) returns bool
+	let at = try FilePath.from(path) otherwise return false
+	let info = try File.info(at) otherwise return false
+	return info.size as Count == size
+end 'fileEndsAt'
+
 // unsweptName names, in a store's directory, a directory that nothing makes: the seed's library names an own entry only after a
 // sweep of the entry's parent, and that sweep removes nothing where the parent does not exist.
 let unsweptName = "unswept"
@@ -638,25 +648,44 @@ type SegmentWriter
 		end 'start'
 		let finish = try length + record.count() otherwise panic("driver: a segment past memory")
 		if length > 0 and finish > segmentRollBytes then self.nextSegment()
+		try self.appendRecord(record) otherwise 'unwritten'
+			// No lock lives in the cache: a trim deletes the directory once no entry fills it. The writer makes it again, once, as
+			// the compile that took it did.
+			if project.isDirectoryPath(dir) then throw FileAccessError.failed
+			try project.makeDirectories(dir) otherwise throw FileAccessError.failed
+			try self.appendRecord(record)
+		end 'unwritten'
 		let offset = length
 		let segment = self.segmentPath()
-		try appendTo(segment, bytes: record) otherwise 'unwritten'
-			self.nextSegment()
-			throw FileAccessError.failed
-		end 'unwritten'
 		length = try length + record.count() otherwise panic("driver: a segment past memory")
 		if self.holdsForTest() 'held'
 			if held == 0 then printError("{commandline.programName}: {storeHeldLine}{recordName(kind, key: key)}\n")
 			held = try held + 1 otherwise panic("driver: a writer of the cache past the numbers of its records")
 			return StoreLocator.make(segment, offset: offset, length: record.count())
 		end 'held'
-		try appendTo(self.fileOf(segmentIndexExtension), bytes: indexRecord(kind, key: key, offset: offset, length: record.count())) otherwise 'unindexed'
-			self.nextSegment()
-			throw FileAccessError.failed
-		end 'unindexed'
+		try self.appendOrNext(segmentIndexExtension, bytes: indexRecord(kind, key: key, offset: offset, length: record.count()))
 		indexed = try indexed + 1 otherwise panic("driver: a writer of the cache past the numbers of its records")
 		return StoreLocator.make(segment, offset: offset, length: record.count())
 	end 'append'
+
+	// appendRecord appends record to the segment, where it must end the file: a segment that a clear, or a trim of stale files,
+	// deleted under a running writer is made again from nothing by the append, and the record lands at another offset than the
+	// writer counted. The record then goes to the next segment, once, which the writer starts.
+	function appendRecord(mutates self, record ByteArray) throws FileAccessError
+		for _ in 0 upto recordAttempts 'attempts'
+			try self.appendOrNext(segmentExtension, bytes: record)
+			if fileEndsAt(self.segmentPath(), size: try length + record.count() otherwise panic("driver: a segment past memory")) then return
+			self.nextSegment()
+		end 'attempts'
+		throw FileAccessError.failed
+	end 'appendRecord'
+
+	function appendOrNext(mutates self, extension String, bytes ByteArray) throws FileAccessError
+		try appendTo(self.fileOf(extension), bytes: bytes) otherwise 'unwritten'
+			self.nextSegment()
+			throw FileAccessError.failed
+		end 'unwritten'
+	end 'appendOrNext'
 
 	// holdsForTest is whether storeHoldVariable holds the index record of the writer's next record: it asked for a hold once the
 	// writer has indexed as many records as it has.

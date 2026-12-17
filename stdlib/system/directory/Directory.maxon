@@ -51,6 +51,14 @@ let TemporaryNanosDigits = 19
 
 let TemporaryAttemptDigits = 4
 
+// What createAll's one look at a path found there (Directory.lookAt). It decides from one look: a directory another creator makes
+// between two looks is nothing to the first and an entry to the second, and would be refused as no directory.
+enum FoundEntry
+	directory
+	other
+	nothing
+end 'FoundEntry'
+
 enum RemovalScope
 	tree
 	contents
@@ -127,15 +135,24 @@ extension Directory
 	/// directory that another creator makes while this call does is accepted, and one that the system refuses throws
 	/// `createFailed` with its path.
 	public static function createAll(path filepath.FilePath) throws DirectoryCreateError
-		if Directory.isDirectory(path) then return
-		if File.exists(path) then throw DirectoryCreateError.notADirectory(path.clone())
+		try Directory.createAllFound(path, found: Directory.lookAt(path))
+	end 'createAll'
+
+	// createAllFound is createAll once its look at path has found what is there. It never looks at path again: what another creator
+	// makes after the look is met by the make (createHere).
+	static function createAllFound(path filepath.FilePath, found FoundEntry) throws DirectoryCreateError
+		match found 'found'
+			directory then return
+			other then throw DirectoryCreateError.notADirectory(path.clone())
+			nothing then break
+		end 'found'
 		let parent = try path.parent() otherwise 'rootless'
 			try Directory.createHere(path)
 			return
 		end 'rootless'
 		try Directory.createAll(parent)
 		try Directory.createHere(path)
-	end 'createAll'
+	end 'createAllFound'
 
 	/// Make a new directory in `parent`, as Go's `os.MkdirTemp` does, and answer its path. The name is `pattern` with a
 	/// part that no other directory of `parent` has put at its last `*`, or after it where there is none, of one width for every
@@ -162,6 +179,14 @@ extension Directory
 		if __Builtins.directoryCreate(path.path) or Directory.isDirectory(path) then return
 		throw DirectoryCreateError.createFailed(path.clone())
 	end 'createHere'
+
+	// lookAt is what is at path, a link's target where path is one, as Go's os.Stat reads it for os.MkdirAll; what it cannot read
+	// is nothing, which a make then answers.
+	static function lookAt(path filepath.FilePath) returns FoundEntry
+		let mode = try File.mode(path) otherwise return FoundEntry.nothing
+		if mode.kind == file.FileKind.directory then return FoundEntry.directory
+		return FoundEntry.other
+	end 'lookAt'
 
 	// Whether anything is at the path, a link that names nothing included, which File.exists does not see.
 	static function entryAt(path filepath.FilePath) returns bool

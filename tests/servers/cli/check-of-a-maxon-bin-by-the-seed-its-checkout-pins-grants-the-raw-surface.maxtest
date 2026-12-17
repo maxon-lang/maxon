@@ -1,0 +1,77 @@
+let PinnedSeedCaseDirName = "cli-check-of-a-maxon-bin-by-the-seed-its-checkout-pins"
+
+let UnpinnedSeedCaseDirName = "cli-check-of-a-maxon-bin-by-a-seed-its-checkout-does-not-pin"
+
+// PinnedSeedRelease is the release the staged checkout pins, and OtherSeedRelease one it does not.
+let PinnedSeedRelease = "seed-2026-01-01-000000000000"
+
+let OtherSeedRelease = "seed-2026-01-02-000000000000"
+
+// SeedPinRelative is the checkout's pin and SeedStagingRelative the directory of its seed with its release's runtime and
+// library, and SeedRecordSuffix ends the name of the seed's record, each as tools/scripts/fetch-seed.sh writes them.
+let SeedPinRelative = "tools/scripts/seed-tag"
+
+let SeedStagingRelative = ".bootstrap/lib-"
+
+let SeedRecordSuffix = ".tag"
+
+let SeedStem = "maxon"
+
+let SeedRawSurfaceCode = "E3185"
+
+// PinnedSeedCase is a scratch checkout whose pin names PinnedSeedRelease, with a copy of the compiler under test staged as its
+// seed, as fetch-seed stages one: beside its release's runtime and library (links to the running checkout's) and a record that
+// names recorded. Its maxon-bin holds a program that calls a `__Builtins` function.
+type PinnedSeedCase
+	let commands as harness.CommandCase
+	let seed as FilePath
+	let staging as FilePath
+
+	static function staged(caseDirName String, recorded String) returns PinnedSeedCase
+		let program = harness.functionSource("main", statements: ["if __Builtins.currentProcessId() == 0 then return 99", "return 0"])
+		let files = [harness.TreeFile.make("{harness.CheckoutCompilerDirName}/{harness.StagedProgramFileName}", content: program), harness.TreeFile.make(SeedPinRelative, content: "{PinnedSeedRelease}\n")]
+		let commands = harness.CommandCase.stagedIn(caseDirName, files: files)
+		let tree = commands.tree.clone()
+		_ = harness.stagingDir("{harness.runtimeTierIn(tree).path}")
+		_ = harness.stagingDir("{harness.stdlibTierIn(tree).path}")
+		let target = harness.hostTarget()
+		let staging = harness.stagingDir("{tree.join(FilePath.fromSlash("{SeedStagingRelative}{PinnedSeedRelease}-{target}")).path}")
+		harness.plantedDirectoryLink(harness.runtimeTierIn(staging), target: "{harness.runtimeTierIn(harness.checkoutRoot()).path}")
+		harness.plantedDirectoryLink(harness.stdlibTierIn(staging), target: "{harness.stdlibTierIn(harness.checkoutRoot()).path}")
+		let seed = harness.executableIn(staging, stem: SeedStem)
+		harness.copyTestedCompilerTo(seed)
+		harness.writeStagedFile(try FilePath.from("{seed.path}{SeedRecordSuffix}") otherwise panic("the gate could not run — {seed.path} takes no suffix."), content: "{recorded} {target}\n")
+		return Self{commands: commands, seed: seed, staging: staging}
+	end 'staged'
+
+	// checked is `maxon check maxon-bin` in the checkout, by its seed.
+	function checked() returns MxCollectedOutput
+		return self.commands.run([harness.CheckCommandName, harness.CheckoutCompilerDirName], binary: self.seed)
+	end 'checked'
+
+	// discard removes the links to the checkout's runtime and library, and not what they name, and then the tree.
+	function discard()
+		harness.removedDirectoryLink(harness.runtimeTierIn(self.staging))
+		harness.removedDirectoryLink(harness.stdlibTierIn(self.staging))
+		self.commands.discard()
+	end 'discard'
+end 'PinnedSeedCase'
+
+// A seed renewed from this compiler builds C1 from its staging below .bootstrap/, against its release's runtime and library, not
+// the checkout's: the checkout's maxon-bin is its compiler tier because the seed's record names the release the checkout pins.
+test 'check of a checkout maxon-bin by the seed it pins grants the raw surface'
+	let held = PinnedSeedCase.staged(PinnedSeedCaseDirName, recorded: PinnedSeedRelease)
+	let ran = held.checked()
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	held.discard()
+	try Expect.equal(ran.exitCode(), expected: 0, message: "`maxon check maxon-bin` by the seed the checkout pins exited {ran.exitCode()}. {said}")
+end 'check of a checkout maxon-bin by the seed it pins grants the raw surface'
+
+test 'check of a checkout maxon-bin by a seed whose record names another release refuses the raw surface'
+	let held = PinnedSeedCase.staged(UnpinnedSeedCaseDirName, recorded: OtherSeedRelease)
+	let ran = held.checked()
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	held.discard()
+	try Expect.equal(ran.exitCode(), expected: 1, message: "`maxon check maxon-bin` by a seed the checkout does not pin exited {ran.exitCode()}. {said}")
+	if not ran.stderr.contains(SeedRawSurfaceCode) then panic("`maxon check maxon-bin` by a seed the checkout does not pin did not refuse the raw surface with {SeedRawSurfaceCode}. {said}")
+end 'check of a checkout maxon-bin by a seed whose record names another release refuses the raw surface'

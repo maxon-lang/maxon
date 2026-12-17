@@ -11,8 +11,8 @@ function caseOf(lines String, blocks String) returns String
 	return "{readHeader}<!-- test: read.case -->\n{lines}{readProgram}{blocks}"
 end 'caseOf'
 
-function requireReadRefused(text String, line Count, needle String, what String)
-	let refusal = match consumes parseSpec(text) 'parsed'
+function requireReadRefused(text String, line Count, needle String, what String, grantsStaging bool = true)
+	let refusal = match consumes parseSpec(text, grantsStaging: grantsStaging) 'parsed'
 		ok(_) panic("{what} was read")
 		malformed(at, reason) gives "{at}: {reason}"
 	end 'parsed'
@@ -21,7 +21,7 @@ function requireReadRefused(text String, line Count, needle String, what String)
 end 'requireReadRefused'
 
 function readTests(text String) returns SpecTests
-	return match consumes parseSpec(text) 'parsed'
+	return match consumes parseSpec(text, grantsStaging: true) 'parsed'
 		ok(tests) gives tests
 		malformed(line, reason) panic("the spec is refused at line {line}: {reason}")
 	end 'parsed'
@@ -106,6 +106,31 @@ test 'a tier of a module stages its case there, and one of a directory of the ol
 	requireReadRefused(caseOf("<!-- tier: stdlib/helpers/nowhere -->\n", blocks: readExit), line: 9, needle: "stdlib/helpers/nowhere", what: "a tier the library does not have")
 	requireReadRefused(caseOf("<!-- tier: runtime -->\n", blocks: readExit), line: 9, needle: "tier is stdlib", what: "a tier that is no library tier")
 end 'a tier of a module stages its case there, and one of a directory of the old library or of no module is refused'
+
+let stagingRefused = "only a spec below the specs of the compiler's checkout may stage a case in the library or runtime"
+
+let mainSection = "// --- file: main.maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// stagingCaseOf is a case whose marker is on line 8, with the lines before its fence and a program of the sections.
+function stagingCaseOf(lines String, program String) returns String
+	return "{readHeader}<!-- test: read.case -->\n{lines}```maxon\n{program}```\n{readExit}"
+end 'stagingCaseOf'
+
+test 'a tier directive, a library overlay and a runtime file stage a case only in a file that grants staging, and are a fault of any other, at their lines'
+	let overlay = stagingCaseOf("", program: "// --- stdlib-overlay: system/clock/Clock.maxon\npublic function overlayProbe() returns ExitCode\n\treturn 0\nend 'overlayProbe'\n{mainSection}")
+	let runtime = stagingCaseOf("", program: "{mainSection}// --- runtime-file: zzscratch.maxon\nexport function scratchProbe()\nend 'scratchProbe'\n")
+	let directed = caseOf("<!-- tier: stdlib -->\n", blocks: readExit)
+	requireReadRefused(directed, line: 9, needle: "<!-- tier: stdlib -->: {stagingRefused}", what: "a tier directive of a file that grants no staging", grantsStaging: false)
+	requireReadRefused(overlay, line: 10, needle: "`// --- stdlib-overlay: system/clock/Clock.maxon`: {stagingRefused}", what: "a library overlay of a file that grants no staging", grantsStaging: false)
+	requireReadRefused(runtime, line: 14, needle: "`// --- runtime-file: zzscratch.maxon`: {stagingRefused}", what: "a runtime file of a file that grants no staging", grantsStaging: false)
+	if not stagedInLibrary(readTests(directed).get(0)) then panic("a tier directive of a file that grants staging stages nothing")
+	if stagedSections(sourceOf(readTests(overlay).get(0), text: overlay)).count() != 1 then panic("a library overlay of a file that grants staging is not read")
+	if stagedSections(sourceOf(readTests(runtime).get(0), text: runtime)).count() != 1 then panic("a runtime file of a file that grants staging is not read")
+end 'a tier directive, a library overlay and a runtime file stage a case only in a file that grants staging, and are a fault of any other, at their lines'
+
+function sourceOf(test SpecTest, text String) returns String
+	return text.sliceBytes(test.sourceStart, endPos: test.sourceFinish).clone()
+end 'sourceOf'
 
 test 'a line without its colon is no value, and a colon with nothing after it is the empty value'
 	requireReadRefused(caseOf("<!-- procs -->\n", blocks: readExit), line: 9, needle: "procs takes a value", what: "a directive that takes a value, without its colon")

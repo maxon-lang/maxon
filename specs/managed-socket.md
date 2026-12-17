@@ -39,7 +39,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: specs/managed-socket/managed-socket.error-direct-construction.maxon:3:10: '__ManagedSocket' named outside the library tiers: the raw OS socket type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'TcpClient' or 'TcpListener'
+error E3185: specs/managed-socket/managed-socket.error-direct-construction.maxon:3:10: '__ManagedSocket' named outside the library tiers: the raw OS socket type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'TcpClient' or 'TcpListener'
 ```
 
 <!-- test: managed-socket.error-direct-construction-in-the-library-tier -->

@@ -464,7 +464,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: specs/aes-hardware/aes-hardware.error.refused-outside-the-library-tiers.maxon:5:13: call to '__Builtins.aesExpandKey' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'Aes.create(key)'
+error E3185: specs/aes-hardware/aes-hardware.error.refused-outside-the-library-tiers.maxon:5:13: call to '__Builtins.aesExpandKey' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Aes.create(key)'
 ```
 
 <!-- test: aes-hardware.error.rejected-on-wasm -->

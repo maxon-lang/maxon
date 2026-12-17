@@ -87,14 +87,70 @@ test 'an identity a running process holds is never deleted, and the next sweep d
 	var made = TestDirectory.make("lineage-held", of: "cache")
 	let modules = made.madeBelow("modules")
 	let held = identityNumbered(1)
-	holdIdentity(modules, identity: held, scratches: made.process.scratches())
+	if not holdIdentity(FilePath.joinedSpelling(modules, name: holdersFolder), identity: held, scratches: made.process.scratches()) then panic("test: this process could not hold {held}")
 	keptAfterMove(modules, image: imageNumbered(1), replaced: held, by: identityNumbered(2), stamp: 1, why: "this running process holds it")
-	let own = sweptHolders(FilePath.joinedSpelling(modules, name: holdersFolder), identity: held)
+	let own = ownEntry(FilePath.joinedSpelling(modules, name: holdersFolder), identity: held, tail: heldTail)
 	try File.delete(own) otherwise panic("test: this process's hold of {held} could not be deleted")
 	lineageTo(modules, image: imageNumbered(1), identity: identityNumbered(3), stamp: 3)
 	expectDeleted(modules, identity: held, why: "no lineage names it and no process holds it")
 	made.ended()
 end 'an identity a running process holds is never deleted, and the next sweep deletes it once the hold is gone'
+
+test 'a take of an identity while a sweep that found it unheld removes its directory is given a directory that stays'
+	var made = TestDirectory.make("lineage-race", of: "cache")
+	let modules = made.madeBelow("modules")
+	let raced = identityNumbered(1)
+	withEntry(modules, identity: raced)
+	let dir = FilePath.joinedSpelling(modules, name: raced)
+	let sweep = async sweptPaused(modules, identity: raced)
+	awaitSignal(raceSignal(dir, step: reachedStep), what: "the sweep's look at the holds")
+	let take = async takeIdentity(modules, identity: raced, scratches: made.process.scratches())
+	awaitSignal(ownEntry(FilePath.joinedSpelling(modules, name: holdersFolder), identity: raced, tail: heldTail), what: "the take's hold")
+	signal(raceSignal(dir, step: goStep))
+	_ = await sweep
+	match consumes await take 'taken'
+		some(_) then expectKept(modules, identity: raced, why: "a take was given it while the sweep ran")
+		none then panic("the take of {raced} was refused while a sweep ran")
+	end 'taken'
+	made.ended()
+end 'a take of an identity while a sweep that found it unheld removes its directory is given a directory that stays'
+
+let reachedStep = "reached"
+
+let goStep = "go"
+
+// raceWaitNanos bounds each wait of a test that races a take with a sweep for a step of the other, far past what any step takes.
+let raceWaitNanos = 30000000000 as Count
+
+// raceSignal is the file beside the identity's directory dir by which a test that races a take with a sweep says step is done: no
+// sweep takes it for an identity's directory or an entry of one.
+function raceSignal(dir String, step String) returns FilePath
+	return FilePath.init("{dir}.{step}")
+end 'raceSignal'
+
+function signal(at FilePath)
+	try File.writeText(at.clone(), content: "") otherwise panic("lineage test: the signal {at.path} could not be written")
+end 'signal'
+
+// awaitSignal waits until a file is at at, and panics naming what where none is within raceWaitNanos.
+function awaitSignal(at FilePath, what String)
+	let start = Clock.nowNanos() as Count
+	while not File.exists(at) 'waiting'
+		if (try Clock.nowNanos() as Count - start otherwise 0) > raceWaitNanos then panic("lineage test: {what} did not come within {raceWaitNanos / 1000000000} s")
+		sleep(1)
+	end 'waiting'
+end 'awaitSignal'
+
+// pausedUntilGo holds a sweep that found the identity of dir unheld until its test says go.
+function pausedUntilGo(dir String)
+	signal(raceSignal(dir, step: reachedStep))
+	awaitSignal(raceSignal(dir, step: goStep), what: "the go of the test that holds the sweep")
+end 'pausedUntilGo'
+
+function sweptPaused(modules String, identity String) returns bool
+	sweepIdentity(modules, identity: identity, paused: pausedUntilGo)
+	return true
+end 'sweptPaused'
 
 test 'a process whose compile took an identity leaves no hold of its pid once it ends'
 	var made = TestDirectory.make("lineage-released", of: "cache")
@@ -140,11 +196,11 @@ end 'expectOrderReleases'
 function tookIdentity(modules String, identity String, scratches scratch.Registry.handle) returns String
 	_ = takeIdentity(modules, identity: identity, scratches: scratches)
 	let holders = FilePath.joinedSpelling(modules, name: holdersFolder)
-	if not File.exists(sweptHolders(holders, identity: identity)) then panic("the compile's process holds no entry of {identity} while it runs")
+	if not File.exists(ownEntry(holders, identity: identity, tail: heldTail)) then panic("the compile's process holds no entry of {identity} while it runs")
 	return holders
 end 'tookIdentity'
 
 function expectReleased(holders String, identity String, why String)
-	let own = sweptHolders(holders, identity: identity)
+	let own = ownEntry(holders, identity: identity, tail: heldTail)
 	if File.exists(own) then panic("{own.path} stayed after {why}")
 end 'expectReleased'

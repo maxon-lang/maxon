@@ -359,8 +359,10 @@ type EarliestFault
 	end 'hold'
 end 'EarliestFault'
 
-// parseSpec is the tests of a spec file, or the line and reason of the fault its strict read finds on the earliest line.
-function parseSpec(text String) returns SpecParse
+// parseSpec is the tests of a spec file, or the line and reason of the fault its strict read finds on the earliest line. A case
+// stages itself in the library or runtime (a tier directive, a stdlib-overlay or runtime-file section) only where grantsStaging
+// says the file may (project.grantsStaging); in any other file it is a fault.
+function parseSpec(text String, grantsStaging bool) returns SpecParse
 	let doc = MarkdownDocument.scan(text)
 	var earliest = EarliestFault.none()
 	for block in doc.blocks 'blocks'
@@ -373,7 +375,7 @@ function parseSpec(text String) returns SpecParse
 	end 'loose'
 	var tests = SpecTests.create(0)
 	for c in doc.cases 'cases'
-		match consumes readCase(c, doc: doc, text: text, earliest: earliest) 'read'
+		match consumes readCase(c, doc: doc, text: text, grantsStaging: grantsStaging, earliest: earliest) 'read'
 			some(test) then tests.push(test)
 			none then continue 'cases'
 		end 'read'
@@ -424,13 +426,14 @@ end 'blockAt'
 
 // readCase is the test of a case, each of its comment lines and blocks read, noting in earliest each fault it finds, or nothing
 // when its marker is refused: nothing of the case stands on a line before its marker's.
-function readCase(c SpecCase, doc MarkdownDocument, text String, mutates earliest EarliestFault) returns Option with SpecTest
+function readCase(c SpecCase, doc MarkdownDocument, text String, grantsStaging bool, mutates earliest EarliestFault) returns Option with SpecTest
 	let name = try caseName(c.marker) otherwise (fault) 'marker'
 		earliest.note(fault)
 		return Option.none
 	end 'marker'
 	let line = c.marker.line
 	var test = SpecTest.make(name)
+	test.grantsStaging = grantsStaging
 	test.line = line
 	test.markerEnd = c.next
 	for comment in c.comments 'comments'
@@ -558,7 +561,24 @@ end 'addFence'
 function addSource(mutates test SpecTest, text String, block FencedBlock, finish Count) throws SpecFault
 	if test.hasSource then throw SpecFault.refused(block.line, reason: "a second ```{Markdown.maxonFenceTag()} block: a case holds one program")
 	test.setSource(text, start: block.begin, finish: finish)
+	if test.grantsStaging then return
+	let staged = stagedSections(text.sliceBytes(block.begin, endPos: finish))
+	if staged.count() == 0 then return
+	let first = staged.get(0)
+	throw SpecFault.refused(markerLine(block, section: first), reason: stagingRefusal("`{markerPrefix(first.kind)} {first.name}`"))
 end 'addSource'
+
+// markerLine is the line of the file that a section's marker stands on: its offset counts from the line above the block's first
+// line of text, and a block's fence stands on the line above that.
+function markerLine(block FencedBlock, section SourceSection) returns Count
+	return try block.line + section.lineOffset - 1 otherwise panic("spec: a block past the end of memory")
+end 'markerLine'
+
+// stagingRefusal is the reason a case of a file that grants no staging (project.grantsStaging) may not carry what, which stages
+// it in the library or runtime.
+function stagingRefusal(what String) returns String
+	return "{what}: only a spec below the specs of the compiler's checkout may stage a case in the library or runtime"
+end 'stagingRefusal'
 
 function addResult(mutates test SpecTest, block FencedBlock, finish Count) throws SpecFault
 	try checkResultFence(test, block: block)
@@ -621,10 +641,12 @@ function addSkip(mutates test SpecTest, reason Option with String, line Count) t
 	test.skips.push(reason.clone().unwrap())
 end 'addSkip'
 
-// addDirective adds a directive line, refusing a flag written with a value, a value the directive does not take, a directive
-// the case already carries but env, and an env line that sets a variable a line before it set.
+// addDirective adds a directive line, refusing a tier directive in a file that grants no staging, a flag written with a value, a
+// value the directive does not take, a directive the case already carries but env, and an env line that sets a variable a line
+// before it set.
 function addDirective(mutates test SpecTest, kind Directive, body String, line Count) throws SpecFault
 	let key = kind.key()
+	if kind == Directive.tier and not test.grantsStaging then throw SpecFault.refused(line, reason: stagingRefusal(Markdown.commentText(body)))
 	if kind.isFlag() and body != key then throw SpecFault.refused(line, reason: "{key} takes no value: write {Markdown.commentText(key)}")
 	let fault = bodyFault(kind, body: body)
 	if fault.isSome() then throw SpecFault.refused(line, reason: "{Markdown.commentText(body)}: {fault.unwrap()}")

@@ -3333,7 +3333,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:16: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'File'
+error E3185: <fragment>:3:16: '__ManagedFile' named outside the library tiers: the raw OS file handle type is nameable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'File'
 ```
 
 <!-- test: async-await.error.qualified-spawn-compiler-owned-static -->

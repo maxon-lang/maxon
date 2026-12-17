@@ -1,9 +1,168 @@
-// The tiers of a corpus of tests that a file's path puts it in. A test of the runtime (isRuntimeTest) is a module of its own in the
-// runtime's tier, and a test of the library (isLibraryTest) is a file of the library, in the module its tier line names. The
-// corpus, `check`, `build`, `fix` and the language server all discover a file through discoverSingleFile, which asks these.
-
 // libraryTestsDirName is the directory of a corpus of tests whose programs are tests of the library.
 export let libraryTestsDirName = "library"
+
+// FileTier is the tier of a path (tierOf). A tier of the home's own source says whether the path is the tier's directory, the
+// root of the project a load of it makes; a path of the scriptlib names its package, none for the scriptlib itself. A test of
+// the runtime is a module of its own in the runtime's tier, and a test of the library a file of the library, in the module its
+// tier line names.
+export union FileTier
+	runtime(atRoot bool)
+	runtimeTest
+	library(atRoot bool)
+	libraryTest
+	compiler(atRoot bool)
+	scriptlib(package Option with String)
+	ordinary
+
+	// isRootOf is whether the path is the directory of the home's tier.
+	export function isRootOf(tier HomeTier) returns bool
+		return match self 'file'
+			runtime(atRoot) gives atRoot and tier == HomeTier.runtime
+			library(atRoot) gives atRoot and tier == HomeTier.library
+			compiler(atRoot) gives atRoot and tier == HomeTier.compiler
+			scriptlib(package) gives not package.isSome() and tier == HomeTier.scriptlib
+			runtimeTest or
+			libraryTest or
+			ordinary gives false
+		end 'file'
+	end 'isRootOf'
+
+	// compilesAsRuntime is whether a program at the path is compiled as the runtime, with no program's runtime to link with and
+	// no library: the runtime's own directory, or a test of it.
+	export function compilesAsRuntime() returns bool
+		return match self 'file'
+			runtime(atRoot) gives atRoot
+			library(_) gives false
+			compiler(_) gives false
+			scriptlib(_) gives false
+			runtimeTest gives true
+			libraryTest or
+			ordinary gives false
+		end 'file'
+	end 'compilesAsRuntime'
+
+	// isRuntimeTest is whether the path is a test of the runtime.
+	export function isRuntimeTest() returns bool
+		return match self 'file'
+			runtimeTest gives true
+			runtime(_) gives false
+			library(_) gives false
+			compiler(_) gives false
+			scriptlib(_) gives false
+			libraryTest or
+			ordinary gives false
+		end 'file'
+	end 'isRuntimeTest'
+
+	// isLibraryTest is whether the path is a test of the library.
+	export function isLibraryTest() returns bool
+		return match self 'file'
+			libraryTest gives true
+			runtime(_) gives false
+			library(_) gives false
+			compiler(_) gives false
+			scriptlib(_) gives false
+			runtimeTest or
+			ordinary gives false
+		end 'file'
+	end 'isLibraryTest'
+
+	// isCheckedWhole is whether the path is the directory of a tier that `maxon check` reads whole, with no project file: the
+	// library's, the runtime's or the scriptlib's.
+	export function isCheckedWhole() returns bool
+		return self.isRootOf(HomeTier.library) or self.isRootOf(HomeTier.runtime) or self.isRootOf(HomeTier.scriptlib)
+	end 'isCheckedWhole'
+
+	// parsesInLibrary is whether a file at the path is parsed in the library tier, where a declaration may take the names
+	// reserved for it: a file of the home's runtime, library or compiler, or a test of the runtime or the library.
+	export function parsesInLibrary() returns bool
+		return match self 'file'
+			runtime(_) gives true
+			library(_) gives true
+			compiler(_) gives true
+			scriptlib(_) gives false
+			runtimeTest or
+			libraryTest gives true
+			ordinary gives false
+		end 'file'
+	end 'parsesInLibrary'
+
+	// getsLibrary is whether a program at the path is compiled with the standard library: any but the runtime's and the
+	// library's own.
+	export function getsLibrary() returns bool
+		return not (self.compilesAsRuntime() or self.isRootOf(HomeTier.library))
+	end 'getsLibrary'
+
+	// seesScriptlib is whether a program that is the one source file at the path is compiled with the scriptlib's packages:
+	// one that gets the library and is neither a test of it nor a file of the scriptlib itself.
+	export function seesScriptlib() returns bool
+		return match self 'file'
+			runtime(atRoot) gives not atRoot
+			library(atRoot) gives not atRoot
+			compiler(_) gives true
+			scriptlib(_) gives false
+			runtimeTest or
+			libraryTest gives false
+			ordinary gives true
+		end 'file'
+	end 'seesScriptlib'
+end 'FileTier'
+
+// tierOf is the one decision of the tier of path: by the physical place of path under home alone, never by its spelling or by the
+// names of the directories it lies in. The physical place of path, every link along it and the file itself followed, is compared
+// with the physical place of each tier's directory (Places.identityOf), so a link into the home's tier is a file of it and a link
+// out of it is not, and the rest that decides a tier's root and the scriptlib's package is spelled physically. A test of the
+// runtime or of the library is a source file below the runtime or library directory of the home's own corpus, which only a
+// checkout's home has (homeFrom).
+export function tierOf(home ast.Home, path String, mutates places Places) returns FileTier
+	let full = absolutePath(path)
+	let physical = places.identityOf(full)
+	for tier in [HomeTier.library, HomeTier.compiler, HomeTier.runtime, HomeTier.scriptlib] 'tiers'
+		match consumes restBelow(places, found: tier.foundIn(home), physical: physical) 'below'
+			some(rest) then return fileInHomeTier(tier, rest: rest)
+			none then continue 'tiers'
+		end 'below'
+	end 'tiers'
+	if not endsWithMaxon(full) then return FileTier.ordinary
+	return match home.tests 'tests'
+		some(dir) gives corpusTierOf(places, tests: dir, physical: physical)
+		none gives FileTier.ordinary
+	end 'tests'
+end 'tierOf'
+
+// restBelow is what of the physical place physical lies below the physical place of the directory found, where one was.
+function restBelow(mutates places Places, found Option with String, physical String) returns Option with String
+	return match found 'found'
+		some(dir) gives belowAbsolute(physical, base: places.identityOf(absolutePath(dir)))
+		none gives Option.none
+	end 'found'
+end 'restBelow'
+
+// fileInHomeTier is the tier of a path whose rest, apart by the native separator, lies below the directory of the home's tier.
+function fileInHomeTier(tier HomeTier, rest String) returns FileTier
+	return match tier 'tier'
+		runtime gives FileTier.runtime(rest.isEmpty())
+		library gives FileTier.library(rest.isEmpty())
+		compiler gives FileTier.compiler(rest.isEmpty())
+		scriptlib gives FileTier.scriptlib(packageOf(rest))
+	end 'tier'
+end 'fileInHomeTier'
+
+// packageOf is the scriptlib package that a rest below the scriptlib lies in, none for the scriptlib itself.
+function packageOf(rest String) returns Option with String
+	if rest.isEmpty() then return Option.none
+	let names = FilePath.toSlash(rest).split("/")
+	return Option.some((try names.first() otherwise panic("project: a path below the scriptlib names no package")).clone())
+end 'packageOf'
+
+// corpusTierOf is the tier of the source file at the physical place physical by the home's corpus at tests. A directory of the
+// corpus that is itself a link is where it leads, as the corpus's own directory is.
+function corpusTierOf(mutates places Places, tests String, physical String) returns FileTier
+	let corpus = places.identityOf(absolutePath(tests))
+	if belowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: runtimeDirName)).isSome() then return FileTier.runtimeTest
+	if belowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: libraryTestsDirName)).isSome() then return FileTier.libraryTest
+	return FileTier.ordinary
+end 'corpusTierOf'
 
 // tierDirective names the tier a case is compiled in, and libraryTier the tier of the library's root.
 export let tierDirective = "tier"
@@ -36,36 +195,24 @@ export function tierPlaceOf(value String) returns TierPlace
 	return TierPlace.module("{ast.stdlibQualifier}.{dir.replace("/", with: ".")}")
 end 'tierPlaceOf'
 
-// isRuntimeTest is whether the file at path is a test of the runtime: a source file below the runtime directory of the nearest
-// directory of tests above it. It is compiled as a module of its own in the runtime's tier (discoverRuntimeTest), whose main it
-// holds, so it may call the runtime's functions and the __Raw intrinsics.
-export function isRuntimeTest(path String) returns bool
-	return isInCorpusTier(path, tier: runtimeDirName)
-end 'isRuntimeTest'
+// grantsStaging is whether a case of the spec file at path may stage itself in the library or the runtime (a tier directive, a
+// stdlib-overlay section, a runtime-file section): only a spec file below the home's own specs may, which only a checkout's home
+// has (homeFrom). As tierOf decides a tier, it compares physical places: a link into the home's specs is a spec of it, and a link
+// inside them that leads out is not.
+export function grantsStaging(home ast.Home, path String) returns bool
+	var places = Places.new()
+	let physical = places.identityOf(absolutePath(path))
+	return restBelow(places, found: home.specs, physical: physical).isSome()
+end 'grantsStaging'
 
-// isLibraryTest is whether the file at path is a test of the library: a source file below the library directory of the nearest
-// directory of tests above it. It is compiled as a file of the library (stageLibraryTest), so it may go through the doors of
-// maxon's raw surface, and in a module of it where its tier line names one.
-export function isLibraryTest(path String) returns bool
-	return isInCorpusTier(path, tier: libraryTestsDirName)
-end 'isLibraryTest'
-
-function isInCorpusTier(path String, tier String) returns bool
-	if not endsWithMaxon(path) then return false
-	let full = absolutePath(path)
-	return match consumes corpusRootAtOrAbove(parentDir(full)) 'root'
-		some(root) gives full.startsWith(FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: tier), name: ""))
-		none gives false
-	end 'root'
-end 'isInCorpusTier'
-
-// compilesAsRuntime is whether the source at path is compiled as the runtime, with no program's runtime to link with and no
-// library: the runtime's own directory, or a test of it.
+// compilesAsRuntime is whether the source at path is compiled as the runtime (FileTier.compilesAsRuntime).
 export function compilesAsRuntime(home ast.Home, path String) returns bool
-	return isRuntimeDirectory(home, path: path) or isRuntimeTest(path)
+	var places = Places.new()
+	return tierOf(home, path: path, places: places).compilesAsRuntime()
 end 'compilesAsRuntime'
 
-// corpusRootAtOrAbove is the directory of tests that is start or the nearest one up from it.
+// corpusRootAtOrAbove is the directory of tests that is start or the nearest one up from it, by its name: it lays out a corpus,
+// its roles and the names of its cases, and decides no tier, which a scratch directory called tests would then grant (tierOf).
 export function corpusRootAtOrAbove(start String) returns Option with String
 	var dir = start.clone()
 	while true 'up'

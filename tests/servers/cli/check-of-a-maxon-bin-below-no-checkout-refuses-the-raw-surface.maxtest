@@ -1,0 +1,25 @@
+let CopiedCompilerCaseDirName = "cli-check-of-a-maxon-bin-below-no-checkout-refuses-the-raw-surface"
+
+let CopiedCompilerProjectDirName = "x"
+
+let CopiedCompilerSlotDirName = ".maxon"
+
+let CopiedCompilerStem = "maxon"
+
+let RawSurfaceErrorCode = "E3185"
+
+// A directory called `maxon-bin` makes no compiler tier: the compiler's tier is the source of the checkout the running compiler
+// is in. A compiler copied into `x/maxon-bin/.maxon/`, below a directory that holds a runtime and a library but is no checkout,
+// finds those two above it and no compiler tier, so a program of `x/maxon-bin/` that calls a `__Builtins` function is refused.
+test 'check of a maxon-bin below no checkout, by a compiler copied into it, refuses the raw surface of a program there'
+	let installed = harness.installedWithLibrary(CopiedCompilerCaseDirName, layout: harness.InstallLayout.scriptInstall)
+	let project = installed.root.join(CopiedCompilerProjectDirName).join(harness.CheckoutCompilerDirName)
+	let slot = harness.executableIn(harness.stagingDir("{project.join(CopiedCompilerSlotDirName).path}"), stem: CopiedCompilerStem)
+	harness.copyTestedCompilerTo(slot)
+	harness.writeStagedFile(project.join(harness.StagedProgramFileName), content: harness.functionSource("main", statements: ["if __Builtins.currentProcessId() == 0 then return 99", "return 0"]))
+	let ran = harness.spawnCompiler([harness.CheckCommandName, "{CopiedCompilerProjectDirName}/{harness.CheckoutCompilerDirName}"], staged: installed.root, what: "`maxon check` of a maxon-bin below no checkout", binary: slot, environment: installed.commands.environment())
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	installed.discard()
+	try Expect.equal(ran.exitCode(), expected: 1, message: "`maxon check` of a maxon-bin below no checkout exited {ran.exitCode()}. {said}")
+	if not ran.stderr.contains(RawSurfaceErrorCode) then panic("`maxon check` of a maxon-bin below no checkout did not refuse the raw surface with {RawSurfaceErrorCode}. {said}")
+end 'check of a maxon-bin below no checkout, by a compiler copied into it, refuses the raw surface of a program there'
