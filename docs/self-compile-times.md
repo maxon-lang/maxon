@@ -1006,6 +1006,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | fa80d907 | A spec's compile errors are compared exactly, and ExitCode's range is the target's | 277501 | 4898 | 4942 | 4946 | 12530404 | 1137.7 | 1185.5 | eric-pc x64-windows |  | 3016 | 84080 | 2.0 | 3.1 | 1.8 |
 | 2026-12-16 | 53b0eb81 | A file's tier is decided by its place under the compiler's home, never by a directory's name | 277919 | 5151 | 5405 | 4892 | 12544612 | 1139.2 | 1188.3 | desky x64-windows | busy machine | 2427 | 84150 | 2.9 | 2.5 | 0.7 |
 | 2026-12-17 | 3305db7e | Backend tests that link x64 code name the x64 target, and the coverage and spec-error selftests hold on every host | 277919 | 2924 | 2845 | 2834 | 12315692 | 1153.3 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1576 | 84093 | 1.2 | 1.4 | 0.7 |
+| 2026-12-17 | 0d04c98d | A run's output ends at its pipes' end or at the run's deadline, every run that collects output takes a finite deadline, and a pipe still held at the deadline fails with outputHeld | 278290 | 2757 | 2702 | 2707 | 12325932 | 1156.6 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1591 | 84471 | 3.3 | 1.3 | 1.6 |
 
 ## Growth with the size of a program
 
@@ -1169,6 +1170,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | fa80d907 | eric-pc x64-windows | 6 | 64324313 | 10360.2 | 10562 | 1129.8 | 1.999 | 2.09 | 1.85 | — | 167460727 | 2.015 |
 | 2026-12-16 | 53b0eb81 | desky x64-windows | 6 | 64326205 | 10365.2 | 8515 | 1114.2 | 1.999 | 1.43 | 1.55 | — | 167460253 | 2.015 |
 | 2026-12-17 | 3305db7e | joyces-macbook-pro.local arm64-macos | 6 | 64048600 | 10370.9 | 5409 | 1132.7 | 1.999 | 2.18 | 1.89 | — | 167458867 | 2.015 |
+| 2026-12-17 | 0d04c98d | joyces-macbook-pro.local arm64-macos | 6 | 64098311 | 10370.4 | 5385 | 1133.8 | 1.999 | 2.14 | 1.88 | — | 167449423 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
