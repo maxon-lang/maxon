@@ -4,12 +4,15 @@
 // (layout_gen.maxon), the figures of that layout a debugger reads in every sidecar (maxon-bin/mxdbg/contract_gen.maxon), and the
 // library functions an executable may call (maxon-bin/ast/imports_gen.maxon).
 
+let generatorName = "abi"
+
 // AbiError is what stopped the generator.
 export union AbiError implements Error
 	table(error TableError)
 	check(error CheckError)
 	systems(error target.TargetError)
 	file(error output.FileError)
+	outside(error output.OutsideError)
 
 	export function text() returns String
 		return match self 'error'
@@ -17,6 +20,7 @@ export union AbiError implements Error
 			check(error) gives error.text()
 			systems(error) gives error.text()
 			file(error) gives error.text()
+			outside(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'AbiError'
@@ -29,11 +33,18 @@ export function run(root String) returns output.Outputs throws AbiError
 	let systems = try target.osReaches(root) otherwise (error) 'systems'
 		throw AbiError.systems(error)
 	end 'systems'
-	return try generate(src, systems: systems)
+	let helpers = try output.Helpers.read(root, generator: generatorName) otherwise (error) 'helpers'
+		throw AbiError.outside(error)
+	end 'helpers'
+	let outs = try generate(src, systems: systems, helpers: helpers)
+	return try output.withHelpersAndOutside(root, generator: generatorName, helpers: helpers, outputs: outs) otherwise (error) 'outside'
+		throw AbiError.outside(error)
+	end 'outside'
 end 'run'
 
-// generate is every output of the table's text, once it is checked against the systems of the target table.
-function generate(src String, systems target.OsReaches) returns output.Outputs throws AbiError
+// generate is every output of the table's text, once it is checked against the systems of the target table, with the helpers
+// that helpers asks for.
+function generate(src String, systems target.OsReaches, helpers output.Helpers) returns output.Outputs throws AbiError
 	let table = try parseTable(src) otherwise (error) 'table'
 		throw AbiError.table(error)
 	end 'table'
@@ -41,14 +52,14 @@ function generate(src String, systems target.OsReaches) returns output.Outputs t
 		throw AbiError.check(error)
 	end 'refused'
 	var outs = output.Outputs.create(0)
-	outs.push(output.Output.make(runtimeOutput.clone(), code: layoutText(table, dest: Dest.runtime)))
-	outs.push(output.Output.make(astOutput.clone(), code: layoutText(table, dest: Dest.ast)))
-	outs.push(output.Output.make(irOutput.clone(), code: layoutText(table, dest: Dest.ir)))
-	outs.push(output.Output.make(backendOutput.clone(), code: layoutText(table, dest: Dest.backend)))
-	outs.push(output.Output.make(contractOutput.clone(), code: layoutText(table, dest: Dest.debugger)))
-	outs.push(output.Output.make(toolchildOutput.clone(), code: layoutText(table, dest: Dest.toolchild)))
-	outs.push(output.Output.make(samplerOutput.clone(), code: layoutText(table, dest: Dest.sampler)))
-	outs.push(output.Output.make(targetOutput.clone(), code: layoutText(table, dest: Dest.target)))
+	outs.push(output.Output.make(runtimeOutput.clone(), code: layoutText(table, dest: Dest.runtime, helpers: helpers)))
+	outs.push(output.Output.make(astOutput.clone(), code: layoutText(table, dest: Dest.ast, helpers: helpers)))
+	outs.push(output.Output.make(irOutput.clone(), code: layoutText(table, dest: Dest.ir, helpers: helpers)))
+	outs.push(output.Output.make(backendOutput.clone(), code: layoutText(table, dest: Dest.backend, helpers: helpers)))
+	outs.push(output.Output.make(contractOutput.clone(), code: layoutText(table, dest: Dest.debugger, helpers: helpers)))
+	outs.push(output.Output.make(toolchildOutput.clone(), code: layoutText(table, dest: Dest.toolchild, helpers: helpers)))
+	outs.push(output.Output.make(samplerOutput.clone(), code: layoutText(table, dest: Dest.sampler, helpers: helpers)))
+	outs.push(output.Output.make(targetOutput.clone(), code: layoutText(table, dest: Dest.target, helpers: helpers)))
 	outs.push(output.Output.make(importsOutput.clone(), code: importsText(table.imports, systems: systems)))
 	return outs
 end 'generate'

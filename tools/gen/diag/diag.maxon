@@ -3,6 +3,8 @@
 // table of code pairs that `fix specs` skips from maxon-bin/driver/skips.tsv, which names codes of the first. With --maxon <maxon repository> it writes nothing and checks the code table against maxon's
 // ErrorCodeRegistry.maxon instead.
 
+let generatorName = "diag"
+
 // Tables are the three tables read and checked against each other.
 type Tables
 	var codes as CodeRows
@@ -21,6 +23,7 @@ export union DiagError implements Error
 	skips(error SkipError)
 	registry(error RegistryError)
 	file(error output.FileError)
+	outside(error output.OutsideError)
 
 	export function text() returns String
 		return match self 'error'
@@ -29,6 +32,7 @@ export union DiagError implements Error
 			skips(error) gives error.text()
 			registry(error) gives error.text()
 			file(error) gives error.text()
+			outside(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'DiagError'
@@ -37,7 +41,7 @@ end 'DiagError'
 // the repository's registry.
 export function run(root String, consumes maxon Option with String) returns output.Outputs throws DiagError
 	let tables = try readTables(root)
-	if not maxon.isSome() then return generate(tables)
+	if not maxon.isSome() then return try generate(root, tables: tables)
 	let registry = try output.readText(maxon.unwrap(), path: registryPath) otherwise (error) 'unread'
 		throw DiagError.file(error)
 	end 'unread'
@@ -71,11 +75,13 @@ function readTables(root String) returns Tables throws DiagError
 end 'readTables'
 
 // generate is every output of the tables.
-function generate(tables Tables) returns output.Outputs
+function generate(root String, tables Tables) returns output.Outputs throws DiagError
 	var outs = output.Outputs.create(0)
 	outs.push(output.Output.make(codesOutput.clone(), code: emitCodes(tables.codes)))
 	outs.push(output.Output.make(descriptionsOutput.clone(), code: emitDescriptions(tables.codes)))
 	outs.push(output.Output.make(messagesOutput.clone(), code: emitMessages(tables.messages)))
 	outs.push(output.Output.make(skipsOutput.clone(), code: emitSkips(tables.skips)))
-	return outs
+	return try output.withOutside(root, generator: generatorName, outputs: outs) otherwise (error) 'outside'
+		throw DiagError.outside(error)
+	end 'outside'
 end 'generate'

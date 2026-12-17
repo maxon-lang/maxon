@@ -3,17 +3,21 @@
 // declarations of its register file and calling conventions that the backend reads (maxon-bin/backend/regs_<target>_gen.maxon),
 // and the register files that the backend and the debugger both read (maxon-bin/target/registers_gen.maxon).
 
+let generatorName = "target"
+
 // TargetError is what stopped the generator.
 export union TargetError implements Error
 	table(error TableError)
 	check(error CheckError)
 	file(error output.FileError)
+	outside(error output.OutsideError)
 
 	export function text() returns String
 		return match self 'error'
 			table(error) gives error.text()
 			check(error) gives error.text()
 			file(error) gives error.text()
+			outside(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'TargetError'
@@ -23,12 +27,19 @@ export function run(root String) returns output.Outputs throws TargetError
 	let src = try output.readText(root, path: tablePath) otherwise (error) 'unread'
 		throw TargetError.file(error)
 	end 'unread'
-	return try generate(src)
+	let helpers = try output.Helpers.read(root, generator: generatorName) otherwise (error) 'helpers'
+		throw TargetError.outside(error)
+	end 'helpers'
+	let outs = try generate(src, helpers: helpers)
+	return try output.withHelpersAndOutside(root, generator: generatorName, helpers: helpers, outputs: outs) otherwise (error) 'outside'
+		throw TargetError.outside(error)
+	end 'outside'
 end 'run'
 
 // generate is every output of the table's text: the model, then each target's declarations. Every target that is
-// compiled is checked before the model is written, and each target before its declarations.
-function generate(src String) returns output.Outputs throws TargetError
+// compiled is checked before the model is written, and each target before its declarations, which have the helpers that
+// helpers asks for.
+function generate(src String, helpers output.Helpers) returns output.Outputs throws TargetError
 	let table = try parseTable(src) otherwise (error) 'table'
 		throw TargetError.table(error)
 	end 'table'
@@ -40,28 +51,28 @@ function generate(src String) returns output.Outputs throws TargetError
 	end 'compiled'
 	var outs = output.Outputs.create(0)
 	outs.push(output.Output.make(modelOutput.clone(), code: emitModel(table)))
-	let shape = try emitShape(table) otherwise (error) 'unshaped'
+	let shape = try emitShape(table, helpers: helpers) otherwise (error) 'unshaped'
 		throw TargetError.check(error)
 	end 'unshaped'
 	outs.push(output.Output.make(shapeOutput.clone(), code: shape))
 	for t in table.targets 'targets'
-		if t.compiled then outs.push(try regsOutput(t, oses: table.oses))
+		if t.compiled then outs.push(try regsOutput(t, oses: table.oses, helpers: helpers))
 	end 'targets'
 	for t in table.targets 'pending'
-		if not t.compiled then outs.push(try regsOutput(t, oses: table.oses))
+		if not t.compiled then outs.push(try regsOutput(t, oses: table.oses, helpers: helpers))
 	end 'pending'
 	return outs
 end 'generate'
 
 // regsOutput is a target's declarations, once its table is checked.
-function regsOutput(t Target, oses Oses) returns output.Output throws TargetError
+function regsOutput(t Target, oses Oses, helpers output.Helpers) returns output.Output throws TargetError
 	try checkTarget(t) otherwise (error) 'refused'
 		throw TargetError.check(error)
 	end 'refused'
-	let code = try emitRegs(t, oses: oses) otherwise (error) 'unwritten'
+	let code = try emitRegs(t, oses: oses, helpers: helpers) otherwise (error) 'unwritten'
 		throw TargetError.check(error)
 	end 'unwritten'
-	return output.Output.make("{regsOutputStart}{t.name}{regsOutputEnd}", code: code)
+	return output.Output.make(regsPath(t), code: code)
 end 'regsOutput'
 
 // RegisterFile is a target's registers by class, in the order of its register file, and the ones it reserves: what the

@@ -1,4 +1,4 @@
-// The AST's nodes, maxon-bin/ast/nodes_gen.maxon: the kinds, the keywords, the slots, each struct with its constructor, and
+// The AST's nodes, maxon-bin/ast/nodes_gen.maxon: the kinds, the keywords, each struct with its constructor, and
 // each record's constructor and the accessors of its fields.
 
 let nodesOutput = "maxon-bin/ast/nodes_gen.maxon"
@@ -74,7 +74,7 @@ end 'parsedFields'
 // constructor of the struct with nothing parsed, its list, and the function that makes one for a node starting at start.
 function emitMaxonStruct(m Model, node Count) returns String throws Problem
 	let name = m.node(node).name.clone()
-	var w = "\nexport type {name}\n\texport var {structIDField} as NodeID\n"
+	var w = "\ntype {name}\n\tvar {structIDField} as NodeID\n"
 	var inits = "{structIDField}: {structIDField}"
 	var lenders = ""
 	for f in try parsedFields(m, node: node) 'fields'
@@ -83,16 +83,16 @@ function emitMaxonStruct(m Model, node Count) returns String throws Problem
 		if not maxon.isSome() then throw Problem.fieldType(field.line, field: field.name.clone(), node: name.clone(), typ: field.typ.clone())
 		let t = maxon.unwrap()
 		let member = try maxonField(m, field: f)
-		w = "{w}\texport var {member} as {t}\n"
+		w = "{w}\tvar {member} as {t}\n"
 		inits = "{inits}, {member}: {try maxonZero(m, typ: field.typ, pkg: "", line: field.line)}"
 		if field.typ.startsWith(listPrefix) and t.endsWith(listSuffix) then lenders = "{lenders}{elementLender(name, member: member, list: t)}"
 	end 'fields'
-	w = "{w}\n\texport static function make({structIDField} NodeID) returns {name}\n"
+	w = "{w}\n\tstatic function make({structIDField} NodeID) returns {name}\n"
 	w = "{w}\t\treturn {name}\{{inits}\}\n"
 	w = "{w}\tend 'make'\n{lenders}end '{name}'\n"
-	w = "{w}\nexport typealias {name}List = Array with {name}\n"
+	w = "{w}\ntypealias {name}List = Array with {name}\n"
 	let ctor = "new{name}"
-	w = "{w}\nexport function {ctor}(mutates t Tree, start diag.U32) returns {name}\n"
+	w = "{w}\nfunction {ctor}(mutates t Tree, start diag.U32) returns {name}\n"
 	w = "{w}\treturn {name}.make(t.alloc(NodeKind.{maxonKindCase(m, node: node)}, start: start))\n"
 	return "{w}end '{ctor}'\n"
 end 'emitMaxonStruct'
@@ -105,7 +105,7 @@ let listSuffix = "List"
 function elementLender(owner String, member String, list String) returns String
 	let elem = try list.cutSuffix(listSuffix) otherwise panic("grammar: a list name that does not end with its suffix")
 	let lender = "{singularOf(member)}At"
-	var w = "\n\texport function {lender}(at Count) returns borrowed {elem}\n"
+	var w = "\n\tfunction {lender}(at Count) returns borrowed {elem}\n"
 	w = "{w}\t\treturn try {member}.get(at) otherwise panic(\"{owner}.{member}: an index past the end\")\n"
 	return "{w}\tend '{lender}'\n"
 end 'elementLender'
@@ -134,15 +134,15 @@ function maxonWordWrite(p Plan, word Count, value String) returns String
 end 'maxonWordWrite'
 
 // emitMaxonNodes generates maxon-bin/ast/nodes_gen.maxon.
-function emitMaxonNodes(m Model) returns String throws Problem
+function emitMaxonNodes(m Model, helpers output.Helpers) returns String throws Problem
 	var w = "// {generatedNote}\n"
-	w = "{w}export enum NodeKind\n"
+	w = "{w}enum NodeKind\n"
 	w = "{w}\tnone\n"
 	for n in 0 upto m.nodes.count() 'kinds'
 		w = "{w}\t{maxonKindCase(m, node: n)}\n"
 	end 'kinds'
 	w = "{w}end 'NodeKind'\n"
-	w = "{w}\nexport function isReserved(word String) returns bool\n"
+	w = "{w}\nfunction isReserved(word String) returns bool\n"
 	if m.keywords.count() == 0 'none'
 		w = "{w}\treturn false\n"
 	end 'none' else 'some'
@@ -159,50 +159,12 @@ function emitMaxonNodes(m Model) returns String throws Problem
 		w = "{w}\tend 'kw'\n"
 	end 'some'
 	w = "{w}end 'isReserved'\n"
-	if m.slots.count() > 0 'slots'
-		w = "{w}\nexport type Slots\n"
-		for c in m.slots 'fields'
-			w = "{w}\texport var {lowerFirst(c)}Slots as diag.U32\n"
-		end 'fields'
-		w = "{w}\n\texport static function zero() returns Slots\n"
-		var inits = ""
-		for (i, c) in m.slots.enumerated() 'inits'
-			if i > 0 then inits = "{inits}, "
-			inits = "{inits}{lowerFirst(c)}Slots: 0 as diag.U32"
-		end 'inits'
-		w = "{w}\t\treturn Slots\{{inits}\}\n"
-		w = "{w}\tend 'zero'\n"
-		w = "{w}end 'Slots'\n"
-		w = "{w}\nexport function numberSlots(tree Tree, mutates slots U32List) returns Slots\n"
-		w = "{w}\tvar count = Slots.zero()\n"
-		w = "{w}\tfor id in 1 upto tree.records.count() 'each'\n"
-		w = "{w}\t\tlet k = tree.records.get(id).kind\n"
-		for c in m.slots 'counters'
-			var conds = ""
-			for n in 0 upto m.nodes.count() 'nodes'
-				for f in allFields(m, node: n) 'fields'
-					if not m.field(f).slot.holds(c) then continue 'fields'
-					if conds != "" then conds = "{conds} or "
-					conds = "{conds}k == NodeKind.{maxonKindCase(m, node: n)}"
-				end 'fields'
-			end 'nodes'
-			if conds == "" then continue 'counters'
-			let field = "{lowerFirst(c)}Slots"
-			w = "{w}\t\tif {conds} 'c_{field}'\n"
-			w = "{w}\t\t\tcount.{field} = try count.{field} + 1 otherwise panic(\"slot overflow\")\n"
-			w = "{w}\t\t\ttry slots.set(id, value: count.{field}) otherwise panic(\"a node past its slots\")\n"
-			w = "{w}\t\tend 'c_{field}'\n"
-		end 'counters'
-		w = "{w}\tend 'each'\n"
-		w = "{w}\treturn count\n"
-		w = "{w}end 'numberSlots'\n"
-	end 'slots'
 	for n in 0 upto m.nodes.count() 'nodes'
 		if not m.node(n).record 'struct'
 			w = "{w}{try emitMaxonStruct(m, node: n)}"
 			continue 'nodes'
 		end 'struct'
-		w = "{w}{emitMaxonRecord(m, node: n)}"
+		w = "{w}{emitMaxonRecord(m, node: n, helpers: helpers)}"
 	end 'nodes'
 	return "{w}{emitMaxonChildren(m)}{emitMaxonHeld(m)}"
 end 'emitMaxonNodes'
@@ -214,8 +176,8 @@ let statementSet = "Stmt"
 // for each record that has any. A declaration is a struct, which keeps its children in its own fields.
 function emitMaxonChildren(m Model) returns String
 	var w = "\n// Child is a child of a record: a node, a block's list of statements, or a list of other nodes.\n"
-	w = "{w}export union Child\n\tnode(id NodeID)\n\tstatements(ref diag.U32)\n\tnodes(ref diag.U32)\nend 'Child'\n"
-	w = "{w}\nexport typealias ChildList = Array with Child\n"
+	w = "{w}union Child\n\tnode(id NodeID)\n\tstatements(ref diag.U32)\n\tnodes(ref diag.U32)\nend 'Child'\n"
+	w = "{w}\ntypealias ChildList = Array with Child\n"
 	w = "{w}\nfunction pushChild(mutates out ChildList, id NodeID)\n\tif id != 0 then out.push(Child.node(id))\nend 'pushChild'\n"
 	return "{w}{emitWalk(m, walk: RecordWalk.children)}"
 end 'emitMaxonChildren'
@@ -255,7 +217,7 @@ function emitWalk(m Model, walk RecordWalk) returns String
 	end 'nodes'
 	if structs != "" then arms = "{arms}{try structs.cutSuffix(" or\n") otherwise panic("grammargen: no struct arm")} panic(\"{fn}: a declaration keeps its {kept} in its struct\")\n"
 	if leaves != "" then arms = "{arms}{try leaves.cutSuffix(" or\n") otherwise panic("grammargen: no leaf arm")} then return\n"
-	return "\nexport function {fn}(t Tree, id NodeID, mutates out {parts})\n{arms}\tend 'kind'\nend '{fn}'\n{helpers}"
+	return "\nfunction {fn}(t Tree, id NodeID, mutates out {parts})\n{arms}\tend 'kind'\nend '{fn}'\n{helpers}"
 end 'emitWalk'
 
 // recordWalk is the body of the function of walk for a record, or "" for a record of which it appends nothing.
@@ -308,8 +270,8 @@ end 'listChild'
 function emitMaxonHeld(m Model) returns String
 	var w = "\n// TreePart is a part of the tree that a record holds: a node, a list of nodes, a list of words that name no node, the parts of\n"
 	w = "{w}// a string literal, or the block of words of a record that has more fields than its own words hold.\n"
-	w = "{w}export union TreePart\n\tnode(id NodeID)\n\tnodes(ref diag.U32)\n\twords(ref diag.U32)\n\tparts(ref diag.U32)\n\tblock(at diag.U32, words Count)\nend 'TreePart'\n"
-	w = "{w}\nexport typealias TreeParts = Array with TreePart\n"
+	w = "{w}union TreePart\n\tnode(id NodeID)\n\tnodes(ref diag.U32)\n\twords(ref diag.U32)\n\tparts(ref diag.U32)\n\tblock(at diag.U32, words Count)\nend 'TreePart'\n"
+	w = "{w}\ntypealias TreeParts = Array with TreePart\n"
 	w = "{w}\nfunction pushHeld(mutates out TreeParts, id NodeID)\n\tif id != 0 then out.push(TreePart.node(id))\nend 'pushHeld'\n"
 	return "{w}{emitWalk(m, walk: RecordWalk.held)}"
 end 'emitMaxonHeld'
@@ -329,11 +291,11 @@ function storedHeld(storage WordStorage, getter String) returns String
 end 'storedHeld'
 
 // emitMaxonRecord writes a record's constructor and the accessors of its fields.
-function emitMaxonRecord(m Model, node Count) returns String
+function emitMaxonRecord(m Model, node Count, helpers output.Helpers) returns String
 	let p = try m.plans.get(node) otherwise panic("grammargen: no plan of node {node}")
 	let name = m.node(node).name.clone()
 	let ctor = "new{name}"
-	var w = "\nexport function {ctor}(mutates t Tree, start diag.U32) returns NodeID\n"
+	var w = "\nfunction {ctor}(mutates t Tree, start diag.U32) returns NodeID\n"
 	w = "{w}\tlet id = t.alloc(NodeKind.{maxonKindCase(m, node: node)}, start: start)\n"
 	if p.blockWords() > 0 'block'
 		w = "{w}\tlet blk = t.reserve({p.blockWords()} as Count)\n"
@@ -346,23 +308,23 @@ function emitMaxonRecord(m Model, node Count) returns String
 		let fname = m.field(fp.f).name.clone()
 		let getter = "{prefix}{fname}"
 		let setter = "set{name}{fname}"
-		w = "{w}{fieldAccessors(p, place: fp.place, getter: getter, setter: setter)}"
+		w = "{w}{fieldAccessors(p, place: fp.place, getter: getter, setter: setter, helpers: helpers)}"
 	end 'fields'
 	return w
 end 'emitMaxonRecord'
 
 // fieldAccessors read and write a field of a record where it is kept.
-function fieldAccessors(p Plan, place FieldPlace, getter String, setter String) returns String
+function fieldAccessors(p Plan, place FieldPlace, getter String, setter String, helpers output.Helpers) returns String
 	return match place 'place'
 		flag(bit) gives flagAccessors(bit, getter: getter, setter: setter)
 		choice(lane, lits) gives choiceAccessors(lane, lits: lits, getter: getter, setter: setter)
 		words(storage, first) gives match storage 'storage'
-			text gives textAccessors(p, word: first, readFn: "nameAt", getter: getter, setter: setter)
-			label gives textAccessors(p, word: first, readFn: "labelAt", getter: getter, setter: setter)
+			text gives textAccessors(p, word: first, readFn: "nameAt", getter: getter, setter: setter, helpers: helpers)
+			label gives textAccessors(p, word: first, readFn: "labelAt", getter: getter, setter: setter, helpers: helpers)
 			node gives nodeAccessors(p, word: first, getter: getter, setter: setter)
 			list or
 			texts or
-			word gives refAccessors(p, word: first, getter: getter, setter: setter)
+			word gives refAccessors(p, word: first, getter: getter, setter: setter, read: true)
 			i128 gives i128Accessors(p, word: first, getter: getter, setter: setter)
 		end 'storage'
 	end 'place'
@@ -370,17 +332,17 @@ end 'fieldAccessors'
 
 function flagAccessors(bit Count, getter String, setter String) returns String
 	let mask = try (1 as Count) shl bit otherwise panic("grammargen: a flag past a Count")
-	var w = "\nexport function {getter}(t Tree, id NodeID) returns bool\n"
+	var w = "\nfunction {getter}(t Tree, id NodeID) returns bool\n"
 	w = "{w}\treturn ({maxonRecord}.flags and ({mask} as Byte)) != 0\n"
 	w = "{w}end '{getter}'\n"
-	w = "{w}\nexport function {setter}(mutates t Tree, id NodeID)\n"
+	w = "{w}\nfunction {setter}(mutates t Tree, id NodeID)\n"
 	w = "{w}\t{maxonRecord}.flags = {maxonRecord}.flags or ({mask} as Byte)\n"
 	return "{w}end '{setter}'\n"
 end 'flagAccessors'
 
 function choiceAccessors(lane Count, lits StringArray, getter String, setter String) returns String
 	let shift = try lane * 8 otherwise panic("grammargen: a lane past a Count")
-	var w = "\nexport function {getter}(t Tree, id NodeID) returns String\n"
+	var w = "\nfunction {getter}(t Tree, id NodeID) returns String\n"
 	if shift == 0 'low'
 		w = "{w}\tlet code = ({maxonRecord}.aux and (255 as U16)) as Count\n"
 	end 'low' else 'high'
@@ -393,7 +355,7 @@ function choiceAccessors(lane Count, lits StringArray, getter String, setter Str
 	w = "{w}\t\tdefault gives \"\"\n"
 	w = "{w}\tend 'lit'\n"
 	w = "{w}end '{getter}'\n"
-	w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, text String)\n"
+	w = "{w}\nfunction {setter}(mutates t Tree, id NodeID, text String)\n"
 	w = "{w}\tlet code = match text 'lit'\n"
 	for (i, l) in lits.enumerated() 'codes'
 		w = "{w}\t\t{output.quoted(l)} gives {plusOne(i as Count)} as U16\n"
@@ -408,41 +370,48 @@ function choiceAccessors(lane Count, lits StringArray, getter String, setter Str
 	return "{w}end '{setter}'\n"
 end 'choiceAccessors'
 
-// textAccessors read a field's text by its reference, with readFn of the tree, and read and write the reference.
-function textAccessors(p Plan, word Count, readFn String, getter String, setter String) returns String
-	var w = "\nexport function {getter}(t Tree, id NodeID) returns borrowed String\n"
-	w = "{w}\treturn t.{readFn}({maxonWordRead(p, word: word)})\n"
-	w = "{w}end '{getter}'\n"
-	return "{w}{refAccessors(p, word: word, getter: getter, setter: setter)}"
+// textAccessors read a field's text by its reference, with readFn of the tree, and read and write the reference: the parser
+// writes the reference, and the text and the reference are read where helpers asks for them.
+function textAccessors(p Plan, word Count, readFn String, getter String, setter String, helpers output.Helpers) returns String
+	var w = ""
+	if helpers.asks(nodesOutput, name: getter) 'text'
+		w = "\nfunction {getter}(t Tree, id NodeID) returns borrowed String\n"
+		w = "{w}\treturn t.{readFn}({maxonWordRead(p, word: word)})\n"
+		w = "{w}end '{getter}'\n"
+	end 'text'
+	return "{w}{refAccessors(p, word: word, getter: getter, setter: setter, read: helpers.asks(nodesOutput, name: "{getter}Ref"))}"
 end 'textAccessors'
 
 function nodeAccessors(p Plan, word Count, getter String, setter String) returns String
-	var w = "\nexport function {getter}(t Tree, id NodeID) returns NodeID\n"
+	var w = "\nfunction {getter}(t Tree, id NodeID) returns NodeID\n"
 	w = "{w}\treturn {maxonWordRead(p, word: word)} as NodeID\n"
 	w = "{w}end '{getter}'\n"
-	w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, value NodeID)\n"
+	w = "{w}\nfunction {setter}(mutates t Tree, id NodeID, value NodeID)\n"
 	w = "{w}\t{maxonWordWrite(p, word: word, value: "value as diag.U32")}\n"
 	return "{w}end '{setter}'\n"
 end 'nodeAccessors'
 
 function i128Accessors(p Plan, word Count, getter String, setter String) returns String
-	var w = "\nexport function {getter}(t Tree, id NodeID) returns I128\n"
+	var w = "\nfunction {getter}(t Tree, id NodeID) returns I128\n"
 	w = "{w}\tlet lo = {maxonWordRead(p, word: word)} as Count\n"
 	w = "{w}\tlet hi = {maxonWordRead(p, word: plusOne(word))} as Count\n"
 	w = "{w}\treturn I128.fromCount(lo or (hi shl 32))\n"
 	w = "{w}end '{getter}'\n"
-	w = "{w}\nexport function {setter}(mutates t Tree, id NodeID, value I128)\n"
+	w = "{w}\nfunction {setter}(mutates t Tree, id NodeID, value I128)\n"
 	w = "{w}\t{maxonWordWrite(p, word: word, value: "(value.lo and (4294967295 as Count)) as diag.U32")}\n"
 	w = "{w}\t{maxonWordWrite(p, word: plusOne(word), value: "((value.lo shr 32) and (4294967295 as Count)) as diag.U32")}\n"
 	return "{w}end '{setter}'\n"
 end 'i128Accessors'
 
-// refAccessors read and write the word of a field that holds a reference: of a text, a list or a word.
-function refAccessors(p Plan, word Count, getter String, setter String) returns String
-	var w = "\nexport function {getter}Ref(t Tree, id NodeID) returns diag.U32\n"
-	w = "{w}\treturn {maxonWordRead(p, word: word)}\n"
-	w = "{w}end '{getter}Ref'\n"
-	w = "{w}\nexport function {setter}Ref(mutates t Tree, id NodeID, ref diag.U32)\n"
+// refAccessors write the word of a field that holds a reference: of a text, a list or a word, and where read, read it.
+function refAccessors(p Plan, word Count, getter String, setter String, read bool) returns String
+	var w = ""
+	if read 'read'
+		w = "\nfunction {getter}Ref(t Tree, id NodeID) returns diag.U32\n"
+		w = "{w}\treturn {maxonWordRead(p, word: word)}\n"
+		w = "{w}end '{getter}Ref'\n"
+	end 'read'
+	w = "{w}\nfunction {setter}Ref(mutates t Tree, id NodeID, ref diag.U32)\n"
 	w = "{w}\t{maxonWordWrite(p, word: word, value: "ref")}\n"
 	return "{w}end '{setter}Ref'\n"
 end 'refAccessors'

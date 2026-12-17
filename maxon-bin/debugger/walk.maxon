@@ -1,4 +1,4 @@
-export interface CodeSource
+interface CodeSource
 	function sidecar() returns borrowed mxdbg.MxdbgReader
 	function codeOf(f Count) returns Option with ByteArray
 end 'CodeSource'
@@ -31,7 +31,7 @@ end 'ImageCode'
 let tsdSlotBytes = wordBytes
 
 // Linux has no slot: its threads reach their context through the thread register.
-export function contextSlot(system ast.TargetSystem, base Count, key Count) returns Count
+function contextSlot(system ast.TargetSystem, base Count, key Count) returns Count
 	return match system 'system'
 		windows gives plus(base, by: plus(target.tebTlsSlotsOffset, by: key))
 		macos gives plus(base, by: try key * tsdSlotBytes otherwise panic("debugger: a thread-local key past memory"))
@@ -39,7 +39,7 @@ export function contextSlot(system ast.TargetSystem, base Count, key Count) retu
 	end 'system'
 end 'contextSlot'
 
-export function threadContextAt(memory M, system ast.TargetSystem, base Option with Count, keyAt Count) uses M returns Count where M implements ProgramMemory
+function threadContextAt(memory M, system ast.TargetSystem, base Option with Count, keyAt Count) uses M returns Count where M implements ProgramMemory
 	return match base 'base'
 		some(b) gives memory.knownWord(contextSlot(system, base: b, key: memory.knownWord(keyAt)))
 		none gives 0
@@ -60,42 +60,42 @@ type SystemRecord
 	end 'read'
 end 'SystemRecord'
 
-export type PhysicalFrame
-	export var pc as Count
-	export var sp as Count
-	export var fp as Count
+type PhysicalFrame
+	var pc as Count
+	var sp as Count
+	var fp as Count
 	// none where a call pushes its return (x64) and for a frame not read from registers
-	export var link as Option with Count
-	export var top as bool
-	export var registers as Option with RegisterFile
+	var link as Option with Count
+	var top as bool
+	var registers as Option with RegisterFile
 
 	static function make(pc Count, sp Count, fp Count, consumes link Option with Count, top bool) returns PhysicalFrame
 		return PhysicalFrame{pc: pc, sp: sp, fp: fp, link: link, top: top, registers: Option.none}
 	end 'make'
 end 'PhysicalFrame'
 
-export typealias PhysicalFrames = Array with PhysicalFrame
+typealias PhysicalFrames = Array with PhysicalFrame
 
 let mostFrames = 100 as Count
 
-export type Return
-	export var address as Count
-	export var sp as Count
-	export var fp as Count
+type Return
+	var address as Count
+	var sp as Count
+	var fp as Count
 
 	static function make(address Count, sp Count, fp Count) returns Return
 		return Return{address: address, sp: sp, fp: fp}
 	end 'make'
 end 'Return'
 
-export function contextSeed(registers RegisterFile) returns PhysicalFrame
+function contextSeed(registers RegisterFile) returns PhysicalFrame
 	var seed = PhysicalFrame.make(registers.pc, sp: registers.stackPointer(), fp: registers.framePointer(), link: registers.linkRegister(), top: true)
 	seed.registers = Option.some(registers.clone())
 	return seed
 end 'contextSeed'
 
 // A caller's frame is read at the call, the byte before its return address: the call may be the last instruction of its function.
-export function lookupOffset(frame PhysicalFrame, textBase Count) returns Count
+function lookupOffset(frame PhysicalFrame, textBase Count) returns Count
 	let offset = minus(frame.pc, by: textBase)
 	return offset if frame.top else minus(offset, by: 1)
 end 'lookupOffset'
@@ -167,10 +167,10 @@ function savedIndexOf(arch ast.TargetArch, number Count) returns Count
 	end 'arch'
 end 'savedIndexOf'
 
-export type FrameWalk
-	export var arch as ast.TargetArch
-	export var system as ast.TargetSystem
-	export var textBase as Count
+type FrameWalk
+	var arch as ast.TargetArch
+	var system as ast.TargetSystem
+	var textBase as Count
 	var keyAt as Option with Count
 	var record as Option with SystemRecord
 
@@ -182,7 +182,7 @@ export type FrameWalk
 		end 'rva'
 	end 'textRvaOf'
 
-	export static function of(reader mxdbg.MxdbgReader, imageBase Count, textRva Count) returns FrameWalk
+	static function of(reader mxdbg.MxdbgReader, imageBase Count, textRva Count) returns FrameWalk
 		let target = programTarget(reader)
 		let keyAt = match consumes reader.globalNamed(tlsOffsetGlobal) 'key'
 			some(g) gives Option.some(plus(imageBase, by: g.imageOffset))
@@ -194,7 +194,7 @@ export type FrameWalk
 	// Every walk ends at its entry, rt.entry, rt.threadStart or a green thread's rt.greenStart: on Windows and macOS the
 	// entry's frame record returns outside the image, where no frame is walked; on Linux, and on every system for a green
 	// thread's stack, the first frame runs with deepestFramePointer, which no record returns from.
-	export function frames(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns PhysicalFrames where M implements ProgramMemory, C implements CodeSource
+	function frames(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns PhysicalFrames where M implements ProgramMemory, C implements CodeSource
 		var frames = PhysicalFrames.create(0)
 		let entered = self.programEntry(memory, code: code, seed: seed, base: base)
 		if not entered.isSome() then return frames
@@ -209,7 +209,7 @@ export type FrameWalk
 		return frames
 	end 'frames'
 
-	export function contextOf(memory M, base Option with Count) uses M returns Count where M implements ProgramMemory
+	function contextOf(memory M, base Option with Count) uses M returns Count where M implements ProgramMemory
 		return match keyAt 'key'
 			some(at) gives threadContextAt(memory, system: system, base: base, keyAt: at)
 			none gives 0
@@ -273,7 +273,7 @@ export type FrameWalk
 		return Option.some(PhysicalFrame.make(pc, sp: memory.knownWord(plus(at, by: place.sp)), fp: memory.knownWord(plus(at, by: place.fp)), link: Option.none, top: false))
 	end 'recordedEntry'
 
-	export function returnOf(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Return where M implements ProgramMemory, C implements CodeSource
+	function returnOf(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Return where M implements ProgramMemory, C implements CodeSource
 		let reader = code.sidecar()
 		if not frame.top then return callerFrameReturn(arch, memory: memory, frame: frame, frameSize: frameSizeOf(reader, offset: lookupOffset(frame, textBase: textBase)))
 		let offset = minus(frame.pc, by: textBase)
@@ -359,7 +359,7 @@ export type FrameWalk
 
 	// The trampoline's return is no return to the code the signal stopped. On Linux the handler's return lands on its first
 	// instruction (atTrampolineEntry), so a frame that is a return address may stand there too.
-	export function inTrampoline(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
+	function inTrampoline(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
 		return self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtSigreturn))
 	end 'inTrampoline'
 
@@ -378,7 +378,7 @@ export type FrameWalk
 	// register no call of its own set. The macOS trampoline holds the ucontext in its delivered register until its prologue has
 	// kept it, then in the slot macosTrampolineContextBelow under its frame record. A signal delivered at the trampoline's
 	// entry finds its ucontext in that frame's registers.
-	export function signalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+	function signalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
 		return match system 'system'
 			macos gives self.macosSignalStopped(memory, code: code, frame: frame)
 			linux gives self.linuxSignalStopped(memory, frame: frame)
@@ -444,7 +444,7 @@ export type FrameWalk
 		end 'below'
 	end 'deliveredContext'
 
-	export function inProgramCode(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
+	function inProgramCode(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
 		return code.sidecar().functionAt(lookupOffset(frame, textBase: textBase)).isSome()
 	end 'inProgramCode'
 

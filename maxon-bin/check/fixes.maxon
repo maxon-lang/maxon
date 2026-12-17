@@ -31,10 +31,6 @@ let openParenByte = 40 as Byte
 
 let closeParenByte = 41 as Byte
 
-let openBracketByte = 91 as Byte
-
-let closeBracketByte = 93 as Byte
-
 let newlineByte = 10 as Byte
 
 let carriageReturnByte = 13 as Byte
@@ -113,7 +109,7 @@ function linesText(indent String, calls ast.StringList) returns String
 end 'linesText'
 
 // CopySource is what the value a copy fix copies is to the rest of the program.
-export enum CopySource
+enum CopySource
 	// place is a value the program reads again after the copy, which may change apart from it.
 	place
 	// unseen is a value that can never be seen to differ from the copy: a constant laid out in the data, a part of a frozen
@@ -125,7 +121,7 @@ end 'CopySource'
 // copy and a thaw copy what never changes, so they are the only change): the only change that keeps the program's meaning
 // where no program can tell the copy from a share, and otherwise a choice, since the program may have meant one value
 // that both holders change.
-export function copyFix(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, source CopySource, kind diag.FixKind, consumes edits diag.FixEdits) returns diag.Fix
+function copyFix(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, source CopySource, kind diag.FixKind, consumes edits diag.FixEdits) returns diag.Fix
 	let shared = match source 'source'
 		place gives ast.changesInPlace(tt, reads: reads, t: t)
 		unseen gives false
@@ -139,14 +135,14 @@ let copyIt = "copy it with '.clone()'"
 // copyChoiceAdvice is the advice of a message whose fix is the copy fix: where the copy is one of two choices, the message's
 // own fix that copies nothing, otherwise, where it has one, then copy, the copy the message names, said as one of the two
 // choices beside the other; else advice. Choosing here alone keeps a message from naming its copy twice.
-export function copyChoiceAdvice(fix diag.Fix, copy String, otherwise String, advice String) returns String
+function copyChoiceAdvice(fix diag.Fix, copy String, otherwise String, advice String) returns String
 	if not fix.isChoice() then return advice.clone()
 	if otherwise == "" then return diag.copyOrKeepOne(copy)
 	return "{otherwise}, or {diag.copyOrKeepOne(copy)}"
 end 'copyChoiceAdvice'
 
 // withCopyChoice is a message that offers no copy of its own, with both choices after it where its copy fix is a choice.
-export function withCopyChoice(consumes msg String, fix diag.Fix) returns String
+function withCopyChoice(consumes msg String, fix diag.Fix) returns String
 	if fix.isChoice() then return "{msg}; {diag.copyOrKeepOne(copyIt)}"
 	return msg
 end 'withCopyChoice'
@@ -186,7 +182,7 @@ end 'isCompound'
 // handling of its own. The try passes the failure to the caller where the function throws its error itself (passes), and
 // panics otherwise. An arithmetic failure goes under a try around the whole arithmetic expression e is part of, every
 // failure of which is an ArithmeticError too; any other failure has an error of its own, and its try goes around e alone.
-export function tryFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, arithmetic bool, passes bool, throwing ast.NodeList) returns diag.Fix
+function tryFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, arithmetic bool, passes bool, throwing ast.NodeList) returns diag.Fix
 	var others = ast.NodeList.create(0)
 	for call in throwing 'calls'
 		if call != e then others.push(call)
@@ -268,7 +264,7 @@ end 'coversThrowingCall'
 // throwingCalls are the calls and awaits of the module that fail with an error of their own, as typing records them: a
 // function's throws, an await's. An access that the range analysis has proven runs the twin that does not throw, and is not
 // among them; one it has not walked yet is, and a fix that would cover it is left out.
-export function throwingCalls(typing ast.Typing, p ast.Project, ms ast.ModuleState) returns ast.NodeList
+function throwingCalls(typing ast.Typing, p ast.Project, ms ast.ModuleState) returns ast.NodeList
 	var found = ast.NodeList.create(0)
 	let t = ms.tree()
 	for i in 1 upto t.records.count() 'nodes'
@@ -476,7 +472,7 @@ end 'hoistedName'
 // untryFix removes a try that covers nothing that can fail, with the handler that never runs, leaving the code the try
 // covers. A conditional try has no fix: its block and its else are written as a call and the code that follows it. fn is the
 // declared function that holds site, or noFunc for a value.
-export function untryFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site ast.NodeID) returns diag.Fix
+function untryFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site ast.NodeID) returns diag.Fix
 	let t = ms.tree()
 	let kind = t.kindOf(site)
 	if kind == ast.NodeKind.tryExpr then return untryExprFix(t, site: site)
@@ -642,14 +638,14 @@ function tryEnd(t ast.Tree, failure ast.TryFailure, afterOtherwise Count) return
 end 'tryEnd'
 
 // returnFix writes the conversion that a return makes to the integer type named target as a cast that a try covers.
-export function returnFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, target String, throwing ast.NodeList) returns diag.Fix
+function returnFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, target String, throwing ast.NodeList) returns diag.Fix
 	return coverFix(ms, p: p, fn: fn, kind: diag.FixKind.tryFailure, e: e, before: "try ", after: " as {target}{panicClause()}", castsAfter: true, throwing: throwing)
 end 'returnFix'
 
 // castFix converts the value of e to the type named target, as a cast to it is written, the only change where keepsValue
 // (check.castKeepsValue) holds. A cast already there is written to target in place, since a cast does not take another as
 // its operand (E2079).
-export function castFix(t ast.Tree, e ast.NodeID, target String, keepsValue bool) returns diag.Fix
+function castFix(t ast.Tree, e ast.NodeID, target String, keepsValue bool) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	if t.kindOf(e) == ast.NodeKind.castExpr 'recast'
 		let found = ast.innerEnd(t, e: e)
@@ -666,7 +662,7 @@ end 'castFix'
 // panicArmFix adds an arm of the cases that panics to the match whose core is core, before the 'end' that closes it and one
 // tab further in, a case on each line as the layout writes an 'or'. A match whose 'end' shares its line with other code has
 // no fix.
-export function panicArmFix(t ast.Tree, core ast.NodeID, cases ast.StringList, isExpr bool) returns diag.Fix
+function panicArmFix(t ast.Tree, core ast.NodeID, cases ast.StringList, isExpr bool) returns diag.Fix
 	let endNode = ast.matchCoreEnd(t, id: core)
 	if endNode == 0 then return diag.Fix.none()
 	let endAt = t.leadStart(endNode, lead: ast.LeadToken.endKeyword) as Count
@@ -683,7 +679,7 @@ export function panicArmFix(t ast.Tree, core ast.NodeID, cases ast.StringList, i
 end 'panicArmFix'
 
 // cloneFix copies the value of the place e, of the type t, instead of moving it.
-export function cloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, t ast.TypeID, source CopySource) returns diag.Fix
+function cloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, t ast.TypeID, source CopySource) returns diag.Fix
 	let edits = cloneEdits(ms.tree(), e: e)
 	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: diag.FixKind.copyClone, edits: edits)
 end 'cloneFix'
@@ -717,12 +713,12 @@ end 'appendEdits'
 // toArrayFix copies the view that e gives out into an array of its own, writing `.toArray()` after it:
 // inside a try, after what the try covers, so `try a.slice(i, endIndex: j) otherwise ...` becomes
 // `try a.slice(i, endIndex: j).toArray() otherwise ...`, the copy made where the slice succeeded.
-export function toArrayFix(t ast.Tree, e ast.NodeID) returns diag.Fix
+function toArrayFix(t ast.Tree, e ast.NodeID) returns diag.Fix
 	return diag.Fix.make(diag.FixKind.copyToArray, edits: toArrayEdits(t, e: e))
 end 'toArrayFix'
 
 // respelledCopyFix writes text in place of the `method()` that ends call, the respelling of a call that copies already.
-export function respelledCopyFix(t ast.Tree, call ast.NodeID, method String, consumes text String) returns diag.Fix
+function respelledCopyFix(t ast.Tree, call ast.NodeID, method String, consumes text String) returns diag.Fix
 	let found = ast.innerEnd(t, e: call)
 	if not found.isSome() then return diag.Fix.none()
 	let until = found.unwrap()
@@ -747,13 +743,13 @@ function freezeFix(t ast.Tree, e ast.NodeID) returns diag.Fix
 end 'freezeFix'
 
 // consumesFix declares a parameter that has no convention consumes.
-export function consumesFix(t ast.Tree, param ast.NodeID) returns diag.Fix
+function consumesFix(t ast.Tree, param ast.NodeID) returns diag.Fix
 	return diag.Fix.make(diag.FixKind.conventionConsumes, edits: conventionEdits(t, param: param, keyword: consumesKeyword))
 end 'consumesFix'
 
 // mutatesFix declares a parameter that has no convention mutates, the only change where sharesChange holds
 // (diag.FixRule.changesInPlace).
-export function mutatesFix(t ast.Tree, param ast.NodeID, sharesChange bool) returns diag.Fix
+function mutatesFix(t ast.Tree, param ast.NodeID, sharesChange bool) returns diag.Fix
 	return diag.Fix.judged(diag.FixKind.conventionMutates, edits: conventionEdits(t, param: param, keyword: mutatesKeyword), rule: diag.FixRule.changesInPlace, holds: sharesChange)
 end 'mutatesFix'
 
@@ -765,7 +761,7 @@ end 'conventionEdits'
 
 // matchConsumesFix makes a match consume its subject, so that each arm owns the payloads it binds, and first takes the
 // parameter param with consumes, when there is one, for the match to have it to give.
-export function matchConsumesFix(t ast.Tree, subject ast.NodeID, param ast.NodeID) returns diag.Fix
+function matchConsumesFix(t ast.Tree, subject ast.NodeID, param ast.NodeID) returns diag.Fix
 	let found = ast.exprExtent(t, e: subject)
 	if not found.isSome() then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
@@ -790,7 +786,7 @@ function letToVar(t ast.Tree, start Count) returns diag.Fix
 end 'letToVar'
 
 // varFix declares the local of a let statement with var.
-export function varFix(t ast.Tree, stmt ast.NodeID) returns diag.Fix
+function varFix(t ast.Tree, stmt ast.NodeID) returns diag.Fix
 	if stmt == 0 or t.kindOf(stmt) != ast.NodeKind.letStmt then return diag.Fix.none()
 	return letToVar(t, start: t.startOf(stmt) as Count)
 end 'varFix'
@@ -823,13 +819,13 @@ end 'hoistWord'
 // (unusedName), so that the change has a variable to land in, as the message asks: `X509Reader.over(b).sequenceElements()`
 // becomes `var x509Reader = X509Reader.over(b)` and `x509Reader.sequenceElements()`. A statement is one line; a temporary
 // that the line computes only on some of its runs is bound only where it is a factory's value (factory).
-export function bindFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, base String, factory bool, skip Count) returns diag.Fix
+function bindFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, base String, factory bool, skip Count) returns diag.Fix
 	return bindAs(ms, p: p, fn: fn, e: e, base: base, factory: factory, skip: skip, keyword: varKeyword, use: "")
 end 'bindFix'
 
 // ownerCloneFix writes `o.handle` for `o.clone()` of the owner of a service, which is never copied: a handle sends to the
 // service as the owner does.
-export function ownerCloneFix(t ast.Tree, call ast.NodeID) returns diag.Fix
+function ownerCloneFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	let whole = ast.exprExtent(t, e: call)
 	if not whole.isSome() then return diag.Fix.none()
 	let until = whole.unwrap().until as Count
@@ -842,12 +838,12 @@ end 'ownerCloneFix'
 // named after the service, and passes the owner's handle where e was: `register(spawn Logger.create())` becomes
 // `let logger = spawn Logger.create()` and `register(logger.handle)`. The name is the skip-th that nothing in the function
 // fn spells (unusedName), so that the bindings of one round of fixes, which are checked apart, are named apart.
-export function ownerBindFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, base String, skip Count) returns diag.Fix
+function ownerBindFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, base String, skip Count) returns diag.Fix
 	return bindAs(ms, p: p, fn: fn, e: e, base: base, factory: false, skip: skip, keyword: letKeyword, use: ".{ast.serviceHandleMember}")
 end 'ownerBindFix'
 
 // bindsMade is how many of the errors carry a fix that binds a value to a new local.
-export function bindsMade(errs diag.ErrorList) returns Count
+function bindsMade(errs diag.ErrorList) returns Count
 	var n = 0 as Count
 	for i in 0 upto errs.count() 'each'
 		if errs.get(i).fix.isKind(diag.FixKind.bind) then n = n + 1
@@ -880,7 +876,7 @@ end 'bindAs'
 // scope for the rest of the block, so that e captures a clone. The clone moves into the closure, so a statement that reads
 // name after e in the same block (nameReadAfter), a line that is no statement of its own (hoistWord) and a closure whose start
 // is unknown have none.
-export function shadowCloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, name String, t ast.TypeID, source CopySource) returns diag.Fix
+function shadowCloneFix(mutates ms ast.ModuleState, p ast.Project, e ast.NodeID, name String, t ast.TypeID, source CopySource) returns diag.Fix
 	let edits = shadowCloneEdits(ms.tree(), e: e, name: name)
 	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: diag.FixKind.copyClone, edits: edits)
 end 'shadowCloneFix'
@@ -961,7 +957,7 @@ end 'hoistWords'
 
 // bindingName is the name of a var that holds a value of the type named typeName: the name without its module and its
 // type arguments, its first letter lower case (`x509.X509Reader` is `x509Reader`), or `value` where that leaves no name.
-export function bindingName(typeName String) returns String
+function bindingName(typeName String) returns String
 	var first = 0 as Count
 	var until = typeName.byteLength()
 	for i in 0 upto typeName.byteLength() 'bytes'
@@ -1029,7 +1025,7 @@ end 'withinExtent'
 
 // letFieldFix declares the field that an assignment changes with var, in the module that declares its type: another
 // module's source is not the one being checked, so a field of its types has no fix.
-export function letFieldFix(p ast.Project, ms ast.ModuleState, owner ast.TypeID, field String) returns diag.Fix
+function letFieldFix(p ast.Project, ms ast.ModuleState, owner ast.TypeID, field String) returns diag.Fix
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner))
 	if not entry.hasDecl or entry.decl.module != ms.module then return diag.Fix.none()
 	var at as Count
@@ -1062,7 +1058,7 @@ function letFieldDeclFix(t ast.Tree, fields ast.FieldDeclList, at Count) returns
 end 'letFieldDeclFix'
 
 // forMutatesInsert is the edit that writes 'mutates ' after the 'for' that starts the statement st.
-export function forMutatesInsert(t ast.Tree, st ast.NodeID) returns diag.Fix
+function forMutatesInsert(t ast.Tree, st ast.NodeID) returns diag.Fix
 	let keyword = ast.wordEnd(t.text, at: t.startOf(st) as Count)
 	let at = ast.skipSpace(t, at: keyword)
 	if at >= t.text.byteLength() then return diag.Fix.none()
@@ -1071,7 +1067,7 @@ end 'forMutatesInsert'
 
 // mutatesSelfFix declares the receiver of the method mutable, first among its parameters. A method whose receiver is
 // already written with another convention has none: the message names no change for it.
-export function mutatesSelfFix(t ast.Tree, method ast.NodeID) returns diag.Fix
+function mutatesSelfFix(t ast.Tree, method ast.NodeID) returns diag.Fix
 	if method == 0 or t.kindOf(method) != ast.NodeKind.funcDecl then return diag.Fix.none()
 	let open = ast.openingAfter(t, at: t.startOf(method) as Count)
 	if open >= t.text.byteLength() then return diag.Fix.none()
@@ -1090,7 +1086,7 @@ end 'mutatesSelfFix'
 
 // borrowedResultFix declares that the method lends its result, which a requirement it meets lends: 'borrowed' after the
 // 'returns' of its header, the first on the line it starts.
-export function borrowedResultFix(t ast.Tree, method ast.NodeID) returns diag.Fix
+function borrowedResultFix(t ast.Tree, method ast.NodeID) returns diag.Fix
 	if method == 0 or t.kindOf(method) != ast.NodeKind.funcDecl then return diag.Fix.none()
 	let written = "{returnsKeyword} "
 	var at = t.startOf(method) as Count
@@ -1108,7 +1104,7 @@ end 'borrowedResultFix'
 // line or after the then of a match arm or a single-line if, on an assignable place: converted maxon code is repaired by fix, and a String is built here by the interpolation assigned
 // back to it, `place = "{place}{value}"`, where a literal value's text goes in as it is written. It is no fix for a call
 // in any other position, on a place that is no name, or whose text it cannot find.
-export function stringAppendFix(t ast.Tree, call ast.NodeID) returns diag.Fix
+function stringAppendFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	let callee = ast.callExprCallee(t, id: call)
 	let argsRef = ast.callExprArgsRef(t, id: call)
 	if t.kindOf(callee) != ast.NodeKind.memberExpr or t.listLen(argsRef) != 1 then return diag.Fix.none()
@@ -1135,7 +1131,7 @@ end 'stringAppendFix'
 // toStringFix is the repair for the call `x.toString()` of a built-in type, which has no such method: the interpolation
 // "{x}" is the one way to make the text of a value. A call that is itself the whole of an interpolated part with no format,
 // "{x.toString()}", becomes the part "{x}".
-export function toStringFix(t ast.Tree, call ast.NodeID) returns diag.Fix
+function toStringFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	if not ast.memberCallee(t, call: call).isSome() or t.listLen(ast.callExprArgsRef(t, id: call)) != 0 'shape'
 		return diag.Fix.none()
 	end 'shape'
@@ -1164,7 +1160,7 @@ end 'toStringFix'
 // does, would use it after the call has ended it, so the return's value (value) is first taken into a local that a return
 // then gives (returnedAfterEdits); an exit that is not such a return has no fix. It is the only change where the value has one way to end
 // (sole; diag.FixRule.oneEnding).
-export function endingFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U32, name String, call String, label String, value ast.NodeID, sole bool) returns diag.Fix
+function endingFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U32, name String, call String, label String, value ast.NodeID, sole bool) returns diag.Fix
 	return diag.Fix.judged(diag.FixKind.ending, edits: endingEdits(ms, p: p, fn: fn, at: at, name: name, call: call, label: label, value: value), rule: diag.FixRule.oneEnding, holds: sole)
 end 'endingFix'
 
@@ -1381,7 +1377,7 @@ end 'discardResultFix'
 
 // discardSite is the site of call, whose result the statement s, which the expression value ends, takes none of
 // (ast.DiscardSite), with where s begins, the lines it stands on and whether nothing but blanks shares them.
-export function discardSite(t ast.Tree, statement ast.NodeID, value ast.NodeID, call ast.NodeID, callee ast.FuncID, door ast.DiscardDoor, offset diag.U32, consumes subject String, firstLocal Count, acts bool) returns ast.DiscardSite
+function discardSite(t ast.Tree, statement ast.NodeID, value ast.NodeID, call ast.NodeID, callee ast.FuncID, door ast.DiscardDoor, offset diag.U32, consumes subject String, firstLocal Count, acts bool) returns ast.DiscardSite
 	let lines = StatementLines.of(t, statement: statement, value: value)
 	return ast.DiscardSite.make(statement, call: call, callee: callee, door: door, offset: offset, subject: subject, start: lines.begin, linesBegin: lines.linesBegin, linesUntil: lines.linesUntil, alone: lines.alone, firstLocal: firstLocal, acts: acts)
 end 'discardSite'
@@ -1496,7 +1492,7 @@ end 'serviceHeaderEdit'
 // boundFix gives the type parameter named param the bound in the where clause of the function or the type declared at decl,
 // a type parameter of its own or, for a function, of the type it is a method of: what "add the bound 'where T implements
 // Copyable'" asks for.
-export function boundFix(t ast.Tree, decl ast.NodeID, param String, bound String) returns diag.Fix
+function boundFix(t ast.Tree, decl ast.NodeID, param String, bound String) returns diag.Fix
 	if decl == 0 or not (t.kindOf(decl) == ast.NodeKind.funcDecl or t.kindOf(decl) == ast.NodeKind.typeDecl or t.kindOf(decl) == ast.NodeKind.unionDecl) 'noHeader'
 		return diag.Fix.none()
 	end 'noHeader'
@@ -1541,7 +1537,7 @@ end 'moreBoundsEdit'
 // requiresServiceFix declares the interface iface as requiring service, at the end of the first line of its declaration,
 // after its extends and where clauses, in the module of the program that declares it: what E3221 names for a holder that
 // calls through it. An interface of the library or the runtime is not the program's to change.
-export function requiresServiceFix(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns diag.Fix
+function requiresServiceFix(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns diag.Fix
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface))
 	if not entry.hasDecl or entry.requiresService then return diag.Fix.none()
 	let m = ast.modIndex(entry.decl.module)

@@ -57,10 +57,6 @@ type Field
 	var typ as String
 	var init as Option with String
 	var gap as bool
-	// slot names the counter of a field declared `Slot[Name]`: the arena gives each node that has the field the next
-	// number of that counter, so a table a phase fills in for those nodes is a slice the counter sizes. The field is a
-	// uint32.
-	var slot as Option with String
 	var line as Count
 	// elems are the labelled elements that assign the field, which say what it is made of: a name, a label or a
 	// choice of literals.
@@ -68,7 +64,7 @@ type Field
 	var conversion as Option with Conversion
 
 	static function make(consumes name String, consumes typ String, consumes init Option with String, consumes conversion Option with Conversion, gap bool, line Count) returns Field
-		return Field{name: name, typ: typ, init: init, gap: gap, slot: Option.none, line: line, elems: Ids.create(0), conversion: conversion}
+		return Field{name: name, typ: typ, init: init, gap: gap, line: line, elems: Ids.create(0), conversion: conversion}
 	end 'make'
 
 	// declared is the field the @ast block's line d declares.
@@ -115,8 +111,6 @@ type Model
 	var nodeByName as IdsByName
 	var astByName as IdsByName
 	var leftRec as Flags
-	// slots are the counters of the slot fields, in the order the nodes first have them.
-	var slots as StringArray
 	// fields holds the fields of every node and set base, which name them by their index.
 	var fields as Fields
 	// plans are where each record's fields are, by its node.
@@ -124,7 +118,7 @@ type Model
 
 	static function make(consumes g Grammar) returns Model
 		let rules = g.rules.count()
-		return Model{g: g, ruleByName: IdsByName.create(), kind: RuleKinds.create(rules), tokenByName: IdsByName.create(), punctuation: IdsByName.create(), keywords: StringArray.create(0), ruleSets: RuleSets.create(0), setOfRule: MaybeIds.filled(rules, value: Option.none), nodes: Nodes.create(0), nodeOfRule: MaybeIds.filled(rules, value: Option.none), nodeByName: IdsByName.create(), astByName: IdsByName.create(), leftRec: Flags.create(rules), slots: StringArray.create(0), fields: Fields.create(0), plans: Plans.create(0)}
+		return Model{g: g, ruleByName: IdsByName.create(), kind: RuleKinds.create(rules), tokenByName: IdsByName.create(), punctuation: IdsByName.create(), keywords: StringArray.create(0), ruleSets: RuleSets.create(0), setOfRule: MaybeIds.filled(rules, value: Option.none), nodes: Nodes.create(0), nodeOfRule: MaybeIds.filled(rules, value: Option.none), nodeByName: IdsByName.create(), astByName: IdsByName.create(), leftRec: Flags.create(rules), fields: Fields.create(0), plans: Plans.create(0)}
 	end 'make'
 
 	function ruleKind(r Count) returns RuleKind
@@ -203,37 +197,9 @@ function buildModel(consumes g Grammar) returns Model throws Problem
 	try buildSets(m)
 	try buildNodes(m)
 	try checkAstBlocks(m)
-	try collectSlots(m)
 	try classifyNodes(m)
 	return m
 end 'buildModel'
-
-// A field says it holds a slot in its type: Slot[Counter].
-let slotTypePrefix = "Slot["
-
-let slotTypeSuffix = "]"
-
-let slotType = "uint32"
-
-// collectSlots turns each field declared `Slot[Counter]` into a uint32 that the arena numbers from that counter.
-function collectSlots(mutates m Model) throws Problem
-	var taken = Ids.create(0)
-	for s in m.ruleSets 'sets'
-		taken.append(s.base.clone())
-	end 'sets'
-	for n in m.nodes 'nodes'
-		taken.append(n.fields.clone())
-	end 'nodes'
-	for f in taken 'fields'
-		let field = m.field(f)
-		let counter = try field.typ.cutPrefix(slotTypePrefix) otherwise continue 'fields'
-		if not counter.endsWith(slotTypeSuffix) or counter == slotTypeSuffix then throw Problem.slotShape(field.line, field: field.name.clone(), typ: field.typ.clone())
-		let name = try counter.cutSuffix(slotTypeSuffix).clone() otherwise panic("grammargen: a slot that does not end with its suffix")
-		if not m.slots.contains(name) then m.slots.push(name.clone())
-		(try m.fields.get(f) otherwise panic("grammargen: no field {f}")).slot = Option.some(name)
-		(try m.fields.get(f) otherwise panic("grammargen: no field {f}")).typ = slotType
-	end 'fields'
-end 'collectSlots'
 
 // elemsUnder are the elements of the alternatives and of the groups inside them, each before those of its group.
 function elemsUnder(g Grammar, alts Ids) returns Ids

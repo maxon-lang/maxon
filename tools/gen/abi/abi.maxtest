@@ -21,9 +21,12 @@ function smallTable() returns String
 	return "{smallConsts}{smallArm64}{smallEntry}{smallImports}"
 end 'smallTable'
 
+// smallHelperRows ask the IR for the number of the record's kind of box and the target for SIGKILL's number on macOS.
+let smallHelperRows = "maxon-bin/ir/layout_gen.maxon\trecordBoxKind\nmaxon-bin/target/layout_gen.maxon\tmacosSigkill\n"
+
 // generated is every output of a table's text, against the small systems.
 function generated(src String) returns output.Outputs throws AbiError
-	return try generate(src, systems: smallSystems())
+	return try generate(src, systems: smallSystems(), helpers: fixture.helpers(smallHelperRows))
 end 'generated'
 
 // tableProblem is the refusal of a table's text, which a test expects refused.
@@ -55,15 +58,15 @@ test 'a small table generates each file of layouts and the imports'
 	Expect.contains(runtimeCode, needle: "let entryStateOffset = 0 as Count\n", message: "a field of one place")
 	Expect.contains(runtimeCode, needle: "#if arch(arm64)\n\t// linuxSysRead is read(fd, buffer, count).\n\tlet linuxSysRead = 63 as Count\n\n\t// linuxSysMkdirat is mkdirat(directory fd, path, mode).\n\tlet linuxSysMkdirat = 34 as Count\n#else\n\t// linuxSysRead is read(fd, buffer, count).\n\tlet linuxSysRead = 0 as Count\n\n\t// linuxSysRename is rename(old, new).\n\tlet linuxSysRename = 82 as Count\n#endif\n", message: "the rows arm64 differs in")
 	let irCode = fixture.outputCode(outs, path: irOutput)
-	Expect.contains(irCode, needle: "export let boxOffset = 16 as Count\n", message: "a row in words")
+	Expect.contains(irCode, needle: "let boxOffset = 16 as Count\n", message: "a row in words")
 	let astCode = fixture.outputCode(outs, path: astOutput)
-	Expect.contains(astCode, needle: "export let boxOffset = 16 as Count\n", message: "a row of the ast's")
+	Expect.contains(astCode, needle: "let boxOffset = 16 as Count\n", message: "a row of the ast's")
 	if astCode.contains("wordBytes") then panic("a row the ast does not name is in its file")
 	let backendCode = fixture.outputCode(outs, path: backendOutput)
-	Expect.contains(backendCode, needle: "export let boxOffset = 16\n", message: "a displacement")
-	Expect.contains(backendCode, needle: "// arm64LinuxSysRead is read(fd, buffer, count), on arm64.\nexport let arm64LinuxSysRead = 63\n", message: "a row's arm64 value")
+	Expect.contains(backendCode, needle: "let boxOffset = 16\n", message: "a displacement")
+	Expect.contains(backendCode, needle: "// arm64LinuxSysRead is read(fd, buffer, count), on arm64.\nlet arm64LinuxSysRead = 63\n", message: "a row's arm64 value")
 	let importsCode = fixture.outputCode(outs, path: importsOutput)
-	Expect.contains(importsCode, needle: "export enum HostImport\n\twrite\n\topen\n\twriteFile\nend 'HostImport'\n", message: "a case for each import row, in the table's order")
+	Expect.contains(importsCode, needle: "enum HostImport\n\twrite\n\topen\n\twriteFile\nend 'HostImport'\n", message: "a case for each import row, in the table's order")
 	Expect.contains(importsCode, needle: "\t\twriteFile gives TargetSystem.windows\n\t\twrite or\n\t\topen gives TargetSystem.macos\n", message: "each case's system")
 	Expect.contains(importsCode, needle: "\t\twrite gives \"write\"\n\t\topen gives \"open\"\n\t\twriteFile gives \"WriteFile\"\n", message: "each case's C name")
 	Expect.contains(importsCode, needle: "\tif host == HostImport.open then return Option.some(2 as Count)\n\treturn Option.none\n", message: "a variadic import's fixed words, and none for the rest")
@@ -76,7 +79,7 @@ end 'a small table generates each file of layouts and the imports'
 test 'a row of the target is in the target layout alone'
 	let src = "{smallTable()}const\tpageBytes\t4096\tplain\ttarget\t-\tthe size of a page.\n"
 	let outs = accepted(src, what: "the table with a target row")
-	Expect.contains(fixture.outputCode(outs, path: targetOutput), needle: "// pageBytes is the size of a page.\nexport let pageBytes = 4096\n", message: "a target row")
+	Expect.contains(fixture.outputCode(outs, path: targetOutput), needle: "// pageBytes is the size of a page.\nlet pageBytes = 4096\n", message: "a target row")
 	if fixture.outputCode(outs, path: backendOutput).contains("pageBytes") then panic("a row of the target alone is in the backend's file")
 	Expect.contains(tableProblem("{smallTable()}const\tpageBytes\t4096\tplain\ttarget\t16384\tthe size of a page.\n"), needle: "the target's layout", message: "an arm64 value of a target row")
 end 'a row of the target is in the target layout alone'
@@ -137,7 +140,7 @@ end 'destinationOutputs'
 test 'a row a debugger reads is a figure of every sidecar under its name, in bytes'
 	let outs = destinationOutputs(debuggerRows, destination: contractOutput, runtimeLine: "let greenIdOffset = 24 as Count\n")
 	let contract = fixture.outputCode(outs, path: contractOutput)
-	Expect.contains(contract, needle: "\n// GreenIdOffsetFigureName names the figure of greenIdOffset, which is where it holds its id.\nexport let GreenIdOffsetFigureName = \"greenIdOffset\"\n", message: "the name of a figure")
+	Expect.contains(contract, needle: "\n// GreenIdOffsetFigureName names the figure of greenIdOffset, which is where it holds its id.\nlet GreenIdOffsetFigureName = \"greenIdOffset\"\n", message: "the name of a figure")
 	Expect.contains(contract, needle: "\tfigures.push(MxdbgContractFigure.make(GreenIdOffsetFigureName.clone(), figure: 24))\n\tfigures.push(MxdbgContractFigure.make(GreenHeldFigureName.clone(), figure: 1))\n\treturn figures\n", message: "each figure in bytes, in the table's order")
 	if fixture.outputCode(outs, path: runtimeOutput).contains("greenHeld") then panic("a row of the debugger's alone is in the runtime's file")
 end 'a row a debugger reads is a figure of every sidecar under its name, in bytes'
@@ -176,7 +179,10 @@ test 'an uncatchable signal has that flag alone, and its number is generated as 
 	Expect.contains(runtimeCode, needle: "// macosSigemt is SIGEMT's number on macOS: emulate instruction executed.\nlet macosSigemt = 7 as Count\n", message: "a signal of macOS alone")
 	if runtimeCode.contains("linuxSigemt") then panic("a signal Linux lacks has a number on Linux")
 	Expect.contains(runtimeCode, needle: "let macosLastSignal = 9 as Count\n", message: "the highest number of a system's signals")
-	Expect.contains(fixture.outputCode(outs, path: targetOutput), needle: "export let macosSigkill = 9\n", message: "the target's number of a signal")
+	let targetCode = fixture.outputCode(outs, path: targetOutput)
+	Expect.contains(targetCode, needle: "let macosSigkill = 9\n", message: "the target's number of a signal its table of helpers asks for")
+	if targetCode.contains("linuxSigkill") or targetCode.contains("macosSigemt") then panic("the target has the number of a signal its table of helpers does not ask for")
+	if targetCode.contains("signalUncatchableFlag") then panic("the target has the bit of a flag its table of helpers does not ask for")
 	Expect.contains(tableProblem("{smallTable()}signal\tSIGKILL\t9\t9\tuncatchable notify\tkill\n"), needle: ":12: signal SIGKILL is uncatchable and has another flag", message: "an uncatchable signal with another flag")
 	Expect.equal(tableProblem("{smallTable()}const\tlinuxSigkill\t9\tplain\truntime\t-\tSIGKILL.\nsignal\tSIGKILL\t9\t9\tuncatchable\tkill\n"), expected: "maxon-bin/backend/abi.tsv: a row declares linuxSigkill, which the signal rows make: delete the row")
 end 'an uncatchable signal has that flag alone, and its number is generated as every signal row has its own'
@@ -211,11 +217,11 @@ test 'a kind of violation is numbered by its place, and its tail and the accesse
 	if runtimeCode.contains("AccessKind") then panic("the runtime's file names the accesses, which the door is given")
 	Expect.contains(runtimeCode, needle: "\n// provenAccessViolationName names an access past the end.\nlet provenAccessViolationName = \"proven access out of range\"\n", message: "the name of a kind")
 	Expect.contains(runtimeCode, needle: "\n// provenAccessViolationTail ends the detail of a report of an access past the end.\nlet provenAccessViolationTail = \": the proof is wrong\"\n", message: "the runtime's tail of a kind")
-	Expect.contains(irCode, needle: "export let leakViolation = 0 as Count\n", message: "the number of the first kind")
-	Expect.contains(irCode, needle: "export let provenAccessViolation = 1 as Count\n", message: "the number of the second kind")
-	Expect.contains(irCode, needle: "export let provenAccessViolationTail = \": the proof is wrong\"\n", message: "the IR's tail of a kind")
-	Expect.contains(irCode, needle: "export enum AccessKind\n\t// pop is the move of the last element.\n\tpop\nend 'AccessKind'\n", message: "a case of each access")
-	Expect.contains(irCode, needle: "export function accessName(kind AccessKind) returns String\n\treturn match kind 'kind'\n\t\tpop gives \"a pop\"\n\tend 'kind'\n", message: "the name of each access")
+	Expect.contains(irCode, needle: "let leakViolation = 0 as Count\n", message: "the number of the first kind")
+	Expect.contains(irCode, needle: "let provenAccessViolation = 1 as Count\n", message: "the number of the second kind")
+	Expect.contains(irCode, needle: "let provenAccessViolationTail = \": the proof is wrong\"\n", message: "the IR's tail of a kind")
+	Expect.contains(irCode, needle: "enum AccessKind\n\t// pop is the move of the last element.\n\tpop\nend 'AccessKind'\n", message: "a case of each access")
+	Expect.contains(irCode, needle: "function accessName(kind AccessKind) returns String\n\treturn match kind 'kind'\n\t\tpop gives \"a pop\"\n\tend 'kind'\n", message: "the name of each access")
 	Expect.contains(tableProblem("{src}access\tleak\tleaking\tx.\n"), needle: ":15: leak is declared twice", message: "an access of a kind's name")
 	Expect.contains(tableProblem("{smallTable()}violation\tleak\tleak\ta value.\n"), needle: ":12: a violation row has 5 tab-separated columns, found 4", message: "a kind without its tail")
 end 'a kind of violation is numbered by its place, and its tail and the accesses a report names go to the runtime and the IR'
@@ -224,7 +230,7 @@ test 'a piece of the text of a report detail is written to the runtime and the I
 	let src = "{smallTable()}detail\tindexText\t at index \tbefore the index.\n"
 	let outs = accepted(src, what: "the table of a detail row")
 	Expect.contains(fixture.outputCode(outs, path: runtimeOutput), needle: "\n// indexText is before the index.\nlet indexText = \" at index \"\n", message: "the runtime's piece")
-	Expect.contains(fixture.outputCode(outs, path: irOutput), needle: "\n// indexText is before the index.\nexport let indexText = \" at index \"\n", message: "the IR's piece")
+	Expect.contains(fixture.outputCode(outs, path: irOutput), needle: "\n// indexText is before the index.\nlet indexText = \" at index \"\n", message: "the IR's piece")
 	Expect.contains(tableProblem("{src}detail\tindexText\tx\tx.\n"), needle: ":13: indexText is declared twice", message: "a piece's name twice")
 	Expect.contains(tableProblem("{smallTable()}detail\tindexText\t at index \n"), needle: ":12: a detail row has 4 tab-separated columns, found 3", message: "a piece without its doc")
 end 'a piece of the text of a report detail is written to the runtime and the IR alike'
@@ -256,8 +262,8 @@ test 'an environment variable and its words are lets of the files its row names,
 	Expect.contains(runtimeCode, needle: "\n// hashTierVariable is the tier of the seeded hash.\nlet hashTierVariable = \"MAXON_HASH_TIER\"\n", message: "the runtime's variable")
 	Expect.contains(runtimeCode, needle: "\n// hashTierRefusalPrefix starts the refusal of a value of MAXON_HASH_TIER that the program cannot take: the variable's name and =.\nlet hashTierRefusalPrefix = \"MAXON_HASH_TIER=\"\n", message: "the refusal's prefix, made from the row")
 	Expect.contains(runtimeCode, needle: "\n// hashTierAesName is the tier that runs the AES rounds.\nlet hashTierAesName = \"aes\"\n", message: "the runtime's word")
-	Expect.contains(irCode, needle: "\n// hashTierVariable is the tier of the seeded hash.\nexport let hashTierVariable = \"MAXON_HASH_TIER\"\n", message: "the compiler's variable")
-	Expect.contains(irCode, needle: "\n// hashTierAesName is the tier that runs the AES rounds.\nexport let hashTierAesName = \"aes\"\n", message: "the compiler's word")
+	Expect.contains(irCode, needle: "\n// hashTierVariable is the tier of the seeded hash.\nlet hashTierVariable = \"MAXON_HASH_TIER\"\n", message: "the compiler's variable")
+	Expect.contains(irCode, needle: "\n// hashTierAesName is the tier that runs the AES rounds.\nlet hashTierAesName = \"aes\"\n", message: "the compiler's word")
 	if irCode.contains("werVariable") or irCode.contains("switchOn") then panic("a variable or a word of the runtime's alone is in the IR's file")
 	if irCode.contains("RefusalPrefix") then panic("the IR's file has a refusal prefix, which only the runtime writes")
 end 'an environment variable and its words are lets of the files its row names, and the runtime has its refusal prefix'
@@ -277,10 +283,10 @@ let kindRows = "const\tfrozenCountOffset\t0\twords\truntime\t-\twhere it holds h
 
 test 'a kind of box is numbered by its place, a place no kind holds counts, and the runtime has the count offset of a counted kind'
 	let (runtimeCode, irCode) = acceptedRuntimeAndIr("{smallTable()}{kindRows}", what: "the table of the kind rows")
-	Expect.contains(irCode, needle: "\n// recordBoxKind is a record's box.\nexport let recordBoxKind = 0 as Count\n", message: "the first kind")
-	Expect.contains(irCode, needle: "export let frozenValueBoxKind = 2 as Count\n", message: "a kind after a place no kind holds")
+	Expect.contains(irCode, needle: "\n// recordBoxKind is a record's box.\nlet recordBoxKind = 0 as Count\n", message: "the first kind")
+	if irCode.contains("frozenValueBoxKind") then panic("the IR has the number of a kind its table of helpers does not ask for")
 	if irCode.contains("unusedOne") then panic("a place no kind holds is named")
-	Expect.contains(irCode, needle: "export function boxKindName(kind Count) returns String\n\treturn match kind 'kind'\n\t\t0 gives \"record\"\n\t\t2 gives \"frozen value\"\n\t\tdefault gives panic(\"ir: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindName'\n", message: "the name of each kind")
+	Expect.contains(irCode, needle: "function boxKindName(kind Count) returns String\n\treturn match kind 'kind'\n\t\t0 gives \"record\"\n\t\t2 gives \"frozen value\"\n\t\tdefault gives panic(\"ir: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindName'\n", message: "the name of each kind")
 	Expect.contains(runtimeCode, needle: "let frozenValueBoxKind = 2 as Count\n", message: "the runtime's number of a kind")
 	Expect.contains(runtimeCode, needle: "function boxKindName(kind Count) returns String\n", message: "the runtime's name of a kind")
 	Expect.contains(runtimeCode, needle: "function boxKindCounted(kind Count) returns bool\n\treturn match kind 'kind'\n\t\t2 gives true\n\t\t0 gives false\n\t\tdefault gives panic(\"runtime: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindCounted'\n", message: "which kinds hold a count")

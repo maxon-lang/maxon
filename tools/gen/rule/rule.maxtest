@@ -54,8 +54,10 @@ test 'each rule is refused at its rule'
 	expectRefused("(bin.add x y) => (bin.sub h (bin.add h:(bin.mul x y) y))", says: "h is no variable of the pattern, nor a register the result binds before it", t: t)
 	expectRefused("(jump [b]) => x", says: "a generic rule rewrites an instruction, and jump is a terminator", t: t)
 	expectRefused("(bin.add X y) => y", says: "X is no variable", t: t)
-	expectRefused("(bin.add x y) => x\n(bin.add x (const [0])) => x", says: "can never fire: the rule at line 1, (bin.add x y) => x, matches everything it matches", t: t)
-	expectRefused("(bin x y) => x\n(bin.mul.checked x y [f]) => y", says: "can never fire: the rule at line 1", t: t)
+	expectRefused("(bin.add x _) => x\n(bin.add x (const [0])) => x", says: "can never fire: the rule at line 1, (bin.add x _) => x, matches everything it matches", t: t)
+	expectRefused("(bin x _) => x\n(bin.mul.checked _ y [_]) => y", says: "can never fire: the rule at line 1", t: t)
+	expectRefused("(bin.add x y) => x", says: "y is bound and neither the condition nor a result reads it: write _ in its place", t: t)
+	expectRefused("(bin.add x (const [c])) => x", says: "c is bound and neither the condition nor a result reads it: write _ in its place", t: t)
 	expectRefused("(bin.add x (const [0])) => x\n(bin.add (const [0]) y) => y", says: "can never fire: the rule at line 1", t: t)
 end 'each rule is refused at its rule'
 
@@ -72,7 +74,7 @@ test 'a byte that prints as no character is named by its code point'
 end 'a byte that prints as no character is named by its code point'
 
 test 'a condition, a literal or a variable named twice narrows what an earlier rule matches'
-	let rules = "(bin.add x (const [c])) && c == 0 => x\n(bin.add x x) => x\n(bin.add x (const [1])) => x\n(bin.add.checked x (const [2]) [f]) => (neg x [f])\nd:(bin.or x (const [0])) => d\n(bin.add x y)\n  => y\n"
+	let rules = "(bin.add x (const [c])) && c == 0 => x\n(bin.add x x) => x\n(bin.add x (const [1])) => x\n(bin.add.checked x (const [2]) [f]) => (neg x [f])\nd:(bin.or _ (const [0])) => d\n(bin.add _ y)\n  => y\n"
 	_ = try generateGeneric("test.rules", src: rules, tables: tables()) otherwise (problem) 'refused'
 		panic("refused with {output.quoted(problem.text())}")
 	end 'refused'
@@ -105,8 +107,8 @@ test 'instruction selection rules are checked against the instruction set'
 	_ = try generateMachine("x64.rules", src: all, m: m, tables: t) otherwise (problem) 'refused'
 		panic("refused with {output.quoted(problem.text())}")
 	end 'refused'
-	let cases = [selectionRules(Option.some("Bin"), t: t), "(bin.add x y) => (AddRegRegReg x y)\n{all}", "(bin.add x y) => (AddRegReg x)\n{all}", "(bin.add x y) => (AddRegReg x z)\n{all}", "(bin.add x y) => (AddRegReg.wide x y)\n{all}", "(cmp x y) => (CmpRegReg x y) (SetccRax [MCond.equal])\n{all}", "(bin x y) => (MovRegReg x y)\n{all}", "d:(bin x y) => (AddRegReg x y)\n{all}", "(bin x y) => (CmpRegReg x y)\n{all}", "(bin rax y) => (AddRegReg rax y)\n{all}", "(bin x y) => (helper) (Ud2)\n{all}", all.replaceFirst("(loadRaw a)", with: "(loadRaw.16 a)")]
-	let says = ["x64.rules: no rule matches every bin", "there is no x64 form or choice AddRegRegReg", "AddRegReg takes 2 operands (dest src), and the rule gives it 1", "AddRegReg's src reads z, which nothing defines before it", "an x64 form has no binding and no suffixes", "there is no x64 form or choice SetccRax", "MovRegReg's dest defines x, a register of the pattern", "no form defines d, the result", "bin gives a register, and no form defines one", "rax is a register or a name of the selector's", "a helper is the only result of its rule", "no rule matches every loadRaw.32"]
+	let cases = [selectionRules(Option.some("Bin"), t: t), "(bin.add x y) => (AddRegRegReg x y)\n{all}", "(bin.add x y) => (AddRegReg x)\n{all}", "(bin.add x y) => (AddRegReg x z)\n{all}", "(bin.add x y) => (AddRegReg.wide x y)\n{all}", "(cmp x y) => (CmpRegReg x y) (SetccRax [MCond.equal])\n{all}", "(bin x y) => (MovRegReg x y)\n{all}", "d:(bin x y) => (AddRegReg x y)\n{all}", "(bin x y) => (CmpRegReg x y)\n{all}", "(bin rax y) => (AddRegReg rax y)\n{all}", "(bin x y) => (helper) (Ud2)\n{all}", all.replaceFirst("(loadRaw a)", with: "(loadRaw.16 a)"), "d:(bin x y) && fitsImm32(d) => (MovRegReg d x) (AddRegReg d y)\n{all}"]
+	let says = ["x64.rules: no rule matches every bin", "there is no x64 form or choice AddRegRegReg", "AddRegReg takes 2 operands (dest src), and the rule gives it 1", "AddRegReg's src reads z, which nothing defines before it", "an x64 form has no binding and no suffixes", "there is no x64 form or choice SetccRax", "MovRegReg's dest defines x, a register of the pattern", "no form defines d, the result", "bin gives a register, and no form defines one", "rax is a register or a name of the selector's", "a helper is the only result of its rule", "no rule matches every loadRaw.32", "the condition reads d, the result, which no form has defined yet"]
 	for (i, rules) in cases.enumerated() 'cases'
 		let want = try says.get(i) otherwise panic("no message for case {i}")
 		let got = machineProblem(rules, t: t, m: m)
@@ -157,7 +159,7 @@ test 'a constant or a function of target fits where the backend names it qualifi
 			panic("{problem.text()}")
 		end 'refused'
 	end 'backend'
-	for line in StringArray from ["export typealias RegNum = int(0 to 63)", "export let slotsOffset = 5248", "export let first = 32 as RegNum", "export function numberOf(r Count) returns RegNum"] 'target'
+	for line in StringArray from ["typealias RegNum = int(0 to 63)", "let slotsOffset = 5248", "let first = 32 as RegNum", "function numberOf(r Count) returns RegNum"] 'target'
 		try readLine(s, line: line, qualifier: "target.") otherwise (problem) 'refused'
 			panic("{problem.text()}")
 		end 'refused'

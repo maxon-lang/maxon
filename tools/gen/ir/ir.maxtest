@@ -32,38 +32,43 @@ function guard(over String, bounded bool) returns String
 	return "enum\tGK\tG\tGK is a range.\ncase\tGK\tAtLeast\tatleast\trange bound signed greater equal\ninstr\tZg\t-\t-\tcases K {over}\t{template}\tZg.\noperand\tZg\tK\tenum\tsub\t-\tGK\t-\t-\noperand\tZg\tS\treg\ta\t-\t-\t-\t-\noperand\tZg\tF\tfail\tc\t-\t-\t-\t-\n{bound}"
 end 'guard'
 
+// smallHelperRows ask for the bit of the effect Fails and the effects of each operation.
+let smallHelperRows = "maxon-bin/ir/ir_gen.maxon\teffectFails\nmaxon-bin/ir/ir_gen.maxon\topEffects\n"
+
 // tableProblem is the refusal of a table's text, which a test expects refused.
 function tableProblem(src String) returns String
-	_ = try generate(src) otherwise (error) 'refused'
+	_ = try generate(src, helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	panic("the table was accepted, where a test expects a refusal")
 end 'tableProblem'
 
 test 'a small table generates the records, the accessors, the printer and the evaluators'
-	let outs = try generate(smallTable()) otherwise panic("a good table was refused: {tableProblem(smallTable())}")
+	let outs = try generate(smallTable(), helpers: fixture.helpers(smallHelperRows)) otherwise panic("a good table was refused: {tableProblem(smallTable())}")
 	let code = fixture.outputCode(outs, path: maxonFile)
-	Expect.contains(code, needle: "export enum Opcode\n\topNone\n\topConst\n\topBin\n\topCmp\n\topLoadRaw\n\topNot\n\topCall\nend 'Opcode'\n")
-	Expect.contains(code, needle: "// RawWidth is how many bits\n// a LoadRaw moves.\nexport enum RawWidth\n")
-	Expect.contains(code, needle: "// flagChecked is on a Bin that may fail.\nexport let flagChecked = 2 as Byte\n")
-	Expect.contains(code, needle: "export let effectFails = 64 as Count\n")
-	Expect.contains(code, needle: "export function binLeft(x Instr) returns Reg\n\tif x.op != Opcode.opBin then wrongInstr(\"binLeft\", found: x.op)\n\treturn x.a\nend 'binLeft'\n")
-	Expect.contains(code, needle: "export function binFail(x Instr) returns Option with BlockID\n")
-	Expect.contains(code, needle: "// Jump goes to Target. Its edges pass no arguments; newJumpWith takes them.\nexport function newJump(target BlockID) returns Term\n")
-	Expect.contains(code, needle: "export function newJumpWith(target BlockID, argsStart Index, argsCount Index) returns Term\n")
+	Expect.contains(code, needle: "enum Opcode\n\topNone\n\topConst\n\topBin\n\topCmp\n\topLoadRaw\n\topNot\n\topCall\nend 'Opcode'\n")
+	Expect.contains(code, needle: "// RawWidth is how many bits\n// a LoadRaw moves.\nenum RawWidth\n")
+	Expect.contains(code, needle: "// flagChecked is on a Bin that may fail.\nlet flagChecked = 2 as Byte\n")
+	Expect.contains(code, needle: "let effectFails = 64 as Count\n")
+	Expect.contains(code, needle: "function opEffects(op Opcode) returns Count\n")
+	if code.contains("effectReads") or code.contains("termEffects") then panic("a helper no row asks for is written")
+	Expect.contains(code, needle: "function binLeft(x Instr) returns Reg\n\tif x.op != Opcode.opBin then wrongInstr(\"binLeft\", found: x.op)\n\treturn x.a\nend 'binLeft'\n")
+	Expect.contains(code, needle: "function binFail(x Instr) returns Option with BlockID\n")
+	Expect.contains(code, needle: "// Jump goes to Target. Its edges pass no arguments; newJumpWith takes them.\nfunction newJump(target BlockID) returns Term\n")
+	Expect.contains(code, needle: "function newJumpWith(target BlockID, argsStart Index, argsCount Index) returns Term\n")
 	Expect.contains(code, needle: "\t\tif binUnsigned(x) then text = \"\{text\}.u\"\n")
 	Expect.contains(code, needle: "\tnames.push(\"add\")\n\tnames.push(\"add.u\")\n\tnames.push(\"call\")\n\tnames.push(\"cmp\")\n\tnames.push(\"cmp.eq\")\n")
 	let eval = fixture.outputCode(outs, path: evalFile)
-	Expect.contains(eval, needle: "export function evalBin(op BinOp, a Word, b Word, unsigned bool, checked bool, sets value Word) returns Outcome\n")
-	Expect.contains(eval, needle: "export function evalCmp(op CmpOp, a Word, b Word, unsigned bool) returns bool\n")
+	Expect.contains(eval, needle: "function evalBin(op BinOp, a Word, b Word, unsigned bool, checked bool, sets value Word) returns Outcome\n")
+	Expect.contains(eval, needle: "function evalCmp(op CmpOp, a Word, b Word, unsigned bool) returns bool\n")
 	Expect.contains(eval, needle: "\t\t\tcmpEq gives x == y\n")
-	Expect.contains(eval, needle: "export function evalNot(a Word) returns Word\n\treturn notWord(a)\nend 'evalNot'\n")
+	Expect.contains(eval, needle: "function evalNot(a Word) returns Word\n\treturn notWord(a)\nend 'evalNot'\n")
 end 'a small table generates the records, the accessors, the printer and the evaluators'
 
 test 'a frame box spans one box, or the boxes that the words its count field holds fill'
 	let boxes = "instr\tZb\tvalue\tWrites\tnone\tzb in frame box \{Box\}\tZb is a box.\noperand\tZb\tBox\tframeBox\timm\t-\t-\t-\t-\ninstr\tZa\tvalue\t-\tnone\tza \{Words\} in frame box \{Box\}\tZa is an area.\noperand\tZa\tWords\tint\tc\t-\t-\t-\t-\noperand\tZa\tBox\tframeBox\timm\tc\t-\t-\t-\n"
 	let table = "{smallTable()}{boxes}"
-	let outs = try generate(table) otherwise panic("a good table was refused: {tableProblem(table)}")
+	let outs = try generate(table, helpers: fixture.helpers(smallHelperRows)) otherwise panic("a good table was refused: {tableProblem(table)}")
 	let code = fixture.outputCode(outs, path: maxonFile)
 	Expect.contains(code, needle: "\tif x.op == Opcode.opZb 'opZb'\n\t\tfirst = zbBox(x)\n\t\tcount = 1\n\t\treturn true\n\tend 'opZb'\n")
 	Expect.contains(code, needle: "\tif x.op == Opcode.opZa 'opZa'\n\t\tfirst = zaBox(x)\n\t\tcount = frameAreaBoxes(zaWords(x))\n\t\treturn true\n\tend 'opZa'\n")
@@ -75,9 +80,9 @@ test 'a dispatch of many operations is split by their ordinal'
 	for i in 0 upto 12 'more'
 		table = "{table}instr\tZz{i}\tvalue\t-\tnone\tzz{i}\tZz{i} is a test.\n"
 	end 'more'
-	let outs = try generate(table) otherwise panic("a good table was refused: {tableProblem(table)}")
+	let outs = try generate(table, helpers: fixture.helpers(smallHelperRows)) otherwise panic("a good table was refused: {tableProblem(table)}")
 	let code = fixture.outputCode(outs, path: maxonFile)
-	Expect.contains(code, needle: "export function instrDef(x Instr) returns Option with Reg\n\tif x.op.ordinal < 10 'below10'\n\t\tif x.op.ordinal < 5 'below5'\n")
+	Expect.contains(code, needle: "function instrDef(x Instr) returns Option with Reg\n\tif x.op.ordinal < 10 'below10'\n\t\tif x.op.ordinal < 5 'below5'\n")
 end 'a dispatch of many operations is split by their ordinal'
 
 test 'a row the table cannot read is refused at its line'
@@ -97,7 +102,7 @@ end 'a row the table cannot read is refused at its line'
 test 'a function of a case may take a constant argument'
 	let doubles = "enum\tFUnaryOp\tFUnary\tFUnaryOp is the operation of an FUnary.\ncase\tFUnaryOp\tRound\tround\tdouble roundOf mode M.nearest\ncase\tFUnaryOp\tSqrt\tsqrt\tdouble sqrtOf\ninstr\tFUnary\tvalue\t-\tcases Op doubles\tf\{Op\} \{Src\}\tFUnary is Op of a double.\noperand\tFUnary\tOp\tenum\tsub\t-\tFUnaryOp\t-\t-\noperand\tFUnary\tSrc\treg\ta\t-\t-\t-\t-\n"
 	let table = "{smallTable()}{doubles}"
-	let outs = try generate(table) otherwise panic("a good table was refused: {tableProblem(table)}")
+	let outs = try generate(table, helpers: fixture.helpers(smallHelperRows)) otherwise panic("a good table was refused: {tableProblem(table)}")
 	let eval = fixture.outputCode(outs, path: evalFile)
 	Expect.contains(eval, needle: "\t\tfUnaryRound gives roundOf(x, mode: M.nearest)\n")
 	Expect.contains(eval, needle: "\t\tfUnarySqrt gives sqrtOf(x)\n")
@@ -151,13 +156,13 @@ test 'what an operation computes is refused where it says nothing or contradicts
 	Expect.equal(tableProblem("{smallTable()}{guard("words", bounded: false)}"), expected: "maxon-bin/ir/ops.tsv:48: Zg.AtLeast compares to a bound, and its operation has no word Bound")
 	Expect.equal(tableProblem("{smallTable()}{guard("doubles f", bounded: true)}"), expected: "maxon-bin/ir/ops.tsv:48: Zg.AtLeast compares a word to a bound or to 0, and its operation computes over doubles")
 	let guarded = "{smallTable()}{guard("words", bounded: true)}"
-	let outs = try generate(guarded) otherwise panic("a good table was refused: {tableProblem(guarded)}")
+	let outs = try generate(guarded, helpers: fixture.helpers(smallHelperRows)) otherwise panic("a good table was refused: {tableProblem(guarded)}")
 	Expect.contains(fixture.outputCode(outs, path: evalFile), needle: "\t\tgAtLeast gives a >= bound\n")
 end 'what an operation computes is refused where it says nothing or contradicts its cases'
 
 test 'an enum of order and range cases tests each case as it computes'
 	let mixed = "enum\tMK\tM\tMK mixes orders and a range.\ncase\tMK\tLt\tlt\tholds less\ncase\tMK\tAtLeast\tatleast\trange bound signed greater equal\ninstr\tZm\tvalue\t-\tcases K words\tzm.\{K\}\{Unsigned\} \{A\}, \{B\}, \{Bound\}\tZm.\noperand\tZm\tK\tenum\tsub\t-\tMK\t-\t-\noperand\tZm\tA\treg\ta\t-\t-\t-\t-\noperand\tZm\tB\treg\tb\t-\t-\t-\t-\noperand\tZm\tUnsigned\tflag\tflags\t-\t-\tUnsigned\t\".u\"\noperand\tZm\tBound\tword\timm\t-\t-\t-\t-\n"
 	let table = "{smallTable()}{mixed}"
-	let outs = try generate(table) otherwise panic("a good table was refused: {tableProblem(table)}")
-	Expect.contains(fixture.outputCode(outs, path: evalFile), needle: "export function evalZm(k MK, a Word, b Word, bound Word, unsigned bool) returns bool\n\tif unsigned 'unsigned'\n\t\tlet x = bitsOfWord(a)\n\t\tlet y = bitsOfWord(b)\n\t\treturn match k 'k'\n\t\t\tmLt gives x < y\n\t\t\tmAtLeast gives a >= bound\n\t\tend 'k'\n\tend 'unsigned'\n\treturn match k 'k'\n\t\tmLt gives a < b\n\t\tmAtLeast gives a >= bound\n\tend 'k'\nend 'evalZm'\n")
+	let outs = try generate(table, helpers: fixture.helpers(smallHelperRows)) otherwise panic("a good table was refused: {tableProblem(table)}")
+	Expect.contains(fixture.outputCode(outs, path: evalFile), needle: "function evalZm(k MK, a Word, b Word, bound Word, unsigned bool) returns bool\n\tif unsigned 'unsigned'\n\t\tlet x = bitsOfWord(a)\n\t\tlet y = bitsOfWord(b)\n\t\treturn match k 'k'\n\t\t\tmLt gives x < y\n\t\t\tmAtLeast gives a >= bound\n\t\tend 'k'\n\tend 'unsigned'\n\treturn match k 'k'\n\t\tmLt gives a < b\n\t\tmAtLeast gives a >= bound\n\tend 'k'\nend 'evalZm'\n")
 end 'an enum of order and range cases tests each case as it computes'

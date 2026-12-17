@@ -29,7 +29,7 @@ let exportWord = "export"
 let typeWord = "type "
 
 // typePrefixes are what may come before `type` in a line that declares a type of the library.
-let typePrefixes = ["public ", "export "]
+let typePrefixes = ["public ", output.exportWord]
 
 // CheckError is a table of the built-in types that a check refuses.
 export union CheckError implements Error
@@ -43,6 +43,7 @@ export union CheckError implements Error
 	dropOfNoLibraryType(name String)
 	hostFailureOfNoEnum(name String)
 	hostFailureTwice(name String)
+	hostFailureUnnamedCase(name String, caseName String)
 
 	export function text() returns String
 		return match self 'error'
@@ -56,6 +57,7 @@ export union CheckError implements Error
 			dropOfNoLibraryType(name) gives "the native drop of {name} names no type of a library row"
 			hostFailureOfNoEnum(name) gives "the host failure of {name} names no enum row"
 			hostFailureTwice(name) gives "the host failure of {name} is named twice"
+			hostFailureUnnamedCase(name, caseName) gives "the case {caseName} of the host failure {name} has no constant, which its error word names: give its case row one"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -66,7 +68,7 @@ function listed(words StringArray) returns String
 end 'listed'
 
 // checkTypes refuses a table that a check refuses, the library's files being those of the repository at root.
-export function checkTypes(root String, t Types) throws CheckError
+function checkTypes(root String, t Types) throws CheckError
 	for a in t.aliases 'aliases'
 		let ty = try parseType(a.ty, aliases: t.aliases) otherwise (error) 'cell'
 			throw CheckError.typeCell(error)
@@ -92,12 +94,18 @@ export function checkTypes(root String, t Types) throws CheckError
 	for key in t.hostFailures 'hostFailures'
 		if not isEnumRow(t, key: key) then throw CheckError.hostFailureOfNoEnum(key.clone())
 		if named.contains(key) then throw CheckError.hostFailureTwice(key.clone())
+		for e in t.enums 'enums'
+			if e.key != key then continue 'enums'
+			for c in e.cases 'cases'
+				if not c.constant.isSome() then throw CheckError.hostFailureUnnamedCase(key.clone(), caseName: c.name.clone())
+			end 'cases'
+		end 'enums'
 		named.insert(key.clone())
 	end 'hostFailures'
 end 'checkTypes'
 
 // checkBoundSystems holds the systems each threadBound row names to the systems of the target table.
-export function checkBoundSystems(t Types, systems StringArray) throws CheckError
+function checkBoundSystems(t Types, systems StringArray) throws CheckError
 	for r in t.threadBounds 'threadBounds'
 		for system in r.systems 'systems'
 			if not systems.contains(system) then throw CheckError.boundOnNoSystem(r.name.clone(), system: system.clone())

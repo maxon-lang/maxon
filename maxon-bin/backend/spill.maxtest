@@ -171,14 +171,14 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 		if j < registers 'register'
 			args.push(v)
 		end 'register' else 'memory'
-			fn.emit(newSpill(v, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
+			fn.emit(newSlotMove(MKind.spill, reg: v, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
 		end 'memory'
 	end 'start'
 	let head = CountedEntry.enter(fn, target: header, args: args)
 	let i = head.counter
 	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: exit, other: body)
 	var current = head.accs.clone()
-	if shape.bracket then fn.emit(newSpill(bound, slot: boundSlot))
+	if shape.bracket then fn.emit(newSlotMove(MKind.spill, reg: bound, slot: boundSlot))
 	for j in 0 upto shape.accs 'update'
 		let next = nextAcc(j, accs: shape.accs)
 		let source = accRead(fn, current: current, j: next, registers: registers)
@@ -188,11 +188,11 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 		if j < registers 'register'
 			try current.set(j, value: sum) otherwise panic("current: index out of range")
 		end 'register' else 'memory'
-			fn.emit(newSpill(sum, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
+			fn.emit(newSlotMove(MKind.spill, reg: sum, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
 		end 'memory'
 	end 'update'
 	let step = mirAddImm(fn, left: i, imm: 1)
-	if shape.bracket then fn.emit(newRestore(bound, slot: boundSlot))
+	if shape.bracket then fn.emit(newSlotMove(MKind.restore, reg: bound, slot: boundSlot))
 	if shape.call or shape.coldUse 'branches'
 		var through = mirListFrom(MRegList from [step], rest: current, start: 0)
 		if shape.call and not shape.coldCall 'hotCall'
@@ -292,7 +292,7 @@ end 'accStartArgs'
 function accRead(mutates fn MirFunction, current MRegList, j Count, registers Count) returns MReg
 	if j < registers then return try current.get(j) otherwise panic("current: index out of range")
 	let v = mirGpr(fn)
-	fn.emit(newReload(v, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
+	fn.emit(newSlotMove(MKind.reload, reg: v, slot: try (j - registers) as SpillSlot otherwise panic("a slot below 0")))
 	return v
 end 'accRead'
 
@@ -616,19 +616,19 @@ function mirTwoSlots(symbol String, afterLoopFirst bool) returns MirFunction
 	let exit = 2 as MBlockID
 	fn.spillSlots = 2
 	let start = mirValue(fn, n: 1)
-	fn.emit(newSpill(start, slot: 0))
+	fn.emit(newSlotMove(MKind.spill, reg: start, slot: 0))
 	let zero = mirConst(fn, value: 0)
 	let enteredHeader = mirEnter(fn, target: header, args: MRegList from [zero])
 	let i = table.itemAt(enteredHeader, at: 0)
 	let param = mirGpr(fn)
-	fn.emit(newReload(param, slot: 0))
+	fn.emit(newSlotMove(MKind.reload, reg: param, slot: 0))
 	let next = mirAddImm(fn, left: param, imm: twoSlotsStep)
 	if afterLoopFirst 'afterFirst'
-		fn.emit(newSpill(next, slot: 1))
-		fn.emit(newSpill(next, slot: 0))
+		fn.emit(newSlotMove(MKind.spill, reg: next, slot: 1))
+		fn.emit(newSlotMove(MKind.spill, reg: next, slot: 0))
 	end 'afterFirst' else 'paramFirst'
-		fn.emit(newSpill(next, slot: 0))
-		fn.emit(newSpill(next, slot: 1))
+		fn.emit(newSlotMove(MKind.spill, reg: next, slot: 0))
+		fn.emit(newSlotMove(MKind.spill, reg: next, slot: 1))
 	end 'paramFirst'
 	let step = mirAddImm(fn, left: i, imm: 1)
 	mirCmpImm(fn, value: step, imm: spillIterations)
@@ -636,7 +636,7 @@ function mirTwoSlots(symbol String, afterLoopFirst bool) returns MirFunction
 	mirJump(fn, target: header, args: MRegList from [step])
 	_ = fn.startBlock()
 	let result = mirGpr(fn)
-	fn.emit(newReload(result, slot: 1))
+	fn.emit(newSlotMove(MKind.reload, reg: result, slot: 1))
 	mirReturnMasked(fn, value: result)
 	fn.endBlock()
 	return fn

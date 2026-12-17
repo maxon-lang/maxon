@@ -372,26 +372,34 @@ function boundSystemsTest(systems StringArray) returns String
 	return systemsTest(systems)
 end 'boundSystemsTest'
 
+// caseConstants are the constants of the indexes of cases that the table asks for.
+function caseConstants(cases Cases) returns String
+	var sb = ""
+	for (i, c) in cases.enumerated() 'cases'
+		match c.constant 'constant'
+			some(name) then sb = "{sb}let {output.lowerFirst(name)} = {i} as Count\n\n"
+			none then continue 'cases'
+		end 'constant'
+	end 'cases'
+	return sb
+end 'caseConstants'
+
 // declareText is builtins_gen.maxon.
 function declareText(t Types, built Built) returns String throws EmitError
 	var sb = header(builtinTables)
 	for r in t.records 'records'
 		for (i, text) in r.fields.enumerated() 'fields'
 			let f = try Field.parse(text, aliases: t.aliases)
-			sb = "{sb}export let {output.lowerFirst("{r.key}{output.upperFirst(f.name)}Field")} = {i} as Count\n\n"
+			sb = "{sb}let {output.lowerFirst("{r.key}{output.upperFirst(f.name)}Field")} = {i} as Count\n\n"
 		end 'fields'
 	end 'records'
 	for u in t.unions 'unions'
-		for (i, c) in u.cases.enumerated() 'cases'
-			sb = "{sb}export let {output.lowerFirst(c.constant)} = {i} as Count\n\n"
-		end 'cases'
+		sb = "{sb}{caseConstants(u.cases)}"
 	end 'unions'
 	for e in t.enums 'enums'
-		for (i, c) in e.cases.enumerated() 'cases'
-			sb = "{sb}export let {output.lowerFirst(c.constant)} = {i} as Count\n\n"
-		end 'cases'
+		sb = "{sb}{caseConstants(e.cases)}"
 	end 'enums'
-	sb = "{sb}export enum Intrinsic\n\tintrNone\n"
+	sb = "{sb}enum Intrinsic\n\tintrNone\n"
 	var runtimeOnly = StringArray.create(0)
 	var needsAvx2 = StringArray.create(0)
 	var mayOverlap = StringArray.create(0)
@@ -402,10 +410,10 @@ function declareText(t Types, built Built) returns String throws EmitError
 		if each.mayOverlap then mayOverlap.push(each.name.clone())
 	end 'intrinsics'
 	sb = "{sb}end 'Intrinsic'\n\n"
-	sb = "{sb}// intrinsicRuntimeOnly is whether only the runtime module may call the intrinsic (E3152).\nexport function intrinsicRuntimeOnly(op Intrinsic) returns bool\n{trueIfs(runtimeOnly)}\treturn false\nend 'intrinsicRuntimeOnly'\n\n"
-	sb = "{sb}// intrinsicNeedsAvx2 is whether a call of the intrinsic needs the function it stands in at level avx2 (E3982): the 256-bit vector\n// operations.\nexport function intrinsicNeedsAvx2(op Intrinsic) returns bool\n{trueIfs(needsAvx2)}\treturn false\nend 'intrinsicNeedsAvx2'\n\n"
-	sb = "{sb}// intrinsicRunsOn is whether a call of the intrinsic is lowered on the system (E3104): an intrinsic that names its systems (on) only on them, any other on every system.\nexport function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n{runsOnIfs(built)}\treturn true\nend 'intrinsicRunsOn'\n\n"
-	sb = "{sb}// intrinsicMayOverlap is whether an argument of a call of the intrinsic may name the place of its receiver.\nexport function intrinsicMayOverlap(op Intrinsic) returns bool\n{trueIfs(mayOverlap)}\treturn false\nend 'intrinsicMayOverlap'\n\n"
+	sb = "{sb}// intrinsicRuntimeOnly is whether only the runtime module may call the intrinsic (E3152).\nfunction intrinsicRuntimeOnly(op Intrinsic) returns bool\n{trueIfs(runtimeOnly)}\treturn false\nend 'intrinsicRuntimeOnly'\n\n"
+	sb = "{sb}// intrinsicNeedsAvx2 is whether a call of the intrinsic needs the function it stands in at level avx2 (E3982): the 256-bit vector\n// operations.\nfunction intrinsicNeedsAvx2(op Intrinsic) returns bool\n{trueIfs(needsAvx2)}\treturn false\nend 'intrinsicNeedsAvx2'\n\n"
+	sb = "{sb}// intrinsicRunsOn is whether a call of the intrinsic is lowered on the system (E3104): an intrinsic that names its systems (on) only on them, any other on every system.\nfunction intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n{runsOnIfs(built)}\treturn true\nend 'intrinsicRunsOn'\n\n"
+	sb = "{sb}// intrinsicMayOverlap is whether an argument of a call of the intrinsic may name the place of its receiver.\nfunction intrinsicMayOverlap(op Intrinsic) returns bool\n{trueIfs(mayOverlap)}\treturn false\nend 'intrinsicMayOverlap'\n\n"
 	sb = "{sb}{columnsText(built)}{rawSurfaceText(t, built: built)}"
 	var groups = StringArray.create(0)
 	for f in built.fns 'groups'
@@ -590,11 +598,11 @@ function columnsText(built Built) returns String
 	columns.push(Column.make("MeasureKind", prefix: measureFact.clone(), doc: "what a call of an intrinsic reads of its receiver's count", values: measures.clone(), query: "intrinsicMeasure"))
 	var sb = ""
 	for c in columns 'columns'
-		sb = "{sb}// {c.enumName} is {c.doc}.\nexport enum {c.enumName}\n"
+		sb = "{sb}// {c.enumName} is {c.doc}.\nenum {c.enumName}\n"
 		for v in c.values 'cases'
 			sb = "{sb}\t{c.prefix}{output.upperFirst(v)}\n"
 		end 'cases'
-		sb = "{sb}end '{c.enumName}'\n\n// {c.query} is {c.doc}.\nexport function {c.query}(op Intrinsic) returns {c.enumName}\n\treturn match op 'op'\n"
+		sb = "{sb}end '{c.enumName}'\n\n// {c.query} is {c.doc}.\nfunction {c.query}(op Intrinsic) returns {c.enumName}\n\treturn match op 'op'\n"
 		for (i, v) in c.values.enumerated() 'values'
 			// intrNone is no row's, and takes the value of a row that says nothing.
 			var names = StringArray.create(0)
@@ -607,7 +615,7 @@ function columnsText(built Built) returns String
 		sb = "{sb}\tend 'op'\nend '{c.query}'\n\n"
 	end 'columns'
 	sb = "{sb}{widthsText(built)}"
-	sb = "{sb}// provenTwin is the row that does what a built-in row does where the checker proved what the row requires, with no failure\n// exit, or none for a row that has no such twin.\nexport function provenTwin(b Builtins, f FuncID) returns Option with FuncID\n"
+	sb = "{sb}// provenTwin is the row that does what a built-in row does where the checker proved what the row requires, with no failure\n// exit, or none for a row that has no such twin.\nfunction provenTwin(b Builtins, f FuncID) returns Option with FuncID\n"
 	for f in built.fns 'fns'
 		if not f.row.proven.isSome() then continue 'fns'
 		let label = output.lowerFirst(f.provenCheckedField())
@@ -626,7 +634,7 @@ function widthsText(built Built) returns String
 		if not widths.contains(each.width) then widths.push(each.width)
 	end 'intrinsics'
 	widths.sort()
-	var sb = "// intrinsicWidth is how many elements a call of an intrinsic covers from its argument 0 on.\nexport function intrinsicWidth(op Intrinsic) returns Count\n\treturn match op 'op'\n"
+	var sb = "// intrinsicWidth is how many elements a call of an intrinsic covers from its argument 0 on.\nfunction intrinsicWidth(op Intrinsic) returns Count\n\treturn match op 'op'\n"
 	for w in widths 'widths'
 		var names = StringArray.create(0)
 		if w == defaultWidth then names.push("intrNone")
@@ -661,13 +669,13 @@ end 'surfaceIf'
 // functions of the records whose calls are raw, and the views.
 function rawSurfaceText(t Types, built Built) returns String
 	var sb = "// RawSurface is a door of maxon's raw surface, which only the library tiers may go through (E3185): what it is or reaches,\n// and what a program uses instead.\n"
-	sb = "{sb}export type RawSurface\n\texport var what as String\n\texport var instead as String\n\n"
+	sb = "{sb}type RawSurface\n\tvar what as String\n\tvar instead as String\n\n"
 	sb = "{sb}\tstatic function make(consumes what String, consumes instead String) returns RawSurface\n\t\treturn RawSurface\{what: what, instead: instead\}\n\tend 'make'\nend 'RawSurface'\n\n"
 	for methods in [false, true] 'doors'
 		let name = "rawMethodSurface" if methods else "rawTypeSurface"
 		let doc = "calling a method of a type of the table is" if methods else "naming a type of the table is"
 		sb = "{sb}// {name} is the door of the raw surface that {doc}, or none for a type that is no part of it.\n"
-		sb = "{sb}export function {name}(b Builtins, origin TypeID) returns Option with RawSurface\n"
+		sb = "{sb}function {name}(b Builtins, origin TypeID) returns Option with RawSurface\n"
 		for b in t.builtins 'builtins'
 			// A type whose values are a program's but whose name is the library's has a door for its name alone.
 			let door = b.methods.clone() if methods else b.named.clone()
@@ -679,43 +687,43 @@ function rawSurfaceText(t Types, built Built) returns String
 		sb = "{sb}\treturn Option.none\nend '{name}'\n\n"
 	end 'doors'
 	sb = "{sb}// rawLibraryTypeSurface is the door of the raw surface that naming a type the library declares by the name is, or none for\n// a name that is no part of it.\n"
-	sb = "{sb}export function rawLibraryTypeSurface(name String) returns Option with RawSurface\n"
+	sb = "{sb}function rawLibraryTypeSurface(name String) returns Option with RawSurface\n"
 	for r in t.libraries 'libraries'
 		sb = "{sb}{surfaceIf("name == {output.quoted(r.name)}", label: "raw{r.name.trimStart(CharacterSet.from(CharSet from ['_']))}", s: r.named)}"
 	end 'libraries'
 	sb = "{sb}\treturn Option.none\nend 'rawLibraryTypeSurface'\n\n"
 	sb = "{sb}// libraryNativeDrop is whether the type the library declares by the name is dropped by the runtime's release of what it holds,\n// which its drop routine calls before it frees the box (libraryNativeDrops): such a record is never held in place.\n"
-	sb = "{sb}export function libraryNativeDrop(name String) returns bool\n"
+	sb = "{sb}function libraryNativeDrop(name String) returns bool\n"
 	for d in t.nativeDrops 'drops'
 		sb = "{sb}\tif name == {output.quoted(d.name)} then return true\n"
 	end 'drops'
 	sb = "{sb}\treturn false\nend 'libraryNativeDrop'\n\n"
 	sb = "{sb}// libraryOsHandle is whether the type the library declares by the name is an OS handle, which a value cannot cross to another\n// green thread with (ast.unsendable's one rule).\n"
-	sb = "{sb}export function libraryOsHandle(name String) returns bool\n"
+	sb = "{sb}function libraryOsHandle(name String) returns bool\n"
 	for r in t.libraries 'handles'
 		if r.osHandle then sb = "{sb}\tif name == {output.quoted(r.name)} then return true\n"
 	end 'handles'
 	sb = "{sb}\treturn false\nend 'libraryOsHandle'\n\n"
 	sb = "{sb}// libraryThreadBound is what binds a value of the type the library declares by the name to the green thread that made it, or\n// none for a type that is not bound (threadBoundTypes): ast.threadBoundWithin's one rule.\n"
-	sb = "{sb}export function libraryThreadBound(name String) returns Option with String\n"
+	sb = "{sb}function libraryThreadBound(name String) returns Option with String\n"
 	for r in t.threadBounds 'bound'
 		sb = "{sb}\tif name == {output.quoted(r.name)} then return Option.some({output.quoted(r.tie)})\n"
 	end 'bound'
 	sb = "{sb}\treturn Option.none\nend 'libraryThreadBound'\n\n"
 	sb = "{sb}// libraryThreadBoundOn is whether a value of the type the library declares by the name is bound to the green thread that\n// made it on the system: on the systems its threadBound row names, on every one where it names none.\n"
-	sb = "{sb}export function libraryThreadBoundOn(name String, system TargetSystem) returns bool\n"
+	sb = "{sb}function libraryThreadBoundOn(name String, system TargetSystem) returns bool\n"
 	for r in t.threadBounds 'boundOn'
 		sb = "{sb}\tif name == {output.quoted(r.name)} then return {boundSystemsTest(r.systems)}\n"
 	end 'boundOn'
 	sb = "{sb}\treturn false\nend 'libraryThreadBoundOn'\n\n"
 	sb = "{sb}// rawAbsentTypeSurface is the door of the raw surface that naming a handle type of maxon's that nothing here declares is, or\n// none for a name that is no such type.\n"
-	sb = "{sb}export function rawAbsentTypeSurface(name String) returns Option with RawSurface\n"
+	sb = "{sb}function rawAbsentTypeSurface(name String) returns Option with RawSurface\n"
 	for r in t.absents 'absents'
 		sb = "{sb}{surfaceIf("name == {output.quoted(r.name)}", label: "raw{r.name.trimStart(CharacterSet.from(CharSet from ['_']))}", s: r.named)}"
 	end 'absents'
 	sb = "{sb}\treturn Option.none\nend 'rawAbsentTypeSurface'\n\n"
 	sb = "{sb}// rawCallInstead is what a program calls in place of a static function of a record of the table whose calls are raw, or\n// none for a function of any other owner.\n"
-	sb = "{sb}export function rawCallInstead(b Builtins, owner TypeID, name String) returns Option with String\n"
+	sb = "{sb}function rawCallInstead(b Builtins, owner TypeID, name String) returns Option with String\n"
 	for r in t.records 'records'
 		if not r.rawCalls then continue 'records'
 		sb = "{sb}\tif owner == {maxonOwner(t, key: r.key)} 'raw{r.key}'\n"
@@ -726,26 +734,26 @@ function rawSurfaceText(t Types, built Built) returns String
 	end 'records'
 	sb = "{sb}\treturn Option.none\nend 'rawCallInstead'\n\n"
 	sb = "{sb}// rawMemberSurface is the door of the raw surface that calling a method of that name of a type of the table is, for a\n// method that is one, or none.\n"
-	sb = "{sb}export function rawMemberSurface(b Builtins, owner TypeID, name String) returns Option with RawSurface\n"
+	sb = "{sb}function rawMemberSurface(b Builtins, owner TypeID, name String) returns Option with RawSurface\n"
 	for f in built.fns 'members'
 		if f.row.rawSurface.isSome() then sb = "{sb}{surfaceIf("owner == {maxonOwner(t, key: f.row.methodOwner())} and name == {output.quoted(f.row.name)}", label: "{output.lowerFirst(f.row.methodOwner())}{output.upperFirst(f.row.name)}", s: f.row.rawSurface.clone().unwrap())}"
 	end 'members'
 	sb = "{sb}\treturn Option.none\nend 'rawMemberSurface'\n\n"
 	sb = "{sb}// rawMemberHidden is whether the method of that name of a type of the table is one that maxon's library does not export, so\n// a call of it from outside the library tiers is E3008, as maxon reports it.\n"
-	sb = "{sb}export function rawMemberHidden(b Builtins, owner TypeID, name String) returns bool\n"
+	sb = "{sb}function rawMemberHidden(b Builtins, owner TypeID, name String) returns bool\n"
 	for f in built.fns 'hidden'
 		if f.row.raw and f.row.rawHidden then sb = "{sb}\tif owner == {maxonOwner(t, key: f.row.methodOwner())} and name == {output.quoted(f.row.name)} then return true\n"
 	end 'hidden'
 	sb = "{sb}\treturn false\nend 'rawMemberHidden'\n\n"
-	sb = "{sb}// ViewRead is what reading a built-in view gives: the value of its owner seen as an instance of another type at the same\n// type arguments (asType), or the handle of the green thread that a promise holds, a prim of the table (promiseHandle).\nexport enum ViewRead\n"
+	sb = "{sb}// ViewRead is what reading a built-in view gives: the value of its owner seen as an instance of another type at the same\n// type arguments (asType), or the handle of the green thread that a promise holds, a prim of the table (promiseHandle).\nenum ViewRead\n"
 	for read in ViewRead.allCaseNames 'reads'
 		sb = "{sb}\t{read}\n"
 	end 'reads'
 	sb = "{sb}end 'ViewRead'\n\n"
 	sb = "{sb}// BuiltinView is a member of a built-in generic type, its owner, read without parentheses, as its read says: the owner's\n// value as an instance of its origin at the owner's type arguments, or a value of the type its origin names. Its surface is the\n// door of the raw surface that reading it is.\n"
-	sb = "{sb}export type BuiltinView\n\texport var owner as TypeID\n\texport var name as String\n\texport var read as ViewRead\n\texport var origin as TypeID\n\texport var surface as RawSurface\n\n"
+	sb = "{sb}type BuiltinView\n\tvar owner as TypeID\n\tvar name as String\n\tvar read as ViewRead\n\tvar origin as TypeID\n\tvar surface as RawSurface\n\n"
 	sb = "{sb}\tstatic function make(owner TypeID, consumes name String, read ViewRead, origin TypeID, consumes surface RawSurface) returns BuiltinView\n\t\treturn BuiltinView\{owner: owner, name: name, read: read, origin: origin, surface: surface\}\n\tend 'make'\nend 'BuiltinView'\n\n"
-	sb = "{sb}export typealias BuiltinViews = Array with BuiltinView\n\n"
+	sb = "{sb}typealias BuiltinViews = Array with BuiltinView\n\n"
 	sb = "{sb}// declareBuiltinViews lists the views of the table in b.{viewsField}, once the types they join are registered.\n"
 	sb = "{sb}function declareBuiltinViews(mutates b Builtins)\n"
 	for v in t.views 'views'

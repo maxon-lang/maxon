@@ -30,6 +30,28 @@ The generators of the repository's `*_gen.maxon` files. One program, a module pe
 
 Every generator is given the repository's root (`main` passes `.`, since the gate runs `gen` there) and names its files from there: a path stays as the repository spells it, and `output` joins the root to it where it touches the file system. A test passes the root as the path from its own directory (`../..`, a constant of the module's tests), since `maxon test` starts a test process in its file's directory.
 
+## Who reads a generated declaration
+
+A generated declaration is private to its directory, and a generator writes no visibility word. Each generator has a table of
+its outside readers, `tools/gen/<generator>/outside.txt`: a row is a generated file and the name of a declaration of it, apart
+by a tab, and an empty line or one that starts with `#` says nothing. A generator ends its `run` with
+`output.withOutside(root, generator:, outputs:)`, which reads its table and writes `export ` on each named top-level declaration
+and on the members of a named type, union, enum or extension; a row `Type.member` exports that member alone. A row that names no
+declaration of its file is refused. A generator knows who reads its output from its table alone, never from its consumers' source:
+a consumer outside the directory that starts to read a private declaration gets the compiler's visibility error, and adds the
+declaration to the table. So an `export` is never left over (E3092 holds every one), and no generated file is exempt from it.
+Output's tests fail on a literal of any other generator that holds `export `.
+
+A helper that each row of a family could have (the bit of an IR effect, the text getter of a node's field, a convention's shadow
+bytes, a declaration of a copy of a runtime file) is written only where the family's table asks for it, so no generated file holds
+a declaration nothing reads (E3219 holds every one, and `lint --fix` leaves a generated file to its generator). Where the source
+table has a column for it, the column asks: the `to` cell of a row of `maxon-bin/backend/abi.tsv`, the `const` cell of a case of
+`maxon-bin/ast/builtins_types.tsv`, the flag `holds` of a form of `maxon-bin/backend/arm64.tsv`. Elsewhere a generator has a
+table of helpers, `tools/gen/<generator>/helpers.txt`, of rows as `outside.txt`'s are: `output.Helpers.read` reads it, the
+generator asks `Helpers.asks(path, name:)` before it writes such a helper, and `output.withHelpersAndOutside` ends its `run`,
+refusing a row that names no declaration it wrote. A reader that starts to name a helper no row asks for gets the compiler's
+error for an unknown name, and adds the row.
+
 ## How the gate runs it
 
 `.\tools\gate.ps1 generate` runs every generator, and the gate's step `generators` runs it and fails when a `*_gen.*` file

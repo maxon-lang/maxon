@@ -53,7 +53,7 @@ function emitTypes(consumes b String, t Table) returns String
 	end 'forms'
 	var w = b
 	for width in sorted(widths) 'widths'
-		w = "{w}export typealias {immType(width)} = int(0 to {try power(width) - 1 otherwise panic("arm64: a field past a word")})\n\n"
+		w = "{w}typealias {immType(width)} = int(0 to {try power(width) - 1 otherwise panic("arm64: a field past a word")})\n\n"
 	end 'widths'
 	w = "{w}// Arm64Bits is an instruction word as it is put together, and a word as a logical immediate reads it.\n"
 	w = "{w}typealias Arm64Bits = bits(64)\n\n"
@@ -190,7 +190,7 @@ function emitForm(consumes b String, f Form) returns String
 	let ps = paramsOf(f)
 	if ps.count() > 0 then list = "{list}, {insn.paramList(ps)}"
 	let name = encoderName(f.core.name)
-	w = "{w}export function {name}({list})\n"
+	w = "{w}function {name}({list})\n"
 	if isLadder(f) then return "{w}\tencodeArm64MovImm(code, dest: dest, value: imm)\nend '{name}'\n\n"
 	var word = "0x{f.opcode:08X}"
 	for o in f.operands 'fields'
@@ -199,14 +199,15 @@ function emitForm(consumes b String, f Form) returns String
 	return "{w}\tarm64Emit(code, word: {word})\nend '{name}'\n\n"
 end 'emitForm'
 
-// emitHolds writes, for a form with an offset, whether its field holds an offset, which instruction selection asks
+// emitHolds writes, for a form of the flag holds, whether its offset's field holds an offset, which instruction selection asks
 // before it picks the form.
 function emitHolds(consumes b String, f Form) returns String
+	if not f.holds then return b
 	for o in f.operands 'ops'
 		if o.kind != Kind.disp then continue 'ops'
 		let name = "arm64{f.core.name}Holds"
 		var w = "{b}// {name} is whether the offset of {f.core.name} holds disp.\n"
-		w = "{w}export function {name}(disp FullRangeInt) returns bool\n"
+		w = "{w}function {name}(disp FullRangeInt) returns bool\n"
 		return "{w}\treturn arm64HoldsUnits(disp, scale: {o.unitScale()}, low: {unitLow(o)}, high: {unitHigh(o)})\nend '{name}'\n\n"
 	end 'ops'
 	return b
@@ -216,7 +217,7 @@ end 'emitHolds'
 // that does not name it.
 function emitFormEnum(consumes b String, t Table) returns String
 	var w = "{b}// Arm64Form is every form of the table that a machine instruction holds, for the instruction selection to ask\n// about.\n"
-	w = "{w}export enum Arm64Form\n"
+	w = "{w}enum Arm64Form\n"
 	for f in machineForms(t) 'forms'
 		w = "{w}\t{output.lowerFirst(f.core.name)}\n"
 	end 'forms'
@@ -258,10 +259,10 @@ end 'machineArgs'
 function emitAlloc(consumes b String, t Table) returns String
 	var w = "{b}// arm64FormBase is the FormID of arm64's first form: its forms are a range of FormIDs of their own.\nlet arm64FormBase = {formBase}\n\n"
 	w = "{w}// arm64FormID is the FormID of a form.\n"
-	w = "{w}export function arm64FormID(form Arm64Form) returns FormID\n\treturn try (arm64FormBase + form.rawValue) as FormID otherwise panic(\"backend: an arm64 form past the FormIDs\")\nend 'arm64FormID'\n\n"
+	w = "{w}function arm64FormID(form Arm64Form) returns FormID\n\treturn try (arm64FormBase + form.rawValue) as FormID otherwise panic(\"backend: an arm64 form past the FormIDs\")\nend 'arm64FormID'\n\n"
 	w = "{w}// encodeArm64MachineForm encodes a form from the fields of a machine instruction: a defines, a reused register is\n"
 	w = "{w}// the same as a, and the registers a form does not have are not read.\n"
-	w = "{w}export function encodeArm64MachineForm(mutates code ByteArray, form FormID, a target.Arm64Register, b target.Arm64Register, c target.Arm64Register, aux Imm32, imm FullRangeInt, cond MCond)\n"
+	w = "{w}function encodeArm64MachineForm(mutates code ByteArray, form FormID, a target.Arm64Register, b target.Arm64Register, c target.Arm64Register, aux Imm32, imm FullRangeInt, cond MCond)\n"
 	w = "{w}\tmatch form 'form'\n"
 	for (i, f) in machineForms(t).enumerated() 'forms'
 		w = "{w}\t\t{try formBase + i otherwise panic("arm64: a FormID past a word")} then {call(f.core.name, ps: paramsOf(f), args: machineArgs(f))}\n"
@@ -274,7 +275,7 @@ end 'emitAlloc'
 // emitFixups writes the fixup kind of the field a reference patches of each form of the machine IR that has one.
 function emitFixups(consumes b String, t Table) returns String
 	var w = "{b}// arm64FixupKindOf is the kind of the fixup of the field a reference patches of a form.\n"
-	w = "{w}export function arm64FixupKindOf(form FormID) returns FixupKind\n\treturn match form 'form'\n"
+	w = "{w}function arm64FixupKindOf(form FormID) returns FixupKind\n\treturn match form 'form'\n"
 	for (i, f) in machineForms(t).enumerated() 'forms'
 		if f.fixup.isSome() then w = "{w}\t\t{try formBase + i otherwise panic("arm64: a FormID past a word")} gives FixupKind.{tsv.held(f.fixup, what: "fixup")}\n"
 	end 'forms'

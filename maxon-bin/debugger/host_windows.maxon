@@ -34,7 +34,7 @@ end 'ThreadEntry'
 
 typealias ThreadEntries = Array with ThreadEntry
 
-export type WindowsHost implements DebugHost
+type WindowsHost implements DebugHost
 	var processId as Count
 	// port holds every thread the host suspends, and its drop lets each go.
 	var port as DebugPort
@@ -58,7 +58,7 @@ export type WindowsHost implements DebugHost
 
 	// launch starts the launch's executable as the debugger's traced child, in its environment and working directory, with the
 	// debug stream on where a ring is given, and takes the events up to its creation.
-	export static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing) returns WindowsLaunch
+	static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing) returns WindowsLaunch
 		var child as ProgramChild
 		match consumes ProgramChild.startProgram(program, output: output, ring: ring, traced: true) 'start'
 			started(c) then child = c
@@ -117,7 +117,7 @@ export type WindowsHost implements DebugHost
 	end 'imageExtent'
 
 	function forget(mutates self, id Count)
-		if self.isBreaker(id) then breaker = Option.none
+		if self.breaker.holds(id) then breaker = Option.none
 		var kept = ThreadEntries.create(0)
 		for entry in threads 'threads'
 			if entry.id != id then kept.push(entry.clone())
@@ -125,36 +125,29 @@ export type WindowsHost implements DebugHost
 		threads = kept
 	end 'forget'
 
-	export function imageBase() returns Count
+	function imageBase() returns Count
 		return loadedAt
 	end 'imageBase'
 
-	export function ended() returns bool
+	function ended() returns bool
 		return child.ended
 	end 'ended'
 
-	export function takeOutput(mutates self) returns StringArray
+	function takeOutput(mutates self) returns StringArray
 		return child.takeOutput()
 	end 'takeOutput'
 
-	export function outputFailure() returns Option with String
+	function outputFailure() returns Option with String
 		return child.outputFailure()
 	end 'outputFailure'
 
-	export function threadList() returns project.CountList
+	function threadList() returns project.CountList
 		var ids = project.CountList.create(0)
 		for entry in threads 'threads'
-			if not self.isBreaker(entry.id) then ids.push(entry.id)
+			if not self.breaker.holds(entry.id) then ids.push(entry.id)
 		end 'threads'
 		return ids
 	end 'threadList'
-
-	function isBreaker(id Count) returns bool
-		return match breaker 'breaker'
-			some(b) gives b == id
-			none gives false
-		end 'breaker'
-	end 'isBreaker'
 
 	// entryOf is the entry of a thread the host was told of, none for one it was not.
 	function entryOf(id Count) returns Option with ThreadEntry
@@ -171,7 +164,7 @@ export type WindowsHost implements DebugHost
 		end 'entry'
 	end 'handleOf'
 
-	export function threadBase(id Count) returns Option with Count
+	function threadBase(id Count) returns Option with Count
 		return match consumes self.entryOf(id) 'entry'
 			some(entry) gives Option.some(entry.block)
 			none gives Option.none
@@ -179,7 +172,7 @@ export type WindowsHost implements DebugHost
 	end 'threadBase'
 
 	// release answers the event that waits, handing an exception the debugger did not take on to the program.
-	export function release(mutates self)
+	function release(mutates self)
 		if not pending then return
 		pending = false
 		let disposition = DebugDisposition.unhandled if pendingUnhandled else DebugDisposition.handled
@@ -187,13 +180,13 @@ export type WindowsHost implements DebugHost
 	end 'release'
 
 	// handOn has the program take the exception of the event that waits when it is released.
-	export function handOn(mutates self)
+	function handOn(mutates self)
 		pendingUnhandled = true
 	end 'handOn'
 
 	// wait gives the program's next stop or its end, the next after the event that waits is released, answering the events that
 	// are the host's own bookkeeping.
-	export function wait(mutates self, budgetMs Count) returns HostEvent
+	function wait(mutates self, budgetMs Count) returns HostEvent
 		while true 'pump'
 			self.release()
 			let event = self.waitEvent(budgetMs)
@@ -267,21 +260,21 @@ export type WindowsHost implements DebugHost
 	end 'isBreakInTrap'
 
 	// readMemory is count bytes of the program's memory at an address, or none.
-	export function readMemory(address Count, count Count) returns Option with ByteArray
+	function readMemory(address Count, count Count) returns Option with ByteArray
 		if not process.isSome() then return Option.none
 		let length = try count as DebuggeeByteCount otherwise return Option.none
 		let bytes = try port.readMemory(process.clone().unwrap(), address: address as DebuggeeAddress, count: length) otherwise return Option.none
 		return Option.some(bytes)
 	end 'readMemory'
 
-	export function writeMemory(address Count, bytes ByteArray) returns bool
+	function writeMemory(address Count, bytes ByteArray) returns bool
 		if not process.isSome() then return false
 		try port.writeCode(process.clone().unwrap(), address: address as DebuggeeAddress, content: bytes) otherwise return false
 		return true
 	end 'writeMemory'
 
 	// registers are the registers of a thread, or none.
-	export function registers(thread Count) returns Option with RegisterFile
+	function registers(thread Count) returns Option with RegisterFile
 		return match consumes self.contextOf(thread) 'read'
 			some(context) gives Option.some(registersOfContext(context))
 			none gives Option.none
@@ -304,7 +297,7 @@ export type WindowsHost implements DebugHost
 	end 'setContext'
 
 	// setProgramCounter puts a thread's instruction pointer at an address, as a breakpoint's stop is put back on its byte.
-	export function setProgramCounter(thread Count, address Count) returns bool
+	function setProgramCounter(thread Count, address Count) returns bool
 		let read = self.contextOf(thread)
 		if not read.isSome() then return false
 		let moved = try read.unwrap().withProgramCounter(registerWordOf(address)) otherwise panic("{contextRefusal}")
@@ -312,7 +305,7 @@ export type WindowsHost implements DebugHost
 	end 'setProgramCounter'
 
 	// setTrapFlag arms or clears the x86 trap flag of a thread, which makes its next instruction stop it.
-	export function setTrapFlag(thread Count, armed bool) returns bool
+	function setTrapFlag(thread Count, armed bool) returns bool
 		let read = self.contextOf(thread)
 		if not read.isSome() then return false
 		let context = read.unwrap()
@@ -324,7 +317,7 @@ export type WindowsHost implements DebugHost
 
 	// holdThreads suspends every thread but the one it spares, as a step of that one or a detach of the program needs;
 	// letHeldGo resumes every thread the port holds.
-	export function holdThreads(mutates self, spared Option with Count)
+	function holdThreads(mutates self, spared Option with Count)
 		for entry in threads 'threads'
 			let kept = match spared 'spared'
 				some(s) gives entry.id == s
@@ -334,13 +327,13 @@ export type WindowsHost implements DebugHost
 		end 'threads'
 	end 'holdThreads'
 
-	export function letHeldGo(mutates self)
+	function letHeldGo(mutates self)
 		port.resumeAll()
 	end 'letHeldGo'
 
 	// breakIn has the system start a thread in the program that stops it at a trap of its own, which the host reports as the
 	// pause, and gives whether it did.
-	export function breakIn(mutates self) returns bool
+	function breakIn(mutates self) returns bool
 		if not process.isSome() or not port.breakIn(process.clone().unwrap()) then return false
 		breakInFrom = Option.some(self.threadList())
 		return true
@@ -349,7 +342,7 @@ export type WindowsHost implements DebugHost
 	// detach lets the program go once no event waits, and then the threads the host held across it: the system no longer reports
 	// its events and closes the handles they gave, which the port's own references to the threads it holds outlive, and the
 	// child, its output and its tree stay the session's. It gives whether the system let it go.
-	export function detach(mutates self) returns bool
+	function detach(mutates self) returns bool
 		if pending then panic("debugger: a detach with an event that waits")
 		let freed = port.detach(processId as DebuggeeProcessId)
 		self.letHeldGo()
@@ -359,12 +352,12 @@ export type WindowsHost implements DebugHost
 		return true
 	end 'detach'
 
-	export function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
 		return child.awaitOwnEnd(boundMs)
 	end 'awaitOwnEnd'
 
 	// terminate ends the program, whose end the next wait reports.
-	export function terminate(mutates self)
+	function terminate(mutates self)
 		if child.ended or not process.isSome() then return
 		_ = port.terminate(process.clone().unwrap(), exitCode: terminatedExitCode)
 	end 'terminate'
@@ -382,11 +375,11 @@ export type WindowsHost implements DebugHost
 		panic("debugger: the sliced wait ended")
 	end 'waitEvent'
 
-	export function traceAnswer(mutates self, count Count) returns Option with DebugReply
+	function traceAnswer(mutates self, count Count) returns Option with DebugReply
 		return child.traceAnswer(count)
 	end 'traceAnswer'
 
-	export function abandon(mutates self)
+	function abandon(mutates self)
 		child.abandon()
 	end 'abandon'
 end 'WindowsHost'

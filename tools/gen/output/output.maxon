@@ -16,6 +16,325 @@ end 'Output'
 
 export typealias Outputs = Array with Output
 
+// exportWord is the visibility word of a Maxon declaration: Outside.applied writes it, and a generator that reads Maxon source
+// skips it. Every other generator's literal leaves it out, which output's tests hold.
+export let exportWord = "export "
+
+// Reach is who reads a generated declaration, as its generator's table says: the files of its own directory alone, or a file
+// outside it, which an `export` must have (E3092).
+enum Reach
+	directory
+	outside
+end 'Reach'
+
+// outsideFile is the file of a generator's outside readers, in the generator's directory of the generators.
+let outsideFile = "outside.txt"
+
+let outsideColumns = 2
+
+let outsideComment = "#"
+
+let outsideSeparator = "\t"
+
+// Outside are the generated declarations that a generator's table of outside readers names, each by its generated file and the
+// name it is generated with: those a file outside that file's directory reads. Every other declaration is private to its
+// directory, and a member of a type has its type's reach.
+export type Outside
+	var marks as Marks
+
+	export static function empty() returns Outside
+		return Outside{marks: Marks.create(0)}
+	end 'empty'
+
+	// read is the table of outside readers of a generator, tools/gen/<generator>/outside.txt of the repository at root.
+	export static function read(root String, generator String) returns Outside throws OutsideError
+		let path = tablePath(generator, file: outsideFile)
+		return try Outside.parsed(try tableText(root, path: path), path: path)
+	end 'read'
+
+	// parsed is the table of outside readers in text, which path names for a message.
+	export static function parsed(text String, path String) returns Outside throws OutsideError
+		return Outside{marks: try parsedMarks(text, path: path)}
+	end 'parsed'
+
+	// add names a declaration that the table does not: one that the generator itself finds a file outside its directory reads.
+	export function add(mutates self, path String, name String)
+		marks.push(Mark.make(path.clone(), name: name.clone()))
+	end 'add'
+
+	function reach(path String, name String) returns Reach
+		return Reach.outside if marked(marks, path: path, name: name) else Reach.directory
+	end 'reach'
+
+	// applied are the outputs with the visibility word on each declaration that a row names, and on its members; a row that
+	// names no top-level declaration of its file is refused, so no row outlives what it names.
+	export function applied(outputs Outputs) returns Outputs throws OutsideError
+		var marked = Outputs.create(0)
+		for o in outputs 'outputs'
+			marked.push(Output.make(o.path.clone(), code: self.visible(o.code, path: o.path)))
+		end 'outputs'
+		for m in marks 'marks'
+			if not declares(outputs, path: m.path, name: m.name) then throw OutsideError.undeclared(m.path.clone(), name: m.name.clone())
+		end 'marks'
+		return marked
+	end 'applied'
+
+	// visible is code with the visibility word on each top-level declaration that a row names for the file at path, and on
+	// each member of such a type, union, enum or extension, or that a row names as `Container.member`.
+	function visible(code String, path String) returns String
+		var lines = StringArray.create(0)
+		var members = Reach.directory
+		var container = ""
+		for line in code.split("\n") 'lines'
+			if line.startsWith(memberIndent) and not line.startsWith(nestedIndent) 'member'
+				let rest = line.sliceBytes(memberIndent.byteLength(), endPos: line.byteLength())
+				for word in memberWords 'words'
+					if not rest.startsWith(word) then continue 'words'
+					let name = nameAt(rest.sliceBytes(word.byteLength(), endPos: rest.byteLength()))
+					let reach = members if members == Reach.outside else self.reach(path, name: memberName(container, member: name))
+					lines.push("{memberIndent}{declared(reach)}{rest}")
+					continue 'lines'
+				end 'words'
+			end 'member'
+			for word in declarationWords 'words'
+				if not line.startsWith(word) then continue 'words'
+				let name = nameAt(line.sliceBytes(word.byteLength(), endPos: line.byteLength()))
+				let reach = self.reach(path, name: name)
+				members = reach if containerWords.contains(word) else Reach.directory
+				container = name.clone()
+				lines.push(line.clone() if word == extensionWord else "{declared(reach)}{line}")
+				continue 'lines'
+			end 'words'
+			lines.push(line.clone())
+		end 'lines'
+		return joined(lines, separator: "\n")
+	end 'visible'
+end 'Outside'
+
+// Mark is a name of an `outside` row, with the generated file it is declared in.
+type Mark
+	var path as String
+	var name as String
+
+	static function make(consumes path String, consumes name String) returns Mark
+		return Mark{path: path, name: name}
+	end 'make'
+end 'Mark'
+
+typealias Marks = Array with Mark
+
+// marked is whether a row of marks names the declaration name of the generated file at path.
+function marked(marks Marks, path String, name String) returns bool
+	for m in marks 'marks'
+		if m.path == path and m.name == name then return true
+	end 'marks'
+	return false
+end 'marked'
+
+// helpersFile is the file of a generator's table of helpers, in the generator's directory of the generators.
+let helpersFile = "helpers.txt"
+
+// Helpers are the helpers of a family that a generator's table of helpers asks for, each by its generated file and its name, as
+// an outside row names a declaration: a generator writes a helper that each row of a table of its could have (the text of
+// an enum's case, an accessor of a field) only where a row asks for it, so none is written that nothing reads, and a reader
+// that a later change adds asks for it in the table.
+export type Helpers
+	var marks as Marks
+
+	// read is the table of helpers of a generator, tools/gen/<generator>/helpers.txt of the repository at root.
+	export static function read(root String, generator String) returns Helpers throws OutsideError
+		let path = tablePath(generator, file: helpersFile)
+		return try Helpers.parsed(try tableText(root, path: path), path: path)
+	end 'read'
+
+	// parsed is the table of helpers in text, which path names for a message.
+	export static function parsed(text String, path String) returns Helpers throws OutsideError
+		return Helpers{marks: try parsedMarks(text, path: path)}
+	end 'parsed'
+
+	// asks is whether a row asks for the helper name of the generated file at path.
+	export function asks(path String, name String) returns bool
+		return marked(marks, path: path, name: name)
+	end 'asks'
+
+	// checked refuses a row that names no top-level declaration of its file in outputs: a helper the generator does not write.
+	export function checked(outputs Outputs) throws OutsideError
+		for m in marks 'marks'
+			if not declares(outputs, path: m.path, name: m.name) then throw OutsideError.unwritten(m.path.clone(), name: m.name.clone())
+		end 'marks'
+	end 'checked'
+end 'Helpers'
+
+// tablePath is the path from the repository's root of a generator's table in file, in its directory of the generators.
+function tablePath(generator String, file String) returns String
+	return "{generatorsDirectory}/{generator}/{file}"
+end 'tablePath'
+
+// tableText is the text of the table at path of the repository at root.
+function tableText(root String, path String) returns String throws OutsideError
+	return try readText(root, path: path) otherwise (error) 'unread'
+		throw OutsideError.file(error)
+	end 'unread'
+end 'tableText'
+
+// withOutside is outputs, the generated files of generator, with the visibility word where the generator's table of outside
+// readers puts it.
+export function withOutside(root String, generator String, outputs Outputs) returns Outputs throws OutsideError
+	let outside = try Outside.read(root, generator: generator)
+	return try outside.applied(outputs)
+end 'withOutside'
+
+// withHelpersAndOutside is withOutside of outputs, which generator made with the helpers its table asks for, once every row of
+// that table is found to name a helper it wrote.
+export function withHelpersAndOutside(root String, generator String, helpers Helpers, outputs Outputs) returns Outputs throws OutsideError
+	try helpers.checked(outputs)
+	return try withOutside(root, generator: generator, outputs: outputs)
+end 'withHelpersAndOutside'
+
+// generatorsDirectory is the program of the generators, from the repository's root.
+export let generatorsDirectory = "tools/gen"
+
+// parsedMarks are the rows of a generator's table in text, which path names for a message: a row is a generated file and a
+// declaration's name of it, apart by a tab; an empty line and one that starts with # say nothing.
+function parsedMarks(text String, path String) returns Marks throws OutsideError
+	var marks = Marks.create(0)
+	for (i, line) in text.lines().enumerated() 'lines'
+		if line == "" or line.startsWith(outsideComment) then continue 'lines'
+		let at = try i + 1 otherwise panic("output: a table of more lines than a Count")
+		let cols = line.split(outsideSeparator)
+		if cols.count() != outsideColumns then throw OutsideError.malformed(path.clone(), line: at, row: line.clone())
+		let generated = cols.get(0)
+		let name = cols.get(1)
+		if generated == "" or name == "" or not isOutsideName(name) then throw OutsideError.malformed(path.clone(), line: at, row: line.clone())
+		marks.push(Mark.make(generated.clone(), name: name.clone()))
+	end 'lines'
+	return marks
+end 'parsedMarks'
+
+// OutsideError is a table of outside readers or of helpers that cannot be read or has a row that is not a generated file and
+// the name of a declaration of it, or a row that names a declaration its generator does not write at the top level of that
+// file.
+export union OutsideError implements Error
+	file(error FileError)
+	malformed(path String, line Count, row String)
+	undeclared(path String, name String)
+	unwritten(path String, name String)
+
+	export function text() returns String
+		return match self 'error'
+			file(error) gives error.text()
+			malformed(path, line, row) gives "{path}:{line}: {quoted(row)} is not a generated file and the name of a declaration of it, apart by a tab"
+			undeclared(path, name) gives "an outside row names {name} of {path}, which the generator does not declare there"
+			unwritten(path, name) gives "a helpers row asks for {name} of {path}, which the generator does not write there"
+		end 'error'
+	end 'text'
+end 'OutsideError'
+
+// declares is whether the output at path has a top-level declaration of that name, or a member of one as Container.member.
+function declares(outputs Outputs, path String, name String) returns bool
+	for o in outputs 'outputs'
+		if o.path != path then continue 'outputs'
+		let parts = name.split(memberSeparator)
+		if parts.count() == 2 then return memberNames(o.code, container: parts.get(0)).contains(parts.get(1))
+		return topLevelNames(o.code).contains(name)
+	end 'outputs'
+	return false
+end 'declares'
+
+let memberSeparator = "."
+
+// memberName is how a row names a member of a type, union, enum or extension.
+export function memberName(container String, member String) returns String
+	return "{container}{memberSeparator}{member}"
+end 'memberName'
+
+// isOutsideName is whether name is the name of a declaration, or of a member of one as Container.member.
+function isOutsideName(name String) returns bool
+	let parts = name.split(memberSeparator)
+	if parts.count() > 2 then return false
+	for part in parts 'parts'
+		if part == "" or nameAt(part) != part then return false
+	end 'parts'
+	return true
+end 'isOutsideName'
+
+// memberNames are the names of the members of the container that code declares at its top level.
+export function memberNames(code String, container String) returns StringArray
+	var names = StringArray.create(0)
+	var inside = false
+	for line in code.split("\n") 'lines'
+		if line != "" and not line.startsWith(memberIndent) then inside = false
+		let rest = (try line.cutPrefix(exportWord) otherwise line).clone()
+		for word in containerWords 'words'
+			if not rest.startsWith(word) then continue 'words'
+			inside = nameAt(rest.sliceBytes(word.byteLength(), endPos: rest.byteLength())) == container
+		end 'words'
+		if not inside or not line.startsWith(memberIndent) or line.startsWith(nestedIndent) then continue 'lines'
+		let body = line.sliceBytes(memberIndent.byteLength(), endPos: line.byteLength())
+		let member = (try body.cutPrefix(exportWord) otherwise body).clone()
+		for word in memberWords 'words'
+			if not member.startsWith(word) then continue 'words'
+			names.push(nameAt(member.sliceBytes(word.byteLength(), endPos: member.byteLength())))
+			continue 'lines'
+		end 'words'
+	end 'lines'
+	return names
+end 'memberNames'
+
+// declarationWords are the words that may follow the visibility word on the line of a top-level declaration, before its name.
+let declarationWords = ["function ", "let ", "var ", "type ", "enum ", "union ", "interface ", "typealias ", extensionWord]
+
+// containerWords are the declaration words whose members take the declaration's reach: an interface's methods carry no visibility word.
+let containerWords = ["type ", "enum ", "union ", extensionWord]
+
+// memberWords are the words that may follow the visibility word on the line of a member, before its name.
+let memberWords = ["function ", "static function ", "var "]
+
+let memberIndent = "\t"
+
+let nestedIndent = "\t\t"
+
+// extensionWord starts the line of an extension, whose members take the reach that a row gives its type's name.
+let extensionWord = "extension "
+
+// topLevelNames are the names of the top-level declarations of code, whether it exports them or not.
+export function topLevelNames(code String) returns StringArray
+	var names = StringArray.create(0)
+	for line in code.split("\n") 'lines'
+		let rest = (try line.cutPrefix(exportWord) otherwise line).clone()
+		for word in declarationWords 'words'
+			if not rest.startsWith(word) then continue 'words'
+			let after = rest.sliceBytes(word.byteLength(), endPos: rest.byteLength())
+			names.push(nameAt(after))
+			continue 'lines'
+		end 'words'
+	end 'lines'
+	return names
+end 'topLevelNames'
+
+// nameAt is the name text starts with: its letters, digits and underscores.
+function nameAt(text String) returns String
+	var n = 0 as Count
+	while n < text.byteLength() and isNameByte(text.byteAt(n)) 'name'
+		n = n + 1
+	end 'name'
+	return text.sliceBytes(0, endPos: n).clone()
+end 'nameAt'
+
+let underscoreByte = 95 as Byte
+
+export function isNameByte(c Byte) returns bool
+	return ascii.isDigit(c) or ascii.isUpper(c) or ascii.isLower(c) or c == underscoreByte
+end 'isNameByte'
+
+// declared is what a generated declaration, or a member of one, of reach starts with.
+function declared(reach Reach) returns String
+	return match reach 'reach'
+		directory gives ""
+		outside gives exportWord
+	end 'reach'
+end 'declared'
+
 // FileError is a file of the generators that could not be read or written: an input, a directory of them, or an output.
 export union FileError implements Error
 	notPath(path String)

@@ -10,7 +10,7 @@ export enum Arch
 end 'Arch'
 
 // tablePath is the instruction table of an architecture.
-export function tablePath(arch Arch) returns String
+function tablePath(arch Arch) returns String
 	return "maxon-bin/backend/{arch.name}.tsv"
 end 'tablePath'
 
@@ -22,6 +22,7 @@ export union Problem implements Error
 	cell(arch Arch, error tsv.CellError)
 	file(error output.FileError)
 	target(error target.TargetError)
+	outside(error output.OutsideError)
 
 	export function text() returns String
 		return match self 'problem'
@@ -30,6 +31,7 @@ export union Problem implements Error
 			cell(arch, error) gives "{tablePath(arch)}:{error.text()}"
 			file(error) gives error.text()
 			target(error) gives error.text()
+			outside(error) gives error.text()
 		end 'problem'
 	end 'text'
 end 'Problem'
@@ -49,10 +51,13 @@ export function run(root String, arch Arch, generate Generate) returns output.Ou
 		throw Problem.target(error)
 	end 'registers'
 	let made = generate(try tableText(root, arch: arch), file)
-	return match consumes made 'made'
+	let outs = match consumes made 'made'
 		made(outs) gives outs
 		refused(problem) throws problem
 	end 'made'
+	return try output.withOutside(root, generator: arch.name, outputs: outs) otherwise (error) 'outside'
+		throw Problem.outside(error)
+	end 'outside'
 end 'run'
 
 // tableText is the text of an architecture's table of the repository at root.

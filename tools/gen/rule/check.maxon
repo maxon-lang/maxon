@@ -89,13 +89,14 @@ function checkRules(rules Rules, tg Target, tables Tables) returns Checkeds thro
 		r.pattern = try checkMatch(r, t: r.pattern, vars: vars, root: true, tables: tables)
 		match tg 'pattern'
 			generic then try checkGenericRoot(r, tables: tables)
-			machine(set) then try checkMachineNames(r, vars: vars, set: set)
+			machine(set) then try checkMachinePattern(r, vars: vars, set: set)
 		end 'pattern'
 		if r.cond.isSome() then _ = try tg.condition(r, vars: vars, locals: false)
 		match tg 'results'
 			generic then r.results = try checkGenericResult(r, vars: vars, tables: tables)
 			machine(set) then try checkMachineResults(r, vars: vars, set: set, tables: tables)
 		end 'results'
+		try checkReads(r, vars: vars)
 		var vs = OpTerms.create(0)
 		for v in opVariants(r.pattern, tables: tables) 'variants'
 			var covered = false
@@ -114,6 +115,81 @@ function checkRules(rules Rules, tg Target, tables Tables) returns Checkeds thro
 	end 'rules'
 	return out
 end 'checkRules'
+
+// checkReads refuses a variable that the pattern of r names once and that neither its condition nor a result reads, which
+// the generated function would bind and never read.
+function checkReads(r Rule, vars Vars) throws Problem
+	var read = StringArray.create(0)
+	if r.cond.isSome() then addNamesIn(tsv.held(r.cond, what: "condition"), names: read)
+	for t in r.results 'results'
+		addTermNames(t, names: read)
+	end 'results'
+	for b in vars.list 'vars'
+		if b.count == 1 and not read.contains(b.name) then throw r.at.fail("{b.name} is bound and neither the condition nor a result reads it: write _ in its place")
+	end 'vars'
+end 'checkReads'
+
+// checkMachinePattern refuses an instruction selection rule's pattern that names a variable as a register or a name of the
+// context, or whose condition reads the result.
+function checkMachinePattern(r Rule, vars Vars, set isa.InstructionSet) throws Problem
+	try checkMachineNames(r, vars: vars, set: set)
+	try checkResultName(r)
+end 'checkMachinePattern'
+
+// checkResultName refuses an instruction selection rule whose condition reads the variable its pattern binds the result to,
+// which no form has defined when the condition is tested.
+function checkResultName(r Rule) throws Problem
+	if not r.pattern.bind.isSome() or not r.cond.isSome() then return
+	let name = tsv.held(r.pattern.bind, what: "binding")
+	var read = StringArray.create(0)
+	addNamesIn(tsv.held(r.cond, what: "condition"), names: read)
+	if read.contains(name) then throw r.at.fail("the condition reads {name}, the result, which no form has defined yet")
+end 'checkResultName'
+
+// addTermNames adds to names each name that the result term t reads.
+function addTermNames(t Term, mutates names StringArray)
+	match t 'term'
+		wild then break
+		variable(name) then names.push(name.clone())
+		aux(text) then addNamesIn(text, names: names)
+		op(o) then addOpNames(o, names: names)
+	end 'term'
+end 'addTermNames'
+
+function addOpNames(o OpTerm, mutates names StringArray)
+	for a in o.args 'args'
+		addTermNames(a, names: names)
+	end 'args'
+end 'addOpNames'
+
+// addNamesIn adds to names each name that the Maxon text names, outside its strings.
+function addNamesIn(text String, mutates names StringArray)
+	let n = text.byteLength()
+	var i = 0 as Count
+	while i < n 'bytes'
+		let c = text.byteAt(i)
+		if c == quoteByte 'string'
+			i = i + 1
+			while i < n and text.byteAt(i) != quoteByte 'scan'
+				i = i + 1
+			end 'scan'
+			i = i + 1
+		end 'string' else if isNameStart(c) 'name'
+			var j = i
+			while j < n and (isNameStart(text.byteAt(j)) or ascii.isDigit(text.byteAt(j))) 'scan'
+				j = j + 1
+			end 'scan'
+			names.push(text.sliceBytes(i, endPos: j).clone())
+			i = j
+		end 'name' else if ascii.isDigit(c) 'number'
+			while i < n and isHexPart(text.byteAt(i)) 'scan'
+				i = i + 1
+			end 'scan'
+		end 'number' else 'other'
+			i = i + 1
+		end 'other'
+	end 'bytes'
+end 'addNamesIn'
 
 // neverFires is the index of the earlier rule with no condition that matches one of the variants of c, the first variant's,
 // if one does for each, or none where none does.

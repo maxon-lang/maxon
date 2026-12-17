@@ -100,7 +100,7 @@ function stopHoldLine(outcome HoldOutcome, site StopSite) returns String
 	return "debug: hold: {outcome.name} at {site.name}\n"
 end 'stopHoldLine'
 
-export type MacosHost implements DebugHost
+type MacosHost implements DebugHost
 	var task as MachTask
 	var loadedAt as Count
 	// entryThread and entry are the one thread of the program at its creation and where it stands, the first instruction of the
@@ -136,7 +136,7 @@ export type MacosHost implements DebugHost
 	// launch starts the launch's executable as an attached child (attachedChild) and claims its exceptions, before it has run an
 	// instruction. The guards are what it tells a stack overflow by and finds a thread's
 	// context by.
-	export static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes guards StackGuards, hold StopHoldAsk, scratches scratch.Registry.handle) returns MacosLaunch
+	static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes guards StackGuards, hold StopHoldAsk, scratches scratch.Registry.handle) returns MacosLaunch
 		var attached as AttachedChild
 		match consumes attachedChild(program, output: output, ring: ring, scratches: scratches) 'start'
 			started(taken) then attached = taken
@@ -192,27 +192,27 @@ export type MacosHost implements DebugHost
 		threads = known
 	end 'learnThreads'
 
-	export function imageBase() returns Count
+	function imageBase() returns Count
 		return loadedAt
 	end 'imageBase'
 
-	export function ended() returns bool
+	function ended() returns bool
 		return child.ended
 	end 'ended'
 
-	export function takeOutput(mutates self) returns StringArray
+	function takeOutput(mutates self) returns StringArray
 		return child.takeOutput()
 	end 'takeOutput'
 
-	export function outputFailure() returns Option with String
+	function outputFailure() returns Option with String
 		return child.outputFailure()
 	end 'outputFailure'
 
-	export function traceAnswer(mutates self, count Count) returns Option with DebugReply
+	function traceAnswer(mutates self, count Count) returns Option with DebugReply
 		return child.traceAnswer(count)
 	end 'traceAnswer'
 
-	export function threadList() returns project.CountList
+	function threadList() returns project.CountList
 		var ids = project.CountList.create(0)
 		for t in threads 'threads'
 			ids.push(t.id)
@@ -220,7 +220,7 @@ export type MacosHost implements DebugHost
 		return ids
 	end 'threadList'
 
-	export function threadBase(id Count) returns Option with Count
+	function threadBase(id Count) returns Option with Count
 		for t in threads 'threads'
 			if t.id == id 'found'
 				let identity = task.identity(t.thread)
@@ -232,7 +232,7 @@ export type MacosHost implements DebugHost
 	end 'threadBase'
 
 	// readMemory is count bytes of the program's memory at an address, or none.
-	export function readMemory(address Count, count Count) returns Option with ByteArray
+	function readMemory(address Count, count Count) returns Option with ByteArray
 		let from = address as DebuggeeAddress
 		let length = try count as DebuggeeByteCount otherwise return Option.none
 		let bytes = try task.readMemory(from, count: length) otherwise return Option.none
@@ -240,14 +240,14 @@ export type MacosHost implements DebugHost
 	end 'readMemory'
 
 	// writeMemory writes over the program's code, a trap or its put-back bytes, or its data, a green thread's hold.
-	export function writeMemory(address Count, bytes ByteArray) returns bool
+	function writeMemory(address Count, bytes ByteArray) returns bool
 		let at = address as DebuggeeAddress
 		try task.writeCode(at, content: bytes) otherwise return false
 		return true
 	end 'writeMemory'
 
 	// registers are the registers of a thread, or none.
-	export function registers(thread Count) returns Option with RegisterFile
+	function registers(thread Count) returns Option with RegisterFile
 		let general = self.stateOf(thread, flavor: MachStateFlavor.general)
 		let vector = self.stateOf(thread, flavor: MachStateFlavor.vector)
 		if not general.isSome() or not vector.isSome() then return Option.none
@@ -255,7 +255,7 @@ export type MacosHost implements DebugHost
 	end 'registers'
 
 	// setProgramCounter puts a thread's pc at an address.
-	export function setProgramCounter(thread Count, address Count) returns bool
+	function setProgramCounter(thread Count, address Count) returns bool
 		let read = self.stateOf(thread, flavor: MachStateFlavor.general)
 		if not read.isSome() then return false
 		var general = read.unwrap()
@@ -279,7 +279,7 @@ export type MacosHost implements DebugHost
 
 	// setTrapFlag arms or disarms a thread's single step (mdscr_el1.SS), which stays armed until disarmed: the host disarms it
 	// when the step ends, as the engine expects of a step that ends by itself.
-	export function setTrapFlag(thread Count, armed bool) returns bool
+	function setTrapFlag(thread Count, armed bool) returns bool
 		for t in threads 'threads'
 			if t.id == thread 'found'
 				try task.setSingleStep(t.thread, stepping: armed) otherwise return false
@@ -292,7 +292,7 @@ export type MacosHost implements DebugHost
 	// holdThreads suspends every thread but the one it spares, as a step of that one or a detach of the program needs, apart
 	// from the task's hold; letHeldGo resumes them. The task's table of held threads is the one record of which are held: it
 	// lets each go at most once, and lets go at its close or drop any that ended or were left held.
-	export function holdThreads(mutates self, spared Option with Count)
+	function holdThreads(mutates self, spared Option with Count)
 		for t in threads 'threads'
 			let kept = match spared 'spared'
 				some(s) gives t.id == s
@@ -302,7 +302,7 @@ export type MacosHost implements DebugHost
 		end 'threads'
 	end 'holdThreads'
 
-	export function letHeldGo(mutates self)
+	function letHeldGo(mutates self)
 		for t in threads 'threads'
 			_ = task.resumeThread(t.thread)
 		end 'threads'
@@ -310,7 +310,7 @@ export type MacosHost implements DebugHost
 
 	// handOn has the program take the exception last reported when it goes on: the answer refuses it, and the kernel raises its
 	// signal in the program, whose own handler then runs.
-	export function handOn(mutates self)
+	function handOn(mutates self)
 		let last = try unanswered.pop() otherwise panic("debugger: a hand-on with no exception reported")
 		match consumes last 'last'
 			handled(raised) then unanswered.push(ReportedException.refused(raised))
@@ -331,7 +331,7 @@ export type MacosHost implements DebugHost
 
 	// wait gives the program's next stop or its end: an exception taken behind an earlier stop, the pause a break-in asked for,
 	// or, once every exception reported is answered and the task resumed, what the program does next.
-	export function wait(mutates self, budgetMs Count) returns HostEvent
+	function wait(mutates self, budgetMs Count) returns HostEvent
 		if not sawLoader 'loader'
 			sawLoader = true
 			return HostEvent.loader(entryThread, address: entry)
@@ -496,7 +496,7 @@ export type MacosHost implements DebugHost
 	end 'badAccessOf'
 
 	// breakIn suspends the running program, whose next wait reports the pause.
-	export function breakIn(mutates self) returns bool
+	function breakIn(mutates self) returns bool
 		if not suspended 'suspend'
 			if not task.suspend() then return false
 			suspended = true
@@ -508,7 +508,7 @@ export type MacosHost implements DebugHost
 	// detach lets the program go: every exception reported is answered and the claim of its exceptions ended, the threads the
 	// host held and the task resumed, and the task given back; the child, its output and its tree stay the session's. The engine
 	// has lifted its traps before, and taken every exception the program raised.
-	export function detach(mutates self) returns bool
+	function detach(mutates self) returns bool
 		if queued.count() > 0 then panic("debugger: a detach with an exception the engine has not seen")
 		self.answerReported(false)
 		task.releaseExceptions()
@@ -522,18 +522,18 @@ export type MacosHost implements DebugHost
 		return true
 	end 'detach'
 
-	export function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
 		return child.awaitOwnEnd(boundMs)
 	end 'awaitOwnEnd'
 
 	// terminate ends the program's tree, whose end the next wait reports.
-	export function terminate(mutates self)
+	function terminate(mutates self)
 		if child.ended then return
 		self.endDebuggee(false)
 	end 'terminate'
 
 	// abandon ends what is left of a program whose exit never arrived, releases the child exactly once, and deletes the copy.
-	export function abandon(mutates self)
+	function abandon(mutates self)
 		self.endDebuggee(true)
 		deleteHeldCopy(self.copy, scratches: scratches)
 	end 'abandon'

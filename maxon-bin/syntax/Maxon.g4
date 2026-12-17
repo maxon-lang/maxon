@@ -27,10 +27,7 @@
 //                      a field with a label's name gives that label its type instead. @ast::SetBase holds the
 //                      fields every member of the set shares. A token label whose field is not a string is
 //                      converted by the hand-written parser method <node><Field>(Token), or by the one its line
-//                      names, written `Name Type by method`, where nodes share a conversion. A field of the type
-//                      Slot[Counter] stores nothing: it says that the nodes of its kind are numbered from the
-//                      counter of that name, 1 for the first, after the parse (ast.Tree.NumberSlots), so that a
-//                      table a phase fills in for those nodes is that long (ast.Slots).
+//                      names, written `Name Type by method`, where nodes share a conversion.
 //   @ast::Structs {...} The nodes that are Go structs, which are the declarations: later phases fill in their
 //                      semantic fields and other modules read them. Every other node is a record in its module's
 //                      tree (ast.Tree): a kind, flags, a small field, where it starts and two words, with the rest
@@ -39,7 +36,9 @@
 //                      other records, and lists of them; a field of the type Word is one 32-bit word that the
 //                      hand-written conversion makes of a token. Code reads a record through a view of its type
 //                      (`ast.IfStmt`), which has an accessor for each field, and a set of records is a view that
-//                      knows its node's kind. A struct holds views, never a pointer to a record.
+//                      knows its node's kind. A struct holds views, never a pointer to a record. A field that holds
+//                      a name or a label has the getter of its text and that of its reference where
+//                      tools/gen/grammar/helpers.txt asks for them.
 //   /** text */        Describes the rule or token after it in syntax errors: "expected a statement", and in
 //                      the lexer's error for input that stops partway through it: "incomplete label".
 //   Token : regex ;    A token rule: literals, [sets] with ranges, ~ to negate a set or one character, . for any
@@ -392,10 +391,6 @@ letStmt
       )
     ;
 
-@ast::LetStmt {
-	Local Slot[Local]
-}
-
 // A destructuring declaration binds each element of a tuple to a name; _ discards one.
 destructStmt
     : ('let' | isVar='var') '(' names+=bindName (',' names+=bindName)+ ')' '=' init=expr
@@ -406,10 +401,6 @@ bindName
     : name=(Name | '_'){declares}
     ;
 
-@ast::BindName {
-	Local Slot[Local]
-}
-
 // A tuple assignment gives each element of a tuple to a target: an existing var, a new let or var, or _.
 tupleAssignStmt
     : '(' targets+=assignTarget (',' targets+=assignTarget)+ ')' '=' value=expr
@@ -418,10 +409,6 @@ tupleAssignStmt
 assignTarget
     : (isLet='let' | isVar='var')? name=(Name | '_')
     ;
-
-@ast::AssignTarget {
-	Local Slot[Local]
-}
 
 discardStmt
     : '_' '=' value=expr
@@ -480,7 +467,7 @@ lineStmt returns [Stmt stmt]
 // A conditional try runs its block only when its call succeeds, binding the result, and its else block only when the call
 // fails, naming the error. Its else may be another if, which a plain if's may be too.
 ifTryStmt
-    : 'if' (isLet='let' name=Name{declares} '=' | isVar='var' name=Name{declares} '=')? 'try' call=expr label=Label
+    : 'if' ('let' name=Name{declares} '=' | isVar='var' name=Name{declares} '=')? 'try' call=expr label=Label
       then=block
       'end' end=endLabel?
       ( hasElse='else'
@@ -493,7 +480,6 @@ ifTryStmt
 
 @ast::IfTryStmt {
 	Else []Stmt
-	Local Slot[Local]
 }
 
 // A function's precondition: the lines before every other statement of its body, each a comparison of its parameters, their
@@ -527,10 +513,6 @@ loopSetting
     : '@' name=Name value=expr Newline
     ;
 
-@ast::ForStmt {
-	Local Slot[Local]
-}
-
 // A try block's handler is a block, or maxon's terminal `otherwise panic("...")` or `otherwise throws E.x`, which is the one
 // statement of its handler.
 tryStmt
@@ -553,7 +535,6 @@ terminalPanic builds ExprStmt
 
 @ast::TryStmt {
 	Handler []Stmt
-	Local Slot[Local]
 }
 
 // A try expression's block handler: its error is named by the parenthesized name before the label, which parses as the expression of `value`.
@@ -562,10 +543,6 @@ handlerBlock
       body=block
       'end' end=endLabel?
     ;
-
-@ast::HandlerBlock {
-	Local Slot[Local]
-}
 
 throwStmt
     : 'throw' value=expr
@@ -579,17 +556,9 @@ breakStmt
     : 'break' label=Label?
     ;
 
-@ast::BreakStmt {
-	Jump Slot[Jump]
-}
-
 continueStmt
     : 'continue' label=Label?
     ;
-
-@ast::ContinueStmt {
-	Jump Slot[Jump]
-}
 
 matchStmt
     : match=matchCore
@@ -633,10 +602,6 @@ pattern
     | {atPatternCase}? caseName=(Name | Keyword | ~'true' | ~'false' | ~'default') ('.' member=(Name | Keyword))? (hasBindings=^'(' (bindings+=(Name | 'from' | 'to' | '_') (',' bindings+=(Name | 'from' | 'to' | '_'))*)? ')')?
     | value=patternValue ((inclusive='to' | 'upto') ({atOpenHigh}? openHigh=Name | high=patternValue))?
     ;
-
-@ast::Pattern {
-	Info Slot[Pattern]
-}
 
 /** a literal pattern */
 patternValue returns [Expr value]
@@ -688,25 +653,8 @@ expr
     | 'try' e=expr ('otherwise' (ignore='ignore' | handler=handlerBlock | ret=returnStmt | brk=breakStmt | cont=continueStmt | thr=throwStmt | value=expr ({atHandlerBinding}? handler=handlerBlock)?))? # TryExpr
     ;
 
-@ast::MemberExpr {
-	Info Slot[Member]
-}
-
-@ast::CallExpr {
-	Info Slot[Call]
-}
-
 @ast::BinaryExpr {
 	Op string
-	Arith Slot[Arith]
-}
-
-@ast::UnaryExpr {
-	Arith Slot[Arith]
-}
-
-@ast::CastExpr {
-	Arith Slot[Arith]
 }
 
 /** an integer */
@@ -769,10 +717,6 @@ nameExpr
       | ~'not' | ~'async' | ~'await' | ~'try' | ~'while' | ~'for' | ~'parallel' | ~'end'){readsName}
     ;
 
-@ast::NameExpr {
-	Info Slot[Name]
-}
-
 selfExpr
     : 'self'
     ;
@@ -785,10 +729,6 @@ tupleExpr
 structLitExpr
     : typeName=(Name | 'Self') '{' (fields+=structField (',' fields+=structField)*)? '}'
     ;
-
-@ast::StructLitExpr {
-	Info Slot[StructLit]
-}
 
 structField
     : name=(Name | 'from' | 'to') ':' value=expr
@@ -829,10 +769,6 @@ typeQueryExpr
 closureExpr
     : 'function' ^'(' (params+=closureParam (',' params+=closureParam)*)? ')' ('returns' returns=typeRef)? 'gives' body+=closureBody
     ;
-
-@ast::ClosureExpr {
-	Info Slot[Closure]
-}
 
 /** a closure parameter */
 closureParam

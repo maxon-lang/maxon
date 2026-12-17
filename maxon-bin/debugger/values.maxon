@@ -89,7 +89,7 @@ union Place
 end 'Place'
 
 // ProgramMemory is the memory of the stopped program, which a value is read from.
-export interface ProgramMemory
+interface ProgramMemory
 	function readMemory(address Count, count Count) returns Option with ByteArray
 end 'ProgramMemory'
 
@@ -114,24 +114,24 @@ end 'ProgramMemory'
 
 // Reading is what a value is read with: the stopped frame's registers and frame pointer, and why a register local has no
 // value where the registers are not there.
-export type Reading
-	export var registers as Option with RegisterFile
-	export var fp as Count
+type Reading
+	var registers as Option with RegisterFile
+	var fp as Count
 	var unreadRegister as String
 
-	export static function make(consumes registers Option with RegisterFile, fp Count) returns Reading
+	static function make(consumes registers Option with RegisterFile, fp Count) returns Reading
 		return Reading{registers: registers, fp: fp, unreadRegister: readFailedReason.clone()}
 	end 'make'
 
 	// framed is the reading of a frame by its frame pointer alone, whose registers no OS thread holds.
-	export static function framed(fp Count) returns Reading
+	static function framed(fp Count) returns Reading
 		return Reading{registers: Option.none, fp: fp, unreadRegister: inRegisterReason.clone()}
 	end 'framed'
 end 'Reading'
 
 // readingOf is what a thread's values are read with, from its registers: none where they cannot be read, so that a value a
 // register or a frame slot holds cannot be read either.
-export function readingOf(consumes registers Option with RegisterFile) returns Reading
+function readingOf(consumes registers Option with RegisterFile) returns Reading
 	let fp = match registers 'read'
 		some(r) gives r.framePointer()
 		none gives 0
@@ -141,12 +141,12 @@ end 'readingOf'
 
 // LocalScope is the locals a frame reads: those of its physical function, at its offset, that the body of its inline site
 // declares, the function's own body for none.
-export type LocalScope
-	export var func as Count
-	export var offset as Count
-	export var site as Option with Count
+type LocalScope
+	var func as Count
+	var offset as Count
+	var site as Option with Count
 
-	export static function make(func Count, offset Count, consumes site Option with Count) returns LocalScope
+	static function make(func Count, offset Count, consumes site Option with Count) returns LocalScope
 		return LocalScope{func: func, offset: offset, site: site}
 	end 'make'
 
@@ -161,7 +161,7 @@ export type LocalScope
 end 'LocalScope'
 
 // renderLocals is the locals of a scope that hold a value at its offset, each name once, in the order the sidecar lists them.
-export function renderLocals(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading) uses M returns ValueTree where M implements ProgramMemory
+function renderLocals(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading) uses M returns ValueTree where M implements ProgramMemory
 	var tree = ValueTree.new()
 	var names = StringArray.create(0)
 	let held = reader.windowOf(reader.funcs, i: scope.func, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
@@ -178,7 +178,7 @@ export function renderLocals(host M, reader mxdbg.MxdbgReader, scope LocalScope,
 end 'renderLocals'
 
 // hasLocal is whether a scope declares a local of the name.
-export function hasLocal(reader mxdbg.MxdbgReader, scope LocalScope, name String) returns bool
+function hasLocal(reader mxdbg.MxdbgReader, scope LocalScope, name String) returns bool
 	let held = reader.windowOf(reader.funcs, i: scope.func, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
 	for k in held.first upto held.stop 'locals'
 		if scope.declares(reader, k: k) and reader.nameOf(reader.locals, i: k) == name then return true
@@ -187,7 +187,7 @@ export function hasLocal(reader mxdbg.MxdbgReader, scope LocalScope, name String
 end 'hasLocal'
 
 // renderLocal is one local of a name, where localPlace finds it.
-export function renderLocal(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, name String) uses M returns Count where M implements ProgramMemory
+function renderLocal(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, name String) uses M returns Count where M implements ProgramMemory
 	return match consumes localPlace(host, reader: reader, scope: scope, reading: reading, name: name) 'local'
 		placed(typeId, place) gives renderPlace(tree, host: host, reader: reader, name: name, typeId: typeId, place: place)
 		missing(typeName, reason) gives missing(tree, name: name, typeName: typeName, kind: "", reason: reason)
@@ -778,7 +778,7 @@ end 'floatText'
 // renderPath renders a local and then the value each dotted name after it names, maxon's `print` of a path: a field of a
 // record, the payload of the case a union holds, by the case's name, or an element of an array, `[N]`, among those it shows.
 // A path that names nothing, or a step that cannot be taken at this stop, is none.
-export function renderPath(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, path String) uses M returns Option with ValueTree where M implements ProgramMemory
+function renderPath(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, path String) uses M returns Option with ValueTree where M implements ProgramMemory
 	return match consumes resolvePath(reader, scope: scope, path: path) 'path'
 		resolved(found) gives renderResolved(host, reader: reader, scope: scope, reading: reading, spelled: path, path: found)
 		unresolved(_) gives Option.none
@@ -801,7 +801,7 @@ end 'renderResolved'
 
 // StepKind is how a step of a path goes on from a value: to a field of a record, to the payload of a union's case, which
 // the value must hold, or to an element of an array, which the value must show.
-export enum StepKind
+enum StepKind
 	field
 	unionCase
 	element
@@ -809,10 +809,10 @@ end 'StepKind'
 
 // PathStep is one step of a path: its kind, the sidecar's field of the field or the case (an element's index for an
 // element), and the type it steps to.
-export type PathStep
-	export var kind as StepKind
-	export var index as Count
-	export var typeId as Count
+type PathStep
+	var kind as StepKind
+	var index as Count
+	var typeId as Count
 
 	static function make(kind StepKind, index Count, typeId Count) returns PathStep
 		return PathStep{kind: kind, index: index, typeId: typeId}
@@ -821,11 +821,11 @@ end 'PathStep'
 
 // ResolvedPath is a path as the sidecar's types resolve it in a function at an offset, with no frame: its local and that
 // local's type there, the steps from it, and the type it ends at.
-export type ResolvedPath
-	export var local as String
-	export var localType as Count
-	export var steps as Array with PathStep
-	export var leaf as Count
+type ResolvedPath
+	var local as String
+	var localType as Count
+	var steps as Array with PathStep
+	var leaf as Count
 
 	static function make(consumes local String, localType Count, consumes steps Array with PathStep, leaf Count) returns ResolvedPath
 		return ResolvedPath{local: local, localType: localType, steps: steps, leaf: leaf}
@@ -833,14 +833,14 @@ export type ResolvedPath
 end 'ResolvedPath'
 
 // PathResolution is a resolved path, or the index of its first dotted part that names nothing: 0 for its local.
-export union PathResolution
+union PathResolution
 	resolved(path ResolvedPath)
 	unresolved(part Count)
 end 'PathResolution'
 
 // resolvePath resolves a dotted path in a scope by the sidecar's types alone: its first part must name
 // a local the scope declares, and each part after it a step from the type before it (stepOf).
-export function resolvePath(reader mxdbg.MxdbgReader, scope LocalScope, path String) returns PathResolution
+function resolvePath(reader mxdbg.MxdbgReader, scope LocalScope, path String) returns PathResolution
 	let parts = splitDots(path)
 	let local = try parts.get(0) otherwise panic("debugger: a path splits into no part")
 	if not hasLocal(reader, scope: scope, name: local) then return PathResolution.unresolved(0)
@@ -904,7 +904,7 @@ end 'elementStep'
 
 // pathPlace is the place of the value a resolved path ends at in the stopped frame, none where its local has none there or a
 // step cannot be taken: a null box, a union holding another case, an element past those shown, memory that cannot be read.
-export function pathPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, path ResolvedPath) uses M returns Option with Place where M implements ProgramMemory
+function pathPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, path ResolvedPath) uses M returns Option with Place where M implements ProgramMemory
 	var at as Option with Place
 	at = match consumes localPlace(host, reader: reader, scope: scope, reading: reading, name: path.local) 'local'
 		placed(_, place) gives Option.some(place)

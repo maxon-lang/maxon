@@ -1176,7 +1176,7 @@ end 'wrap'
   its type parameters by name to the enclosing type's, as maxon's: `MapIterator` inside `type Map uses Key, Value` is
   `MapIterator with (Key, Value)`, and one whose parameters the enclosing type does not all declare is still `E2056`. A `typealias` names an
   instance, `typealias Counts = Array with Count`, or, with several arguments, `typealias Counts = Map with String, Count` (a bare list, which only a typealias takes), and is that instance, not a type of its own: `Counts` and `array
-  with Count` are one type. Its right-hand side is an instance (`E3917`), it may name other typealiases in any module,
+  with Count` are one type. Its right-hand side is an instance or another form `E2015` names, it may name other typealiases in any module,
   and one that names itself is `E2012`.
 - **Nested typealiases.** A `type`'s body can declare a typealias, before or among its fields and methods:
   `typealias Items = Array with Element`, or `typealias Name = int(0 to 99)`. It is a declaration of the module like a

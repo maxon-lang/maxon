@@ -1500,8 +1500,7 @@ tests`.
 
 **The grammar.** `Maxon.g4` is a subset of ANTLR 4 notation that its header explains. It says how each construct is written
 and which AST node it builds: a label such as `cond=expr` is a field of the node, `@ast::Node { ... }` adds the fields later
-phases fill in or, written `Name Slot[Counter]`, says that the nodes of that kind are numbered from a counter after the
-parse, `@ast::Structs { ... }` names the nodes that are declarations (a struct each) and says by leaving the rest out that
+phases fill in, `@ast::Structs { ... }` names the nodes that are declarations (a struct each) and says by leaving the rest out that
 every other node is a record in the module's tree, and a rule whose alternatives are nodes, such as `stmt` or `expr`, is a
 closed set of them. From it:
 
@@ -1610,7 +1609,7 @@ one shape of operands, named as maxon's `X64Backend.maxon` names its encoders (`
 | `prefix`, `rexW`, `opcode` | the mandatory prefix (`rep`), REX.W, and the opcode with its `0F` escape; a condition code is added to the last opcode byte |
 | `vex` (`pp`, `mmmmm`, `L`) | a VEX form: its prefix is a VEX prefix, which holds what the mandatory prefix, REX and the escape bytes hold (`pp` the implied prefix 0, 66, F3 or F2, `mmmmm` the map, 1 for `0F`, 2 for `0F 38` and 3 for `0F 3A`, `L` the vector length), `rexW` is its W bit and `opcode` the one byte after it; an operand in the field `vvvv` is the register a three-operand form reads beside its r/m operand (`andn`, `shlx`, `vpxor`), at most one, a register only, and a form with none writes the field as 1111, or, for `mergesDest`, as its destination's register (a scalar form whose upper lanes come from vvvv). The generated helper `emitVex` writes the two-byte form (`C5`: R, vvvv, L, pp, for the map `0F` with W clear and no X or B bit) or the three-byte one (`C4`) by the registers the call has, as `emitRex` chooses its byte, and writes R, X, B and vvvv inverted; a memory operand goes through `writeMem` and `writeMemIndex` as it does for any form, VEX having no alignment rule |
 | `modrm`, `digit` | no ModRM byte, one the operands fill, or one whose reg field is the form's `/digit` |
-| `setsFlags`, `readsFlags`, `readsMemory`, `writesMemory` | what instruction selection asks of a form; columns of the machine IR's tables (`machine_gen.maxon`) of the same names |
+| `setsFlags`, `readsFlags`, `readsMemory`, `writesMemory` | the effects of a form, which a form and its twin agree in; `setsFlags`, `readsFlags` and `writesMemory` are what instruction selection asks of a form, columns of the machine IR's tables (`machine_gen.maxon`) of the same names |
 | `access` of each register operand | read, written, or both (a two-address form, whose definition reuses the operand's register); the base and the index of a memory operand are read |
 | `fixedUses`, `fixedDefs`, `clobbers` | the registers a form reads, writes a result to, or leaves holding nothing, that no operand names (`idiv`: rdx:rax in, rax and rdx out; `mul` and `imul` of one operand: rax in, rdx:rax out; a shift by `cl`: rcx; `rep movsb`: rsi, rdi and rcx) |
 | `vector` of a register operand | the register is an xmm one: the SSE2 forms name xmm registers in their ModRM fields as the general forms name general ones, the encoder takes one as the general register of its encoding number, and `vectorOperands` says which of a form's machine operands are xmm registers |
@@ -1658,7 +1657,7 @@ with `Ymm` after the mnemonic (`VpxorYmmRegRegReg`, `VmovupsYmmRegBaseDisp`), wh
 counterpart differ in the length bit alone, which `'the x64 256-bit forms encode as their twins with the length bit'` of `golden.maxtest` holds them to over every register, displacement and immediate of their spreads. Four forms of AVX2 have no legacy form to be
 a counterpart of and are rows of their own: `Vperm2i128YmmRegRegRegImm8`, `Vinserti128YmmRegRegRegImm8`, `VpblenddYmmRegRegRegImm8` and `Vbroadcasti128YmmRegRip`. No form reads a 32-byte constant: the
 constants are 16 bytes, a 256-bit one is made of its halves (`vbroadcasti128` of the 16 bytes in both). Every one is compared with the bytes of LLVM's assembler (clang 22, read back with `llvm-objdump`) in
-`maxon-bin/backend/testdata/x64.literal` (at least one line of each, and both prefix lengths), and some are in `maxon-bin/backend/pe.maxtest`. The machine IR's tables know a twin's counterpart (`isa.Form.WideTwin`: `hasWideTwin` and `wideTwin` of
+`maxon-bin/backend/testdata/x64.literal` (at least one line of each, and both prefix lengths), and some are in `maxon-bin/backend/pe.maxtest`. The machine IR's tables know a twin's counterpart (`isa.Form.WideTwin`: `wideTwin` of
 `machine_gen.maxon`), which the exchange of two registers in a function that holds a 256-bit vector uses, and `isExclusiveOr` holds `vxorps`'s on ymm registers too. x64 has 258 forms and `isa.FormRange`, the FormIDs each
 instruction set has, is 512 (arm64's range starts there).
 
@@ -1750,7 +1749,8 @@ a line that starts with `&&` or `=>` goes on with the rule before it, and `//` s
   anything; a result leaves off only an optional one (a failure block, an error register, a routine), which is then absent.
   A terminator's pattern names its targets and never its edge arguments (`jump`'s `Args`, `branch`'s `TrueArgs` and
   `FalseArgs`, `switch`'s `FallbackArgs`): they are no operands of a rule, and follow the edge that the rule keeps.
-- A variable named twice matches only the same register or value. A condition is a Maxon expression of the variables that
+- A variable that the pattern names once is read by the condition or a result, or the generator refuses the rule: `_` matches
+  what nothing reads. A variable named twice matches only the same register or value. A condition is a Maxon expression of the variables that
   calls the helpers in `maxon-bin/opt/rules.maxon` and `maxon-bin/opt/division.maxon`, which may read `fn` and `defs`, the function and where it
   defines each register. A variable named twice of a generic rule matches two reads of one parameter too (`opt.sameValue`),
   since lowering reads a parameter again at each use and only common subexpression elimination, after the fold, merges them.
@@ -2297,9 +2297,7 @@ indexed by `NodeID` (`NodeTypes`, `noType` where nothing was recorded); the fact
 | `consumed` | an expression | set by the ownership pass where the value changes owner; lowering reads it and nothing else |
 | `funcUses`, `fieldUses` | a function, a field's default | the calls in it that need an instance of a generic, which `findInstances` follows, and the `for`s whose protocol calls do |
 
-The grammar's `Slot[Counter]` fields (`Local`, `Jump`, `Pattern`, and the members, calls, operators, names and struct
-literals) generate `numberSlots`, which numbers the nodes of each kind from 1 so that a table for those kinds could be a dense
-array; no table uses it yet. Reading an entry that does not exist (a node of a kind with no table, or an expression that was
+Reading an entry that does not exist (a node of a kind with no table, or an expression that was
 never typed) is an internal error and not a default.
 
 The `Typing` of a module is read with the module of the node: lowering follows a call into another module's generic, a constant

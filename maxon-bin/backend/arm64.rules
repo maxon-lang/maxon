@@ -36,7 +36,7 @@
 
 // The frame: slots are words above the frame record; emitArm64LoadParam reads parameters, by the convention.
 (loadSlot) && isStringReg(fn, r: ins.dst) => (emitStringLoadSlot)
-(storeSlot [n] v) && isStringReg(fn, r: v) => (emitStringStoreSlot)
+(storeSlot [_] v) && isStringReg(fn, r: v) => (emitStringStoreSlot)
 (moveSlot) && isStringReg(fn, r: ins.dst) => (emitStringMoveSlot)
 (loadSlot [n]) && sel.inXmm(ins.dst) and arm64LdrDOffHolds(arm64SlotDisp(n) as FullRangeInt) => (LdrDOff r x29 [arm64SlotDisp(n)])
 (loadSlot [n]) && arm64Ldr64OffHolds(arm64SlotDisp(n) as FullRangeInt) => (Ldr64Off r x29 [arm64SlotDisp(n)])
@@ -52,9 +52,9 @@
 
 // Memory. An offset that the scaled field of the access does not hold, nor the unscaled one, is added to the base first.
 (loadField) && isStringReg(fn, r: ins.dst) => (emitStringLoadField)
-(storeField obj [off] v) && isStringReg(fn, r: v) => (emitStringStoreField)
+(storeField _ [_] v) && isStringReg(fn, r: v) => (emitStringStoreField)
 (loadAt) && isStringReg(fn, r: ins.dst) => (emitStringLoadAt)
-(storeAt a v) && isStringReg(fn, r: v) => (emitStringStoreAt)
+(storeAt _ v) && isStringReg(fn, r: v) => (emitStringStoreAt)
 (moveAt) && isStringReg(fn, r: ins.dst) => (emitStringMoveAt)
 (loadField obj [off]) && sel.inXmm(ins.dst) and arm64LdrDOffHolds(arm64Disp(off)) => (LdrDOff r obj [off])
 (loadField obj [off]) && arm64Ldr64OffHolds(arm64Disp(off)) => (Ldr64Off r obj [off])
@@ -268,7 +268,7 @@ r:(bin.mul.unsigned.checked x y [f]) => (MulRegReg r x y) (UmulhRegReg h x y) (C
 (vecConst (const [lo]) (const [hi])) => (Adrp t [sel.vectorRef(lo, high: hi)]) (LdrQPageOff r t [sel.vectorRef(lo, high: hi)])
 (vecConst lo hi) => (FmovDX r lo) (InsVecD1 r hi)
 (vecWord x [0]) => (FmovXD r x)
-(vecWord x [n]) => (UmovXD1 r x)
+(vecWord x [_]) => (UmovXD1 r x)
 (vecBin.xor x y) => (EorVec16 r x y)
 (vecBin.and x y) => (AndVec16 r x y)
 (vecBin.or x y) => (OrrVec16 r x y)
@@ -303,7 +303,7 @@ r:(bin.mul.unsigned.checked x y [f]) => (MulRegReg r x y) (UmulhRegReg h x y) (C
 (vecClmul x y [0]) => (PmullVec1Q r x y)
 (vecClmul x y [17]) => (Pmull2Vec1Q r x y)
 (vecClmul x y [1]) => (ExtVec16 t y y [8]) (Pmull2Vec1Q r x t)
-(vecClmul x y [n]) => (ExtVec16 t y y [8]) (PmullVec1Q r x t)
+(vecClmul x y [_]) => (ExtVec16 t y y [8]) (PmullVec1Q r x t)
 // sha256h, sha256h2, sha256su1, sha1c, sha1p, sha1m and sha1su0 read their third vector in v0 (emitVecShaArm64); sha1rnds4
 // and cpuid are x64's, which the runtime's source has only under #if arch(x64).
 (vecSha) => (emitVecShaArm64)
@@ -382,9 +382,9 @@ r:(bin.mul.unsigned.checked x y [f]) => (MulRegReg r x y) (UmulhRegReg h x y) (C
 // cbz or cbnz; any other branch tests its condition against 0.
 (jump [b]) => (B [b])
 // A test of the String niche, alone or compared with 0, fuses into the branch, its compare going to the flags.
-(branch c:(isStrNiche _) [yes] [no]) && sel.fuses(fn, r: c) => (emitBranchOnStrNiche)
-(branch c:(cmp.eq n:(isStrNiche _) (const [0])) [yes] [no]) && sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c) => (emitBranchOnStrNiche)
-(branch c:(cmp.ne n:(isStrNiche _) (const [0])) [yes] [no]) && sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c) => (emitBranchOnStrNiche)
+(branch c:(isStrNiche _) [_] [_]) && sel.fuses(fn, r: c) => (emitBranchOnStrNiche)
+(branch c:(cmp.eq n:(isStrNiche _) (const [0])) [_] [_]) && sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c) => (emitBranchOnStrNiche)
+(branch c:(cmp.ne n:(isStrNiche _) (const [0])) [_] [_]) && sel.fuses(fn, r: c) and sel.fusesInto(fn, r: n, reader: c) => (emitBranchOnStrNiche)
 (branch c:(cmp x (const [0])) [yes] [no]) && sel.fuses(fn, r: c) and arm64HoldsAtZero(condOf(sel, fn: fn, r: c)) => (Cbnz x [no]) (B [yes])
 (branch c:(cmp x (const [0])) [yes] [no]) && sel.fuses(fn, r: c) and arm64HoldsOffZero(condOf(sel, fn: fn, r: c)) => (Cbz x [no]) (B [yes])
 (branch c:(cmp (const [0]) x) [yes] [no]) && sel.fuses(fn, r: c) and arm64HoldsAtZero(swapped(condOf(sel, fn: fn, r: c))) => (Cbnz x [no]) (B [yes])

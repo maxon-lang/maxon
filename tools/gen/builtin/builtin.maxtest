@@ -58,7 +58,7 @@ test 'a small table is read with its nested rows'
 	if not t.builtins.last().named.isSome() or t.builtins.last().named.clone().unwrap().instead != "use 'Array'" or t.builtins.last().methods.isSome() then panic("a raw builtin row")
 	if t.records.last().fields.count() != 1 or t.records.last().params.count() != 1 then panic("a record's field")
 	if t.unions.last().cases.count() != 2 or t.unions.last().cases.last().payload.count() != 1 then panic("a union's cases and payload")
-	if t.enums.last().cases.count() != 1 or t.enums.last().cases.last().constant != "ErrorCastOtherType" then panic("an enum's case")
+	if t.enums.last().cases.count() != 1 or not t.enums.last().cases.last().constant.holds("ErrorCastOtherType") then panic("an enum's case")
 	if not t.aliases.last().brand.holds("byteArrayBrand") or t.capabilities.count() != 1 then panic("a typealias and a capability")
 end 'a small table is read with its nested rows'
 
@@ -95,6 +95,7 @@ let viewRefusal = "a view is of a generic built-in type, as another built-in typ
 test 'a host failure is of an enum of the table, and gives each case by its name'
 	Expect.equal(tableProblem("{smallTable}hostFailure\tNoSuch\n"), expected: "the host failure of NoSuch names no enum row", message: "a host failure of no enum")
 	Expect.equal(tableProblem("{smallTable}hostFailure\tCastError\nhostFailure\tCastError\n"), expected: "the host failure of CastError is named twice", message: "a host failure named twice")
+	Expect.equal(tableProblem("{smallTable}enum\tFileAccessError\tFileAccessError\ncase\tFileAccessError\tfailed\t-\nhostFailure\tFileAccessError\n"), expected: "the case failed of the host failure FileAccessError has no constant, which its error word names: give its case row one", message: "a case of a host failure with no constant")
 	let table = "{smallTable}enum\tFileAccessError\tFileAccessError\ncase\tFileAccessError\tfailed\tErrorAccessFailed\ncase\tFileAccessError\tbusy\tErrorAccessBusy\ncase\tFileAccessError\tnotFound\tErrorAccessNotFound\nhostFailure\tFileAccessError\nhostFailure\tCastError\n"
 	requireAccepted(table, what: "the small table with its host failures")
 	let types = try parseTypes(table) otherwise panic("the small table with its host failures")
@@ -719,7 +720,7 @@ test 'the systems a row lowers on are read, held to the target table, and become
 	let declared = try declareText(tables.types, built: b) otherwise (error) 'declare'
 		panic("{error.text()}")
 	end 'declare'
-	for each in ["export function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n", "\tif op == Intrinsic.intrRawSyscall 'intrRawSyscall'\n\t\treturn system == TargetSystem.linux\n\tend 'intrRawSyscall'\n", "\tif op == Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn system == TargetSystem.windows or system == TargetSystem.macos\n\tend 'intrRawCallImport'\n"] 'predicate'
+	for each in ["function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n", "\tif op == Intrinsic.intrRawSyscall 'intrRawSyscall'\n\t\treturn system == TargetSystem.linux\n\tend 'intrRawSyscall'\n", "\tif op == Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn system == TargetSystem.windows or system == TargetSystem.macos\n\tend 'intrRawCallImport'\n"] 'predicate'
 		if not declared.contains(each) then panic("the predicate of the ast lacks {output.quoted(each)}")
 	end 'predicate'
 	if declared.contains("\tif op == Intrinsic.intrRawStdoutAddress 'intrRawStdoutAddress'\n\t\treturn system") then panic("the predicate holds an intrinsic that names no system")
@@ -756,17 +757,18 @@ end 'coroutineOf'
 test 'the coroutine of a row that throws tries its call and throws the error of the row'
 	let tables = Tables.read()
 	let b = tables.loaded()
-	Expect.equal(coroutineOf(tables, b: b, key: "Process.environmentVariable"), expected: "\texport static function environmentVariableCoroutine(name String) returns String throws ProcessIntrospectionError\n\t\treturn try Process.environmentVariable(name)\n\tend 'environmentVariableCoroutine'\n", message: "a row with a result")
+	Expect.equal(coroutineOf(tables, b: b, key: "Process.environmentVariable"), expected: "\tstatic function environmentVariableCoroutine(name String) returns String throws ProcessIntrospectionError\n\t\treturn try Process.environmentVariable(name)\n\tend 'environmentVariableCoroutine'\n", message: "a row with a result")
 	// No row of the table both throws and returns nothing, so the case makes one.
 	let throwing = changed("Process", name: "setExitCode", column: "thrown", value: "ProcessIntrospectionError", edited: tables)
-	Expect.equal(coroutineOf(throwing, b: throwing.loaded(), key: "Process.setExitCode"), expected: "\texport static function setExitCodeCoroutine(code ExitCode) throws ProcessIntrospectionError\n\t\ttry Process.setExitCode(code)\n\tend 'setExitCodeCoroutine'\n", message: "a row with no result")
+	Expect.equal(coroutineOf(throwing, b: throwing.loaded(), key: "Process.setExitCode"), expected: "\tstatic function setExitCodeCoroutine(code ExitCode) throws ProcessIntrospectionError\n\t\ttry Process.setExitCode(code)\n\tend 'setExitCodeCoroutine'\n", message: "a row with no result")
 end 'the coroutine of a row that throws tries its call and throws the error of the row'
 
 test 'the copies of the text operations end in the one host template, and no other copy does'
-	let copies = try copied(repositoryRoot) otherwise panic("the copies are read")
+	let helpers = try output.Helpers.read(repositoryRoot, generator: generatorName) otherwise panic("the table of helpers is read")
+	let copies = try copied(repositoryRoot, helpers: helpers) otherwise panic("the copies are read")
 	var hosted = StringArray.create(0)
 	for c in copies 'copies'
-		let ends = c.code.contains("function strRoomNew(")
+		let ends = c.code.lines().first().endsWith(" and {hostTemplatePath}; DO NOT EDIT.")
 		if c.path.endsWith("textops_gen.maxon") 'text'
 			if not ends then panic("{c.path} lacks the host of the text operations")
 			hosted.push(c.path.clone())
@@ -776,3 +778,9 @@ test 'the copies of the text operations end in the one host template, and no oth
 	end 'copies'
 	Expect.equal(hosted.count(), expected: 2, message: "the interpreter's and the lexer's copies are hosted")
 end 'the copies of the text operations end in the one host template, and no other copy does'
+
+test 'a copy holds the declarations its table of helpers asks for, those they name, and its comments'
+	let text = "// A file.\n\nlet a = 1\n\n// b reads a.\nfunction b() returns Count\n\treturn a\nend 'b'\n\n// c is read by no one.\nfunction c() returns Count\n\treturn 2\nend 'c'\n"
+	Expect.equal(asked(text, dest: "x_gen.maxon", helpers: fixture.helpers("x_gen.maxon\tb\n")), expected: "// A file.\n\nlet a = 1\n\n// b reads a.\nfunction b() returns Count\n\treturn a\nend 'b'\n", message: "a declaration asked for and the one it names")
+	Expect.equal(asked(text, dest: "x_gen.maxon", helpers: fixture.helpers("x_gen.maxon\tb\nx_gen.maxon\tc\n")), expected: text, message: "every declaration asked for: the text as it is")
+end 'a copy holds the declarations its table of helpers asks for, those they name, and its comments'

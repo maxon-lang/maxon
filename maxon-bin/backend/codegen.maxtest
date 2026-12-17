@@ -149,19 +149,22 @@ function halfFunction(decl ast.FuncID) returns ir.IrFunction
 	return b.f
 end 'halfFunction'
 
+// callHalf calls half on value, and ends the block: to the block fails where the call fails, and to goesOn where it returns.
+function callHalf(mutates b ir.FnBuilder, half ast.FuncID, value ir.Word, fails Count, goesOn Count) returns ir.Reg
+	let argument = b.constant(value)
+	let error = b.reg()
+	let halved = b.call(half, args: ir.regs1(argument), errReg: error)
+	b.finish(ir.newBranch(error, ifTrue: ir.block(fails), ifFalse: ir.block(goesOn)))
+	return halved
+end 'callHalf'
+
 // callingMain sums 9, halves 8, and fails to halve 7: 45 and 4 make 49, which a switch checks.
 function callingMain(decl ast.FuncID, sum ast.FuncID, half ast.FuncID) returns ir.IrFunction
 	var b = ir.FnBuilder.new(decl, name: "main", paramCount: 0)
 	let nine = b.constant(9)
 	let total = b.call(sum, args: ir.regs1(nine), errReg: ir.noReg)
-	let eight = b.constant(8)
-	let halfError = b.reg()
-	let halved = b.call(half, args: ir.regs1(eight), errReg: halfError)
-	b.finish(ir.newBranch(halfError, ifTrue: ir.block(4), ifFalse: ir.block(1)))
-	let seven = b.constant(7)
-	let oddError = b.reg()
-	let ignored = b.call(half, args: ir.regs1(seven), errReg: oddError)
-	b.finish(ir.newBranch(oddError, ifTrue: ir.block(2), ifFalse: ir.block(4)))
+	let halved = callHalf(b, half: half, value: 8, fails: 4, goesOn: 1)
+	_ = callHalf(b, half: half, value: 7, fails: 2, goesOn: 4)
 	let combined = b.add(total, right: halved)
 	let first = try b.f.cases.count() as ir.Index otherwise panic("too many cases")
 	b.f.cases.push(ir.SwitchCase.make(49, target: ir.block(3), args: 0, argCount: 0))

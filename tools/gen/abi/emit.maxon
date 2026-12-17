@@ -32,14 +32,13 @@ let arm64Prefix = "arm64"
 
 let arm64DocEnd = ", on arm64."
 
-// layoutFile is a Maxon file of the rows. A name is exported for another module to use, and typed as a Count where the
+// layoutFile is a Maxon file of the rows. A name is typed as a Count where the
 // code that reads it does arithmetic on addresses, and left as a plain literal where it is a displacement.
-function layoutFile(rows Consts, wordBytes Count, exported bool, count bool) returns String
+function layoutFile(rows Consts, wordBytes Count, count bool) returns String
 	var b = "// {header}\n"
-	let prefix = "export " if exported else ""
 	let typed = " as Count" if count else ""
 	for c in rows 'rows'
-		b = "{b}\n// {c.name} is {c.doc}\n{prefix}let {c.name} = {c.bytes(wordBytes)}{typed}\n"
+		b = "{b}\n// {c.name} is {c.doc}\nlet {c.name} = {c.bytes(wordBytes)}{typed}\n"
 	end 'rows'
 	return b
 end 'layoutFile'
@@ -72,21 +71,21 @@ end 'indented'
 // other systems', and a row whose value the arm64 kernel differs in, or that it lacks, is written under `#if arch(arm64)`
 // with that value, and under its `#else` with x64's; the backend writes the code of every target, so it gets the arm64 value
 // of such a row by the row's name after arm64.
-function layoutText(table Table, dest Dest) returns String
+function layoutText(table Table, dest Dest, helpers output.Helpers) returns String
 	var rows = Consts.create(0)
 	for c in table.consts 'rows'
 		if c.to.has(dest) then rows.push(c.clone())
 	end 'rows'
 	let w = table.wordBytes()
 	return match dest 'dest'
-		runtime gives "{runtimeText(table, rows: rows)}{violationTexts(table)}{violationTails(table, exported: false)}{detailTexts(table, exported: false)}{variableTexts(table, dest: Dest.runtime)}{kindTexts(table, dest: Dest.runtime)}"
-		ir gives "{layoutFile(rows, wordBytes: w, exported: true, count: true)}{violationKinds(table)}{violationTails(table, exported: true)}{accessKinds(table)}{detailTexts(table, exported: true)}{variableTexts(table, dest: Dest.ir)}{kindTexts(table, dest: Dest.ir)}"
-		ast gives layoutFile(rows, wordBytes: w, exported: true, count: true)
+		runtime gives "{runtimeText(table, rows: rows)}{violationTexts(table)}{violationTails(table)}{detailTexts(table)}{variableTexts(table, dest: Dest.runtime)}{kindTexts(table, dest: Dest.runtime, helpers: helpers)}"
+		ir gives "{layoutFile(rows, wordBytes: w, count: true)}{violationKinds(table)}{violationTails(table)}{accessKinds(table)}{detailTexts(table)}{variableTexts(table, dest: Dest.ir)}{kindTexts(table, dest: Dest.ir, helpers: helpers)}"
+		ast gives layoutFile(rows, wordBytes: w, count: true)
 		backend gives backendText(table, rows: rows)
-		target gives "{layoutFile(rows, wordBytes: w, exported: true, count: false)}{withoutHeader(layoutFile(signalNumbers(table), wordBytes: w, exported: true, count: false))}{signalsText(table)}"
+		target gives "{layoutFile(rows, wordBytes: w, count: false)}{withoutHeader(layoutFile(askedNumbers(table, helpers: helpers), wordBytes: w, count: false))}{signalsText(table, helpers: helpers)}"
 		debugger gives contractText(rows, wordBytes: w)
 		toolchild or
-		sampler gives layoutFile(rows, wordBytes: w, exported: false, count: false)
+		sampler gives layoutFile(rows, wordBytes: w, count: false)
 	end 'dest'
 end 'layoutText'
 
@@ -106,21 +105,19 @@ function violationKinds(table Table) returns String
 	var cases = ""
 	var n = 0 as Count
 	for v in table.violations 'kinds'
-		b = "{b}\n// {v.numberName()} is {v.doc}\nexport let {v.numberName()} = {n} as Count\n"
+		b = "{b}\n// {v.numberName()} is {v.doc}\nlet {v.numberName()} = {n} as Count\n"
 		cases = "{cases}\t\t{n} gives {output.quoted(v.text)}\n"
 		n = try n + 1 otherwise panic("abi: more kinds of violation than a word counts")
 	end 'kinds'
-	return "{b}\n// violationName is the name of a kind of violation, as a report gives it.\nexport function violationName(kind Count) returns String\n\treturn match kind 'kind'\n{cases}\t\tdefault gives panic(\"ir: \{kind\} is no kind of violation\")\n\tend 'kind'\nend 'violationName'\n"
+	return "{b}\n// violationName is the name of a kind of violation, as a report gives it.\nfunction violationName(kind Count) returns String\n\treturn match kind 'kind'\n{cases}\t\tdefault gives panic(\"ir: \{kind\} is no kind of violation\")\n\tend 'kind'\nend 'violationName'\n"
 end 'violationKinds'
 
-// violationTails is the tail of each kind of violation that has one, the text its report's detail ends with, exported for
-// another module where exported.
-function violationTails(table Table, exported bool) returns String
-	let prefix = "export " if exported else ""
+// violationTails is the tail of each kind of violation that has one, the text its report's detail ends with.
+function violationTails(table Table) returns String
 	var b = ""
 	for v in table.violations 'kinds'
 		match v.tail 'tail'
-			some(tail) then b = "{b}\n// {v.tailName()} ends the detail of a report of {v.doc}\n{prefix}let {v.tailName()} = {output.quoted(tail)}\n"
+			some(tail) then b = "{b}\n// {v.tailName()} ends the detail of a report of {v.doc}\nlet {v.tailName()} = {output.quoted(tail)}\n"
 			none then continue 'kinds'
 		end 'tail'
 	end 'kinds'
@@ -135,16 +132,14 @@ function accessKinds(table Table) returns String
 		cases = "{cases}\t// {a.name} is {a.doc}\n\t{a.name}\n"
 		names = "{names}\t\t{a.name} gives {output.quoted(a.text)}\n"
 	end 'accesses'
-	return "\n// AccessKind is an access that a report of a violation names.\nexport enum AccessKind\n{cases}end 'AccessKind'\n\n// accessName is the access's name, as a report gives it.\nexport function accessName(kind AccessKind) returns String\n\treturn match kind 'kind'\n{names}\tend 'kind'\nend 'accessName'\n"
+	return "\n// AccessKind is an access that a report of a violation names.\nenum AccessKind\n{cases}end 'AccessKind'\n\n// accessName is the access's name, as a report gives it.\nfunction accessName(kind AccessKind) returns String\n\treturn match kind 'kind'\n{names}\tend 'kind'\nend 'accessName'\n"
 end 'accessKinds'
 
-// detailTexts is each piece of text that the interpreter and the runtime write alike, exported for another module where
-// exported.
-function detailTexts(table Table, exported bool) returns String
-	let prefix = "export " if exported else ""
+// detailTexts is each piece of text that the interpreter and the runtime write alike.
+function detailTexts(table Table) returns String
 	var b = ""
 	for d in table.details 'details'
-		b = "{b}\n// {d.name} is {d.doc}\n{prefix}let {d.name} = {output.quoted(d.text)}\n"
+		b = "{b}\n// {d.name} is {d.doc}\nlet {d.name} = {output.quoted(d.text)}\n"
 	end 'details'
 	return b
 end 'detailTexts'
@@ -154,18 +149,17 @@ let markByteSuffix = "Byte"
 
 // variableTexts is each environment variable and each word of a variable's value that a file gets, a let apiece, and for the
 // runtime's file the start of each variable's refusal, which the runtime's refusal of a value writes before the value, and the
-// Byte of each word of one byte; the IR's are exported for another module.
+// Byte of each word of one byte.
 function variableTexts(table Table, dest Dest) returns String
-	let prefix = "export " if dest == Dest.ir else ""
 	var b = ""
 	for v in table.variables 'variables'
 		if not v.to.has(dest) then continue 'variables'
-		b = "{b}\n// {v.name} is {v.doc}\n{prefix}let {v.name} = {output.quoted(v.text)}\n"
+		b = "{b}\n// {v.name} is {v.doc}\nlet {v.name} = {output.quoted(v.text)}\n"
 		if dest == Dest.runtime then b = "{b}\n// {v.refusalPrefixName()} starts the refusal of a value of {v.text} that the program cannot take: the variable's name and =.\nlet {v.refusalPrefixName()} = {output.quoted(v.refusalPrefix())}\n"
 	end 'variables'
 	for w in table.variableWords 'words'
 		if not w.to.has(dest) then continue 'words'
-		b = "{b}\n// {w.name} is {w.doc}\n{prefix}let {w.name} = {output.quoted(w.text)}\n"
+		b = "{b}\n// {w.name} is {w.doc}\nlet {w.name} = {output.quoted(w.text)}\n"
 		if dest == Dest.runtime and w.text.byteLength() == 1 then b = "{b}\n// {w.name}{markByteSuffix} is the byte of {w.name}, which the runtime compares with a value's first byte.\nlet {w.name}{markByteSuffix} = {w.text.byteAt(0)} as Byte\n"
 	end 'words'
 	return b
@@ -174,8 +168,7 @@ end 'variableTexts'
 // kindTexts is the number of each kind of box, its place among the kind rows (a place no kind holds is a number no kind has),
 // and boxKindName, the name of each; the runtime's file also has which kinds hold a count of owners and where, boxKindCounted and
 // boxKindCountOffset, each failing for a number that is no kind.
-function kindTexts(table Table, dest Dest) returns String
-	let prefix = "export " if dest == Dest.ir else ""
+function kindTexts(table Table, dest Dest, helpers output.Helpers) returns String
 	let site = "ir" if dest == Dest.ir else "runtime"
 	var b = ""
 	var names = ""
@@ -185,7 +178,7 @@ function kindTexts(table Table, dest Dest) returns String
 	for i in 0 upto table.kinds.count() 'kinds'
 		let k = table.kinds.get(i)
 		if not k.text.isSome() then continue 'kinds'
-		b = "{b}\n// {k.numberName()} is {k.doc}\n{prefix}let {k.numberName()} = {i} as Count\n"
+		if dest == Dest.runtime or helpers.asks(irOutput, name: k.numberName()) then b = "{b}\n// {k.numberName()} is {k.doc}\nlet {k.numberName()} = {i} as Count\n"
 		names = "{names}\t\t{i} gives {output.quoted(k.text.clone().unwrap())}\n"
 		if k.count.isSome() 'counted'
 			counted = "{counted}\t\t{i} gives true\n"
@@ -194,7 +187,7 @@ function kindTexts(table Table, dest Dest) returns String
 			uncounted = "{uncounted}\t\t{i} gives false\n"
 		end 'uncounted'
 	end 'kinds'
-	b = "{b}\n// boxKindName is the name of a kind of box, as a report gives it.\n{prefix}function boxKindName(kind Count) returns String\n\treturn match kind 'kind'\n{names}\t\tdefault gives panic(\"{site}: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindName'\n"
+	b = "{b}\n// boxKindName is the name of a kind of box, as a report gives it.\nfunction boxKindName(kind Count) returns String\n\treturn match kind 'kind'\n{names}\t\tdefault gives panic(\"{site}: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindName'\n"
 	if dest == Dest.ir then return b
 	b = "{b}\n// boxKindCounted is whether a box of the kind holds a count of its owners.\nfunction boxKindCounted(kind Count) returns bool\n\treturn match kind 'kind'\n{counted}{uncounted}\t\tdefault gives panic(\"{site}: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindCounted'\n"
 	return "{b}\n// boxKindCountOffset is where a box of the kind holds its count of owners.\nfunction boxKindCountOffset(kind Count) returns Count\n\treturn match kind 'kind'\n{offsets}\t\tdefault gives panic(\"{site}: a box of kind \{kind\} holds no count\")\n\tend 'kind'\nend 'boxKindCountOffset'\n"
@@ -223,11 +216,11 @@ function runtimeText(table Table, rows Consts) returns String
 		shared.push(c.clone())
 	end 'entry'
 	shared.append(signalConsts(table))
-	let sharedText = layoutFile(shared, wordBytes: w, exported: false, count: true)
-	let windowsText = indented(layoutFile(entryConsts(table, windows: true, same: false), wordBytes: w, exported: false, count: true))
-	let elsewhereText = indented(layoutFile(entryConsts(table, windows: false, same: false), wordBytes: w, exported: false, count: true))
-	let arm64Text = indented(layoutFile(arm64, wordBytes: w, exported: false, count: true))
-	let x64Text = indented(layoutFile(differing, wordBytes: w, exported: false, count: true))
+	let sharedText = layoutFile(shared, wordBytes: w, count: true)
+	let windowsText = indented(layoutFile(entryConsts(table, windows: true, same: false), wordBytes: w, count: true))
+	let elsewhereText = indented(layoutFile(entryConsts(table, windows: false, same: false), wordBytes: w, count: true))
+	let arm64Text = indented(layoutFile(arm64, wordBytes: w, count: true))
+	let x64Text = indented(layoutFile(differing, wordBytes: w, count: true))
 	return "{sharedText}\n#if os(Windows)\n{windowsText}#else\n{elsewhereText}#endif\n\n#if arch(arm64)\n{arm64Text}#else\n{x64Text}#endif\n"
 end 'runtimeText'
 
@@ -244,7 +237,7 @@ function backendText(table Table, rows Consts) returns String
 		if c.to.backend then arm64.push(Const.renamed(c, name: arm64Name(c.name), value: c.value, plain: c.plain, doc: c.doc.clone()))
 	end 'extra'
 	let w = table.wordBytes()
-	return "{layoutFile(rows, wordBytes: w, exported: true, count: false)}{withoutHeader(layoutFile(arm64, wordBytes: w, exported: true, count: false))}"
+	return "{layoutFile(rows, wordBytes: w, count: false)}{withoutHeader(layoutFile(arm64, wordBytes: w, count: false))}"
 end 'backendText'
 
 // arm64Name is the backend's name of a row's value on the arm64 kernel.
@@ -271,10 +264,10 @@ end 'entryConsts'
 function contractText(rows Consts, wordBytes Count) returns String
 	var b = headerLine()
 	for c in rows 'names'
-		b = "{b}\n// {figureName(c.name)} names the figure of {c.name}, which is {c.doc}\nexport let {figureName(c.name)} = \"{c.name}\"\n"
+		b = "{b}\n// {figureName(c.name)} names the figure of {c.name}, which is {c.doc}\nlet {figureName(c.name)} = \"{c.name}\"\n"
 	end 'names'
 	b = "{b}\n// contractFigures are the figures of the runtime's layout that a debugger reads, each under its row's name.\n"
-	b = "{b}export function contractFigures() returns MxdbgContractFigures\n\tvar figures = MxdbgContractFigures.create(0)\n"
+	b = "{b}function contractFigures() returns MxdbgContractFigures\n\tvar figures = MxdbgContractFigures.create(0)\n"
 	for c in rows 'figures'
 		b = "{b}\tfigures.push(MxdbgContractFigure.make({figureName(c.name)}.clone(), figure: {c.bytes(wordBytes)}))\n"
 	end 'figures'
@@ -291,35 +284,35 @@ end 'figureName'
 function importsText(imports Imports, systems target.OsReaches) returns String
 	var b = "{headerLine()}\n"
 	b = "{b}// rtDll is the one library a PE imports from.\n"
-	b = "{b}export let rtDll = \"{importLibrary}\"\n"
+	b = "{b}let rtDll = \"{importLibrary}\"\n"
 	b = "{b}\n// HostImport is a library function that an executable may call, a case for each import row of the ABI table in its order:\n"
 	b = "{b}// the macOS ones are the slots of a Mach-O's table, numbered in the order of their cases.\n"
-	b = "{b}export enum HostImport\n"
+	b = "{b}enum HostImport\n"
 	for f in imports 'cases'
 		b = "{b}\t{f.caseName()}\n"
 	end 'cases'
 	b = "{b}end 'HostImport'\n"
 	b = "{b}\n// hostImportSystem is the system whose libraries hold the function.\n"
-	b = "{b}export function hostImportSystem(host HostImport) returns TargetSystem\n\treturn match host 'host'\n"
+	b = "{b}function hostImportSystem(host HostImport) returns TargetSystem\n\treturn match host 'host'\n"
 	for s in systems 'systems'
 		let giving = "TargetSystem.{s.name}"
 		b = "{b}{importCasesGiving(imports, system: s.name, gives: giving)}"
 	end 'systems'
 	b = "{b}\tend 'host'\nend 'hostImportSystem'\n"
 	b = "{b}\n// hostImportName is the C name of the function.\n"
-	b = "{b}export function hostImportName(host HostImport) returns String\n\treturn match host 'host'\n"
+	b = "{b}function hostImportName(host HostImport) returns String\n\treturn match host 'host'\n"
 	for f in imports 'names'
 		b = "{b}\t\t{f.caseName()} gives {output.quoted(f.name)}\n"
 	end 'names'
 	b = "{b}\tend 'host'\nend 'hostImportName'\n"
 	b = "{b}\n// hostImportFixed is the words of a variadic function that go in registers, none for a function that is not variadic.\n"
-	b = "{b}export function hostImportFixed(host HostImport) returns Option with Count\n"
+	b = "{b}function hostImportFixed(host HostImport) returns Option with Count\n"
 	for f in imports 'fixed'
 		if f.variadic then b = "{b}\tif host == HostImport.{f.caseName()} 'fixed{f.caseName()}'\n\t\treturn Option.some({f.fixed} as Count)\n\tend 'fixed{f.caseName()}'\n"
 	end 'fixed'
 	b = "{b}\treturn Option.none\nend 'hostImportFixed'\n"
 	b = "{b}\n// hostImportNamed is the function of a system's libraries that a C name names, none where the system has no row for it.\n"
-	b = "{b}export function hostImportNamed(system TargetSystem, name String) returns Option with HostImport\n\treturn match system 'system'\n"
+	b = "{b}function hostImportNamed(system TargetSystem, name String) returns Option with HostImport\n\treturn match system 'system'\n"
 	for s in systems 'lookups'
 		let rows = importsOf(imports, system: s.name)
 		if rows.count() == 0 'none'
@@ -362,16 +355,18 @@ function importCasesGiving(imports Imports, system String, gives String) returns
 	return "\t\t{output.joined(cases, separator: " or\n\t\t")} gives {gives}\n"
 end 'importCasesGiving'
 
-// signalsText is the target's signals: the bit of each flag a signal row has, and signalTable, every row.
-function signalsText(table Table) returns String
+// signalsText is the target's signals: the bit of each flag a signal row has that the table of helpers asks for, and
+// signalTable, every row.
+function signalsText(table Table, helpers output.Helpers) returns String
 	var b = ""
 	for i in 0 upto signalFlagWords.count() 'flags'
 		let word = try signalFlagWords.get(i) otherwise panic("abi: a signal flag's word")
+		if not helpers.asks(targetOutput, name: flagName(word)) then continue 'flags'
 		let bit = try (1 as Count) shl i otherwise panic("abi: a signal flag past a word")
-		b = "{b}\n// {flagName(word)} is the bit of a signal's flag {word}.\nexport let {flagName(word)} = {bit}\n"
+		b = "{b}\n// {flagName(word)} is the bit of a signal's flag {word}.\nlet {flagName(word)} = {bit}\n"
 	end 'flags'
 	b = "{b}\n// signalTable is every signal of Linux and macOS, with its number on each, its flags and the words it is thrown with.\n"
-	b = "{b}export function signalTable() returns SystemSignals\n\tvar rows = SystemSignals.create(0)\n"
+	b = "{b}function signalTable() returns SystemSignals\n\tvar rows = SystemSignals.create(0)\n"
 	for s in table.signals 'rows'
 		b = "{b}\trows.push(SystemSignal.make(\"{s.name}\", linux: {numberText(s.linux)}, macos: {numberText(s.macos)}, flags: {s.flags}, words: \"{s.words}\"))\n"
 	end 'rows'
@@ -426,7 +421,7 @@ function lastSignal(table Table, linuxSystem bool) returns Const
 end 'lastSignal'
 
 // signalNumbers are the numbers of every signal row on each system that has it, by SignalRow.numberName, which the runtime
-// and the target get.
+// gets, and the target those its table of helpers asks for (askedNumbers).
 function signalNumbers(table Table) returns Consts
 	var out = Consts.create(0)
 	for s in table.signals 'rows'
@@ -439,6 +434,15 @@ function signalNumbers(table Table) returns Consts
 	end 'rows'
 	return out
 end 'signalNumbers'
+
+// askedNumbers are the signal numbers that the table of helpers asks the target for.
+function askedNumbers(table Table, helpers output.Helpers) returns Consts
+	var out = Consts.create(0)
+	for c in signalNumbers(table) 'numbers'
+		if helpers.asks(targetOutput, name: c.name) then out.push(c.clone())
+	end 'numbers'
+	return out
+end 'askedNumbers'
 
 let wordBits = 64 as Count
 

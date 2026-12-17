@@ -44,7 +44,8 @@
 #   alone, SIGKILL and SIGSTOP, whose action cannot be changed, which Go's sigtable gives no flag), which a row has at least
 #   one of, and the words of Go's sigtable name that a throw or a panic of it is written with. tools/gen/abi writes them as
 #   maxon-bin/target's signalTable; each signal's number on a system, by the system and its name (linuxSigsegv, macosSigbus),
-#   to the runtime and the target; and the runtime's set of the signals no watch may take (linuxUnwatchableSignals and
+#   to the runtime, and to the target where tools/gen/abi/helpers.txt asks for it, as it does for the bit of a flag
+#   (signalThrowFlag); and the runtime's set of the signals no watch may take (linuxUnwatchableSignals and
 #   macosUnwatchableSignals) and the highest number of a signal of each system (linuxLastSignal and macosLastSignal).
 # violation	name	text	tail	doc
 #   a kind of a rule of the memory model that a program broke, which the interpreter (maxon-bin/interp) and the sanitizer
@@ -75,8 +76,9 @@
 #   a kind of box that a program makes, which the interpreter, the native code and the sanitizer name alike: its number is its
 #   place among these rows, its text the name a report writes (- for a place that no kind holds), and count the const row
 #   that goes to the runtime and holds where a box of the kind keeps its count of owners (- for a kind of no count).
-#   tools/gen/abi writes each number as `name` and BoxKind (recordBoxKind) and boxKindName, the text of a number, to the runtime's
-#   file and maxon-bin/ir's, and to the runtime's file boxKindCounted and boxKindCountOffset.
+#   tools/gen/abi writes each number as `name` and BoxKind (recordBoxKind) to the runtime's file and, where tools/gen/abi/helpers.txt
+#   asks for it, to maxon-bin/ir's, boxKindName, the text of a number, to both,
+#   and to the runtime's file boxKindCounted and boxKindCountOffset.
 
 # The boxes: what a box of each kind holds and at which offset.
 
@@ -91,8 +93,8 @@ const	stringBytesOffset	0	words	ir backend	-	where a String holds the address of
 const	stringWordOffset	1	words	ir backend	-	where a String holds its word: its length in bytes shifted left by stringLengthShift, with stringAsciiBit, stringOwnedBit and stringViewBit.
 const	stringValueBytes	2	words	ast ir backend	-	the size of a String in memory: a field, an element, a capture or a slot of one.
 const	stringOwnedBit	1	plain	runtime ir backend	-	the bit of a String's word that says it owns its bytes, a box of runtime::alloc that its drop frees; a literal and a view own none, so their drop does nothing and touches no memory.
-const	stringViewBit	4	plain	runtime ir backend	-	the bit of a String's word that says it is a view of another String's bytes, which it owns none of: its copy copies them, where a literal's copy is the literal, since its bytes outlive every copy.
-const	stringAsciiBit	2	plain	runtime ir backend	-	the bit of a String's word that says every byte is below 0x80 and none is a carriage return, so each grapheme cluster and each code point is one byte; clear means nothing is known.
+const	stringViewBit	4	plain	runtime backend	-	the bit of a String's word that says it is a view of another String's bytes, which it owns none of: its copy copies them, where a literal's copy is the literal, since its bytes outlive every copy.
+const	stringAsciiBit	2	plain	runtime backend	-	the bit of a String's word that says every byte is below 0x80 and none is a carriage return, so each grapheme cluster and each code point is one byte; clear means nothing is known.
 const	stringLengthShift	3	plain	runtime ir backend	-	how far a String's length is shifted up in its word, past its flags: the length is the word shifted right by it.
 const	fatalExitCode	2	plain	runtime backend	-	what a panic, a fatal error, a runtime abort and a fault end the process with, Go's exit(2) at the end of fatalpanic, fatalthrow and sighandler's throw.
 const	leakExitCode	99	plain	runtime backend	-	what an executable built to count its allocations exits with when main returned and a box, a behaviour or a green thread is still live; a trap never gives it, but a program may return it, and `maxon test` reads it as a leak.
@@ -104,8 +106,8 @@ const	sanitizerExitCode	66	plain	runtime backend	-	what a program built with --s
 # is set, so its drop does nothing and its copy is its two words, as a literal's are, and its ASCII bit is exact, so
 # two such Strings are the same exactly where their words are. A longer Character is a String of its bytes.
 const	stringInlineBytes	15	plain	runtime ir backend	-	the most bytes a String holds in its two words; every String of 1 to that many bytes holds them there, and the empty String never does.
-const	stringInlineShift	63	plain	runtime ir backend	-	the bit of a String's word that says it holds its bytes in its two words: a length never reaches it.
-const	stringCountShift	59	plain	runtime ir backend	-	where the word of a String that holds its bytes keeps their count, in the four bits under stringInlineShift.
+const	stringInlineShift	63	plain	runtime backend	-	the bit of a String's word that says it holds its bytes in its two words: a length never reaches it.
+const	stringCountShift	59	plain	runtime backend	-	where the word of a String that holds its bytes keeps their count, in the four bits under stringInlineShift.
 const	stringNiche	0x8000000000000008	plain	ast	-	the second word of the String niche, whose first word is 0: the empty case of a union held as its payload's String words (ast.UnionForm), a word that no String's holds (runtime/inline.maxon), with the owned and the view bit clear, so a String's drop and copy leave it as it is.
 const	charOrderSame	1	plain	runtime ir	-	what rt.char.compare gives for two Characters of the same bytes: 1 less where the first is before the second, 1 more where it is after, so an operator compares the answer with it as it would the two Characters.
 const	wordElementShift	3	plain	ir backend	-	how far the index of an element of a word is shifted to its offset in a buffer: wordBytes is 1 shifted by it.
@@ -117,7 +119,7 @@ const	arrayLengthOffset	0	words	runtime ir backend	-	where the box of an array, 
 const	arrayCapacityOffset	1	words	runtime ir backend	-	where the box of an array, and of a byte array, holds its capacity, a count of elements.
 const	arrayDataOffset	2	words	runtime ir backend	-	where the box of an array, and of a byte array, holds the address of its buffer, which has a word of 8 bytes to an element of an array and a byte to an element of a byte array.
 const	arrayHeaderBytes	3	words	runtime ir backend	-	the size of the box of an array and of a byte array.
-const	arrayInlineBytes	232	plain	runtime backend	-	the most bytes of elements that a box made for a known count, or a copy, holds after its own words in the one allocation, its buffer the address right after them: a box and its elements up to 256 bytes, the last of the heap's word-sized classes, so the two are never rounded up to the next class.
+const	arrayInlineBytes	232	plain	runtime	-	the most bytes of elements that a box made for a known count, or a copy, holds after its own words in the one allocation, its buffer the address right after them: a box and its elements up to 256 bytes, the last of the heap's word-sized classes, so the two are never rounded up to the next class.
 const	largestRunBytes	281474976710656	plain	runtime ir	-	the most bytes a run of the page heap holds, 2^48, the largest user address space of the targets (arm64 Linux's), so a block of more bytes ends the process out of memory in the executable and in the interpreter alike, whatever the machine's memory, and no sum of a size and what shares its run (largeBoxPadBytes) or its pages' rounding wraps a word below it.
 const	largeBoxPadBytes	16	plain	runtime ir	-	what a large box's run holds before the box: the header in its last word, and a word before it so that the box keeps the 16-byte alignment a buffer that a loop walks wants; that word holds the length of the run, its pages' bytes, which giving it back takes.
 
@@ -146,17 +148,17 @@ const	tableFirstMethod	3	plain	backend	-	the entry of the first method of a tabl
 # A frozen value is a counted box that holds the value, read in place by every owner and borrow.
 const	frozenCountOffset	0	words	runtime backend	-	where the box of a frozen value holds how many owners share it, stepped atomically; the value is dropped and the box freed when it reaches 0.
 const	frozenValueOffset	1	words	runtime backend	-	where the box of a frozen value holds the value: a scalar, the address of its box, or a String's two words.
-const	frozenBoxBytes	3	words	runtime backend	-	the size of the box of a frozen value.
+const	frozenBoxBytes	3	words	runtime	-	the size of the box of a frozen value.
 
 # A cown has no lock word: the behaviours waiting on it are a chain of their request slots, the newest at tail.
 const	serviceCountOffset	0	words	runtime backend	-	where a service's record holds how many holds keep it, stepped atomically.
-const	serviceTailOffset	1	words	runtime backend	-	where a service's record holds the address of the newest request slot queued on it, its mailbox's tail, or 0 when no message holds or waits for it.
+const	serviceTailOffset	1	words	runtime	-	where a service's record holds the address of the newest request slot queued on it, its mailbox's tail, or 0 when no message holds or waits for it.
 const	serviceEndingOffset	2	words	runtime backend	-	where a service's record holds the address of the code that ends its state in place of a drop (its `Ends` finish), or 0.
 const	serviceStateOffset	3	words	runtime backend	-	where a service's record holds its state, a word or a String's two: a message is given this field's address.
 # A service is a cown with its mailbox's gate after the cown's words, so a behaviour, a share and a drop of the handle
 # are a cown's.
 const	serviceGateOffset	5	words	runtime	-	where a service holds its mailbox's gate, stepped atomically: how many messages are queued and not yet started, how many of those are the places of slowed tasks not yet queued (serviceParked), and its flags: serviceClosed once it is shut down, serviceBehind and serviceMuted.
-const	serviceHandleOffset	6	words	runtime backend	-	where a service holds its handle, its index in the service table and its generation above it (servicetable.maxon), beside the gate on its line: a send through a handle that is not this word fails as a send to a stopped service, and the service's end adds a generation.
+const	serviceHandleOffset	6	words	runtime	-	where a service holds its handle, its index in the service table and its generation above it (servicetable.maxon), beside the gate on its line: a send through a handle that is not this word fails as a send to a stopped service, and the service's end adds a generation.
 const	serviceHandledOffset	7	words	runtime	-	where a service holds how many of its messages, sent and posted, have started, which only the holder of its cown writes, before the start gives its place back: a slowed sender is let go once it passes the sender's mark. It lies beside the gate, which each start steps already.
 const	serviceReleaseAtOffset	8	words	runtime	-	where a service holds the mark of the oldest sender slowed on it, written under the lock of its list, or noMark for none: a start that brings serviceHandledOffset to it lets the senders go whose marks it has passed.
 const	serviceMutedOffset	9	words	runtime	-	where a service holds the senders slowed on it, a ring of entries named by its newest, whose link names the oldest, 0 for none, changed under serviceMutedLockOffset.
@@ -179,9 +181,9 @@ const	serviceBytes	23	words	runtime	-	the size of a service.
 const	behaviourLinkOffset	0	words	runtime	-	where a runnable behaviour's record links to the next entry of the global run queue.
 const	behaviourRunOffset	1	words	runtime backend	-	where a behaviour's record holds the address of its thunk, which is called with the record.
 const	behaviourSlotsOffset	2	words	runtime backend	-	where a behaviour's request slot begins; its service follows it, and its captures, a word each, follow that.
-const	requestServiceOffset	0	words	runtime backend	-	where a request slot holds the service it asks for.
-const	requestNextOffset	1	words	runtime backend	-	where a request slot holds the address of the slot queued on the same service after it, or 0.
-const	requestOwnerOffset	2	words	runtime backend	-	where a request slot holds the address of the record of its behaviour.
+const	requestServiceOffset	0	words	runtime	-	where a request slot holds the service it asks for.
+const	requestNextOffset	1	words	runtime	-	where a request slot holds the address of the slot queued on the same service after it, or 0.
+const	requestOwnerOffset	2	words	runtime	-	where a request slot holds the address of the record of its behaviour.
 const	requestSlotBytes	3	words	runtime backend	-	the size of a request slot.
 
 # A parallel loop's job (runtime/parallel.maxon): its header, then a part for each processor that takes chunks of it,
@@ -220,8 +222,8 @@ const	contextRandomOffset	4	words	runtime	-	where a thread's context holds the s
 const	contextProcOffset	5	words	runtime	-	where a thread's context holds the address of the processor (Go's P) whose queues it runs, 0 while it has none; in a blocking call the processor it left (Go's m.oldp).
 const	contextGreenOffset	6	words	runtime backend debugger	-	where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler.
 const	contextSchedSwitchOffset	7	words	runtime	-	where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
-const	contextSwitchFromOffset	8	words	runtime backend	-	where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
-const	contextSwitchToOffset	9	words	runtime backend	-	where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
+const	contextSwitchFromOffset	8	words	runtime	-	where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
+const	contextSwitchToOffset	9	words	runtime	-	where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
 const	contextIntentOffset	10	words	runtime	-	where a thread's context holds what the green thread that switched to its scheduler asks of it: to park it, requeue it, or finish it.
 const	contextSyscallOffset	11	words	runtime	-	where a thread's context holds 1 while its green thread is in a blocking call (Go's entersyscall to exitsyscall), which the monitor never stops.
 const	contextSpinningOffset	12	words	runtime	-	where a thread's context holds 1 while it looks for work with no green thread to run (Go's m.spinning).
@@ -497,7 +499,7 @@ const	schedLastTakeOffset	22	words	runtime	-	where the scheduler's record holds 
 const	schedTakeUntilOffset	23	words	runtime	-	where the scheduler's record holds when the thread that waits in the event queue wakes for a timer, 0 for none (Go's sched.pollUntil).
 const	schedEventWakeSigOffset	24	words	runtime	-	where the scheduler's record holds 1 while a break of the event queue's wait is sent and not yet taken (Go's netpollWakeSig).
 const	schedEventWaitersOffset	25	words	runtime	-	where the scheduler's record holds how many green threads wait on an event entry, stepped atomically.
-const	schedExitClaimOffset	26	words	runtime backend	-	where the scheduler's record holds the claim of exiting and stopping threads (Go's suspendLock), a runtime lock's word (lock2): the monitor tries it while a thread it stops is suspended, and a thread that ends the process takes it for good (takeExitClaim, which stores its claimant in schedExitingOffset), so ExitProcess never meets a thread the monitor suspended.
+const	schedExitClaimOffset	26	words	runtime	-	where the scheduler's record holds the claim of exiting and stopping threads (Go's suspendLock), a runtime lock's word (lock2): the monitor tries it while a thread it stops is suspended, and a thread that ends the process takes it for good (takeExitClaim, which stores its claimant in schedExitingOffset), so ExitProcess never meets a thread the monitor suspended.
 const	schedMainThreadOffset	27	words	runtime	-	where the scheduler's record holds the main thread's context.
 const	schedMonitorOffset	28	words	runtime	-	where the scheduler's record holds the monitor's context (Go's sysmon).
 const	schedRegistersOffset	29	words	runtime	-	where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows, and after it the MEMORY_BASIC_INFORMATION the monitor asks of the page of the word a stop writes.
@@ -2021,10 +2023,10 @@ variable	sanitizeVariable	MAXON_SANITIZE	runtime ir	the environment variable tha
 
 variableWord	hashTierVariable	hashTierAesName	aes	runtime ir	the name of the hash tier that runs the AES rounds.
 variableWord	hashTierVariable	hashTierSoftwareName	software	runtime ir	the name of the hash tier of the software fold, which the interpreter runs on.
-variableWord	preemptVariable werVariable	switchOff	off	runtime ir	the value that turns a switch off.
+variableWord	preemptVariable werVariable	switchOff	off	runtime	the value that turns a switch off.
 variableWord	preemptVariable werVariable countPreemptsVariable countSlowedVariable	switchOn	on	runtime	the value that turns a switch on.
 variableWord	trackDescendantsVariable	armedDescendantsMark	A	runtime ir	the start of the value that arms a process's tracking of its descendants.
 variableWord	sanitizeVariable	sanitizeFreesWord	frees	runtime ir	the name of the option that writes a line to standard error at each free of the counted door.
-variableWord	sanitizeVariable	sanitizeQuarantineWord	quarantine	runtime ir	the name of the option that sets the bytes of freed boxes each heap's quarantine holds.
+variableWord	sanitizeVariable	sanitizeQuarantineWord	quarantine	runtime	the name of the option that sets the bytes of freed boxes each heap's quarantine holds.
 variableWord	sanitizeVariable	sanitizeOptionOn	1	runtime ir	the value that turns an on-or-off option of the sanitizer on.
-variableWord	sanitizeVariable	sanitizeOptionOff	0	runtime ir	the value that turns an on-or-off option of the sanitizer off.
+variableWord	sanitizeVariable	sanitizeOptionOff	0	runtime	the value that turns an on-or-off option of the sanitizer off.

@@ -185,18 +185,18 @@ function emitMaxonKindNames(mutates w String, t Table)
 		let typ = "TermKind" if term else "Opcode"
 		let fn = "termKindName" if term else "opcodeName"
 		let bad = "wrongTerm" if term else "wrongInstr"
-		w = "{w}// {fn} is the name of the kind of {what}.\nexport function {fn}({sel} {typ}) returns String\n"
+		w = "{w}// {fn} is the name of the kind of {what}.\nfunction {fn}({sel} {typ}) returns String\n"
 		for o in t.ops 'ops'
 			if o.term == term then w = "{w}\tif {sel} == {maxonConst(o)} '{maxonCase(o)}'\n\t\treturn {output.quoted(o.name)}\n\tend '{maxonCase(o)}'\n"
 		end 'ops'
 		w = "{w}\treturn \"none\"\nend '{fn}'\n\n"
-		w = "{w}// {bad} stops the compiler: an accessor was given {what} of a kind it does not read.\nexport function {bad}(accessor String, found {typ})\n\tpanic(\"ir: \{accessor\} was given a \{{fn}(found)\}\")\nend '{bad}'\n\n"
+		w = "{w}// {bad} stops the compiler: an accessor was given {what} of a kind it does not read.\nfunction {bad}(accessor String, found {typ})\n\tpanic(\"ir: \{accessor\} was given a \{{fn}(found)\}\")\nend '{bad}'\n\n"
 	end 'records'
 end 'emitMaxonKindNames'
 
-function emitMaxon(t Table) returns String throws Problem
+function emitMaxon(t Table, helpers output.Helpers) returns String throws Problem
 	var w = header.clone()
-	emitMaxonTypes(w, t: t)
+	emitMaxonTypes(w, t: t, helpers: helpers)
 	emitMaxonRecords(w)
 	emitMaxonCtors(w, t: t)
 	emitMaxonKindNames(w, t: t)
@@ -209,44 +209,44 @@ function emitMaxon(t Table) returns String throws Problem
 	return "{w.trimEnd(CharacterSet.newlines)}\n"
 end 'emitMaxon'
 
-function emitMaxonTypes(mutates w String, t Table)
-	w = "{w}// Reg is a virtual register, an index into the registers of its function, or noReg.\nexport typealias Reg = int(-1 to 2147483647)\n\n"
-	w = "{w}// BlockID is a basic block, an index into the blocks of its function, or noBlock.\nexport typealias BlockID = int(-1 to 2147483647)\n\n"
-	w = "{w}// Index is a small field of a record: an index into a pool or a count of one.\nexport typealias Index = int(-1 to 2147483647)\n\n"
-	w = "{w}// Word is a 64-bit number an instruction holds.\nexport typealias Word = int(i64.min to i64.max)\n\n"
-	w = "{w}// FloatMask is which of a call's arguments are floats, a bit for each by its place among them, the first in bit 0.\nexport typealias FloatMask = bits(64)\n\n"
-	w = "{w}// noReg is the destination of a call whose value nothing reads.\nexport let noReg = -1 as Reg\n\n"
-	w = "{w}// noBlock is the failure block of an operation that cannot fail.\nexport let noBlock = -1 as BlockID\n\n"
-	w = "{w}// noRoutine is the routine of a runtime call that stores none.\nexport let noRoutine = -1 as Index\n\n"
-	w = "{w}// Opcode says what an Instr does, which is also what each of its fields means.\nexport enum Opcode\n\topNone\n"
+function emitMaxonTypes(mutates w String, t Table, helpers output.Helpers)
+	w = "{w}// Reg is a virtual register, an index into the registers of its function, or noReg.\ntypealias Reg = int(-1 to 2147483647)\n\n"
+	w = "{w}// BlockID is a basic block, an index into the blocks of its function, or noBlock.\ntypealias BlockID = int(-1 to 2147483647)\n\n"
+	w = "{w}// Index is a small field of a record: an index into a pool or a count of one.\ntypealias Index = int(-1 to 2147483647)\n\n"
+	w = "{w}// Word is a 64-bit number an instruction holds.\ntypealias Word = int(i64.min to i64.max)\n\n"
+	w = "{w}// FloatMask is which of a call's arguments are floats, a bit for each by its place among them, the first in bit 0.\ntypealias FloatMask = bits(64)\n\n"
+	w = "{w}// noReg is the destination of a call whose value nothing reads.\nlet noReg = -1 as Reg\n\n"
+	w = "{w}// noBlock is the failure block of an operation that cannot fail.\nlet noBlock = -1 as BlockID\n\n"
+	w = "{w}// noRoutine is the routine of a runtime call that stores none.\nlet noRoutine = -1 as Index\n\n"
+	w = "{w}// Opcode says what an Instr does, which is also what each of its fields means.\nenum Opcode\n\topNone\n"
 	for o in t.ops 'instrs'
 		if not o.term then w = "{w}\t{maxonCase(o)}\n"
 	end 'instrs'
-	w = "{w}end 'Opcode'\n\n// TermKind says how a block ends.\nexport enum TermKind\n\ttermNone\n"
+	w = "{w}end 'Opcode'\n\n// TermKind says how a block ends.\nenum TermKind\n\ttermNone\n"
 	for o in t.ops 'terms'
 		if o.term then w = "{w}\t{maxonCase(o)}\n"
 	end 'terms'
 	w = "{w}end 'TermKind'\n\n"
 	for e in t.enums 'enums'
 		let name = output.lowerFirst(e.name)
-		w = "{w}// {e.doc}\nexport enum {e.name}\n"
+		w = "{w}// {e.doc}\nenum {e.name}\n"
 		for c in e.cases 'cases'
 			w = "{w}\t{maxonEnumCase(e, c: c)}\n"
 		end 'cases'
 		w = "{w}end '{e.name}'\n\n"
-		w = "{w}// {name}Text is how the printer writes a {e.name}.\nexport function {name}Text(v {e.name}) returns String\n"
+		w = "{w}// {name}Text is how the printer writes a {e.name}.\nfunction {name}Text(v {e.name}) returns String\n"
 		for c in e.cases 'texts'
 			let k = maxonEnumCase(e, c: c)
 			w = "{w}\tif v == {e.name}.{k} '{k}'\n\t\treturn {output.quoted(c.text)}\n\tend '{k}'\n"
 		end 'texts'
 		w = "{w}\tpanic(\"ir: a {e.name} with no text\")\nend '{name}Text'\n\n"
-		w = "{w}// {name}Code is the number an instruction holds a {e.name} as, the one Go's {e.name} has.\nexport function {name}Code(v {e.name}) returns Byte\n"
+		w = "{w}// {name}Code is the number an instruction holds a {e.name} as, the one Go's {e.name} has.\nfunction {name}Code(v {e.name}) returns Byte\n"
 		for (i, c) in e.cases.enumerated() 'codes'
 			let k = maxonEnumCase(e, c: c)
 			w = "{w}\tif v == {e.name}.{k} '{k}'\n\t\treturn {i} as Byte\n\tend '{k}'\n"
 		end 'codes'
 		w = "{w}\tpanic(\"ir: a {e.name} with no number\")\nend '{name}Code'\n\n"
-		w = "{w}// {name}Of is the {e.name} an instruction holds as a number.\nexport function {name}Of(code Byte) returns {e.name}\n\treturn match code 'code'\n"
+		w = "{w}// {name}Of is the {e.name} an instruction holds as a number.\nfunction {name}Of(code Byte) returns {e.name}\n\treturn match code 'code'\n"
 		for (i, c) in e.cases.enumerated() 'ofs'
 			w = "{w}\t\t{i} gives {e.name}.{maxonEnumCase(e, c: c)}\n"
 		end 'ofs'
@@ -257,13 +257,14 @@ function emitMaxonTypes(mutates w String, t Table)
 	var all = t.effects.clone()
 	all.push(failsEffect)
 	for e in all 'effects'
-		w = "{w}export let effect{e} = {bit(effectBit(t, e: e))} as Count\n\n"
+		if helpers.asks(maxonFile, name: "effect{e}") then w = "{w}let effect{e} = {bit(effectBit(t, e: e))} as Count\n\n"
 	end 'effects'
 	for term in [false, true] 'records'
 		let fn = "termEffects" if term else "opEffects"
+		if not helpers.asks(maxonFile, name: fn) then continue 'records'
 		let typ = "TermKind" if term else "Opcode"
 		let sel = "kind" if term else "op"
-		w = "{w}// {fn} are what an operation does besides reading its operands and writing its result: a sum of effect bits.\nexport function {fn}({sel} {typ}) returns Count\n"
+		w = "{w}// {fn} are what an operation does besides reading its operands and writing its result: a sum of effect bits.\nfunction {fn}({sel} {typ}) returns Count\n"
 		emitDispatch(w, t: t, sel: sel, list: opsOf(t, term: term), arm: Arm.effects(sel.clone()))
 		w = "{w}\tpanic(\"ir: an operation of no kind has no effects\")\nend '{fn}'\n\n"
 	end 'records'
@@ -272,7 +273,7 @@ end 'emitMaxonTypes'
 // emitMaxonFlags writes the constants of a record's flags, each doc naming its flag by its constant.
 function emitMaxonFlags(mutates w String, flags Flags)
 	for (i, f) in flags.enumerated() 'flags'
-		w = "{w}// {f.doc.replaceFirst(f.name, with: maxonFlag(f.name))}\nexport let {maxonFlag(f.name)} = {bit(i as Count)} as Byte\n\n"
+		w = "{w}// {f.doc.replaceFirst(f.name, with: maxonFlag(f.name))}\nlet {maxonFlag(f.name)} = {bit(i as Count)} as Byte\n\n"
 	end 'flags'
 end 'emitMaxonFlags'
 
@@ -283,10 +284,10 @@ function emitMaxonRecords(mutates w String)
 		let typ = "TermKind" if term else "Opcode"
 		let fields = termFields() if term else instrFields()
 		let doc = "// Term is how a block ends, a record of fixed fields like an instruction. Its span, the statement whose code it is,\n// is a field where an instruction's is a column: a pass that moves or copies a terminator carries it, and one that\n// makes a terminator in place of another gives it that one's (withSpan).\n" if term else "// Instr is one instruction, a record of fixed fields whose meaning its opcode says; what does not fit in it is in\n// the pools of its function, which c and a range of a and b index.\n"
-		w = "{w}{doc}export type {rec}\n\texport var {sel} as {typ}\n"
+		w = "{w}{doc}type {rec}\n\tvar {sel} as {typ}\n"
 		var inits = "{sel}: {sel}"
 		for f in fields 'fields'
-			w = "{w}\texport var {f} as {fieldType(f)}\n"
+			w = "{w}\tvar {f} as {fieldType(f)}\n"
 			// An operation with no result defines no register, which code that finds definitions by dst relies on.
 			if f == fieldDst 'dst'
 				inits = "{inits}, {f}: noReg"
@@ -295,11 +296,11 @@ function emitMaxonRecords(mutates w String)
 			end 'zero'
 		end 'fields'
 		if term 'span'
-			w = "{w}\texport var span as Word\n"
+			w = "{w}\tvar span as Word\n"
 			inits = "{inits}, span: noSpan"
 		end 'span'
-		w = "{w}\n\texport static function make({sel} {typ}) returns {rec}\n\t\treturn {rec}\{{inits}\}\n\tend 'make'\nend '{rec}'\n\n"
-		w = "{w}export typealias {rec}List = Array with {rec}\n\n"
+		w = "{w}\n\tstatic function make({sel} {typ}) returns {rec}\n\t\treturn {rec}\{{inits}\}\n\tend 'make'\nend '{rec}'\n\n"
+		w = "{w}typealias {rec}List = Array with {rec}\n\n"
 	end 'records'
 end 'emitMaxonRecords'
 
@@ -407,7 +408,7 @@ function emitMaxonCtor(mutates w String, o Op, name String, withArgs bool)
 	end 'params'
 	var doc = o.doc.clone()
 	if hasEdgeArgs(o) and not withArgs then doc = "{doc} Its edges pass no arguments; new{o.name}With takes them."
-	w = "{w}// {doc}\nexport function {name}({params}) returns {maxonRecord(o)}\n\tvar r = {maxonRecord(o)}.make({maxonConst(o)})\n"
+	w = "{w}// {doc}\nfunction {name}({params}) returns {maxonRecord(o)}\n\tvar r = {maxonRecord(o)}.make({maxonConst(o)})\n"
 	if o.result.isSome() then w = "{w}\tr.dst = dst\n"
 	for x in o.operands 'sets'
 		if isEdgeArgs(x) and not withArgs then continue 'sets'
@@ -434,14 +435,14 @@ function emitMaxonGetters(mutates w String, t Table)
 				let g = maxonGetter(o, x: x)
 				let what = whatOf(o, x: x)
 				let named = output.lowerFirst(x.name)
-				w = "{w}// {g}Start is where the {named} of a{article(o.name)} {o.name} start in their pool.\nexport function {g}Start({v} {rec}) returns Count\n"
+				w = "{w}// {g}Start is where the {named} of a{article(o.name)} {o.name} start in their pool.\nfunction {g}Start({v} {rec}) returns Count\n"
 				if more 'sum'
 					// The getters it adds up check the kind.
 					w = "{w}\treturn try {start} otherwise panic(\"ir: {what} is out of range\")\nend '{g}Start'\n\n"
 				end 'sum' else 'field'
 					w = "{w}{maxonKindCheck(o, accessor: "{g}Start")}\treturn {toCount(start, what: what)}\nend '{g}Start'\n\n"
 				end 'field'
-				w = "{w}// {g}Count is how many {named} a{article(o.name)} {o.name} has.\nexport function {g}Count({v} {rec}) returns Count\n{maxonKindCheck(o, accessor: "{g}Count")}\treturn {toCount(count, what: what)}\nend '{g}Count'\n\n"
+				w = "{w}// {g}Count is how many {named} a{article(o.name)} {o.name} has.\nfunction {g}Count({v} {rec}) returns Count\n{maxonKindCheck(o, accessor: "{g}Count")}\treturn {toCount(count, what: what)}\nend '{g}Count'\n\n"
 				continue 'operands'
 			end 'list'
 			// One reader reads each pool (floatsReader, failureReader).
@@ -451,26 +452,26 @@ function emitMaxonGetters(mutates w String, t Table)
 			if usesPool(x) then params = "f IrFunction, {params}"
 			if optional(x) 'optional'
 				let has = maxonHas(o, x: x)
-				w = "{w}export function {has}({v} {rec}) returns bool\n{maxonKindCheck(o, accessor: has)}\treturn {maxonPresent(o, x: x)}\nend '{has}'\n\n"
-				w = "{w}export function {g}({params}) returns Option with {maxonType(x)}\n\tif not {has}({v}) 'absent'\n\t\treturn Option.none\n\tend 'absent'\n\treturn Option.some({maxonRead(o, x: x)})\nend '{g}'\n\n"
+				w = "{w}function {has}({v} {rec}) returns bool\n{maxonKindCheck(o, accessor: has)}\treturn {maxonPresent(o, x: x)}\nend '{has}'\n\n"
+				w = "{w}function {g}({params}) returns Option with {maxonType(x)}\n\tif not {has}({v}) 'absent'\n\t\treturn Option.none\n\tend 'absent'\n\treturn Option.some({maxonRead(o, x: x)})\nend '{g}'\n\n"
 				continue 'operands'
 			end 'optional'
-			w = "{w}export function {g}({params}) returns {maxonType(x)}\n{maxonKindCheck(o, accessor: g)}\treturn {maxonRead(o, x: x)}\nend '{g}'\n\n"
+			w = "{w}function {g}({params}) returns {maxonType(x)}\n{maxonKindCheck(o, accessor: g)}\treturn {maxonRead(o, x: x)}\nend '{g}'\n\n"
 		end 'operands'
 	end 'ops'
 end 'emitMaxonGetters'
 
 function emitMaxonQueries(mutates w String, t Table)
 	let instrs = opsOf(t, term: false)
-	w = "{w}// instrDef is the register an instruction writes, if it writes one.\nexport function instrDef(x Instr) returns Option with Reg\n"
+	w = "{w}// instrDef is the register an instruction writes, if it writes one.\nfunction instrDef(x Instr) returns Option with Reg\n"
 	emitDispatch(w, t: t, sel: "x.op", list: instrs, arm: Arm.def)
 	w = "{w}\tpanic(\"ir: an instruction has no opcode\")\nend 'instrDef'\n\n"
-	w = "{w}// instrFail is the block an instruction goes to when its check fails, if it has one.\nexport function instrFail(x Instr) returns Option with BlockID\n"
+	w = "{w}// instrFail is the block an instruction goes to when its check fails, if it has one.\nfunction instrFail(x Instr) returns Option with BlockID\n"
 	emitDispatch(w, t: t, sel: "x.op", list: instrs, arm: Arm.fail)
 	w = "{w}\tpanic(\"ir: an instruction has no opcode\")\nend 'instrFail'\n\n"
 	// Only the operations that have a check are asked of, and every other one is the answer at the end: a pass asks it of
 	// every instruction it visits, and nearly none can fail.
-	w = "{w}// instrCanFail is whether an instruction has a block it goes to when its check fails, which instrFail gives.\nexport function instrCanFail(x Instr) returns bool\n"
+	w = "{w}// instrCanFail is whether an instruction has a block it goes to when its check fails, which instrFail gives.\nfunction instrCanFail(x Instr) returns bool\n"
 	var checked = Ids.create(0)
 	for i in instrs 'instrs'
 		if failOperand(opAt(t, i: i)).isSome() then checked.push(i)
@@ -487,12 +488,12 @@ function emitMaxonVisitors(mutates w String, t Table)
 		let dispatch = "visitTerm" if term else "visitInstr"
 		let v = "t" if term else "x"
 		let what = "a block has no terminator" if term else "an instruction has no opcode"
-		w = "{w}// {iface} has a method for every kind of {rec.toLower()}, so one added to the table fails the build where it is not handled yet.\nexport interface {iface}\n"
+		w = "{w}// {iface} has a method for every kind of {rec.toLower()}, so one added to the table fails the build where it is not handled yet.\ninterface {iface}\n"
 		for o in t.ops 'ops'
 			if o.term == term then w = "{w}\tfunction visit{o.name}(mutates self, f IrFunction, {v} {rec})\n"
 		end 'ops'
 		w = "{w}end '{iface}'\n\n"
-		w = "{w}// {dispatch} calls the method of the visitor for the {sel} of {v}.\nexport function {dispatch}(mutates visitor V, f IrFunction, {v} {rec}) uses V where V implements {iface}\n"
+		w = "{w}// {dispatch} calls the method of the visitor for the {sel} of {v}.\nfunction {dispatch}(mutates visitor V, f IrFunction, {v} {rec}) uses V where V implements {iface}\n"
 		emitDispatch(w, t: t, sel: "{v}.{sel}", list: opsOf(t, term: term), arm: Arm.visit(v.clone(), sel: sel.clone()))
 		w = "{w}\tpanic(\"ir: {what}\")\nend '{dispatch}'\n\n"
 	end 'records'
@@ -506,7 +507,7 @@ function emitMaxonPrinter(mutates w String, t Table) throws Problem
 		let params = "f IrFunction, t Term" if term else "p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, x Instr"
 		let what = "a block has no terminator" if term else "an instruction has no opcode"
 		let doc = "// termText is the text the printer gives a terminator, as Go's TermString does.\n" if term else "// instrText is the text the printer gives an instruction, as Go's InstrString does.\n"
-		w = "{w}{doc}export function {fn}({params}) returns String\n"
+		w = "{w}{doc}function {fn}({params}) returns String\n"
 		for o in t.ops 'ops'
 			if o.term != term then continue 'ops'
 			w = "{w}\tif {v}.{sel} == {maxonConst(o)} '{maxonCase(o)}'\n"
@@ -602,7 +603,7 @@ function emitMaxonOpNames(mutates w String, t Table) throws Problem
 		end 'heads'
 	end 'ops'
 	names.sort()
-	w = "{w}// printedOpNames are the names an operation has in the text of the IR (printIr): the word its line starts with after its\n// result, and each beginning of it that stops before a dot.\nexport function printedOpNames() returns ast.StringList\n\tvar names = ast.StringList.create(0)\n"
+	w = "{w}// printedOpNames are the names an operation has in the text of the IR (printIr): the word its line starts with after its\n// result, and each beginning of it that stops before a dot.\nfunction printedOpNames() returns ast.StringList\n\tvar names = ast.StringList.create(0)\n"
 	for n in names 'names'
 		w = "{w}\tnames.push({output.quoted(n)})\n"
 	end 'names'
@@ -732,11 +733,11 @@ function emitMaxonRegisters(mutates w String, t Table)
 		let rec = "Term" if term else "Instr"
 		let what = "a block has no terminator" if term else "an instruction has no opcode"
 		let doc = "// termReads appends the registers a terminator reads to out, in the order of its operands: its value and the\n// arguments of its edges.\n" if term else "// instrReads appends the registers an instruction reads to out, in the order of its operands.\n"
-		w = "{w}{doc}export function {fn}(f IrFunction, {v} {rec}, mutates out RegList)\n"
+		w = "{w}{doc}function {fn}(f IrFunction, {v} {rec}, mutates out RegList)\n"
 		emitDispatch(w, t: t, sel: "{v}.{selectorOf(term)}", list: opsOf(t, term: term), arm: Arm.reads(v.clone()))
 		w = "{w}\tpanic(\"ir: {what}\")\nend '{fn}'\n\n"
 	end 'records'
-	w = "{w}// instrWrites appends the registers an instruction writes to out: its result, and the error of a call that throws.\nexport function instrWrites(x Instr, mutates out RegList)\n"
+	w = "{w}// instrWrites appends the registers an instruction writes to out: its result, and the error of a call that throws.\nfunction instrWrites(x Instr, mutates out RegList)\n"
 	emitDispatch(w, t: t, sel: "x.op", list: opsOf(t, term: false), arm: Arm.writes)
 	w = "{w}\tpanic(\"ir: an instruction has no opcode\")\nend 'instrWrites'\n\n"
 	emitMaxonRenames(w, t: t)
@@ -754,7 +755,7 @@ function emitMaxonRelocations(mutates w String, t Table)
 		let rec = "Term" if term else "Instr"
 		let what = "a block has no terminator" if term else "an instruction has no opcode"
 		let doc = "// relocateTerm makes a terminator of one function one of another, as at says: the registers it reads renamed, the\n// blocks it goes to renumbered, and its edges' arguments and its cases moved to where the other's pools hold the first's.\n" if term else "// relocateInstr makes an instruction of one function one of another, as at says: the registers it reads and writes\n// renamed, the block it fails to renumbered, and each index into a pool moved to where the other's pools hold the first's.\n"
-		w = "{w}{doc}export function {fn}(mutates {v} {rec}, at Relocation)\n"
+		w = "{w}{doc}function {fn}(mutates {v} {rec}, at Relocation)\n"
 		for o in t.ops 'ops'
 			if o.term != term then continue 'ops'
 			w = "{w}\tif {v}.{recordSelector(o)} == {maxonConst(o)} '{maxonCase(o)}'\n"
@@ -822,7 +823,7 @@ end 'present'
 // emitMaxonPools writes instrPool, the range of args an instruction reads its registers from, which a pass that compares
 // two instructions by their operands compares too, since their fields hold only where the range starts and how long it is.
 function emitMaxonPools(mutates w String, t Table)
-	w = "{w}// instrPool sets start and count to the range of args that x reads registers from, and gives whether it reads any\n// there. An operation's ranges follow one another in args, so they are one range.\nexport function instrPool(x Instr, sets start Count, sets count Count) returns bool\n\tstart = 0\n\tcount = 0\n"
+	w = "{w}// instrPool sets start and count to the range of args that x reads registers from, and gives whether it reads any\n// there. An operation's ranges follow one another in args, so they are one range.\nfunction instrPool(x Instr, sets start Count, sets count Count) returns bool\n\tstart = 0\n\tcount = 0\n"
 	for o in t.ops 'ops'
 		if o.term then continue 'ops'
 		var listed = StringArray.create(0)
@@ -850,7 +851,7 @@ end 'emitMaxonPools'
 // places further on: a copy of an instruction in its own function reads a range of its own, so renaming the copy's reads
 // leaves the original's alone.
 function emitMaxonPoolMoves(mutates w String, t Table)
-	w = "{w}// movePool makes x, which reads registers from args (instrPool), read them from the range by places further on.\nexport function movePool(mutates x Instr, by Count)\n"
+	w = "{w}// movePool makes x, which reads registers from args (instrPool), read them from the range by places further on.\nfunction movePool(mutates x Instr, by Count)\n"
 	for o in t.ops 'ops'
 		if o.term then continue 'ops'
 		var moves = ""
@@ -875,13 +876,13 @@ function emitMaxonRenames(mutates w String, t Table)
 		let what = "a block has no terminator" if term else "an instruction has no opcode"
 		let doc = "// renameTermReads replaces each register r that a terminator reads, its value and the arguments of its edges, with\n// names[r].\n" if term else "// renameInstrReads replaces each register r that an instruction reads, in its fields and in args, with names[r].\n"
 		let pools = "mutates args RegList, cases CaseList" if term else "mutates args RegList"
-		w = "{w}{doc}export function {fn}(mutates {v} {rec}, {pools}, names RegList)\n"
+		w = "{w}{doc}function {fn}(mutates {v} {rec}, {pools}, names RegList)\n"
 		emitDispatch(w, t: t, sel: "{v}.{selectorOf(term)}", list: opsOf(t, term: term), arm: Arm.renames(v.clone()))
 		w = "{w}\tpanic(\"ir: {what}\")\nend '{fn}'\n\n"
 	end 'records'
-	w = "{w}// setInstrSlot makes an instruction that names a slot name the slot slot instead.\nexport function setInstrSlot(mutates x Instr, slot Count)\n"
+	w = "{w}// setInstrSlot makes an instruction that names a slot name the slot slot instead.\nfunction setInstrSlot(mutates x Instr, slot Count)\n"
 	emitMaxonOperandSets(w, t: t, kind: Kind.slot, fn: "setInstrSlot", param: "slot", named: "slot")
-	w = "{w}// instrNamesSlot is whether an instruction names a slot, which instrSlot gives.\nexport function instrNamesSlot(x Instr) returns bool\n"
+	w = "{w}// instrNamesSlot is whether an instruction names a slot, which instrSlot gives.\nfunction instrNamesSlot(x Instr) returns bool\n"
 	for o in t.ops 'names'
 		if o.term then continue 'names'
 		for x in o.operands 'operands'
@@ -889,7 +890,7 @@ function emitMaxonRenames(mutates w String, t Table)
 		end 'operands'
 	end 'names'
 	w = "{w}\treturn false\nend 'instrNamesSlot'\n\n"
-	w = "{w}// instrSlot is the slot an instruction names (instrNamesSlot).\nexport function instrSlot(x Instr) returns Count\n"
+	w = "{w}// instrSlot is the slot an instruction names (instrNamesSlot).\nfunction instrSlot(x Instr) returns Count\n"
 	for o in t.ops 'slots'
 		if o.term then continue 'slots'
 		for x in o.operands 'operands'
@@ -915,7 +916,7 @@ end 'emitMaxonOperandSets'
 // emitMaxonFrameBoxes writes what a pass that lays out the frame boxes again asks of each operation: the boxes it names,
 // one or as many as the words of the operand its count names fill, and their first box replaced.
 function emitMaxonFrameBoxes(mutates w String, t Table)
-	w = "{w}// instrFrameBoxes sets first and count to the frame boxes an instruction names, from its box on, and gives whether it\n// names any.\nexport function instrFrameBoxes(x Instr, sets first Count, sets count Count) returns bool\n\tfirst = 0\n\tcount = 0\n"
+	w = "{w}// instrFrameBoxes sets first and count to the frame boxes an instruction names, from its box on, and gives whether it\n// names any.\nfunction instrFrameBoxes(x Instr, sets first Count, sets count Count) returns bool\n\tfirst = 0\n\tcount = 0\n"
 	for o in t.ops 'ops'
 		if o.term then continue 'ops'
 		for x in o.operands 'operands'
@@ -925,6 +926,6 @@ function emitMaxonFrameBoxes(mutates w String, t Table)
 		end 'operands'
 	end 'ops'
 	w = "{w}\treturn false\nend 'instrFrameBoxes'\n\n"
-	w = "{w}// setInstrFrameBox makes an instruction that names frame boxes (instrFrameBoxes) name them from the box first instead.\nexport function setInstrFrameBox(mutates x Instr, first Count)\n"
+	w = "{w}// setInstrFrameBox makes an instruction that names frame boxes (instrFrameBoxes) name them from the box first instead.\nfunction setInstrFrameBox(mutates x Instr, first Count)\n"
 	emitMaxonOperandSets(w, t: t, kind: Kind.frameBox, fn: "setInstrFrameBox", param: "first", named: "frame box")
 end 'emitMaxonFrameBoxes'

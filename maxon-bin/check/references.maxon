@@ -11,15 +11,30 @@ export type TopDecl
 	export var nameAt as diag.U32
 	export var exportBegin as diag.U32
 	export var exportUntil as diag.U32
+	// memberExports are the `export` words that open the lines of its members: no other module sees the members of a type it
+	// does not see, so E3092's repair unexports them with it, where a member left exported that names the type is E3167.
+	export var memberExports as ExportWords
 	export var linesBegin as diag.U32
 	export var linesUntil as diag.U32
 
-	static function make(consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, nameAt diag.U32, exportBegin diag.U32, exportUntil diag.U32, linesBegin diag.U32, linesUntil diag.U32) returns TopDecl
-		return TopDecl{name: name, kind: kind, level: level, entered: entered, nameAt: nameAt, exportBegin: exportBegin, exportUntil: exportUntil, linesBegin: linesBegin, linesUntil: linesUntil}
+	static function make(consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, nameAt diag.U32, exportBegin diag.U32, exportUntil diag.U32, consumes memberExports ExportWords, linesBegin diag.U32, linesUntil diag.U32) returns TopDecl
+		return TopDecl{name: name, kind: kind, level: level, entered: entered, nameAt: nameAt, exportBegin: exportBegin, exportUntil: exportUntil, memberExports: memberExports, linesBegin: linesBegin, linesUntil: linesUntil}
 	end 'make'
 end 'TopDecl'
 
 export typealias TopDeclList = Array with TopDecl
+
+// ExportWord is where an `export` and the space after it stand in a module's text.
+export type ExportWord
+	export var begin as diag.U32
+	export var until as diag.U32
+
+	static function make(begin diag.U32, until diag.U32) returns ExportWord
+		return ExportWord{begin: begin, until: until}
+	end 'make'
+end 'ExportWord'
+
+export typealias ExportWords = Array with ExportWord
 
 // Exposure is where a name stands on the surface of its declaration that another module sees (exposureOf), whose reader needs
 // what it names: nowhere (inside), on a line seen at the declaration's own visibility (its first lines, a case, an interface's
@@ -114,7 +129,7 @@ end 'ModuleReferences'
 
 export typealias ModuleReferencesList = Array with frozen with ModuleReferences
 
-let exportWord = "export"
+let exportWord = "export "
 
 let commentStart = "//"
 
@@ -516,10 +531,45 @@ end 'addMethodDecls'
 function placedDecl(t ast.Tree, consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, start Count, until Count) returns TopDecl
 	let begin = t.lineTable.startOf(start)
 	let lead = ast.skipSpace(t, at: begin)
-	var exportUntil = lead
-	if startsWith(t.text, at: lead, word: exportWord) then exportUntil = ast.skipSpace(t, at: try lead + exportWord.byteLength() otherwise panic("check: a declaration past a module"))
-	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: ast.textOffset(lead), exportUntil: ast.textOffset(exportUntil), linesBegin: ast.textOffset(commentedBegin(t, begin: begin)), linesUntil: ast.textOffset(until))
+	let own = exportAt(t, at: lead)
+	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: own.begin, exportUntil: own.until, memberExports: memberExportsOf(t, kind: kind, begin: begin, until: until), linesBegin: ast.textOffset(commentedBegin(t, begin: begin)), linesUntil: ast.textOffset(until))
 end 'placedDecl'
+
+// exportAt is the `export` at at with the space after it, empty at at where none stands there.
+function exportAt(t ast.Tree, at Count) returns ExportWord
+	var until = at
+	if startsWith(t.text, at: at, word: exportWord) then until = ast.skipSpace(t, at: try at + exportWord.byteLength() otherwise panic("check: a declaration past a module"))
+	return ExportWord.make(ast.textOffset(at), until: ast.textOffset(until))
+end 'exportAt'
+
+// memberExportsOf are the `export` words that open the member lines of the declaration of kind whose lines run from begin
+// until until (TopDecl.memberExports): those of a type's body, one tab in.
+function memberExportsOf(t ast.Tree, kind ast.DeclKind, begin Count, until Count) returns ExportWords
+	var words = ExportWords.create(0)
+	if not hasMembers(kind) then return words
+	var at = ast.logicalLineAfter(t, at: begin)
+	while at < until 'lines'
+		let first = table.successor(at)
+		if t.text.byteAt(at) == tabByte and first < until and t.text.byteAt(first) != tabByte and startsWith(t.text, at: first, word: exportWord) then words.push(exportAt(t, at: first))
+		at = ast.logicalLineAfter(t, at: at)
+	end 'lines'
+	return words
+end 'memberExportsOf'
+
+// hasMembers is whether a declaration of kind has a body whose lines may mark members that another module sees: an interface's
+// requirements carry no word, and an extension's methods are declarations of their own (addMethodDecls).
+function hasMembers(kind ast.DeclKind) returns bool
+	return match kind 'k'
+		typeDecl or
+		unionDecl or
+		enumDecl gives true
+		interfaceDecl or
+		extensionDecl or
+		funcDecl or
+		constDecl or
+		aliasDecl gives false
+	end 'k'
+end 'hasMembers'
 
 // extensionOf is decl where it is an extension.
 function extensionOf(decl ast.Decl) returns Option with ast.ExtensionDecl
@@ -798,7 +848,7 @@ function reportUnusedExports(facts ModuleReferencesList, judged Marks, index Ref
 			if decl.level != ast.Visibility.exported or decl.entered or nestedIn(decl.kind, name: decl.name) then continue 'decls'
 			if (try credited.get(index.flatOf(m as Count, d: d as Count)) otherwise panic("check: a declaration past the credits")) then continue 'decls'
 			match consumes exportNoun(decl.kind) 'noun'
-				some(noun) then diag.pushFixedError(errs, code: diag.errUnusedExportedSymbol, message: diag.unusedExportedSymbol(noun, name: shownName(decl, path: module.path)), module: module.module, offset: decl.nameAt, fix: deletedFix(module.module, kind: diag.FixKind.unexport, begin: decl.exportBegin, until: decl.exportUntil))
+				some(noun) then diag.pushFixedError(errs, code: diag.errUnusedExportedSymbol, message: diag.unusedExportedSymbol(noun, name: shownName(decl, path: module.path)), module: module.module, offset: decl.nameAt, fix: unexportFix(module.module, decl: decl))
 				none then continue 'decls'
 			end 'noun'
 		end 'decls'
@@ -894,6 +944,16 @@ function reportUnusedDeclarations(facts ModuleReferencesList, judged Marks, inde
 		end 'locals'
 	end 'modules'
 end 'reportUnusedDeclarations'
+
+// unexportFix is E3092's repair of decl of module: its `export` and its members' deleted.
+function unexportFix(module diag.ModuleID, decl TopDecl) returns diag.Fix
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(module, begin: decl.exportBegin, until: decl.exportUntil, text: ""))
+	for word in decl.memberExports 'members'
+		edits.push(diag.FixEdit.make(module, begin: word.begin, until: word.until, text: ""))
+	end 'members'
+	return diag.Fix.make(diag.FixKind.unexport, edits: edits)
+end 'unexportFix'
 
 function deletedFix(module diag.ModuleID, kind diag.FixKind, begin diag.U32, until diag.U32) returns diag.Fix
 	var edits = diag.FixEdits.create(0)

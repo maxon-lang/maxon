@@ -21,6 +21,27 @@ function loadArrayOfAstFuncID(mutates r table.CacheReader) returns Array with as
 	return a
 end 'loadArrayOfAstFuncID'
 
+function storeArrayOfExportWord(mutates w table.CacheWriter, v Array with ExportWord)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeExportWord(w, v: item)
+	end 'items'
+end 'storeArrayOfExportWord'
+
+function loadArrayOfExportWord(mutates r table.CacheReader) returns Array with ExportWord
+	let n = r.items()
+	var a as Array with ExportWord
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(8, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 8 otherwise panic("cache: a place past memory")
+		a.push(ExportWord.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfExportWord'
+
 function storeArrayOfTopDecl(mutates w table.CacheWriter, v Array with TopDecl)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -75,6 +96,19 @@ function loadArrayOfUnreadLocal(mutates r table.CacheReader) returns Array with 
 	return a
 end 'loadArrayOfUnreadLocal'
 
+function storeExportWord(mutates w table.CacheWriter, v ExportWord)
+	w.word32(v.begin as Word64)
+	w.word32(v.until as Word64)
+end 'storeExportWord'
+
+extension ExportWord
+	static function cacheLoadAt(r table.CacheReader, at Count) returns ExportWord
+		let theBegin = try (r.word32At(at, offset: 0) as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theUntil = try (r.word32At(at, offset: 4) as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		return ExportWord{begin: theBegin, until: theUntil}
+	end 'cacheLoadAt'
+end 'ExportWord'
+
 export function storeModuleChecked(mutates w table.CacheWriter, v ModuleChecked)
 	w.word64(v.entry as Word64)
 	storeArrayOfAstFuncID(w, v: v.tests)
@@ -117,6 +151,7 @@ function storeTopDecl(mutates w table.CacheWriter, v TopDecl)
 	w.word32(v.nameAt as Word64)
 	w.word32(v.exportBegin as Word64)
 	w.word32(v.exportUntil as Word64)
+	storeArrayOfExportWord(w, v: v.memberExports)
 	w.word32(v.linesBegin as Word64)
 	w.word32(v.linesUntil as Word64)
 end 'storeTopDecl'
@@ -130,9 +165,10 @@ extension TopDecl
 		let theNameAt = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
 		let theExportBegin = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
 		let theExportUntil = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theMemberExports = loadArrayOfExportWord(r)
 		let theLinesBegin = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
 		let theLinesUntil = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
-		return TopDecl{name: theName, kind: theKind, level: theLevel, entered: theEntered, nameAt: theNameAt, exportBegin: theExportBegin, exportUntil: theExportUntil, linesBegin: theLinesBegin, linesUntil: theLinesUntil}
+		return TopDecl{name: theName, kind: theKind, level: theLevel, entered: theEntered, nameAt: theNameAt, exportBegin: theExportBegin, exportUntil: theExportUntil, memberExports: theMemberExports, linesBegin: theLinesBegin, linesUntil: theLinesUntil}
 	end 'cacheLoad'
 end 'TopDecl'
 

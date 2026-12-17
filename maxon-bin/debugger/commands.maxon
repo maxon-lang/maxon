@@ -57,7 +57,7 @@ export function spelling(name CommandName) returns String
 end 'spelling'
 
 // aliases are the other words a command line may name a command by.
-export function aliases(name CommandName) returns StringArray
+function aliases(name CommandName) returns StringArray
 	return match name 'name'
 		breakAt gives ["b"]
 		run gives ["r"]
@@ -126,7 +126,7 @@ function argumentShape(name CommandName) returns ArgumentShape
 end 'argumentShape'
 
 // completesFunctionName is whether a command's argument may name a function, so that completion offers the program's.
-export function completesFunctionName(name CommandName) returns bool
+function completesFunctionName(name CommandName) returns bool
 	return match argumentShape(name) 'shape'
 		target or
 		conditionalTarget gives true
@@ -377,7 +377,7 @@ function breakCommand(argument String) returns Option with DebugCommand
 	end 'condition'
 end 'breakCommand'
 
-export union CommandParse
+union CommandParse
 	command(parsed DebugCommand)
 	unknown(word String)
 	// misshapen is a command written with an argument its shape does not take.
@@ -386,7 +386,7 @@ export union CommandParse
 end 'CommandParse'
 
 // parseCommand is a command line's command: its first word, a command's spelling or alias, and the rest its argument.
-export function parseCommand(line String) returns CommandParse
+function parseCommand(line String) returns CommandParse
 	let trimmed = table.blankTrimmed(line, fromStart: true, fromEnd: true)
 	let split = lengthBefore(trimmed, byte: spaceByte)
 	let word = trimmed.sliceBytes(0, endPos: split)
@@ -402,7 +402,7 @@ export function parseCommand(line String) returns CommandParse
 end 'parseCommand'
 
 // lengthBefore is the length of the text before its first byte equal to byte, the whole text when it has none.
-export function lengthBefore(text String, byte Byte) returns Count
+function lengthBefore(text String, byte Byte) returns Count
 	for i in 0 upto text.byteLength() 'bytes'
 		if text.byteAt(i) == byte then return i
 	end 'bytes'
@@ -514,31 +514,31 @@ let finishRounds = 64 as Count
 
 // DebugSession is a session's engine, whether the reader has quit, the green thread `gt` selected and the logical frame `frame`
 // selected, none for none.
-export type DebugSession uses H where H implements DebugHost
-	export var engine as DebugEngine with H
-	export var over as bool
+type DebugSession uses H where H implements DebugHost
+	var engine as DebugEngine with H
+	var over as bool
 	var selected as Option with Count
 	var frameAt as Option with Count
 	// motionAsked is whether the last command began a motion or asked the pending one to pause: what a front end that answers
 	// a command once the program stops waits on.
-	export var motionAsked as bool
+	var motionAsked as bool
 
-	export static function make(consumes engine DebugEngine with H) returns Self
+	static function make(consumes engine DebugEngine with H) returns Self
 		return Self{engine: engine, over: false, selected: Option.none, frameAt: Option.none, motionAsked: false}
 	end 'make'
 
 	// takeOutput is the lines the program wrote since the last take, the one way out of the host's output queue.
-	export function takeOutput(mutates self) returns StringArray
+	function takeOutput(mutates self) returns StringArray
 		return engine.host.takeOutput()
 	end 'takeOutput'
 
 	// outputFailure is why a read of the program's output failed, which ends the session, or none.
-	export function outputFailure() returns Option with String
+	function outputFailure() returns Option with String
 		return engine.host.outputFailure()
 	end 'outputFailure'
 
 	// run answers one command line.
-	export function run(mutates self, line String) returns DebugReplies
+	function run(mutates self, line String) returns DebugReplies
 		motionAsked = false
 		return match consumes parseCommand(line) 'parsed'
 			command(parsed) gives self.perform(parsed)
@@ -549,7 +549,7 @@ export type DebugSession uses H where H implements DebugHost
 	end 'run'
 
 	// perform answers a command: quit with no answer, every other with one.
-	export function perform(mutates self, command DebugCommand) returns DebugReplies
+	function perform(mutates self, command DebugCommand) returns DebugReplies
 		motionAsked = false
 		let refused = self.refusal(command)
 		if refused.isSome() then return [refused.unwrap()]
@@ -597,7 +597,7 @@ export type DebugSession uses H where H implements DebugHost
 
 	// advance is the front ends' one wait on the program: the pending motion's, for at most boundMs. A settlement ends both
 	// selections, as the selected green thread may have run, or be gone, and every frame may have moved.
-	export function advance(mutates self, boundMs Count) returns Progress
+	function advance(mutates self, boundMs Count) returns Progress
 		let progress = engine.advance(boundMs)
 		match progress 'progress'
 			settled then self.unselect()
@@ -625,7 +625,7 @@ export type DebugSession uses H where H implements DebugHost
 	// awaitClient is the one wait of a front end for its client's next message: the pending motion advances meanwhile, in slices,
 	// and its settlement is given where it comes first, with the message still asked. A front end that relays the program's
 	// output as it comes is given each slice's output the same way; one that does not finds it in the queue at its next answer.
-	export function awaitClient(mutates self, consumes asked Promise with jsonrpc.ClientRead, relaysOutput bool) returns Awaited
+	function awaitClient(mutates self, consumes asked Promise with jsonrpc.ClientRead, relaysOutput bool) returns Awaited
 		while engine.isMoving() and not asked.isComplete() 'advancing'
 			match consumes self.advance(motionSliceMs) 'progress'
 				settled(reply) then return Awaited.settled([reply], asked: asked)
@@ -644,7 +644,7 @@ export type DebugSession uses H where H implements DebugHost
 	function moved(mutates self, command DebugCommand) returns Option with DebugReply
 		let name = command.name()
 		if selected.isSome() then return Option.some(DebugReply.failed("'{spelling(name)}' is refused while green thread {idText(selected)} is selected: `{spelling(CommandName.greenSelect)}` with no id clears the selection"))
-		if engine.stoppedFor(StopReason.fault) then return Option.some(DebugReply.failed("'{spelling(name)}' is refused: {faultIsTerminalReason}"))
+		if engine.reason.holds(StopReason.fault) then return Option.some(DebugReply.failed("'{spelling(name)}' is refused: {faultIsTerminalReason}"))
 		if engine.stopReport().outsideProgram then return Option.some(DebugReply.failed("'{spelling(name)}' is refused: {pausedOutsideProgramReason}"))
 		return match command 'which'
 			stepInto gives engine.walk(WalkMode.into)
@@ -921,7 +921,7 @@ end 'DebugSession'
 
 // Awaited is what a front end's wait for its client came to: the client's message, or the settlement of the pending motion or
 // the output of a slice of it, with the message still asked.
-export union Awaited
+union Awaited
 	message(read jsonrpc.ClientRead)
 	settled(replies DebugReplies, asked Promise with jsonrpc.ClientRead)
 	output(lines StringArray, asked Promise with jsonrpc.ClientRead)
@@ -1260,7 +1260,7 @@ end 'parseNumber'
 
 // parseDecimal is the number that decimal digits alone write, or none. A leading `-` is the sign of the stdlib reader, which
 // would take `-0` for a number.
-export function parseDecimal(spelled String) returns Option with Count
+function parseDecimal(spelled String) returns Option with Count
 	if spelled.startsWith("-") then return Option.none
 	return Option.some(try Count.fromString(spelled) otherwise return Option.none)
 end 'parseDecimal'

@@ -2,9 +2,12 @@
 
 let tiny = "grammar Tiny;\n\n@ast::Structs \{ Circle \}\n\n/** a shape */\nshape\n    : square\n    | l=shape '+' r=shape # Union\n    ;\n\nsquare : 'square' side=Integer named='named'? tags+=Name* op=('big' | 'small')? ;\n\n@ast::Square \{\n\tSide I128\n\}\n\ncircle : 'circle' radius=Integer ;\n\n@ast::Circle \{\n\tRadius I128\n\tArea I128 = Zero\n\}\n\n/** an integer */\nInteger : [0-9]+ ;\n/** a name */\nName : [a-z]+ ;\nPlus : '+' ;\n"
 
+// testHelperRows ask for the text of the fields that the tests read: threeA, threeC and twoB.
+let testHelperRows = "maxon-bin/ast/nodes_gen.maxon\tthreeA\nmaxon-bin/ast/nodes_gen.maxon\tthreeC\nmaxon-bin/ast/nodes_gen.maxon\ttwoB\n"
+
 // generated is the text the grammar src generates for the file at path.
 function generated(src String, path String) returns String
-	let outs = try generate("tiny.g4", src: src) otherwise (error) 'refused'
+	let outs = try generate("tiny.g4", src: src, helpers: fixture.helpers(testHelperRows)) otherwise (error) 'refused'
 		panic("the grammar is refused: {error.text()}")
 	end 'refused'
 	return fixture.outputCode(outs, path: path)
@@ -24,7 +27,7 @@ function expectHoldsOnly(text String, wants StringArray, unwanted String, what S
 end 'expectHoldsOnly'
 
 function problemOf(src String) returns String
-	_ = try generate("g.g4", src: src) otherwise (error) 'refused'
+	_ = try generate("g.g4", src: src, helpers: fixture.helpers(testHelperRows)) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	panic("the grammar was accepted, where a test expects a refusal")
@@ -33,15 +36,15 @@ end 'problemOf'
 test 'nodes take their fields from labels'
 	var wants = StringArray.create(0)
 	// A struct keeps the fields the parse fills, and what it starts with is its number.
-	wants.push("export type Circle\n\texport var id as NodeID\n\texport var radius as I128\n")
-	wants.push("export function newCircle(mutates t Tree, start diag.U32) returns Circle\n")
+	wants.push("type Circle\n\tvar id as NodeID\n\tvar radius as I128\n")
+	wants.push("function newCircle(mutates t Tree, start diag.U32) returns Circle\n")
 	// A record has an accessor for each field, and a constructor that makes its record.
-	wants.push("export function newSquare(mutates t Tree, start diag.U32) returns NodeID\n\tlet id = t.alloc(NodeKind.square, start: start)\n")
-	wants.push("export function squareSide(t Tree, id NodeID) returns I128\n")
-	wants.push("export function squareNamed(t Tree, id NodeID) returns bool\n\treturn ((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).flags and (1 as Byte)) != 0\n")
-	wants.push("export function squareTagsRef(t Tree, id NodeID) returns diag.U32\n\treturn t.blockWordAt(id, offset: 1 as Count)\n")
-	wants.push("export function squareOp(t Tree, id NodeID) returns String\n\tlet code = ((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).aux and (255 as U16)) as Count\n")
-	wants.push("export function unionL(t Tree, id NodeID) returns NodeID\n")
+	wants.push("function newSquare(mutates t Tree, start diag.U32) returns NodeID\n\tlet id = t.alloc(NodeKind.square, start: start)\n")
+	wants.push("function squareSide(t Tree, id NodeID) returns I128\n")
+	wants.push("function squareNamed(t Tree, id NodeID) returns bool\n\treturn ((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).flags and (1 as Byte)) != 0\n")
+	wants.push("function squareTagsRef(t Tree, id NodeID) returns diag.U32\n\treturn t.blockWordAt(id, offset: 1 as Count)\n")
+	wants.push("function squareOp(t Tree, id NodeID) returns String\n\tlet code = ((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).aux and (255 as U16)) as Count\n")
+	wants.push("function unionL(t Tree, id NodeID) returns NodeID\n")
 	wants.push("\t\t\"square\" or\n")
 	expectHolds(generated(tiny, path: nodesOutput), wants: wants, what: "nodes")
 end 'nodes take their fields from labels'
@@ -50,22 +53,13 @@ test 'a record keeps its first word and a block for the rest'
 	let nodes = generated("grammar T;\n@ast::Structs \{ \}\nthree : 'three' a=Name b=Name c=Name ;\ntwo : 'two' a=Name b=Name ;\nName : [a-z]+ ;\n", path: nodesOutput)
 	var wants = StringArray.create(0)
 	wants.push("\tlet blk = t.reserve(2 as Count)\n")
-	wants.push("export function threeA(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).a)\n")
-	wants.push("export function threeC(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt(t.blockWordAt(id, offset: 1 as Count))\n")
-	wants.push("export function twoB(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).b)\n")
+	wants.push("function threeA(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).a)\n")
+	wants.push("function threeC(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt(t.blockWordAt(id, offset: 1 as Count))\n")
+	wants.push("function twoB(t Tree, id NodeID) returns borrowed String\n\treturn t.nameAt((try t.records.get(id as Count) otherwise panic(\"an AST node past the tree's records\")).b)\n")
 	expectHoldsOnly(nodes, wants: wants, unwanted: "let id = t.alloc(NodeKind.two, start: start)\n\tlet blk = t.reserve", what: "nodes")
+	if nodes.contains("function threeB(") or nodes.contains("function threeARef(") then panic("nodes: a getter no helpers row asks for is written")
+	Expect.contains(nodes, needle: "function setThreeBRef(mutates t Tree, id NodeID, ref diag.U32)\n", message: "the parser's setter of a field whose getters no row asks for")
 end 'a record keeps its first word and a block for the rest'
-
-test 'slot fields are numbered after the parse from their counter'
-	let nodes = generated("grammar T;\n@ast::Structs \{ Circle \}\nshape\n    : square\n    | triangle\n    ;\nsquare : 'square' side=Name ;\ntriangle : 'triangle' side=Name ;\n@ast::Square \{\n\tInfo Slot[Sides]\n\}\ncircle : 'circle' radius=Name ;\n@ast::Circle \{\n\tInfo Slot[Sides]\n\tRing Slot[Rings]\n\}\nName : [a-z]+ ;\n", path: nodesOutput)
-	var wants = StringArray.create(0)
-	wants.push("export type Circle\n\texport var id as NodeID\n\texport var radius as String\n")
-	wants.push("export type Slots\n\texport var sidesSlots as diag.U32\n\texport var ringsSlots as diag.U32\n")
-	wants.push("export function numberSlots(tree Tree, mutates slots U32List) returns Slots\n")
-	wants.push("\t\t\tcount.sidesSlots = try count.sidesSlots + 1 otherwise panic(\"slot overflow\")\n\t\t\ttry slots.set(id, value: count.sidesSlots) otherwise panic(\"a node past its slots\")\n")
-	wants.push("\t\t\tcount.ringsSlots = try count.ringsSlots + 1 otherwise panic(\"slot overflow\")\n\t\t\ttry slots.set(id, value: count.ringsSlots) otherwise panic(\"a node past its slots\")\n")
-	expectHolds(nodes, wants: wants, what: "nodes")
-end 'slot fields are numbered after the parse from their counter'
 
 test 'the parser converts and climbs'
 	var wants = StringArray.create(0)
@@ -101,8 +95,8 @@ test 'joins come from token commands and carets'
 	parser.push("\tp.joinNext = p.joinNext or joins1\n")
 	expectHolds(generated(src, path: parserOutput), wants: parser, what: "parser")
 	var tokens = StringArray.create(0)
-	tokens.push("export let tokenNoSpaceBefore = \"0001000\"\n")
-	tokens.push("export let tokenNoSpaceAfter = \"0010000\"\n")
+	tokens.push("let tokenNoSpaceBefore = \"0001000\"\n")
+	tokens.push("let tokenNoSpaceAfter = \"0010000\"\n")
 	expectHolds(generated(src, path: tokensOutput), wants: tokens, what: "tokens")
 end 'joins come from token commands and carets'
 
@@ -156,7 +150,6 @@ test 'a grammar problem names its line'
 	Expect.equal(problemOf("grammar G;\na : 'p' | 'p' ;\n"), expected: "g.g4:2: alternative 2 can never be chosen: every way it can start, an earlier alternative starts")
 	Expect.equal(problemOf("grammar G;\na : x=a 'p' ;\n"), expected: "g.g4:2: only a set rule may be left-recursive, and 'a' is not one")
 	Expect.equal(problemOf("grammar G;\na : 'p' ;\n@ast::Nothing \{\n\}\n"), expected: "g.g4:3: @ast::Nothing names no node and no set base")
-	Expect.equal(problemOf("grammar G;\na : 'p' ;\n@ast::A \{\n\tX Slot[]\n\}\n"), expected: "g.g4:4: the type of field X is Slot[]; a slot is written Slot[Counter]")
 	Expect.equal(problemOf("grammar G;\nh returns [string v] : w='p' ;\n"), expected: "g.g4:2: helper rule 'h' returns 'v'; label 'w' names nothing")
 	Expect.equal(problemOf("grammar G;\nA : 'x' ;\nB : 'x' ;\n"), expected: "g.g4:3: token 'B' can never be matched: an earlier token always wins")
 	Expect.equal(problemOf("grammar G;\nA : 'x'* ;\n"), expected: "g.g4:2: token 'A' matches the empty string, so the lexer would never move on")

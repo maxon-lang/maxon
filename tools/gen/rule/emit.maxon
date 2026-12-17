@@ -56,7 +56,7 @@ function emitGeneric(groups RuleSets, tables Tables) returns String throws Probl
 	end 'ops'
 	b = "{b}// rewriteInstr applies to the instruction at of fn the first rule of generic.rules that matches it, or with raises of\n"
 	b = "{b}// pressure.rules, and says whether one did; out then holds what the instruction is rewritten to.\n"
-	b = "{b}export function rewriteInstr({dispatchParams}) returns bool\n"
+	b = "{b}function rewriteInstr({dispatchParams}) returns bool\n"
 	b = "{b}\tlet op = {instrAt("at")}.op\n"
 	for (oi, o) in tables.ir.ops.enumerated() 'dispatch'
 		if o.term then continue 'dispatch'
@@ -108,7 +108,7 @@ end 'emitGeneric'
 // pressure, so that a caller asks the rules of those only of a function that holds one.
 function emitMayRaise(mutates b String, groups RuleSets, tables Tables)
 	b = "{b}\n// mayRaise is whether a rule of pressure.rules, which may raise register pressure, could match x: x has the operation\n"
-	b = "{b}// and the case of one.\nexport function mayRaise(x ir.Instr) returns bool\n"
+	b = "{b}// and the case of one.\nfunction mayRaise(x ir.Instr) returns bool\n"
 	var seen = StringArray.create(0)
 	var n = 0 as Count
 	for s in groups 'sets'
@@ -269,7 +269,15 @@ end 'caseTest'
 // whose opcode is already the pattern's, against the rest of the pattern and the rule's condition.
 function matchRoot(mutates b String, mutates e Emitter, v OpTerm, instr String, tables Tables) throws Problem
 	_ = try checkMatch(e.r, t: v, vars: e.vars, root: true, tables: tables)
-	if v.bind.isSome() then bindOrCompare(b, e: e, name: tsv.held(v.bind, what: "binding"), expr: "{instr}.dst")
+	if v.bind.isSome() 'bind'
+		let name = tsv.held(v.bind, what: "binding")
+		// An instruction selection rule's root binding names the variable whose definition is the result, which no condition
+		// and no use reads before a form defines it (checkResultName, checkUse): it binds no value.
+		match e.tg 'target'
+			generic then bindOrCompare(b, e: e, name: name, expr: "{instr}.dst")
+			machine then e.bound.push(name)
+		end 'target'
+	end 'bind'
 	matchOp(b, e: e, t: v, instr: instr, tables: tables)
 	if e.r.cond.isSome() then reject(b, e: e, cond: "not ({try e.tg.condition(e.r, vars: e.vars, locals: true)})")
 end 'matchRoot'
@@ -280,7 +288,7 @@ function matchOp(mutates b String, mutates e Emitter, t OpTerm, instr String, ta
 	let o = opAt(tables, i: resolved.index)
 	if resolved.cas.isSome() then reject(b, e: e, cond: caseTest(tables, t: resolved, instr: instr, equal: false))
 	for x in o.operands 'flags'
-		if not x.flag.isSome() or not resolved.hasFlag(x.required(ir.OperandCell.flag)) then continue 'flags'
+		if not testsFlag(resolved, x: x) then continue 'flags'
 		var has = "{getter(o, x: x)}({instr})"
 		if x.kind != ir.Kind.flag then has = "ir.{output.lowerFirst(o.name)}Has{x.name}({instr})"
 		if resolved.flag(x.required(ir.OperandCell.flag)) then has = "not {has}"
@@ -329,18 +337,43 @@ function matchDefinition(mutates b String, mutates e Emitter, t OpTerm, expr Str
 	let reg = e.temp("reg")
 	line(b, text: "let {reg} = {expr}")
 	if t.bind.isSome() then bindOrCompare(b, e: e, name: tsv.held(t.bind, what: "binding"), expr: reg)
-	let def = e.temp("def")
 	let opName = opAt(tables, i: t.irOp().index).name.clone()
 	let (defined, read) = match e.tg 'reads'
 		generic gives ("definedBy(fn, defs: defs, r: {reg}, op: ir.Opcode.op{opName})", "defOf(defs, r: {reg})")
 		machine gives ("sel.definedBy(fn, r: {reg}, op: ir.Opcode.op{opName})", "sel.defOf({reg})")
 	end 'reads'
 	reject(b, e: e, cond: "not {defined}")
+	if not readsInstr(t, tables: tables) then return
+	let def = e.temp("def")
 	line(b, text: "let {def} = {read}")
 	let ins = e.temp("ins")
 	line(b, text: "let {ins} = {instrAt(def)}")
 	matchOp(b, e: e, t: t, instr: ins, tables: tables)
 end 'matchDefinition'
+
+// testsFlag is whether a pattern of the resolved op tests the flag of its operand x.
+function testsFlag(resolved IrOp, x ir.Operand) returns bool
+	return x.flag.isSome() and resolved.hasFlag(x.required(ir.OperandCell.flag))
+end 'testsFlag'
+
+// readsInstr is whether matchOp reads the instruction t matches: for its case, a flag, or an operand that is no _.
+function readsInstr(t OpTerm, tables Tables) returns bool
+	let resolved = t.irOp()
+	if resolved.cas.isSome() then return true
+	for x in opAt(tables, i: resolved.index).operands 'flags'
+		if testsFlag(resolved, x: x) then return true
+	end 'flags'
+	for a in t.args 'args'
+		let reads = match a 'arg'
+			wild gives false
+			aux(text) gives text != "_"
+			variable or
+			op gives true
+		end 'arg'
+		if reads then return true
+	end 'args'
+	return false
+end 'readsInstr'
 
 function matchAux(mutates b String, mutates e Emitter, text String, expr String)
 	if text == "_" then return

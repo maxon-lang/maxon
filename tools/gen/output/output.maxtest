@@ -67,3 +67,191 @@ test 'the Maxon files of a directory are its .maxon files in order, without its 
 	end 'unlisted'
 	Expect.equal(joined(names, separator: " "), expected: "check.maxon emit.maxon fits.maxon machine.maxon rule.maxon rules.maxon", message: "tools/gen/rule")
 end 'the Maxon files of a directory are its .maxon files in order, without its staged copy'
+
+// ownDirectory is this module's directory, the one place a generator's text holds the visibility word.
+let ownDirectory = "output"
+
+let slashByte = 47 as Byte
+
+let openBraceByte = 123 as Byte
+
+let closeBraceByte = 125 as Byte
+
+// Nesting is what encloses a place of a source, innermost last: a string literal (true), or code (false), a brace's or an
+// interpolation's.
+typealias Nesting = Array with bool
+
+function inLiteral(nesting Nesting) returns bool
+	if nesting.isEmpty() then return false
+	return nesting.get(nesting.count() - 1)
+end 'inLiteral'
+
+// literalsOf are the texts of src's string literals, each cut at its interpolations, with their escapes as written.
+function literalsOf(src String) returns StringArray
+	var literals = StringArray.create(0)
+	var nesting = Nesting.create(0)
+	var start = 0 as Count
+	var i = 0 as Count
+	let n = src.byteLength()
+	while i < n 'bytes'
+		let c = src.byteAt(i)
+		if inLiteral(nesting) 'string'
+			if c == backslashByte 'escape'
+				i = i + 2
+				continue 'bytes'
+			end 'escape'
+			if c == quoteByte or c == openBraceByte 'cut'
+				literals.push(src.sliceBytes(start, endPos: i).clone())
+				if c == quoteByte then _ = try nesting.pop() otherwise panic("output: a literal closed outside one")
+				if c == openBraceByte then nesting.push(false)
+			end 'cut'
+		end 'string' else if c == slashByte and i + 1 < n and src.byteAt(i + 1) == slashByte 'comment'
+			while i < n and src.byteAt(i) != newlineByte 'line'
+				i = i + 1
+			end 'line'
+			continue 'bytes'
+		end 'comment' else if c == quoteByte 'open'
+			nesting.push(true)
+			start = i + 1
+		end 'open' else if c == openBraceByte 'brace'
+			nesting.push(false)
+		end 'brace' else if c == closeBraceByte and nesting.count() > 0 'close'
+			_ = nesting.pop()
+			if inLiteral(nesting) then start = i + 1
+		end 'close'
+		i = i + 1
+	end 'bytes'
+	return literals
+end 'literalsOf'
+
+// writtenVisibility names each literal of the Maxon files of a directory of the generators that holds the visibility word.
+function writtenVisibility(dir String, mutates found StringArray)
+	let names = try maxonFiles(repositoryRoot, dir: dir) otherwise (error) 'unlisted'
+		panic("{error.text()}")
+	end 'unlisted'
+	for name in names 'files'
+		let path = "{dir}/{name}"
+		let src = try readText(repositoryRoot, path: path) otherwise (error) 'unread'
+			panic("{error.text()}")
+		end 'unread'
+		for literal in literalsOf(src) 'literals'
+			if literal.contains(exportWord) then found.push("{path}: {quoted(literal)}")
+		end 'literals'
+	end 'files'
+end 'writtenVisibility'
+
+test 'a literal is read whole, cut at its interpolations, and a comment holds none'
+	let got = literalsOf("let a = \"x \\\" \{b(\"c\")\} d\" // \"e\"\nlet f = T\{g: \"h\"\}\n")
+	Expect.equal(joined(got, separator: "|"), expected: "x \\\" |c| d|h", message: "the literals")
+end 'a literal is read whole, cut at its interpolations, and a comment holds none'
+
+test 'an outside row exports its declaration and the members of its type, and every other declaration is private'
+	var outs = generatedFile("type T\n\tvar a as Count\n\tfunction m()\n\t\tvar c = 0\n\tend 'm'\nend 'T'\n\nfunction f()\n\tvar b = 0\nend 'f'\n\ntype U\n\tvar d as Count\nend 'U'\n\nextension E\n\tstatic function load()\n\tend 'load'\nend 'E'\n\ninterface V\n\tfunction visit()\nend 'V'\n")
+	outs.push(Output.make("b/x_gen.maxon", code: "function f()\nend 'f'\n"))
+	let got = appliedTable("# the readers\n\na/x_gen.maxon\tT\r\n\na/x_gen.maxon\tf\na/x_gen.maxon\tE\na/x_gen.maxon\tV\n", outs: outs)
+	Expect.equal(got.get(0).code, expected: "export type T\n\texport var a as Count\n\texport function m()\n\t\tvar c = 0\n\tend 'm'\nend 'T'\n\nexport function f()\n\tvar b = 0\nend 'f'\n\ntype U\n\tvar d as Count\nend 'U'\n\nextension E\n\texport static function load()\n\tend 'load'\nend 'E'\n\nexport interface V\n\tfunction visit()\nend 'V'\n", message: "the named file")
+	Expect.equal(got.get(1).code, expected: "function f()\nend 'f'\n", message: "a file no row names")
+end 'an outside row exports its declaration and the members of its type, and every other declaration is private'
+
+test 'an outside row of a member exports that member alone, and one that names no member is refused'
+	let outs = generatedFile("extension E\n\tstatic function load()\n\tend 'load'\n\n\tstatic function loadAt()\n\tend 'loadAt'\nend 'E'\n")
+	Expect.equal(appliedTable("a/x_gen.maxon\tE.load\n", outs: outs).get(0).code, expected: "extension E\n\texport static function load()\n\tend 'load'\n\n\tstatic function loadAt()\n\tend 'loadAt'\nend 'E'\n", message: "the named member")
+	Expect.equal(refusalOf("a/x_gen.maxon\tE.gone\n", outs: outs), expected: "an outside row names E.gone of a/x_gen.maxon, which the generator does not declare there", message: "the refusal")
+end 'an outside row of a member exports that member alone, and one that names no member is refused'
+
+test 'an outside row that names no declaration of its file is refused'
+	Expect.equal(refusalOf("a/x_gen.maxon\tg\n", outs: generatedFile("function f()\nend 'f'\n\n// g\n")), expected: "an outside row names g of a/x_gen.maxon, which the generator does not declare there", message: "the refusal")
+end 'an outside row that names no declaration of its file is refused'
+
+// generatedFile is the outputs of a test: the generated file a/x_gen.maxon, whose text is code.
+function generatedFile(code String) returns Outputs
+	var outs = Outputs.create(0)
+	outs.push(Output.make("a/x_gen.maxon", code: code.clone()))
+	return outs
+end 'generatedFile'
+
+// appliedTable is outs with the visibility word where the table of outside readers whose rows are text puts it, which a
+// test expects taken.
+function appliedTable(text String, outs Outputs) returns Outputs
+	return try outsideTable(text).applied(outs) otherwise (error) 'refused'
+		panic("output: {error.text()}")
+	end 'refused'
+end 'appliedTable'
+
+// refusalOf is the refusal of the table of outside readers whose rows are text, applied to outs, which a test expects refused.
+function refusalOf(text String, outs Outputs) returns String
+	_ = try outsideTable(text).applied(outs) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("output: a row that names no declaration was taken: {text}")
+end 'refusalOf'
+
+test 'a helpers row asks for a helper of its file alone, and one that names no declaration the generator writes is refused'
+	let helpers = try Helpers.parsed("# asked\na/x_gen.maxon\tfText\n", path: "a/helpers.txt") otherwise (error) 'table'
+		panic("output: {error.text()}")
+	end 'table'
+	Expect.isTrue(helpers.asks("a/x_gen.maxon", name: "fText"), message: "the helper a row names")
+	Expect.isFalse(helpers.asks("a/x_gen.maxon", name: "gText"), message: "a helper no row names")
+	Expect.isFalse(helpers.asks("b/x_gen.maxon", name: "fText"), message: "the helper of another file")
+	var outs = Outputs.create(0)
+	outs.push(Output.make("a/x_gen.maxon", code: "function fText()\nend 'fText'\n"))
+	try helpers.checked(outs) otherwise (error) 'refused'
+		panic("output: {error.text()}")
+	end 'refused'
+	var unwritten = Outputs.create(0)
+	unwritten.push(Output.make("a/x_gen.maxon", code: "function gText()\nend 'gText'\n"))
+	try helpers.checked(unwritten) otherwise (error) 'stale'
+		Expect.equal(error.text(), expected: "a helpers row asks for fText of a/x_gen.maxon, which the generator does not write there", message: "the refusal")
+		return
+	end 'stale'
+	panic("output: a row that asks for a helper the generator does not write was taken")
+end 'a helpers row asks for a helper of its file alone, and one that names no declaration the generator writes is refused'
+
+// outsideTable is the table of outside readers whose rows are text, which a test expects taken.
+function outsideTable(text String) returns Outside
+	return try Outside.parsed(text, path: "a/outside.txt") otherwise (error) 'table'
+		panic("output: {error.text()}")
+	end 'table'
+end 'outsideTable'
+
+function outsideProblem(text String) returns String
+	_ = try Outside.parsed(text, path: "a/outside.txt") otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("output: a table was taken where a test expects a refusal: {quoted(text)}")
+end 'outsideProblem'
+
+test 'a table of outside readers with a row that is no generated file and a name is refused with its line'
+	Expect.equal(outsideProblem("# a\nx_gen.maxon\tT\nx_gen.maxon T\n"), expected: "a/outside.txt:3: \"x_gen.maxon T\" is not a generated file and the name of a declaration of it, apart by a tab", message: "one column")
+	Expect.equal(outsideProblem("x_gen.maxon\tT\tU\n"), expected: "a/outside.txt:1: \"x_gen.maxon\\tT\\tU\" is not a generated file and the name of a declaration of it, apart by a tab", message: "three columns")
+	Expect.equal(outsideProblem("\nx_gen.maxon\t\n"), expected: "a/outside.txt:2: \"x_gen.maxon\\t\" is not a generated file and the name of a declaration of it, apart by a tab", message: "no name")
+	Expect.equal(outsideProblem("x_gen.maxon\tT, U\n"), expected: "a/outside.txt:1: \"x_gen.maxon\\tT, U\" is not a generated file and the name of a declaration of it, apart by a tab", message: "a name that is none")
+end 'a table of outside readers with a row that is no generated file and a name is refused with its line'
+
+test 'the table of outside readers of a generator is read from its directory'
+	_ = try Outside.read(repositoryRoot, generator: "library") otherwise (error) 'refused'
+		panic("output: {error.text()}")
+	end 'refused'
+	_ = try Outside.read(repositoryRoot, generator: "no-such-generator") otherwise (error) 'unread'
+		Expect.equal(error.text(), expected: "cannot read tools/gen/no-such-generator/outside.txt", message: "a generator with no table")
+		return
+	end 'unread'
+	panic("output: a table of no generator was read")
+end 'the table of outside readers of a generator is read from its directory'
+
+test 'no generator writes the visibility word: the outside rows of its table do'
+	var found = StringArray.create(0)
+	writtenVisibility(generatorsDirectory, found: found)
+	let root = try FilePath.from(FilePath.joinedSpelling(repositoryRoot, name: generatorsDirectory)) otherwise panic("output: the generators' path")
+	let entries = try Directory.list(root) otherwise panic("output: the generators' directory is not listed")
+	var dirs = StringArray.create(0)
+	for entry in entries 'entries'
+		let name = entry.filename()
+		if name != ownDirectory and not name.startsWith(".") and Directory.isDirectory(entry) then dirs.push(name)
+	end 'entries'
+	dirs.sort()
+	for dir in dirs 'dirs'
+		writtenVisibility("{generatorsDirectory}/{dir}", found: found)
+	end 'dirs'
+	Expect.equal(joined(found, separator: "\n"), expected: "", message: "a literal outside output writes the visibility word: name the declaration in its table's outside rows")
+end 'no generator writes the visibility word: the outside rows of its table do'
