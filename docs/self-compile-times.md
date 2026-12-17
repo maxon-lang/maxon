@@ -1000,6 +1000,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-16 | 383080e6 | A green thread's new stack on Windows lays guard pages sized for the host's fault frame, so a fault on it reaches its handler | 275954 | 4890 | 5001 | 5001 | 12461412 | 1126.1 | 1174.4 | eric-pc x64-windows | busy machine | 3014 | 83947 | 8.7 | 22.7 | 1.1 |
 | 2026-12-16 | cfc7cc0f | The build cache stores entries in segment files with an index per writer | 276619 | 4516 | 4734 | 4588 | 12489316 | 1145.9 | 1192.3 | desky x64-windows | busy machine | 2424 | 84050 | 4.9 | 6.3 | 0.7 |
 | 2026-12-16 | 0a1a867c | The interpreter fails a held wait and names the wait-for chain | 277026 | 4235 | 4149 | 4179 | 12503332 | 1133.6 | 1181.1 | desky x64-windows |  | 2418 | 84062 | 2.1 | 6.8 | 1.0 |
+| 2026-12-16 | d8b5a211 | The segstore test's builds keep their cache apart from their output, which on Linux and macOS is the same path | 277026 | 4591 | 4333 | 4225 | 12503332 | 1142.2 | 1189.7 | desky x64-windows |  | 2577 | 84062 | 1.1 | 12.3 | 1.5 |
 
 ## Growth with the size of a program
 
@@ -1157,6 +1158,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-16 | 383080e6 | eric-pc x64-windows | 6 | 64479124 | 10342.0 | 10562 | 1117.0 | 1.999 | 1.98 | 1.81 | — | 167634002 | 2.015 |
 | 2026-12-16 | cfc7cc0f | desky x64-windows | 6 | 64487242 | 10347.1 | 10015 | 1128.5 | 1.999 | 2.02 | 1.83 | — | 167635233 | 2.015 |
 | 2026-12-16 | 0a1a867c | desky x64-windows | 6 | 64491209 | 10347.5 | 8703 | 1119.0 | 1.999 | 2.28 | 1.92 | — | 167635215 | 2.015 |
+| 2026-12-16 | d8b5a211 | desky x64-windows | 6 | 64491196 | 10346.8 | 8703 | 1120.0 | 1.999 | 2.05 | 1.83 | — | 167635201 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
