@@ -431,7 +431,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: <project>\stdlib:1:1: the directory 'stdlib' cannot be written as a qualifier; rename it to an identifier that is not reserved
+error E3182: <project>/stdlib:1:1: the directory 'stdlib' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 <!-- test: an-author-export-beside-the-librarys-alias-over-another-primitive-is-what-the-bare-name-means -->

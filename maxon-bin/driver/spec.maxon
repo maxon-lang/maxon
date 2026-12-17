@@ -918,26 +918,58 @@ end 'sectionFilesIn'
 // projectRoot is the directory that the files of a multi-file test are in, which is no directory of the system.
 let projectRoot = "<project>"
 
-// diagnosticText is the line of a diagnostic as the expectations write it: the file becomes `<fragment>` behind its
-// directory in the block, and a line of a file of a multi-file test becomes the line of the merged block.
+let portableSeparator = "/"
+
+// diagnosticText is the line of a diagnostic as the expectations write it, the same on every host: the file of a section becomes
+// `<fragment>` behind its directory in the block and its line the line of the merged block, any other place under the test's
+// directory is `<project>/` and its path, and the paths the message names lose the directory, each path spelled with `/`.
 function diagnosticText(e diag.CompileError, sections SourceSections) returns String
-	if not e.located or sections.count() == 0 then return e.format()
+	if sections.count() == 0 then return e.format()
+	var mapped = e.clone()
+	mapped.message = withoutProject(e.message)
 	let prefix = projectPrefix()
-	if not e.file.startsWith(prefix) then return e.format()
-	let relative = FilePath.toSlash(try e.file.cutPrefix(prefix) otherwise panic("spec: the file begins with the project prefix"))
-	for i in 0 upto sections.count() 'sections'
-		if sections.get(i).name == relative 'found'
-			let directory = relative.sliceBytes(0, endPos: directoryEnd(relative))
-			return "error {e.code}: {directory}{fragmentToken}:{offsetBy(e.line, by: sections.get(i).lineOffset)}:{e.col}: {withoutProject(e.message)}"
-		end 'found'
-	end 'sections'
-	return e.format()
+	if e.located and e.file.startsWith(prefix) 'underProject'
+		let relative = FilePath.toSlash(try e.file.cutPrefix(prefix) otherwise panic("spec: the file begins with the project prefix"))
+		mapped.file = "{projectRoot}{portableSeparator}{relative}"
+		for i in 0 upto sections.count() 'sections'
+			if sections.get(i).name == relative 'found'
+				mapped.file = "{relative.sliceBytes(0, endPos: directoryEnd(relative))}{fragmentToken}"
+				mapped.line = offsetBy(e.line, by: sections.get(i).lineOffset)
+			end 'found'
+		end 'sections'
+	end 'underProject'
+	return mapped.format()
 end 'diagnosticText'
 
-// withoutProject is a message with the directory of the files of the test taken out of the paths it names.
+// withoutProject is a message with the directory of the files of the test taken out of the paths it names, and the rest of
+// each such path spelled with `/`. A path a message names ends at a quote or a blank.
 function withoutProject(message String) returns String
-	return replaceText(message, needle: projectPrefix(), replacement: "")
+	let prefix = projectPrefix()
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	let n = message.byteLength()
+	while at < n 'scan'
+		if matchesAt(message, at: at, needle: prefix) 'path'
+			let start = offsetBy(at, by: prefix.byteLength())
+			at = start
+			while at < n and not endsNamedPath(message.byteAt(at)) 'name'
+				at = offsetBy(at, by: 1)
+			end 'name'
+			out.append(FilePath.toSlash(message.sliceBytes(start, endPos: at)).toByteArray())
+		end 'path' else 'kept'
+			out.push(message.byteAt(at))
+			at = offsetBy(at, by: 1)
+		end 'kept'
+	end 'scan'
+	return String.from(out)
 end 'withoutProject'
+
+let apostropheByte = 39 as Byte
+
+// endsNamedPath is whether c ends a path that a message names.
+function endsNamedPath(c Byte) returns bool
+	return c == apostropheByte or c == quoteByte or isSpaceByte(c)
+end 'endsNamedPath'
 
 // projectPrefix begins the path of each file of a multi-file test.
 function projectPrefix() returns String

@@ -308,8 +308,6 @@ type CaseRun implements sys.DirectoryWork
 		try runEditCases(repository, root: FilePath.joinedSpelling(root, name: editsDirectory), compiler: compiler, env: r.env, uncachedEnv: r.uncachedEnv)
 	end 'runIn'
 
-	// run stages the run inside the checkout, as the tiers case's copy of the compiler finds the standard library and the
-	// runtime by walking up from where it is.
 	static function run(repository String, compiler String, testCase String, procs String) throws sys.Failure
 		var staged = CaseRun{repository: repository.clone(), compiler: compiler.clone(), testCase: casePath(repository, name: testCase), procs: procs.clone()}
 		try sys.inDirectory(try sys.temporaryDirectoryIn(try sys.absolute(repository, path: stagingParent), prefix: stagingPrefix), work: staged)
@@ -544,10 +542,16 @@ let stagingParent = "temp"
 let stagingPrefix = "cachetest-"
 
 // tiersCompilerDirectory and tiersProjectDirectory are where the tiers case puts its copy of the compiler and its project: the
-// copy takes the project beside its directory for the compiler's own source.
+// case is a checkout of its own (project.isCheckoutDirectory), and the copy of the compiler, which finds the runtime and the
+// library by walking up from where it is, takes the project for the compiler's own source. The checkout holds a copy of the
+// repository's runtime, which every program is linked with, and an empty library: the reader names no module of it.
 let tiersCompilerDirectory = "bin"
 
 let tiersProjectDirectory = "maxon-bin"
+
+let tiersRuntimeDirectory = "runtime"
+
+let tiersLibraryDirectory = "stdlib"
 
 let readerModule = "reader"
 
@@ -587,6 +591,8 @@ end 'Drafts'
 function runTiers(repository String, root String, compiler String, env EnvMap, uncachedEnv EnvMap) throws sys.Failure
 	let copyDirectory = FilePath.joinedSpelling(root, name: tiersCompilerDirectory)
 	try sys.makeDirectories(copyDirectory)
+	try sys.copyTree(FilePath.joinedSpelling(repository, name: tiersRuntimeDirectory), to: FilePath.joinedSpelling(root, name: tiersRuntimeDirectory))
+	try sys.makeDirectories(FilePath.joinedSpelling(root, name: tiersLibraryDirectory))
 	let copy = FilePath.joinedSpelling(copyDirectory, name: try sys.baseName(compiler))
 	try sys.copyFile(compiler, to: copy)
 	let drafts = try Drafts.staged(FilePath.joinedSpelling(root, name: tiersProjectDirectory), module: readerModule, text: readerText, rootText: tiersRootText)

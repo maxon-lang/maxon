@@ -2827,7 +2827,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: <project>\export:1:1: the directory 'export' cannot be written as a qualifier; rename it to an identifier that is not reserved
+error E3182: <project>/export:1:1: the directory 'export' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 <!-- test: error.a-directory-named-runtime-cannot-be-a-namespace -->
@@ -2843,7 +2843,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: <project>\runtime:1:1: the directory 'runtime' cannot be written as a qualifier; rename it to an identifier that is not reserved
+error E3182: <project>/runtime:1:1: the directory 'runtime' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 
@@ -3225,7 +3225,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: <project>\from:1:1: the directory 'from' cannot be written as a qualifier; rename it to an identifier that is not reserved
+error E3182: <project>/from:1:1: the directory 'from' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 <!-- test: error.a-directory-whose-name-is-not-a-name-cannot-be-a-namespace -->
@@ -3241,7 +3241,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3182: <project>\my-dir:1:1: the directory 'my-dir' cannot be written as a qualifier; rename it to an identifier that is not reserved
+error E3182: <project>/my-dir:1:1: the directory 'my-dir' cannot be written as a qualifier; rename it to an identifier that is not reserved
 ```
 
 <!-- test: an-enum-returned-into-a-file-whose-own-alias-takes-its-name-stays-the-enum -->
