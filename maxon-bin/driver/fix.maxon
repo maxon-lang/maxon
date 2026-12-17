@@ -390,16 +390,19 @@ end 'FixOutcome'
 typealias SharedLibraryOption = Option with SharedLibrary
 
 // FixLibraries are the libraries that the checks of a run of fix share, by the place of their target among the compiler's
-// (ast.knownTargets), or none, where every check checks the library itself: a run that fixes one program checks it once for
-// a round, and preparing the library is worth it only for many programs.
+// (ast.knownTargets), or none, where every check checks the library itself.
 typealias FixLibraries = Array with SharedLibraryOption
 
 function noFixLibraries() returns FixLibraries
 	return FixLibraries.create(0)
 end 'noFixLibraries'
 
-// prepareFixLibraries prepares the library for each of the compiler's targets that needed says a check is for.
-function prepareFixLibraries(needed Flags, given Options) returns FixLibraries
+// prepareFixLibraries is the library of each of the compiler's targets that needed says a run of fix checks its programs for,
+// prepared once for every check of every program (fixProject), where the run fixes more than one: fix checks a program for every
+// target it may run on, and a check of a target that has none reads, parses and checks the library again. A run of one program
+// prepares none: a preparation checks the whole library, which costs more than that program's own checks.
+function prepareFixLibraries(needed Flags, programs Count, given Options) returns FixLibraries
+	if programs <= 1 then return noFixLibraries()
 	let known = ast.knownTargets()
 	var libraries = FixLibraries.create(0)
 	for i in 0 upto known.count() 'targets'
@@ -1035,8 +1038,9 @@ function fixCommand(rest StringArray, options Options) returns ExitCode throws a
 		if isSpecPath(paths.get(i)) then return try runFixes(paths, checkOnly: checkOnly, options: options, choices: choices)
 	end 'specs'
 	var tally = FixTally.new()
+	let libraries = prepareFixLibraries(knownTargetFlags(), programs: paths.count(), given: options)
 	for i in 0 upto paths.count() 'paths'
-		try takeFixResult(tally, result: fixProgramAt(paths.get(i), libraries: noFixLibraries(), checkOnly: checkOnly, options: options, choices: choices))
+		try takeFixResult(tally, result: fixProgramAt(paths.get(i), libraries: libraries, checkOnly: checkOnly, options: options, choices: choices))
 	end 'paths'
 	printFixSummary(tally, checkOnly: checkOnly, unit: "programs")
 	return fixExitCode(tally, checkOnly: checkOnly)
