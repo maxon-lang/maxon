@@ -1,0 +1,64 @@
+// The check that fix and lint make of a program for its first target, and of the others only where that check read what another
+// target may answer otherwise, gives the verdict of every target: over the corpus of fix (tests/fix) at both tiers, the programs
+// that must compile clean (tests/check) at the lint tier, and the cases of ExitCode's range (specs/exit-code-range.md), whose
+// range is the target's. The checks share each target's library, as a run of fix over several programs does. It checks each
+// program four times or more, so it is run by hand.
+
+test 'a check of the first target alone where nothing varies gives every target verdict over the corpus'
+	let fixFiles = filesEndingIn(corpusPath(checkoutHome().tests, name: "fix"), suffix: ".fix")
+	let checkFiles = filesEndingIn(corpusPath(checkoutHome().tests, name: "check"), suffix: ".maxon")
+	let specPath = corpusPath(checkoutHome().specs, name: "exit-code-range.md")
+	let specText = readCorpusText(specPath)
+	let tests = match consumes parseSpec(specText, grantsStaging: false) 'parsed'
+		ok(found) gives found
+		malformed(_, _) panic("{specPath} is malformed")
+	end 'parsed'
+	var process = TestProcess.start()
+	let given = process.options(checkoutHome())
+	let libraries = prepareFixLibraries(knownTargetFlags(), programs: fixFiles.count() + checkFiles.count() + tests.count(), given: given)
+	var compared = 0 as Count
+	var forced = 0 as Count
+	for file in fixFiles 'fix'
+		let text = readCorpusText(file)
+		forced = forced + compareVerdicts(file, text: text, tier: diag.CodeTier.build, given: given, libraries: libraries)
+		forced = forced + compareVerdicts(file, text: text, tier: diag.CodeTier.lint, given: given, libraries: libraries)
+		compared = compared + 2
+	end 'fix'
+	for file in checkFiles 'check'
+		forced = forced + compareVerdicts(file, text: readCorpusText(file), tier: diag.CodeTier.lint, given: given, libraries: libraries)
+		compared = compared + 1
+	end 'check'
+	for test in tests 'specs'
+		if not test.hasSource then panic("{specPath}: {test.name} has no maxon block")
+		let source = specText.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
+		if splitSections(source).count() > 0 then panic("{specPath}: {test.name} is a program of several files, which compareVerdicts does not compile")
+		forced = forced + compareVerdicts("{specPath}: {test.name}", text: fragmentText(test, source: source), tier: diag.CodeTier.build, given: given, libraries: libraries)
+		compared = compared + 1
+	end 'specs'
+	process.ended()
+	print("compared {compared} checks, {forced} of them forced\n")
+end 'a check of the first target alone where nothing varies gives every target verdict over the corpus'
+
+// compareVerdicts holds the check of the program of text, called name, for the codes of tier, to every target's verdict, and is 1
+// where the check checked every target and 0 where it checked one.
+function compareVerdicts(name String, text String, tier diag.CodeTier, given Options, libraries FixLibraries) returns Count
+	let path = "{ast.lastComponent(name)}.maxon"
+	let cheap = checkedSource(path, text: text, tier: tier, checks: Checks.cheap, given: given, libraries: libraries)
+	let every = checkedSource(path, text: text, tier: tier, checks: Checks.every, given: given, libraries: libraries)
+	if cheap.errs.count() != every.errs.count() then panic("{name} ({tier}): the first target's check found {formattedErrors(cheap.errs)}\nand every target's {formattedErrors(every.errs)}")
+	for e in every.errs 'errors'
+		if not holdsError(cheap.errs, e: e) then panic("{name} ({tier}): every target's check found {e.format()}, which the first target's check, which read {cheap.reads.text()}, did not")
+	end 'errors'
+	if cheap.checks > 1 then return 1
+	return 0
+end 'compareVerdicts'
+
+// corpusPath is the path of name in place, a directory of the checkout's home.
+function corpusPath(place Option with String, name String) returns String
+	if not place.isSome() then panic("the checkout has no directory for {name}")
+	return FilePath.joinedSpelling(place.clone().unwrap(), name: name)
+end 'corpusPath'
+
+function readCorpusText(path String) returns String
+	return try File.readText(try FilePath.from(path) otherwise panic("{path} is no path")) otherwise panic("{path} cannot be read")
+end 'readCorpusText'

@@ -2162,7 +2162,7 @@ names are read, with every file of tests of its modules and the spec cases and t
 tier whole reads as the library's lint does (`judgesLibraryWhole`, through `stageDiscovered`); its copy holds the library's files of
 tests, and its modules name each other qualified, as any two modules do. A name in a branch of `#if` that the target leaves out
 credits what it names, a qualified name and one inside a string's interpolation included, so that every target gives one verdict, and
-`maxon lint` checks the program for every target that `fix` checks and reports what any of them finds. The language server publishes
+`maxon lint` gives the program the verdict of every target that `fix` does (below) and reports what any of its checks finds. The language server publishes
 E3092 and E3219 from its check of the project, which reads every file, and the uses of a library it judges whole as every compile does
 (`stageDiscovered`); it checks no file alone. The repair of an unread local is chosen
 by the verdict on its value as a discard of it is judged: the check records the value a `let` or a `var` binds as a site of the effect facts
@@ -2183,6 +2183,20 @@ The runtime's entries state their own effects: the `effects` column of `ir/runti
 first operand or the arrays it is given, aborts, or does anything else, and the `result` column says whether the value a call gives is fresh or
 may be an operand's own. The repair of E3064 deletes the statement's lines only where every operation it lowered is free of effects and
 cannot fail; the repair of E3065 writes `_ = ` before the statement.
+
+`fix` and `lint` give a program the verdict of each target it may run on by checking it for its first target, and for each of the others
+only when that check read what another target may answer otherwise (`driver.checkFixing`, `driver.FixTargets.whereVerdictsDiffer`). A
+module's stages record each such read in one place, `ast.TargetReads` (`ast.Module.readsOfTarget`): the branch of an `#if` that the
+directives took (`syntax.DirectiveWalker.targetReadAt`, kept as `ast.Tree.targetConditionals`); a range judgment whose answer on the ranges every target
+holds differs from the one some target holds (`ast.intRangeHolds` and the judgments of `maxon-bin/check/spans.maxon`, the range of `ExitCode` among
+them); and a read of the target's system, which only `ast.Project.targetReadBy` and `ast.Project.systemAnswerBy` give and which the
+latter records only when a target of `ast.knownTargets` answers otherwise (an intrinsic's system, a host import, a missing facility, a
+type bound to its thread). A compile's reads (`driver.Run.targetReads`) are those of the modules its order reached, a module of the
+library or of a scriptlib package among them, whether checked by this compile or prepared in a library that the run shares, and the runtime's
+source where the compile holds it (a lint of the runtime, a test of the runtime). The build cache keeps the reads with a module's tree, entry and checked state
+(`ast.ModuleLater.targetReads`, `driver.loadedReads`), so a module it loads holds what its check read; a read is never a field the cache derives. The test
+`fixtargets.manual.maxtest` holds the first target's check to every target's over the fix corpus, `tests/check` and the cases of
+`ExitCode`'s range.
 
 ### Reading a module
 
@@ -2611,7 +2625,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   holds. A compiler whose link wrote none, as the seeds', hashes its executable whole.
 - **An entry** (a record of kind `entry`) holds the module's summary, its unit (`backend.writeUnit`: its code, fixups, data, pieces,
   pointers, symbols and sections, and its rows, their origins and inline sites, its frames, its locals and their types, each
-  array written straight) and its lint facts. A unit carries its drop and
+  array written straight), its lint facts and what its stages read whose answer another target may give otherwise
+  (`ast.TargetReads`), which a compile that links the entry reads as its own stages' (`loadedReads`). A unit carries its drop and
   copy routines (`backend.carryRoutines`) and the types of its locals as plain records under their debug keys
   (`backend.closeUnitTypes`), and names the module of each origin of its spans by its path (`backend.UnitModules`), so it holds
   no handle and nothing is relocated when it is read back (`backend.readUnit`).
@@ -2641,7 +2656,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   compile. A miss deletes nothing: no single record is ever deleted, and one put again under its key is found first. Contents
   that hold their digest and do not load are a fault of the compiler, which stops. The order reads the entries it finds on its
   serial path, so a compile that speculates (below) takes an entry's summary as it reads the record and holds the contents to
-  their digest at their first use, by the module's emit or by the reader of its lint facts: an entry that fails then is a miss
+  their digest at their first use, by the module's emit or by the reader of its lint facts or of its reads: an entry that fails then is a miss
   and has the compile done again (`doneAgain`), as a summary it took wrongly does, and the compile done again holds every entry
   to its digest as it reads it. The runtime's entry (`loadedRuntime`) is held to its digest as it is read, and a miss compiles
   the runtime. A put appends, except of the bytes that a segment written within the hour already holds under the key (a warm

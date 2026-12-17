@@ -942,13 +942,18 @@ function lendCheck(c Compile, mutates work ModuleWork, stage Stage, lent ast.Len
 end 'lendCheck'
 
 // endLoadedCheck ends the check of a module whose unit the cache holds where its constants ended: what the link reads of its
-// check, the entry function and the tests, is what its declare found, and its effect facts, in a compile that checks the lint
-// tier, are the entry's, or none where the entry's contents failed their digest, which has the compile be done again.
+// check, the entry function and the tests, is what its declare found; what its stages read of the target (ast.TargetReads)
+// and, in a compile that checks the lint tier, its effect facts are the entry's, or none where the entry's contents failed their
+// digest, which has the compile be done again.
 function endLoadedCheck(c Compile, mutates work ModuleWork, known Known) returns frozen with Product
 	let module = work.home.module
 	var view as ast.Project
 	lendCheck(c, work: work, stage: Stage.bodies, lent: ast.Lent.tables, known: known, reader: "the end of the check of module {module}", view: view)
 	_ = work.endCheck(view, keepsTests: c.options.runsTests)
+	match consumes loadedReads(work) 'reads'
+		some(reads) then work.home.noteTargetReads(reads)
+		none then work.entryFailed = true
+	end 'reads'
 	if c.options.checksTier(diag.CodeTier.lint) 'facts'
 		match consumes loadedFacts(work) 'loaded'
 			some(facts) then work.holdFacts(facts)
@@ -1113,7 +1118,9 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 		work.home.setTyping(freeze(typing))
 	end 'typed'
 	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
-	return giveTask(work, ms: ended, stage: stage)
+	let product = giveTask(work, ms: ended, stage: stage)
+	work.home.noteTargetReads(work.checkState.checker.reads)
+	return product
 end 'checkTask'
 
 // lowerModule finds the instances of generic functions that the module needs and, for a compile that lowers, lowers the
@@ -1321,7 +1328,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			holdToEntry(work.found, unit: work.unit, setup: c.cache, path: work.home.path())
 		end 'verify' else 'write'
 			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
-			writeEntry(c.cache, name: work.entryName, summary: work.digests.summary, unit: work.unit, effects: work.effects, references: work.references)
+			writeEntry(c.cache, name: work.entryName, summary: work.digests.summary, unit: work.unit, effects: work.effects, references: work.references, reads: work.home.targetReads())
 		end 'write'
 	end 'keep'
 	return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
@@ -1391,9 +1398,11 @@ type Ordered
 	var starts as Array with CheckStart
 	var orderParts as OrderParts
 	var stale as project.CountList
+	// reached is, by module, whether the compile reaches it (reachedModules).
+	var reached as Placed
 
-	static function make(consumes order check.ModuleOrder, consumes deps ModuleDeps, consumes reads ModuleDeps, consumes plan check.EntryPlan, consumes starts Array with CheckStart, consumes orderParts OrderParts, consumes stale project.CountList) returns Ordered
-		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts, orderParts: orderParts, stale: stale}
+	static function make(consumes order check.ModuleOrder, consumes deps ModuleDeps, consumes reads ModuleDeps, consumes plan check.EntryPlan, consumes starts Array with CheckStart, consumes orderParts OrderParts, consumes stale project.CountList, consumes reached Placed) returns Ordered
+		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts, orderParts: orderParts, stale: stale, reached: reached}
 	end 'make'
 
 	function startAt(at Count) returns borrowed CheckStart
@@ -1460,7 +1469,7 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 		end 'compiled'
 		if reach == Reach.whole then try parts.set(m, value: part) otherwise panic("parts: index out of range")
 	end 'modules'
-	return Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(view), plan: plan, starts: starts, orderParts: parts, stale: stale)
+	return Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(view), plan: plan, starts: starts, orderParts: parts, stale: stale, reached: reached)
 end 'orderedOf'
 
 // tablesReached is, by module of p, whether the module may hold a table: whether it or a module it names, directly or through

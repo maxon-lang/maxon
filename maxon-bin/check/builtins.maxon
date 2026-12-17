@@ -7,8 +7,8 @@ end 'ZeroSlotSite'
 
 // refusesZeroSlots refuses, at off, the zero slots that site makes of the element type elem, where zero is no value of it, and
 // is whether it did. A generic body is checked once, so an element of a type parameter has no zero there.
-function refusesZeroSlots(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, site ZeroSlotSite, elem ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if ast.hasZero(ms.types, reads: p.types, t: elem) then return false
+function refusesZeroSlots(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, site ZeroSlotSite, elem ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if ast.hasZero(ms.types, reads: p.types, t: elem, targetReads: c.reads) then return false
 	let name = nameOfType(p, ms: ms, t: elem)
 	let parameter = typeHasKind(p, ms: ms, t: elem, kind: ast.TypeKind.typeParam)
 	let managed = ast.isManagedType(ms.types, reads: p.types, t: elem)
@@ -47,7 +47,9 @@ end 'checkArrayCreateZeroedArgs'
 // systems that do, since the runtime keeps such a call in the `#if` arm of them.
 function refusesUnreachedIntrinsic(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
-	if ast.intrinsicRunsOn(entry.intrinsic, system: p.target.system) then return false
+	let op = entry.intrinsic
+	if p.systemAnswerBy(c.reads, test: function(system ast.TargetSystem) gives ast.intrinsicRunsOn(op, system: system)) then return false
+	let compiled = p.targetReadBy(c.reads).clone()
 	var names = ast.StringList.create(0)
 	var arms = ast.StringList.create(0)
 	for system in ast.TargetSystem.allCases 'systems'
@@ -55,7 +57,7 @@ function refusesUnreachedIntrinsic(mutates c Checker, p ast.Project, ms ast.Modu
 		names.push(ast.systemName(system))
 		arms.push("os({ast.systemName(system)})")
 	end 'systems'
-	failAt(c, p: p, ms: ms, node: call, code: diag.errTargetUnsupported, msg: "'__Raw.{entry.name}' is not available for {p.target.name()}: it is lowered only on {names.joined(separator: " and ")}; keep the call in the '#if {arms.joined(separator: " or ")}' arm of the function", errs: errs)
+	failAt(c, p: p, ms: ms, node: call, code: diag.errTargetUnsupported, msg: "'__Raw.{entry.name}' is not available for {compiled.name()}: it is lowered only on {names.joined(separator: " and ")}; keep the call in the '#if {arms.joined(separator: " or ")}' arm of the function", errs: errs)
 	return true
 end 'refusesUnreachedIntrinsic'
 
@@ -72,10 +74,13 @@ end 'checkRawCallImportArgs'
 
 // refusesUnlistedImport refuses (E3993) a library function that the target's system has no import row for, and a variadic one
 // given fewer words than its fixed ones: the executable imports only the rows of maxon-bin/backend/abi.tsv.
-function refusesUnlistedImport(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+function refusesUnlistedImport(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let name = try ordered.get(0) otherwise panic("ordered: index out of range")
 	let text = literalText(ms, node: name)
-	let system = p.target.system
+	let words = try ordered.count() - 1 otherwise panic("ordered: a call of callImport has no name")
+	let sought = text.clone()
+	if p.systemAnswerBy(c.reads, test: function(each ast.TargetSystem) gives importTakes(each, name: sought, words: words)) then return
+	let system = p.targetReadBy(c.reads).system
 	let row = ast.hostImportNamed(system, name: text)
 	if not row.isSome() 'unlisted'
 		var variadic = ""
@@ -84,12 +89,23 @@ function refusesUnlistedImport(c Checker, p ast.Project, ms ast.ModuleState, cal
 		return
 	end 'unlisted'
 	let fixed = ast.hostImportFixed(row.unwrap())
-	let words = try ordered.count() - 1 otherwise panic("ordered: a call of callImport has no name")
 	if fixed.isSome() and words < fixed.clone().unwrap() 'short'
 		let least = fixed.unwrap()
 		failAt(c, p: p, ms: ms, node: call, code: diag.errHostImport, msg: "'{text}' is variadic with {least} fixed words on {ast.systemName(system)}, and this call gives it {words}: call it with '__Raw.callImport{least}' or more", errs: errs)
 	end 'short'
 end 'refusesUnlistedImport'
+
+// importTakes is whether a call of the library function name with words after it is imported on system: the system has a row
+// for it, and the call gives a variadic one at least its fixed words.
+function importTakes(system ast.TargetSystem, name String, words Count) returns bool
+	return match ast.hostImportNamed(system, name: name) 'row'
+		some(row) gives match ast.hostImportFixed(row) 'fixed'
+			some(least) gives words >= least
+			none gives true
+		end 'fixed'
+		none gives false
+	end 'row'
+end 'importTakes'
 
 // checkRawCodeAddressArgs refuses a function named by anything but a string literal, or by a name that finds no function
 // bare at the top level (ast.codeFunctionNamed): the address is the function's symbol, which the link fixes, so it is never computed.

@@ -75,8 +75,12 @@ end 'unsignedWord'
 // rewrite keeps every value, is judged against everyTargetFitSpan, so that the verdict is the same on every target. A
 // value OF the type lies in heldSpan, the values it holds on some target, so that what code may assume of it is the same
 // on every target too. No pass of the checker reads an entry's bounds but through these functions.
-export function fitSpan(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Span
+//
+// A judgment of fitSpan, ast.intRangeHolds and intRangeCovers whose answer would differ between the range every target gives the
+// type and the range some target does is noted in targetReads (ast.TargetRead.range): another target may answer it otherwise.
+export function fitSpan(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, mutates targetReads ast.TargetReads) returns Span
 	let e = intEntry(tt, reads: reads, t: t)
+	if not e.everyTargetMin.eq(e.someTargetMin) or not e.everyTargetMax.eq(e.someTargetMax) then targetReads.note(ast.TargetRead.range)
 	return Span.make(e.minVal.clone(), hi: e.maxVal.clone())
 end 'fitSpan'
 
@@ -106,19 +110,35 @@ export function heldHi(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) retur
 	return ast.typeEntry(tt, reads: reads, t: t).someTargetMax.clone()
 end 'heldHi'
 
-// intRangeHolds is whether the value v goes into the integer type dst: whether fitSpan holds it.
-export function intRangeHolds(tt ast.TypeSlot, reads ast.TypeTable, dst ast.TypeID, v ast.I128) returns bool
-	return v.ge(ast.typeEntry(tt, reads: reads, t: dst).minVal) and v.le(ast.typeEntry(tt, reads: reads, t: dst).maxVal)
-end 'intRangeHolds'
-
 // intRangeCovers is whether every value of the integer type src goes into dst: whether dst's fitSpan holds src's heldSpan.
 // A value of a type goes into that type unconverted on every target, though its heldSpan may lie past the fitSpan.
-export function intRangeCovers(tt ast.TypeSlot, reads ast.TypeTable, dst ast.TypeID, src ast.TypeID) returns bool
+export function intRangeCovers(tt ast.TypeSlot, reads ast.TypeTable, dst ast.TypeID, src ast.TypeID, mutates targetReads ast.TargetReads) returns bool
 	if dst == src then return true
 	let to = ast.typeEntry(tt, reads: reads, t: dst)
 	let from = ast.typeEntry(tt, reads: reads, t: src)
+	if (to.everyTargetMin.le(from.someTargetMin) and to.everyTargetMax.ge(from.someTargetMax)) != (to.someTargetMin.le(from.someTargetMin) and to.someTargetMax.ge(from.someTargetMax)) then targetReads.note(ast.TargetRead.range)
 	return to.minVal.le(from.someTargetMin) and to.maxVal.ge(from.someTargetMax)
 end 'intRangeCovers'
+
+// fitOutside is the sides on which a value of the span seen lies outside the integer type t's fitSpan (ast.failBelow and
+// ast.failAbove).
+export function fitOutside(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, seen Span, mutates targetReads ast.TargetReads) returns Byte
+	let e = intEntry(tt, reads: reads, t: t)
+	if outsideOf(seen, t: Span.make(e.everyTargetMin.clone(), hi: e.everyTargetMax.clone())) != outsideOf(seen, t: Span.make(e.someTargetMin.clone(), hi: e.someTargetMax.clone())) then targetReads.note(ast.TargetRead.range)
+	return outsideOf(seen, t: Span.make(e.minVal.clone(), hi: e.maxVal.clone()))
+end 'fitOutside'
+
+function outsideOf(seen Span, t Span) returns Byte
+	var fails = ast.failNone
+	if seen.lo.lt(t.lo) then fails = fails or ast.failBelow
+	if seen.hi.gt(t.hi) then fails = fails or ast.failAbove
+	return fails
+end 'outsideOf'
+
+// fitHoldsSpan is whether every value of the span seen goes into the integer type t: whether its fitSpan holds seen.
+export function fitHoldsSpan(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, seen Span, mutates targetReads ast.TargetReads) returns bool
+	return fitOutside(tt, reads: reads, t: t, seen: seen, targetReads: targetReads) == ast.failNone
+end 'fitHoldsSpan'
 
 // everyTargetCovers is whether every value of the integer type src goes into dst on every target: whether dst's
 // everyTargetFitSpan holds src's heldSpan.

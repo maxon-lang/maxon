@@ -137,7 +137,7 @@ end 'timingsRefusing'
 // withTimings is errs once the runtime's timings are reported, with the error of a row that cannot be written.
 function withTimings(timed TimingReports, consumes errs diag.ErrorList) returns diag.ErrorList
 	var reported = errs
-	reportTimings(timed, own: TimingReports.create(0), errs: reported)
+	reportTimings(timed, errs: reported)
 	return reported
 end 'withTimings'
 
@@ -295,10 +295,10 @@ function compileProject(path String, output String, options Options, mutates err
 		let testsRoot = testsRootOf(path, decided: options.testsRoot)
 		match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
 			some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
-			none then reportTimings(ready.timed, own: TimingReports.create(0), errs: errs)
+			none then reportTimings(ready.timed, errs: errs)
 		end 'found'
 	end 'program' else 'refused'
-		reportTimings(ready.timed, own: TimingReports.create(0), errs: errs)
+		reportTimings(ready.timed, errs: errs)
 	end 'refused'
 end 'compileProject'
 
@@ -428,7 +428,7 @@ type SharedRuntime
 				end 'build'
 			end 'staging'
 		end 'shares'
-		reportTimings(timed, own: TimingReports.create(0), errs: errs)
+		reportTimings(timed, errs: errs)
 		let shares = library.compiled
 		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, verifiesIr: options.verifyIr, scratches: options.scratches.clone(), store: options.store.clone()}
 	end 'prepare'
@@ -670,9 +670,11 @@ type Generated
 	var scheduled as bool
 	// irText is the text of the optimized IR of every module, when the options asked to keep it, and nothing otherwise.
 	var irText as String
+	// targetReads are what the modules the compile reached read whose answer another target may give otherwise (Run.targetReads).
+	var targetReads as ast.TargetReads
 
 	static function make(entry ast.FuncID, consumes modules backend.FunctionLists, scheduled bool, consumes irText String) returns Generated
-		return Generated{entry: entry, modules: modules, scheduled: scheduled, irText: irText}
+		return Generated{entry: entry, modules: modules, scheduled: scheduled, irText: irText, targetReads: ast.TargetReads.none()}
 	end 'make'
 
 	static function nothing() returns Generated
@@ -866,16 +868,26 @@ function holdsStagedTests(library ast.Project, module String) returns bool
 	return project.stagedTestFilesOf(library, module: module, files: project.SourceFiles.disk(), walk: walk, errs: errs).count() > 0
 end 'holdsStagedTests'
 
-// compileLoaded is compileDiscovered for modules that are parsed already.
-function compileLoaded(mutates p ast.Project, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList)
-	_ = compileFrom(p, from: Stage.resolve, memory: project.SourceFiles.disk(), first: first, ready: ready, output: output, options: options, errs: errs)
+// compileLoaded is compileDiscovered for modules that are parsed already, which gives what its reached modules read whose answer
+// another target may give otherwise (Run.targetReads) and adds the reports of its timings to timed, for its caller to deliver
+// once its last compile has read its heap figures (TimingReport).
+function compileLoaded(mutates p ast.Project, first Count, ready frozen with Ready, output String, options Options, mutates timed TimingReports, mutates errs diag.ErrorList) returns ast.TargetReads
+	return compileTimed(p, from: Stage.resolve, memory: project.SourceFiles.disk(), first: first, ready: ready, output: output, options: options, timed: timed, errs: errs).targetReads.clone()
 end 'compileLoaded'
 
-// compileFrom is the compile of compileDiscovered and compileLoaded: with an output, to the executable there, and without one
-// as far as the diagnostics, which it locates. With options.stagesInLibrary the program's modules are in the library tier.
-// A compile that a module has done again (doneAgain) linked nothing, and is done again from the project as it was, taking no
-// summary before it is made, as buildPath does a build.
+// compileFrom is the compile of compileDiscovered: compileTimed, whose timings it reports once the compile ends.
 function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
+	var timed = TimingReports.create(0)
+	let generated = compileTimed(p, from: from, memory: memory, first: first, ready: ready, output: output, options: options, timed: timed, errs: errs)
+	reportTimings(timed, errs: errs)
+	return generated
+end 'compileFrom'
+
+// compileTimed is the compile of compileFrom and compileLoaded: with an output, to the executable there, and without one as far
+// as the diagnostics, which it locates. With options.stagesInLibrary the program's modules are in the library tier. A compile
+// that a module has done again (doneAgain) linked nothing, and is done again from the project as it was, taking no summary
+// before it is made, as buildPath does a build. timed takes the reports of the compiles whose units it links with, then its own.
+function compileTimed(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates timed TimingReports, mutates errs diag.ErrorList) returns Generated
 	// A compile from the parse that fails may be compiled once more, from the project as it was (hiddenModules).
 	let retries = from == Stage.parse and options.reachesAlso.isEmpty() and errs.count() == 0
 	let redoes = options.speculates and usesBuildCache(options)
@@ -885,7 +897,8 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	if redoes then earlier = errs.clone()
 	var run = runStages(p, from: from, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
 	placeLinked(run.compile, pending: run.pending, errs: errs)
-	reportTimings(ready.timed, own: run.timed, errs: errs)
+	timed.append(ready.timed.clone())
+	timed.append(exchange(run.timed, value: TimingReports.create(0)))
 	var again = Option.none as Option with Options
 	if redoes and run.doneAgain() 'redo'
 		var redone = options.clone()
@@ -903,13 +916,14 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	end 'retry'
 	if again.isSome() 'again'
 		p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone()))
-		return compileFrom(p, from: from, memory: memory, first: first, ready: ready.printed(), output: output, options: again.unwrap(), errs: errs)
+		return compileTimed(p, from: from, memory: memory, first: first, ready: ready.printed(), output: output, options: again.unwrap(), timed: timed, errs: errs)
 	end 'again'
-	let generated = run.generated()
+	var generated = run.generated()
+	generated.targetReads = run.targetReads(p)
 	if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 	locateAuthoredErrors(p, errs: errs)
 	return generated
-end 'compileFrom'
+end 'compileTimed'
 
 // hiddenModules are what the retry of a failed compile adds to its reach (Options.reachesAlso): the library modules, by their
 // paths below the library's root and in the project's order, that the compile did not parse and that declare a name an

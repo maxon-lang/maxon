@@ -106,7 +106,7 @@ end 'sanitizerHooks'
 // plainValueOf is the expression that the plain form of hook returns, where its signature gives a value.
 function plainValueOf(runtime String, hook String) returns Option with String
 	let signature = "{functionStart}{hook}("
-	for file in runtimeFiles(runtime) 'files'
+	for file in filesEndingIn(runtime, suffix: sourceExtension) 'files'
 		var found = false
 		for line in readText(file).lines() 'lines'
 			if line.startsWith(signature) 'signature'
@@ -122,16 +122,17 @@ function plainValueOf(runtime String, hook String) returns Option with String
 	panic("sanitize heap: no file of {runtime} declares the hook {hook}")
 end 'plainValueOf'
 
-// runtimeFiles are the paths of the Maxon files of the runtime's directory.
-function runtimeFiles(runtime String) returns StringArray
-	var files = StringArray.create(0)
-	let listed = try Directory.list(try FilePath.from(runtime) otherwise panic("sanitize heap: {runtime} is not a path")) otherwise panic("sanitize heap: cannot read {runtime}")
+// filesEndingIn are the paths of the files of dir whose names end in suffix, in the order of their names.
+function filesEndingIn(dir String, suffix String) returns ast.StringList
+	var files = ast.StringList.create(0)
+	let listed = try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("cannot read {dir}")
 	for entry in listed 'entries'
 		let name = ast.lastComponent(entry.path).clone()
-		if name.endsWith(sourceExtension) then files.push(FilePath.joinedSpelling(runtime, name: name))
+		if name.endsWith(suffix) then files.push(FilePath.joinedSpelling(dir, name: name))
 	end 'entries'
+	files.sort()
 	return files
-end 'runtimeFiles'
+end 'filesEndingIn'
 
 // bareLine is a line of a runtime file other than the sanitizer's in the bare runtime.
 function bareLine(line String, hooks Hooks) returns String
@@ -172,7 +173,7 @@ function bareRuntime(made TestDirectory, home ast.Home) returns String
 	let bare = FilePath.joinedSpelling(made.path, name: bareRuntimeName)
 	copyTree(runtime, into: bare)
 	let hooks = sanitizerHooks(bare)
-	for file in runtimeFiles(bare) 'files'
+	for file in filesEndingIn(bare, suffix: sourceExtension) 'files'
 		let text = readText(file)
 		var written = ""
 		if ast.lastComponent(file) == sanitizerFileName 'sanitizer'

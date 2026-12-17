@@ -40,10 +40,13 @@ export type ModuleState
 	export var parsed as ParsedModule
 	// seen is what the extensions of the modules the module names add, which its task's lookups read (extensionsSeen).
 	var seen as ExtensionsSeen
+	// targetReads are what the task's stage read whose answer another target may give otherwise, which returnHome adds to the
+	// module's record (Module.targetReads).
+	export var targetReads as TargetReads
 
 	// idle is the state of a module between its tasks, which holds none of its parts.
 	export static function idle(module diag.ModuleID) returns ModuleState
-		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt()}
+		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt(), targetReads: TargetReads.none()}
 	end 'idle'
 
 	// tree is the module's tree as the task's stage reads it. A task lent no tree reads it in the project, as its stage's
@@ -105,6 +108,16 @@ export type ModuleHome
 		types.readFrom(slots)
 	end 'setShapeReads'
 
+	// noteTargetReads adds what a stage of the module read whose answer another target may give otherwise to its record.
+	export function noteTargetReads(mutates self, reads TargetReads)
+		record.targetReads.merge(reads)
+	end 'noteTargetReads'
+
+	// targetReads is what the module's stages read whose answer another target may give otherwise (Module.targetReads).
+	export function targetReads() returns TargetReads
+		return record.targetReads.clone()
+	end 'targetReads'
+
 	// setTyping makes typing, which the module's check ended with, its typing: the product of its verify.
 	export function setTyping(mutates self, consumes ended frozen with Typing)
 		typing = ended
@@ -145,6 +158,7 @@ export type ModuleHome
 		tree.lineTable = record.tree.lineTable.clone()
 		record.tree = freeze(tree)
 		typing = exchange(later.typing, value: freeze(Typing.new(module)))
+		record.targetReads.merge(later.targetReads)
 	end 'loadChecked'
 end 'ModuleHome'
 
@@ -254,6 +268,9 @@ export type ModuleLater
 	var typing as frozen with Typing
 	var basis as table.Digest
 	var kept as KeptParts
+	// targetReads are the module's record's (Module.targetReads), which a compile that loads the state reads as a compile of the
+	// module would have.
+	var targetReads as TargetReads
 
 	// of is what the module's stages after its constants made of home, as its lower left it, made on the basis whose digest is
 	// basis (basisDigest). reads are the types its stages read.
@@ -275,7 +292,7 @@ export type ModuleLater
 		for k in basisEnd.ordinal upto home.tables.sealed.count() 'tablesSealed'
 			tablesSealed.push(share(home.tables.sealed.get(k)))
 		end 'tablesSealed'
-		return ModuleLater{typeSealed: typeSealed, typeOpen: home.types.lists.clone(), shells: shells, typePhase: home.types.phase, funcSealed: funcSealed, funcOpen: home.funcs.lists.clone(), instances: FuncInstances.create(0), funcPhase: home.funcs.phase, tablesSealed: tablesSealed, tablesOpen: home.tables.open.clone(), tablesPhase: home.tables.phase, tree: thaw(home.record.tree), typing: share(home.typing), basis: basis.clone(), kept: KeptParts.of(home, reads: reads)}
+		return ModuleLater{typeSealed: typeSealed, typeOpen: home.types.lists.clone(), shells: shells, typePhase: home.types.phase, funcSealed: funcSealed, funcOpen: home.funcs.lists.clone(), instances: FuncInstances.create(0), funcPhase: home.funcs.phase, tablesSealed: tablesSealed, tablesOpen: home.tables.open.clone(), tablesPhase: home.tables.phase, tree: thaw(home.record.tree), typing: share(home.typing), basis: basis.clone(), kept: KeptParts.of(home, reads: reads), targetReads: home.record.targetReads.clone()}
 	end 'of'
 end 'ModuleLater'
 
@@ -357,11 +374,13 @@ export function returnHome(mutates home ModuleHome, consumes ms ModuleState)
 	var funcs = exchange(held.funcs, value: FuncSlot.none())
 	endFuncSegment(funcs)
 	home.funcs = funcs
-	if held.lent == Lent.none then return
 	if held.lent == Lent.source 'source'
 		held.source.takeParsed(exchange(held.parsed, value: ParsedModule.new(held.module, files: FileSpanList.create(0))))
 		home.record = exchange(held.source, value: Module.new(held.module, path: "", files: FileSpanList.create(0)))
 	end 'source'
+	// After the source is back in place: a stage lent the source holds the module's record, and a read merged before is lost.
+	home.record.targetReads.merge(held.targetReads)
+	if held.lent == Lent.none then return
 	if (held.lent == Lent.tree or held.lent == Lent.resolution) and not held.sharesTree 'tree'
 		home.record.tree = freeze(exchange(held.ownTree, value: Tree.new(held.module, text: "", lineTable: LineTable.empty())))
 	end 'tree'

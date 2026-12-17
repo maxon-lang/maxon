@@ -37,7 +37,7 @@ function testStackOverflow(mutates p ast.Project)
 	var modules = FunctionLists.create(0)
 	modules.push(ir.oneFunction(overflowMain(id)))
 	var ready = UnitList.create(0)
-	ready.push(runtimeUnit(p.target, count: false))
+	ready.push(runtimeUnit(testTarget(p), count: false))
 	let linked = buildProgram(p, modules: modules, ready: freeze(ready), entry: id, options: RuntimeOptions.make(false), mapsSymbols: false)
 	let out = runImageOutput(linked.image, name: name, expectedCode: testPanicExitCode)
 	var shown = out.stderr.byteLength()
@@ -475,7 +475,7 @@ test 'codegen'
 	let leakId = addFunction(p, name: "main", errTy: ast.noType)
 	runIr(p, fns: ir.oneFunction(leakMain(leakId)), entry: leakId, count: true, name: "minimaxon_cg_leak.exe", expectedCode: 99, expectedOutput: "")
 	let rawId = addFunction(p, name: "main", errTy: ast.noType)
-	runIr(p, fns: ir.oneFunction(rawMain(rawId, target: p.target)), entry: rawId, count: false, name: "minimaxon_cg_raw.exe", expectedCode: 42, expectedOutput: "raw\n")
+	runIr(p, fns: ir.oneFunction(rawMain(rawId, target: testTarget(p))), entry: rawId, count: false, name: "minimaxon_cg_raw.exe", expectedCode: 42, expectedOutput: "raw\n")
 	testStackOverflow(p)
 end 'codegen'
 
@@ -774,7 +774,7 @@ end 'equal vector constants share one piece on a vector boundary'
 function routineOf(mutates p ast.Project, kind RoutineKind, ty ast.TypeID) returns CodeUnit
 	var ms = ast.lendProject(p)
 	var u = CodeUnit.new()
-	emitRoutine(u, a: p.target.arch, p: p, ms: ms, routine: TypeRoutine.make(kind, ty: ty, symbol: kind.symbolPrefix()))
+	emitRoutine(u, a: testTarget(p).arch, p: p, ms: ms, routine: TypeRoutine.make(kind, ty: ty, symbol: kind.symbolPrefix()))
 	ast.giveBack(p, ms: ms)
 	return u
 end 'routineOf'
@@ -1487,7 +1487,7 @@ function requireTypedCopy(machine ast.Target, sanitizes bool)
 	let symbol = typeNameSymbol(p, ms: ms, t: pair)
 	var u = CodeUnit.new()
 	for name in ["copy", "copyAgain"] 'copies'
-		emitRoutine(u, a: p.target.arch, p: p, ms: ms, routine: TypeRoutine.make(RoutineKind.copyRoutine, ty: pair, symbol: name.clone()))
+		emitRoutine(u, a: testTarget(p).arch, p: p, ms: ms, routine: TypeRoutine.make(RoutineKind.copyRoutine, ty: pair, symbol: name.clone()))
 	end 'copies'
 	ast.giveBack(p, ms: ms)
 	if callsSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtAllocTyped)) != sanitizes then panic("{label}: the copy of a record does not allocate as the build's switch says")
@@ -1537,3 +1537,9 @@ test 'a routine shares, lets go of an owner and frees the bytes of a String thro
 		requireDoors(machine, sanitizes: true)
 	end 'targets'
 end 'a routine shares, lets go of an owner and frees the bytes of a String through the runtime doors under --sanitize and by code of its own without'
+
+// testTarget is the target a test's project is compiled for, which no check of the test records.
+function testTarget(p ast.Project) returns ast.Target
+	var unrecorded = ast.TargetReads.none()
+	return p.targetReadBy(unrecorded).clone()
+end 'testTarget'

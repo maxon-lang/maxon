@@ -11,7 +11,7 @@ end 'checksLibraryTier'
 // refusesRawType refuses a type of the raw surface that a module outside the library tiers names at off. Where keeps says so,
 // as on the right side of a typealias, the name is refused and the type kept, as maxon keeps it: a use of its surface is
 // refused again at its own door.
-function refusesRawType(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, keeps bool, mutates errs diag.ErrorList) returns bool
+function refusesRawType(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, keeps bool, mutates errs diag.ErrorList) returns bool
 	let origin = ast.originOf(ms.types, reads: p.types, t: t)
 	if refusesMissingFacility(c, p: p, ms: ms, off: off, origin: origin, errs: errs) then return true
 	if checksLibraryTier(c, p: p) then return false
@@ -32,15 +32,18 @@ end 'isRawSurfaceType'
 // refusesMissingFacility refuses a type of the library that is a facility the target's system does not have yet (E3104,
 // ast.missingFacility), named at off by a module outside the library: TcpClient on x64-windows. The library's own modules name
 // it freely, since a program that never names it compiles them too.
-function refusesMissingFacility(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, origin ast.TypeID, mutates errs diag.ErrorList) returns bool
+function refusesMissingFacility(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, origin ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if p.moduleAt(c.modIdx).tier.isLibrary or p.moduleAt(c.modIdx).tier.isRuntime then return false
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
 	if not entry.hasDecl or entry.decl.module == diag.stdlibID or not ast.isLibraryModule(p, modID: entry.decl.module) 'unlisted'
 		return false
 	end 'unlisted'
-	let missing = ast.missingFacility(entry.name.clone(), system: p.target.system)
-	if not missing.isSome() then return false
-	checkFail(c.modID, off: off, code: diag.errTargetUnsupported, msg: "'{entry.name}' is not available for {p.target.name()}: {missing.unwrap()}", errs: errs)
+	let name = entry.name.clone()
+	let sought = name.clone()
+	if not p.systemAnswerBy(c.reads, test: function(system ast.TargetSystem) gives ast.missingFacility(sought, system: system).isSome()) then return false
+	let compiled = p.targetReadBy(c.reads).clone()
+	let missing = ast.missingFacility(name.clone(), system: compiled.system)
+	checkFail(c.modID, off: off, code: diag.errTargetUnsupported, msg: "'{name}' is not available for {compiled.name()}: {missing.unwrap()}", errs: errs)
 	return true
 end 'refusesMissingFacility'
 

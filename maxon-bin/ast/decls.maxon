@@ -554,6 +554,9 @@ export type Module
 	// sourceDigest is the digest of the module's source (project.sourceDigest), which its parse made when the compile used the
 	// build cache, and none otherwise. A project that dropped the module's body (dropBody) still holds it.
 	export var sourceDigest as table.Digest
+	// targetReads are what the module's stages read whose answer another target may give otherwise (TargetRead), which the
+	// build cache keeps with its checked state (ModuleLater.targetReads).
+	export var targetReads as TargetReads
 	export var filePaths as StringList
 	export var childNames as StringList
 	export var childIDs as Array with diag.ModuleID
@@ -574,8 +577,16 @@ export type Module
 	export var points as frozen with PointTable
 
 	export static function new(id diag.ModuleID, consumes path String, consumes files FileSpanList) returns Module
-		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty())}
+		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), targetReads: TargetReads.none(), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty())}
 	end 'new'
+
+	// readsOfTarget is what the module's stages read whose answer another target may give otherwise: its
+	// stages' targetReads, and a conditional where a directive of its tree read the target.
+	export function readsOfTarget() returns TargetReads
+		var reads = targetReads.clone()
+		if not tree.targetConditionals.isEmpty() then reads.note(TargetRead.conditional)
+		return reads
+	end 'readsOfTarget'
 
 	export function display() returns String
 		if id == diag.stdlibID then return "<stdlib>"
@@ -601,7 +612,7 @@ export type Module
 	// viewOf is the module as a task sees it that waited on the stages that made tree and, where parsed, on its parse: where it
 	// is, and those products, shared, with tables, a view of its tables.
 	export function viewOf(consumes viewTree frozen with Tree, parsed bool, consumes viewTables ModuleTables) returns Module
-		var view = Module{id: id, path: path.clone(), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nested: share(nested), fileScopeMembers: share(fileScopeMembers), tables: viewTables, points: share(points)}
+		var view = Module{id: id, path: path.clone(), targetReads: targetReads.clone(), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nested: share(nested), fileScopeMembers: share(fileScopeMembers), tables: viewTables, points: share(points)}
 		if not parsed 'unparsed'
 			view.files = freeze(FileSpanList.create(0))
 			view.decls = freeze(DeclList.create(0))

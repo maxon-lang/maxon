@@ -500,11 +500,13 @@ type Run
 	// effects are the effect facts of the modules of a compile whose goal is the units and whose options check the lint tier,
 	// which the programs compiled after it judge their discarded results by (Ready.effects).
 	var effects as opt.ModuleEffectsList
+	// reached is, by module, whether the compile reaches it, as its order decided (Ordered.reached), and none before the order.
+	var reached as Option with Placed
 
 	static function make(consumes compile Compile) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
 		let graph = TaskGraph.new(compile.compiled)
-		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0)}
+		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
@@ -514,6 +516,33 @@ type Run
 		end 'modules'
 		return false
 	end 'doneAgain'
+
+	// targetReads are what the modules the compile reached read whose answer another target may give otherwise: each module's
+	// own reads, the runtime's included, and a module of the library or of the scriptlib packages that read any as
+	// TargetRead.reachedLibrary. A compile that stopped before its order counts every module it has, whose reach nothing decided.
+	function targetReads(p ast.Project) returns ast.TargetReads
+		var reads = ast.TargetReads.none()
+		for m in 0 upto p.moduleCount() 'modules'
+			if not self.reaches(m) then continue 'modules'
+			let tier = p.moduleAt(m).tier.clone()
+			let own = p.moduleAt(m).readsOfTarget()
+			if not own.any() then continue 'modules'
+			if tier.isLibrary or tier.isScriptlib 'library'
+				reads.note(ast.TargetRead.reachedLibrary)
+			end 'library' else 'program'
+				reads.merge(own)
+			end 'program'
+		end 'modules'
+		return reads
+	end 'targetReads'
+
+	// reaches is whether the compile reached module m (reached), which every module is where the order never ran.
+	function reaches(m Count) returns bool
+		return match reached 'reached'
+			some(placed) gives try placed.get(m) otherwise panic("Run.reached: an index past the end")
+			none gives true
+		end 'reached'
+	end 'reaches'
 
 	// generated is what the generate stage lowered, which is nothing when the check did not end without errors: the IR as
 	// lowered of a compile that keeps it or that makes no code.
@@ -671,16 +700,13 @@ function timingReportOf(consumes timings Timings, options Options, p ast.Project
 	return TimingReport.make(timings, goal: goal, names: timingNames(p), compiled: compiled.clone(), heap: heap, ended: ended, shows: options.timings, metrics: options.metrics.clone())
 end 'timingReportOf'
 
-// reportTimings reports, on standard error and in the file of --metrics=, the reports of the compiles whose units a compile links
-// with (earlier), then the compile's own. It runs once the compile's report has read its heap figures: the earlier compiles'
-// reports are made into text only here, so that the program's heap figures do not count their text (TimingReport).
-function reportTimings(earlier TimingReports, own TimingReports, mutates errs diag.ErrorList)
-	for report in earlier 'earlier'
+// reportTimings reports, on standard error and in the file of --metrics=, each of reports in order: those of the compiles whose
+// units a compile links with, then the compile's own. It runs once the last compile's report has read its heap figures: a report
+// is made into text only here, so that no compile's heap figures count another's text (TimingReport).
+function reportTimings(reports TimingReports, mutates errs diag.ErrorList)
+	for report in reports 'reports'
 		report.deliver(errs)
-	end 'earlier'
-	for report in own 'own'
-		report.deliver(errs)
-	end 'own'
+	end 'reports'
 end 'reportTimings'
 
 // chargeTask adds what a task of stage of module took (timing) to timings.
@@ -803,6 +829,7 @@ function startChecks(mutates run Run, consumes ordered Ordered)
 	var held = ordered
 	if not held.checks() then panic("driver: a compile of one thread keeps a module whose order part changed")
 	run.entryPlan = held.plan.clone()
+	run.reached = Option.some(exchange(held.reached, value: Placed.create(0)))
 	for slot in 0 upto run.work.count() 'modules'
 		let start = exchange(held.startAt(slot), value: CheckStart.none())
 		run.work.get(slot).startCheck(start)

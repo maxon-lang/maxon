@@ -3349,18 +3349,26 @@ end 'packedRecordHasZero'
 // create(n), resize and FixedArray.create and the lowering's zero fill of them both ask: an integer or a float whose range
 // takes 0, a bool, an enum whose 0 is its first case (enumZeroIsFirstCase), and a record that maxon packs into a word, all
 // of its fields zero (packedRecordHasZero). Any other managed value, a slot key and a type parameter have none.
-export function hasZero(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+// A range that another target may answer otherwise is noted in targetReads (intRangeHolds).
+export function hasZero(tt TypeSlot, reads TypeTable, t TypeID, mutates targetReads TargetReads) returns bool
 	if t == noType then return false
 	let kind = typeKind(tt, reads: reads, t: t)
 	if kind == TypeKind.primBool then return true
 	if kind == TypeKind.record then return packedRecordHasZero(tt, reads: reads, t: t)
 	if kind == TypeKind.floatRange then return floatRangeHolds(tt, reads: reads, t: t, bits: 0)
 	if kind == TypeKind.enumTy then return enumZeroIsFirstCase(tt, reads: reads, t: t)
-	if kind == TypeKind.intRange 'range'
-		return typeEntry(tt, reads: reads, t: t).minVal.le(I128.zero()) and typeEntry(tt, reads: reads, t: t).maxVal.ge(I128.zero())
-	end 'range'
+	if kind == TypeKind.intRange then return intRangeHolds(tt, reads: reads, dst: t, v: I128.zero(), targetReads: targetReads)
 	return false
 end 'hasZero'
+
+// intRangeHolds is whether the value v goes into the integer type dst: whether the range the target gives it holds v. Where the
+// range every target gives dst and the range some target does answer otherwise, another target may too: targetReads notes it
+// (TargetRead.range).
+export function intRangeHolds(tt TypeSlot, reads TypeTable, dst TypeID, v I128, mutates targetReads TargetReads) returns bool
+	let to = typeEntry(tt, reads: reads, t: dst)
+	if (v.ge(to.everyTargetMin) and v.le(to.everyTargetMax)) != (v.ge(to.someTargetMin) and v.le(to.someTargetMax)) then targetReads.note(TargetRead.range)
+	return v.ge(to.minVal) and v.le(to.maxVal)
+end 'intRangeHolds'
 
 // packedRecordBits is the word an inline packed record of maxon's fits in.
 let packedRecordBits = 64 as Count

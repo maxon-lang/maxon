@@ -1,0 +1,227 @@
+// fix and lint check a program for its first target, and for the others only where that check's reached modules read what
+// another target may answer otherwise (FixTargets.whereVerdictsDiffer). A program that reads the target in each way, and that
+// only another target refuses, is held to the verdict of every target, and one that reads nothing to one check.
+
+// A conditional of the program's own (TargetRead.conditional): Linux's branch returns no ExitCode.
+let targetConditionalProgram = "function main() returns ExitCode\n\t#if os(Linux)\n\t\treturn \"linux\"\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+// A range whose intersection and hull answer otherwise (TargetRead.range): 300 is an ExitCode on Windows only.
+let targetRangeProgram = "function main() returns ExitCode\n\treturn 300\nend 'main'\n"
+
+// A table of systems that answers otherwise (TargetRead.system), in a test of the runtime, which alone may call __Raw: Windows
+// imports ExitProcess, and Linux lowers no callImport.
+let targetSystemProgram = "function main() returns ExitCode\n\t_ = __Raw.callImport1(\"ExitProcess\", arg1: 0)\n\treturn 0\nend 'main'\n"
+
+// A program that names only types of modules that read nothing of the target.
+let targetlessProgram = "typealias Names = Array with String\n\ntypealias Counts = Map with String, Count\n\nfunction counts() returns Counts\n\treturn [\"a\": 1]\nend 'counts'\n\nfunction main() returns ExitCode\n\tlet names = Names from [\"a\", \"b\"]\n\tprint(\"\{counts().count()\} \{names.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// A program that reaches a library module whose files hold a conditional (TargetRead.reachedLibrary).
+let targetFilePathProgram = "function main() returns ExitCode\n\tlet path = try FilePath.from(\"a/b\") otherwise panic(\"a path\")\n\tprint(\"\{path.path\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// The scriptlib's package kinds declares an enum with a case on Linux alone, and relay returns one; the program names relay
+// alone, and matches every case Windows has.
+let targetKindsSource = "public enum Kind\n\tfirst\n\t#if os(Linux)\n\t\tsecond\n\t#endif\nend 'Kind'\n"
+
+let targetRelaySource = "public function kind() returns kinds.Kind\n\treturn kinds.Kind.first\nend 'kind'\n"
+
+let targetRelayedProgram = "function main() returns ExitCode\n\tmatch kind() 'k'\n\t\tfirst then print(\"first\\n\")\n\tend 'k'\n\treturn 0\nend 'main'\n"
+
+test 'a conditional of the program checks every target'
+	requireSourceForced("conditional.maxon", text: targetConditionalProgram, kind: ast.TargetRead.conditional)
+end 'a conditional of the program checks every target'
+
+test 'a range that differs between targets checks every target'
+	requireSourceForced("range.maxon", text: targetRangeProgram, kind: ast.TargetRead.range)
+end 'a range that differs between targets checks every target'
+
+test 'a table of systems that differs between targets checks every target'
+	var made = TestDirectory.make("fix-targets", of: "system")
+	let tests = made.madeBelow(project.testsDirName)
+	let path = FilePath.joinedSpelling(madeIn(tests, name: "runtime"), name: "system.maxon")
+	var home = checkoutHome()
+	home.tests = Option.some(tests.clone())
+	requireForcedIn(made, path: path, text: targetSystemProgram, home: home, shared: false, kind: ast.TargetRead.system)
+end 'a table of systems that differs between targets checks every target'
+
+test 'a library module reached through another that varies checks every target'
+	requireRelayedForced(false)
+end 'a library module reached through another that varies checks every target'
+
+test 'a library module reached through another that varies checks every target on the shared library'
+	requireRelayedForced(true)
+end 'a library module reached through another that varies checks every target on the shared library'
+
+function requireRelayedForced(shared bool)
+	var made = TestDirectory.make("fix-targets", of: "relayed")
+	let scriptlib = made.madeBelow("scriptlib")
+	writeTestFile(FilePath.joinedSpelling(madeIn(scriptlib, name: "kinds"), name: "kinds.maxon"), text: targetKindsSource)
+	writeTestFile(FilePath.joinedSpelling(madeIn(scriptlib, name: "relay"), name: "relay.maxon"), text: targetRelaySource)
+	let path = FilePath.joinedSpelling(made.path, name: "relayed.maxon")
+	var home = checkoutHome()
+	home.scriptlib = Option.some(scriptlib.clone())
+	requireForcedIn(made, path: path, text: targetRelayedProgram, home: home, shared: shared, kind: ast.TargetRead.reachedLibrary)
+end 'requireRelayedForced'
+
+// requireForcedIn holds the program text, written at path in made and checked with home, to a forced check of every target, and ends made.
+function requireForcedIn(consumes made TestDirectory, path String, text String, home ast.Home, shared bool, kind ast.TargetRead)
+	var held = made
+	writeTestFile(path, text: text)
+	requirePathForced(path, options: held.process.options(home.clone()), shared: shared, kind: kind)
+	held.ended()
+end 'requireForcedIn'
+
+test 'a library module that reads the target checks every target on the shared library and without it'
+	for shared in [false, true] 'paths'
+		let cheap = checkedProgram("filepath", text: targetFilePathProgram, shared: shared)
+		if not cheap.reads.holds(ast.TargetRead.reachedLibrary) or cheap.checks != ast.knownTargets().count() then panic("a program of FilePath (shared: {shared}) read {cheap.reads.text()} and was checked {cheap.checks} times")
+	end 'paths'
+end 'a library module that reads the target checks every target on the shared library and without it'
+
+test 'a program of types whose modules read nothing of the target is checked once'
+	for shared in [false, true] 'paths'
+		let cheap = checkedProgram("plain", text: targetlessProgram, shared: shared)
+		if cheap.reads.any() or cheap.checks != 1 or cheap.errs.count() > 0 then panic("a program of Array, String and Map (shared: {shared}) read {cheap.reads.text()}, was checked {cheap.checks} times and found {cheap.errs.count()} errors")
+	end 'paths'
+end 'a program of types whose modules read nothing of the target is checked once'
+
+// The runtime's source holds conditionals of its own, so a lint of the runtime reads them as any program's.
+test 'a lint of the runtime checks every target'
+	let home = checkoutHome()
+	if not home.runtime.isSome() then panic("the checkout has no runtime")
+	let runtime = home.runtime.clone().unwrap()
+	var made = TestDirectory.make("fix-targets", of: "runtime")
+	var options = made.process.options(home.clone())
+	options.checkedTier = diag.CodeTier.lint
+	let cheap = checkedPath(runtime, options: options, shared: false, checks: Checks.cheap)
+	made.ended()
+	if not cheap.reads.holds(ast.TargetRead.conditional) or cheap.checks != ast.knownTargets().count() then panic("a lint of the runtime read {cheap.reads.text()} and was checked {cheap.checks} times")
+end 'a lint of the runtime checks every target'
+
+// checkedProgram is the check fix makes of the program of text, written as a file called after of in a directory of its own.
+function checkedProgram(of String, text String, shared bool) returns FixCheck
+	var made = TestDirectory.make("fix-targets", of: of)
+	let path = FilePath.joinedSpelling(made.path, name: "{of}.maxon")
+	writeTestFile(path, text: text)
+	let found = checkedPath(path, options: made.process.options(checkoutHome()), shared: shared, checks: Checks.cheap)
+	made.ended()
+	return found
+end 'checkedProgram'
+
+// The module pick reads the target in its tree (a conditional) and wide in its check (a range): a compile that restores each from
+// the build cache reads what the compile that kept them read.
+let targetCachedMain = "function main() returns ExitCode\n\tif pick.word() == 1 then return wide.code()\n\treturn 0\nend 'main'\n"
+
+let targetPickSource = "export function word() returns Count\n\t#if os(Linux)\n\t\treturn 2\n\t#else\n\t\treturn 1\n\t#endif\nend 'word'\n"
+
+let targetWideSource = "export function code() returns ExitCode\n\treturn 300\nend 'code'\n"
+
+test 'a module restored from the build cache reads of the target what its first compile read'
+	var made = TestDirectory.make("fix-targets", of: "cached")
+	let options = cachedOptions(made, name: "cache")
+	let root = madeIn(made.path, name: "cached")
+	writeTestFile(FilePath.joinedSpelling(root, name: "main.maxon"), text: targetCachedMain)
+	writeTestFile(FilePath.joinedSpelling(madeIn(root, name: "pick"), name: "pick.maxon"), text: targetPickSource)
+	writeTestFile(FilePath.joinedSpelling(madeIn(root, name: "wide"), name: "wide.maxon"), text: targetWideSource)
+	let metrics = made.root.join("metrics.tsv")
+	let cold = cachedReads(root, options: options, metrics: metrics)
+	let coldLowered = loweredIn(metrics)
+	let warm = cachedReads(root, options: options, metrics: metrics)
+	let warmLowered = loweredIn(metrics)
+	let mainPath = FilePath.joinedSpelling(root, name: "main.maxon")
+	writeTestFile(mainPath, text: "{targetCachedMain}// touched\n")
+	let touched = cachedReads(root, options: options, metrics: metrics)
+	let touchedLowered = loweredIn(metrics)
+	made.ended()
+	if not cold.holds(ast.TargetRead.conditional) or not cold.holds(ast.TargetRead.range) then panic("the first compile read {cold.text()}")
+	if warmLowered >= coldLowered then panic("the second compile lowered {warmLowered} modules and the first {coldLowered}: nothing was restored")
+	if warm.text() != cold.text() then panic("the compile that restored the modules read {warm.text()}, and the one that kept them {cold.text()}")
+	if touchedLowered >= coldLowered then panic("the compile after a touch of main lowered {touchedLowered} modules and the first {coldLowered}")
+	if touched.text() != cold.text() then panic("the compile after a touch of main read {touched.text()}, and the one that kept the modules {cold.text()}")
+end 'a module restored from the build cache reads of the target what its first compile read'
+
+// cachedReads is what the compile of the units of the project at root, on the build cache of options, read of the target; its
+// metrics go to metrics.
+function cachedReads(root String, options Options, metrics FilePath) returns ast.TargetReads
+	try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
+	var measured = options.clone()
+	measured.metrics = metrics.path.clone()
+	measured.generatesCode = true
+	var errs = diag.ErrorList.create(0)
+	let compiled = compiledRoot(root, options: measured, errs: errs)
+	settledStore(measured.store)
+	if errs.count() > 0 then panic("the compile of the project at {root} found {formattedErrors(errs)}")
+	return compiled.generated.targetReads.clone()
+end 'cachedReads'
+
+// Checks is which of a program's targets a test checks it for: those that fix checks it for, every one, or the first alone.
+enum Checks
+	cheap
+	every
+	first
+end 'Checks'
+
+// checkedAs is the check of prog for the targets that checks names.
+function checkedAs(consumes prog FixProgram, libraries FixLibraries, checks Checks) returns FixCheck
+	var held = prog
+	if checks == Checks.first 'first'
+		var alone = ast.TargetList.create(0)
+		alone.push((try held.targets.get(0) otherwise panic("a program with no target")).clone())
+		held.targets = alone
+	end 'first'
+	return match checks 'checks'
+		cheap gives checkFixing(held, libraries: libraries, checked: FixTargets.whereVerdictsDiffer)
+		every gives checkFixing(held, libraries: libraries, checked: FixTargets.every)
+		first gives checkFixing(held, libraries: libraries, checked: FixTargets.every)
+	end 'checks'
+end 'checkedAs'
+
+// checkedSource is the check of the program of text, called path, for the codes of tier, on libraries where they hold the
+// library of a target.
+function checkedSource(path String, text String, tier diag.CodeTier, checks Checks, given Options, libraries FixLibraries) returns FixCheck
+	var prog = FixProgram.ofText(path, text: text, given: given)
+	prog.checkedTier = tier
+	return checkedAs(prog, libraries: libraries, checks: checks)
+end 'checkedSource'
+
+// checkedPath is the check of the program at path for the codes of the tier that options check, on the library of the first
+// target prepared for it where shared says so.
+function checkedPath(path String, options Options, shared bool, checks Checks) returns FixCheck
+	var needed = noTargetFlags()
+	if shared then try needed.set(0, value: true) otherwise panic("needed: no first target")
+	let libraries = prepareFixLibraries(needed, programs: 2 if shared else 1, given: options)
+	var prog = match consumes placedProgramAt(path, options: options, readsTests: false) 'program'
+		read(found) gives found
+		refused(_) panic("the program at {path} was refused")
+	end 'program'
+	prog.checkedTier = options.checkedTier
+	return checkedAs(prog, libraries: libraries, checks: checks)
+end 'checkedPath'
+
+// madeIn is the directory called name in dir, which it makes.
+function madeIn(dir String, name String) returns String
+	let below = FilePath.joinedSpelling(dir, name: name)
+	makeTestDirectory(below)
+	return below
+end 'madeIn'
+
+function requireSourceForced(path String, text String, kind ast.TargetRead)
+	let tier = diag.CodeTier.build
+	var process = TestProcess.start()
+	let given = process.options(checkoutHome())
+	let cheap = checkedSource(path, text: text, tier: tier, checks: Checks.cheap, given: given, libraries: noFixLibraries())
+	requireForced(cheap, first: checkedSource(path, text: text, tier: tier, checks: Checks.first, given: given, libraries: noFixLibraries()), kind: kind)
+	process.ended()
+end 'requireSourceForced'
+
+function requirePathForced(path String, options Options, shared bool, kind ast.TargetRead)
+	requireForced(checkedPath(path, options: options, shared: shared, checks: Checks.cheap), first: checkedPath(path, options: options, shared: shared, checks: Checks.first), kind: kind)
+end 'requirePathForced'
+
+// requireForced holds the cheap check to a read of kind and to a check of every target, which is every target's verdict, and
+// which holds an error that the first target's check alone does not find.
+function requireForced(cheap FixCheck, first FixCheck, kind ast.TargetRead)
+	if first.errs.count() > 0 then panic("the first target refused the program: {formattedErrors(first.errs)}")
+	if not cheap.reads.holds(kind) then panic("the first check read {cheap.reads.text()}, not {kind.name}, and found {formattedErrors(cheap.errs)}")
+	if cheap.checks != ast.knownTargets().count() then panic("the cheap check checked {cheap.checks} targets, not every one")
+	if cheap.errs.count() == 0 then panic("no other target refused the program")
+end 'requireForced'

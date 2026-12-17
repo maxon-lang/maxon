@@ -360,7 +360,8 @@ export type CompileKeyInputs
 	static function of(p ast.Project, compiled ast.CompiledSet, options Options) returns CompileKeyInputs
 		var runtime = KeyedRuntime.compiled
 		if compiled.moduleCount() > 0 and not compiled.compiles(0) and p.moduleAt(0).tier.isRuntime then runtime = KeyedRuntime.linked(p.moduleAt(0).sourceDigest.clone())
-		return CompileKeyInputs.make(options, target: p.target, runtime: runtime)
+		var unrecorded = ast.TargetReads.none()
+		return CompileKeyInputs.make(options, target: p.targetReadBy(unrecorded), runtime: runtime)
 	end 'of'
 
 	static function make(options Options, target ast.Target, consumes runtime KeyedRuntime) returns CompileKeyInputs
@@ -951,31 +952,30 @@ let aliasedModulesMark = "aliased"
 typealias FoundEntry = Option with CachedEntry
 
 // CachedEntry is an entry of the cache as a compile found it: the summary of the module it was made for, and its file, whose
-// contents hold that summary, its unit's bytes and its lint facts' (its effect facts and its references: opt.ModuleEffects,
-// check.ModuleReferences, none but in a compile that checks the lint tier, whose keys are its own), each between its start and
-// its end in the file's text. checked is whether the contents were held to their digest as the file was read; where they were
-// not, the summary was taken unchecked, and the first use of the unit or the facts checks them (ContentsCheck.onUse).
+// contents hold that summary, its unit's bytes, its lint facts' (its effect facts and its references: opt.ModuleEffects,
+// check.ModuleReferences, none but in a compile that checks the lint tier, whose keys are its own) and what the stages of its
+// module read whose answer another target may give otherwise (ast.TargetReads), each between its start and its end in the
+// file's text. checked is whether the contents were held to their digest as the file was read; where they were not, the summary
+// was taken unchecked, and the first use of the unit, the facts or the reads checks them (ContentsCheck.onUse).
 type CachedEntry
 	var summary as table.Digest
 	var file as SealedFile
 	var checked as bool
-	var unitStart as Count
-	var unitEnd as Count
-	var factsStart as Count
-	var factsEnd as Count
+	var unit as EntryRun
+	var facts as EntryRun
+	var reads as EntryRun
 
 	// of is the entry that file holds, read without its digest, or none where its contents are not laid out as an entry's.
 	static function of(consumes file SealedFile, checked bool) returns Option with CachedEntry
 		var held = file
 		var r = held.contents()
 		let summary = r.digest()
-		let unitStart = r.runStart()
-		let unitEnd = r.place()
-		let factsStart = r.runStart()
-		let factsEnd = r.place()
+		let unit = EntryRun.read(r)
+		let facts = EntryRun.read(r)
+		let reads = EntryRun.read(r)
 		if r.broken or not r.atEnd() then return Option.none
 		held.text = r.takeSource()
-		return Option.some(CachedEntry{summary: summary, file: held, checked: checked, unitStart: unitStart, unitEnd: unitEnd, factsStart: factsStart, factsEnd: factsEnd})
+		return Option.some(CachedEntry{summary: summary, file: held, checked: checked, unit: unit, facts: facts, reads: reads})
 	end 'of'
 
 	// holds is whether the contents are the bytes they were written with: checked as they were read, or now.
@@ -983,19 +983,39 @@ type CachedEntry
 		return checked or file.holds()
 	end 'holds'
 
-	function unitText() returns String
-		return file.text.sliceBytes(unitStart, endPos: unitEnd).clone()
-	end 'unitText'
+	// textOf is the bytes of one of the entry's runs.
+	function textOf(run EntryRun) returns String
+		return file.text.sliceBytes(run.start, endPos: run.finish).clone()
+	end 'textOf'
 
-	function factsText() returns String
-		return file.text.sliceBytes(factsStart, endPos: factsEnd).clone()
-	end 'factsText'
+	function readerOf(run EntryRun) returns table.CacheReader
+		return table.CacheReader.from(textOf(run), start: 0)
+	end 'readerOf'
+
+	// requireLoaded is for contents that held their digest: where r did not read them whole as what, the compiler that wrote or
+	// reads them is at fault.
+	function requireLoaded(r table.CacheReader, what String)
+		if r.broken or not r.atEnd() then panic("driver: the build cache's entry {file.path} holds the bytes it was written with and does not load as {what}")
+	end 'requireLoaded'
 end 'CachedEntry'
 
+// EntryRun is where a run of an entry's contents is in its file's text.
+type EntryRun
+	var start as Count
+	var finish as Count
+
+	// read is the run that r is at, which it passes.
+	static function read(mutates r table.ByteReader) returns EntryRun
+		let start = r.runStart()
+		return EntryRun{start: start, finish: r.place()}
+	end 'read'
+end 'EntryRun'
+
 // ContentsCheck is when an entry the order finds is held to the digest of its contents: as it is read, or at the first use of
-// its unit or its facts, whose failure makes the compile be done again without it (doneAgain), as a compile that took a summary
-// wrongly is. Only a compile that speculates defers it, which keeps the digest of every entry it links off the order's serial
-// path: the compile done again speculates on nothing, so it checks every entry as it reads it and is never done again itself.
+// its unit, its facts or its reads, whose failure makes the compile be done again without it (doneAgain), as a compile that
+// took a summary wrongly is. Only a compile that speculates defers it, which keeps the digest of every entry it links off the
+// order's serial path: the compile done again speculates on nothing, so it checks every entry as it reads it and is never done
+// again itself.
 enum ContentsCheck
 	onRead
 	onUse
@@ -1012,19 +1032,40 @@ function readEntry(setup CacheSetup, name CacheName, check ContentsCheck) return
 	return CachedEntry.of(file, checked: check == ContentsCheck.onRead)
 end 'readEntry'
 
-// writeEntry keeps unit, effects and references, of a module whose summary is summary, in the cache of setup under name.
-function writeEntry(setup CacheSetup, name CacheName, summary table.Digest, unit backend.CodeUnit, effects opt.ModuleEffects, references check.ModuleReferences)
+// writeEntry keeps unit, effects, references and reads, of a module whose summary is summary, in the cache of setup under name.
+function writeEntry(setup CacheSetup, name CacheName, summary table.Digest, unit backend.CodeUnit, effects opt.ModuleEffects, references check.ModuleReferences, reads ast.TargetReads)
 	var body = table.ByteWriter.new()
 	backend.writeUnit(unit, w: body, modules: setup.modules)
 	var facts = table.CacheWriter.new()
 	opt.storeModuleEffects(facts, v: effects)
 	check.storeModuleReferences(facts, v: references)
+	var held = table.CacheWriter.new()
+	ast.storeTargetReads(held, v: reads)
 	var contents = table.ByteWriter.new()
 	contents.digest(summary)
 	contents.run(body.bytes)
 	contents.run(facts.finish())
+	contents.run(held.finish())
 	setup.put(SealedKind.entry, key: name.key, contents: contents.bytes)
 end 'writeEntry'
+
+// loadedReads are what the stages of the module of work read whose answer another target may give otherwise, as the entry found
+// for it holds them, since a module the compile does not lower (Reach.loaded) runs none of its stages after its constants; or
+// none where the entry's contents are not those it was written with.
+function loadedReads(work ModuleWork) returns Option with ast.TargetReads
+	return match work.found 'f'
+		some(entry) gives readsIn(entry)
+		none panic("driver: the reads of an entry that was not found")
+	end 'f'
+end 'loadedReads'
+
+function readsIn(entry CachedEntry) returns Option with ast.TargetReads
+	if not entry.holds() then return Option.none
+	var r = entry.readerOf(entry.reads)
+	let reads = ast.TargetReads.cacheLoad(r)
+	entry.requireLoaded(r, what: "the reads of its module")
+	return Option.some(reads)
+end 'readsIn'
 
 // LintFacts are what a compile that checks the lint tier reads of a module besides its unit: its effect facts and its references.
 type LintFacts
@@ -1046,13 +1087,13 @@ function loadedFacts(work ModuleWork) returns Option with LintFacts
 	end 'f'
 end 'loadedFacts'
 
-// factsIn are the lint facts that entry holds, or none where its contents are not those it was written with. Contents that held their digest and do not load are a fault of the compiler that wrote or reads them.
+// factsIn are the lint facts that entry holds, or none where its contents are not those it was written with.
 function factsIn(entry CachedEntry, module diag.ModuleID) returns Option with LintFacts
 	if not entry.holds() then return Option.none
-	var r = table.CacheReader.from(entry.factsText(), start: 0)
+	var r = entry.readerOf(entry.facts)
 	var effects = opt.ModuleEffects.cacheLoad(r)
 	var references = check.ModuleReferences.cacheLoad(r)
-	if r.broken or not r.atEnd() then panic("driver: the build cache's entry {entry.file.path} holds the bytes it was written with and does not load as lint facts")
+	entry.requireLoaded(r, what: "lint facts")
 	effects.module = module
 	references.module = module
 	return Option.some(LintFacts.make(effects, references: references))
@@ -1070,7 +1111,7 @@ end 'unitOf'
 // unitIn is the unit that entry holds, or none where its contents are not those it was written with. Contents that held their digest and do not load are a fault of the compiler that wrote or reads them.
 function unitIn(entry CachedEntry, setup CacheSetup) returns Option with backend.CodeUnit
 	if not entry.holds() then return Option.none
-	var r = table.ByteReader.of(entry.unitText())
+	var r = table.ByteReader.of(entry.textOf(entry.unit))
 	let unit = backend.readUnit(r, modules: setup.modules)
 	if r.broken or not r.atEnd() then panic("driver: the build cache's entry {entry.file.path} holds the bytes it was written with and does not load as a unit")
 	return Option.some(unit)
@@ -1084,7 +1125,7 @@ function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, setup
 	backend.writeUnit(unit, w: body, modules: setup.modules)
 	let made = String.from(body.bytes)
 	let kept = match found 'f'
-		some(entry) gives entry.unitText()
+		some(entry) gives entry.textOf(entry.unit)
 		none panic("driver: a unit is held to an entry that was not found")
 	end 'f'
 	if made != kept 'differs'

@@ -9,6 +9,11 @@ function failAtStart(c Checker, p ast.Project, ms ast.ModuleState, node ast.Node
 	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: code, msg: msg, errs: errs)
 end 'failAtStart'
 
+function failOutOfRange(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, value String, target ast.TypeID, site RangeSite, mutates errs diag.ErrorList)
+	let message = valueOutOfRange(p, ms: ms, value: value, target: target, site: site, targetReads: c.reads)
+	failAt(c, p: p, ms: ms, node: node, code: diag.errTypeMismatch, msg: message, errs: errs)
+end 'failOutOfRange'
+
 // endsInEndlessLoop is whether the last statement of a body is a `while true` loop that no break leaves, as maxon has it: its
 // only ways out are a return, a throw or a panic inside it, so the end of the body is never reached. The jumps of the body
 // are resolved by the time it is asked.
@@ -1274,7 +1279,7 @@ function arithmeticAlias(mutates c Checker, p ast.Project, mutates ms ast.Module
 end 'arithmeticAlias'
 
 // keptAlias is the type that arithmeticAlias gives the value of e, of type t, recording nothing.
-function keptAlias(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.TypeID
+function keptAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.TypeID
 	let node = ast.through(ms.tree(), e: e)
 	let k = ms.tree().kindOf(node)
 	if k == ast.NodeKind.tupleExpr 'tuple'
@@ -1310,7 +1315,7 @@ function keptAlias(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.N
 	if arithmetic != node 'fallback'
 		let value = ast.tryFallback(ms.tree(), e: node)
 		let given = ast.nodeType(c.typing, node: value) if value != 0 else ast.noType
-		if value != 0 and given != p.builtins.neverTy and not (isConstInt(p, ms: ms, t: given) and intRangeHolds(ms.types, reads: p.types, dst: alias, v: heldLo(ms.types, reads: p.types, t: given))) 'outside'
+		if value != 0 and given != p.builtins.neverTy and not (isConstInt(p, ms: ms, t: given) and ast.intRangeHolds(ms.types, reads: p.types, dst: alias, v: heldLo(ms.types, reads: p.types, t: given), targetReads: c.reads)) 'outside'
 			return t
 		end 'outside'
 	end 'fallback'
@@ -1352,7 +1357,7 @@ end 'recordKeptAlias'
 function varAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, isVar bool, initNode ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if not isVar or not typeIsAnonInt(ms.types, reads: p.types, t: t) then return t
 	let alias = operandAlias(c, p: p, ms: ms, e: initNode)
-	if alias == ast.noType or not intRangeCovers(ms.types, reads: p.types, dst: alias, src: t) then return t
+	if alias == ast.noType or not intRangeCovers(ms.types, reads: p.types, dst: alias, src: t, targetReads: c.reads) then return t
 	if not coerce(c, p: p, ms: ms, node: initNode, at: offsetOf(c, p: p, ms: ms, node: initNode), src: t, target: alias, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
 		return t
 	end 'unfit'
@@ -1514,7 +1519,7 @@ end 'checkAssign'
 
 // storesThroughDeclaredType is whether the head of a store's target is a name of a type whose members its declaration gives,
 // not one whose surface the compiler owns.
-function storesThroughDeclaredType(c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID) returns bool
+function storesThroughDeclaredType(mutates c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID) returns bool
 	var t as ast.TypeID
 	_ = typeNamedQuietly(c, p: p, ms: ms, name: head, named: t)
 	return t != ast.noType and surfaceOf(p, ms: ms, t: t) == Surface.none
@@ -1611,14 +1616,14 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let t = checkExpecting(c, p: p, ms: ms, e: value, want: ret, errs: errs, brand: retBrand)
 	if t == ast.noType then return
 	if refusesRefusedConstant(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, errs: errs) then return
-	if convertsInteger(p, ms: ms, src: t, dst: ret) or convertsFloat(p, ms: ms, src: t, dst: ret) 'converts'
+	if convertsInteger(p, ms: ms, src: t, dst: ret, targetReads: c.reads) or convertsFloat(p, ms: ms, src: t, dst: ret) 'converts'
 		setOperand(c, node: s, operand: t)
 		return
 	end 'converts'
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: ret, kind: ast.TypeKind.funcTy) 'function'
 		// A return re-brands a function value of the right shape, as in maxon.
-		if not shapeFits(p, ms: ms, src: t, dst: ret) 'shape'
-			let names = clashNames(p, ms: ms, a: ret, b: t)
+		if not shapeFits(p, ms: ms, src: t, dst: ret, targetReads: c.reads) 'shape'
+			let names = clashNames(p, ms: ms, a: ret, b: t, targetReads: c.reads)
 			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.functionShapeReturned(names.first, got: names.second), errs: errs)
 		end 'shape'
 		return
