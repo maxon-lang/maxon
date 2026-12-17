@@ -1428,8 +1428,9 @@ complete, and the run's `endTree()` is `survived`. `Wsl.maxonRun` makes the rout
 A run with a route, and each run of the route's command, waits at its child's exit for the child's own process tree to end by
 itself, up to 5 s, in place of `endsTreeAtExit`: the transport's tree holds the transport's own processes (`wsl.exe` starts
 `wslhost.exe`, which ends once the distribution's session it served has), and a run that returned at the transport's exit would
-leave them running. What still runs at the bound is ended and named in the result's `exitTreeEnd`, which is `ended` with no process
-for a tree that ended by itself.
+leave them running. On Windows a process of the tree has ended once its own handle says so, as `ProcessHandle.hasEnded` reads it,
+which comes after the process has left the job's count. What still runs at the bound is ended and named in the result's
+`exitTreeEnd`, which is `ended` with no process for a tree that ended by itself.
 
 | `LauncherRoute` member | Type | Description |
 |------------------------|------|-------------|

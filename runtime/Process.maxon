@@ -1410,24 +1410,24 @@ function headedBytes(header Count, count Count, each Count) returns Count
 	return __Raw.wrappingAdd(header, right: entriesBytes(count, each: each))
 end 'headedBytes'
 
-// trackedSlot adds an entry of each bytes to a list of the tracking's, kept for the life of the process (keep: a list that outlives
-// main is no box of the program's, which an allocated one would be to the leak check), whose entries, count and room the tracking
-// holds at three offsets, grows it where it is full, and gives the new entry's address, for the caller to fill. The caller holds
-// the tracking's host lock.
-function trackedSlot(tracking Count, listOffset Count, countOffset Count, capacityOffset Count, each Count) returns Count
-	let count = __Raw.loadWord(tracking, offset: countOffset)
-	let capacity = __Raw.loadWord(tracking, offset: capacityOffset)
-	var entries = __Raw.loadWord(tracking, offset: listOffset)
+// trackedSlot adds an entry of each bytes to a list of a record of the runtime's (the tracking, the record of the live trees, a job's
+// tree), kept (keep: a list that outlives main is no box of the program's, which an allocated one would be to the leak check), whose
+// entries, count and room the record holds at three offsets, grows it where it is full, and gives the new entry's address, for the
+// caller to fill. The caller holds what guards the record: the tracking's host lock, the live trees' lock or the tree's claim.
+function trackedSlot(record Count, listOffset Count, countOffset Count, capacityOffset Count, each Count) returns Count
+	let count = __Raw.loadWord(record, offset: countOffset)
+	let capacity = __Raw.loadWord(record, offset: capacityOffset)
+	var entries = __Raw.loadWord(record, offset: listOffset)
 	if count == capacity 'full'
 		let grown = __Raw.wrappingAdd(capacity, right: capacity)
 		let room = keep(entriesBytes(grown, each: each))
 		copyBytes(entries, target: room, count: entriesBytes(capacity, each: each))
 		unkeep(entries, bytes: entriesBytes(capacity, each: each))
 		entries = room
-		__Raw.storeWord(tracking, offset: listOffset, value: entries)
-		__Raw.storeWord(tracking, offset: capacityOffset, value: grown)
+		__Raw.storeWord(record, offset: listOffset, value: entries)
+		__Raw.storeWord(record, offset: capacityOffset, value: grown)
 	end 'full'
-	__Raw.storeWord(tracking, offset: countOffset, value: __Raw.wrappingAdd(count, right: 1))
+	__Raw.storeWord(record, offset: countOffset, value: __Raw.wrappingAdd(count, right: 1))
 	return __Raw.wrappingAdd(entries, right: entriesBytes(count, each: each))
 end 'trackedSlot'
 
@@ -4691,11 +4691,11 @@ end 'writeFramedLines'
 	let imagePathUnits = 2048 as Count
 
 	// hostTrack puts this process in the nested jobs that a run's child is put in (jobsNested), whose outer one nothing this process
-	// starts can leave, a detached child included; the record keeps the outer job.
+	// starts can leave, a detached child included; the record keeps the outer job's tree (treeMade), of which this process is a member.
 	function hostTrack(tracking Count) returns bool
-		let outer = jobsNested(thisProcessHandle, outerFlags: noJobLimits)
-		if outer == 0 then return false
-		__Raw.storeWord(tracking, offset: trackHostOffset, value: outer)
+		let tree = jobsNested(thisProcessHandle, outerFlags: noJobLimits, holdsSelf: true)
+		if tree == 0 then return false
+		__Raw.storeWord(tracking, offset: trackHostOffset, value: tree)
 		return true
 	end 'hostTrack'
 
@@ -4830,7 +4830,7 @@ end 'writeFramedLines'
 	function hostDebugAdopt(tracking Count, pid Count) returns Count
 		let process = processOpened(pid, ends: true)
 		if process == 0 then return debugNotAdopted
-		let adopted = jobMemberRunning(process, job: __Raw.loadWord(tracking, offset: trackHostOffset))
+		let adopted = jobMemberRunning(process, job: treeJob(__Raw.loadWord(tracking, offset: trackHostOffset)))
 		closeHandle(process)
 		return debugAdopted if adopted else debugNotAdopted
 	end 'hostDebugAdopt'
@@ -4846,12 +4846,252 @@ end 'writeFramedLines'
 	// begins between them, a console host whose last client has gone, races the end, which a test cannot time otherwise.
 	let testHoldMemberLooked = 4398046511104 as Count
 
-	// A process that an end of a job's members holds: its handle and its id.
-	let heldHandleOffset = 0 as Count
+	// A member of a job's tree (treeMade): its id, first so that a look for an id reads the entries' first words (entriesHave), and the
+	// handle that holds it, noMemberHandle while its open is refused for a reason other than that its id names no process (withheld).
+	let heldPidOffset = 0 as Count
 
-	let heldPidOffset = 8 as Count
+	let heldHandleOffset = 8 as Count
 
 	let heldBytes = 16 as Count
+
+	let noMemberHandle = 0 as Count
+
+	// The record of the tree of a job (treeMade): the job, its completion port, the claim of its members (treeClaimed), whether this
+	// process is a member of its own (the tracking's tree, hostTrack), and its members, kept as a list of the record's (trackedSlot)
+	// with its count and its room.
+	let treeJobOffset = 0 as Count
+
+	let treePortOffset = 8 as Count
+
+	let treeClaimOffset = 16 as Count
+
+	let treeHoldsSelfOffset = 24 as Count
+
+	let treeMembersOffset = 32 as Count
+
+	let treeMembersCountOffset = 40 as Count
+
+	let treeMembersCapacityOffset = 48 as Count
+
+	let treeRecordBytes = 56 as Count
+
+	let treeFirstCapacity = 16 as Count
+
+	let treeClaimFree = 0 as Count
+
+	let treeClaimHeld = 1 as Count
+
+	// JobObjectAssociateCompletionPortInformation, whose JOBOBJECT_ASSOCIATE_COMPLETION_PORT holds the key of the job's messages and
+	// the port, a word each. The key is never read: the port is the tree's alone.
+	let jobAssociateCompletionPort = 7 as Count
+
+	let jobPortKeyOffset = 0 as Count
+
+	let jobPortHandleOffset = 8 as Count
+
+	let jobPortRecordBytes = 16 as Count
+
+	// The messages of a job that name a member, whose id is the OVERLAPPED_ENTRY's lpOverlapped: JOB_OBJECT_MSG_NEW_PROCESS,
+	// JOB_OBJECT_MSG_EXIT_PROCESS and JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS.
+	let jobMessageNewProcess = 6 as Count
+
+	let jobMessageExitProcess = 7 as Count
+
+	let jobMessageAbnormalExit = 8 as Count
+
+	// How many messages one read of a tree's port takes, and the read's timeout, none.
+	let treeMessageSlots = 64 as Count
+
+	let treePortNoWait = 0 as Count
+
+	// treeMade gives the record of the tree of a job that no process has joined yet, its members held through a completion port of its
+	// own that the job reports to (JOBOBJECT_ASSOCIATE_COMPLETION_PORT), or 0, the job left to the caller. The job's count of its
+	// active processes and its list are no answer to which members it has: a process whose exit is under way leaves both before its
+	// handle is signalled, which is the end that ProcessHandle.hasEnded reads, so a member that starts and begins its exit between two
+	// listings is in neither. The job's message of each process it takes in (treeMessagesTaken) names every member, and the member is
+	// held by a handle from then on (treeMemberHeld). The port is the tree's own and not the event queue's: a job reports a stream of
+	// ids, not an event of an entry, and the poller that takes the event queue's completions opens no process. Go has no job wait; the
+	// port is read as Go's netpoll reads its own (GetQueuedCompletionStatusEx, netpoll_windows.go). The record is kept (keep), as a tree
+	// may outlive main.
+	function treeMade(job Count, holdsSelf bool) returns Count
+		let port = __Raw.callImport4("CreateIoCompletionPort", arg1: invalidHandle, arg2: 0, arg3: 0, arg4: anyConcurrency)
+		if port == 0 then return 0
+		let association = allocUncounted(jobPortRecordBytes)
+		__Raw.storeWord(association, offset: jobPortKeyOffset, value: 0)
+		__Raw.storeWord(association, offset: jobPortHandleOffset, value: port)
+		let associated = dword(__Raw.callImport4("SetInformationJobObject", arg1: job, arg2: jobAssociateCompletionPort, arg3: association, arg4: jobPortRecordBytes)) != 0
+		freeUncounted(association)
+		if not associated 'unassociated'
+			closeHandle(port)
+			return 0
+		end 'unassociated'
+		let tree = keep(treeRecordBytes)
+		__Raw.storeWord(tree, offset: treeJobOffset, value: job)
+		__Raw.storeWord(tree, offset: treePortOffset, value: port)
+		__Raw.storeWord(tree, offset: treeHoldsSelfOffset, value: set if holdsSelf else unset)
+		__Raw.storeWord(tree, offset: treeMembersOffset, value: keep(entriesBytes(treeFirstCapacity, each: heldBytes)))
+		__Raw.storeWord(tree, offset: treeMembersCapacityOffset, value: treeFirstCapacity)
+		return tree
+	end 'treeMade'
+
+	// treeClosed closes a tree: the handle of each member it holds, its port and its job, whose close ends what still runs in it
+	// (jobKillOnClose), and gives its record back. No claim of it is held.
+	function treeClosed(tree Count)
+		treeMembersReleased(tree)
+		unkeep(__Raw.loadWord(tree, offset: treeMembersOffset), bytes: entriesBytes(__Raw.loadWord(tree, offset: treeMembersCapacityOffset), each: heldBytes))
+		closeHandle(__Raw.loadWord(tree, offset: treePortOffset))
+		closeHandle(treeJob(tree))
+		unkeep(tree, bytes: treeRecordBytes)
+	end 'treeClosed'
+
+	// treeMembersReleased closes the handle of each member a tree holds and holds none: a tree that no wait or end will ask of again
+	// (processWatchClose) keeps no process's object.
+	function treeMembersReleased(tree Count)
+		for i in 0 upto treeMemberCount(tree) 'members'
+			let process = __Raw.loadWord(treeMember(tree, index: i), offset: heldHandleOffset)
+			if process != noMemberHandle then closeHandle(process)
+		end 'members'
+		__Raw.storeWord(tree, offset: treeMembersCountOffset, value: 0)
+	end 'treeMembersReleased'
+
+	// treeJob is the job of a tree.
+	function treeJob(tree Count) returns Count
+		return __Raw.loadWord(tree, offset: treeJobOffset)
+	end 'treeJob'
+
+	function treeMemberCount(tree Count) returns Count
+		return __Raw.loadWord(tree, offset: treeMembersCountOffset)
+	end 'treeMemberCount'
+
+	// treeMember is the address of a tree's member at an index.
+	function treeMember(tree Count, index Count) returns Count
+		return __Raw.wrappingAdd(__Raw.loadWord(tree, offset: treeMembersOffset), right: entriesBytes(index, each: heldBytes))
+	end 'treeMember'
+
+	// treeMemberDropped takes the member at an index out of a tree's members, the last moved into its place; its handle is the
+	// caller's, closed or never opened.
+	function treeMemberDropped(tree Count, index Count)
+		let last = __Raw.wrappingSub(treeMemberCount(tree), right: 1)
+		copyBytes(treeMember(tree, index: last), target: treeMember(tree, index: index), count: heldBytes)
+		__Raw.storeWord(tree, offset: treeMembersCountOffset, value: last)
+	end 'treeMemberDropped'
+
+	// treeActiveOthers is how many processes of a tree's job run, this process left out where it is a member (hostTrack).
+	function treeActiveOthers(tree Count) returns Count
+		let active = jobActiveProcesses(treeJob(tree))
+		if __Raw.loadWord(tree, offset: treeHoldsSelfOffset) == unset then return active
+		return __Raw.wrappingSub(active, right: 1)
+	end 'treeActiveOthers'
+
+	// treeClaimed takes the claim of a tree's members, which one wait or end of the tree holds at a time, so that none closes a
+	// handle another waits on; a sweep that finds it held passes the tree by (treeSwept). The claim is held across waits on the
+	// members, up to an end's bound, so a caller that finds it held pauses as an end does between two looks (descendantPause) and
+	// never sleeps its thread on a runtime lock.
+	function treeClaimed(tree Count, greenThread bool)
+		while not treeClaimTried(tree) 'claim'
+			descendantPause(greenThread)
+		end 'claim'
+	end 'treeClaimed'
+
+	function treeClaimTried(tree Count) returns bool
+		return __Raw.compareExchange(tree, offset: treeClaimOffset, expected: treeClaimFree, desired: treeClaimHeld) == treeClaimFree
+	end 'treeClaimTried'
+
+	function treeLetGo(tree Count)
+		__Raw.storeRelease(tree, offset: treeClaimOffset, value: treeClaimFree)
+	end 'treeLetGo'
+
+	// treeMessagesTaken takes every message the port of a tree holds, without waiting, and where holds is set holds the member that
+	// each names (treeMemberHeld); the job's other messages say nothing of which members it has. Its exit's message opens a member
+	// too, so that one whose first message the system did not deliver (it promises none) is held while its exit is under way. The
+	// caller holds the claim.
+	function treeMessagesTaken(tree Count, holds bool)
+		let port = __Raw.loadWord(tree, offset: treePortOffset)
+		let entries = allocUncounted(entriesBytes(treeMessageSlots, each: windowsEntryBytes))
+		var taking = true
+		while taking 'messages'
+			var got = 0 as Count
+			if dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: port, arg2: entries, arg3: treeMessageSlots, arg4: __Raw.addressOf(got), arg5: treePortNoWait, arg6: notAlertable)) == 0 'empty'
+				if dword(win32Error()) != waitTimeout then panic("the completion port of a job's tree could not be read")
+				break 'messages'
+			end 'empty'
+			let taken = dword(got)
+			if holds 'members'
+				for i in 0 upto taken 'each'
+					let entry = __Raw.wrappingAdd(entries, right: entriesBytes(i, each: windowsEntryBytes))
+					let message = dword(__Raw.loadWord32(entry, offset: windowsEntryTransferredOffset))
+					if message == jobMessageNewProcess or message == jobMessageExitProcess or message == jobMessageAbnormalExit then treeMemberHeld(tree, pid: __Raw.loadWord(entry, offset: windowsEntryOverlappedOffset))
+				end 'each'
+			end 'members'
+			taking = taken == treeMessageSlots
+		end 'messages'
+		freeUncounted(entries)
+	end 'treeMessagesTaken'
+
+	// treeListed holds each member that the job lists (treeMemberHeld), which finds one that runs whose message the system did not
+	// deliver, and says whether the job gave its list.
+	function treeListed(tree Count) returns bool
+		let ids = jobIds(treeJob(tree))
+		if ids == 0 then return false
+		for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'members'
+			treeMemberHeld(tree, pid: __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes)))
+		end 'members'
+		freeUncounted(ids)
+		return true
+	end 'treeListed'
+
+	// treeMemberHeld puts the process of an id that the job named among a tree's members (treeMemberOpened), unless it is this
+	// process or the tree has it already: a member's id names no other process while the tree holds a handle of it.
+	function treeMemberHeld(tree Count, pid Count)
+		if pid == osProcessId() or entriesHave(__Raw.loadWord(tree, offset: treeMembersOffset), count: treeMemberCount(tree), each: heldBytes, value: pid) then return
+		let slot = trackedSlot(tree, listOffset: treeMembersOffset, countOffset: treeMembersCountOffset, capacityOffset: treeMembersCapacityOffset, each: heldBytes)
+		__Raw.storeWord(slot, offset: heldPidOffset, value: pid)
+		__Raw.storeWord(slot, offset: heldHandleOffset, value: noMemberHandle)
+		let index = __Raw.wrappingSub(treeMemberCount(tree), right: 1)
+		if not treeMemberOpened(tree, index: index) then treeMemberDropped(tree, index: index)
+	end 'treeMemberHeld'
+
+	// treeMemberOpened opens the member at an index of a tree by its id, with the access to end it where the system gives it and to
+	// wait for it alone where it refuses that (processOpened), and says whether the tree keeps it: held by the handle, where the
+	// process is in the job and its handle is not signalled (jobMemberUnended); withheld, where the open is refused for a reason
+	// other than that the id names no process, so that it is opened again on each round of an end (jobMembersEnded). The id is
+	// opened when the port is read, which may be long after the job named it: the member may have ended and its id been taken.
+	// The handle is judged and never the id: a process that the id names and that is not in the job is not the member, whose
+	// object is then gone, so that no handle of any process can see it running; one that is in the job is a member, which the job
+	// names too. While any handle of the member is open its id is its own, so one that a program can still ask about is the one
+	// opened.
+	function treeMemberOpened(tree Count, index Count) returns bool
+		let member = treeMember(tree, index: index)
+		let pid = __Raw.loadWord(member, offset: heldPidOffset)
+		var process = processOpened(pid, ends: true)
+		if process == 0 and win32Error() == errorAccessDenied then process = processOpened(pid, ends: false)
+		if process == 0 then return win32Error() != errorInvalidParameter
+		if not jobMemberUnended(process, job: treeJob(tree)) 'over'
+			closeHandle(process)
+			return false
+		end 'over'
+		__Raw.storeWord(member, offset: heldHandleOffset, value: process)
+		return true
+	end 'treeMemberOpened'
+
+	// treeSwept takes the messages of a tree that no wait or end holds (treeClaimTried), and closes the handle of each member that has
+	// ended, so that the port holds no more messages than came since the last sweep and the tree no more members than still run or end.
+	// A tree that no wait or end will ask of again (processWatchClose) holds no member, and its messages are only taken.
+	function treeSwept(tree Count, holds bool)
+		if not treeClaimTried(tree) then return
+		treeMessagesTaken(tree, holds: holds)
+		var index = 0 as Count
+		while index < treeMemberCount(tree) 'members'
+			let process = __Raw.loadWord(treeMember(tree, index: index), offset: heldHandleOffset)
+			if process != noMemberHandle and dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait)) != waitTimeout 'ended'
+				closeHandle(process)
+				treeMemberDropped(tree, index: index)
+			end 'ended' else 'held'
+				index = __Raw.wrappingAdd(index, right: 1)
+			end 'held'
+		end 'members'
+		treeLetGo(tree)
+	end 'treeSwept'
 
 	// The file of the system's console host in the system directory, the room its name takes after the directory's path and a
 	// separator, and CompareStringOrdinal's choice to ignore case and its answer of equal texts.
@@ -4899,99 +5139,115 @@ end 'writeFramedLines'
 		__Raw.storeWord(foundAddress, offset: 0, value: foundPush(__Raw.loadWord(foundAddress, offset: 0), pid: pid, name: name, nameLength: nameLength))
 	end 'memberNamed'
 
-	// jobMembersEnded ends the members of a job by its list of ids, round after round, at most until the deadline (the event queue's
-	// clock, in nanoseconds): each listed id is opened, and a process that is in the job and whose handle is not signalled (jobMemberUnended, asked of the handle that is
-	// acted on, so that an id another process took between the listing and the open is left) is held, then each held one is
-	// terminated where terminates is set, and waited for. Where it is not, the members end by themselves: a run's wait for the tree
-	// of its transport (treeAwaited), or an end whose members a test has outlive it (membersOutlive). The handles are opened before any end: a process that the job's end or its own reaches leaves the
-	// job's list before its handle is signalled, so only a handle opened before tells when it has ended. Where the job is to be ended
-	// as a whole (refusedAddress is not noJobEnd), the first round ends it (TerminateJobObject) once its members are held, which reaches
-	// what no list named yet, and writes the system's error of a refusal, or 0, at that address. A listed member whose open is
-	// refused for any reason but that its id names none any more is withheld: the job's end may still reach it, so the job is listed
-	// again for it, and one still listed and refused once the bound has passed, or once another member ran on, still runs. The job
-	// is listed again until a round finds none running or withheld, or one that ran on. This process is never ended. Where a list of
-	// found processes is given, the address of its word, the first round names in it each member it holds that the tree left running (memberNamed), but, at the program's exit
-	// (endsAtExit), a member of one of the program's own attached runs' trees (ownRunMember), which it ends unnamed, as Linux's
-	// roleOwnRun. It gives how many members
-	// still ran after the bound, a listing that failed counting one, since the members are then not known to have ended, and notes
-	// the first that ran on at an address (noteUnended). The tracking is that of an end of the descendants, or trackOff for a run's
-	// tree.
-	function jobMembersEnded(job Count, tracking Count, terminates bool, foundAddress Count, refusedAddress Count, deadline Count, greenThread bool, unendedAddress Count) returns Count
-		let own = osProcessId()
+	// treeMembersNamed names in an end's list of found processes, the address of its word, each member that a tree holds (memberNamed),
+	// but, at the program's exit (endsAtExit), a member of one of the program's own attached runs' trees (ownRunMember), which the end
+	// ends unnamed, as Linux's roleOwnRun.
+	function treeMembersNamed(tree Count, tracking Count, room Count, foundAddress Count, greenThread bool)
+		for i in 0 upto treeMemberCount(tree) 'members'
+			let member = treeMember(tree, index: i)
+			let process = __Raw.loadWord(member, offset: heldHandleOffset)
+			if process != noMemberHandle and not (endsAtExit(tracking) and ownRunMember(process)) then memberNamed(process, pid: __Raw.loadWord(member, offset: heldPidOffset), room: room, foundAddress: foundAddress, greenThread: greenThread)
+		end 'members'
+	end 'treeMembersNamed'
+
+	// treeWithheldOpened opens again each member of a tree that was withheld (treeMemberOpened), and drops each that the tree keeps no
+	// more.
+	function treeWithheldOpened(tree Count)
+		var index = 0 as Count
+		while index < treeMemberCount(tree) 'members'
+			if __Raw.loadWord(treeMember(tree, index: index), offset: heldHandleOffset) == noMemberHandle and not treeMemberOpened(tree, index: index) 'dropped'
+				treeMemberDropped(tree, index: index)
+			end 'dropped' else 'kept'
+				index = __Raw.wrappingAdd(index, right: 1)
+			end 'kept'
+		end 'members'
+	end 'treeWithheldOpened'
+
+	// jobMembersEnded ends the members of a tree (treeMade), round after round, at most until the deadline (the event queue's clock, in
+	// nanoseconds), holding the tree's claim (treeClaimed). A round reads how many of the job's processes run, then holds each member
+	// that the port's messages and the job's list name (treeMessagesTaken, treeListed), opens again each that was withheld
+	// (treeWithheldOpened), terminates each held member where terminates is set and waits for it on its handle. Where it is not set, the
+	// members end by themselves: a run's wait for the tree of its transport (treeAwaited), or an end whose members a test has outlive
+	// it (membersOutlive). Every member is held before any end: a process that the job's end or its own reaches leaves the job's list
+	// before its handle is signalled. Where the job is to be ended as a whole (refusedAddress is not noJobEnd), the first round ends it
+	// (TerminateJobObject) once its members are held, which reaches what no message or list named yet, and writes the system's error of
+	// a refusal, or 0, at that address. A member that has ended leaves the tree; one that ran on stays in it for the tree's next wait or
+	// end. A withheld member still listed once the bound has passed, or once another member ran on, still runs. The last round is one
+	// that began with none of the job's processes running but this one: no member starts after that, and the message of each that
+	// started before was in the port when the round read it, so the round holds and waits for every member. A round whose job counted a
+	// running process once the bound had passed, and that held none to wait for, counts it as one that ran on. This process is never
+	// ended. Where a list of found processes is given, the address of its word, the first round names in it each member it holds that
+	// the tree left running (treeMembersNamed). It gives how many members still ran after the bound, a listing that failed counting one,
+	// since the members are then not known to have ended, and notes the first that ran on at an address (noteUnended). The tracking is
+	// that of an end of the descendants, or trackOff for a run's tree.
+	function jobMembersEnded(tree Count, tracking Count, terminates bool, foundAddress Count, refusedAddress Count, deadline Count, greenThread bool, unendedAddress Count) returns Count
+		treeClaimed(tree, greenThread: greenThread)
 		var first = true
 		var room = 0 as Count
 		if foundAddress != noFoundList then room = allocUncounted(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
 		var survived = 0 as Count
-		var listing = true
-		while listing 'rounds'
-			let ids = jobIds(job)
-			if ids == 0 'unlisted'
+		var ending = true
+		while ending 'rounds'
+			let active = treeActiveOthers(tree)
+			treeMessagesTaken(tree, holds: true)
+			if not treeListed(tree) 'unlisted'
 				survived = __Raw.wrappingAdd(survived, right: 1)
 				break 'rounds'
 			end 'unlisted'
-			let listed = __Raw.loadWord32(ids, offset: jobListedOffset)
-			// One entry more than the list names, as an empty job lists none and no box is of no bytes.
-			let held = allocUncounted(entriesBytes(__Raw.wrappingAdd(listed, right: 1), each: heldBytes))
-			var live = 0 as Count
-			var withheld = 0 as Count
-			var firstWithheld = 0 as Count
-			for i in 0 upto listed 'members'
-				let pid = __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes))
-				if pid == own then continue 'members'
-				let process = processOpened(pid, ends: terminates)
-				if process == 0 'refused'
-					if win32Error() != errorInvalidParameter 'withheld'
-						if withheld == 0 then firstWithheld = pid
-						withheld = __Raw.wrappingAdd(withheld, right: 1)
-					end 'withheld'
-					continue 'members'
-				end 'refused'
-				if not jobMemberUnended(process, job: job) 'over'
-					closeHandle(process)
-					continue 'members'
-				end 'over'
-				if first and room != 0 and not (endsAtExit(tracking) and ownRunMember(process)) then memberNamed(process, pid: pid, room: room, foundAddress: foundAddress, greenThread: greenThread)
-				let slot = __Raw.wrappingAdd(held, right: entriesBytes(live, each: heldBytes))
-				__Raw.storeWord(slot, offset: heldHandleOffset, value: process)
-				__Raw.storeWord(slot, offset: heldPidOffset, value: pid)
-				live = __Raw.wrappingAdd(live, right: 1)
-			end 'members'
-			freeUncounted(ids)
+			treeWithheldOpened(tree)
+			if first and room != 0 then treeMembersNamed(tree, tracking: tracking, room: room, foundAddress: foundAddress, greenThread: greenThread)
 			if first and refusedAddress != noJobEnd 'whole'
 				var refused = 0 as Count
-				if dword(__Raw.callImport2("TerminateJobObject", arg1: job, arg2: killedExitCode)) == 0 then refused = win32Error()
+				if dword(__Raw.callImport2("TerminateJobObject", arg1: treeJob(tree), arg2: killedExitCode)) == 0 then refused = win32Error()
 				__Raw.storeWord(refusedAddress, offset: 0, value: refused)
 			end 'whole'
-			for i in 0 upto live 'ends'
-				let slot = __Raw.wrappingAdd(held, right: entriesBytes(i, each: heldBytes))
-				let process = __Raw.loadWord(slot, offset: heldHandleOffset)
-				if terminates then _ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: terminatedExitCode)
-				if not endedByDeadline(process, deadline: deadline, greenThread: greenThread) 'late'
-					survived = __Raw.wrappingAdd(survived, right: 1)
-					noteUnended(unendedAddress, pid: __Raw.loadWord(slot, offset: heldPidOffset))
-				end 'late'
-				closeHandle(process)
-			end 'ends'
-			freeUncounted(held)
+			var waited = 0 as Count
+			var withheld = 0 as Count
+			var firstWithheld = 0 as Count
+			var index = 0 as Count
+			while index < treeMemberCount(tree) 'members'
+				let member = treeMember(tree, index: index)
+				let pid = __Raw.loadWord(member, offset: heldPidOffset)
+				let process = __Raw.loadWord(member, offset: heldHandleOffset)
+				if process == noMemberHandle 'withheld'
+					if withheld == 0 then firstWithheld = pid
+					withheld = __Raw.wrappingAdd(withheld, right: 1)
+					index = __Raw.wrappingAdd(index, right: 1)
+				end 'withheld' else 'held'
+					waited = __Raw.wrappingAdd(waited, right: 1)
+					if terminates then _ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: terminatedExitCode)
+					if endedByDeadline(process, deadline: deadline, greenThread: greenThread) 'ended'
+						closeHandle(process)
+						treeMemberDropped(tree, index: index)
+					end 'ended' else 'late'
+						survived = __Raw.wrappingAdd(survived, right: 1)
+						noteUnended(unendedAddress, pid: pid)
+						index = __Raw.wrappingAdd(index, right: 1)
+					end 'late'
+				end 'held'
+			end 'members'
 			first = false
-			if withheld != 0 and (survived != 0 or monotonicNanos() >= deadline) 'heldOut'
+			let past = monotonicNanos() >= deadline
+			if withheld != 0 and (survived != 0 or past) 'heldOut'
 				survived = __Raw.wrappingAdd(survived, right: withheld)
 				noteUnended(unendedAddress, pid: firstWithheld)
 			end 'heldOut'
-			listing = (live != 0 or withheld != 0) and survived == 0
-			if listing then descendantPause(greenThread)
+			if survived == 0 and active != 0 and waited == 0 and past then survived = __Raw.wrappingAdd(survived, right: 1)
+			ending = survived == 0 and (active != 0 or withheld != 0)
+			if ending and waited == 0 then descendantPause(greenThread)
 		end 'rounds'
 		if room != 0 then freeUncounted(room)
+		treeLetGo(tree)
 		return survived
 	end 'jobMembersEnded'
 
-	// hostEndDescendants ends the members of the outer job (jobMembersEnded), naming those of each first list in the report, within
-	// one bound. Its last end is one that began with no start on its way and saw none begin (startsAwaited, startsQuiet): a start on
-	// its way makes a member of the job that the end's last list may not have held. A start still on its way at the deadline leaves
+	// hostEndDescendants ends the members of the tracking's tree (jobMembersEnded), naming those of each first round in the report,
+	// within one bound. Its last end is one that began with no start on its way and saw none begin (startsAwaited, startsQuiet): a start
+	// on its way makes a member of the job that the end's last round may not have held. A start still on its way at the deadline leaves
 	// the end unlisted.
 	function hostEndDescendants(tracking Count, report Count, capacity Count, greenThread bool, unendedAddress Count) returns Count
 		let deadline = descendantsEndDeadline(tracking)
-		let job = __Raw.loadWord(tracking, offset: trackHostOffset)
+		let tree = __Raw.loadWord(tracking, offset: trackHostOffset)
 		var found = foundNew(osProcessId(), record: noMember)
 		var complete = true
 		var ending = true
@@ -4999,7 +5255,7 @@ end 'writeFramedLines'
 			var begun = 0 as Count
 			complete = startsAwaited(tracking, deadline: deadline, greenThread: greenThread, begunAddress: __Raw.addressOf(begun))
 			if not complete then break 'ends'
-			complete = jobMembersEnded(job, tracking: tracking, terminates: not membersOutlive(tracking), foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: deadline, greenThread: greenThread, unendedAddress: unendedAddress) == 0
+			complete = jobMembersEnded(tree, tracking: tracking, terminates: not membersOutlive(tracking), foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: deadline, greenThread: greenThread, unendedAddress: unendedAddress) == 0
 			endHold(greenThread, hold: testHoldEndRound)
 			ending = complete and not startsQuiet(tracking, begun: begun)
 			if ending and monotonicNanos() > deadline then complete = false

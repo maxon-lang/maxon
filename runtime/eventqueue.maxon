@@ -1291,20 +1291,19 @@ end 'tookBreak'
 		postCompletion(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), key: entryKey(entry))
 	end 'eventSignal'
 
-	// eventChildNew gives the event entry of a child that the caller put in the jobs that hold its tree (jobsMade, jobsJoined), the
-	// outer of which, job, the entry holds, and ties a wait packet to the child's handle (waitPacketTie); or it closes
-	// the job and gives noEntry. The entry is reported ready once the child itself has exited, whatever the rest of the tree does; the
-	// outer job's members are the tree that its end ends. Without wait packets the program stops: a wait that polled instead would be
-	// a different wait.
-	function eventChildNew(process Count, job Count) returns Count
+	// eventChildNew gives the event entry of a child that the caller put in the jobs that hold its tree (jobsMade, jobsJoined), whose
+	// tree (treeMade) the entry holds, and ties a wait packet to the child's handle (waitPacketTie); or it closes the tree and gives
+	// noEntry. The entry is reported ready once the child itself has exited, whatever the rest of the tree does; the outer job's members
+	// are the tree that its end ends. Without wait packets the program stops: a wait that polled instead would be a different wait.
+	function eventChildNew(process Count, tree Count) returns Count
 		let scheduler = schedulerOf(__Raw.threadContext())
 		if __Raw.loadWord(scheduler, offset: schedWaitCreateOffset) == 0 'missing'
 			panic("waiting for a child process needs ntdll's NtCreateWaitCompletionPacket, NtAssociateWaitCompletionPacket and NtCancelWaitCompletionPacket, which Windows 10, the floor of a program that runs a child, has")
 		end 'missing'
-		let entry = entryTake(scheduler, kind: entryKindProcess, handle: job)
+		let entry = entryTake(scheduler, kind: entryKindProcess, handle: tree)
 		if not waitPacketTie(scheduler, entry: entry, object: process) 'unwatched'
 			entryGive(scheduler, entry: entry)
-			closeHandle(job)
+			treeClosed(tree)
 			return noEntry
 		end 'unwatched'
 		return entry
@@ -1351,10 +1350,12 @@ end 'tookBreak'
 
 	// jobsMade makes the two jobs that hold a process and the tree it starts, the outer one with the limits that outerFlags names and
 	// lets nothing leave it, and the inner one that lets a process of it start one that leaves it, writes the inner one's handle at an
-	// address and gives the outer one, or 0 with the handles it made closed. A breakaway from the inner job stops at the outer one, as
-	// Windows climbs a breakaway only up to the first job that forbids it, so the outer job holds every process that the process starts
-	// and theirs, a detach and msys's fork included, whether or not its parent still runs. Only the outer one is listed or ended.
-	function jobsMade(outerFlags Count, innerAddress Count) returns Count
+	// address and gives the outer one's tree (treeMade, holdsSelf where the process to join them is this one), or 0 with the handles it
+	// made closed. A breakaway from the inner job stops at the outer one, as Windows climbs a breakaway only up to the first job that
+	// forbids it, so the outer job holds every process that the process starts and theirs, a detach and msys's fork included, whether or
+	// not its parent still runs. Only the outer one is listed or ended. Its tree is made before any process joins, so that the job
+	// reports every member to the tree's port.
+	function jobsMade(outerFlags Count, innerAddress Count, holdsSelf bool) returns Count
 		let outer = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
 		if outer == 0 then return 0
 		let inner = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
@@ -1362,13 +1363,15 @@ end 'tookBreak'
 			closeHandle(outer)
 			return 0
 		end 'unmade'
-		if not jobLimitsSet(outer, flags: outerFlags) or not jobLimitsSet(inner, flags: jobBreakawayOk) 'unlimited'
+		var tree = 0 as Count
+		if jobLimitsSet(outer, flags: outerFlags) and jobLimitsSet(inner, flags: jobBreakawayOk) then tree = treeMade(outer, holdsSelf: holdsSelf)
+		if tree == 0 'untreed'
 			closeHandle(inner)
 			closeHandle(outer)
 			return 0
-		end 'unlimited'
+		end 'untreed'
 		__Raw.storeWord(innerAddress, offset: 0, value: inner)
-		return outer
+		return tree
 	end 'jobsMade'
 
 	// jobsJoined puts a process in the outer job and then in the inner one, where there is one (not 0), and closes the inner one's
@@ -1382,13 +1385,13 @@ end 'tookBreak'
 		return joined
 	end 'jobsJoined'
 
-	// jobsNested puts a process in the two jobs of jobsMade and gives the outer one, or 0 with the handles it made closed.
-	function jobsNested(process Count, outerFlags Count) returns Count
+	// jobsNested puts a process in the two jobs of jobsMade and gives the outer one's tree, or 0 with what it made closed.
+	function jobsNested(process Count, outerFlags Count, holdsSelf bool) returns Count
 		var inner = 0 as Count
-		let outer = jobsMade(outerFlags, innerAddress: __Raw.addressOf(inner))
-		if outer == 0 then return 0
-		if jobsJoined(process, outer: outer, inner: inner) then return outer
-		closeHandle(outer)
+		let tree = jobsMade(outerFlags, innerAddress: __Raw.addressOf(inner), holdsSelf: holdsSelf)
+		if tree == 0 then return 0
+		if jobsJoined(process, outer: treeJob(tree), inner: inner) then return tree
+		treeClosed(tree)
 		return 0
 	end 'jobsNested'
 

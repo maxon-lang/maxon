@@ -1856,16 +1856,16 @@ end 'osRunCommandLine'
 	end 'killChild'
 
 	// endTree ends the child and every process of its tree, and gives the Win32 error of an end of the tree that was refused, or 0.
-	// The tree is the members of the outer job that the child was put in (jobsNested), which a process that breaks away from the inner
-	// job, a detach or msys's fork, never leaves: the end of the job and of its members by its list (jobMembersEnded) waits for each, at
-	// most treeEndBoundMs, ends any that the job's end was racing, and says in the wait how many still ran (treeEnded). One that names
-	// keeps the members its first list held in the wait (noteLeft).
+	// The tree is the members of the outer job that the child was put in (attachedResumed), which a process that breaks away from the
+	// inner job, a detach or msys's fork, never leaves: the end of the job and of the members its tree holds (jobMembersEnded) waits for
+	// each, at most treeEndBoundMs, ends any that the job's end was racing, and says in the wait how many still ran (treeEnded). One
+	// that names keeps the members its first round held in the wait (noteLeft).
 	function endTree(wait Count, names bool) returns Count
 		var refused = 0 as Count
 		var unended = 0 as Count
 		var found = foundNew(osProcessId(), record: noMember)
 		let foundAddress = __Raw.addressOf(found) if names else noFoundList
-		let survived = jobMembersEnded(outerJob(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended))
+		let survived = jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended))
 		__Raw.storeWord(wait, offset: waitSweptOffset, value: survived)
 		if names then noteLeft(wait, found: found, complete: survived == 0 and refused == 0, unended: unended)
 		freeUncounted(found)
@@ -1884,9 +1884,10 @@ end 'osRunCommandLine'
 		return active
 	end 'jobActiveProcesses'
 
-	// The program's record of the outer jobs of its attached runs, kept for the life of the process (keptOnce at schedLiveTreesOffset):
-	// a lock, then two lists of their handles, kept (keep), each with its count and its room: the jobs that live runs' entries hold
-	// (runJobHeld), and the jobs whose tree still ran when the run let its job go (processWatchClose), which the record holds.
+	// The program's record of the trees of its attached runs (treeMade), kept for the life of the process (keptOnce at
+	// schedLiveTreesOffset): a lock, then two lists of the trees' records, kept (keep), each with its count and its room: the trees that
+	// live runs' entries hold (runJobHeld), and the trees that still ran when the run let its tree go (processWatchClose), which the
+	// record holds.
 	let liveTreesLockOffset = 0 as Count
 
 	let liveTreesListOffset = 8 as Count
@@ -1905,37 +1906,39 @@ end 'osRunCommandLine'
 
 	let liveTreesFirstCapacity = 16 as Count
 
-	// runJobHeld puts the outer job of a run that is watched in the record of the program's runs' jobs, where it stays until the run's
+	// runJobHeld puts the tree of a run that is watched in the record of the program's runs' trees, where it stays until the run's
 	// entry closes (processWatchClose).
-	function runJobHeld(job Count)
+	function runJobHeld(tree Count)
 		let record = liveTreesRecord()
 		lock(record, offset: liveTreesLockOffset)
-		jobListed(record, listOffset: runJobsListOffset, countOffset: runJobsCountOffset, capacityOffset: runJobsCapacityOffset, job: job)
+		jobListed(record, listOffset: runJobsListOffset, countOffset: runJobsCountOffset, capacityOffset: runJobsCapacityOffset, tree: tree)
 		unlock(record, offset: liveTreesLockOffset)
 	end 'runJobHeld'
 
-	// jobListed adds a job to one of the record's lists, which the first job makes. The caller holds the record's lock.
-	function jobListed(record Count, listOffset Count, countOffset Count, capacityOffset Count, job Count)
+	// jobListed adds a tree to one of the record's lists, which the first tree makes. The caller holds the record's lock.
+	function jobListed(record Count, listOffset Count, countOffset Count, capacityOffset Count, tree Count)
 		if __Raw.loadWord(record, offset: capacityOffset) == 0 'first'
 			__Raw.storeWord(record, offset: listOffset, value: keep(entriesBytes(liveTreesFirstCapacity, each: wordBytes)))
 			__Raw.storeWord(record, offset: capacityOffset, value: liveTreesFirstCapacity)
 		end 'first'
-		__Raw.storeWord(trackedSlot(record, listOffset: listOffset, countOffset: countOffset, capacityOffset: capacityOffset, each: wordBytes), offset: 0, value: job)
+		__Raw.storeWord(trackedSlot(record, listOffset: listOffset, countOffset: countOffset, capacityOffset: capacityOffset, each: wordBytes), offset: 0, value: tree)
 	end 'jobListed'
 
-	// processWatchClose is the end of a run's hold on the outer job of its tree, as the run's entry closes (eventProcessFree): a finished
-	// or released run never ends its tree, which lives until it is empty or this process ends, and the job's close would end it. So
-	// a job that holds no process is closed, and one whose tree still runs is kept until a sweep finds it empty (liveTreesSwept), or
-	// until this process ends, however it ends, which closes it and so ends the tree. Go's os/exec has no such job: its Wait leaves
-	// what the child started to the system, which is the orphan an attached run must not leave.
-	function processWatchClose(job Count)
+	// processWatchClose is the end of a run's hold on its tree, as the run's entry closes (eventProcessFree): a finished or released
+	// run never ends its tree, which lives until it is empty or this process ends, and the job's close would end it. So a tree whose
+	// job holds no process is closed, and one that still runs is kept, holding no member, since no wait or end of it comes after
+	// (treeMembersReleased), until a sweep finds it empty (liveTreesSwept), or until this process ends, however it ends, which closes
+	// its job and so ends the tree. A sweep holds the record's lock while it holds a tree's claim, so no claim of it is held here. Go's
+	// os/exec has no such job: its Wait leaves what the child started to the system, which is the orphan an attached run must not leave.
+	function processWatchClose(tree Count)
 		let record = liveTreesRecord()
 		lock(record, offset: liveTreesLockOffset)
-		wordsRemove(__Raw.loadWord(record, offset: runJobsListOffset), counted: record, countOffset: runJobsCountOffset, value: job)
-		if jobActiveProcesses(job) == 0 'empty'
-			closeHandle(job)
+		wordsRemove(__Raw.loadWord(record, offset: runJobsListOffset), counted: record, countOffset: runJobsCountOffset, value: tree)
+		if jobActiveProcesses(treeJob(tree)) == 0 'empty'
+			treeClosed(tree)
 		end 'empty' else 'live'
-			jobListed(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, capacityOffset: liveTreesCapacityOffset, job: job)
+			treeMembersReleased(tree)
+			jobListed(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, capacityOffset: liveTreesCapacityOffset, tree: tree)
 		end 'live'
 		unlock(record, offset: liveTreesLockOffset)
 		liveTreesSwept()
@@ -1953,36 +1956,46 @@ end 'osRunCommandLine'
 		return member
 	end 'ownRunMember'
 
-	// jobsHold is whether one of the jobs of a list of the record holds a process. The caller holds the record's lock.
+	// jobsHold is whether the job of one of the trees of a list of the record holds a process. The caller holds the record's lock.
 	function jobsHold(record Count, listOffset Count, countOffset Count, process Count) returns bool
 		let entries = __Raw.loadWord(record, offset: listOffset)
 		for i in 0 upto __Raw.loadWord(record, offset: countOffset) 'jobs'
-			if processInJob(process, job: __Raw.loadWord(entries, offset: entriesBytes(i, each: wordBytes))) then return true
+			if processInJob(process, job: treeJob(__Raw.loadWord(entries, offset: entriesBytes(i, each: wordBytes)))) then return true
 		end 'jobs'
 		return false
 	end 'jobsHold'
 
-	// liveTreesSwept closes each kept job whose tree has ended (processWatchClose), at every start of a run and every end of one, so that
-	// the handles kept grow only with the trees that still run. The count of a job's processes is asked, never awaited: Windows does
-	// not promise JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO.
+	// liveTreesSwept takes the messages of every tree the program holds (treeSwept): the tracking's, its live runs' and the kept ones',
+	// and closes each kept tree whose job holds no process (processWatchClose), at every start of a run and every end of one, so that
+	// the handles kept grow only with the trees that still run and the members that still run or end, and no tree's port holds more
+	// messages than came since the last start or end. The count of a job's processes is asked, never awaited: Windows does not promise
+	// JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO.
 	function liveTreesSwept()
-		let record = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedLiveTreesOffset)
-		if record == 0 or __Raw.loadAcquire(record, offset: liveTreesCountOffset) == 0 then return
+		let scheduler = schedulerOf(__Raw.threadContext())
+		let tracking = descendantTracking(scheduler)
+		if tracking != trackOff then treeSwept(__Raw.loadWord(tracking, offset: trackHostOffset), holds: true)
+		let record = __Raw.loadAcquire(scheduler, offset: schedLiveTreesOffset)
+		if record == 0 then return
 		lock(record, offset: liveTreesLockOffset)
+		let runs = __Raw.loadWord(record, offset: runJobsListOffset)
+		for i in 0 upto __Raw.loadWord(record, offset: runJobsCountOffset) 'runs'
+			treeSwept(__Raw.loadWord(runs, offset: entriesBytes(i, each: wordBytes)), holds: true)
+		end 'runs'
 		let entries = __Raw.loadWord(record, offset: liveTreesListOffset)
 		var count = __Raw.loadWord(record, offset: liveTreesCountOffset)
 		var index = 0 as Count
-		while index < count 'jobs'
+		while index < count 'trees'
 			let at = __Raw.wrappingAdd(entries, right: entriesBytes(index, each: wordBytes))
-			let job = __Raw.loadWord(at, offset: 0)
-			if jobActiveProcesses(job) == 0 'ended'
-				closeHandle(job)
+			let tree = __Raw.loadWord(at, offset: 0)
+			if jobActiveProcesses(treeJob(tree)) == 0 'ended'
+				treeClosed(tree)
 				count = __Raw.wrappingSub(count, right: 1)
 				__Raw.storeWord(at, offset: 0, value: __Raw.loadWord(entries, offset: entriesBytes(count, each: wordBytes)))
 			end 'ended' else 'runs'
+				treeSwept(tree, holds: false)
 				index = __Raw.wrappingAdd(index, right: 1)
 			end 'runs'
-		end 'jobs'
+		end 'trees'
 		__Raw.storeRelease(record, offset: liveTreesCountOffset, value: count)
 		unlock(record, offset: liveTreesLockOffset)
 	end 'liveTreesSwept'
@@ -1994,20 +2007,26 @@ end 'osRunCommandLine'
 		return keptOnce(schedLiveTreesOffset, made: keep(liveTreesRecordBytes), bytes: liveTreesRecordBytes)
 	end 'liveTreesRecord'
 
-	// outerJob is the outer job of a wait's child (jobsNested), whose members are the child's tree.
-	function outerJob(wait Count) returns Count
+	// outerTree is the tree of the outer job of a wait's child (attachedResumed), whose members are the child's tree.
+	function outerTree(wait Count) returns Count
 		return wordAt(entryOfWord(wait, offset: waitProcessKeyOffset), offset: entryHandleOffset)
-	end 'outerJob'
+	end 'outerTree'
 
-	// treeAwaited waits, as long as an end of a tree's bound (treeEndDeadline), until every member of the outer job of the child has
-	// ended by itself, ending none, and says whether it came to. The job's count of its active processes is no answer: a process
-	// whose exit is under way leaves it, and the job's list, before its handle is signalled, which is the end that
-	// ProcessHandle.hasEnded reads. So each member is held by a handle opened while it is listed and waited for on that handle
-	// (jobMembersEnded), as an end waits for what it ends. Each wait is Go's Process.wait (exec_windows.go), WaitForSingleObject on the
-	// process's handle; Go waits for no tree.
+	// The bit of schedTestHoldsOffset that a test of the runtime sets to hold a run's wait for the tree of its transport before it
+	// looks at the tree at all (treeAwaited), as endHold holds it (testHoldTreeAwaited): a member that starts and begins its exit before
+	// the wait looks is in no list of the job's, which a test cannot time otherwise.
+	let testHoldTreeAwaited = 8796093022208 as Count
+
+	// treeAwaited waits, as long as an end of a tree's bound (treeEndDeadline), until every member of the child's tree has ended by
+	// itself, ending none, and says whether it came to. The job's count of its active processes, and its list, are no answer: a process
+	// whose exit is under way leaves both before its handle is signalled, which is the end that ProcessHandle.hasEnded reads. So each
+	// member is held by a handle from the job's message of it (treeMade) and waited for on that handle (jobMembersEnded), as an end
+	// waits for what it ends. Each wait is Go's Process.wait (exec_windows.go), WaitForSingleObject on the process's handle; Go waits for
+	// no tree.
 	function treeAwaited(wait Count) returns bool
+		endHold(greenWalk(), hold: testHoldTreeAwaited)
 		var unended = 0 as Count
-		return jobMembersEnded(outerJob(wait), tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, deadline: treeEndDeadline(), greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended)) == 0
+		return jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, deadline: treeEndDeadline(), greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended)) == 0
 	end 'treeAwaited'
 
 	// treeEnded waits until every member of the outer job of the child has ended (treeAwaited), and says whether it came to and the
@@ -2347,7 +2366,7 @@ end 'osRunCommandLine'
 		let process = fieldAt(run, offset: runProcessOffset)
 		let guard = wordAt(run, offset: runGuardOffset)
 		if win32 != 0 'spawn'
-			if guard != 0 then closeHandle(guard)
+			guardClosed(guard, detached: detached)
 			let inner = wordAt(run, offset: runGuardInnerOffset)
 			if inner != 0 then closeHandle(inner)
 			closeOurEnds(wait)
@@ -2370,7 +2389,7 @@ end 'osRunCommandLine'
 		end 'left' else 'watched'
 			let inner = wordAt(run, offset: runGuardInnerOffset)
 			__Raw.storeWord(run, offset: runGuardInnerOffset, value: 0)
-			watch = attachedResumed(child, thread: thread, outer: guard, inner: inner)
+			watch = attachedResumed(child, thread: thread, tree: guard, inner: inner)
 			if watch == noEntry 'unwatched'
 				abandonChild(child, thread: thread, wait: wait)
 				return setupFailure()
@@ -2385,18 +2404,18 @@ end 'osRunCommandLine'
 	end 'startChild'
 
 	// attachedResumed puts a child that was created suspended, and so is inside the program's job (programJobMade), in the outer and
-	// inner jobs of its tree, which nest inside the program's job, watches its exit (eventChildNew), holds the outer job among the
-	// runs' (runJobHeld) and resumes it, and gives its entry; or noEntry, with the jobs given back, the child's end being the caller's
+	// inner jobs of its tree, which nest inside the program's job, watches its exit (eventChildNew), holds the tree among the runs'
+	// (runJobHeld) and resumes it, and gives its entry; or noEntry, with the jobs given back, the child's end being the caller's
 	// (abandonChild). The order is binding: the child runs only once it is in its jobs, so every process it starts is born in them,
 	// and once it is watched, so a failure before it runs undoes a start that ran nothing.
-	function attachedResumed(child Count, thread Count, outer Count, inner Count) returns Count
-		if not jobsJoined(child, outer: outer, inner: inner) 'unjoined'
-			closeHandle(outer)
+	function attachedResumed(child Count, thread Count, tree Count, inner Count) returns Count
+		if not jobsJoined(child, outer: treeJob(tree), inner: inner) 'unjoined'
+			treeClosed(tree)
 			return noEntry
 		end 'unjoined'
-		let watch = eventChildNew(child, job: outer)
+		let watch = eventChildNew(child, tree: tree)
 		if watch == noEntry then return noEntry
-		runJobHeld(outer)
+		runJobHeld(tree)
 		if dword(__Raw.callImport1("ResumeThread", arg1: thread)) == resumeFailed 'unresumed'
 			eventProcessFree(watch)
 			return noEntry
@@ -2417,9 +2436,9 @@ end 'osRunCommandLine'
 	end 'detachResumed'
 
 	// guardMade makes the jobs that a child joins (attachedResumed, detachResumed), in the run's record: the outer and inner jobs of its tree
-	// (jobsMade), whose outer one ends its members when its last handle closes, which only this process holds, so the tree ends with
-	// this process however it ends; or for a detach one job that lets a process of it start one outside it, and ends its members at
-	// its close until the detach runs. It says whether the system made them.
+	// (jobsMade), the outer one's tree kept, whose job ends its members when its last handle closes, which only this process holds, so
+	// the tree ends with this process however it ends; or for a detach one job that lets a process of it start one outside it, and
+	// ends its members at its close until the detach runs. It says whether the system made them.
 	function guardMade(run Count, detached bool) returns bool
 		var inner = 0 as Count
 		var guard = 0 as Count
@@ -2430,12 +2449,22 @@ end 'osRunCommandLine'
 				guard = 0
 			end 'unlimited'
 		end 'own' else 'tree'
-			guard = jobsMade(jobKillOnClose, innerAddress: __Raw.addressOf(inner))
+			guard = jobsMade(jobKillOnClose, innerAddress: __Raw.addressOf(inner), holdsSelf: false)
 		end 'tree'
 		__Raw.storeWord(run, offset: runGuardOffset, value: guard)
 		__Raw.storeWord(run, offset: runGuardInnerOffset, value: inner)
 		return guard != 0
 	end 'guardMade'
+
+	// guardClosed closes the guard of a start that failed (guardMade): a detach's job, or the tree of an attached child.
+	function guardClosed(guard Count, detached bool)
+		if guard == 0 then return
+		if detached 'job'
+			closeHandle(guard)
+		end 'job' else 'tree'
+			treeClosed(guard)
+		end 'tree'
+	end 'guardClosed'
 
 	// The names that the lookup of a program reads, and the bytes it splits them by: CreateProcessW's own rules, which maxon's
 	// runtime follows, so that the file the lookup names is the file that runs.

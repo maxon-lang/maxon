@@ -1,0 +1,341 @@
+// A run's wait for the tree of its transport returns only once each member's own handle says that it has ended, a member that
+// begins its exit before the wait looks at the tree among them: such a member has left the job's list and its count of active
+// processes while its handle is not signalled yet, so a wait that looked at either would return while it still ends. The run's child
+// is the system's shell, which starts the member in the background (start /b: the member shares the console and is a member of the
+// run's tree) and then this program as the child, which waits until the member has said its id and the trial has made the run a
+// transport's (transportAwaited), and exits. The test holds the run's wait before it looks at the tree (testHoldTreeAwaited): at the
+// hold it ends the member and waits until the job lists it no more, then lets the wait go. The member holds a large touched block and
+// many handles, whose teardown keeps its exit under way after the job has let it go, so that a wait that looked at the job's list or
+// count would return while the member still ends. The run waits on a green thread of its own, which looks at the member's handle, as
+// ProcessHandle.hasEnded does, as soon as the run returns. The trial runs in a middle program started with a console of its own, which
+// the child shares, so that the run's tree holds no console host.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the job listed the member no more when the wait looked: true
+//> the member had ended when the run returned: true
+
+let middleMode = "middle"
+
+let childMode = "child"
+
+let memberMode = "member"
+
+let hideWindowFlag = 1 as Count
+
+let middleDeadlineMs = 60000 as Count
+
+let runDeadlineMs = 30000 as Count
+
+let memberIdleMs = 60000 as Count
+
+let memberSaysWithinMs = 30000 as Count
+
+let memberPollMs = 20 as Count
+
+let unlistedWithinMs = 5000 as Count
+
+let shellName = "cmd.exe"
+
+let holdLookNanos = 200000 as Count
+
+// The block that the member touches, a page at a time, and the events it holds, whose teardown keeps its exit under way after the
+// job has let it go: VirtualAlloc's MEM_COMMIT | MEM_RESERVE and PAGE_READWRITE.
+let memberBlockBytes = 268435456 as Count
+
+let memberPageBytes = 4096 as Count
+
+let memberEvents = 100000 as Count
+
+let commitReserve = 0x3000 as Count
+
+let pageReadWrite = 4 as Count
+
+// The record that the run's green thread shares with the trial: the run's handle, the member's handle that the trial opened at the
+// hold, whether that handle was signalled when the run returned, and whether the run has returned.
+let runHandleOffset = 0 as Count
+
+let runMemberOffset = 8 as Count
+
+let runMemberEndedOffset = 16 as Count
+
+let runDoneOffset = 24 as Count
+
+let runRecordBytes = 32 as Count
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'
+
+// appendToken adds a text and its NUL to a blob of tokens.
+function appendToken(blob Count, text String)
+	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(at, offset: 0, value: 0)
+end 'appendToken'
+
+// textOf is the text of the bytes of a byte array.
+function textOf(bytes Count) returns String
+	let length = collectionLength(bytes)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(collectionData(bytes), target: room, count: length)
+	return stringOfRoom(room, length: length)
+end 'textOf'
+
+// ownArgument is the text of an argument that this program was started with, or empty where it has no such argument.
+function ownArgument(args Count, index Count) returns String
+	if collectionLength(args) <= index then return ""
+	let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	let length = __Raw.stringLengthAt(data, offset: offset)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
+	return stringOfRoom(room, length: length)
+end 'ownArgument'
+
+// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
+function dropArguments(args Count)
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	for index in 0 upto collectionLength(args) 'each'
+		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
+		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
+			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		end 'room'
+	end 'each'
+	free(data)
+	free(args)
+end 'dropArguments'
+
+#if os(Windows)
+	// spawnTokens starts a program of argc tokens, its output collected or discarded, with the flags of a spawn, and gives its handle.
+	function spawnTokens(blob Count, argc Count, output Count, flags Count) returns Count
+		let handle = subprocessSpawn(blob, argc: argc, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: output, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: flags, stdinLength: 0)
+		free(collectionData(blob))
+		free(blob)
+		if handle == noHandle then panic("a program of the test did not start")
+		return handle
+	end 'spawnTokens'
+
+	// ownPath is this program's own path.
+	function ownPath() returns String
+		var unset = 0 as Count
+		let executable = osExecutablePath(__Raw.addressOf(unset))
+		if unset != 0 then panic("the program's own path is unknown")
+		return executable
+	end 'ownPath'
+
+	// harness runs the trial in a middle program that has a console of its own, and passes its output on.
+	function harness() returns ExitCode
+		let blob = bytesNew()
+		appendToken(blob, text: ownPath())
+		appendToken(blob, text: middleMode)
+		let handle = spawnTokens(blob, argc: 2, output: spawnOutputCollect, flags: hideWindowFlag)
+		let result = subprocessWaitCollect(handle, ms: middleDeadlineMs)
+		if result == noHandle then panic("the middle program gave no result")
+		let out = subprocessResultStdout(result)
+		say(textOf(out))
+		free(collectionData(out))
+		free(out)
+		subprocessResultRelease(result)
+		subprocessReleaseHandle(handle)
+		return 0
+	end 'harness'
+
+	// memberFile is the file that the member says its id in; the child waits for the file beside it (goFile) too.
+	function memberFile() returns String
+		var unset = 0 as Count
+		return "{osTemporaryPath(__Raw.addressOf(unset))}\\maxon-a-member-ending-before-the-tree-wait-{itoa(osProcessId(), unsigned: true)}.txt"
+	end 'memberFile'
+
+	function goFile(path String) returns String
+		return "{path}.go"
+	end 'goFile'
+
+	function scriptFile() returns String
+		return "{memberFile()}.cmd"
+	end 'scriptFile'
+
+	// stageScript writes the script that the run's child is: the member in the background, which shares the shell's console, then
+	// this program as the child, in the foreground; the shell ends with it. It gives the script's path.
+	function stageScript() returns String
+		let executable = ownPath()
+		let path = scriptFile()
+		let script = "start \"\" /b \"{executable}\" {memberMode} \"{memberFile()}\"\r\n\"{executable}\" {childMode} \"{memberFile()}\"\r\n"
+		var failed = 0 as Count
+		osWriteTextMode(path, content: script, executable: false, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 then panic("the script of the shell could not be written to {path}")
+		return path
+	end 'stageScript'
+
+	// trial starts the run, makes it a transport's, lets the child exit and answers the holds of the run's wait: at the first it ends
+	// the member, whose id the member said in the file, and waits until the job lists it no more.
+	function trial() returns ExitCode
+		let path = memberFile()
+		let scheduler = schedulerOf(__Raw.threadContext())
+		testHoldsChange(scheduler, clear: everyHold, add: testHoldTreeAwaited)
+		let blob = bytesNew()
+		appendToken(blob, text: shellName)
+		appendToken(blob, text: "/d")
+		appendToken(blob, text: "/c")
+		appendToken(blob, text: stageScript())
+		let handle = spawnTokens(blob, argc: 4, output: spawnOutputDiscard, flags: 0)
+		let child = childHold(handle)
+		let wait = waitOf(wordAt(child, offset: childRunOffset))
+		transportAwaited(wait)
+		let job = treeJob(outerTree(wait))
+		childDrop(child)
+		var failed = 0 as Count
+		osWriteTextMode(goFile(path), content: "go", executable: false, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 then panic("the go file could not be written")
+		let record = alloc(runRecordBytes)
+		__Raw.storeWord(record, offset: runHandleOffset, value: handle)
+		__Raw.storeWord(record, offset: runMemberOffset, value: 0)
+		__Raw.storeWord(record, offset: runMemberEndedOffset, value: unset)
+		__Raw.storeWord(record, offset: runDoneOffset, value: unset)
+		let runner = greenSpawn(__Raw.codeAddress("runAwaitedMain"))
+		greenSetArgument(runner, index: 0, value: record)
+		greenReady(runner)
+		var looked = false
+		var unlisted = false
+		while __Raw.loadAcquire(record, offset: runDoneOffset) == unset 'holds'
+			if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
+				greenSleep(holdLookNanos)
+				continue 'holds'
+			end 'running'
+			if not looked 'first'
+				looked = true
+				let pid = memberOf(path)
+				let process = processOpened(pid, ends: true)
+				if process == 0 then panic("the member {pid} did not open")
+				_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: 1)
+				unlisted = unlistedWithin(job, pid: pid)
+				__Raw.storeRelease(record, offset: runMemberOffset, value: process)
+			end 'first'
+			testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+		end 'holds'
+		_ = greenAwait(runner)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		osDelete(path, errorAddress: __Raw.addressOf(failed))
+		osDelete(goFile(path), errorAddress: __Raw.addressOf(failed))
+		osDelete(scriptFile(), errorAddress: __Raw.addressOf(failed))
+		say("the job listed the member no more when the wait looked: {unlisted}\n")
+		say("the member had ended when the run returned: {__Raw.loadWord(record, offset: runMemberEndedOffset) == set}\n")
+		let member = __Raw.loadWord(record, offset: runMemberOffset)
+		if member != 0 then closeHandle(member)
+		free(record)
+		return 0
+	end 'trial'
+
+	// unlistedWithin waits until the job lists an ended member no more, and says whether it came to within its bound.
+	function unlistedWithin(job Count, pid Count) returns bool
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: unlistedWithinMs * nanosPerMilli)
+		while monotonicNanos() < deadline 'look'
+			if not jobLists(job, pid: pid) then return true
+		end 'look'
+		return false
+	end 'unlistedWithin'
+
+	// jobLists is whether a job's list of its processes names an id.
+	function jobLists(job Count, pid Count) returns bool
+		let ids = jobIds(job)
+		if ids == 0 then panic("the job of the run gave no list")
+		var listed = false
+		for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'ids'
+			if __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes)) == pid then listed = true
+		end 'ids'
+		freeUncounted(ids)
+		return listed
+	end 'jobLists'
+
+	// runAwaitedMain waits for the run whose handle is in the record that is its argument, and says in the record, as soon as the run
+	// has returned, whether the handle of the member that the trial opened was signalled then.
+	function runAwaitedMain(g Count) returns Count
+		let record = greenArgument(g, index: 0)
+		let handle = __Raw.loadWord(record, offset: runHandleOffset)
+		let result = subprocessWaitCollect(handle, ms: runDeadlineMs)
+		let member = __Raw.loadAcquire(record, offset: runMemberOffset)
+		if member != 0 and dword(__Raw.callImport2("WaitForSingleObject", arg1: member, arg2: 0)) == waitObjectSignalled then __Raw.storeWord(record, offset: runMemberEndedOffset, value: set)
+		if result == noHandle then panic("the run gave no result")
+		subprocessResultRelease(result)
+		subprocessReleaseHandle(handle)
+		__Raw.storeRelease(record, offset: runDoneOffset, value: set)
+		return 0
+	end 'runAwaitedMain'
+
+	// memberOf is the id that the member said in the file at a path, which the child saw before it exited.
+	function memberOf(path String) returns Count
+		var failed = 0 as Count
+		let text = osReadText(path, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 then panic("the member said no id in {path}")
+		return parsePid(text)
+	end 'memberOf'
+
+	// said is the id that the member has said in the file at a path, which is 0 until it has written all of it.
+	function said(path String) returns Count
+		if not osExists(path) then return 0
+		var failed = 0 as Count
+		let text = osReadText(path, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 or __Raw.stringLength(text) == 0 then return 0
+		return parsePid(text)
+	end 'said'
+
+	// transportChild waits until the member has said its id in the file at a path and the trial has written the file beside it, and
+	// exits, leaving the member running in its tree.
+	function transportChild(path String) returns ExitCode
+		var waited = 0 as Count
+		while said(path) == 0 or not osExists(goFile(path)) 'wait'
+			if waited >= memberSaysWithinMs then panic("the member did not say its id in {path}, or the trial wrote no go file")
+			sleepMs(memberPollMs)
+			waited = __Raw.wrappingAdd(waited, right: memberPollMs)
+		end 'wait'
+		return 0
+	end 'transportChild'
+
+	// heldMember touches a large block a page at a time and makes many events, says its own id in the file at a path and idles until
+	// it is ended.
+	function heldMember(path String) returns ExitCode
+		let block = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: memberBlockBytes, arg3: commitReserve, arg4: pageReadWrite)
+		if block == 0 then panic("the member's block was not committed")
+		var at = 0 as Count
+		while at < memberBlockBytes 'pages'
+			__Raw.storeByte(block, offset: at, value: 1)
+			at = __Raw.wrappingAdd(at, right: memberPageBytes)
+		end 'pages'
+		for i in 0 upto memberEvents 'events'
+			if __Raw.callImport4("CreateEventW", arg1: 0, arg2: 0, arg3: 0, arg4: 0) == 0 then panic("the member's event {i} was not made")
+		end 'events'
+		var failed = 0 as Count
+		osWriteTextMode(path, content: itoa(osProcessId(), unsigned: true), executable: false, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 then panic("the member did not say its id in {path}")
+		sleepMs(memberIdleMs)
+		return 0
+	end 'heldMember'
+
+	function modeRun(mode String, argument String) returns ExitCode
+		if streq(mode, right: memberMode) then return heldMember(argument)
+		if streq(mode, right: childMode) then return transportChild(argument)
+		if streq(mode, right: middleMode) then return trial()
+		return harness()
+	end 'modeRun'
+
+	// parsePid is the process id that the decimal digits of a text give.
+	function parsePid(text String) returns Count
+		var pid = 0 as Count
+		for at in 0 upto __Raw.stringLength(text) 'digits'
+			let digit = __Raw.wrappingSub(__Raw.loadByte(__Raw.stringBytes(text), offset: at) as Count, right: 0x30)
+			if digit > 9 then panic("a process id that is not decimal")
+			pid = __Raw.wrappingAdd(try pid * 10 otherwise panic("a process id past a word"), right: digit)
+		end 'digits'
+		return pid
+	end 'parsePid'
+#else
+	function modeRun(mode String, argument String) returns ExitCode
+		panic("the job of a run's tree is Windows's alone")
+	end 'modeRun'
+#endif
+
+function main() returns ExitCode
+	let own = osArgs()
+	let mode = ownArgument(own, index: 1)
+	let argument = ownArgument(own, index: 2)
+	dropArguments(own)
+	return modeRun(mode, argument: argument)
+end 'main'

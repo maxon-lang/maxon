@@ -2289,14 +2289,19 @@
   breakaway (`CREATE_BREAKAWAY_FROM_JOB`: a detached start, msys's fork) only up to the first job that forbids it, so a process
   of the tree that breaks away leaves the inner job and stays in the outer one, and the outer job's members are every process that
   the child started and theirs, whether or not its parent still runs (msys's `sh -c 'sleep 60 & wait'`, whose fork leaves a stub
-  that has ended when the sleeper is ended, included). The end lists the outer job's members (`JobObjectBasicProcessIdList`),
-  opens each and asks it whether it is in the job and still runs, so that an id that another process took is left, ends the job
-  (`TerminateJobObject`) once it holds them, then ends each and waits for it, at most five seconds in all, and lists again until a
-  list holds none that runs, for what a fork that raced the end made: a process that an end reached leaves the job's list before
-  its handle says that it has ended, so the handle opened before the end is what says it has. `treeNotEnded` is what a member still
-  running after that bound makes it, a member that refuses its open and is still listed then (as `Process.endDescendants`, which
-  does not end its own job, counts it too), a list that the system would not give, or a job that still counts a process five seconds
-  after the end. No message of the job is read: Windows does not promise to deliver them, and the tree is what the job holds.
+  that has ended when the sleeper is ended, included). The outer job reports each process that joins it to a completion port of
+  the run's own (`JOBOBJECT_ASSOCIATE_COMPLETION_PORT`, made before the child joins), and the run holds each member by a handle from
+  that report on: a process whose exit is under way leaves the job's list (`JobObjectBasicProcessIdList`) and its count of active
+  processes before its handle says that it has ended, so a member that starts and begins its exit before any look at the job is in
+  no list, and only a handle opened from the report says when it has ended. Windows does not promise to deliver a job's messages, so
+  the job's list is read too, and the report of a member's exit opens it as its first report does. Each member is opened by its id
+  and asked whether it is in the job and has not ended, so that an id that another process took is left. The end ends the job
+  (`TerminateJobObject`) once it holds the members, then ends each and waits for it on its handle, at most five seconds in all, and
+  looks again until a look that began with no process of the job running has waited for every member; a run's wait for the tree of
+  its transport (`LauncherRoute`) waits the same way and ends none. `treeNotEnded` is what a member still running after that bound
+  makes it, a member that refuses its open and is still listed then (as `Process.endDescendants`, which does not end its own job,
+  counts it too), a list that the system would not give, or a job that still counts a process five seconds after the end and holds
+  none to wait for.
   **The tree of a run on Windows and Linux is every process the child starts, and every process they start, at any depth,
   whatever became of their parents, and a detach made by a process inside the tree belongs to it; on macOS it is the process
   groups the run holds; and on every host a program's own `runDetached` belongs to none of its runs** (it leaves every run of the
