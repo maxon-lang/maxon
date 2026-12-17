@@ -1,0 +1,45 @@
+// awaitAny over an `async f()` that awaits a reply is judged by f: f waits on another party, so the message that starts it
+// and selects over it holds its service while it waits (E3221).
+typealias Tag = int(0 to 100)
+
+typealias TagPromises = Array with Promise with Tag
+
+service Peer
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function ping() returns Tag
+		return 1
+	end 'ping'
+end 'Peer'
+
+function relay(peer Peer.handle) returns Tag
+	let reply = try peer.ping() otherwise panic("the mailbox has room")
+	return await reply
+end 'relay'
+
+service Picker
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function pick(peer Peer.handle) returns Tag
+		var held = TagPromises.create(0)
+		held.push(async relay(peer))
+		let at = held.awaitAny() as Count
+		return await (try held.remove(at) otherwise panic("awaitAny gives an index inside the array"))
+	end 'pick'
+end 'Picker'
+
+function main() returns ExitCode
+	let picker = spawn Picker.create()
+	picker.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 31:2

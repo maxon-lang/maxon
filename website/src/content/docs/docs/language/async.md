@@ -490,10 +490,12 @@ reply, two services could each wait for the other for ever. A message or a facto
 error E3221: the message 'ask' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may
 ```
 
-These wait on another party: an `await` of a message's reply, `awaitAny`, `o.wait()`, the spawn of a factory that
+These wait on another party: an `await` of a message's reply, `o.wait()`, the spawn of a factory that
 throws, a call through a function value or an interface whose target the check cannot see, and a call of a function
 that does any of these. An `await` of a coroutine the message started itself is allowed when the coroutine waits on
-no other party. A closure written as the argument of a call (`sortBy`, `map`, `filter`) is checked as the caller's
+no other party. `awaitAny` is judged by its promises' origins, as `await` is: over the replies of messages it sends or
+the coroutines it started that wait on another party it is refused, and over coroutines it started itself that wait on
+no other party it is allowed. A closure written as the argument of a call (`sortBy`, `map`, `filter`) is checked as the caller's
 code, so a message may call those. An interface declared `interface Route requires service` holds its implementers'
 methods to a message's rules, so a message may call through it. Sleeping and file, socket and process I/O hold the
 service for as long as they take. `main`, a test body and a coroutine hold no service and may wait.

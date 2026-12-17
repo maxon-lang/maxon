@@ -72,14 +72,15 @@ end 'main'
 <!-- AsyncTrace -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-Verify that a connect to a HOSTNAME parks once, to dial it, and that its failure still reaches `try await`. The
-name is resolved by a blocking system call, which parks nothing, as Go's cgo resolver does not; with preemption off
-the monitor never takes the processor from that call, so no processor's stop or start lands among the lines. The dial is to port 1, which nothing listens on, so it is refused
+Verify that a connect to a single-family address parks once, to dial it, and that its failure still reaches `try await`. The
+address is a literal, so the dial has no fallback address and runs inline as Go's dialParallel does, whatever families the
+host's resolver gives a name, and starts no racer; with preemption off
+the monitor never takes the processor from the dial, so no processor's stop or start lands among the lines. The dial is to port 1, which nothing listens on, so it is refused
 without a live host: a port a listener let go is free to any program running beside the case, which may
 answer the dial, but port 1 is below the range of ports every system hands out.
 ```maxon
 function connect(port NetworkPort) returns ExitCode throws NetworkError
-	var discardedSocket = try TcpClient.connect("localhost", port: port)
+	var discardedSocket = try TcpClient.connect("127.0.0.1", port: port)
 	try discardedSocket.close() otherwise ignore
 	return 0
 end 'connect'

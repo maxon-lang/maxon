@@ -1,0 +1,38 @@
+// A message of a service may awaitAny over coroutines it started itself: awaitAny is judged as await is, by where its
+// promises are made, and a coroutine that only sleeps waits on no other party, so the message is no E3221.
+//> picked=2
+typealias Tag = int(0 to 100)
+
+typealias TagPromises = Array with Promise with Tag
+
+function nap(delay Milliseconds, tag Tag) returns Tag
+	sleep(delay)
+	return tag
+end 'nap'
+
+service Picker
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function pick() returns Tag
+		var held = TagPromises.create(0)
+		held.push(async nap(200, tag: 1))
+		held.push(async nap(1, tag: 2))
+		let at = held.awaitAny() as Count
+		let winner = await (try held.remove(at) otherwise panic("awaitAny gives an index inside the array"))
+		_ = await (try held.remove(0) otherwise panic("one promise is left"))
+		return winner
+	end 'pick'
+end 'Picker'
+
+function main() returns ExitCode
+	let picker = spawn Picker.create()
+	let reply = try picker.pick() otherwise panic("the mailbox has room")
+	print("picked={await reply}\n")
+	picker.handle.shutdown()
+	picker.wait()
+	return 0
+end 'main'

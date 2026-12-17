@@ -403,8 +403,8 @@ function noteCallee(mutates c Checker, p ast.Project, ms ast.ModuleState, callee
 	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).intrinsic
 	if intrinsic != ast.Intrinsic.intrNone 'intrinsic'
 		if waitingIntrinsic(intrinsic) then c.waitNow = true
-		// awaitAny waits for a coroutine or a reply that the check cannot see, and quiesce for every other green thread, so on
-		// another party, as maxon has it.
+		// quiesce waits for every other green thread, so on another party; awaitAny waits for promises, each charged where it is
+		// made.
 		if waitsOnParty(intrinsic) 'party'
 			c.waitNow = true
 			c.partyWaitNow = true
@@ -414,16 +414,17 @@ function noteCallee(mutates c Checker, p ast.Project, ms ast.ModuleState, callee
 	c.waitCalls.push(WaitCall.make(callee, args: args))
 end 'noteCallee'
 
-// waitsOnParty is whether a built-in waits on another party that the check cannot see: awaitAny, on promises the check does
-// not follow, and quiesce, on every other green thread.
+// waitsOnParty is whether a built-in waits on another party that the check cannot see: quiesce, on every other green thread.
+// awaitAny is judged as await is, by where its promises are made: a kept send charges its function, and an async start adds
+// a call edge to the coroutine.
 function waitsOnParty(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrArrayAwaitAny or op == ast.Intrinsic.intrBuiltinsAwaitAny or op == ast.Intrinsic.intrSchedulerQuiesce
+	return op == ast.Intrinsic.intrSchedulerQuiesce
 end 'waitsOnParty'
 
-// waitingIntrinsic is whether a built-in parks the green thread that calls it: the sleeps and yield, a promise's cancel, which
+// waitingIntrinsic is whether a built-in parks the green thread that calls it: the sleeps and yield, awaitAny, a promise's cancel, which
 // waits for its coroutine, an owner's wait, which waits for its service to end, and file, directory and process I/O and the wait for a debuggee's event and the waits of the subprocess and socket rows.
 function waitingIntrinsic(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrSleep or op == ast.Intrinsic.intrSleepUntil or op == ast.Intrinsic.intrSchedulerYield or op == ast.Intrinsic.intrPromiseCancel or op == ast.Intrinsic.intrServiceOwnerWait or op == ast.Intrinsic.intrFileReadText or op == ast.Intrinsic.intrFileReadBinary or op == ast.Intrinsic.intrFileWriteText or op == ast.Intrinsic.intrFileWriteBinary or op == ast.Intrinsic.intrFileRename or op == ast.Intrinsic.intrFileRenameNew or op == ast.Intrinsic.intrFileDelete or op == ast.Intrinsic.intrFileInfo or op == ast.Intrinsic.intrFileExists or op == ast.Intrinsic.intrDirectoryIsDirectory or op == ast.Intrinsic.intrDirectoryCreate or op == ast.Intrinsic.intrDirectoryDelete or op == ast.Intrinsic.intrDirectoryList or op == ast.Intrinsic.intrSubprocessRun or op == ast.Intrinsic.intrSubprocessRunWithDeadline or op == ast.Intrinsic.intrSubprocessRunInDirectory or op == ast.Intrinsic.intrBuiltinsRunProcess or op == ast.Intrinsic.intrPortWaitEvent or waitingSubprocessRow(op) or waitingHandleRow(op) or waitingSocketRow(op)
+	return op == ast.Intrinsic.intrSleep or op == ast.Intrinsic.intrSleepUntil or op == ast.Intrinsic.intrSchedulerYield or op == ast.Intrinsic.intrPromiseCancel or op == ast.Intrinsic.intrArrayAwaitAny or op == ast.Intrinsic.intrBuiltinsAwaitAny or op == ast.Intrinsic.intrServiceOwnerWait or op == ast.Intrinsic.intrFileReadText or op == ast.Intrinsic.intrFileReadBinary or op == ast.Intrinsic.intrFileWriteText or op == ast.Intrinsic.intrFileWriteBinary or op == ast.Intrinsic.intrFileRename or op == ast.Intrinsic.intrFileRenameNew or op == ast.Intrinsic.intrFileDelete or op == ast.Intrinsic.intrFileInfo or op == ast.Intrinsic.intrFileExists or op == ast.Intrinsic.intrDirectoryIsDirectory or op == ast.Intrinsic.intrDirectoryCreate or op == ast.Intrinsic.intrDirectoryDelete or op == ast.Intrinsic.intrDirectoryList or op == ast.Intrinsic.intrSubprocessRun or op == ast.Intrinsic.intrSubprocessRunWithDeadline or op == ast.Intrinsic.intrSubprocessRunInDirectory or op == ast.Intrinsic.intrBuiltinsRunProcess or op == ast.Intrinsic.intrPortWaitEvent or waitingSubprocessRow(op) or waitingHandleRow(op) or waitingSocketRow(op)
 end 'waitingIntrinsic'
 
 // waitingHandleRow is whether a row of an open file waits: an open, a read and a write, which park the green thread on a

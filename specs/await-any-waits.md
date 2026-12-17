@@ -9,7 +9,7 @@ category: concurrency
 
 ## Documentation
 
-`promises.awaitAny()` parks the caller until some promise of the array has completed. The compiler cannot see which coroutine or service produced an array element, so a function that calls it waits on a party it cannot see, exactly as `await` of a promise of unknown origin does, and it yields. A message or spawn factory that reaches it is refused (E3221) because it would park while holding its own service. Inside a `modify` block, a one-call open or an `acquire` block it is refused (E3205), directly or through a callee. `main` and a plain coroutine hold nothing and may select.
+`promises.awaitAny()` parks the caller until some promise of the array has completed, so a function that calls it yields. It is judged by its promises' origins, as `await` is: a promise that is the reply of a message the function sends, or a coroutine that waits on another party, makes the function wait on another party, and a message or spawn factory that does so is refused (E3221) because it would park while holding its own service; a coroutine that waits on no other party does not, so a message may select over coroutines it started itself. Inside a `modify` block, a one-call open or an `acquire` block it is refused (E3205), directly or through a callee. `main` and a plain coroutine hold nothing and may select.
 
 A message body may make an `HttpClient` request: the client waits on no other party, so a request over `http` and one over `https` are both accepted there.
 

@@ -1,0 +1,44 @@
+// A promise that main made crosses into a message inside a generic container: the message does not make it, so the check
+// does not charge it there. The promise belongs to the strand that started its coroutine, so the message that takes it is
+// refused where it takes it.
+typealias Tag = int(0 to 100)
+
+typealias TagPromises = Array with Promise with Tag
+
+type Box uses T where T implements Droppable
+	export var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Box'
+
+function nap(tag Tag) returns Tag
+	sleep(1)
+	return tag
+end 'nap'
+
+service Picker
+	var seen as Tag
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function pick(consumes box Box with Promise with Tag) returns Tag
+		var held = TagPromises.create(0)
+		held.push(box.item)
+		let at = held.awaitAny() as Count
+		return await (try held.remove(at) otherwise panic("awaitAny gives an index inside the array"))
+	end 'pick'
+end 'Picker'
+
+function main() returns ExitCode
+	let picker = spawn Picker.create()
+	let reply = try picker.pick(Box.make(async nap(1))) otherwise panic("the mailbox has room")
+	print("{await reply}\n")
+	picker.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3217 at 28:18

@@ -95,6 +95,7 @@
 - **An await in a message is judged by the call graph.** A message may await a promise it did not start itself where the
   coroutine the promise runs, which the call graph finds through the calls that made it, waits on no other party (`E3221`
   otherwise, see "Services" in SUBSET.md), where maxon refuses any await of a promise whose coroutine the message cannot see (`E3221`).
+  An `awaitAny` is judged the same way, by the origins of its promises, where maxon refuses every `awaitAny` in a message.
 - **A wait never drops a frame, so a linear value may be live across one.** An `await`, a send that waits for its reply
   or a call that waits returns to the frame that waits, or the process ends, so the owner of a linear value still ends it on
   every path after the wait, where maxon refuses a linear value live across a wait, which may never end (`E3223`).
