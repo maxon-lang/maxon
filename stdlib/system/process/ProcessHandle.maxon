@@ -224,6 +224,10 @@ end 'ProcessWait'
 // a word that names none does nothing.
 let NoOpenWord = 0 as FullRangeInt
 
+// What `__Builtins.processDetails`, `processWait`, `processIdentityPid` and `processIdentityStart` answer for a word that names no open
+// process: a word that its holder closed at the end of the process (`StreamingSubprocess`).
+let WordNoProcess = -1 as FullRangeInt
+
 // What `__Builtins.processWait` answers (the row's own): the process has ended, the milliseconds passed first, the word was closed
 // meanwhile, the coroutine was cancelled, the host has no way to be told of the end of a process that runs.
 let WaitEnded = 0 as FullRangeInt
@@ -365,6 +369,7 @@ export type OpenProcess
 	// ask fills the buffer with the record of the process now, and gives the bytes the whole record needs.
 	function ask(mutates bytes ByteArray, room Count) returns Count throws ProcessError
 		let answered = __Builtins.processDetails(word, bytes.managed, room)
+		if answered == WordNoProcess then throw ProcessError.notFound
 		return try answered as Count otherwise throw ProcessError.failed
 	end 'ask'
 
@@ -400,16 +405,20 @@ export type OpenProcess
 		if answer == WaitExpired then return ProcessWait.stillRunning
 		if answer == WaitCancelled then throw ProcessError.failed
 		if answer == WaitUnsupported then throw ProcessError.unsupported
+		if answer == WordNoProcess then throw ProcessError.notFound
 		if answer == WaitClosed 'closed'
 			panic("ProcessHandle.waitExit: the runtime answered that the word was closed during a wait, which a handle's close cannot do while the wait holds the handle")
 		end 'closed'
-		panic("ProcessHandle.waitExit: the runtime answered {answer}, which is none of {WaitEnded}, {WaitExpired}, {WaitClosed}, {WaitCancelled} and {WaitUnsupported}, for a word that the handle holds open")
+		panic("ProcessHandle.waitExit: the runtime answered {answer}, which is none of {WaitEnded}, {WaitExpired}, {WaitClosed}, {WaitCancelled}, {WaitUnsupported} and {WordNoProcess}")
 	end 'waitExit'
 
+	// notifyExit posts the message at once where the word names no open process: only a word closed at the end of its process does.
 	export function notifyExit(consumes message services.PostedMessage) returns ExitWatch throws ProcessError
-		let watch = __Builtins.processNotify(word, message.registered())
+		let record = message.registered()
+		let watch = __Builtins.processNotify(word, record)
 		if watch == NotifyUnsupported then throw ProcessError.unsupported
-		if watch <= NoOpenWord then panic("ProcessHandle.notifyExit: the runtime answered {watch}, which is no watch ({NotifyNoProcess}, that the word names no open process, is one that a handle that is open cannot give)")
+		if watch == NotifyNoProcess then return ExitWatch.over(__Builtins.processNotifyEnded(record))
+		if watch <= NoOpenWord then panic("ProcessHandle.notifyExit: the runtime answered {watch}, which is no watch")
 		return ExitWatch.over(watch)
 	end 'notifyExit'
 
@@ -451,12 +460,21 @@ export type OpenProcess
 	end 'killTree'
 
 	export function identity() returns ProcessIdentity
+		match consumes self.identityKept() 'kept'
+			some(kept) then return kept
+			none then panic("ProcessHandle.identity: the runtime answered no identity for a word that the handle holds open")
+		end 'kept'
+	end 'identity'
+
+	// identityKept is the identity that the open kept, none for a word that names no open process.
+	export function identityKept() returns core.Option with ProcessIdentity
 		let pid = __Builtins.processIdentityPid(word)
 		let start = __Builtins.processIdentityStart(word)
-		let id = try pid as Pid otherwise panic("ProcessHandle.identity: the runtime answered the id {pid} for a word that the handle holds open")
-		let key = try start as Count otherwise panic("ProcessHandle.identity: the runtime answered the start {start} for a word that the handle holds open")
-		return ProcessIdentity.of(id, start: key)
-	end 'identity'
+		if pid == WordNoProcess or start == WordNoProcess then return core.Option.none
+		let id = try pid as Pid otherwise panic("ProcessHandle.identity: the runtime answered the id {pid} for an open process")
+		let key = try start as Count otherwise panic("ProcessHandle.identity: the runtime answered the start {start} for an open process")
+		return core.Option.some(ProcessIdentity.of(id, start: key))
+	end 'identityKept'
 
 	export function close()
 		__Builtins.processClose(word)
@@ -465,8 +483,8 @@ end 'OpenProcess'
 
 /// An open process. On Windows an open handle keeps its id from being recycled; on Linux and macOS the id can be taken once the
 /// process is reaped, and every read is checked against the identity the open kept (the start time on Linux, the unique id on
-/// macOS), so a taken id reads as ended. A run's child whose status its wait took is reaped by the time the call that lets go of
-/// the run returns (`MxSubprocess.run`, `StreamingSubprocess.release()`). It is linear, as an open file is: it has no copy and no
+/// macOS), so a taken id reads as ended. A run's child is reaped by the wait that takes its status, on every host (`MxSubprocess.run`,
+/// `StreamingSubprocess.wait`, and a poll that sees its exit). It is linear, as an open file is: it has no copy and no
 /// drop, and `close` ends it, so forgetting it is `E3919`. It is an addition beyond maxon, which has no handle of another process.
 /// @category System
 public type ProcessHandle is noncopyable

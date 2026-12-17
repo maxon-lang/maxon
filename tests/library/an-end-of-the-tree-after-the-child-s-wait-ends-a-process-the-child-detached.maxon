@@ -1,0 +1,103 @@
+// The end of a run's tree (StreamingSubprocess.endTree) after the wait that reaped the child ends a process that the child detached:
+// the wait lets go of the child alone, never of its tree. On Linux the run's reaper adopted the process once the child had exited,
+// and stays the subreaper of the tree until the release; on Windows the run's job holds it. The child detaches a sleeper
+// (runDetached), says its identity and exits; this program waits for the child, ends the tree and finds the sleeper ended. Both are
+// this program run again. On macOS a detach leaves the group that the run holds, and the tree there is a job of the child's group,
+// which the end of the tree after the wait ends as well.
+// native-only
+// unsupported-targets: arm64-macos
+//> the child's wait gives its status: 0
+//> the sleeper runs after the wait: true
+//> the end of the tree: ended
+//> the sleeper has ended: true
+
+let parentMode = "parent"
+
+let sleeperMode = "sleeper"
+
+// How long the sleeper sleeps unless it is ended, the bound of the child's own run, and the wait that a sleeper left running is
+// given once this program has killed it.
+let lingerMs = 60000 as Milliseconds
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let endsWithinMs = 5000 as WaitDeadlineMs
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+// parent is the child: it detaches the sleeper, says its identity and exits.
+function parent() returns ExitCode
+	let own = try Process.executablePath() otherwise return 2
+	var configuration = Configuration.create(Executable.path(own.clone()), deadline: childRunDeadlineMs)
+	configuration.arguments = selfArguments(sleeperMode)
+	let sleeper = try configuration.runDetached() otherwise return 3
+	print("{sleeper.identity()}\n")
+	sleeper.close()
+	return 0
+end 'parent'
+
+// sleeperSaid is the identity of the sleeper that the child said, the first line of its output.
+function sleeperSaid(mutates streaming StreamingSubprocess) returns ProcessIdentity throws MxSubprocessError
+	var out = try streaming.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	return try ProcessIdentity.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the child did not say the sleeper")
+end 'sleeperSaid'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// runs says whether the process of an identity runs.
+function runs(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise return false
+	let ended = try handle.hasEnded() otherwise true
+	handle.close()
+	return not ended
+end 'runs'
+
+// endedOrLeft says whether the process of an identity has ended; one that has not is ended by this program's own kill, so that
+// nothing outlives the test.
+function endedOrLeft(identity ProcessIdentity) returns bool
+	let handle = try identity.open() otherwise return true
+	let ended = try handle.hasEnded() otherwise (e) 'unasked'
+		handle.close()
+		return false
+	end 'unasked'
+	if not ended 'left'
+		try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the sleeper that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 and args.get(1) == parentMode then return parent()
+	if args.count() > 1 and args.get(1) == sleeperMode 'sleeper'
+		sleep(lingerMs)
+		return 0
+	end 'sleeper'
+	let own = try Process.executablePath() otherwise return 1
+	var streaming = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: selfArguments(parentMode)) otherwise return 1
+	let sleeper = try sleeperSaid(streaming) otherwise return 2
+	let status = try streaming.wait() otherwise return 3
+	print("the child's wait gives its status: {status}\n")
+	print("the sleeper runs after the wait: {runs(sleeper)}\n")
+	print("the end of the tree: {treeText(streaming.endTree())}\n")
+	streaming.release()
+	print("the sleeper has ended: {endedOrLeft(sleeper)}\n")
+	return 0
+end 'main'

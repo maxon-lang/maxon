@@ -825,8 +825,11 @@ public type Configuration
 	/// its handle, the program's to close: opened while the child was this
 	/// program's own, so it names that child and no later process of its
 	/// id (`ProcessHandle.identity()` is its exact name for another
-	/// process; its id is for display). stdin/stdout/stderr are forced to discard since the parent
-	/// won't be around to drain pipe ends. The child belongs to no run of this
+	/// process; its id is for display). Its standard streams are the
+	/// configuration's where a detached child can have them: its input none,
+	/// inherited or a file, and each output discarded, inherited or a file. An
+	/// output that a run would collect is discarded, since nothing reads it, and an
+	/// input of bytes or held throws `spawnFailed`. The child belongs to no run of this
 	/// program: it is outside the process tree of every child this program
 	/// starts, and outlives this program, which an attached run's tree does not. A detach made by a process inside
 	/// the tree of another program's run belongs to that tree, as
@@ -903,14 +906,17 @@ public type MxSubprocess
 	/// Spawn detached. Uses the same 15-arg layout as `subprocessSpawn` with
 	/// the detach flag bit set; the runtime returns the word of the child's
 	/// open process instead of an attached handle, -1 for a failed spawn, or -2
-	/// for a detach the job this program runs in refuses. stdin/stdout/stderr are
-	/// forced to discard so the child doesn't inherit pipe ends the caller would
-	/// have to drain.
+	/// for a detach the job this program runs in refuses. The child's streams are
+	/// the configuration's where a detached child can have them (detachedInputTriple,
+	/// detachedOutputTriple): no pipe of the caller's, which nothing would serve.
 	public static function runDetachedConfiguration(config Configuration) returns process.ProcessHandle throws MxSubprocessError
+		try requireNulFreeStandardStreams(config.standardInput, stdout: config.standardOutput, stderr: config.standardError)
+		let stdinTriple = try detachedInputTriple(config.standardInput)
+		let stdoutTriple = detachedOutputTriple(config.standardOutput)
+		let stderrTriple = detachedOutputTriple(config.standardError)
 		let operands = try SpawnOperands.prepare(config.executable, arguments: config.arguments, workingDirectory: config.workingDirectory, environment: config.environment)
-		let emptyCStr = subprocessEmptyCString()
 		let flags = attachedFlagsFor(config.platformOptions) or SpawnFlag.detach.rawValue
-		let word = __Builtins.subprocessDetach(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, StdinKind.none.rawValue, emptyCStr, OutputKind.discard.rawValue, emptyCStr, UncollectedStreamLimit, OutputKind.discard.rawValue, emptyCStr, UncollectedStreamLimit, flags, 0)
+		let word = __Builtins.subprocessDetach(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
 		if word == SpawnFailedAnswer then throw spawnFailure(operands.executablePath)
 		if word == DetachRefusedAnswer then throw MxSubprocessError.detachRefused(process.lastOsErrorCode())
 		if word <= 0 'unknownAnswer'
@@ -1241,6 +1247,29 @@ function outputTripleFromDestination(dst OutputDestination) returns StdioRuntime
 	end 'o'
 end 'outputTripleFromDestination'
 
+// detachedInputTriple is the input of a detached child: none, inherited or a file, as the configuration says. Bytes and a held input
+// throw spawnFailed, since nothing of this program writes a detached child's input.
+function detachedInputTriple(src InputSource) returns StdioRuntimeTriple throws MxSubprocessError
+	match src 's'
+		bytes or
+		hold then throw MxSubprocessError.spawnFailed("a detached child's input is none, inherited or a file: nothing of this program writes it, so it cannot be bytes or held")
+		none or
+		inherit or
+		file then return stdinTripleFromSource(src)
+	end 's'
+end 'detachedInputTriple'
+
+// detachedOutputTriple is an output of a detached child: discarded, inherited or a file, as the configuration says, and discarded
+// where a run would collect it, since nothing of this program reads a detached child's output.
+function detachedOutputTriple(dst OutputDestination) returns StdioRuntimeTriple
+	return match dst 'o'
+		collect gives outputTripleFromDestination(OutputDestination.discard)
+		discard or
+		inherit or
+		file gives outputTripleFromDestination(dst)
+	end 'o'
+end 'detachedOutputTriple'
+
 /// Compose the spawn-flags bitfield for an attached spawn (detach bit set
 /// separately by `runDetachedConfiguration`).
 function attachedFlagsFor(opts PlatformOptions) returns SpawnFlagsValue
@@ -1397,7 +1426,9 @@ public type StreamingSubprocess is noncopyable
 	var standardOutput as StreamingOutput
 	var standardError as StreamingErrorOutput
 	// The child as an open process, opened as the child starts, while nothing has reaped it and so its id is no other process's. Like
-	// `handle`, it is a word of the runtime's that release() ends, and the one release() is the only place either is ended.
+	// `handle`, it is a word of the runtime's that release() ends; a wait or a poll that takes the child's status ends it first, as the
+	// runtime lets go of the child then (Go's Process.Wait releases its handle), so a word that names no open process before the release
+	// says that the child's status was taken.
 	var opened as process.OpenProcess
 	var ending as RunEndBinding
 
@@ -1540,14 +1571,17 @@ public type StreamingSubprocess is noncopyable
 	/// runtime can no longer locate the handle). Both deadline errors carry empty output fields: a
 	/// streaming child's bytes belong to the caller draining the streams, and this layer never sees them.
 	/// A wait that gives the exit of a child whose `RunEnd` (`setRunEnd`) ended its tree throws what the deadline throws, carrying the
-	/// time the wait took where a deadline's carry its bound.
+	/// time the wait took where a deadline's carry its bound. A wait that has the child's exit, whatever it gives, reaps the child, as
+	/// Go's `Process.Wait` does, on every host: once it returns `details` and `openProcess` throw `notFound`, `hasEnded` answers
+	/// true, `waitExit` and another `wait` give its exit again, and its id is free for another process.
 	public function wait(deadline WaitDeadline = WaitDeadline.none) returns ExitInt throws MxSubprocessError
 		try requireLive()
 		let word = try handle as FullRangeInt otherwise panic("out of range")
 		let started = Clock.nowMs()
 		let rc = __Builtins.subprocessWaitExit(word, process.waitMsOf(deadline))
-		if rc >= 0 then return try rc as ExitInt otherwise panic("out of range")
 		if rc == WaitFailedAnswer then throw MxSubprocessError.ioFailed("wait failed: {lastErrorMessage()}")
+		opened.close()
+		if rc >= 0 then return try rc as ExitInt otherwise panic("out of range")
 		if rc == WaitTimedOutAnswer 'timedOut'
 			throw MxSubprocessError.timeout(expiredAfterMs(deadline), stdout: "", stderr: "")
 		end 'timedOut'
@@ -1629,8 +1663,8 @@ public type StreamingSubprocess is noncopyable
 	end 'setRunEnd'
 
 	/// Ends the child alone, as `ProcessHandle.kill` ends any process, over the open process this child holds: the runtime's one
-	/// signal row, not a second path. The child is left for `wait` or `pollExit` to reap, and a child that ended and has not been
-	/// waited for is `notFound`. Throws `notFound` once the child is released, and what `ProcessHandle.signal` throws. It is an
+	/// signal row, not a second path. The child is left for `wait` or `pollExit` to reap, and a child that has ended, waited for or
+	/// not, is `notFound`. Throws `notFound` once the child is released, and what `ProcessHandle.signal` throws. It is an
 	/// addition beyond maxon; `endTree` ends the child's whole tree.
 	public function kill() throws process.ProcessError
 		try self.signal(process.Signal.kill)
@@ -1663,9 +1697,17 @@ public type StreamingSubprocess is noncopyable
 	///
 	/// ⚠ A handle `release()` has given back answers `running`, because after `release()` there is no live
 	/// child left to report an exit for.
+	///
+	/// A poll that sees the exit takes the child's status and reaps it, as `wait` does.
 	public function pollExit() returns ExitPoll
 		if released then return ExitPoll.running
-		return exitPollOf(__Builtins.subprocessPollExit(try handle as FullRangeInt otherwise panic("out of range")))
+		let polled = exitPollOf(__Builtins.subprocessPollExit(try handle as FullRangeInt otherwise panic("out of range")))
+		match polled 'taken'
+			running then break
+			reapedElsewhere or
+			exited then opened.close()
+		end 'taken'
+		return polled
 	end 'pollExit'
 
 	/// Has the child ended, and how? `pollExit`'s answer, naming the signal that killed a child on Linux or
@@ -1745,8 +1787,8 @@ public type StreamingSubprocess is noncopyable
 	/// `requireLive`, and `closeStdin` and `release` are idempotent no-ops
 	/// whose postcondition a released child already satisfies. A reader taken from this child
 	/// answers `StreamError.closed` afterwards. Where `wait` (or a poll that saw the end) has taken
-	/// the child's status, the child is reaped when this returns, and if it left no descendant
-	/// running, no process of the run remains; a child released before then is reaped when it ends.
+	/// the child's status, it reaped the child, and if the child left no descendant running, no
+	/// process of the run remains when this returns; a child released before then is reaped when it ends.
 	public function release(mutates self)
 		if not released 'notYet'
 			self.ending.letGo(try handle as FullRangeInt otherwise panic("out of range"))
@@ -1757,7 +1799,7 @@ public type StreamingSubprocess is noncopyable
 	end 'release'
 
 	/// What the host says of the child now, as `ProcessHandle.details` does of any process (an addition beyond maxon). Throws
-	/// `notFound` once the child is released.
+	/// `notFound` once the child is released, and once a `wait` or a poll has taken its status, which reaps it.
 	public function details() returns process.ProcessDetails throws process.ProcessError
 		try requireOpenProcess()
 		return try opened.details()
@@ -1767,7 +1809,10 @@ public type StreamingSubprocess is noncopyable
 	/// been waited for. It reaps nothing and kills nothing. Throws `notFound` once the child is released.
 	public function hasEnded() returns bool throws process.ProcessError
 		try requireOpenProcess()
-		return try opened.hasEnded()
+		return try opened.hasEnded() otherwise (e) 'closed'
+			if e == process.ProcessError.notFound then return true
+			throw e
+		end 'closed'
 	end 'hasEnded'
 
 	// openOwnProcess opens the process of the child that has just been spawned, which nothing has reaped, so that its id is the
@@ -1780,12 +1825,14 @@ public type StreamingSubprocess is noncopyable
 
 	/// The child as a `ProcessHandle` of its own, the program's to close, which outlives `release()`: opened by the identity that
 	/// the child's own open kept as it started (`ProcessHandle.identity`), so it names this child and no later process of its id. An
-	/// addition beyond maxon. Throws `notFound` once the child is released, and where the child's status was taken and the host let
-	/// go of it before the call (macOS reaps the child at its `wait`): the child has ended then. Throws what `ProcessIdentity.open`
-	/// throws otherwise.
+	/// addition beyond maxon. Throws `notFound` once the child is released, and once a `wait` or a poll has taken the child's status,
+	/// which reaps it on every host. Throws what `ProcessIdentity.open` throws otherwise.
 	public function openProcess() returns process.ProcessHandle throws process.ProcessError
 		try requireOpenProcess()
-		return try opened.identity().open()
+		match opened.identityKept() 'kept'
+			some(kept) then return try kept.open()
+			none then throw process.ProcessError.notFound
+		end 'kept'
 	end 'openProcess'
 
 	function requireOpenProcess() throws process.ProcessError
@@ -1800,7 +1847,10 @@ public type StreamingSubprocess is noncopyable
 	/// `ProcessHandle.waitExit` throws.
 	public function waitExit(deadline WaitDeadline = WaitDeadline.none) returns process.ProcessWait throws process.ProcessError
 		try requireOpenProcess()
-		let waited = try opened.waitExit(deadline)
+		let waited = try opened.waitExit(deadline) otherwise (e) 'closed'
+			if e == process.ProcessError.notFound then return process.ProcessWait.ended(self.exitCode())
+			throw e
+		end 'closed'
 		return match waited 'waited'
 			ended gives process.ProcessWait.ended(self.exitCode())
 			stillRunning gives process.ProcessWait.stillRunning
@@ -1809,8 +1859,9 @@ public type StreamingSubprocess is noncopyable
 
 	/// Arms `message` to be posted to its service once the child has ended, as `ProcessHandle.notifyExit` does of any process, which it
 	/// shares the cost and the watch of (`process.ExitWatch`: one parked green thread of the runtime for each armed watch). The child
-	/// is left for `wait` or `pollExit` to reap. `release()` drops a watch that is armed, its message never handled. Throws `notFound`
-	/// once the child is released, and what `ProcessHandle.notifyExit` throws; the message is dropped then.
+	/// is left for `wait` or `pollExit` to reap, and a watch armed after either has taken its status is posted at once. `release()`
+	/// drops a watch that is armed while the child runs, its message never handled. Throws `notFound` once the child is released,
+	/// and what `ProcessHandle.notifyExit` throws; the message is dropped then.
 	public function notifyExit(consumes message services.PostedMessage) returns process.ExitWatch throws process.ProcessError
 		try requireOpenProcess() otherwise (e) 'released'
 			message.cancel()

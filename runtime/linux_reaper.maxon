@@ -183,10 +183,14 @@
 
 	// The relay's records, one SEQPACKET message each, from the reaper to the program: START is the child's id and the errno of its exec
 	// (0 once it executed), STATUS the child's wait status, encoded as wait4 encodes it, then the struct rusage that waitid filled,
-	// REAPED whether the reaper has no child left once it has reaped the child, set or unset. The run reads each by its length.
+	// REAPED whether the reaper has no child left once it has reaped the child, set or unset. The run reads each by its length. The
+	// program sends one record, REAP, a word, which asks the reaper to reap the child whose STATUS the run has read; its close or its
+	// shutdown of its side is the run's release.
 	let relayStartBytes = 16 as Count
 
 	let relayReapedBytes = 8 as Count
+
+	let relayReapBytes = 8 as Count
 
 	let relayStatusRusageOffset = 8 as Count
 
@@ -430,9 +434,11 @@
 	end 'quietOwnFds'
 
 	// reaperLoop serves the run until the program ends, or until it has let the run go and the reaper has no child left. Each wake
-	// takes the child's status where it has ended (STATUS, once), reaps every other child, and reaps the child once the run is let go,
-	// then says REAPED with whether it has a child left: REAPED comes after that count, since a run that read STATUS waits for REAPED,
-	// and then for the reaper's exit where it has none, so that no process of the run remains when its release returns.
+	// takes the child's status where it has ended (STATUS, once), reaps every other child, and reaps the child once the run asks for it
+	// (REAP, sent by the wait that took the status) or is let go, then says REAPED with whether it has a child left, to the REAP and
+	// once to the release: REAPED comes after that count, since a run that read STATUS waits for REAPED at its release, and then for the
+	// reaper's exit where it has none, so that no process of the run remains when its release returns. The reaper stays the subreaper
+	// of the run's tree after a REAP, until the release and its last child's end.
 	//
 	// The program's end, however it came (a SIGKILL leaves the program no code to run), ends the run's tree before the reaper exits,
 	// by the one end of a Linux tree (belowEnded), whether or not the run was let go: a release leaves the tree to the program's life.
@@ -445,18 +451,22 @@
 		pollSet(polls, index: reaperPollSignals, fd: signals)
 		let scratch = fieldAt(run, offset: runRelayRecordOffset)
 		var released = false
+		var reapAsked = false
+		var releaseAnswered = false
 		var pinned = child
 		var relayed = false
 		while true 'serve'
 			if not relayed and childStatusRelayed(scratch, relay: relay, child: child) then relayed = true
-			var reapedNow = false
-			if released and relayed and pinned != 0 'reap'
+			if (released or reapAsked) and relayed and pinned != 0 'reap'
 				_ = reaped(pinned, options: noWaitOptions)
 				pinned = 0
-				reapedNow = true
 			end 'reap'
 			let others = reapOthers(pinned)
-			if reapedNow then relayReaped(scratch, relay: relay, childless: others == 0)
+			if reapAsked or (released and pinned == 0 and not releaseAnswered) 'answer'
+				relayReaped(scratch, relay: relay, childless: others == 0)
+				reapAsked = false
+				releaseAnswered = released
+			end 'answer'
 			if released and pinned == 0 and others == 0 then exitProcess(0)
 			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: reaperPollCount, arg3: noTimeout, arg4: 0, arg5: linuxSignalMaskBytes)
 			if not failed(ready) 'woken'
@@ -465,10 +475,14 @@
 					exitProcess(0)
 				end 'programEnded'
 				if pollAnswered(polls, index: reaperPollSignals) then drainSignals(signals, buffer: scratch)
-				if pollAnswered(polls, index: reaperPollRelay) and relayClosed(relay, buffer: scratch) 'released'
-					released = true
-					pollSet(polls, index: reaperPollRelay, fd: unpolledFd)
-				end 'released'
+				if pollAnswered(polls, index: reaperPollRelay) 'asked'
+					let asked = relayAsked(relay, buffer: scratch)
+					if asked == relayAskedReap then reapAsked = true
+					if asked == relayAskedRelease 'released'
+						released = true
+						pollSet(polls, index: reaperPollRelay, fd: unpolledFd)
+					end 'released'
+				end 'asked'
 			end 'woken'
 		end 'serve'
 	end 'reaperLoop'
@@ -502,12 +516,24 @@
 		relaySend(relay, record: record, length: relayReapedBytes)
 	end 'relayReaped'
 
-	// relayClosed is whether the program has ended its side of the relay, by a close or a shutdown for writing, which is how it lets the
-	// run go: the program sends nothing, and either reads as the end here.
-	function relayClosed(relay Count, buffer Count) returns bool
+	// What a read of the relay found the program asking (relayAsked): nothing yet (a read that a signal interrupted or that found no
+	// record), REAP, or the run's release, which a close or a shutdown for writing of its side is. Either reads as the end here, but a
+	// close with a record of the reaper's still unread on the program's side (the STATUS of a run let go before a wait read it) reads
+	// once as ECONNRESET first.
+	let relayAskedNothing = 0 as Count
+
+	let relayAskedReap = 1 as Count
+
+	let relayAskedRelease = 2 as Count
+
+	function relayAsked(relay Count, buffer Count) returns Count
 		let got = __Raw.syscall3(linuxSysRead, arg1: relay, arg2: buffer, arg3: relayStatusBytes)
-		return not interrupted(got) and got <= 0
-	end 'relayClosed'
+		if interrupted(got) or (failed(got) and errnoOf(got) == eagain) then return relayAskedNothing
+		if got == relayReapBytes then return relayAskedReap
+		if got == 0 or (failed(got) and errnoOf(got) == linuxEconnreset) then return relayAskedRelease
+		if failed(got) then panic("maxon-reaper: the read of the relay failed")
+		panic("maxon-reaper: the program sent the relay a record that is not REAP")
+	end 'relayAsked'
 
 	// childStatusRelayed relays STATUS where the child has ended, its status and usage read by waitid with WNOWAIT, which leaves it
 	// unreaped, and says whether it did.

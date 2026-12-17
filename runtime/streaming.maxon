@@ -372,9 +372,10 @@ end 'subprocessCloseStdin'
 // subprocessWaitExit parks the calling green thread until the child has exited and its run is settled (settleRun, which the child's
 // exit watcher makes: exitWatchMain), and gives its exit code (a POSIX child that a signal ended gives 128 plus the signal), or until
 // ms milliseconds (0 for none) have passed, which ends the run as its deadline (deadlineEnd: the tree, and the output streams with
-// what their pipes hold): it gives -2 then, and -3 where part of the tree still ran after the bound. It waits for no output stream,
-// which is the caller's to read. A child whose run's end ended its tree gives -6, or -7 where part
-// of it still ran, to this wait and every later one. It gives -1 for a word that names no live streaming child, for a wait that
+// what their pipes hold): it gives -2 then, and -3 where part of the tree still ran after the bound, which an end at a deadline that
+// the caller keeps (subprocessEndAtDeadline) and that comes during the wait gives too, after the exit as well. It waits for no
+// output stream, which is the caller's to read. A child whose run's end ended its tree gives -6, or -7 where part of it still ran,
+// to this wait and every later one. It gives -1 for a word that names no live streaming child, for a wait that
 // another is parked in and for a child that was released while it waited. The child may be waited for again, and gives its exit code
 // again.
 function subprocessWaitExit(handle Count, ms Count) returns Count
@@ -395,21 +396,7 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 	__Raw.storeWord(wait, offset: waitSurvivedOffset, value: unset)
 	var answer = noHandle
 	if waitForRun(wait, deadline: runDeadline(ms), until: untilSettled) 'exited'
-		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
-		if expiredBeforeExit(wait) 'late'
-			answer = waitTimedOutAnswer
-			if wordAt(wait, offset: waitSurvivedOffset) != 0 'survived'
-				treeSurvivedFailure()
-				answer = endTreeSurvived
-			end 'survived'
-		end 'late' else if runEnded == runEndedSurvived 'runSurvived'
-			treeSurvivedFailure()
-			answer = waitRunEndSurvivedAnswer
-		end 'runSurvived' else if runEnded == runEndedTree 'runEnded'
-			answer = waitRunEndedAnswer
-		end 'runEnded' else 'ended'
-			answer = exitAnswer(wait, signal: false)
-		end 'ended'
+		answer = streamingWaitAnswer(wait, verdict: runVerdict(wait))
 	end 'exited' else 'aborted'
 		setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 	end 'aborted'
@@ -417,6 +404,19 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 	childDrop(child)
 	return answer
 end 'subprocessWaitExit'
+
+// streamingWaitAnswer is what subprocessWaitExit answers for a run's verdict (runVerdict). A stream held at a deadline after the exit
+// is its read's to answer, so the wait gives the exit code then.
+function streamingWaitAnswer(wait Count, verdict Count) returns Count
+	if verdict == verdictTimedOut then return waitTimedOutAnswer
+	if verdict == verdictRunEnded then return waitRunEndedAnswer
+	if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
+		treeSurvivedFailure()
+		return endTreeSurvived if verdict == verdictTreeSurvived else waitRunEndSurvivedAnswer
+	end 'survived'
+	if verdict == verdictExited or verdict == verdictHeld or verdict == verdictLost then return exitAnswer(wait, signal: false)
+	panic("a run's verdict is none that a wait for a streaming child answers")
+end 'streamingWaitAnswer'
 
 // hasExited says whether a streaming child has exited, which it asks without waiting, with its run settled (childSettled).
 function hasExited(child Count) returns bool

@@ -14,7 +14,8 @@
 // streams: the reaper's own never hold them, or a child that closed its input would still have a reader in the reaper. So the
 // run's tree is the reaper's descendants, whatever became of their parents. The reaper and the run talk over a SEQPACKET relay: the
 // reaper sends the child's id and the errno of its exec (START), then its status and usage (STATUS), and holds the child unreaped
-// until the run ends its side, which is how the run lets it go (letRunGo); a run that read STATUS then reads the reaper's REAPED.
+// until the run asks it to reap the child (REAP, which the look that takes the child's status for a wait or a poll sends: childExited)
+// or ends its side, which is how the run lets it go (letRunGo); the reaper answers each that comes after STATUS with REAPED.
 // The run waits on the relay through the event queue, and ends the tree by walking it from the reaper (endTree). A detached child
 // has no reaper: it belongs to no run, and the clone executes it directly. A run's reaper and its child each lead a process group of
 // their own, and a detached child a session of its own (execChild); a child's standard input is the run's, none (the null device),
@@ -490,17 +491,49 @@
 		return 0
 	end 'watchChild'
 
-	// childExited is whether the child has exited, which the relay says (STATUS, its status and usage kept in the wait then), or,
-	// where the relay ended before it said (the reaper was ended from outside, statusLost), the child's pidfd. It never waits.
+	// Where the reap of a run's child stands (waitReapedOffset): its STATUS not read (unset), read (set: isReaped), and the reap no
+	// longer the run's to ask for, since the reaper has reaped the child (REAPED) or has ended, leaving it to the next subreaper.
+	let reapSettled = 2 as Count
+
+	// childExited is whether the child has exited (childExitSeen), and once it has, the reaper reaps it (childReaped): the look that
+	// takes the child's status for a wait or a poll reaps it, as macOS's does, so that its id names no process of the run's once the
+	// wait has returned. This is Go's Process.Wait, which reaps the process whose status it gives.
 	function childExited(wait Count, child Count) returns bool
+		if __Raw.loadAcquire(wait, offset: waitReapedOffset) == reapSettled then return true
+		if not childExitSeen(wait, child: child) then return false
+		lookHold(wait)
+		childReaped(wait)
+		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
+		return true
+	end 'childExited'
+
+	// childReaped has the reaper reap a child whose STATUS the run has read, under the look at the child (lookHold): it sends REAP and
+	// reads the answer, blocking, as the release does (relayAnswer). A relay that ends first is a reaper ended from outside after it
+	// relayed the status: the child is the next subreaper's.
+	function childReaped(wait Count)
+		if wordAt(wait, offset: waitReapedOffset) != set then return
+		let run = runOfWait(wait)
+		let relay = relayFd(run, reaperEnd: false)
+		let record = fieldAt(run, offset: runRelayRecordOffset)
+		__Raw.storeWord(record, offset: 0, value: unset)
+		relaySend(relay, record: record, length: relayReapBytes)
+		let got = relayAnswer(relay, record: record)
+		if got != relayReapedBytes and got != 0 then panic("a run's relay answered REAP with neither REAPED nor its end")
+		__Raw.storeRelease(wait, offset: waitReapedOffset, value: reapSettled)
+	end 'childReaped'
+
+	// childExitSeen is whether the child has exited, which the relay says (STATUS, its status and usage kept in the wait then), or,
+	// where the relay ended before it said (the reaper was ended from outside, statusLost), the child's pidfd, and leaves the child
+	// unreaped: a streaming child's exit watcher settles its run here, and an end asks here whether the child runs. It never waits.
+	function childExitSeen(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
 		lookHold(wait)
 		let exited = relayExited(wait, child: child)
 		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
 		return exited
-	end 'childExited'
+	end 'childExitSeen'
 
-	// relayExited is childExited under the look at the child (lookHold), which another green thread may have made first.
+	// relayExited is childExitSeen under the look at the child (lookHold), which another green thread may have made first.
 	function relayExited(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
 		if wordAt(wait, offset: waitLostKeyOffset) != noEntry then return hostEnded(child)
@@ -532,9 +565,9 @@
 		if evicted(entryOfWord(wait, offset: waitProcessKeyOffset)) then eventEvict(watch)
 	end 'markLost'
 
-	// endedNow is whether the child of a wait has ended, a look that never blocks (childExited).
+	// endedNow is whether the child of a wait has ended, a look that never blocks and reaps nothing (childExitSeen).
 	function endedNow(wait Count) returns bool
-		return childExited(wait, child: wordAt(wait, offset: waitChildOffset))
+		return childExitSeen(wait, child: wordAt(wait, offset: waitChildOffset))
 	end 'endedNow'
 
 	// endTree ends every process of the run's tree: the reaper's descendants, walked from it, each opened (a pidfd and its start time),
@@ -602,9 +635,9 @@
 
 	// letRunGo lets a run go, and gives back the child's identity and the run's entries. Whether the run read the child's STATUS is the
 	// one thing that decides how. One that did is let go at once (reaperChildless): the reaper has reaped the child when this returns,
-	// and has exited, and is waited for here, where it has no child left. One that did not closes the relay, and the reaper reaps the
-	// child when it ends. A reaper that this does not wait for exits once it has no child left, and the event queue reaps it then
-	// (noteDetached).
+	// at this release or at the wait that took its status (childReaped), and has exited, and is waited for here, where it has no child
+	// left. One that did not closes the relay, and the reaper reaps the child when it ends. A reaper that this does not wait for exits
+	// once it has no child left, and the event queue reaps it then (noteDetached).
 	function letRunGo(wait Count)
 		let entry = entryOfWord(wait, offset: waitProcessKeyOffset)
 		if entry != noEntry then eventForget(entry)
@@ -625,21 +658,31 @@
 	end 'letRunGo'
 
 	// reaperChildless lets the reaper of a run that read STATUS go, and waits until it has reaped the child: the shutdown of the run's
-	// end of the relay for writing reads as its end in the reaper, which then reaps the child and says REAPED, read here blocking. It
-	// says whether REAPED said the reaper has no child left, which it exits at once then. A relay that ends before REAPED is a reaper
-	// ended from outside: the child it pinned is the next subreaper's to reap (statusLost).
+	// end of the relay for writing reads as its end in the reaper, which then reaps the child where a REAP has not, and says REAPED,
+	// read here (relayAnswer). It says whether REAPED said the reaper has no child left, which it exits at once then. A relay that ends
+	// before REAPED is a reaper ended from outside: the child it pinned is the next subreaper's to reap (statusLost).
 	function reaperChildless(run Count) returns bool
 		let relay = relayFd(run, reaperEnd: false)
 		let record = fieldAt(run, offset: runRelayRecordOffset)
 		_ = shutdownWriteCall(relay)
-		setFdStatusFlags(relay, flags: __Raw.wrappingSub(fdStatusFlags(relay), right: linuxOpenNonblock))
-		enterBlocking()
-		let got = readRetrying(relay, buffer: record, length: relayStatusBytes)
-		exitBlocking()
+		let got = relayAnswer(relay, record: record)
 		if got == relayReapedBytes then return wordAt(record, offset: 0) != unset
 		if got == 0 then return false
 		panic("a run's relay answered its release with neither REAPED nor its end")
 	end 'reaperChildless'
+
+	// relayAnswer reads the reaper's answer to what the run asked of it, REAP or its release, into the record, blocking the thread for
+	// the reap of a child that has ended, and gives the bytes read: REAPED's, or 0 at the relay's end. The relay is left non-blocking,
+	// as the event queue reads it.
+	function relayAnswer(relay Count, record Count) returns Count
+		let flags = fdStatusFlags(relay)
+		setFdStatusFlags(relay, flags: __Raw.wrappingSub(flags, right: linuxOpenNonblock))
+		enterBlocking()
+		let got = readRetrying(relay, buffer: record, length: relayStatusBytes)
+		exitBlocking()
+		setFdStatusFlags(relay, flags: flags)
+		return got
+	end 'relayAnswer'
 
 	// renounceRun gives up a child that no wait has taken, as maxon's release does: the ends of its pipes are closed and the run is let
 	// go (letRunGo), its tree left running.

@@ -3,9 +3,8 @@
 // which names the held stream (stdout, stderr or both), carries the child's status and the bytes it wrote to both its streams, and
 // comes no sooner than the deadline. The holder is silent, or writes without pause once the child has written, which the child says
 // by creating a gate file before it exits, so that the child's bytes come first in a stream and a chatty holder's later bytes are not
-// asserted on. The child is the system's shell, which starts the holder in the background (the shell's own start, so that the holder
-// is in the run's tree and holds the pipes the shell hands it, each redirected to the null device where the holder is to leave it)
-// and then this program as the child in the foreground; the holder and the child are this program run again. A run whose child
+// asserted on. The run's child starts the holder in the run's tree, holding the run's pipes it is to hold and none of the others, and
+// then is this program as the child (starterExecutable); the holder and the child are this program run again. A run whose child
 // leaves no holder is no error, and ends at the child's exit. Once the run has returned, the holder is released through a file and
 // has ended within a bound.
 // native-only
@@ -20,6 +19,8 @@
 let ChildRole = "child"
 
 let HolderRole = "holder"
+
+let StarterRole = "starter"
 
 let ChattyHolderRole = "chatty-holder"
 
@@ -109,50 +110,75 @@ function child(marker String) returns ExitCode
 	return ChildExitCode
 end 'child'
 
-// shellExecutable is the system's shell, which is the child of a run that has a holder.
-function shellExecutable() returns Executable
-	#if os(Windows)
-		return Executable.name("cmd.exe")
-	#else
+// starterExecutable is the child of a run that has a holder, which starts the holder in the run's tree and then this program as the
+// child. On macOS it is the system's shell, whose background job is of the group the run holds, which a detach would leave. Elsewhere
+// it is this program as the starter, which starts the holder through the library with exactly the streams it is to hold: a shell of
+// Windows hands a process it starts every pipe it holds.
+function starterExecutable(me FilePath) returns Executable
+	#if os(macOS)
 		return Executable.path(pathOf("/bin/sh"))
-	#endif
-end 'shellExecutable'
-
-// holderRedirects are the redirections of the holder's start that leave it the streams it is to hold and none of the others: its
-// input never.
-function holderRedirects(holding Holding) returns String
-	#if os(Windows)
-		let null = "nul"
 	#else
-		let null = "/dev/null"
+		return Executable.path(me.clone())
 	#endif
-	return match holding 'holding'
-		stdoutOnly gives "2>{null} <{null}"
-		stderrOnly gives ">{null} <{null}"
-		both gives "<{null}"
-	end 'holding'
-end 'holderRedirects'
+end 'starterExecutable'
 
-// shellArguments are the arguments of the shell that start this program as the holder, in the background, and then this program as
-// the child, in the foreground. The shell of Windows reads a script that is staged beside the marker, since cmd takes the text of a
-// command line as it stands and not as the library quotes a token.
-function shellArguments(me FilePath, holderRole String, redirects String, marker String) returns StringArray
-	#if os(Windows)
-		let script = "{marker}.cmd"
-		try File.writeText(pathOf(script), content: "@echo off\r\nstart \"\" /b \"{me.path}\" {holderRole} \"{marker}\" {redirects}\r\n\"{me.path}\" {ChildRole} \"{marker}\"\r\n") otherwise panic("the script {script} cannot be written")
-		return ["/d".clone(), "/c".clone(), script.clone()]
-	#else
+function starterArguments(me FilePath, holderRole String, holding Holding, marker String) returns StringArray
+	#if os(macOS)
+		let redirects = match holding 'holding'
+			stdoutOnly gives "2>/dev/null </dev/null"
+			stderrOnly gives ">/dev/null </dev/null"
+			both gives "</dev/null"
+		end 'holding'
 		return ["-c".clone(), "\"$0\" {holderRole} \"$1\" {redirects} & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), marker.clone()]
+	#else
+		return [StarterRole.clone(), marker.clone(), holderRole.clone(), holdingWord(holding)]
 	#endif
-end 'shellArguments'
+end 'starterArguments'
+
+function holdingWord(holding Holding) returns String
+	return match holding 'holding'
+		stdoutOnly gives "stdout"
+		stderrOnly gives "stderr"
+		both gives "both"
+	end 'holding'
+end 'holdingWord'
+
+function holdingOf(word String) returns Holding
+	if word == "stdout" then return Holding.stdoutOnly
+	if word == "stderr" then return Holding.stderrOnly
+	if word == "both" then return Holding.both
+	panic("{word} names no holding")
+end 'holdingOf'
+
+// starter starts the holder, detached, with its input none and each output the run's pipe where it is to hold it and discarded
+// otherwise, lets it go while it runs, and then is the child.
+function starter(me FilePath, marker String, holderRole String, holding Holding) returns ExitCode
+	var configuration = Configuration.create(Executable.path(me.clone()), deadline: RunDeadlineMs)
+	configuration.arguments = [holderRole.clone(), marker.clone()]
+	configuration.standardInput = InputSource.none
+	let holdsOutput = match holding 'output'
+		stdoutOnly or
+		both gives true
+		stderrOnly gives false
+	end 'output'
+	let holdsError = match holding 'error'
+		stderrOnly or
+		both gives true
+		stdoutOnly gives false
+	end 'error'
+	configuration.standardOutput = OutputDestination.inherit if holdsOutput else OutputDestination.discard
+	configuration.standardError = OutputDestination.inherit if holdsError else OutputDestination.discard
+	let started = try configuration.runDetached() otherwise (e) 'unstarted'
+		panic("the holder did not start: {e.displayReason()}")
+	end 'unstarted'
+	started.close()
+	return child(marker)
+end 'starter'
 
 function removeStaged(marker String)
 	removeFile(idFile(marker))
 	removeFile(gateFile(marker))
 	removeFile(releaseFile(marker))
-	#if os(Windows)
-		removeFile(pathOf("{marker}.cmd"))
-	#endif
 end 'removeStaged'
 
 function statusText(status TerminationStatus) returns String
@@ -253,8 +279,8 @@ function heldLine(me FilePath, label String, holding Holding, chatty bool) retur
 	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
 	let marker = area.join("minimaxon-output-held-{label}-{Process.id()}").path.clone()
 	removeStaged(marker)
-	var configuration = Configuration.create(shellExecutable(), deadline: RunDeadlineMs)
-	configuration.arguments = shellArguments(me, holderRole: ChattyHolderRole if chatty else HolderRole, redirects: holderRedirects(holding), marker: marker)
+	var configuration = Configuration.create(starterExecutable(me), deadline: RunDeadlineMs)
+	configuration.arguments = starterArguments(me, holderRole: ChattyHolderRole if chatty else HolderRole, holding: holding, marker: marker)
 	let noisyStderr = match holding 'holding'
 		stdoutOnly gives false
 		stderrOnly or
@@ -283,6 +309,7 @@ function main() returns ExitCode
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	let marker = (try CommandLine.args().get(2) otherwise "").clone()
 	if mode == ChildRole then return child(marker)
+	if mode == StarterRole then return starter(me, marker: marker, holderRole: (try CommandLine.args().get(3) otherwise "").clone(), holding: holdingOf(try CommandLine.args().get(4) otherwise ""))
 	if mode == HolderRole then return holder(marker, chatty: false)
 	if mode == ChattyHolderRole then return holder(marker, chatty: true)
 	print("{noHolderLine(me)}\n")

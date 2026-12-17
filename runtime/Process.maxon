@@ -840,15 +840,22 @@ end 'waitAnswerOf'
 // the process may have ended, and a process that has ended is asked about, here and before every park, so that an end that came before the entry was made is not waited for. The record's mark is asked first, which
 // another wait may have made and woken this one for, and the exit event of a host that reports it before it can be asked about
 // (eventExitSeen) comes before the host: an event that a wake used up is not reported again, so a wait that parked again for it would
-// not be woken.
+// not be woken. A close of a process that has ended answers its end, which the wait still holds the record to ask about: a streaming
+// child's wait closes the word of its child once it has taken its status, and a watch armed before then posts, as a wait answers.
 function waitOnEntry(record Count, entry Count, deadline Count) returns Count
 	while true 'wait'
-		if __Raw.loadAcquire(record, offset: openEndedOffset) != unset or eventExitSeen(entry) or hostEnded(record) then return processSeenEnded(record, own: entry)
+		if endSeen(record, entry: entry) then return processSeenEnded(record, own: entry)
 		let status = eventWait(entry, mode: eventRead, deadline: deadline)
+		if status == eventClosed and endSeen(record, entry: entry) then return processSeenEnded(record, own: entry)
 		if status != eventReady then return waitAnswerOf(status)
 	end 'wait'
 	panic("runtime: a wait for the end of a process left the loop that only its answers leave")
 end 'waitOnEntry'
+
+// endSeen is whether the process of a record has ended: the record's mark first, then the exit event of the wait's entry, then the host.
+function endSeen(record Count, entry Count) returns bool
+	return __Raw.loadAcquire(record, offset: openEndedOffset) != unset or eventExitSeen(entry) or hostEnded(record)
+end 'endSeen'
 
 // waitForEnd waits for the end of the record's process, which it has been told already when it has been seen to end (and the host is
 // not asked), and gives the answer of the wait. The order of the answers is fixed: a process that has ended answers that it has, on
@@ -1038,7 +1045,8 @@ let notifyDropped = 2 as Count
 let notifyStarted = 3 as Count
 
 // What osProcessNotify answers where it arms nothing: the words of -1 (the word names no open process, or it was closed as the notify was
-// armed) and -2 (the host has no way to be told of the end of a process that runs). The record is dropped in both. What the cancel of
+// armed), whose record is left to the caller (osProcessNotifyEnded), and -2 (the host has no way to be told of the end of a process
+// that runs), whose record is dropped. What the cancel of
 // a watch answers: 0 where its message was posted and has started (it is handled, or dropped by its service's state), 1 where it was
 // dropped, which a message that was posted and not yet started is, as a timer's cancel drops a fire that is queued.
 let processNotifyNoProcess = 0xFFFFFFFFFFFFFFFF as Count
@@ -1077,15 +1085,13 @@ end 'notifyPostedNow'
 // osProcessNotify arms the open process that a word names with a posted record, which is queued on its service once the process has
 // ended, and gives the word of the watch that the library cancels; a process that has ended already queues it at once. A word that
 // names no open process, and a host that cannot be told of the end of a process that runs (the order of osProcessWait's answers),
-// give a refusal, and drop the record. A service that has ended gives a watch with nothing armed, the record dropped. The wait is the
-// exit's entry of the host that a wait for the process has (hostWatch), one for each notify, so that any number may be armed on a
-// process and each ends with a wait's own end; closing the word, the end of the service and a cancel end the notify without a post.
+// give a refusal; the second drops the record, and the first leaves it to the caller. A service that has ended gives a watch with
+// nothing armed, the record dropped. The wait is the exit's entry of the host that a wait for the process has (hostWatch), one for
+// each notify, so that any number may be armed on a process and each ends with a wait's own end; closing the word, the end of the
+// service and a cancel end the notify without a post.
 function osProcessNotify(handle Count, record Count) returns Count
 	let open = processHold(handle)
-	if open == 0 'none'
-		servicePostedCancel(record)
-		return processNotifyNoProcess
-	end 'none'
+	if open == 0 then return processNotifyNoProcess
 	var ended = __Raw.loadAcquire(open, offset: openEndedOffset) != unset or hostEnded(open)
 	var entry = noEntry
 	if not ended 'watching'
@@ -1105,7 +1111,6 @@ function osProcessNotify(handle Count, record Count) returns Count
 	if not waiterAdd(open, entry: entry) 'closed'
 		eventExitFree(entry)
 		processDrop(open)
-		servicePostedCancel(record)
 		return processNotifyNoProcess
 	end 'closed'
 	// Held by the library, the helper and the record, which names the watch from its arm to its start.
@@ -1131,6 +1136,12 @@ function osProcessNotify(handle Count, record Count) returns Count
 	__Raw.storeWord(watch, offset: notifyGreenOffset, value: helper)
 	return watch
 end 'osProcessNotify'
+
+// osProcessNotifyEnded posts the record of a notify of a process that has ended at once, where no word names the process any more: the
+// word of a streaming child, which its wait closes once it has taken the child's status, is the one such.
+function osProcessNotifyEnded(record Count) returns Count
+	return notifyPostedNow(record)
+end 'osProcessNotifyEnded'
 
 // notifyMain is the helper of a notify, the watch that is its green thread's argument: it parks until the process has ended, or the
 // entry is evicted (the close of the word, a stop), decides once under the watch's lock whether the end is what it posts (a stop
@@ -1517,6 +1528,11 @@ end 'writeFramedLines'
 		if stopped then return lookStopped
 		return lookRunning
 	end 'lookOf'
+
+	// lookLive is whether a look read a process that runs or is stopped: one that was not read, is exiting or has ended is not.
+	function lookLive(look Count) returns bool
+		return look == lookRunning or look == lookStopped
+	end 'lookLive'
 
 	let zeroDigit = 0x30 as Byte
 
@@ -3679,8 +3695,7 @@ end 'writeFramedLines'
 		for i in 0 upto count 'members'
 			let pid = kinfoPid(kinfoAt(block, index: i))
 			if pid == except then continue 'members'
-			let state = pidLook(pid, look: look)
-			if state != lookRunning and state != lookStopped then continue 'members'
+			if not lookLive(pidLook(pid, look: look)) then continue 'members'
 			if args == 0 then args = allocUncounted(procArgsBytes)
 			if not anchorOf(pid, buffer: args) then live = __Raw.wrappingAdd(live, right: 1)
 		end 'members'
@@ -3855,8 +3870,7 @@ end 'writeFramedLines'
 				known = known or processKnownThreads
 				if taskTimes(taskInfo, frequency: frequency, userAddress: __Raw.addressOf(userNanos), systemAddress: __Raw.addressOf(systemNanos)) then known = known or processKnownTimes
 			end 'tasked' else 'refused'
-				let state = stateIn(pid, info: taskInfo)
-				if state != 0 and state != stateZombie then known = known or processKnownDenied
+				if lookLive(pidLook(pid, look: taskInfo)) then known = known or processKnownDenied
 			end 'refused'
 			let name = __Raw.wrappingAdd(info, right: kinfoCommOffset)
 			listerAdd(lister, pid: pid, parent: __Raw.loadWord32(info, offset: kinfoParentOffset), start: start, known: known, userNanos: userNanos, systemNanos: systemNanos, resident: resident, threads: threads, name: name, nameLength: cLengthWithin(name, most: kinfoCommBytes))
@@ -4043,9 +4057,11 @@ end 'writeFramedLines'
 		endUnstop(record)
 	end 'hostCloseOpen'
 
-	// hostEnded is whether the process has ended: the unique id that the open kept names no process of this id now, or the process
-	// of that id is a zombie, which has ended and is not yet waited for (by proc_bsdinfo, and by the short info where the system refuses
-	// that to this user, as it does for a setuid process).
+	// hostEnded is whether the process has ended and its exit is done: the unique id that the open kept names no process of this id
+	// now, or the process of that id is a zombie, which has ended and is not yet waited for (by proc_bsdinfo, and by the short info
+	// where the system refuses that to this user, as it does for a setuid process). A process whose exit is under way is not yet one:
+	// the end of a tree waits for its exit to be done, since its children are another's only then, and signals it until then. What
+	// the details and a wait answer is that its exit has begun (hostDetails, hostWatch).
 	function hostEnded(record Count) returns bool
 		let pid = wordAt(record, offset: openPidOffset)
 		var parent = 0 as Count
@@ -4104,8 +4120,7 @@ end 'writeFramedLines'
 	// resident memory is not in it, nor is there a peak commit: they stay absent, as unsupported.
 	function detailsFromTask(work Count, pid Count, taskInfo Count)
 		if intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidTaskInfo, arg3: 0, arg4: taskInfo, arg5: macosProcTaskInfoBytes)) != macosProcTaskInfoBytes 'refused'
-			let state = stateOf(pid)
-			if state != 0 and state != stateZombie then detailsDeny(work, figure: detailsTaskFigures)
+			if lookLive(pidLook(pid, look: taskInfo)) then detailsDeny(work, figure: detailsTaskFigures)
 			return
 		end 'refused'
 		let resident = __Raw.loadWord(taskInfo, offset: macosTaskInfoResidentOffset)
@@ -4143,20 +4158,11 @@ end 'writeFramedLines'
 		end 'refused'
 	end 'detailsPathOf'
 
-	// detailsRefusedBsdInfo notes what a proc_bsdinfo that gave nothing means for a process that the open found: the process is gone or
-	// a zombie, which has ended (the short info, which is not held to the user, says so), or the system keeps the owner from this user,
-	// as it does for a setuid process and another user's.
-	function detailsRefusedBsdInfo(work Count, pid Count)
-		let state = stateOf(pid)
-		if state == 0 or state == stateZombie 'ended'
-			detailsEnd(work)
-			return
-		end 'ended'
-		detailsDeny(work, figure: processDetailOwnerId)
-	end 'detailsRefusedBsdInfo'
-
 	// hostDetails writes what macOS says of the open process into a work block, once the process's unique id is the one the open
-	// kept: another process of the id is the ended one.
+	// kept: another process of the id is the ended one. A process has ended here once its exit has begun, as a wait for it says (its
+	// kqueue's exit event, hostWatch), though it is no zombie yet (hostEnded): the short info, which is not held to the user, says
+	// so, where a proc_bsdinfo that gave nothing is no more than the system keeping the owner from this user, as it does for a setuid
+	// process and another user's.
 	function hostDetails(record Count, work Count)
 		let pid = wordAt(record, offset: openPidOffset)
 		__Raw.storeWord(work, offset: processDetailsStartTickNanosOffset, value: nanosPerMicro)
@@ -4168,12 +4174,15 @@ end 'writeFramedLines'
 			return
 		end 'other'
 		let scratch = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(macosProcBsdInfoBytes, right: macosProcTaskInfoBytes), right: wordBytes))
-		if bsdInfoOf(pid, info: scratch) 'owned'
+		let owned = bsdInfoOf(pid, info: scratch)
+		if owned 'owner'
 			__Raw.storeWord(work, offset: processDetailsOwnerIdOffset, value: __Raw.loadWord32(scratch, offset: macosBsdInfoUidOffset))
 			detailsKnow(work, figure: processDetailOwnerId)
-			if __Raw.loadWord32(scratch, offset: macosBsdInfoStatusOffset) == (stateZombie as Count) then detailsEnd(work)
-		end 'owned' else 'refused'
-			detailsRefusedBsdInfo(work, pid: pid)
+		end 'owner'
+		if not lookLive(pidLook(pid, look: scratch)) 'begun'
+			detailsEnd(work)
+		end 'begun' else if not owned 'refused'
+			detailsDeny(work, figure: processDetailOwnerId)
 		end 'refused'
 		if wordAt(work, offset: processDetailsEndedOffset) == 0 'running'
 			detailsFromTask(work, pid: pid, taskInfo: fieldAt(scratch, offset: macosProcBsdInfoBytes))

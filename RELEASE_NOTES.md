@@ -15,6 +15,19 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- The `wait()` of a `StreamingSubprocess`, and a `pollExit()` or `pollTermination()` that sees the child's exit, let go of the
+  child on every host, as Go's `Process.Wait` does: from then on `details()` throws `notFound` on every host, where a host
+  that had not reaped the child answered its details, and on Windows the child's id is free for another process at once
+  (`Process.open` of it throws `notFound`), where `release()` freed it. `hasEnded()` answers true, `waitExit()` and another
+  `wait()` give the exit again, and a `notifyExit` armed then is posted at once.
+  Fix: read `details()` before the wait, or take `notFound` after it as the child having ended; on Windows open a
+  `ProcessHandle` of the child (`openProcess()`) before its wait where its id is to stay its own after.
+- `runDetached()` gives its child the standard streams its `Configuration` names, where it discarded all three: an input of
+  `none`, `inherit` or a file and an output of `discard`, `inherit` or a file are the child's, an output set to `collect` (the
+  default) is discarded, and an input of `bytes` or `hold` throws `spawnFailed`, since nothing of the program writes a detached
+  child's input.
+  Fix: set a stream that the detached child is not to share to `none` or `discard`; give its input as a file where it was
+  bytes.
 - Only the compiler's own corpus has the tiers of a test of the runtime and of the library. `maxon test`, `check`, `build`,
   `interp`, `fix`, `corpus` and the language server gave a source file below `tests/runtime/` or `tests/library/` of any
   directory called `tests` the runtime tier (`__Raw`, any load or store) or the library tier (`__Builtins`, `.managed`), where
@@ -446,11 +459,9 @@ release's version as its heading when the release is cut.
   `status`, `ps`, and the `parent` of its `Process.list()` entry name a process of the runtime called `maxon-reaper`, one more
   process for each run until the run is released and its tree has ended. The child's `PR_SET_PDEATHSIG` fires when the
   program ends, since the reaper ends with it. A start also needs `/proc` mounted, which the reaper's start reads, and fails
-  with `spawnFailed` naming `/proc/self/exe` where it is not. A `StreamingSubprocess` child that `wait()` has waited for is
-  reaped by `release()`, not by the wait: until the release its id is still its own, and a signal sent by that id alone
-  (`stopProcess`, `continueProcess`, another program's `kill`) reaches it and succeeds.
+  with `spawnFailed` naming `/proc/self/exe` where it is not.
   Fix: hand the child the program's id explicitly (an argument or a variable of its environment) where it read its parent's;
-  mount `/proc`; release a waited child before relying on its id naming no process.
+  mount `/proc`.
 - On Windows a child of a program that has no console (a service, a GUI program, an agent's tool), started by `Subprocess.run`,
   `Configuration.run`, `StreamingSubprocess` or `runDetached()`, gets a console of its own that has no window to show, which the
   console programs it starts share, where it got a new console whose window the system opened. A detached child gets such a

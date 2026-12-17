@@ -1001,7 +1001,9 @@
   `stillRunning` where the deadline passed first. The deadline is the built-in `WaitDeadline` (`none` or
   `within(ms)`), and it ends nothing: where `StreamingSubprocess.wait`'s deadline kills the child, this one only gives up the wait.
   `within(0)` waits 1 ms, since the row's 0 means no deadline. A process that has ended answers `ended` at once, on a handle opened
-  after its end too (on Linux and macOS only while it is unreaped: a reaped process is `notFound` at the open). Any number of green
+  after its end too, while nothing has reaped it (on Linux and macOS while its parent has not waited for it, on Windows while a
+  process still holds a handle of it): a reaped process is `notFound` at the open, and a child of this program is reaped, on every
+  host, by the wait that takes its status. Any number of green
   threads may wait for one process, each on a handle of its own (a handle is linear, so a coroutine opens the process again, through
   `entry.open()` where its start must be checked, since `Process.open(pid)` opens whatever process has the id then; the runtime's
   records are one for each open, and the one truth that a process has ended is shared by those that name the same process), and each
@@ -1016,11 +1018,13 @@
   blocked, so a program that waits only for a process is not quiet and meets no deadlock. The interpreter halts on the rows, so a
   program that waits is `// native-only`.
   A `StreamingSubprocess` holds its child as an open process (`process.OpenProcess`, the word that a `ProcessHandle` is made of,
-  opened as the child starts, while nothing has reaped it, so its id is the child's own, and closed by `release()`): `details()`,
+  opened as the child starts, while nothing has reaped it, so its id is the child's own, and closed by the wait or the poll that takes
+  the child's status, which reaps the child on every host as Go's `Process.Wait` does, or else by `release()`): `details()`,
   `hasEnded()` and `waitExit(deadline)` read and wait through it, with `WaitDeadline` as the deadline, and `waitExit` gives the
   child's own exit code on every host (the one `wait` reports, 128 plus the signal for a child that a signal ended), after the process
-  has ended, from the child's own `wait()`, which takes its status. All three throw `ProcessError.notFound` once the child is released, and a second
-  `release()` is as safe as it was. A child that cannot be opened ends the spawn (`spawnFailed`) through `release()` after `endTree()`.
+  has ended, from the child's own `wait()`, which takes its status. Once that status is taken `details()` and `openProcess()` throw
+  `ProcessError.notFound`, `hasEnded()` is true and `waitExit` gives the recorded code; once the child is released all three throw
+  `notFound`, and a second `release()` is as safe as it was. A child that cannot be opened ends the spawn (`spawnFailed`) through `release()` after `endTree()`.
   `wait`, `pollExit`, `pollTermination`, `endTree`, `usage` and `release` are as they were. The child holds the open process as a
   word, as it holds its runtime handle (`handle`, the word of the runtime's table for the child, its pipes and its process), both ended
   by the one `release()`, and not as a linear `ProcessHandle`: a linear field would make the type undroppable, which every function
@@ -1276,21 +1280,26 @@
   said it ended. A `StreamingSubprocess`'s `pollExit` and `pollTermination` read the reaping wait of the subprocess rows, not the
   mark: on macOS, where `NOTE_EXIT` comes before `waitpid` can take the child, they can answer `running` for a moment after a wait
   of the open process said it ended, so a program that needs the two to agree calls `wait()` first. A mark lives with
-  its records: an open of the process after every marked record was closed asks the system alone,
-  and finds the zombie within the moments that the exit takes. The wait is an
+  its records: an open of the process after every marked record was closed asks the system alone, whose short
+  info (`PROC_PIDT_SHORTBSDINFO`) says the process has ended once it is a zombie or its exit has begun (`PROC_FLAG_INEXIT`), so the
+  details and `hasEnded` of that open agree with a wait, as the sampler's refusal of a process it cannot attach to
+  (`task_for_pid` fails for a process whose exit has begun) says that the process ended and not that its host refuses it;
+  what the end of a tree waits for is the zombie (`hostEnded`), since only then are the process's children another's. The wait is an
   event wait, so a program that waits only for a process is not quiet and meets no deadlock. `processExitStatus(handle)` is the exit
   code of an ended process where the host gives it for any process, which is Windows' `GetExitCodeProcess` alone; on Linux and macOS it is
   `-1` for every open process, this program's own children included, since the system gives a child's status to the wait that reaps
   it and no more (a run's child's code is the subprocess rows'); `-1` is also the answer for a process that runs and for a word that
   names no open process. The interpreter halts on the rows.
-- **`__Builtins.processNotify` and `processNotifyCancel` are minimaxon's, additions beyond maxon (the floor of the library's
+- **`__Builtins.processNotify`, `processNotifyEnded` and `processNotifyCancel` are minimaxon's, additions beyond maxon (the floor of the library's
   `ProcessHandle.notifyExit` and its `ExitWatch`'s `cancel`, as `timerNew` and `timerCancel` are a `Timer`'s).** `processNotify(handle,
   record)` arms the open process that the word names with the record of a posted message (`services.PostedMessage`), which the runtime
   queues on its service once, when the process has ended (at once where it had), as a timer's fire or a socket's readiness is queued,
   and gives the word of a watch that `processNotifyCancel(watch)` ends and frees; or `-1` where the word names no open process (or was
-  closed as the notify was armed) and `-2` where the host has no way to be told of the end of a process that runs (the answer `4` of
-  `processWait`, with its order: a process that has ended is posted at once on every host), with the record dropped (queued cancelled,
-  so its thunk drops what it holds) in both. Any number of notifies may be armed on a process, each with its own exit's entry of the
+  closed as the notify was armed), with the record left to the caller, and `-2` where the host has no way to be told of the end of a
+  process that runs (the answer `4` of `processWait`, with its order: a process that has ended is posted at once on every host), with
+  the record dropped (queued cancelled, so its thunk drops what it holds). `processNotifyEnded(record)` posts a record at once and
+  gives its watch: a `StreamingSubprocess` closes the word of its child once a wait has taken the child's status, and a notify of the
+  child after that, which `-1` answers, is posted by it, the child having ended. Any number of notifies may be armed on a process, each with its own exit's entry of the
   host, the one mechanism of `processWait` (`hostWatch`, `hostEnded`, the one truth of `processMarkEnded`): nothing is added to the
   event queue or the scheduler. **A notify has a green thread of the runtime**, parked on that entry through the same
   `waitOnEntry` that a wait uses (`notifyMain`, the helper that `startHelper` makes for a run's reads), where a timer or a socket has
@@ -1305,15 +1314,16 @@
   program ends its notifies with the cancel). The cost is one parked green thread (and its stack) for each armed notify, bounded by
   the processes a program watches, which a timer or a socket arm does not have. The watch is held by the
   library, the helper and the record (which gives its hold back as it starts), and its state is settled once, under its lock: **posted**
-  where the helper saw the end first, **dropped** where a cancel, the close of the word or the end of the service came first, and a
+  where the helper saw the end first, **dropped** where a cancel, the close of the word of a process that runs or the end of the
+  service came first, and a
   dropped arm's record is queued cancelled by the helper, never handled. A cancel before the end never posts, whatever the process does
   after it (it answers `1`). **The cancel is a timer's as the caller sees it**: it drops a message that has not been handled, one that
   is posted and queued and not yet started included (the record is marked cancelled, and its start drops it, as `timerCancel` drops a
   fire in flight), and answers `1`; only a message that has started (`notifyRecordStarts`, under the watch's lock, which orders it
   against the cancel) answers `0`, handled or dropped by the state of its service, and it is never taken back. `processNotifyCancel`
-  awaits the helper, which gives its green thread's record back, so a record is queued before the cancel returns. **`processClose` of the word drops the notifies armed on it** (the helper's entry is among the waits that the close
-  ends, and the close waits for the helper's hold of the record, as it does for a wait's) and the process runs on; the watch stays
-  until the library's `cancel`, which answers `1`. The end of the service takes an arm back as it takes a timer's and a socket's
+  awaits the helper, which gives its green thread's record back, so a record is queued before the cancel returns. **`processClose` of the word drops the notifies armed on a process that runs** (the helper's entry is among the waits that
+  the close ends, and the close waits for the helper's hold of the record, as it does for a wait's) and the process runs on; the watch
+  stays until the library's `cancel`, which answers `1`. A close after the process has ended posts them, as the end would have. The end of the service takes an arm back as it takes a timer's and a socket's
   (`disarmArmed`), the record dropped. The interpreter halts on the rows.
 - **`__Builtins.processSignal` and `processEndTree` are minimaxon's, additions beyond maxon** (`rt.os.processSignalOpen` and
   `rt.os.processEndTree`, `runtime/Process.maxon`; the floor of the library's `ProcessHandle.signal`, `kill` and `killTree`,
@@ -2259,7 +2269,11 @@
   kill), and `subprocessEndTree` does the same for a child whether or not a wait is parked on it, which sees the child's exit
   that the end makes (0, -3 for a tree still running after the bound, -1 for a word that names no live child and for an attached
   child whose wait has given its result, so after a collected wait it is -1); it and the deadline make one end of the tree, and
-  the second answers what the first left. `subprocessEndRunTree`, minimaxon's, an addition beyond maxon, is the same end made as
+  the second answers what the first left. A deadline that passes after the child's exit ends the tree in the same way, and where part
+  of the tree still runs after the bound the run answers `treeNotEnded` (cause a deadline) too, with the streams a process still
+  held and every byte read, not the child's status nor `outputHeld`: one verdict of a settled run (`runVerdict`) decides what a
+  collect, a streaming wait and `runChildFedAfterLine` answer, and it puts a survivor of the tree before a held pipe, since the
+  survivor may be what holds it. `subprocessEndRunTree`, minimaxon's, an addition beyond maxon, is the same end made as
   the end of the child's run: a collect of the child after it answers as a deadline's would (`timedOut`, or
   `treeNotEnded` where part of the tree still ran after the end), and every wait of a streaming child after it answers -6, or -7
   where part of the tree still ran, which the library reports as `timeout` and `treeNotEnded` with the time the wait took where a
@@ -2303,19 +2317,22 @@
   (it exits then). An end that finds a listed process gone by its open, or no longer the child of a member, lists again, since what
   that process started has gone to the nearest subreaper above it. The reaper reaps every child that is not the run's at once and pins the
   run's child with `waitid` and `WNOWAIT`, so that its id cannot be taken while it is signalled; it relays the child's id and exec
-  errno first, then its status and rusage, over one `SOCK_SEQPACKET` pair. Whether the run has read the child's status decides how
-  it is released. A run that has (the end of `Subprocess.run` and the other collecting runs, `StreamingSubprocess.release()` after
-  its `wait` or a poll that saw the end) shuts its end of the pair for writing; the reaper reaps the child, answers with a record
-  that says whether it has a child left, and exits at once where it has none, which the program waits for. So when the call that
-  lets go of a waited run returns, its child is reaped; if it left no descendant running, no process of the run remains. A run
-  released before (`release()` of a child that still runs) closes its end, and the reaper reaps the child when it ends. The
+  errno first, then its status and rusage, over one `SOCK_SEQPACKET` pair. The wait that takes the child's status (that of
+  `Subprocess.run` and the other collecting runs, `StreamingSubprocess.wait`, a poll that sees the end) asks the reaper to reap the
+  child, as Go's `Process.Wait` reaps it, by a record of its own on the pair; the reaper reaps it and answers with a record that says
+  whether it has a child left, and stays the subreaper of the run's tree, so that an end of the tree after the wait still reaches
+  every process of it. A run whose status was read is let go by a shutdown of its end of the pair for writing; the reaper answers
+  again whether it has a child left and exits at once where it has none, which the program waits for, so when the call that lets go
+  of a waited run returns, if the run left no descendant running, no process of it remains. A run released before (`release()` of a
+  child that still runs) closes its end, and the reaper reaps the child when it ends; a close that leaves the status unread on the
+  program's side reads as a reset of the pair, which is the release too. The
   run's child is a child of the reaper, not of the program: `getppid`, `/proc` and `ps` name the reaper (`maxon-reaper`, set by
   `PR_SET_NAME`), and a run costs one process more. The program is no
   subreaper for its runs, and its own waits are unchanged. The reaper exits once the run is released and has no child left, so a
   program that makes many runs keeps no process for a run whose tree is gone. A reaper ended from outside before it relayed the
   child's status makes the run's answer `statusLost`, deterministically (the order of the relay's records decides), and an end of
   such a run reaches only what descends from the child; one ended after it relayed the status leaves the run's answer as it was,
-  and the child is reaped by the next subreaper (or init), not by the release. The reaper is the same executable: the argument its start passes first is
+  and the child, where no wait had reaped it, is reaped by the next subreaper (or init). The reaper is the same executable: the argument its start passes first is
   reserved (a string that begins with the control byte 0x01; a program started with it and without both of the reaper's descriptors open
   exits with 127 and a message that names it), the launch needs `/proc` mounted, and a start whose reaper cannot be started fails
   as `spawnFailed` with a reason that names `/proc/self/exe` and the error number, never as a program not found. **On macOS the tree
@@ -2444,8 +2461,8 @@
   `WaitRefusal`, `ChildEnd`, `ChildRunReport` and `FedChildOutcome`, with maxon's names, behaviour and edge cases (next bullet
   for how the pump differs). A run's output is read to its end or to the run's deadline: the pump delivers every byte read and says
   `held` of a stream that a process other than the child still held at a deadline after the child's exit, which
-  `runChildFedAfterLine` answers as `FedChildOutcome.outputHeld`; a deadline before the exit, a `RunEnd`, a failed wait or an
-  exit taken elsewhere ignores a held stream. What ends a pump takes
+  `runChildFedAfterLine` answers as `FedChildOutcome.outputHeld`; a deadline before the exit, one after it whose end left part
+  of the tree running, a `RunEnd`, a failed wait or an exit taken elsewhere ignores a held stream. What ends a pump takes
   it `consumes` (`stop`, `release`, `drainAndRelease`, `concludeChild`), and a sink is a type parameter bound by `ChildLineSink`,
   since a `mutates` parameter
   of an interface type takes only an interface value.

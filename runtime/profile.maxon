@@ -436,10 +436,29 @@ function machHold(a0 Count, a1 Count) returns Count
 	#endif
 end 'machHold'
 
+#if os(macOS)
+	// machThreadState is thread_get_state of the thread a0, or thread_set_state where writing: both stop the thread and wait for it,
+	// interruptibly, so a signal to the calling thread (the monitor's preemption) ends the wait with KERN_ABORTED, Mach's EINTR, which
+	// leaves the thread as it was and is asked again (Go's os ignoringEINTR). thread_suspend is not asked again: it counts a suspension
+	// before its wait and answers KERN_SUCCESS whatever the wait's end.
+	function machThreadState(a0 Count, flavor Count, state Count, words Count, writing bool) returns Count
+		while true 'untilNotAborted'
+			var result as Count
+			if writing 'set'
+				result = machResult(__Raw.callImport4("thread_set_state", arg1: a0, arg2: flavor, arg3: state, arg4: words))
+			end 'set' else 'get'
+				result = machResult(__Raw.callImport4("thread_get_state", arg1: a0, arg2: flavor, arg3: state, arg4: words))
+			end 'get'
+			if result != macosKernAborted then return result
+		end 'untilNotAborted'
+		panic("a Mach call ended its retry")
+	end 'machThreadState'
+#endif
+
 // machThreadGetState is thread_get_state(a0 thread, a1 flavor, a2 state, a3 the address of its count of 32-bit words).
 function machThreadGetState(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 	#if os(macOS)
-		return machResult(__Raw.callImport4("thread_get_state", arg1: a0, arg2: a1, arg3: a2, arg4: a3))
+		return machThreadState(a0, flavor: a1, state: a2, words: a3, writing: false)
 	#else
 		panic("a Mach call was asked of a system that has none")
 	#endif
@@ -448,7 +467,7 @@ end 'machThreadGetState'
 // machThreadSetState is thread_set_state(a0 thread, a1 flavor, a2 state, a3 its count of 32-bit words).
 function machThreadSetState(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 	#if os(macOS)
-		return machResult(__Raw.callImport4("thread_set_state", arg1: a0, arg2: a1, arg3: a2, arg4: a3))
+		return machThreadState(a0, flavor: a1, state: a2, words: a3, writing: true)
 	#else
 		panic("a Mach call was asked of a system that has none")
 	#endif

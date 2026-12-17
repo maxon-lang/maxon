@@ -3,10 +3,9 @@
 // exit ends no read. The caller waits for the exit and then ends the run as its deadline (endAtDeadline), which the holder outlives;
 // there a read of the held stream throws an error that says the stream it reads is held (outputHeld), for that stream alone: the other
 // stream reads to its end. A child whose error goes onto its output has one stream, which is the output, and the error names it. A
-// child that nothing holds reads to its end with no end of its run. The child is the system's shell, which starts the holder in the
-// background (the shell's own start, so that the holder holds the pipes the shell hands it, each redirected to the null device where
-// the holder is to leave it) and then this program as the child in the foreground; the holder and the child are this program run
-// again. Once the reads are over, the holder is released through a file and has ended within a bound.
+// child that nothing holds reads to its end with no end of its run. The run's child starts the holder in the run's tree, holding
+// the stream it is to hold and none of the others, and then is this program as the child (starterExecutable); the holder and the
+// child are this program run again. Once the reads are over, the holder is released through a file and has ended within a bound.
 //
 // The error a read of a held stream throws is told by what its text says (it names the stream, and says it is held), since the
 // reader's own error type is the library's to choose.
@@ -19,6 +18,8 @@
 let ChildRole = "child"
 
 let HolderRole = "holder"
+
+let StarterRole = "starter"
 
 let ChildStdout = "out:one\n"
 
@@ -84,48 +85,58 @@ function child() returns ExitCode
 	return 0
 end 'child'
 
-// shellExecutable is the system's shell, which is the child of a run that has a holder.
-function shellExecutable() returns Executable
-	#if os(Windows)
-		return Executable.name("cmd.exe")
-	#else
+// starterExecutable is the child of a run that has a holder, which starts the holder in the run's tree and then this program as the
+// child. On macOS it is the system's shell, whose background job is of the group the run holds, which a detach would leave. Elsewhere
+// it is this program as the starter, which starts the holder through the library with exactly the streams it is to hold: a shell of
+// Windows hands a process it starts every pipe it holds.
+function starterExecutable(me FilePath) returns Executable
+	#if os(macOS)
 		return Executable.path(pathOf("/bin/sh"))
-	#endif
-end 'shellExecutable'
-
-// holderRedirects are the redirections of the holder's start that leave it the streams it is to hold and none of the others: its
-// input never.
-function holderRedirects(holding Holding) returns String
-	#if os(Windows)
-		let null = "nul"
 	#else
-		let null = "/dev/null"
+		return Executable.path(me.clone())
 	#endif
-	return match holding 'holding'
-		stdoutOnly gives "2>{null} <{null}"
-		stderrOnly gives ">{null} <{null}"
-	end 'holding'
-end 'holderRedirects'
+end 'starterExecutable'
 
-// shellArguments are the arguments of the shell that start this program as the holder, in the background, and then this program as
-// the child, in the foreground. The shell of Windows reads a script that is staged beside the marker, since cmd takes the text of a
-// command line as it stands and not as the library quotes a token.
-function shellArguments(me FilePath, redirects String, marker String) returns StringArray
-	#if os(Windows)
-		let script = "{marker}.cmd"
-		try File.writeText(pathOf(script), content: "@echo off\r\nstart \"\" /b \"{me.path}\" {HolderRole} \"{marker}\" {redirects}\r\n\"{me.path}\" {ChildRole} \"{marker}\"\r\n") otherwise panic("the script {script} cannot be written")
-		return ["/d".clone(), "/c".clone(), script.clone()]
-	#else
+function starterArguments(me FilePath, holding Holding, marker String) returns StringArray
+	#if os(macOS)
+		let redirects = match holding 'holding'
+			stdoutOnly gives "2>/dev/null </dev/null"
+			stderrOnly gives ">/dev/null </dev/null"
+		end 'holding'
 		return ["-c".clone(), "\"$0\" {HolderRole} \"$1\" {redirects} & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), marker.clone()]
+	#else
+		return [StarterRole.clone(), marker.clone(), streamName(heldStream(holding))]
 	#endif
-end 'shellArguments'
+end 'starterArguments'
+
+function holdingOf(word String) returns Holding
+	if word == streamName(StdioStream.stdout) then return Holding.stdoutOnly
+	if word == streamName(StdioStream.stderr) then return Holding.stderrOnly
+	panic("{word} names no holding")
+end 'holdingOf'
+
+// starter starts the holder, detached, with its input none and the run's pipe of the stream it is to hold, the other discarded, lets
+// it go while it runs, and then is the child.
+function starter(me FilePath, marker String, holding Holding) returns ExitCode
+	var configuration = Configuration.create(Executable.path(me.clone()), deadline: HolderLifeMs)
+	configuration.arguments = [HolderRole.clone(), marker.clone()]
+	configuration.standardInput = InputSource.none
+	configuration.standardOutput = OutputDestination.discard
+	configuration.standardError = OutputDestination.discard
+	match holding 'holding'
+		stdoutOnly then configuration.standardOutput = OutputDestination.inherit
+		stderrOnly then configuration.standardError = OutputDestination.inherit
+	end 'holding'
+	let started = try configuration.runDetached() otherwise (e) 'unstarted'
+		panic("the holder did not start: {e.displayReason()}")
+	end 'unstarted'
+	started.close()
+	return child()
+end 'starter'
 
 function removeStaged(marker String)
 	removeFile(idFile(marker))
 	removeFile(releaseFile(marker))
-	#if os(Windows)
-		removeFile(pathOf("{marker}.cmd"))
-	#endif
 end 'removeStaged'
 
 function shown(bytes String) returns String
@@ -227,11 +238,11 @@ function endedAtDeadline(mutates child StreamingSubprocess, held StdioStream) re
 	return "exited {code}, {streamName(held)} ended at the exit {endedAtExit}"
 end 'endedAtDeadline'
 
-// startedWithHolder starts the shell with the holder that holds the streams of holding, and this program as the child, and the error
+// startedWithHolder starts the starter with the holder that holds the streams of holding, and this program as the child, and the error
 // of the child onto its output where onto says so.
 function startedWithHolder(me FilePath, marker String, holding Holding, onto bool) returns StreamingSubprocess
 	let errors = StreamingErrorOutput.ontoOutput if onto else StreamingErrorOutput.pipe
-	return try StreamingSubprocess.spawnTraceable(shellExecutable(), arguments: shellArguments(me, redirects: holderRedirects(holding), marker: marker), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.pipe, standardError: errors) otherwise (e) 'unstarted'
+	return try StreamingSubprocess.spawnTraceable(starterExecutable(me), arguments: starterArguments(me, holding: holding, marker: marker), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.pipe, standardError: errors) otherwise (e) 'unstarted'
 		panic("the child did not start: {e.displayReason()}")
 	end 'unstarted'
 end 'startedWithHolder'
@@ -293,6 +304,7 @@ function main() returns ExitCode
 	let marker = (try CommandLine.args().get(2) otherwise "").clone()
 	if mode == ChildRole then return child()
 	if mode == HolderRole then return holder(marker)
+	if mode == StarterRole then return starter(me, marker: marker, holding: holdingOf(try CommandLine.args().get(3) otherwise ""))
 	print("{noHolderLine(me)}\n")
 	print("{heldLine(me, label: "stdout held", holding: Holding.stdoutOnly)}\n")
 	print("{heldLine(me, label: "stderr held", holding: Holding.stderrOnly)}\n")

@@ -128,6 +128,12 @@ function runStatusLost(wait Count) returns bool
 	return wordAt(wait, offset: waitLostKeyOffset) != noEntry and wordAt(wait, offset: waitReapedOffset) == 0
 end 'runStatusLost'
 
+// isReaped is whether a look at the child has taken its status, kept in the wait: on macOS it reaped the child, on Linux it read the
+// relay's STATUS, and on Windows it closed the child's handle (childExited).
+function isReaped(wait Count) returns bool
+	return __Raw.loadAcquire(wait, offset: waitReapedOffset) != 0
+end 'isReaped'
+
 // inputChunkBytes is the most of a run's input that one write offers the pipe of the child's standard input.
 let inputChunkBytes = 65536
 
@@ -162,8 +168,8 @@ end 'bitsSet'
 // child (its pid, or its process handle on Windows) for killChild, where the settle of the run at the child's exit stands
 // (settleRun), where the run's deadline came (deadlineEnd), what the child ended with (its wait status, or on Windows its
 // exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), where the end of the child's
-// tree stands (endClaim), whether part of it was still running after that, whether a POSIX child has been waited for (its status
-// kept), how many of
+// tree stands (endClaim), whether part of it was still running after that, whether a look at the child has taken its status
+// (isReaped), how many of
 // the processes of the tree that a Windows end of it (endTree) found were still running after its bound (on macOS, whether the end saw
 // a process outside the child's group still running then), the dump grace in milliseconds
 // (askedForDump, 0 for none), on Linux the pid of the run's reaper and the key of the entry of the child's own exit once the reaper ended before it
@@ -748,7 +754,8 @@ function freeStream(stream Count)
 end 'freeStream'
 
 // Where a run's deadline came (waitExpiredOffset): not yet; while the child ran, which the run answers as a timeout (or the tree's
-// survival); and after the child's exit, while an output stream had not ended, which the run answers as its output held.
+// survival); and after the child's exit, while an output stream had not ended, which the run answers as its output held (or the
+// tree's survival).
 let deadlineNotCome = 0 as Count
 
 let deadlineBeforeExit = 1 as Count
@@ -759,6 +766,40 @@ let deadlineAfterExit = 2 as Count
 function expiredBeforeExit(wait Count) returns bool
 	return wordAt(wait, offset: waitExpiredOffset) == deadlineBeforeExit
 end 'expiredBeforeExit'
+
+// What a run ended with (runVerdict): its child's exit; that exit with an output stream that a process held at a deadline after it;
+// that exit with its status lost; a deadline before the exit, which ended the tree; an end at a deadline, before or after the exit,
+// that left part of the tree running; and an end of the child's run (subprocessEndRunTree), which ended the tree or left part of it
+// running.
+let verdictExited = 0 as Count
+
+let verdictHeld = 1 as Count
+
+let verdictLost = 2 as Count
+
+let verdictTimedOut = 3 as Count
+
+let verdictTreeSurvived = 4 as Count
+
+let verdictRunEnded = 5 as Count
+
+let verdictRunEndSurvived = 6 as Count
+
+// runVerdict is the one answer of a run that every wait for it gives (subprocessWaitCollect, runChild, osRunCommandLine,
+// subprocessWaitExit), read once the wait has come back. A deadline after the exit whose end left part of the tree running answers
+// the tree's survival over the output it found held: a process that outlived the end is the failure the caller must act on, and the
+// held stream is one of its effects.
+function runVerdict(wait Count) returns Count
+	let survived = wordAt(wait, offset: waitSurvivedOffset) != 0
+	if expiredBeforeExit(wait) then return verdictTreeSurvived if survived else verdictTimedOut
+	let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
+	if runEnded == runEndedSurvived then return verdictRunEndSurvived
+	if runEnded == runEndedTree then return verdictRunEnded
+	if survived then return verdictTreeSurvived
+	if runStatusLost(wait) then return verdictLost
+	if heldStreams(wait) != 0 then return verdictHeld
+	return verdictExited
+end 'runVerdict'
 
 // startHelper makes the green thread that runs code with an argument, and readies it.
 function startHelper(code Count, argument Count) returns Count
@@ -845,12 +886,12 @@ function transportAwaited(wait Count)
 	if not exitEndMade(wait) then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftAwaited)
 end 'transportAwaited'
 
-// treeAwaited waits, as long as treeEndBoundMs, until no process of the child's tree runs (treeRuns, each system's), ending none,
-// and says whether it came to.
+// treeAwaited waits, as long as an end of a tree's bound (treeEndDeadline), until no process of the child's tree runs (treeRuns, each
+// system's), ending none, and says whether it came to.
 function treeAwaited(wait Count) returns bool
-	let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
+	let deadline = treeEndDeadline()
 	while treeRuns(wait) 'running'
-		if osClockMillis() >= bound then return false
+		if monotonicNanos() >= deadline then return false
 		sleepMs(treePollMs)
 	end 'running'
 	return true
@@ -923,8 +964,9 @@ function closeEnd(wait Count)
 end 'closeEnd'
 
 // lookHold makes the caller the one green thread that asks the system whether the child of a wait has exited (childExited), once no
-// other is, until it stores unset back. A POSIX look takes what it finds, the relay's STATUS or the child's reap: a second look made
-// at once would find nothing, and park for an exit that the first took.
+// other is, until it stores unset back. A look takes what it finds, the relay's STATUS, the child's reap or, on Windows, the child's
+// handle, which it closes: a second look made at once would find nothing, and park for an exit that the first took, or ask a handle
+// that is closed.
 function lookHold(wait Count)
 	while __Raw.compareExchange(wait, offset: waitLookOffset, expected: unset, desired: set) != unset 'held'
 		greenYield()
@@ -1048,16 +1090,12 @@ function childSettled(wait Count) returns bool
 	return true
 end 'childSettled'
 
-// exitSeenSettled is childSettled that leaves the child unreaped, so that its pid stays its own until a wait for it or its release
-// reaps it: only macOS reaps a child to learn that it has exited (childExitSeen).
+// exitSeenSettled is childSettled that takes nothing of the child (childExitSeen): its status stays for a wait for it or a poll to take,
+// which reaps it (childExited), and its pid stays its own until then or its release.
 function exitSeenSettled(wait Count) returns bool
-	#if os(macOS)
-		if not childExitSeen(wait, child: wordAt(wait, offset: waitChildOffset)) then return false
-		settleRun(wait)
-		return true
-	#else
-		return childSettled(wait)
-	#endif
+	if not childExitSeen(wait, child: wordAt(wait, offset: waitChildOffset)) then return false
+	settleRun(wait)
+	return true
 end 'exitSeenSettled'
 
 // settleRun is what a run does once, at its child's exit, made by the first green thread that sees the exit and waited for by every
@@ -1390,14 +1428,14 @@ function inputReleased(input Count)
 end 'inputReleased'
 
 // awaitChild serves a run whose child has started, until the child has exited, the run is settled (settleRun) and both its output
-// streams have ended, or until the run's deadline, which ends it (deadlineEnd). It says whether the deadline came before the child's
-// exit, and the wait says whether part of the tree was still running after the end (waitSurvivedOffset); a deadline after the exit
+// streams have ended, or until the run's deadline, which ends it (deadlineEnd): the wait says then where the deadline came
+// and whether part of the tree was still running after the end (waitSurvivedOffset), which runVerdict reads; a deadline after the exit
 // leaves each stream that a process still held then held. The caller has put in the run's wait the child, the entry of its exit, the
 // entries of the ends of its pipes that the run uses, and the bytes and the length of the input that is written. The run's own green
 // thread parks until the green threads that read, write and wait have finished: one for each pipe the run has, so that a stream that
 // is not collected has none; the ends and the exit's entry are closed and given back by then, and the streams' texts are the
 // caller's to store or free; the exit's entry is the run's until it is let go (finishRun).
-function awaitChild(wait Count, deadlineMs Count) returns bool
+function awaitChild(wait Count, deadlineMs Count)
 	let outputRecord = fieldAt(wait, offset: waitOutputOffset)
 	let errorRecord = fieldAt(wait, offset: waitErrorOffset)
 	let inputRecord = fieldAt(wait, offset: waitInputOffset)
@@ -1426,7 +1464,6 @@ function awaitChild(wait Count, deadlineMs Count) returns bool
 	if inputWriter != noGreen then _ = greenAwait(inputWriter)
 	storeEntryKey(wait, offset: waitProgressKeyOffset, entry: noEntry)
 	eventUserFree(progress)
-	return expiredBeforeExit(wait)
 end 'awaitChild'
 
 // deadlineEnd is what a run's deadline does, once: it says in the wait whether the child had exited by then, ends the child's tree
@@ -1492,22 +1529,25 @@ function runChild(executable String, arguments Count, directory String, hasInput
 		return 0
 	end 'failed'
 	let wait = waitOf(run)
-	if expiredBeforeExit(wait) 'late'
-		runFailed(run, errorAddress: errorAddress, errorCase: treeNotEnded if wordAt(wait, offset: waitSurvivedOffset) != 0 else timedOut)
-		return 0
-	end 'late'
-	if runStatusLost(wait) 'lost'
-		runFailed(run, errorAddress: errorAddress, errorCase: statusLost)
-		return 0
-	end 'lost'
-	if heldStreams(wait) != 0 'held'
-		runFailed(run, errorAddress: errorAddress, errorCase: outputHeld)
-		return 0
-	end 'held'
-	storeStream(stdout, stream: fieldAt(wait, offset: waitOutputOffset))
-	storeStream(stderr, stream: fieldAt(wait, offset: waitErrorOffset))
-	return runExitCode(run, errorAddress: errorAddress)
+	let verdict = runVerdict(wait)
+	if verdict == verdictExited 'exited'
+		storeStream(stdout, stream: fieldAt(wait, offset: waitOutputOffset))
+		storeStream(stderr, stream: fieldAt(wait, offset: waitErrorOffset))
+		return runExitCode(run, errorAddress: errorAddress)
+	end 'exited'
+	runFailed(run, errorAddress: errorAddress, errorCase: runFailureOf(verdict))
+	return 0
 end 'runChild'
+
+// runFailureOf is the case of SubprocessError of a run that runChild waited for whose verdict is not its exit. Its run has no handle,
+// so nothing ends it but its deadline.
+function runFailureOf(verdict Count) returns Count
+	if verdict == verdictTimedOut then return timedOut
+	if verdict == verdictTreeSurvived then return treeNotEnded
+	if verdict == verdictLost then return statusLost
+	if verdict == verdictHeld then return outputHeld
+	panic("a run with no handle answered the end of its run, or its exit as a failure")
+end 'runFailureOf'
 
 // runFailed fails a run that runChild waited for with a case of SubprocessError, its streams' texts and the run freed.
 function runFailed(run Count, errorAddress Count, errorCase Count)
@@ -1544,7 +1584,7 @@ function runRequest(request Count, blob Count, run Count, deadlineMs Count) retu
 		freeUncounted(run)
 		return failure
 	end 'failed'
-	_ = awaitChild(waitOf(run), deadlineMs: deadlineMs)
+	awaitChild(waitOf(run), deadlineMs: deadlineMs)
 	finishRun(run)
 	return 0
 end 'runRequest'
@@ -1658,12 +1698,12 @@ function osRunCommandLine(line String, errorAddress Count) returns Count
 	end 'failed'
 	// The streams are this process's, so they hold no text: their rooms go as an expired run's do.
 	freeStreams(run)
-	if expiredBeforeExit(waitOf(run)) or runStatusLost(waitOf(run)) 'lost'
-		freeUncounted(run)
-		failWith(errorAddress, errorCase: runProcessStatusLost)
-		return 0
-	end 'lost'
-	return runExitCode(run, errorAddress: errorAddress)
+	let verdict = runVerdict(waitOf(run))
+	if verdict == verdictExited then return runExitCode(run, errorAddress: errorAddress)
+	if verdict != verdictLost then panic("a command line's run, which has no deadline, no handle and no pipe, answered other than its exit")
+	freeUncounted(run)
+	failWith(errorAddress, errorCase: runProcessStatusLost)
+	return 0
 end 'osRunCommandLine'
 
 #if os(Windows)
@@ -1976,10 +2016,24 @@ end 'osRunCommandLine'
 	// The answer of WaitForSingleObject for a handle that is signalled.
 	let waitObjectSignalled = 0
 
-	// endedNow is whether the child of a wait has ended, which its handle says, a look that never blocks.
+	// endedNow is whether the child of a wait has ended: its status taken (childExited), or its handle signalled, a look that never
+	// blocks, made under the look at the child (lookHold), since the look that takes the status closes the handle.
 	function endedNow(wait Count) returns bool
-		return dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(wait, offset: waitChildOffset), arg2: 0)) == waitObjectSignalled
+		if isReaped(wait) then return true
+		lookHold(wait)
+		let ended = isReaped(wait) or handleSignalled(wordAt(wait, offset: waitChildOffset))
+		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
+		return ended
 	end 'endedNow'
+
+	// childExitSeen is endedNow, which takes nothing of the child: a streaming child's exit watcher settles its run here.
+	function childExitSeen(wait Count, child Count) returns bool
+		return endedNow(wait)
+	end 'childExitSeen'
+
+	function handleSignalled(handle Count) returns bool
+		return dword(__Raw.callImport2("WaitForSingleObject", arg1: handle, arg2: 0)) == waitObjectSignalled
+	end 'handleSignalled'
 
 	// GetProcessTimes writes four FILETIMEs, a word of 100 ns ticks each, which noteChildUsage gives one block of: the process's
 	// creation and exit times, which it does not use, and then its kernel (system) and user times.
@@ -1997,8 +2051,8 @@ end 'osRunCommandLine'
 	end 'noteUsageTicks'
 
 	// noteChildUsage keeps what Windows says of the exited process of a handle in a usage: its peak working set and its CPU times,
-	// each where the call that gives it did. The handle is open until the run is finished, which is when the process's figures are
-	// still to be had.
+	// each where the call that gives it did. The look that takes the child's status notes it before it closes the handle, after which
+	// the process's figures are not to be had.
 	function noteChildUsage(usage Count, child Count)
 		let times = allocUncounted(processTimesBytes)
 		if readProcessTimes(child, times: times) then noteUsageTicks(usage, userTicks: __Raw.loadWord(times, offset: processTimesUserOffset), systemTicks: __Raw.loadWord(times, offset: processTimesKernelOffset))
@@ -2024,18 +2078,35 @@ end 'osRunCommandLine'
 		return dword(__Raw.callImport3("K32GetProcessMemoryInfo", arg1: process, arg2: counters, arg3: windowsProcessMemoryCountersBytes)) != 0
 	end 'readMemoryCounters'
 
-	// childExited is whether the child has exited, which its handle says (endedNow), and keeps its exit code in the wait then.
+	// childExited is whether the child has exited, which its handle says, and once it has, keeps its exit code and usage in the wait
+	// and closes the handle: the look that takes the child's status for a wait or a poll lets go of the process, as a POSIX one reaps
+	// it, so that once the wait has returned the run pins no id. This is Go's Process.Wait, whose wait releases the process's handle
+	// (Process.Release, closeHandle) once it has its status. Nothing reads the handle after: every look asks isReaped first.
 	function childExited(wait Count, child Count) returns bool
-		if not endedNow(wait) then return false
+		if isReaped(wait) then return true
 		lookHold(wait)
+		let exited = isReaped(wait) or statusTaken(wait, child: child)
+		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
+		return exited
+	end 'childExited'
+
+	// statusTaken is childExited under the look at the child (lookHold), where no look has taken the status yet.
+	function statusTaken(wait Count, child Count) returns bool
+		if not handleSignalled(child) then return false
 		var exitCode = 0 as Count
 		_ = __Raw.callImport2("GetExitCodeProcess", arg1: child, arg2: __Raw.addressOf(exitCode))
 		__Raw.storeWord(wait, offset: waitStatusOffset, value: exitCode)
 		let usage = fieldAt(wait, offset: waitUsageOffset)
 		if wordAt(usage, offset: usageKnownOffset) == 0 then noteChildUsage(usage, child: child)
-		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
+		closeHandle(child)
+		__Raw.storeRelease(wait, offset: waitReapedOffset, value: set)
 		return true
-	end 'childExited'
+	end 'statusTaken'
+
+	// childLetGo closes the child's process handle where no look took its status, which closed it then (childExited).
+	function childLetGo(wait Count)
+		if not isReaped(wait) then closeHandle(wordAt(wait, offset: waitChildOffset))
+	end 'childLetGo'
 
 	// abandonChild ends a child that is created and not yet running and undoes its start: it closes the child's handles and the
 	// ends of the pipes that the run uses.
@@ -2046,19 +2117,19 @@ end 'osRunCommandLine'
 		closeOurEnds(wait)
 	end 'abandonChild'
 
-	// renounceRun gives up a child that no wait has taken, as maxon's release does: its exit's entry, its process handle and the ends
-	// of its pipes are closed, and the child is left running, with the tree it started.
+	// renounceRun gives up a child that no wait has taken, as maxon's release does: its exit's entry, its process handle (childLetGo)
+	// and the ends of its pipes are closed, and the child is left running, with the tree it started.
 	function renounceRun(run Count)
 		let wait = waitOf(run)
 		eventProcessFree(entryOfWord(wait, offset: waitProcessKeyOffset))
-		closeHandle(wordAt(wait, offset: waitChildOffset))
+		childLetGo(wait)
 		closeOurEnds(wait)
 	end 'renounceRun'
 
-	// finishRun gives back the entry of the child's exit and closes its process handle, once its wait has ended.
+	// finishRun gives back the entry of the child's exit and closes its process handle (childLetGo), once its wait has ended.
 	function finishRun(run Count)
 		eventProcessFree(entryOfWord(waitOf(run), offset: waitProcessKeyOffset))
-		closeHandle(wordAt(waitOf(run), offset: waitChildOffset))
+		childLetGo(waitOf(run))
 	end 'finishRun'
 
 	// exitCodeOf is the exit code that a child's status says: on Windows the status is the exit code.
@@ -2848,11 +2919,6 @@ end 'osRunCommandLine'
 			if not interrupted(result) then return
 		end 'wait'
 	end 'orphanWaited'
-
-	// isReaped is whether the child has been waited for already, its wait status kept in the wait.
-	function isReaped(wait Count) returns bool
-		return __Raw.loadAcquire(wait, offset: waitReapedOffset) != 0
-	end 'isReaped'
 
 	// recordLook is the one place a look at the child (lookHold) records what it took from the system, a word of the wait (the child
 	// reaped, waitReapedOffset, which a second wait for it would fail at; its status lost, waitLostKeyOffset), and wakes

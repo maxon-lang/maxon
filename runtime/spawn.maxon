@@ -873,7 +873,8 @@ end 'subprocessGetPid'
 // of the child and its output. A deadline that passed while the child ran is timedOut, or treeNotEnded, with ERROR_GEN_FAILURE
 // recorded, when part of the tree was still running after the kill; the code is the child's own, which is the kill's for a child that
 // it ended. A deadline that passed after the child's exit gives the child's own status and the streams that a process other than it
-// still held then (resultHeldOffset). A word that names no child that no wait has taken is -1, with ERROR_INVALID_HANDLE recorded.
+// still held then (resultHeldOffset), and treeNotEnded with those streams where its end left part of the tree running (runVerdict). A
+// word that names no child that no wait has taken is -1, with ERROR_INVALID_HANDLE recorded.
 function subprocessWaitCollect(handle Count, ms Count) returns Count
 	let child = childHold(handle)
 	if child == 0 'none'
@@ -887,30 +888,32 @@ function subprocessWaitCollect(handle Count, ms Count) returns Count
 	end 'refused'
 	let run = wordAt(child, offset: childRunOffset)
 	let wait = waitOf(run)
-	let expired = awaitChild(wait, deadlineMs: ms)
+	awaitChild(wait, deadlineMs: ms)
 	closeEnd(wait)
 	finishRun(run)
 	let status = wordAt(wait, offset: waitStatusOffset)
 	let result = alloc(resultBytes)
 	__Raw.storeWord(result, offset: resultKindOffset, value: resultKind)
 	__Raw.storeWord(result, offset: resultUsersOffset, value: 1)
-	let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
-	if expired or runEnded != unset 'late'
-		var lateKind = resultTimedOut
-		if wordAt(wait, offset: waitSurvivedOffset) != 0 or runEnded == runEndedSurvived 'survived'
-			treeSurvivedFailure()
-			lateKind = resultTreeNotEnded
-		end 'survived'
-		__Raw.storeWord(result, offset: resultStatusKindOffset, value: lateKind)
+	let verdict = runVerdict(wait)
+	if verdict == verdictTimedOut or verdict == verdictRunEnded 'late'
+		__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTimedOut)
 		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
-	end 'late' else if runStatusLost(wait) 'lost'
+	end 'late' else if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
+		treeSurvivedFailure()
+		__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTreeNotEnded)
+		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
+		__Raw.storeWord(result, offset: resultHeldOffset, value: heldStreams(wait))
+	end 'survived' else if verdict == verdictLost 'lost'
 		__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultReapedElsewhere)
 		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: 0)
-	end 'lost' else 'ended'
+	end 'lost' else if verdict == verdictExited or verdict == verdictHeld 'ended'
 		__Raw.storeWord(result, offset: resultStatusKindOffset, value: statusKindOf(status))
 		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: statusCodeOf(status))
 		__Raw.storeWord(result, offset: resultHeldOffset, value: heldStreams(wait))
-	end 'ended'
+	end 'ended' else 'unknown'
+		panic("a run's verdict is none that a collect answers")
+	end 'unknown'
 	let started = wordAt(wait, offset: waitStartedOffset)
 	__Raw.storeWord(result, offset: resultDurationOffset, value: __Raw.wrappingSub(osClockNanos(), right: started) / nanosPerMilli)
 	__Raw.storeWord(result, offset: resultRawStatusOffset, value: status)
