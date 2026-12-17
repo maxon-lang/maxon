@@ -5935,7 +5935,8 @@ and closes, and a peer's close_notify is the end of the connection.
 ### Requests
 
 A request line is `METHOD target HTTP/x.y`. An unknown method is 501, a version other than 1 is 505, and an expectation other
-than `100-continue` is 417; `Expect: 100-continue` is answered `100 Continue` before the body is read. The target is handed to
+than `100-continue` is 417; `Expect: 100-continue` is answered `100 Continue` once the server would wait for the body, and not
+where any of it came with the head, however the reads split what came. The target is handed to
 the handler as it was sent, in `exchange.request.target()`; an absolute-form target and the `Host` are each handed as sent.
 Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
 

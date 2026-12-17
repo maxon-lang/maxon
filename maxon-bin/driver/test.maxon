@@ -1299,9 +1299,13 @@ function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashP
 		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, workingDirectory: inheritedDirectory, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
 		var atSeed = ""
 		if out.behaviours > 0 then atSeed = " under the schedule of seed {schedule}"
-		let code = interp.exitStatus(out.exitCode)
+		var code = interp.exitStatus(out.exitCode)
 		if out.violations.count() > 0 'violated'
-			return TestResult.failed("the interpreter found a violation of the memory model{atSeed}:\n{out.violations.joined(separator: newlineText)}")
+			// A program that expects the leak exit is held to a report of leaks alone, as its sanitized run is (SanitizedHold).
+			if not out.leaksAlone or expect.exit != backend.leakExitCode 'other'
+				return TestResult.failed("the interpreter found a violation of the memory model{atSeed}:\n{out.violations.joined(separator: newlineText)}")
+			end 'other'
+			code = backend.leakExitCode
 		end 'violated'
 		if out.timedOut then return interpretedTimeout(atSeed)
 		if out.unmodelled 'unmodelled'

@@ -7,10 +7,11 @@
 // its last fire, queued and not started; a cancel, a reset or an arm anew drops that fire, as Go 1.23's Stop and Reset do.
 // The armed timers are on a list in the order they were armed, as the runtime's heap holds them, swept lazily: a cancel or a
 // disarm leaves its timer dead where it is, and the sweep that a due timer brings on takes it off (Go's zombies). A socket's
-// readiness is no source here: the interpreter has no sockets (socket.maxon).
+// readiness on the loopback (socket.maxon) queues the record armed on it as a timer's fire does.
 
 // The bits of a posted record's mark: made by `h.post(m)`, cancelled (its start drops what it holds), armed on a timer (whose
-// row the record names), and listed on its service's arms, which the service's end takes back.
+// row the record names), listed on its service's arms, which the service's end takes back, and armed on a socket (which the
+// record names).
 let postedMadeBit = 1 as Count
 
 let postedCancelledBit = 2 as Count
@@ -19,20 +20,23 @@ let postedOnTimerBit = 4 as Count
 
 let postedListedBit = 8 as Count
 
+let postedOnSocketBit = 16 as Count
+
 // The words rt.service.postedStart answers: run the message, or drop what it holds.
 let postedRunWord = 0 as ir.Word
 
 let postedDroppedWord = 1 as ir.Word
 
 // PostedRecords are the posted records' columns by the id of their behaviour, rows for the other behaviours being 0: the
-// mark, the service it posts to, and the timer it was armed on.
+// mark, the service it posts to, and the timer and the socket it was armed on.
 type PostedRecords
 	var marks as project.CountList
 	var services as project.CountList
 	var timers as project.CountList
+	var sockets as project.CountList
 
 	static function new() returns PostedRecords
-		return PostedRecords{marks: project.CountList.create(0), services: project.CountList.create(0), timers: project.CountList.create(0)}
+		return PostedRecords{marks: project.CountList.create(0), services: project.CountList.create(0), timers: project.CountList.create(0), sockets: project.CountList.create(0)}
 	end 'new'
 
 	// made gives behaviour b its row, a posted record to service.
@@ -41,6 +45,7 @@ type PostedRecords
 			marks.push(0)
 			services.push(0)
 			timers.push(0)
+			sockets.push(0)
 		end 'grow'
 		marks.set(b, value: postedMadeBit)
 		try services.set(b, value: svc) otherwise panic("interp: a posted record past its rows")
@@ -80,6 +85,14 @@ type PostedRecords
 	function setTimer(mutates self, b Count, timer Count)
 		try timers.set(b, value: timer) otherwise panic("interp: no posted record {b}")
 	end 'setTimer'
+
+	function socket(b Count) returns Count
+		return try sockets.get(b) otherwise panic("interp: no posted record {b}")
+	end 'socket'
+
+	function setSocket(mutates self, b Count, s Count)
+		try sockets.set(b, value: s) otherwise panic("interp: no posted record {b}")
+	end 'setSocket'
 end 'PostedRecords'
 
 // PostedWatches are the watches of a stop that post a message (`h.notifyStopped(w.post(m))`), in the order they were made:
@@ -294,8 +307,8 @@ end 'entryServicePostedCancel'
 
 // entryServicePostedStart is what a posted record's behaviour calls as it starts: no place of the gate is given back, the
 // service is the one the thread runs a message of, the shedding horizon is cleared where it is this record (horizon is the
-// horizon's word plus 1, or 0), the record is off its service's arms and its timer no longer names it as in flight, and it
-// runs unless it was cancelled, its service was stopped at once or has ended, or the state is gone.
+// horizon's word plus 1, or 0), the record is off its service's arms and its timer or its socket no longer names it, and it
+// runs unless it was cancelled, its socket was closed, its service was stopped at once or has ended, or the state is gone.
 function entryServicePostedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = stateService(vm, f: f, x: x, what: "rt.service.postedStart")
 	let b = try startMessage(vm, svc: svc, posted: true)
@@ -311,8 +324,13 @@ function entryServicePostedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) thr
 		let t = vm.posted.timer(b)
 		if vm.timers.inFlight(t) == b then vm.timers.setInFlight(t, record: 0)
 	end 'timer'
+	var socketClosed = false
+	if vm.posted.has(b, bit: postedOnSocketBit) 'socket'
+		vm.posted.clear(b, bit: postedOnSocketBit)
+		socketClosed = socketRecordStarts(vm, record: b)
+	end 'socket'
 	let held = vm.h.refOf(vm.address(ir.callRuntimeArg(f, x: x, i: 0))) != 0
-	if ends or not held or vm.posted.has(b, bit: postedCancelledBit) 'dropped'
+	if ends or not held or socketClosed or vm.posted.has(b, bit: postedCancelledBit) 'dropped'
 		giveNum(vm, x: x, n: postedDroppedWord)
 		return
 	end 'dropped'
@@ -371,8 +389,9 @@ function givePostedWatches(mutates vm Vm, svc Count)
 end 'givePostedWatches'
 
 // disarmArmed is what the end of a service does to the posted records listed on it: each is taken off, and one that its timer
-// is still armed with is queued cancelled, the timer left dead, so no timer posts to a service that has ended. A record
-// that its timer fired or dropped already is queued and runs, or drops what it holds, as it starts. It is done once.
+// or its socket is still armed with is queued cancelled, the timer left dead and the socket's arm taken back, so nothing
+// posts to a service that has ended. A record that its timer fired or dropped already, or its socket's edge queued, is queued
+// and runs, or drops what it holds, as it starts. It is done once.
 function disarmArmed(mutates vm Vm, svc Count)
 	let at = try vm.h.oData.get(svc) otherwise panic("interp: a service past the heap")
 	if not armsEnd(vm.h.sharedAt(at)) then return
@@ -383,7 +402,9 @@ function disarmArmed(mutates vm Vm, svc Count)
 		if vm.posted.has(b, bit: postedOnTimerBit) and vm.timers.armed(vm.posted.timer(b)) == b 'armed'
 			vm.timers.disarm(vm.posted.timer(b))
 			dropped.push(b)
-		end 'armed'
+		end 'armed' else if vm.posted.has(b, bit: postedOnSocketBit) and socketRecordEnded(vm, record: b) 'socket'
+			dropped.push(b)
+		end 'socket'
 	end 'records'
 	for b in dropped 'dropped'
 		postedDrop(vm, record: b)

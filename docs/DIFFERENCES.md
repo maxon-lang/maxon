@@ -2554,7 +2554,8 @@
   service (the step's decisions 2 and 3), until its socket is closed or the service it would tell has ended: a close takes the arm back, its message never handled (a record its event queued already finds the socket closed
   as it starts, the socket kept until then), the end of a service takes back each arm of its armed list
   (`serviceArmedOffset`, one word a service), and a call that waits in an armed mode, `readSome`, `send` or `accept`, takes
-  the arm back first (decision 5). A posted message takes no place in the gate (decision 6). The interpreter has no sockets.
+  the arm back first (decision 5). A posted message takes no place in the gate (decision 6). The interpreter runs sockets on a loopback of its own and posts
+  their readiness as the runtime does (`maxon-bin/interp/socket.maxon`).
   **A connection probes an idle peer, as Go's does** (`runtime/socket.maxon`, connectedOptions): a connected or an accepted
   socket has keepalive on, its first probe after 15 s idle, then every 15 s, the connection ended after 9 unanswered (Go's
   defaultTCPKeepAlive* of net/dial.go). `client.setKeepAlivePeriod(milliseconds)` (`stdlib/net/net/TcpClient.maxon`, a
@@ -2717,8 +2718,8 @@
   answered as soon as its bytes have come, are each a 400, and so are a transfer coding other than one chunked (another
   coding before or after it, chunked twice) and chunked in HTTP/1.0 (RFC 9112 §6.1); an unknown method is a 501, a version
   other than 1 a 505, an expectation other than 100-continue a 417, a head past its caps
-  a 431 and a body past its cap a 413, answered from the head. `Expect: 100-continue` is answered `100 Continue` before the body
-  is read, and the answer to a HEAD carries its head alone. A connection is kept alive after an answer (RFC 9112 §9.3), idle
+  a 431 and a body past its cap a 413, answered from the head. `Expect: 100-continue` is answered `100 Continue` once a read of the body
+  would wait with none of it come, and the answer to a HEAD carries its head alone. A connection is kept alive after an answer (RFC 9112 §9.3), idle
   under `ServerConfig.idleTimeoutMs`, whose next request's head deadline runs from its first byte, and is armed only where
   the head has not come whole in the message that read that byte: a request read whole moves no timer but the idle wait's.
   It keeps the buffer its

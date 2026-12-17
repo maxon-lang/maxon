@@ -10,6 +10,7 @@ function addFunction(mutates prog Program, mutates paths CountLists, p ast.Proje
 	try prog.fnPlacesResult.set(fi, value: ir.resultWords(ast.TypeSlot.none(), reads: p.types, b: p.builtins, f: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl)) > 0) otherwise panic("Program.fnPlacesResult: an index past the end")
 	try prog.fnCaptureOwned.set(fi, value: f.captureOwned.clone()) otherwise panic("Program.fnCaptureOwned: an index past the end")
 	try prog.fnHolder.set(fi, value: holderBodyOf(p, f: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl))) otherwise panic("Program.fnHolder: an index past the end")
+	try prog.fnHook.set(fi, value: ast.isPolicyHook(p, f: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl))) otherwise panic("Program.fnHook: an index past the end")
 	paths.push(path.clone())
 	for b in 0 upto f.bodies.count() 'bodies'
 		var child = path.clone()
@@ -142,6 +143,9 @@ export type Outcome
 	// uncheckedAccess is whether a violation is an access that was lowered with no check, because the checker proved its
 	// index in range or because no slot of its array is empty, and that the check would have failed.
 	export var uncheckedAccess as bool
+	// leaksAlone is whether there are violations and every one is a leak, which an executable that counts its allocations
+	// reports by the leak exit instead.
+	export var leaksAlone as bool
 	// violations are the reports of the rules the program broke, one to each.
 	export var violations as ast.StringList
 	// frees is every value freed, in the order it was freed: a string by its text, anything else by its kind. Only a run that
@@ -154,16 +158,28 @@ export type Outcome
 	export var turns as Count
 	export var visits as Count
 	export var queueMoves as Count
+	// hookNames are the symbols of the admits and sheds of overload policies that ran, and hookRuns how often each did: where the
+	// policy of a kind is asked and where its shed is due, which a run finds only while a service is behind.
+	export var hookNames as ast.StringList
+	export var hookRuns as project.CountList
 	// oracleFailures are what the oracles of backpressure found (oracles.maxon), which run makes an internal error.
 	export var oracleFailures as ast.StringList
 
-	static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, uncheckedAccess: false, violations: ast.StringList.create(0), frees: ast.StringList.create(0), behaviours: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, oracleFailures: ast.StringList.create(0)}
+	export static function new() returns Outcome
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, uncheckedAccess: false, leaksAlone: false, violations: ast.StringList.create(0), frees: ast.StringList.create(0), behaviours: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: ast.StringList.create(0)}
 	end 'new'
 
 	function freeAt(at Count) returns borrowed String
 		return try frees.get(at) otherwise panic("Outcome.frees: an index past the end")
 	end 'freeAt'
+
+	// runsOfHook is how often the hook of a symbol ran.
+	export function runsOfHook(symbol String) returns Count
+		for i in 0 upto hookNames.count() 'hooks'
+			if hookNames.get(i) == symbol then return try hookRuns.get(i) otherwise panic("Outcome.hookRuns: an index past the hook names")
+		end 'hooks'
+		return 0
+	end 'runsOfHook'
 end 'Outcome'
 
 // liveAtMainEnd is the end of a run whose main returned while what it started still had to run: queued messages, threads that
@@ -301,6 +317,8 @@ function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.Func
 	out.turns = job.m.vm.turns
 	out.visits = job.m.vm.visits
 	out.queueMoves = job.m.vm.queueMoves
+	out.hookNames = job.m.vm.hookNames.clone()
+	out.hookRuns = job.m.vm.hookRuns.clone()
 	out.behaviours = job.m.vm.scheduled
 	if job.m.vm.fatal == fatalNone 'finished'
 		out.exitCode = job.m.vm.mainExit
@@ -321,9 +339,11 @@ function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.Func
 		out.exitCode = job.m.vm.exitCode
 		out.deadlocked = true
 	end 'deadlocked'
+	out.leaksAlone = job.m.vm.violations.count() > 0
 	for violation in job.m.vm.violations 'violations'
 		out.violations.push(violationText(p, modules: modules, paths: paths, vm: job.m.vm, v: violation))
 		if violation.kind == provenAccess or violation.kind == emptySlotRead then out.uncheckedAccess = true
+		if violation.kind != leak then out.leaksAlone = false
 	end 'violations'
 	out.oracleFailures = job.m.vm.oracleFailures.clone()
 	if wantFrees 'frees'

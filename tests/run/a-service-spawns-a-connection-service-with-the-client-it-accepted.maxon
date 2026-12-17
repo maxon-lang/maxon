@@ -1,9 +1,22 @@
 // The shape of the library's acceptor: an accepted TcpClient has a destructor, and the acceptor gives it to the factory of a
 // connection service, which keeps it in its state and closes it in its finish. Here the front service accepts in a message,
 // spawns the connection with the client, and the connection greets its peer.
-// native-only
 //> the peer read: hello
 export typealias Amount = int(0 to 1000000)
+
+let Greeting = "hello"
+
+// readGreeting reads until the greeting's bytes have come or the peer's sending ends: a read gives what has come, which may be
+// fewer bytes than a send sent.
+function readGreeting(mutates peer TcpClient) returns ByteArray
+	var got = ByteArray.create(0)
+	while got.count() < Greeting.byteLength() 'reads'
+		let piece = try peer.readSome(16) otherwise panic("a read that waits")
+		if piece.isEmpty() then break 'reads'
+		got.append(piece)
+	end 'reads'
+	return got
+end 'readGreeting'
 
 service Conn implements Ends
 	var client as TcpClient
@@ -13,7 +26,7 @@ service Conn implements Ends
 	end 'create'
 
 	export function greet(mutates self)
-		_ = try self.client.send("hello") otherwise 0
+		_ = try self.client.send(Greeting) otherwise 0
 	end 'greet'
 
 	function finish(consumes self)
@@ -50,7 +63,7 @@ function main() returns ExitCode
 		return 2
 	end 'connect'
 	try front.admit() otherwise panic("a send to a service that runs")
-	let got = try peer.readSome(16) otherwise panic("a read that waits")
+	let got = readGreeting(peer)
 	print("the peer read: {String.from(got)}\n")
 	try peer.close() otherwise ignore
 	let stopped = front.stopped()

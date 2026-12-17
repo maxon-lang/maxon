@@ -92,6 +92,9 @@ service Conn implements services.Ends
 	// Whether the request being read began in this message and its head deadline is not armed yet: it is armed only where the
 	// head is not whole in what has come, so a request read whole in the message its first byte came in moves no timer.
 	var headDue as bool
+	// Whether the request being read asked to be told to send its body (Expect: 100-continue) and nothing of the body has
+	// come: it is told once a read would wait, so a body that came with its head is never told, however the reads split it.
+	var continueDue as bool
 	// What each request's head is read into, so that their room is made once a connection.
 	var headFields as HeadFields
 
@@ -104,7 +107,7 @@ service Conn implements services.Ends
 			plain then refused = false
 			secure(settings) then link = tlsLinkOf(settings, refused: refused)
 		end 'security'
-		var state = Self{socket: WireSlot.held(Wire.over(client, link: link)), handler: handler.clone(), config: config.clone(), arrived: ByteArray.create(0), consumed: 0, phase: ConnPhase.readingHead, pending: PendingHead.none, timer: ConnTimer.none, stopping: false, lingered: 0, waiting: Waiting.none, idleRestMs: 0, headDue: false, headFields: HeadFields.create()}
+		var state = Self{socket: WireSlot.held(Wire.over(client, link: link)), handler: handler.clone(), config: config.clone(), arrived: ByteArray.create(0), consumed: 0, phase: ConnPhase.readingHead, pending: PendingHead.none, timer: ConnTimer.none, stopping: false, lingered: 0, waiting: Waiting.none, idleRestMs: 0, headDue: false, continueDue: false, headFields: HeadFields.create()}
 		var me = OwnHandle.held(self.handle)
 		// A connection whose TLS could not begin (no entropy) closes at once: its first behaviour is the timer's, as soon as can be.
 		if refused 'refused'
@@ -248,8 +251,10 @@ service Conn implements services.Ends
 			var blocked = false
 			var ended = false
 			var wire = self.takeWire()
+			let before = self.arrived.count()
 			let got = wire.readInto(self.arrived, most: ReadChunkBytes, opens: self.phase != ConnPhase.lingering, writeDeadlineMs: self.config.writeDeadlineMs)
 			self.putWire(wire)
+			if self.arrived.count() > before then self.continueDue = false
 			match got 'read'
 				read(_) then break
 				wouldBlock then blocked = true
@@ -266,6 +271,12 @@ service Conn implements services.Ends
 				return
 			end 'cutShort'
 			if blocked 'nothingMore'
+				let tells = self.continueDue and self.phase == ConnPhase.readingBody
+				self.continueDue = false
+				if tells and not self.sendContinue() 'gone'
+					self.close()
+					return
+				end 'gone'
 				if arming then self.armReadable(me)
 				return
 			end 'nothingMore'
@@ -308,7 +319,7 @@ service Conn implements services.Ends
 
 	// parseHead reads the head out of what has come, once it is whole: a request with a body goes on to read it, under the body
 	// deadline, told to send it first where it asked to be (Expect: 100-continue), which it is only once its head passed the
-	// limits; one whose length is past the body's cap is a 413, and a chunked one is decoded as it comes. It gives whether the
+	// limits and a read would wait with nothing of its body come (continueDue); one whose length is past the body's cap is a 413, and a chunked one is decoded as it comes. It gives whether the
 	// head was whole: the request it begins may have been answered already.
 	function parseHead(mutates self, mutates me OwnHandle) returns bool
 		var whole = true
@@ -340,12 +351,7 @@ service Conn implements services.Ends
 			self.refuse(StatusCode.payloadTooLarge, me: me)
 			return
 		end 'tooLarge'
-		if (length > 0 or chunked) and head.expectsContinue and self.arrived.count() == through 'toldToSend'
-			if not self.sendContinue() 'gone'
-				self.close()
-				return
-			end 'gone'
-		end 'toldToSend'
+		self.continueDue = (length > 0 or chunked) and head.expectsContinue and self.arrived.count() == through
 		self.phase = ConnPhase.readingBody
 		let bodyEnd = try through + length otherwise panic("Conn.headParsed: a body past the largest position")
 		// A request whose body has come with its head, or that has none, is answered at once: its head is never held and its

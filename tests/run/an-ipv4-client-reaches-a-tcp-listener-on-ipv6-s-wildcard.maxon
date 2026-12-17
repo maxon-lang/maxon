@@ -9,7 +9,6 @@
 // ever. The accept has a deadline, and the program binds again where it passes, failing with a message only when every attempt does.
 // unsupported-targets: x64-windows
 // host: ipv6
-// native-only
 //> the listener on :: heard: over IPv4
 //> the IPv4 client heard: over IPv4
 let PieceBytes = 64
@@ -17,6 +16,20 @@ let PieceBytes = 64
 let Attempts = 3
 
 let AcceptDeadlineMs = 2000 as SocketDeadlineMs
+
+let Line = "over IPv4"
+
+// readLine reads until the line's bytes have come or the peer's sending ends: a read gives what has come, which may be fewer
+// bytes than a send sent.
+function readLine(mutates connection TcpClient) returns String
+	var got = ByteArray.create(0)
+	while got.count() < Line.byteLength() 'reads'
+		let piece = try connection.readSome(PieceBytes) otherwise panic("the read failed")
+		if piece.isEmpty() then break 'reads'
+		got.append(piece)
+	end 'reads'
+	return String.from(got)
+end 'readLine'
 
 // exchange binds a listener on ::, connects an IPv4 client to it and echoes a line, and says whether the listener took the client's
 // connection before the accept's deadline.
@@ -30,11 +43,11 @@ function exchange() returns bool
 		try listener.close() otherwise panic("a close failed")
 		return false
 	end 'unaccepted'
-	_ = try client.send("over IPv4") otherwise panic("the send failed")
-	let heard = String.from(try accepted.readSome(PieceBytes) otherwise panic("the read failed"))
+	_ = try client.send(Line) otherwise panic("the send failed")
+	let heard = readLine(accepted)
 	print("the listener on :: heard: {heard}\n")
 	_ = try accepted.send(heard) otherwise panic("the echo failed")
-	let echo = String.from(try client.readSome(PieceBytes) otherwise panic("the client's read failed"))
+	let echo = readLine(client)
 	print("the IPv4 client heard: {echo}\n")
 	try accepted.close() otherwise panic("a close failed")
 	try client.close() otherwise panic("a close failed")

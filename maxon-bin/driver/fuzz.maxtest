@@ -19,6 +19,9 @@ let proofSampleFirst = 1 as Count
 
 let proofSampleCount = 5 as Count
 
+// servicesSampleGraphs is how many send graphs the test of the services lane runs, which are enough for every policy to be asked.
+let servicesSampleGraphs = 40 as Count
+
 let concurrentSampleFirst = 1 as Count
 
 let concurrentSampleCount = 8 as Count
@@ -70,6 +73,47 @@ test 'the services lane program passes the checker'
 		panic("fuzz: the checker refuses the services lane's program: {joinErrors(errs)}")
 	end 'refused'
 end 'the services lane program passes the checker'
+
+// hooksRan is an outcome in which each of the hooks named ran once.
+function hooksRan(policies project.CountList, hook String) returns interp.Outcome
+	var out = interp.Outcome.new()
+	for policy in policies 'policies'
+		out.hookNames.push(hookSymbol(policy, hook: hook))
+		out.hookRuns.push(1)
+	end 'policies'
+	return out
+end 'hooksRan'
+
+test 'the services lane names the first hook of a policy that never ran'
+	var tally = HookTally.new()
+	if not tally.starved().isSome() then panic("fuzz: a tally of no runs names no hook")
+	if tally.starved().unwrap() != "the admit of Refuse" then panic("fuzz: the first hook never run is {tally.starved().unwrap()}")
+	var asked = project.CountList.create(0)
+	for policy in firstAskedPolicy upto lanePolicies 'asked'
+		asked.push(policy)
+	end 'asked'
+	for policy in firstAskedPolicy upto lanePolicies 'admits'
+		tally.add(policy, out: hooksRan(asked, hook: ast.admitName))
+	end 'admits'
+	if not tally.starved().isSome() or tally.starved().unwrap() != "the shed of DropOldest" then panic("fuzz: with every admit run, the first hook never run is not DropOldest's shed")
+	for policy in firstSheddingPolicy upto lanePolicies 'sheds'
+		tally.add(policy, out: hooksRan(asked, hook: ast.shedName))
+	end 'sheds'
+	if tally.starved().isSome() then panic("fuzz: a tally of every hook run names {tally.starved().unwrap()}")
+end 'the services lane names the first hook of a policy that never ran'
+
+test 'the services lane runs the admit of every policy it asks and the shed of every policy that sheds'
+	let home = checkoutHome()
+	let program = libraryText(home, name: servicesProgramFileName)
+	if not program.isSome() then panic("fuzz: no {servicesProgramFileName} in the checkout")
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(home.clone()))
+	options.services = true
+	options.count = servicesSampleGraphs
+	options.schedules = laneScheduleSeeds
+	if servicesLane(options, program: program.unwrap()) != 0 then panic("fuzz: the services lane fails over {servicesSampleGraphs} graphs")
+	process.ended()
+end 'the services lane runs the admit of every policy it asks and the shed of every policy that sheds'
 
 test 'main generator programs with removed values are refused only by rules it aims at'
 	requireMainSampleChecks(mainRemovedSeeds)

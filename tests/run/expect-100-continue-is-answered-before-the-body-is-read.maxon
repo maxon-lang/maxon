@@ -3,7 +3,6 @@
 // whose body came with its head is not told, since it sent it already, and one whose body is past the cap is answered 413
 // with no 100 (RFC 9110 §10.1.1: a server that will refuse the request answers without it). A chunked body is told as one of a
 // length is (RFC 9112 §7.1).
-// native-only
 //> told: HTTP/1.1 100 Continue\r\n\r\n
 //> answered: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 30\r\nConnection: close\r\n\r\nPOST /up HTTP/1.1 with 5 bytes
 //> told of chunks: HTTP/1.1 100 Continue\r\n\r\n
@@ -48,6 +47,18 @@ function readToEnd(mutates client TcpClient) returns String
 	end 'reading'
 	return shown(String.from(all))
 end 'readToEnd'
+
+// readHead reads until a head's blank line has come, as the server sends nothing after a 100 Continue's until the body comes:
+// a read gives what has come, which may be fewer bytes than a send sent.
+function readHead(mutates client TcpClient) returns String
+	var head = ""
+	while not head.endsWith("\r\n\r\n") 'reading'
+		let chunk = try client.readSome(4096) otherwise break 'reading'
+		if chunk.isEmpty() then break 'reading'
+		head = "{head}{String.from(chunk)}"
+	end 'reading'
+	return head
+end 'readHead'
 
 function answerTo(port NetworkPort, request String) returns String
 	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "no connection"
@@ -95,16 +106,16 @@ function main() returns ExitCode
 	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
 	try client.setReadDeadline(5000) otherwise ignore
 	_ = try client.send("POST /up HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n") otherwise 0
-	let told = try client.readSome(4096) otherwise ByteArray.create(0)
-	print("told: {shown(String.from(told))}\n")
+	let told = readHead(client)
+	print("told: {shown(told)}\n")
 	_ = try client.send("hello") otherwise 0
 	print("answered: {readToEnd(client)}\n")
 	try client.close() otherwise ignore
 	var chunks = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
 	try chunks.setReadDeadline(5000) otherwise ignore
 	_ = try chunks.send("POST /up HTTP/1.1\r\nHost: a\r\nConnection: close\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n") otherwise 0
-	let toldOfChunks = try chunks.readSome(4096) otherwise ByteArray.create(0)
-	print("told of chunks: {shown(String.from(toldOfChunks))}\n")
+	let toldOfChunks = readHead(chunks)
+	print("told of chunks: {shown(toldOfChunks)}\n")
 	_ = try chunks.send("5\r\nhello\r\n0\r\n\r\n") otherwise 0
 	print("answered with chunks: {readToEnd(chunks)}\n")
 	try chunks.close() otherwise ignore

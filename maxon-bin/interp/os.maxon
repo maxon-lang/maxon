@@ -221,8 +221,36 @@ let nanosPerMillisecond = 1000000 as ir.Word
 let nanosPerSecond = 1000000000 as ir.Word
 
 // interpretedEpochSeconds is the second, since 1970, that the interpreter's calendar starts at, so that a run reads the same
-// time every time.
-let interpretedEpochSeconds = 1700000000 as ir.Word
+// time every time: 2027-01-01T00:00:00Z.
+let interpretedEpochSeconds = 1798761600 as ir.Word
+
+// The IMF-fixdate of a server's Date field, as runtime/httpdate.maxon writes it: its length, the three-byte names of the days of
+// the week from Sunday and of the months from January, and 1970-01-01's day of the week, a Thursday.
+let httpDateBytes = 29 as Count
+
+let httpDayNames = "SunMonTueWedThuFriSat"
+
+let httpMonthNames = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+let httpNameBytes = 3 as Count
+
+let unixEpochWeekday = 4 as Count
+
+let daysPerWeek = 7 as Count
+
+let secondsPerDay = 86400 as Count
+
+let secondsPerHour = 3600 as Count
+
+let secondsPerMinute = 60 as Count
+
+let smallestTwoDigits = 10 as Count
+
+// wallSecond is a reading of the interpreter's calendar, in whole seconds since 1970.
+function wallSecond(mutates vm Vm) returns ir.Word
+	let since = stepClock(vm)
+	return interpretedEpochSeconds + since / nanosPerSecond
+end 'wallSecond'
 
 function entryOsClockMillis(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let since = stepClock(vm)
@@ -244,15 +272,46 @@ function entryOsUnixNanos(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveNum(vm, x: x, n: try interpretedEpochSeconds * nanosPerSecond + since otherwise panic("interp: the calendar is past a word"))
 end 'entryOsUnixNanos'
 
-// entryOsHttpDateInto is the Date field of a server's answer, which only a program that serves HTTP asks for, over sockets
-// the interpreter does not have.
+// entryOsHttpDateInto writes the calendar's second as an IMF-fixdate over the httpDateBytes bytes of a byte array from an index,
+// which must lie in its length, and ends the run where they do not with the runtime's own panics (osHttpDateInto).
 function entryOsHttpDateInto(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw unmodelled(vm, what: "__Builtins.httpDateInto is not run by the interpreter, which serves no HTTP: mark the program native-only")
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a Date field's buffer")
+	let at = countArg(vm, f: f, x: x, i: 1)
+	let length = collectionCount(vm, o: b)
+	if at > length then throw trap(vm, message: "httpDateInto: the Date field lies past the end of the buffer")
+	if length - at < httpDateBytes then throw trap(vm, message: "httpDateInto: the Date field's 29 bytes run past the end of the buffer")
+	let field = httpDate(ir.bitsOfWord(wallSecond(vm))).toByteArray()
+	try restructure(vm, o: b)
+	let data = vm.h.oDataAt(b)
+	for (i, byte) in field.enumerated() 'bytes'
+		storeBufferByte(vm, data: data, at: try at + i otherwise panic("interp: a Date field past memory"), value: byte)
+	end 'bytes'
 end 'entryOsHttpDateInto'
 
+// httpDate is the IMF-fixdate of a second since 1970, `Sun, 06 Nov 1994 08:49:37 GMT`.
+function httpDate(second Count) returns String
+	let days = second / secondsPerDay
+	let inDay = second mod secondsPerDay
+	let date = CivilDate.fromDays(days as UnixDays)
+	let weekday = httpName(httpDayNames, index: (days + unixEpochWeekday) mod daysPerWeek)
+	let month = httpName(httpMonthNames, index: (date.month as Count) - 1)
+	let clock = "{twoDigits(inDay / secondsPerHour)}:{twoDigits(inDay mod secondsPerHour / secondsPerMinute)}:{twoDigits(inDay mod secondsPerMinute)}"
+	return "{weekday}, {twoDigits(date.day as Count)} {month} {date.year} {clock} GMT"
+end 'httpDate'
+
+function httpName(names String, index Count) returns String
+	let start = try index * httpNameBytes otherwise panic("interp: a name past its list")
+	return names.sliceBytes(start, endPos: try start + httpNameBytes otherwise panic("interp: a name past its list")).clone()
+end 'httpName'
+
+function twoDigits(n Count) returns String
+	if n < smallestTwoDigits then return "0{n}"
+	return "{n}"
+end 'twoDigits'
+
 function entryOsUnixSeconds(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let since = stepClock(vm)
-	giveNum(vm, x: x, n: interpretedEpochSeconds + since / nanosPerSecond)
+	let second = wallSecond(vm)
+	giveNum(vm, x: x, n: second)
 end 'entryOsUnixSeconds'
 
 function entryOsSetExitCode(mutates vm Vm, f ir.IrFunction, x ir.Instr)

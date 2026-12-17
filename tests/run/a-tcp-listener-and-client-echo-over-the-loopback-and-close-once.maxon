@@ -4,7 +4,6 @@
 // malformed one, a host holding a NUL and the empty host fail to resolve without reaching a resolver, and an IPv6 one, which
 // needs a host with IPv6, binds in a program of its own. A name is resolved: localhost through the system's resolver on macOS
 // and Windows and /etc/hosts on Linux. A connect to a port nothing listens on fails.
-// native-only
 //> the server heard: ping
 //> the server read the end
 //> the client heard: ping
@@ -20,18 +19,31 @@ let PieceBytes = 64
 // it, so no program relays it to Windows' loopback either.
 let ClosedPort = 1 as NetworkPort
 
+let Line = "ping"
+
+// readLine reads until the line's bytes have come or the peer's sending ends: a read gives what has come, which may be fewer
+// bytes than a send sent.
+function readLine(mutates connection TcpClient) returns ByteArray
+	var got = ByteArray.create(0)
+	while got.count() < Line.byteLength() 'reads'
+		let piece = try connection.readSome(PieceBytes) otherwise 'unread'
+			break 'reads'
+		end 'unread'
+		if piece.isEmpty() then break 'reads'
+		got.append(piece)
+	end 'reads'
+	return got
+end 'readLine'
+
 function client(port NetworkPort) returns String
 	var connection = try TcpClient.connect("127.0.0.1", port: port) otherwise (e) 'refused'
 		return "refused {e.name}"
 	end 'refused'
-	_ = try connection.send("ping") otherwise 'unsent'
+	_ = try connection.send(Line) otherwise 'unsent'
 		try connection.close() otherwise ignore
 		return "send-failed"
 	end 'unsent'
-	let answer = try connection.readSome(PieceBytes) otherwise 'unread'
-		try connection.close() otherwise ignore
-		return "recv-failed"
-	end 'unread'
+	let answer = readLine(connection)
 	try connection.shutdownWrite() otherwise ignore
 	try connection.close() otherwise return "close-failed"
 	return String.from(answer)
@@ -39,7 +51,7 @@ end 'client'
 
 function serve(mutates listener TcpListener) returns String
 	var connection = try listener.accept() otherwise return "accept-failed"
-	let heard = String.from(try connection.readSome(PieceBytes) otherwise ByteArray.create(0))
+	let heard = String.from(readLine(connection))
 	_ = try connection.send(heard) otherwise 0
 	let last = try connection.readSome(PieceBytes) otherwise ByteArray.create(1)
 	try connection.close() otherwise return "close-failed"

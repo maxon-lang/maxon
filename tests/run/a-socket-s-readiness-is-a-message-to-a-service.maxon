@@ -1,9 +1,8 @@
 // A socket's readiness is a message the runtime posts to a service (stdlib/net/net/TcpClient.maxon): a listener armed with
 // `w.post(Watcher.Message.acceptable)` tells its watcher once a connection waits, and the program accepts it with the
 // accept that never waits; the connection armed for reading tells another once its peer has written, and the read that never
-// waits takes the bytes, then finds nothing more; a send that never waits sends what the socket takes. An edge that came before
-// the arm is told at once. No green thread waits on either socket meanwhile: each arm is the socket's entry and a record.
-// native-only
+// waits takes the bytes, then finds nothing more; a send that never waits sends what the socket takes. A transfer may move
+// fewer bytes than it is given, so each is made again for the rest. An edge that came before the arm is told at once. No green thread waits on either socket meanwhile: each arm is the socket's entry and a record.
 //> told: the listener is acceptable
 //> accepted without waiting
 //> told: the connection is readable
@@ -32,6 +31,32 @@ service Watcher
 	end 'readable'
 end 'Watcher'
 
+// readNow reads what has come until `wanted` bytes, never waiting: a read gives what has come, which may be fewer bytes than a
+// send sent, and the rest has come with them.
+function readNow(mutates connection TcpClient, wanted Count) returns String
+	var got = ByteArray.create(0)
+	while got.count() < wanted 'reads'
+		match consumes try connection.readAvailable(64) otherwise panic("a read that never waits") 'read'
+			bytes(data) then got.append(data)
+			wouldBlock then return "{String.from(got)}, and then nothing after the connection was told it is readable"
+			ended then return "{String.from(got)}, and then the end"
+		end 'read'
+	end 'reads'
+	return String.from(got)
+end 'readNow'
+
+// sendNow sends a line, never waiting, until the connection has taken all of it or takes no more: a send takes what the
+// connection takes now, which may be fewer bytes than it was given.
+function sendNow(mutates connection TcpClient, line String) returns Count
+	var sent = 0 as Count
+	while sent < line.byteLength() 'sends'
+		let took = try connection.trySend(line.sliceBytes(sent, endPos: line.byteLength()).clone()) otherwise panic("a send that never waits")
+		if took == 0 then return sent
+		sent = try sent + (took as Count) otherwise panic("a send of more than the line")
+	end 'sends'
+	return sent
+end 'sendNow'
+
 function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
 	let first = spawn Watcher.create()
@@ -49,19 +74,17 @@ function main() returns ExitCode
 	server.notifyReadable(second.post(Watcher.Message.readable("the connection is readable")))
 	_ = try client.send("hello") otherwise panic("a send to the server")
 	await readable
-	match consumes try server.readAvailable(64) otherwise panic("a read that never waits") 'read'
-		bytes(data) then print("read without waiting: {String.from(data)}\n")
-		wouldBlock then print("a read found nothing after the connection was told it is readable\n")
-		ended then print("a read found the end\n")
-	end 'read'
+	print("read without waiting: {readNow(server, wanted: "hello".byteLength())}\n")
 	match consumes try server.readAvailable(64) otherwise panic("a read that never waits") 'again'
 		bytes(_) then print("a read found more\n")
 		wouldBlock then print("a read with nothing come: would block\n")
 		ended then print("a read found the end\n")
 	end 'again'
-	let sent = try server.trySend("hey") otherwise panic("a send that never waits")
-	print("sent without waiting: {sent}\n")
-	let echo = try client.readSome(64) otherwise panic("a read of the client")
+	print("sent without waiting: {sendNow(server, line: "hey")}\n")
+	var echo = ByteArray.create(0)
+	while echo.count() < "hey".byteLength() 'echo'
+		echo.append(try client.readSome(64) otherwise panic("a read of the client"))
+	end 'echo'
 	print("the client read: {String.from(echo)}\n")
 	let third = spawn Watcher.create()
 	let early = third.stopped()

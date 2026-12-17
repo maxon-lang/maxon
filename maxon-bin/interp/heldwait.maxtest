@@ -107,23 +107,75 @@ end 'a message that awaits a reply fails held wait'
 test 'two messages that await each other name the cycle'
 	var p = ir.irProject()
 	let back = giver(p, name: "sBack")
-	var getConvs = convs2(ast.Convention.convMutates, b: ast.Convention.convLet)
-	getConvs.push(ast.Convention.convLet)
-	var get = message(p, name: "tGet", convs: getConvs)
-	let s = get.param(1, kind: ir.IrKind.kindScalar)
-	let inner = asks(get, body: back, handle: s)
-	awaitPromise(get, promise: inner)
-	let getFn = get.idle()
-	var ask = asker(p, name: "sAsk")
-	let t = ask.param(1, kind: ir.IrKind.kindScalar)
-	let own = ask.runtime(ir.Rt.rtServiceSelfHandle, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
-	let reply = ask.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
-	ask.send(getFn.clone(), handle: t, captures: ir.regs2(own, b: reply))
-	awaitPromise(ask, promise: reply)
+	let getFn = awaitingGet(p, back: back)
+	var ask = selfAsker(p, get: getFn)
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: getFn, c: back))
 	expectHeldWait("cycle", outs: outs, fragments: says(" in tGet awaits a reply of behaviour #2 of service#", b: ", which behaviour #0 holds; behaviour #0 of service#", c: " in sAsk awaits a reply of behaviour #1 of service#", d: " (a cycle)"))
 end 'two messages that await each other name the cycle'
+
+// awaitingGet is tGet, a message that is given the handle of a service and awaits the reply of back there.
+function awaitingGet(mutates p ast.Project, back ir.IrFunction) returns ir.IrFunction
+	var getConvs = convs2(ast.Convention.convMutates, b: ast.Convention.convLet)
+	getConvs.push(ast.Convention.convLet)
+	var get = message(p, name: "tGet", convs: getConvs)
+	let s = get.param(1, kind: ir.IrKind.kindScalar)
+	awaitsReply(get, get: back, handle: s)
+	return get.idle()
+end 'awaitingGet'
+
+// awaitsReplyToSelf sends the message get to the service of handle with the sender's own handle and a new reply cell, and
+// awaits the reply.
+function awaitsReplyToSelf(mutates b Fn, get ir.IrFunction, handle ir.Reg)
+	let own = b.runtime(ir.Rt.rtServiceSelfHandle, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	let reply = b.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	b.send(get.clone(), handle: handle, captures: ir.regs2(own, b: reply))
+	awaitPromise(b, promise: reply)
+end 'awaitsReplyToSelf'
+
+// selfAsker is sAsk, a message given the handle of the service of get that asks it as awaitsReplyToSelf does.
+function selfAsker(mutates p ast.Project, get ir.IrFunction) returns Fn
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	awaitsReplyToSelf(ask, get: get, handle: t)
+	return ask
+end 'selfAsker'
+
+// readyAsker is the body of a posted record armed on a socket's reading: it starts as a posted message does and, given the
+// handle of another service, asks that service's get as awaitsReplyToSelf does.
+function readyAsker(mutates p ast.Project, name String, get ir.IrFunction) returns ir.IrFunction
+	var b = Fn.new(p, name: name, convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let state = b.param(0, kind: ir.IrKind.kindScalar)
+	let horizon = b.konst(0)
+	_ = b.runtime(ir.Rt.rtServicePostedStart, kind: ir.IrKind.kindScalar, args: ir.regs2(state, b: horizon))
+	let t = b.param(1, kind: ir.IrKind.kindScalar)
+	awaitsReplyToSelf(b, get: get, handle: t)
+	return b.idle()
+end 'readyAsker'
+
+// A message delivered on a socket's readiness holds its service as a sent one does: sReady, posted to S by a byte that came
+// on its socket, awaits tGet on T, which awaits sAsk, queued on S behind sReady. Both parks fail, and the second names the
+// cycle through the readiness message.
+test 'a readiness message that awaits a reply of a message that awaits its own service names the cycle'
+	var p = ir.irProject()
+	let back = giver(p, name: "sAsk")
+	let getFn = awaitingGet(p, back: back)
+	let ready = readyAsker(p, name: "sReady", get: getFn)
+	var outs = OutcomeList.create(0)
+	for seed in 0 upto seedsToTry 'seeds'
+		var net = Net.over(Fn.main(p))
+		let sHandle = net.b.service(1)
+		let tHandle = net.b.service(1)
+		let site = net.listening()
+		let (client, server) = net.pair(site)
+		armReadable(net.b, body: ready, handle: sHandle, socket: server, captures: ir.regs1(tHandle))
+		let one = zeroedBytes(net.b, count: 1)
+		_ = net.sendFrom(client, buffer: one, count: 1)
+		net.b.sleep(1)
+		outs.push(runOracles(p, main: net.b.idle(), others: functions3(ready, b: getFn, c: back), seed: seedOfTest(seed)))
+	end 'seeds'
+	expectHeldWait("readiness", outs: outs, fragments: says(" in sReady awaits a reply of behaviour #", b: " in tGet awaits a reply of behaviour #", c: " (a cycle)", d: ""))
+end 'a readiness message that awaits a reply of a message that awaits its own service names the cycle'
 
 // replyAwaiter is a function, given a handle, that asks the message get of its service and awaits the reply, yielding
 // between the two where yields says so.

@@ -1,0 +1,529 @@
+// The interpreter's loopback (socket.maxon): programs that use sockets, built as IR, run under seeds.
+
+let asciiZero = 48 as Byte
+
+let asciiNine = 57 as Byte
+
+let errorConnectFailed = 3 as Count
+
+let errorSendFailed = 4 as Count
+
+let errorRecvFailed = 5 as Count
+
+let errorTimedOut = 8 as Count
+
+let payloadBytes = 10 as Count
+
+let waitMs = 5 as ir.Word
+
+let closedPort = 1 as ir.Word
+
+let dnsPort = 53 as ir.Word
+
+// Listening is a stream listener of the loopback: the address it is bound to, the listener and its port.
+type Listening
+	var address as ir.Reg
+	var listener as ir.Reg
+	var port as ir.Reg
+
+	static function make(address ir.Reg, listener ir.Reg, port ir.Reg) returns Listening
+		return Listening{address: address, listener: listener, port: port}
+	end 'make'
+end 'Listening'
+
+// A Connection is a stream connection of the loopback: its listener and its connecting and accepted ends.
+type Connection
+	var site as Listening
+	var client as ir.Reg
+	var server as ir.Reg
+
+	static function make(consumes site Listening, client ir.Reg, server ir.Reg) returns Connection
+		return Connection{site: site, client: client, server: server}
+	end 'make'
+end 'Connection'
+
+// Net builds a function that uses sockets: each socket entry it calls sets one error word, in a slot of its own.
+type Net
+	var b as Fn
+	var err as Count
+
+	static function over(consumes b Fn) returns Net
+		var made = b
+		let err = made.slot(ir.IrKind.kindScalar)
+		return Net{b: made, err: err}
+	end 'over'
+
+	// entry calls a socket entry with args and the address of the error word after them.
+	function entry(mutates self, symbol ir.Rt, args ir.RegList, kind ir.IrKind) returns ir.Reg
+		let slot = err
+		var all = args.clone()
+		all.push(b.addr(slot))
+		return b.runtime(symbol, kind: kind, args: all)
+	end 'entry'
+
+	// report writes the word in n, a slash, the error word the last entry set, and a space.
+	function report(mutates self, n ir.Reg)
+		b.writeNumber(n)
+		b.write("/")
+		self.reportError()
+	end 'report'
+
+	function reportError(mutates self)
+		let slot = err
+		let e = b.load(slot)
+		b.writeNumber(e)
+		b.write(" ")
+	end 'reportError'
+
+	function listen(mutates self, address ir.Reg, datagram bool) returns ir.Reg
+		var args = ir.regs2(address, b: b.konst(0))
+		args.push(b.konst(1 if datagram else 0))
+		return self.entry(ir.Rt.rtSocketListen, args: args, kind: ir.IrKind.kindScalar)
+	end 'listen'
+
+	function boundPort(mutates self, socket ir.Reg) returns ir.Reg
+		return self.entry(ir.Rt.rtSocketBoundPort, args: ir.regs1(socket), kind: ir.IrKind.kindScalar)
+	end 'boundPort'
+
+	function connect(mutates self, address ir.Reg, port ir.Reg, ms ir.Word, datagram bool) returns ir.Reg
+		var args = ir.regs2(address, b: port)
+		args.push(b.konst(ms))
+		args.push(b.konst(1 if datagram else 0))
+		return self.entry(ir.Rt.rtSocketConnect, args: args, kind: ir.IrKind.kindScalar)
+	end 'connect'
+
+	function accept(mutates self, listener ir.Reg) returns ir.Reg
+		return self.entry(ir.Rt.rtSocketAccept, args: ir.regs1(listener), kind: ir.IrKind.kindScalar)
+	end 'accept'
+
+	// listening makes a stream listener on the loopback address, bound to a port of its own.
+	function listening(mutates self) returns Listening
+		let address = addressOf(b, bytes: loopbackFour())
+		let listener = self.listen(address, datagram: false)
+		let port = self.boundPort(listener)
+		return Listening.make(address, listener: listener, port: port)
+	end 'listening'
+
+	// pair is a connection to a listener: the connecting end, then the accepted one.
+	function pair(mutates self, site Listening) returns (ir.Reg, ir.Reg)
+		let client = self.connect(site.address, port: site.port, ms: 0, datagram: false)
+		let server = self.accept(site.listener)
+		return (client, server)
+	end 'pair'
+
+	// endListening closes the listener and drops its address.
+	function endListening(mutates self, site Listening)
+		self.close(site.listener)
+		b.drop(site.address)
+	end 'endListening'
+
+	// connected is a listener and a connection to it.
+	function connected(mutates self) returns Connection
+		let site = self.listening()
+		let (client, server) = self.pair(site)
+		return Connection.make(site, client: client, server: server)
+	end 'connected'
+
+	// exchange sends count bytes from the connecting end and reads up to count at the accepted one, reports both, and hangs up.
+	function exchange(mutates self, link Connection, count Count)
+		let payload = zeroedBytes(b, count: wordOf(count))
+		let received = zeroedBytes(b, count: 0)
+		self.sendReported(link.client, buffer: payload, count: count)
+		self.readReported(link.server, buffer: received, most: count)
+		self.hangUp(link)
+		b.drop(received)
+		b.drop(payload)
+	end 'exchange'
+
+	// hangUp closes both ends of a connection and its listener.
+	function hangUp(mutates self, link Connection)
+		self.close(link.server)
+		self.close(link.client)
+		self.endListening(link.site)
+	end 'hangUp'
+
+	// onBuffer calls a socket entry on a socket and a buffer, given the words after them.
+	function onBuffer(mutates self, symbol ir.Rt, socket ir.Reg, buffer ir.Reg, rest ir.RegList) returns ir.Reg
+		var args = ir.regs2(socket, b: buffer)
+		args.append(rest.clone())
+		return self.entry(symbol, args: args, kind: ir.IrKind.kindScalar)
+	end 'onBuffer'
+
+	function sendFrom(mutates self, socket ir.Reg, buffer ir.Reg, count Count) returns ir.Reg
+		let from = b.konst(0)
+		let length = b.konst(wordOf(count))
+		return self.onBuffer(ir.Rt.rtSocketSendFrom, socket: socket, buffer: buffer, rest: ir.regs2(from, b: length))
+	end 'sendFrom'
+
+	function read(mutates self, socket ir.Reg, buffer ir.Reg, most Count) returns ir.Reg
+		let length = b.konst(wordOf(most))
+		return self.onBuffer(ir.Rt.rtSocketReadAppending, socket: socket, buffer: buffer, rest: ir.regs1(length))
+	end 'read'
+
+	// sendReported is sendFrom with its count and error reported.
+	function sendReported(mutates self, socket ir.Reg, buffer ir.Reg, count Count)
+		let sent = self.sendFrom(socket, buffer: buffer, count: count)
+		self.report(sent)
+	end 'sendReported'
+
+	// readReported is read with its count and error reported.
+	function readReported(mutates self, socket ir.Reg, buffer ir.Reg, most Count)
+		let got = self.read(socket, buffer: buffer, most: most)
+		self.report(got)
+	end 'readReported'
+
+	function close(mutates self, socket ir.Reg)
+		_ = self.entry(ir.Rt.rtSocketClose, args: ir.regs1(socket), kind: ir.IrKind.kindScalar)
+	end 'close'
+
+	function setReadDeadline(mutates self, socket ir.Reg, ms ir.Word)
+		let deadline = b.konst(ms)
+		_ = b.runtime(ir.Rt.rtSocketSetReadDeadline, kind: ir.IrKind.kindScalar, args: ir.regs2(socket, b: deadline))
+	end 'setReadDeadline'
+end 'Net'
+
+function setByte(mutates b Fn, bytes ir.Reg, at ir.Word, value ir.Word)
+	let index = b.konst(at)
+	let byte = b.konst(value)
+	_ = b.runtime(ir.Rt.rtBytesSet, kind: ir.IrKind.kindScalar, args: regs3(bytes, b: index, c: byte))
+end 'setByte'
+
+// addressOf is a new byte array of the bytes of an address.
+function addressOf(mutates b Fn, bytes project.CountList) returns ir.Reg
+	let address = zeroedBytes(b, count: wordOf(bytes.count()))
+	for (i, byte) in bytes.enumerated() 'bytes'
+		if byte != 0 then setByte(b, bytes: address, at: wordOf(i as Count), value: wordOf(byte))
+	end 'bytes'
+	return address
+end 'addressOf'
+
+function loopbackFour() returns project.CountList
+	var bytes = project.CountList.create(0)
+	bytes.push(loopbackNetworkByte as Count)
+	bytes.push(0)
+	bytes.push(0)
+	bytes.push(1)
+	return bytes
+end 'loopbackFour'
+
+// textBytes is a new byte array of the bytes of a text.
+function textBytes(mutates b Fn, text String) returns ir.Reg
+	let bytes = b.runtime(ir.Rt.rtBytesNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	let part = b.text(text)
+	_ = b.runtime(ir.Rt.rtBytesAppendStr, kind: ir.IrKind.kindScalar, args: ir.regs2(bytes, b: part))
+	return bytes
+end 'textBytes'
+
+// writeByteText writes the bytes of a byte array as text.
+function writeByteText(mutates b Fn, bytes ir.Reg)
+	let length = b.runtime(ir.Rt.rtBytesLen, kind: ir.IrKind.kindScalar, args: ir.regs1(bytes))
+	let start = b.konst(0)
+	let text = b.runtime(ir.Rt.rtBytesToStringSpan, kind: ir.IrKind.kindManaged, args: regs3(bytes, b: start, c: length))
+	let handle = b.konst(ir.standardOutputStream as ir.Word)
+	_ = b.runtime(ir.Rt.rtWrite, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: text))
+	b.drop(text)
+end 'writeByteText'
+
+// numbersOf is the decimal numbers a text holds, in order.
+function numbersOf(text String) returns project.CountList
+	var out = project.CountList.create(0)
+	var n = 0 as Count
+	var inNumber = false
+	for byte in text.toByteArray() 'bytes'
+		if byte >= asciiZero and byte <= asciiNine 'digit'
+			n = try n * 10 + ((byte - asciiZero) as Count) otherwise panic("a number past a count")
+			inNumber = true
+		end 'digit' else if inNumber 'ended'
+			out.push(n)
+			n = 0
+			inNumber = false
+		end 'ended'
+	end 'bytes'
+	if inNumber then out.push(n)
+	return out
+end 'numbersOf'
+
+function expectOutput(label String, out Outcome, wanted String)
+	if out.violations.count() != 0 or out.exitCode != 0 or out.stdout != wanted 'wrong'
+		let first = out.violations.get(0).clone() if out.violations.count() != 0 else ""
+		panic("{label}: exit {out.exitCode}, {out.violations.count()} violations {first}, stdout {out.stdout}, stderr {out.stderr}")
+	end 'wrong'
+end 'expectOutput'
+
+// A transfer on a connection moves a count of what it could from 1 up to all of it, drawn by the seed from a stream of its own:
+// under some seed a send moves fewer bytes than it is given and a read fewer than have come, and none moves more.
+test 'a send and a read on the loopback move fewer bytes than they could under some seed'
+	var shortSend = false
+	var shortRead = false
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject()
+		var net = Net.over(Fn.main(p))
+		let link = net.connected()
+		net.exchange(link, count: payloadBytes)
+		let out = runCleanAt(p, main: net.b.idle(), seed: seed)
+		let numbers = numbersOf(out.stdout)
+		if numbers.count() != 4 then panic("seed {seed}: {out.stdout}")
+		let sent = numbers.get(0)
+		let read = numbers.get(2)
+		if sent == 0 or sent > payloadBytes or read == 0 or read > sent or numbers.get(1) != 0 or numbers.get(3) != 0 then panic("seed {seed}: {out.stdout}")
+		if sent < payloadBytes then shortSend = true
+		if read < sent then shortRead = true
+	end 'seeds'
+	if not shortSend or not shortRead then panic("no seed moved fewer bytes than it could: a short send {shortSend}, a short read {shortRead}")
+end 'a send and a read on the loopback move fewer bytes than they could under some seed'
+
+// A connect to a port that nothing listens on fails connectFailed at once, and one to a listener whose backlog is full waits
+// for room until its deadline, which fails it timedOut.
+test 'a connect is refused where nothing listens and waits for room in a full backlog until its deadline'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let address = addressOf(net.b, bytes: loopbackFour())
+	let nowhere = net.b.konst(closedPort)
+	let refused = net.connect(address, port: nowhere, ms: 0, datagram: false)
+	net.report(refused)
+	let listener = net.listen(address, datagram: false)
+	let port = net.boundPort(listener)
+	var held = ir.RegList.create(0)
+	for _ in 0 upto listenBacklog 'backlog'
+		held.push(net.connect(address, port: port, ms: 0, datagram: false))
+	end 'backlog'
+	let waited = net.connect(address, port: port, ms: waitMs, datagram: false)
+	net.report(waited)
+	for client in held 'clients'
+		net.close(client)
+	end 'clients'
+	net.close(listener)
+	net.b.drop(address)
+	expectOutput("connects", out: runCleanAt(p, main: net.b.idle(), seed: 0), wanted: "0/{errorConnectFailed} 0/{errorTimedOut} ")
+end 'a connect is refused where nothing listens and waits for room in a full backlog until its deadline'
+
+// A read with nothing to read waits until its deadline, which fails it timedOut and sets timedOut(); once the peer ends its
+// sending the read gives what came and then the end, 0; once the peer has closed, a send fails sendFailed and a read gives
+// the end. Each transfer is of one byte, which every seed moves whole.
+test 'a read waits until its deadline, reads the end after its peer ends its sending or closes, and a send to a closed peer fails'
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject()
+		var net = Net.over(Fn.main(p))
+		let link = net.connected()
+		let received = zeroedBytes(net.b, count: 0)
+		let one = zeroedBytes(net.b, count: 1)
+		net.setReadDeadline(link.server, ms: waitMs)
+		net.readReported(link.server, buffer: received, most: payloadBytes)
+		let expired = net.b.runtime(ir.Rt.rtSocketTimedOut, kind: ir.IrKind.kindScalar, args: ir.regs1(link.server))
+		net.b.writeNumber(expired)
+		net.b.write(" ")
+		net.setReadDeadline(link.server, ms: 0)
+		net.sendReported(link.client, buffer: one, count: 1)
+		_ = net.entry(ir.Rt.rtSocketShutdownWrite, args: ir.regs1(link.client), kind: ir.IrKind.kindScalar)
+		net.reportError()
+		net.readReported(link.server, buffer: received, most: payloadBytes)
+		net.readReported(link.server, buffer: received, most: payloadBytes)
+		net.sendReported(link.server, buffer: one, count: 1)
+		net.close(link.client)
+		net.sendReported(link.server, buffer: one, count: 1)
+		net.readReported(link.server, buffer: received, most: payloadBytes)
+		net.close(link.server)
+		net.endListening(link.site)
+		net.b.drop(one)
+		net.b.drop(received)
+		let wanted = "0/{errorTimedOut} 1 1/0 0 1/0 0/0 1/0 0/{errorSendFailed} 0/0 "
+		expectOutput("seed {seed}", out: runCleanAt(p, main: net.b.idle(), seed: seed), wanted: wanted)
+	end 'seeds'
+end 'a read waits until its deadline, reads the end after its peer ends its sending or closes, and a send to a closed peer fails'
+
+// A thread parked on a socket that nothing will write to is live and waits for good: the run ends in the runtime's deadlock.
+test 'a read that nothing will answer is a deadlock'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let link = net.connected()
+	let received = zeroedBytes(net.b, count: 0)
+	_ = net.read(link.server, buffer: received, most: payloadBytes)
+	net.hangUp(link)
+	net.b.drop(received)
+	expectDeadlock("a read of a silent peer", out: runMain(p, main: net.b.idle()))
+end 'a read that nothing will answer is a deadlock'
+
+// The cancel of a coroutine ends the read it is parked in, which fails recvFailed, as the runtime's eventWait ends with
+// eventCancelled.
+test 'a cancel ends the read a coroutine waits in'
+	var p = ir.irProject()
+	var reader = Net.over(Fn.new(p, name: "reader", convs: convs1(ast.Convention.convLet)))
+	let socket = reader.b.param(0, kind: ir.IrKind.kindScalar)
+	let buffer = zeroedBytes(reader.b, count: 0)
+	reader.readReported(socket, buffer: buffer, most: payloadBytes)
+	reader.b.drop(buffer)
+	let readerFn = reader.b.idle()
+	var net = Net.over(Fn.main(p))
+	let link = net.connected()
+	let promise = startAsync(net.b, target: readerFn.decl, args: ir.regs1(link.server))
+	net.b.sleep(1)
+	_ = net.b.runtime(ir.Rt.rtAsyncCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+	awaitPromise(net.b, promise: promise)
+	net.hangUp(link)
+	let out = runWith(p, main: net.b.idle(), others: others1(readerFn), seed: 0, wantFrees: false)
+	expectOutput("cancelled", out: out, wanted: "0/{errorRecvFailed} ")
+end 'a cancel ends the read a coroutine waits in'
+
+// told is the body of a posted record that captures a box: it starts as a posted message does, writes whether it runs (0) or
+// drops what it holds (1), and drops the box either way, so a record that ran twice or never is a violation.
+function told(mutates p ast.Project) returns ir.IrFunction
+	var body = Fn.new(p, name: "told", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convConsumes))
+	let state = body.param(0, kind: ir.IrKind.kindScalar)
+	let horizon = body.konst(0)
+	let dropped = body.runtime(ir.Rt.rtServicePostedStart, kind: ir.IrKind.kindScalar, args: ir.regs2(state, b: horizon))
+	body.write("told ")
+	body.writeNumber(dropped)
+	body.write(";")
+	let slot = body.slot(ir.IrKind.kindManaged)
+	let held = body.param(1, kind: ir.IrKind.kindManaged)
+	body.store(slot, v: held)
+	body.dropSlot(slot)
+	return body.idle()
+end 'told'
+
+// armReadable arms a socket's reading with a posted record of body to the service of handle, holding captures, as
+// notifyReadable does.
+function armReadable(mutates b Fn, body ir.IrFunction, handle ir.Reg, socket ir.Reg, captures ir.RegList)
+	let record = b.record(handle)
+	let at = b.b.body(body.clone())
+	let made = b.reg(ir.IrKind.kindScalar)
+	let posted = b.b.whenInstr(made, behaviour: at, serviceRecord: record, captures: captures.clone())
+	b.emit(posted)
+	let held = b.runtime(ir.Rt.rtServicePostedHold, kind: ir.IrKind.kindScalar, args: ir.regs2(made, b: handle))
+	let reading = b.konst(readingMode as ir.Word)
+	_ = b.runtime(ir.Rt.rtSocketNotify, kind: ir.IrKind.kindScalar, args: regs3(socket, b: reading, c: held))
+end 'armReadable'
+
+// A socket's close takes back the record armed on it whose edge has not come, which is dropped, and a record its edge queued
+// that has not started finds the socket closed as it starts and is dropped; a record whose socket is open runs. A message
+// that sleeps holds the service, so each record starts after main has closed the sockets. Each is dropped or run once.
+test 'a close drops the record armed on its socket and one its edge queued, each once'
+	var p = ir.irProject()
+	let body = told(p)
+	let busy = sleeper(p, name: "busy", convs: convs1(ast.Convention.convMutates), before: "", ms: 10, after: "busy;")
+	for seed in 0 upto seedsToTry 'seeds'
+		var net = Net.over(Fn.main(p))
+		let svc = net.b.service(1)
+		net.b.send(busy.clone(), handle: svc, captures: ir.RegList.create(0))
+		let site = net.listening()
+		let (silentClient, silent) = net.pair(site)
+		let (closedClient, closed) = net.pair(site)
+		let (openClient, open) = net.pair(site)
+		for socket in regs3(silent, b: closed, c: open) 'arms'
+			let box = net.b.alloc(1)
+			armReadable(net.b, body: body, handle: svc, socket: socket, captures: ir.regs1(box))
+		end 'arms'
+		let one = zeroedBytes(net.b, count: 1)
+		_ = net.sendFrom(closedClient, buffer: one, count: 1)
+		_ = net.sendFrom(openClient, buffer: one, count: 1)
+		net.close(silent)
+		net.close(closed)
+		shutDown(p, b: net.b, handle: svc)
+		net.close(open)
+		net.close(openClient)
+		net.close(closedClient)
+		net.close(silentClient)
+		net.endListening(site)
+		net.b.drop(one)
+		let out = runCleanAt(p, main: net.b.idle(), seed: seed)
+		expectOutput("seed {seed}", out: out, wanted: "busy;told 1;told 0;told 1;")
+	end 'seeds'
+end 'a close drops the record armed on its socket and one its edge queued, each once'
+
+// A datagram moves whole and keeps its boundary: two sends are two reads, and a read cut short drops the rest of its datagram.
+// A datagram socket connected to a port of the loopback, as the resolver's probe of an address connects one to the DNS
+// port, has that address for its own.
+test 'datagrams keep their boundaries'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let address = addressOf(net.b, bytes: loopbackFour())
+	let receiver = net.listen(address, datagram: true)
+	let port = net.boundPort(receiver)
+	let sender = net.connect(address, port: port, ms: 0, datagram: true)
+	let five = zeroedBytes(net.b, count: 5)
+	let three = zeroedBytes(net.b, count: 3)
+	let received = zeroedBytes(net.b, count: 0)
+	net.sendReported(sender, buffer: five, count: 5)
+	net.sendReported(sender, buffer: three, count: 3)
+	net.readReported(receiver, buffer: received, most: payloadBytes)
+	net.readReported(receiver, buffer: received, most: 2)
+	let dns = net.b.konst(dnsPort)
+	let probe = net.connect(address, port: dns, ms: 0, datagram: true)
+	let local = zeroedBytes(net.b, count: 0)
+	let probed = net.entry(ir.Rt.rtSocketLocalAddress, args: ir.regs2(probe, b: local), kind: ir.IrKind.kindScalar)
+	net.report(probed)
+	net.close(probe)
+	net.close(sender)
+	net.close(receiver)
+	net.b.drop(local)
+	net.b.drop(received)
+	net.b.drop(three)
+	net.b.drop(five)
+	net.b.drop(address)
+	expectOutput("datagrams", out: runCleanAt(p, main: net.b.idle(), seed: 0), wanted: "5/0 3/0 5/0 2/0 5/0 ")
+end 'datagrams keep their boundaries'
+
+// unmodelledRun runs a main that resolves a name, or connects to an address, and gives what the run wrote to standard error,
+// which must end as unmodelled.
+function unmodelledRun(name String, address project.CountList) returns String
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	if name != "" 'name'
+		let host = textBytes(net.b, text: name)
+		_ = net.entry(ir.Rt.rtSocketResolve, args: ir.regs1(host), kind: ir.IrKind.kindManaged)
+	end 'name' else 'address'
+		let outside = addressOf(net.b, bytes: address)
+		let port = net.b.konst(dnsPort)
+		_ = net.connect(outside, port: port, ms: 0, datagram: true)
+	end 'address'
+	let out = runMain(p, main: net.b.idle())
+	if not out.unmodelled then panic("{name}: not unmodelled, exit {out.exitCode}, stderr {out.stderr}")
+	return out.stderr.clone()
+end 'unmodelledRun'
+
+// localhost resolves to 127.0.0.1 and then ::1, an entry each of a length byte and the address; any other name, and an address
+// outside the loopback, end the run at their row as unmodelled.
+test 'localhost resolves to the loopback, and a name or an address outside it halts the run'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let host = textBytes(net.b, text: "LocalHost")
+	let addresses = net.entry(ir.Rt.rtSocketResolve, args: ir.regs1(host), kind: ir.IrKind.kindManaged)
+	let length = net.b.runtime(ir.Rt.rtBytesLen, kind: ir.IrKind.kindScalar, args: ir.regs1(addresses))
+	net.report(length)
+	net.b.drop(addresses)
+	net.b.drop(host)
+	expectOutput("localhost", out: runMain(p, main: net.b.idle()), wanted: "22/0 ")
+	let named = unmodelledRun("example.com", address: project.CountList.create(0))
+	if not table.contains(named, fragment: "rt.socket.resolve asks for the addresses of \"example.com\", a name outside the machine") then panic("{named}")
+	var outside = project.CountList.create(0)
+	outside.push(10)
+	outside.push(0)
+	outside.push(0)
+	outside.push(1)
+	let reached = unmodelledRun("", address: outside)
+	if not table.contains(reached, fragment: "rt.socket.connect reaches 10.0.0.1, outside the machine the interpreter models") then panic("{reached}")
+end 'localhost resolves to the loopback, and a name or an address outside it halts the run'
+
+// The machine's name and the Date field come from the interpreter, not the host: one name, and the calendar's second, which
+// starts at 2027-01-01T00:00:00Z. A Date field past the end of its buffer ends the run with the runtime's panic.
+test 'the machine name and the Date field are the same on every host'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let name = b.runtime(ir.Rt.rtOsHostname, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	writeByteText(b, bytes: name)
+	b.write(";")
+	let field = zeroedBytes(b, count: httpDateBytes as ir.Word)
+	let start = b.konst(0)
+	_ = b.runtime(ir.Rt.rtOsHttpDateInto, kind: ir.IrKind.kindScalar, args: ir.regs2(field, b: start))
+	writeByteText(b, bytes: field)
+	b.drop(field)
+	b.drop(name)
+	expectOutput("name and date", out: runMain(p, main: b.idle()), wanted: "maxon-interpreted;Fri, 01 Jan 2027 00:00:00 GMT")
+	var short = Fn.main(p)
+	let room = zeroedBytes(short, count: (httpDateBytes - 1) as ir.Word)
+	let at = short.konst(0)
+	_ = short.runtime(ir.Rt.rtOsHttpDateInto, kind: ir.IrKind.kindScalar, args: ir.regs2(room, b: at))
+	short.drop(room)
+	let out = runMain(p, main: short.idle())
+	if out.stderr != "panic: httpDateInto: the Date field's 29 bytes run past the end of the buffer\n" then panic("a short Date field: {out.stderr}")
+end 'the machine name and the Date field are the same on every host'

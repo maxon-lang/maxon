@@ -4,7 +4,9 @@
 // backpressure (maxon-bin/interp/oracles.maxon) check every schedule. Each graph runs under a schedule of each turn limit, and once
 // more with main stopping one of its services after its first start, by its shutdown or at once by a message of it, so some
 // sends and some awaits of replies fail "stopped"; the runs of a graph send its
-// walks as kinds of each overload policy of the library's menu in turn. An oracle that fails is an
+// walks as kinds of each overload policy of the library's menu in turn. A service is behind where the runtime's rule finds it
+// so at the turn limit the run draws, which the schedules' seeds run each of; the lane counts the admits and sheds of each
+// policy that ran, and fails when a policy's never did (HookTally). An oracle that fails is an
 // internal error that names the seed and the graph, the program's standard input; a run that breaks a rule or does not end
 // with 0 is a failure of the lane. --count runs that many graphs, spread evenly over them, as the gate does.
 
@@ -22,7 +24,81 @@ let laneStepLimit = 20000000 as Count
 // each run of a graph in turn.
 let lanePolicies = 8 as Count
 
+// firstAskedPolicy is the first of the policies by number whose admit the runtime asks: Keep, which is what a kind with no policy
+// does, takes its place as any send does, so none of its hooks run.
+let firstAskedPolicy = 1 as Count
+
+// firstSheddingPolicy is the first of the policies by number that sheds, DropOldest: those before it only decide at the send.
+let firstSheddingPolicy = 4 as Count
+
+// laneMessage is the message union of the lane's program, which the library's policies are instantiated with.
+let laneMessage = "Node.Message"
+
 let laneProgramPath = "services.maxon"
+
+// policyTypeName is the type of the policy numbered policy (the program's keeps to byHops), whose hooks the lane counts.
+function policyTypeName(policy Count) returns String
+	if policy == 0 then return "Keep"
+	if policy == 1 then return "Refuse"
+	if policy == 2 then return "DropNewest"
+	if policy == 3 then return "Latest"
+	if policy == 4 then return "DropOldest"
+	if policy == 5 then return "EveryOther"
+	if policy == 6 then return "PerClientFair"
+	if policy == 7 then return "SpentFirst"
+	panic("fuzz: a policy past the lane's {lanePolicies}")
+end 'policyTypeName'
+
+function runsAt(runs project.CountList, policy Count) returns Count
+	return try runs.get(policy) otherwise panic("fuzz: a policy past the lane's {lanePolicies}")
+end 'runsAt'
+
+function bump(mutates runs project.CountList, policy Count, by Count)
+	let total = try runsAt(runs, policy: policy) + by otherwise panic("fuzz: more hook runs than a word")
+	try runs.set(policy, value: total) otherwise panic("fuzz: a policy past the lane's {lanePolicies}")
+end 'bump'
+
+// hookSymbol is the symbol of the hook (admit or shed) of the policy numbered policy as a run reports it: the two policies of the
+// program, EveryOther and SpentFirst, are types of their own, and the library's are generic over the message union.
+function hookSymbol(policy Count, hook String) returns String
+	let name = policyTypeName(policy)
+	if name == "EveryOther" or name == "SpentFirst" then return "{name}.{hook}"
+	return "({name} with {laneMessage}).{hook}"
+end 'hookSymbol'
+
+// HookTally is how often the admit and the shed of each policy by number ran over the runs that sent walks as its kind.
+type HookTally
+	var admits as project.CountList
+	var sheds as project.CountList
+
+	static function new() returns HookTally
+		return HookTally{admits: project.CountList.filled(lanePolicies, value: 0), sheds: project.CountList.filled(lanePolicies, value: 0)}
+	end 'new'
+
+	function add(mutates self, policy Count, out interp.Outcome)
+		bump(admits, policy: policy, by: out.runsOfHook(hookSymbol(policy, hook: ast.admitName)))
+		bump(sheds, policy: policy, by: out.runsOfHook(hookSymbol(policy, hook: ast.shedName)))
+	end 'add'
+
+	// starved names the first hook of a policy that never ran: the admit of any the runtime asks, and the shed of those that shed.
+	function starved() returns Option with String
+		for policy in firstAskedPolicy upto lanePolicies 'policies'
+			if runsAt(admits, policy: policy) == 0 then return Option.some("the admit of {policyTypeName(policy)}")
+			if policy >= firstSheddingPolicy and runsAt(sheds, policy: policy) == 0 'noShed'
+				return Option.some("the shed of {policyTypeName(policy)}")
+			end 'noShed'
+		end 'policies'
+		return Option.none
+	end 'starved'
+
+	function report() returns String
+		var text = ""
+		for policy in 0 upto lanePolicies 'policies'
+			text = "{text}\n  {policyTypeName(policy)}: {runsAt(admits, policy: policy)} admits, {runsAt(sheds, policy: policy)} sheds"
+		end 'policies'
+		return text
+	end 'report'
+end 'HookTally'
 
 // everyGraph is the count of a lane that runs every graph.
 let everyGraph = 1000000 as Count
@@ -183,6 +259,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 	let last = graphs.count() if options.count > graphs.count() else options.count
 	var runs = 0 as Count
 	var behaviours = 0 as Count
+	var hooks = HookTally.new()
 	for k in 0 upto last 'graphs'
 		// A count below every graph takes them evenly across the sizes, so a sample has graphs of four services too.
 		let g = try k * graphs.count() / last otherwise panic("fuzz: more graphs than a word")
@@ -210,10 +287,16 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 				printError("fuzz --services: the graph {input} under the schedule of seed {seed} ends with {report}\n")
 				return diagnosticsExitCode
 			end 'failed'
+			hooks.add(policy, out: out)
 			runs = table.successor(runs)
 			behaviours = try behaviours + out.behaviours otherwise panic("fuzz: more behaviours than a word")
 		end 'schedules'
 	end 'graphs'
-	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held\n")
+	let starved = hooks.starved()
+	if starved.isSome() 'starved'
+		printError("fuzz --services: {starved.unwrap()} never ran in {runs} runs of {last} send graphs, so the lane never had a service behind for it; the runs held{hooks.report()}\nRun more graphs with a larger --count\n")
+		return diagnosticsExitCode
+	end 'starved'
+	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; the policies' hooks ran{hooks.report()}\n")
 	return 0
 end 'servicesLane'

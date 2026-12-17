@@ -92,14 +92,12 @@ public type TcpClient implements stream.ByteSource
 		return totalSent
 	end 'send'
 
-	// Exactly `most`: `__ms_recv` fills the whole capacity, so any spare byte is a read that may
-	// return more than the caller asked for.
 	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
 		let managedBlock = try ByteMemory.create(most as ElementIndex, 1) otherwise 'createErr'
 			panic("TcpClient.readSome: create — most >= 1 guaranteed")
 		end 'createErr'
 		var managed = managedBlock
-		let received = try socket.recv(managed) otherwise 'recvErr'
+		let received = try socket.recv(managed, most: most as Count) otherwise 'recvErr'
 			// See `send` for why the deadline crosses as a predicate.
 			if socket.timedOut() then throw stream.StreamError.timedOut
 			throw stream.StreamError.failed(ReceiveFailedReason)
@@ -113,9 +111,8 @@ public type TcpClient implements stream.ByteSource
 	// what its room holds. It is the library's, for TlsStream, which reads into its connection's own bytes.
 	export function readSomeInto(mutates self, mutates buffer ByteArray, most stream.ReadCapacity) returns BytePos throws stream.StreamError
 		let wanted = buffer.count() + (most as Count)
-		let room = try buffer.capacity() as Count otherwise 0
-		if room < wanted then buffer.reserve(wanted as ElementIndex)
-		let received = try socket.recv(buffer.managed) otherwise 'recvErr'
+		buffer.reserve(wanted as ElementIndex)
+		let received = try socket.recv(buffer.managed, most: most as Count) otherwise 'recvErr'
 			if socket.timedOut() then throw stream.StreamError.timedOut
 			throw stream.StreamError.failed(ReceiveFailedReason)
 		end 'recvErr'
@@ -249,8 +246,7 @@ public extension TcpClient
 			panic("TcpClient.readAvailable: create — most >= 1 guaranteed")
 		end 'createErr'
 		var managed = managedBlock
-		let room = try (managed.capacity() as Count) - managed.length() otherwise 0
-		let received = try __Builtins.socketTryRead(socket.word, managed, room) otherwise 'recvErr'
+		let received = try __Builtins.socketTryRead(socket.word, managed, most as Count) otherwise 'recvErr'
 			throw stream.StreamError.failed("receiving from the socket failed")
 		end 'recvErr'
 		if received == wouldBlockWord then return ReadAttempt.wouldBlock
@@ -292,10 +288,8 @@ public extension TcpClient
 	/// have, `ended` once the peer has ended its sending. The buffer grows to hold them where it must, and otherwise nothing is
 	/// allocated.
 	public function readAvailableInto(mutates self, mutates buffer ByteArray, most stream.ReadCapacity) returns ReadInto throws stream.StreamError
-		let held = buffer.count()
-		let wanted = held + (most as Count)
-		let room = try buffer.capacity() as Count otherwise 0
-		if room < wanted then buffer.reserve(wanted as ElementIndex)
+		let wanted = buffer.count() + (most as Count)
+		buffer.reserve(wanted as ElementIndex)
 		let received = try __Builtins.socketTryRead(socket.word, buffer.managed, most as Count) otherwise 'recvErr'
 			throw stream.StreamError.failed("receiving from the socket failed")
 		end 'recvErr'

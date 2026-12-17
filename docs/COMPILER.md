@@ -781,7 +781,8 @@ order of the tests, as soon as every one before them is in: the lines print as t
 same at any number of workers (`MAXON_MAX_PROCS`, which the executables inherit). A program under `tests/check/` is only
 compiled: one that expects no error must compile clean, and none is run. Any other program that compiles is run twice, as the executable and under the tracking interpreter
 (see "The interpreter"), from the IR that the native build lowered, and both must give the stdout and the exit code the
-directives say; the interpreter must also find no violation of the memory model, and the executable, built with
+directives say; the interpreter must also find no violation of the memory model, but for a program that expects the leak exit
+(`// expect-exit: 99`), whose interpreted run must report leaks and nothing else, as its run of `--sanitize` must, and the executable, built with
 `--count-allocations`, must end with no heap box live (a program that traps skips that check). A program that schedules behaviours runs under 20 schedules of the interpreter
 (seeds 0 to 19), and every one must give the same stdout and exit code and no violation, as must the executable, whose
 workers schedule it as the machine does, so the directives of such a program must say an output that does not depend
@@ -916,7 +917,7 @@ Directives in comments say what the program must do:
 | `// expect-free: label` | the program is built with `--sanitize` on every run and run with `MAXON_SANITIZE=frees=1`; the lines of its free log (`sanitizer free: <label>`, standard error) must be these lines, in order, one free each: a String freed by its drop is named by its text as `Strconv.quote` writes it (`String "a1-held-on-the-heap"`), any other box by its type or kind (`array buffer`, `Item`); a String of 15 bytes or fewer owns no box and is never in the log, though a room the runtime wrote such a text into before it held it in the String's words (an argument of `CommandLine.args`) is freed as a `string` |
 | `// memory-limit: N` | the native run may use at most N megabytes; the runner does not enforce it yet |
 | `// deadline-ms: N` | the native run may last N milliseconds before the runner ends its process tree and fails the test, naming it with the deadline, the machine's processors and the worker count it hung under (default 10000, `testRunDeadlineMs`, the deadline every runner of programs gives: the corpus, its behaviours, the spec tests and a command case); for a test of that deadline, whose program never ends |
-| `// native-only` | do not run the program under the interpreter; for a program whose point is what the executable does with memory, which the interpreter runs far too slowly, one that does I/O the interpreter does not model (files, the environment, children, a debuggee), and one that checks a run-time abort of the executable that the interpreter reports as a violation (a second take of an emptied promise slot) |
+| `// native-only` | do not run the program under the interpreter; for a program whose point is what the executable does with memory, which the interpreter runs far too slowly, one that does I/O the interpreter does not model (files, the environment, children, a debuggee, a socket that reaches outside the machine), and one that checks a run-time abort of the executable that the interpreter reports as a violation (a second take of an emptied promise slot). A program on the loopback needs none: the interpreter runs a loopback network of its own, a calendar that starts at 2027-01-01T00:00:00Z, the one machine name `maxon-interpreted` and the target's name resolution (see "The interpreter") |
 | `// runs: alone` | the program's executable runs with the machine to itself, as a spec test of maxon's with `runs: alone` does: the runner starts it once every other test has ended (no executable and no compile of another test goes on beside it), and each program that says so after the one before it, so that the run drains once for all of them and not once for each. For a program that holds every processor, as the preemption tests of `tests/runtime/` do: beside it a program whose run is a chain of short waits on the system, such as `green-events-children.maxon`, which starts a hundred children one after another, waits a scheduling slice at each and outlives its deadline |
 | `// runs: manual` | a test that is run by hand: it runs for longer than the gate may spend on one test (over 2 seconds a run on a quiet machine, on any target, which `--slowest=N` finds: it ends a run of the corpus or of the spec tests with the N tests that passed and took longest, the milliseconds of a run of each one's executable, the runs it had, and, for a program of the corpus, the interpreter's milliseconds, so that each machine finds its own list by measuring), so no run of a directory runs it unless it is given `--manual`, and the gate gives none. The run names what it left out in its summary, `1477 passed, 0 failed, 16 unsupported on this target, 4 manual, left out: runtime/a.maxon, ...`, so that a test that is never run is never one that nobody knows is not. A run of its own path (`maxon corpus tests/runtime/a.maxon`) runs it, in the corpus that holds it, and so does `corpus --compile-only`, which runs nothing. Run them when a change touches what they test (the subprocess rows, the process tree, the runtime's timers) |
 | `// stdin: <text>` | a line of the program's standard input, which ends after the last: each directive is one more line, its text after the one space as `//>`'s is. A program without one reads the end of its input at once. The runner gives each executable its input as maxon's `Configuration` with an `InputSource.bytes` does (the library's `MxSubprocess`), and the interpreter reads the same text |
@@ -1550,7 +1551,7 @@ and no `entry<Entry>`. It names its family (`run=`) and a word of each parameter
 handler, a function of `maxon-bin/interp` whose header the generator reads, passing `vm`, `f` and `x` as the dispatch has them,
 the entry's symbol as `row` and each parameter's expression: an answer (`giveNum`), a flag (`giveFlag`), a text (`giveText`), a
 removal of a cell (`removeCell`), nothing, a reserve, a read of a file, an appended text, a child's run, a parallel loop, a
-close with no error, the halt at a row the interpreter does not run (`haltRow`, or the reason of a sampler's, a socket's, a
+close with no error, the halt at a row the interpreter does not run (`haltRow`, or the reason of a sampler's, a file send's, a
 shared section's, a file's or a priority's row), a refused call of the processor's instructions, and a drop routine's call that
 the IR never makes. A family says what its entries give (a Bool, a value, nothing, or anything for a handler that never
 returns), and each entry's runtime function is held to it. `same=` runs an entry as another call entry of the same result
@@ -4648,7 +4649,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   sets a timer on it, and when no thread can run the scheduler moves the clock to the earliest
   timer, so a run of sleeps takes no time and wakes threads in the order of their deadlines (those due at once in the order
   they slept). Every time a program reads comes from this clock, so an interval means the same on each: a reading of the
-  monotonic clock, of a thread's processor time or of the calendar (which starts at a fixed second) moves it by 1000 ns,
+  monotonic clock, of a thread's processor time or of the calendar (which starts at 2027-01-01T00:00:00Z, the second a
+  response's Date field gives first) moves it by 1000 ns,
   and `Process.machineCpu` is the time of one processor (`Scheduler.machineCpuCount()` is 1), idle for the clock's skips to
   a timer and busy for the rest of it. The times of a file are its file system's. A timer that posts a message (`Timer`, `Ticker`) is set on the same clock, and a posted message is a behaviour of
   its service that no send queued, queued by its timer's fire, a cancel or a watched service's end (`posted.maxon`): its start
@@ -4706,7 +4708,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   and costs a test of each park; the walk runs only on a failure. The tests are in `heldwait.maxtest`, on
   IR: each edge, a wait reached through an iterator's `current()`, interpolation's `toString` and `==`'s `equals` (each
   a call in the IR they lower to, which the oracle follows whatever the checker sees of it), a factory, a factory that
-  throws, called by main, by a one-shot's spawn and by a message, a quiesce of a message, of a factory, of a coroutine of
+  throws, called by main, by a one-shot's spawn and by a message, a message posted on a socket's readiness that awaits a
+  message which awaits its service, a quiesce of a message, of a factory, of a coroutine of
   one and through those doors, and a coroutine that waits on no other party and a main that awaits after its factory
   that throws returned or threw, which pass.
 - **A service's finish.** A count that reaches 0 can happen deep inside freeing a record or an array that holds the reference,
@@ -4737,12 +4740,33 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `FileWriter.openNew`, `FileWriter.openAppend`, `writeAllText` and `File.createText` run: the exclusive open makes the file where none is
   there (the check and the write are one step, as the interpreter runs one function at a time; a process outside the program that makes
   the file between them is not excluded, as it is by the compiled open), the append open makes it where none is and keeps what one holds,
-  and a write adds to what the file holds; `__Builtins.writeStandard` adds its bytes to the captured output or error, as `print` does; and **sockets**, the rows of a TCP socket that the library's `__ManagedSocket` is written over
-  (`__Builtins.socketListen`, `socketConnect`, `socketAccept` and the rest, `maxon-bin/interp/socket.maxon`). It stops at the operation and not before the run, since a module is lowered whole and a program that never opens
+  and a write adds to what the file holds; `__Builtins.writeStandard` adds its bytes to the captured output or error, as `print` does; a
+  socket's send of an open file (`rt.socket.sendFile`), whose descriptor that file layer does not hold; and a socket that reaches
+  outside the machine. It stops at the operation and not before the run, since a module is lowered whole and a program that never opens
   a file may hold code that does.
+- **Sockets run on a loopback inside the run** (`maxon-bin/interp/socket.maxon`), never on the host's: the rows of the sockets
+  that the library's `__ManagedSocket` and its datagram socket are written over behave as `runtime/socket.maxon`'s do on the
+  loopback, 127.0.0.0/8 and ::1. A wildcard listener takes a connection to any of them, `::`'s to IPv4's as well; a listener
+  queues at most 128 connections not yet accepted, and a connect beyond them waits for room until its deadline; a connect to
+  a port nothing listens on fails `connectFailed`; a read after the peer has closed or ended its sending gives what came and
+  then the end, 0; a send to a closed peer fails `sendFailed`; a datagram moves whole and keeps its boundary. A send's bytes
+  are on the peer's side when it returns, and a send with room never waits. A read, a send, a connect or an accept that cannot
+  go on parks its thread, which counts as live for the deadlock; its deadline is a timer on the simulated clock, and a cancel
+  ends it. A socket's readiness is posted as a timer's fire is: the arm's record is queued when its edge comes, a close or the
+  end of its service takes back a record whose edge has not come, and a record queued already finds its socket closed as it
+  starts, each dropped once. A connection's read, `sendFrom`, `sendPair` and the try rows move a count drawn from 1 to all
+  of what they could, from a stream of the run's seed of its own, so a program that takes a read for a whole send fails under
+  some seed as it may natively. Name resolution follows the target, as the library's does: on macOS and Windows the
+  system's resolver, `rt.socket.resolve`, gives `localhost` as 127.0.0.1 and then ::1 and stops the run at any other name; on
+  Linux the library's own resolver runs as it does natively, its reads of `/etc/hosts` and `/etc/resolv.conf` reading the
+  host's files as data, its probe of an address (a datagram socket connected to it) answered on the loopback, and a query to
+  a name server outside the loopback stopping the run. An address outside the loopback stops the run as an operation it has
+  no model of does. The machine's name (`Process.hostname()`) is `maxon-interpreted` on every host, and the calendar is the
+  simulated clock's, from 2027-01-01T00:00:00Z, so a run reads neither the host's name nor its date.
   `fuzz` generates none of these: its programs are drawn from `maxon-bin/fuzz/library.txt`, which names none.
 - **How the tests use it.** `maxon corpus` runs every program under it, under 20 schedules when the program schedules
-  behaviours, and requires the same stdout and exit code as the directives and no violation. `maxon-bin/interp/interp.maxtest` tests it on
+  behaviours, and requires the same stdout and exit code as the directives and no violation, or leaks alone where the
+  directives expect the leak exit, which the executable gives in their place. `maxon-bin/interp/interp.maxtest` tests it on
   IR that is written to break each rule (and to schedule behaviours: their order, their interleaving, the counts). `maxon fuzz` (`maxon-bin/fuzz`) writes random well-formed programs over records, unions,
   strings, the four conventions, calls with overlapping and disjoint arguments, match bindings, loops, generics with bounds,
   arrays, lists through maxon's value API (and a field of an element that get lends, written with a try before the target, often a byte-sized Small, and read again after the list changes shape), slot maps with slot keys, a borrowed place held while a later operand of the same expression changes or
@@ -4820,7 +4844,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter, which reads the graph from its standard input: main
   starts six walks at service 0, and a service passes a walk with hops left (four) on along each of its edges. Each graph runs
   under the seeds 0 to 3, one for each turn of 1 to 4, and once more with main stopping one service after its first start,
-  so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). All of them
+  so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). The lane
+  counts the runs of each policy's `admit` and `shed` (`Outcome.hookRuns`, over every graph it runs) and fails naming the first that never ran, the
+  `admit` of any policy but `Keep` and the `shed` of the policies that shed. All of them
   take about four minutes (34,490 runs, ten million messages); the gate runs 200 graphs spread evenly over them
   (`--count=200`).
 
