@@ -112,6 +112,8 @@ question for the user.
   implementer pieces and picks each piece's model itself.
 - **A question for the user**, when the answer would set direction no recorded ruling
   settles, or reverse one: the question, the options with what each costs, and your recommendation.
+- **Approval:** when the plan needs the maintainer's approval before code (a change to a rule programs meet,
+  a reversal), say so in one line; the orchestrator labels the issue `needs-approval` and nothing is assigned until it is lifted.
 
 A ruling that would let the compiler accept a program an approved design refuses is an amendment of a
 model-checked design (`/land`, "HALT AND ASK"): say so, and say what the design's executable model must

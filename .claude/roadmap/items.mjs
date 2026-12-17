@@ -58,6 +58,13 @@ export function isClassWork(issue) {
   return issue.subIssues.totalCount > 0 || issue.parent !== null;
 }
 
+export const NEEDS_APPROVAL_LABEL = 'needs-approval';
+
+// An issue whose ruling waits on the maintainer's approval is assigned to no one until the maintainer lifts the label.
+export function awaitsApproval(issue) {
+  return issue.labels.nodes.some(node => node.name === NEEDS_APPROVAL_LABEL);
+}
+
 function openCount(links) {
   return links.nodes.filter(link => link.state === OPEN_STATE).length;
 }
@@ -78,7 +85,7 @@ function performanceLast(issue) {
 export function assignableIssues() {
   return openItems()
     .filter(issue => issue.status === STATUS.ready && issue.priority && issue.assignees.nodes.length === 0)
-    .filter(issue => !isClassWork(issue) && openCount(issue.blockedBy) === 0)
+    .filter(issue => !isClassWork(issue) && !awaitsApproval(issue) && openCount(issue.blockedBy) === 0)
     .sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)
       || performanceLast(a) - performanceLast(b)
       || openCount(b.blocking) - openCount(a.blocking)

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STATUS, claimedIssues, assignableIssues, isClassWork, roadmapIssue, unprioritizedIssues } from '../roadmap/items.mjs';
+import { NEEDS_APPROVAL_LABEL, STATUS, awaitsApproval, claimedIssues, assignableIssues, isClassWork, roadmapIssue, unprioritizedIssues } from '../roadmap/items.mjs';
 import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
 import { LIVE_HEARTBEAT_MINUTES, SILENT_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, HELD_ACTION, ORCHESTRATOR_ID, PACE, STATE, POLL_INTERVAL_MINUTES, RECORD_KIND, PROVIDER, ACCOUNT_LABEL_LENGTH, accountLabel, budgetInput, planBudget, taskOwner, CLOUD_ID_PATTERN } from './budget.mjs';
 import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
@@ -981,6 +981,7 @@ function commandAssign(options) {
     const issue = roadmapIssue(number);
     if (!issue) fail(`maxon#${number} is not an open issue on the Roadmap; only Roadmap work is assigned`);
     if (isClassWork(issue)) fail(`maxon#${number} is a class plan or one of its stages: those are the maintainer's, never the fleet's`);
+    if (awaitsApproval(issue)) fail(`maxon#${number} carries ${NEEDS_APPROVAL_LABEL}: its ruling waits on the maintainer, who removes the label to approve it`);
     const others = issue.assignees.nodes.map(node => node.login).filter(login => login.toLowerCase() !== repo().split('/')[0].toLowerCase());
     if (others.length > 0) fail(`maxon#${number} is assigned to ${others.join(', ')}; never assign one someone else holds`);
   }

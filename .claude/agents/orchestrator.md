@@ -74,6 +74,10 @@ lists (session ids, machines, account labels and names) or a fleet task number, 
     off the Roadmap.
   - **A question for the user** (direction no `design` issue on the Roadmap settles, or a reversal of
     one) goes to the user.
+  - **A ruling that needs the maintainer's approval** before code (the planner says so) gets the
+    `needs-approval` label on its issue, with the ruling as the issue's comment, and is put to the user once.
+    `fleet.mjs next` leaves a labelled issue out and `assign` refuses it. The user's approval removes the
+    label: remove it yourself when the approval reaches you in the chat, and record it on the issue.
 - **You decide everything else yourself:** who gets which task, areas and overlaps, the queue's order,
   sizing, filing and claiming known issues, releases. None of that needs the planner.
 - **You plan the releases.** Each release is a milestone; an issue is in a release when it is in that
