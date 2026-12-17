@@ -897,10 +897,13 @@ function drainEnded(context Count, scheduler Count) returns bool
 	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided
 end 'drainEnded'
 
-// drainDue is whether the drain may be over, under the lock: main has returned in an executable that counts its allocations and
-// every processor is idle. It is what the thread that idles the last processor asks (unlockForDrain); endDrain decides.
+// drainDue is whether the drain may be over, under the lock: main has returned in an executable that counts its allocations,
+// every processor is idle and no exit is under way (exitUnderWay). It is what the thread that idles the last processor asks
+// (unlockForDrain); endDrain decides. A green thread takes the exit claim while it holds a processor, so the hold of the lock
+// that idles that processor, by its thread or by the monitor's retake of it, comes after the claim and reads it.
 function drainDue(scheduler Count) returns bool
 	if __Raw.loadWord(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), offset: contextDrainsOffset) != set then return false
+	if exitUnderWay(scheduler) then return false
 	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == set and allProcsIdle(scheduler)
 end 'drainDue'
 
@@ -1124,9 +1127,24 @@ end 'idleProcPut'
 // under the lock (drainDue), and endDrain, which takes the lock itself, decides only after it is let go.
 function unlockForDrain(scheduler Count)
 	let due = drainDue(scheduler)
+	let asked = drainAskHeld(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
 	if due then endDrain(scheduler)
+	if asked then testHoldsChange(scheduler, clear: everyHold, add: 0)
 end 'unlockForDrain'
+
+// The drain's ask hold: a bit of schedTestHoldsOffset that a test of the runtime sets (testHoldDrainAsk) with another hold, to keep a
+// thread at that hold until the last processor has gone idle after main returned and the drain's end has been asked (unlockForDrain),
+// which then ends every hold: a green thread held in a blocking call (the fatal door's, endHold) comes back from it only after that
+// ask, which no timing reaches otherwise.
+let testHoldDrainAsk = 8796093022208 as Count
+
+// drainAskHeld is whether the drain's ask hold is to end, under the lock: a test holds it, main has returned and every processor is
+// idle. One load of the word otherwise.
+function drainAskHeld(scheduler Count) returns bool
+	if not bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testHoldDrainAsk) then return false
+	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset and allProcsIdle(scheduler)
+end 'drainAskHeld'
 
 // idleProcGet is Go's pidleget, under the lock: an idle processor, or noProc, and noProc for good once the end of the drain is
 // decided: every way a thread comes to hold a processor goes through here (a thread's start, a take of events, a return from a

@@ -1,0 +1,27 @@
+// A green thread that holds the fatal door and is in a blocking call when main has returned and every processor has gone idle comes
+// back from the call to a processor and ends the process: the drain's end is never decided while an exit is under way, as Go's
+// checkdead decides nothing while panicking. The door's hold (testHoldDoorClaimed) keeps the panicking thread in its blocking call,
+// whose processor the monitor takes, and the drain's ask hold (testHoldDrainAsk) lets it go only once the last processor has gone
+// idle after main returned. A decided drain gives no thread a processor, so the thread would sit on the global run queue for good
+// while main waited for the exit claim it holds.
+// expect-exit: 2
+// expect-stderr: panic at
+// expect-stderr: : the panic wins
+//> main returns while a panic is in a blocking call
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	write(standardOutputStream, text: "main returns while a panic is in a blocking call\n")
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldDoorClaimed or testHoldDrainAsk)
+	let failing = greenSpawn(__Raw.codeAddress("failing"))
+	greenReady(failing)
+	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'unclaimed'
+		greenYield()
+	end 'unclaimed'
+	return 0
+end 'main'
+
+// failing panics, on a green thread of its own.
+function failing(g Count) returns Count
+	panic("the panic wins")
+end 'failing'
