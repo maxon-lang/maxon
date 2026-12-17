@@ -5782,7 +5782,10 @@ array before it counts. The interpreter makes a new array at each take and frees
 `maxon-bin/backend/pe.maxon`): the compiler's passes recurse once per level of nesting of an expression, except down a chain of
 operators, which each pass walks with a loop (`ast.leftChain`), so a sum of 200,000 terms needs no deep stack. A reserve is address space, committed a page at a time as the stack grows:
 the header has the system commit one page when a thread starts (`peStackCommit`, maxon's 4 KB), and a green thread's
-stack starts with one page and its guard. Before `main` the stub has the system show no dialog for a failing program
+stack starts with one page and, below it, guard pages that the scheduler sizes for the host as it starts (`stackGuardBytesOfHost`):
+the kernel writes the lowest byte of a fault's frame first, so they hold the context with the host's extended state that
+`InitializeContext2` sizes (about 11 KB with AMX's tile state), the rest of the frame and a page for a frame the faulting code
+had not touched, rounded up to pages: two on a host without AMX. Before `main` the stub has the system show no dialog for a failing program
 (`SetErrorMode` with `SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX` and `SEM_NOOPENFILEERRORBOX`, then Windows Error Reporting's
 `WER_FAULT_REPORTING_NO_UI`, Go's `preventErrorDialogs`; `MAXON_WER=on` clears `SEM_NOGPFAULTERRORBOX` as the runtime starts, Go's
 `enableWER`, so a process an exception ends past the handlers below is reported and the `LocalDumps` setting keeps its dump), keeps 32 KB past the stack's guard page (`SetThreadStackGuarantee`),

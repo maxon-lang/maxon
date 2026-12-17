@@ -1093,7 +1093,7 @@ end 'resumeAt'
 
 #if os(Windows)
 	// stackFirstCommitBytes is what a new stack commits at its top, a page, as the executable's header has the system commit
-	// for a thread; the guard page below it grows the stack on its first touch, as the system grows a thread's.
+	// for a thread; the guard below it grows the stack on its first touch, as the system grows a thread's.
 	let stackFirstCommitBytes = 4096 as Count
 
 	// stackGuardBytes is the guard page at the bottom of a stack's reserve.
@@ -1102,8 +1102,51 @@ end 'resumeAt'
 	// releaseWholeReserve is VirtualFree's size of a release, which frees the whole reserve.
 	let releaseWholeReserve = 0 as Count
 
-	// newStack reserves a stack and commits its top, with a guard page below the committed part, so that the kernel
-	// commits a page more each time the stack reaches the guard, by the TEB's bounds that rt.stackSwitch moves with it.
+	// systemPageBytes is the system's page, which a guard page is and a stack grows by.
+	let systemPageBytes = 4096 as Count
+
+	// contextAllWithXState is CONTEXT_ALL | CONTEXT_XSTATE, the registers the kernel saves in a fault's frame.
+	let contextAllWithXState = 0x10005F as Count
+
+	// errorInsufficientBuffer is ERROR_INSUFFICIENT_BUFFER, InitializeContext2's answer to a call that asks only the size.
+	let errorInsufficientBuffer = 122 as Count
+
+	// dispatchOverheadBytes is what a fault's frame holds besides the context InitializeContext2 sizes: the EXCEPTION_RECORD
+	// (152 bytes on x64: the code, flags, a nested record, the address, a parameter count and 15 parameters), the MACHINE_FRAME
+	// that KiUserExceptionDispatcher returns through (rip, cs, rflags, rsp and ss, a word each), and the 16 bytes the kernel
+	// aligns the frame to.
+	let dispatchOverheadBytes = 152 + 40 + 16 as Count
+
+	// untouchedFrameBytes is how far below the stack's lowest touched byte a function's stack pointer may lie when it faults:
+	// the prologue touches each page of a frame past one (encodeFrameSetup), so the part of a frame below the last touch is
+	// under a page.
+	let untouchedFrameBytes = systemPageBytes
+
+	// stackGuardBytesOfHost is the guard a new stack lays under its committed page, which the scheduler keeps
+	// (schedStackGuardBytesOffset): the kernel builds a fault's frame below the stack pointer and writes its lowest byte first,
+	// so the frame must reach no further than the guard from a stack pointer an untouched frame below the committed page. The
+	// frame is the context with the host's extended state, which InitializeContext2 sizes for the features
+	// GetEnabledXStateFeatures names (AMX's tile state makes it about 11 KB, where an AVX2 host's is under 2 KB), and
+	// dispatchOverheadBytes. Once the frame or any later code touches a guard page, the system lays its own guard under the
+	// stack, as it does under a thread's.
+	function stackGuardBytesOfHost() returns Count
+		let out = alloc(wordBytes + wordBytes)
+		__Raw.storeWord(out, offset: 0, value: 0)
+		__Raw.storeWord(out, offset: wordBytes, value: 0)
+		let features = __Raw.callImport0("GetEnabledXStateFeatures")
+		let sized = dword(__Raw.callImport5("InitializeContext2", arg1: 0, arg2: contextAllWithXState, arg3: out, arg4: __Raw.wrappingAdd(out, right: wordBytes), arg5: features))
+		if sized != 0 or lastSystemError() != errorInsufficientBuffer then runtimeFatal("the system did not size a thread's context with its extended state")
+		let contextBytes = dword(__Raw.loadWord32(out, offset: wordBytes))
+		free(out)
+		if contextBytes == 0 then runtimeFatal("the system sized a thread's context with its extended state as empty")
+		let frame = try contextBytes + dispatchOverheadBytes + untouchedFrameBytes otherwise panic("a 32-bit context's frame past a word")
+		return alignedUp(frame, unit: systemPageBytes)
+	end 'stackGuardBytesOfHost'
+
+	// newStack reserves a stack and commits its top, with the host's guard pages below the committed part
+	// (stackGuardBytesOfHost), so that the kernel commits a page more each time the stack reaches the guard and lays the
+	// guard again, by the TEB's bounds that rt.stackSwitch moves with the stack. Go's stackSystem is the room under a
+	// goroutine's committed stack for the same frame, fixed at 4 KB; here it is sized by the host, since AMX's frame passes it.
 	function newStack() returns Count
 		let low = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: stackReserveBytes, arg3: memReserve, arg4: pageReadWrite)
 		if low == 0 then runtimeFatal(outOfMemory)
@@ -1112,7 +1155,8 @@ end 'resumeAt'
 		if __Raw.callImport4("VirtualAlloc", arg1: committed, arg2: stackFirstCommitBytes, arg3: memCommit, arg4: pageReadWrite) == 0 'commit'
 			runtimeFatal(outOfMemory)
 		end 'commit'
-		if __Raw.callImport4("VirtualAlloc", arg1: __Raw.wrappingSub(committed, right: stackGuardBytes), arg2: stackGuardBytes, arg3: memCommit, arg4: pageReadWrite or pageGuard) == 0 'guard'
+		let guard = __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedStackGuardBytesOffset)
+		if __Raw.callImport4("VirtualAlloc", arg1: __Raw.wrappingSub(committed, right: guard), arg2: guard, arg3: memCommit, arg4: pageReadWrite or pageGuard) == 0 'guard'
 			runtimeFatal(outOfMemory)
 		end 'guard'
 		return stackRecord(low, high: high, limit: committed)

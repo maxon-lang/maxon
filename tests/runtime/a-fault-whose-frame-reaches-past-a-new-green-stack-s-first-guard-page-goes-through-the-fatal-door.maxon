@@ -1,0 +1,66 @@
+// The kernel builds a fault's frame below the stack pointer and writes its lowest byte first: a byte in a guard page grows the
+// stack, and one past the guard is reserve the kernel cannot write, so the process ends with the fault's own status, no
+// handler run and nothing on standard error. On a host whose frame holds AMX's tile state, about 12 KB, a nil read on a green
+// thread's new stack reaches a page and more below its committed part. Here main, a green thread on a new stack, goes down to
+// a few hundred bytes above the end of the stack's committed page, and calls a function whose frame of under a page goes into
+// the guard untouched, which faults at once: its fault's frame reaches more than a page below the committed part on every
+// host, into the guard pages a new stack lays for the host's frame below an untouched one, so the fault goes through the door.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+// expect-exit: 2
+// expect-stderr: panic: nil pointer or invalid memory access at rip=0x
+//> a fault's frame reaches past the first guard page
+
+// testPageBytes is the system's page.
+let testPageBytes = 4096 as Count
+
+// testMarkBytes is the size of the buffer that marks where a frame lies.
+let testMarkBytes = 16 as Count
+
+// testRoom is how far above the end of the committed page main's deepest frame lies at most: more than a frame of descend
+// and of the call below it take before its frame, so no write of theirs touches the guard.
+let testRoom = 512 as Count
+
+// testPadBytes is the frame of the faulting function, under a page, so its prologue touches none of it.
+let testPadBytes = 3584 as Count
+
+function main() returns ExitCode
+	greenYield()
+	write(standardOutputStream, text: "a fault's frame reaches past the first guard page\n")
+	let here = __Raw.frameBuffer(testMarkBytes)
+	let floor = testCommittedEnd(here)
+	return 0 if testDescend(floor) == 0 else 1
+end 'main'
+
+// testCommittedEnd is the lowest address of the committed pages of the stack that holds an address.
+function testCommittedEnd(address Count) returns Count
+	let region = alloc(windowsRegionBytes)
+	var page = __Raw.wrappingSub(address, right: address and (testPageBytes - 1))
+	while testCommitted(region, page: __Raw.wrappingSub(page, right: testPageBytes)) 'committed'
+		page = __Raw.wrappingSub(page, right: testPageBytes)
+	end 'committed'
+	free(region)
+	return page
+end 'testCommittedEnd'
+
+// testCommitted is whether a page is committed and no guard.
+function testCommitted(region Count, page Count) returns bool
+	if __Raw.callImport3("VirtualQuery", arg1: page, arg2: region, arg3: windowsRegionBytes) == 0 then panic("VirtualQuery refused a page of the stack")
+	if dword(__Raw.loadWord32(region, offset: windowsRegionStateOffset)) != memCommit then return false
+	return dword(__Raw.loadWord32(region, offset: windowsRegionProtectOffset)) == pageReadWrite
+end 'testCommitted'
+
+// testDescend recurses until its frame lies within testRoom of the end of the committed page, and faults there.
+function testDescend(floor Count) returns Count
+	let here = __Raw.frameBuffer(testMarkBytes)
+	if __Raw.wrappingSub(here, right: floor) <= testRoom 'deepest'
+		return __Raw.callCode1(__Raw.codeAddress("testFaultBelow"), arg1: 0)
+	end 'deepest'
+	return __Raw.wrappingAdd(testDescend(floor), right: 1)
+end 'testDescend'
+
+// testFaultBelow reads through nowhere, nil, before it writes anything of its frame. It is called by its address, so it is not inlined
+// into testDescend, whose every frame would then be the pad.
+function testFaultBelow(nowhere Count) returns Count
+	let pad = __Raw.frameBuffer(testPadBytes)
+	return __Raw.wrappingAdd(__Raw.loadWord(nowhere, offset: 0), right: pad)
+end 'testFaultBelow'
