@@ -1019,7 +1019,12 @@
   program that waits is `// native-only`.
   A `StreamingSubprocess` holds its child as an open process (`process.OpenProcess`, the word that a `ProcessHandle` is made of,
   opened as the child starts, while nothing has reaped it, so its id is the child's own, and closed by the wait or the poll that takes
-  the child's status, which reaps the child on every host as Go's `Process.Wait` does, or else by `release()`): `details()`,
+  the child's status, which lets go of the child on every host as Go's `Process.Wait` does, or else by `release()`). Once that wait
+  returns the run holds no handle of the child and has left no status of it untaken: on Linux and macOS the child is reaped, so its id
+  opens no process; on Windows every handle the run held to it is closed: the run's own, the wait packet tied to its exit, and the open
+  process's, whose close marks it ended so that a wait parked on it answers from the mark and asks the system nothing; the process
+  goes when the last handle any process holds to it closes, so `Process.open` of its id may still open the ended child, never another
+  process, since an id is not reused while a handle to it is open; an `openProcess()` taken before the wait keeps the id. `details()`,
   `hasEnded()` and `waitExit(deadline)` read and wait through it, with `WaitDeadline` as the deadline, and `waitExit` gives the
   child's own exit code on every host (the one `wait` reports, 128 plus the signal for a child that a signal ended), after the process
   has ended, from the child's own `wait()`, which takes its status. Once that status is taken `details()` and `openProcess()` throw

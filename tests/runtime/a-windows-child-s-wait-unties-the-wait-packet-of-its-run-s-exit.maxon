@@ -1,0 +1,80 @@
+// The look that takes a Windows child's status, a wait's or a poll's, unties the wait packet that ties the child's process to the
+// run's exit entry, as it closes the run's handle of the child, so that once it has returned the run holds nothing of the child; and
+// it kicks the entry, whose completion the untie may have taken back, so the child's exit watcher, parked on it, asks again, finds the
+// child's status taken and ends, before the run is released. A poll may take the status before the watcher has seen the exit, which a
+// wait, parked until the watcher settles the run, never does.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> the wait gave the child's exit code: 3
+//> after the wait the run's exit entry has no wait packet tied: true
+//> after the wait the child's exit watcher has ended: true
+//> the poll gave the child's exit code: 3
+//> after the poll the run's exit entry has no wait packet tied: true
+//> after the poll the child's exit watcher has ended: true
+
+let childWaitMillis = 10000 as Count
+
+// How long the test looks for the exit watcher to end or the poll to see the exit, and how long it pauses between two looks: a watcher
+// that was never woken stays parked until the release, past the bound.
+let lookBoundNanos = 5000000000 as Count
+
+let lookPauseNanos = 1000000 as Count
+
+function main() returns ExitCode
+	let waited = exitThreeChild()
+	report("the wait", code: subprocessWaitExit(waited, ms: childWaitMillis), child: waited)
+	let polled = exitThreeChild()
+	var code = pollRunningAnswer
+	var looked = 0 as Count
+	while code == pollRunningAnswer and looked < lookBoundNanos 'polls'
+		code = subprocessPollExit(polled)
+		if code == pollRunningAnswer then greenSleep(lookPauseNanos)
+		looked = __Raw.wrappingAdd(looked, right: lookPauseNanos)
+	end 'polls'
+	report("the poll", code: code, child: polled)
+	return 0
+end 'main'
+
+// report says what a look that took a child's status gave and what is left of the run's hold on the child, and releases the child.
+function report(look String, code Count, child Count)
+	let record = childHold(child)
+	if record == 0 then panic("the child whose status was taken has no record")
+	let entry = entryOfWord(childWait(record), offset: waitProcessKeyOffset)
+	let untied = __Raw.loadAcquire(entry, offset: entryPacketOffset) == noPacket
+	let watcher = wordAt(record, offset: childWatcherOffset)
+	var looked = 0 as Count
+	while not finished(watcher) and looked < lookBoundNanos 'watching'
+		greenSleep(lookPauseNanos)
+		looked = __Raw.wrappingAdd(looked, right: lookPauseNanos)
+	end 'watching'
+	let ended = finished(watcher)
+	childDrop(record)
+	subprocessReleaseHandle(child)
+	print("{look} gave the child's exit code: {itoa(code, unsigned: false)}\n")
+	print("after {look} the run's exit entry has no wait packet tied: {untied}\n")
+	print("after {look} the child's exit watcher has ended: {ended}\n")
+end 'report'
+
+function finished(g Count) returns bool
+	return __Raw.atomicAdd(g, offset: greenWaiterOffset, value: 0) == greenFinished
+end 'finished'
+
+// exitThreeChild starts the host's shell exiting with 3 as a streaming child and gives its handle.
+function exitThreeChild() returns Count
+	let blob = bytesNew()
+	appendToken(blob, text: "cmd.exe")
+	appendToken(blob, text: "/c")
+	appendToken(blob, text: "exit")
+	appendToken(blob, text: "3")
+	let child = subprocessSpawnStreaming(blob, argc: 4, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	free(collectionData(blob))
+	free(blob)
+	if child == noHandle then panic("the child did not start")
+	return child
+end 'exitThreeChild'
+
+// appendToken adds a text and its NUL to a blob of tokens.
+function appendToken(blob Count, text String)
+	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(at, offset: 0, value: 0)
+end 'appendToken'

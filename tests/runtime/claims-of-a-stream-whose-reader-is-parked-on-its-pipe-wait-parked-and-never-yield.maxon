@@ -1,0 +1,100 @@
+// Claims of a run's stream whose reader holds it while parked on the run's empty pipe wait for it parked, never yielding: the claim
+// is the runtime's mutex of green threads, as a goroutine waits on a sync.Mutex (semacquire), so at one processor the waiters leave
+// the processor to what readies the reader. The reader (streamReaderMain) parks holding the claim, and streaming reads (readStream)
+// then wait on it; while they are its waiters no green thread goes to the global run queue, where every yield goes. Then the pipe
+// ends, or the run's end (closeRunEnds) evicts the parked reader and waits on the claim beside the read: the reader lets the stream
+// go, which wakes the next waiter, and each read finds the stream at its end.
+//> two reads, then the pipe ends: the reads yielded 0 times while parked, each found the stream at its end true, its end closed true
+//> a read, then the run's end: the reads yielded 0 times while parked, each found the stream at its end true, its end closed true
+
+// windowNanos is how long the test watches the parked waiters, within which a waiter that spun would yield thousands of times.
+let windowNanos = 50000000 as Count
+
+function main() returns ExitCode
+	say("two reads, then the pipe ends: {parkedClaims(2, atRunEnd: false)}\n")
+	say("a read, then the run's end: {parkedClaims(1, atRunEnd: true)}\n")
+	return 0
+end 'main'
+
+// parkedClaims parks a reader on a run's empty pipe holding its stream, has reads wait on the claim, counts the yields while they
+// wait, then ends the pipe or the run, and says what the reads found.
+function parkedClaims(reads Count, atRunEnd bool) returns String
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let wait = allocUncounted(waitBytes)
+	__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
+	__Raw.storeWord(fieldAt(wait, offset: waitErrorOffset), offset: endKeyOffset, value: noEntry)
+	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset, value: noEntry)
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	let ends = allocUncounted(pipeEndBytes)
+	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
+	let entry = eventRegister(endOf(ends, writeEnd: false))
+	if entry == noEntry then panic("cannot register a pipe")
+	storeEntryKey(output, offset: endKeyOffset, entry: entry)
+	startStream(output, wait: wait)
+	__Raw.storeWord(output, offset: streamLimitOffset, value: noLimit)
+	let reader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: output)
+	while (__Raw.loadAcquire(output, offset: streamClaimOffset) and mutexLocked) == 0 or __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) == 0 'parking'
+		greenYield()
+	end 'parking'
+	let waiters = allocUncounted(slotOf(reads))
+	for index in 0 upto reads 'start'
+		let read = greenSpawn(__Raw.codeAddress("streamingReadMain"))
+		greenSetArgument(read, index: 0, value: output)
+		greenReady(read)
+		__Raw.storeWord(waiters, offset: slotOf(index), value: read)
+	end 'start'
+	while not allParked(output, waiters: waiters, reads: reads) 'waiting'
+		greenYield()
+	end 'waiting'
+	let before = __Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset)
+	greenSleep(windowNanos)
+	let yields = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset), right: before)
+	let writer = endOf(ends, writeEnd: true)
+	if atRunEnd 'runEnd'
+		closeRunEnds(wait)
+	end 'runEnd' else 'pipeEnd'
+		closeSystemHandle(writer)
+	end 'pipeEnd'
+	_ = greenAwait(reader)
+	var empty = true
+	for index in 0 upto reads 'await'
+		empty = greenAwait(__Raw.loadWord(waiters, offset: slotOf(index))) == 0 and empty
+	end 'await'
+	if atRunEnd then closeSystemHandle(writer)
+	let atEnd = empty and wordAt(output, offset: streamStateOffset) == streamAtEof
+	let closed = endKeyOf(wait, stream: waitOutputOffset) == noEntry
+	freeStream(output)
+	freeUncounted(waiters)
+	freeUncounted(ends)
+	freeUncounted(wait)
+	return "the reads yielded {yields} times while parked, each found the stream at its end {atEnd}, its end closed {closed}"
+end 'parkedClaims'
+
+// allParked is whether every read waits on the stream's claim, counted among its waiters and parked.
+function allParked(stream Count, waiters Count, reads Count) returns bool
+	if (__Raw.loadAcquire(stream, offset: streamClaimOffset) shr mutexWaiterShift) != reads then return false
+	for index in 0 upto reads 'reads'
+		if __Raw.atomicAdd(__Raw.loadWord(waiters, offset: slotOf(index)), offset: greenStatusOffset, value: 0) != greenWaiting then return false
+	end 'reads'
+	return true
+end 'allParked'
+
+// slotOf is where the read of an index is kept in the record of the waiters.
+function slotOf(index Count) returns Count
+	return try index * wordBytes otherwise panic("a read past memory")
+end 'slotOf'
+
+// streamingReadMain reads the stream that is its argument once, as a streaming child's caller does (readStream), and gives how many
+// bytes it took.
+function streamingReadMain(g Count) returns Count
+	let got = readStream(greenArgument(g, index: 0), most: readMostBytes)
+	let count = bytesLength(got)
+	let data = collectionData(got)
+	if data != noBox and not heldInBox(got, buffer: data) then free(data)
+	free(got)
+	return count
+end 'streamingReadMain'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

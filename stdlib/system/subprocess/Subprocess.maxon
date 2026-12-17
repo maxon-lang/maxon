@@ -11,8 +11,9 @@
 /// call it blocks the OS thread.
 ///
 /// When the call that lets go of a waited run returns (`MxSubprocess.run`, `Configuration.run`, or
-/// `StreamingSubprocess.release()` once the child's `wait` has taken its status), its child is reaped, and
-/// if it left no descendant running, no process of the run remains, on every host.
+/// `StreamingSubprocess.release()` once the child's `wait` has taken its status), its child is let go (reaped on
+/// Linux and macOS, every handle of it closed on Windows), and if it left no descendant running, the run holds no
+/// process, on every host.
 ///
 /// Not available on `wasm32-wasi` — WASI has no process-spawn primitives.
 /// Code that needs to compile on every supported target must `#if os(Wasi)`
@@ -1571,9 +1572,13 @@ public type StreamingSubprocess is noncopyable
 	/// runtime can no longer locate the handle). Both deadline errors carry empty output fields: a
 	/// streaming child's bytes belong to the caller draining the streams, and this layer never sees them.
 	/// A wait that gives the exit of a child whose `RunEnd` (`setRunEnd`) ended its tree throws what the deadline throws, carrying the
-	/// time the wait took where a deadline's carry its bound. A wait that has the child's exit, whatever it gives, reaps the child, as
-	/// Go's `Process.Wait` does, on every host: once it returns `details` and `openProcess` throw `notFound`, `hasEnded` answers
-	/// true, `waitExit` and another `wait` give its exit again, and its id is free for another process.
+	/// time the wait took where a deadline's carry its bound. A wait that has the child's exit, whatever it gives, lets go of the
+	/// child, as Go's `Process.Wait` does, on every host: once it returns `details` and `openProcess` throw `notFound`, `hasEnded`
+	/// answers true, `waitExit` and another `wait` give its exit again, and the run holds no handle of the child and has left no status
+	/// of it untaken. On Linux and macOS the child is reaped, so `Process.open` of its id finds no process. On Windows every handle the
+	/// run held to it is closed, and the process goes when the last handle any process holds to it closes, so `Process.open` of its id
+	/// may still open the ended child, and never another process: an id is not reused while a handle to it is open, and an
+	/// `openProcess()` taken before the wait keeps the id the child's.
 	public function wait(deadline WaitDeadline = WaitDeadline.none) returns ExitInt throws MxSubprocessError
 		try requireLive()
 		let word = try handle as FullRangeInt otherwise panic("out of range")
@@ -1698,7 +1703,7 @@ public type StreamingSubprocess is noncopyable
 	/// ⚠ A handle `release()` has given back answers `running`, because after `release()` there is no live
 	/// child left to report an exit for.
 	///
-	/// A poll that sees the exit takes the child's status and reaps it, as `wait` does.
+	/// A poll that sees the exit takes the child's status and lets go of the child, as `wait` does.
 	public function pollExit() returns ExitPoll
 		if released then return ExitPoll.running
 		let polled = exitPollOf(__Builtins.subprocessPollExit(try handle as FullRangeInt otherwise panic("out of range")))
@@ -1787,8 +1792,8 @@ public type StreamingSubprocess is noncopyable
 	/// `requireLive`, and `closeStdin` and `release` are idempotent no-ops
 	/// whose postcondition a released child already satisfies. A reader taken from this child
 	/// answers `StreamError.closed` afterwards. Where `wait` (or a poll that saw the end) has taken
-	/// the child's status, it reaped the child, and if the child left no descendant running, no
-	/// process of the run remains when this returns; a child released before then is reaped when it ends.
+	/// the child's status, it let go of the child (`wait`), and if the child left no descendant running,
+	/// the run holds no process when this returns; a child released before then is let go when it ends.
 	public function release(mutates self)
 		if not released 'notYet'
 			self.ending.letGo(try handle as FullRangeInt otherwise panic("out of range"))
@@ -1799,7 +1804,7 @@ public type StreamingSubprocess is noncopyable
 	end 'release'
 
 	/// What the host says of the child now, as `ProcessHandle.details` does of any process (an addition beyond maxon). Throws
-	/// `notFound` once the child is released, and once a `wait` or a poll has taken its status, which reaps it.
+	/// `notFound` once the child is released, and once a `wait` or a poll has taken its status, which lets go of it (`wait`).
 	public function details() returns process.ProcessDetails throws process.ProcessError
 		try requireOpenProcess()
 		return try opened.details()
@@ -1826,7 +1831,8 @@ public type StreamingSubprocess is noncopyable
 	/// The child as a `ProcessHandle` of its own, the program's to close, which outlives `release()`: opened by the identity that
 	/// the child's own open kept as it started (`ProcessHandle.identity`), so it names this child and no later process of its id. An
 	/// addition beyond maxon. Throws `notFound` once the child is released, and once a `wait` or a poll has taken the child's status,
-	/// which reaps it on every host. Throws what `ProcessIdentity.open` throws otherwise.
+	/// which lets go of it on every host (`wait`); a handle opened before then keeps the child's id its own. Throws what
+	/// `ProcessIdentity.open` throws otherwise.
 	public function openProcess() returns process.ProcessHandle throws process.ProcessError
 		try requireOpenProcess()
 		match opened.identityKept() 'kept'

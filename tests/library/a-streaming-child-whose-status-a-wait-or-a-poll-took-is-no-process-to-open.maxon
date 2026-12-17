@@ -1,16 +1,30 @@
-// The wait of a StreamingSubprocess reaps its child on every host, as Go's Process.Wait does, and so does a poll that sees the
-// exit: once either returns, before the run is released, the child's details() and openProcess() throw notFound, Process.open of
-// its id finds no process, hasEnded() answers true, and waitExit() and another wait give the exit code again. The children are this
-// program run again, which exits at once with a code of its own.
+// The wait of a StreamingSubprocess lets go of its child on every host, as Go's Process.Wait does, and so does a poll that sees the
+// exit: once either returns, before the run is released, the child's details() and openProcess() throw notFound, hasEnded() answers
+// true, waitExit() and another wait give the exit code again, and the run holds no handle of the child. Its id names no other
+// process: on Linux and macOS the child is reaped, so Process.open of the id finds none; on Windows the process goes when the last
+// handle any process holds to it closes, so the open may still find the ended child, which has the child's identity and has
+// ended, and never another process. A handle of the child opened before the wait (openProcess()) keeps the child's identity and
+// answers that it has ended, and on Windows its waitExit gives the exit code. The children are this program run again, which exits
+// at once with a code of its own.
 // native-only
 //> after the wait the details are notFound: true
 //> after the wait openProcess is notFound: true
-//> after the wait the id opens no process: true
+//> after the wait the id names no other process: true
 //> after the wait the child has ended: true
 //> after the wait waitExit gives the exit code: true
 //> after the wait another wait gives the exit code: true
+//> after the wait the handle opened before it has ended: true
+//> after the wait the handle opened before it keeps the child's identity: true
+//> after the wait the handle opened before it waits out the end: true
 //> after a poll that saw the exit the details are notFound: true
-//> after a poll that saw the exit the id opens no process: true
+//> after a poll that saw the exit openProcess is notFound: true
+//> after a poll that saw the exit the id names no other process: true
+//> after a poll that saw the exit the child has ended: true
+//> after a poll that saw the exit waitExit gives the exit code: true
+//> after a poll that saw the exit another wait gives the exit code: true
+//> after a poll that saw the exit the handle opened before it has ended: true
+//> after a poll that saw the exit the handle opened before it keeps the child's identity: true
+//> after a poll that saw the exit the handle opened before it waits out the end: true
 
 let childMode = "exit"
 
@@ -43,13 +57,21 @@ function openProcessNotFound(streaming StreamingSubprocess) returns bool
 	return false
 end 'openProcessNotFound'
 
-function idOpensNone(id Pid) returns bool
+// namesNoOther is whether the id of a child that has been let go names no process but the ended child: none on Linux and macOS, and
+// on Windows none, or the child itself, ended, while another process still holds a handle of it.
+function namesNoOther(id Pid, kept ProcessIdentity) returns bool
 	let handle = try Process.open(id) otherwise (e) 'refused'
 		return e == ProcessError.notFound
 	end 'refused'
-	handle.close()
-	return false
-end 'idOpensNone'
+	#if os(Windows)
+		let same = handle.identity() == kept and (try handle.hasEnded() otherwise false)
+		handle.close()
+		return same
+	#else
+		handle.close()
+		return false
+	#endif
+end 'namesNoOther'
 
 function givesExitCode(found ProcessWait) returns bool
 	return match found 'found'
@@ -67,22 +89,24 @@ function isExitCode(reading Reading with ProcessExitCode) returns bool
 	end 'reading'
 end 'isExitCode'
 
-// afterTheWait waits for a child and asks it and its id what is left of it, before its run is released.
-function afterTheWait() returns bool
-	var streaming = try spawnChild() otherwise return false
-	let id = try streaming.processId() otherwise return false
-	let code = try streaming.wait() otherwise return false
-	print("after the wait the details are notFound: {detailsNotFound(streaming)}\n")
-	print("after the wait openProcess is notFound: {openProcessNotFound(streaming)}\n")
-	print("after the wait the id opens no process: {idOpensNone(id)}\n")
-	print("after the wait the child has ended: {try streaming.hasEnded() otherwise false}\n")
+function waitExitGivesCode(streaming StreamingSubprocess) returns bool
 	let found = try streaming.waitExit() otherwise return false
-	print("after the wait waitExit gives the exit code: {givesExitCode(found)}\n")
-	let again = try streaming.wait() otherwise return false
-	print("after the wait another wait gives the exit code: {code == childExitCode and again == childExitCode}\n")
-	streaming.release()
-	return true
-end 'afterTheWait'
+	return givesExitCode(found)
+end 'waitExitGivesCode'
+
+// waitsOutTheEnd is whether the wait of a handle of a child that has ended answers its end: with the child's exit code on Windows,
+// which gives the code of any process, and with none elsewhere.
+function waitsOutTheEnd(held ProcessHandle) returns bool
+	let found = try held.waitExit() otherwise return false
+	#if os(Windows)
+		return givesExitCode(found)
+	#else
+		return match found 'found'
+			ended gives true
+			stillRunning gives false
+		end 'found'
+	#endif
+end 'waitsOutTheEnd'
 
 // polledExit polls a child until a poll sees its exit, as long as pollBoundMs.
 function polledExit(streaming StreamingSubprocess) returns bool
@@ -98,24 +122,49 @@ function polledExit(streaming StreamingSubprocess) returns bool
 	return false
 end 'polledExit'
 
-// afterThePoll polls a child until it has exited and asks it and its id what is left of it, before its run is released.
-function afterThePoll() returns bool
+// statusTaken has a wait, or polls that end with the one that sees the exit, take the child's status, and says whether it gave the
+// child's exit code.
+function statusTaken(streaming StreamingSubprocess, byPoll bool) returns bool
+	if byPoll then return polledExit(streaming)
+	let code = try streaming.wait() otherwise return false
+	return code == childExitCode
+end 'statusTaken'
+
+// letGo starts a child and opens a handle of it, has a wait or a poll take its status, and asks the child, its id and the handle what
+// is left of it, before its run is released.
+function letGo(byPoll bool) returns bool
+	let after = "after a poll that saw the exit" if byPoll else "after the wait"
 	var streaming = try spawnChild() otherwise return false
-	let id = try streaming.processId() otherwise return false
-	if not polledExit(streaming) 'unpolled'
+	let id = try streaming.processId() otherwise (e) 'unnamed'
 		streaming.release()
 		return false
-	end 'unpolled'
-	print("after a poll that saw the exit the details are notFound: {detailsNotFound(streaming)}\n")
-	print("after a poll that saw the exit the id opens no process: {idOpensNone(id)}\n")
+	end 'unnamed'
+	let held = try streaming.openProcess() otherwise (e) 'unopened'
+		streaming.release()
+		return false
+	end 'unopened'
+	let kept = held.identity()
+	let taken = statusTaken(streaming, byPoll: byPoll)
+	if taken 'asked'
+		print("{after} the details are notFound: {detailsNotFound(streaming)}\n")
+		print("{after} openProcess is notFound: {openProcessNotFound(streaming)}\n")
+		print("{after} the id names no other process: {namesNoOther(id, kept: kept)}\n")
+		print("{after} the child has ended: {try streaming.hasEnded() otherwise false}\n")
+		print("{after} waitExit gives the exit code: {waitExitGivesCode(streaming)}\n")
+		print("{after} another wait gives the exit code: {statusTaken(streaming, byPoll: false)}\n")
+		print("{after} the handle opened before it has ended: {try held.hasEnded() otherwise false}\n")
+		print("{after} the handle opened before it keeps the child's identity: {held.identity() == kept}\n")
+		print("{after} the handle opened before it waits out the end: {waitsOutTheEnd(held)}\n")
+	end 'asked'
+	held.close()
 	streaming.release()
-	return true
-end 'afterThePoll'
+	return taken
+end 'letGo'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 1 and args.get(1) == childMode then return childExitCode
-	if not afterTheWait() then return 1
-	if not afterThePoll() then return 2
+	if not letGo(false) then return 1
+	if not letGo(true) then return 2
 	return 0
 end 'main'

@@ -141,8 +141,9 @@ host never gives; it never says 0. `signal` and `kill` throw `notFound` for a pr
 `waitExit` blocks no thread, so a program that waits only for a process meets no deadlock. Any number of green threads may wait for one process,
 and each wait holds one entry of the host's event queue while it waits. A process that has ended answers `ended` at once, on a handle opened
 after its end too, while nothing has reaped it (on Linux and macOS while its parent has not waited for it, on Windows while a process
-still holds a handle of it): a reaped process is `notFound` at the open, and a child of this program is reaped, on every host, by the
-wait that takes its status. `within(0)` waits 1 ms.
+still holds a handle of it): a reaped process is `notFound` at the open. The wait that takes the status of a child of this program
+lets go of it on every host: on Linux and macOS it reaps it, and on Windows it closes every handle of it that the run held, so the child
+opens only while another process still holds one, as the ended child and never another process. `within(0)` waits 1 ms.
 
 ```maxon
 function waitFor(handle ProcessHandle) returns ExitCode

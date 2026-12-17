@@ -501,15 +501,15 @@
 	function childExited(wait Count, child Count) returns bool
 		if __Raw.loadAcquire(wait, offset: waitReapedOffset) == reapSettled then return true
 		if not childExitSeen(wait, child: child) then return false
-		lookHold(wait)
+		mutexLock(wait, offset: waitLookLockOffset)
 		childReaped(wait)
-		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
+		mutexUnlock(wait, offset: waitLookLockOffset)
 		return true
 	end 'childExited'
 
-	// childReaped has the reaper reap a child whose STATUS the run has read, under the look at the child (lookHold): it sends REAP and
-	// reads the answer, blocking, as the release does (relayAnswer). A relay that ends first is a reaper ended from outside after it
-	// relayed the status: the child is the next subreaper's.
+	// childReaped has the reaper reap a child whose STATUS the run has read, under the look at the child (waitLookLockOffset): it
+	// sends REAP and reads the answer, blocking, as the release does (relayAnswer). A relay that ends first is a reaper ended from
+	// outside after it relayed the status: the child is the next subreaper's.
 	function childReaped(wait Count)
 		if wordAt(wait, offset: waitReapedOffset) != set then return
 		let run = runOfWait(wait)
@@ -527,13 +527,13 @@
 	// unreaped: a streaming child's exit watcher settles its run here, and an end asks here whether the child runs. It never waits.
 	function childExitSeen(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
-		lookHold(wait)
+		mutexLock(wait, offset: waitLookLockOffset)
 		let exited = relayExited(wait, child: child)
-		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
+		mutexUnlock(wait, offset: waitLookLockOffset)
 		return exited
 	end 'childExitSeen'
 
-	// relayExited is childExitSeen under the look at the child (lookHold), which another green thread may have made first.
+	// relayExited is childExitSeen under the look at the child (waitLookLockOffset), which another green thread may have made first.
 	function relayExited(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
 		if wordAt(wait, offset: waitLostKeyOffset) != noEntry then return hostEnded(child)

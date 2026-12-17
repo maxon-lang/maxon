@@ -626,8 +626,9 @@ end 'storeMachineCpu'
 // every read of the details compares what the host says now with it, so a process whose id another process has taken is the
 // ended one, never the new one. The record holds also what the waits for the process's end share (osProcessWait): how many calls hold
 // it (the users, and the table's own hold, which a close gives up: the last hold given back frees the record), whether it was closed,the first of the event entries that the waits have and its
-// lock, and whether the process has been seen to have ended, which it never stops having; and whether an end stopped the process
-// through the record (endStop), which the record's close undoes.
+// lock, and whether the process has been seen to have ended, which it never stops having; whether an end stopped the process
+// through the record (endStop), which the record's close undoes; and how many calls are asking the host through what it opened, and
+// whether that is kept, to be closed by the last of them, or closed (hostTake).
 let openPidOffset = 8 as Count
 
 let openStartOffset = 16 as Count
@@ -648,7 +649,19 @@ let openEndedOffset = 72 as Count
 
 let openStoppedOffset = 80 as Count
 
-let openBytes = 88 as Count
+let openHostUsersOffset = 88 as Count
+
+let openHostStateOffset = 96 as Count
+
+let openBytes = 104 as Count
+
+// The states of what the host opened for a record (openHostStateOffset): kept; to be closed by the last call that asks the host
+// through it (hostGive); closed.
+let hostKept = 0 as Count
+
+let hostClosing = 1 as Count
+
+let hostClosed = 2 as Count
 
 // What an open answers where it opens nothing: the words of -1 (no process has the id, or none of that id started at the time asked
 // for), -2 (the user may not open it) and -3 (the open failed); and what the details of a word that names no open process answer.
@@ -696,27 +709,89 @@ function processHold(handle Count) returns Count
 	return record
 end 'processHold'
 
-// processDrop gives back a hold on an open process's record, and closes what the host opened and frees the record where that was the
-// last: the close gives up the table's hold once the word is out of the table, so that the last call to hold the record ends it and no
-// close waits for one. This is Go's processHandle.release (os/exec.go) with its closeHandle (exec_linux.go, exec_windows.go), which the
-// last of the references to a handle closes it on, and Process.handleTransientRelease, which every use of the handle pairs with its
-// handleTransientAcquire; it differs in that a hold is taken under the handle table's lock, which is what refuses a word that was
-// closed, where Go's acquire refuses a count of 0, and there is no os.Process to carry a status beside the count.
+// processDrop gives back a hold on an open process's record, and frees the record where that was the last, closing what the host
+// opened where a close has not (hostShut): the close gives up the table's hold once the word is out of the table, so that the last call
+// to hold the record ends it and no close waits for one. This is Go's processHandle.release (os/exec.go) with its closeHandle
+// (exec_linux.go, exec_windows.go), which the last of the references to a handle closes it on, and Process.handleTransientRelease,
+// which every use of the handle pairs with its handleTransientAcquire; it differs in that a hold is taken under the handle table's
+// lock, which is what refuses a word that was closed, where Go's acquire refuses a count of 0, and there is no os.Process to carry a
+// status beside the count.
 function processDrop(record Count)
 	if __Raw.atomicAdd(record, offset: openUsersOffset, value: stepDown) != 1 then return
-	hostCloseOpen(record)
+	if __Raw.loadWord(record, offset: openHostStateOffset) != hostClosed then hostCloseOpen(record)
 	free(record)
 end 'processDrop'
 
 // osProcessClose takes an open process's record out of the table, so that no word of it names anything, ends the waits that are
-// parked on it (they answer that it was closed) and gives up the table's hold: what the host opened is closed and the record freed by
-// the last call that holds it (processDrop), which is this one when none does.
+// parked on it and gives up the table's hold, and the record is freed by the last call that holds it (processDrop). A process that has
+// ended is marked so first, and what the host opened is closed now (hostShut): the waits answer its end from the mark and ask the
+// host nothing, so the close does not wait for them, and once it returns the record pins no id of the host's. What the host opened
+// for a process that may still run is closed by the last hold, since the waits that the close ends ask the host whether it ended.
 function osProcessClose(handle Count)
 	let record = handleTake(handle, kind: processKind)
 	if record == 0 then return
+	let ended = recordEnded(record)
+	if ended then processMarkEnded(record, own: 0)
 	endWaits(record)
+	if ended then hostShut(record)
 	processDrop(record)
 end 'osProcessClose'
+
+// hostTake is one more call asking the host through what it opened for a record, which hostGive ends, or false where a close has shut
+// that (hostShut), which it does only to a record whose process it marked ended, so a call that is refused answers from the mark.
+// Go's Process.handleTransientAcquire (os/exec.go); it differs in that a wait parked for the end is no use of it, since it parks on an
+// entry of the event queue's own, so a close is held only by a call that is asking the host.
+function hostTake(record Count) returns bool
+	lock(record, offset: openLockOffset)
+	let kept = __Raw.loadWord(record, offset: openHostStateOffset) == hostKept
+	if kept then __Raw.storeWord(record, offset: openHostUsersOffset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: openHostUsersOffset), right: 1))
+	unlock(record, offset: openLockOffset)
+	if not kept and __Raw.loadAcquire(record, offset: openEndedOffset) == unset 'unmarked'
+		panic("runtime: what the host opened for an open process was shut before the process was marked ended")
+	end 'unmarked'
+	return kept
+end 'hostTake'
+
+// hostGive ends a call's use of what the host opened for a record (hostTake), and closes it where a close asked for that and this was
+// the last use: Go's Process.handleTransientRelease.
+function hostGive(record Count)
+	lock(record, offset: openLockOffset)
+	let users = __Raw.wrappingSub(__Raw.loadWord(record, offset: openHostUsersOffset), right: 1)
+	__Raw.storeWord(record, offset: openHostUsersOffset, value: users)
+	let last = users == 0 and __Raw.loadWord(record, offset: openHostStateOffset) == hostClosing
+	if last then __Raw.storeWord(record, offset: openHostStateOffset, value: hostClosed)
+	unlock(record, offset: openLockOffset)
+	if last then hostCloseOpen(record)
+end 'hostGive'
+
+// hostShut closes what the host opened for a record whose process the close marked ended, now where no call asks the host through it,
+// or at the end of the last that does (hostGive), and refuses it to every call after: Go's Process.handlePersistentRelease, which the
+// close of the handle follows once no transient use is left. It is a use of its own that it gives back, so the one close is hostGive's.
+function hostShut(record Count)
+	lock(record, offset: openLockOffset)
+	__Raw.storeWord(record, offset: openHostStateOffset, value: hostClosing)
+	__Raw.storeWord(record, offset: openHostUsersOffset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: openHostUsersOffset), right: 1))
+	unlock(record, offset: openLockOffset)
+	hostGive(record)
+end 'hostShut'
+
+// recordEnded is whether the process of a record has ended: its mark, then the host, asked through what it opened while that is kept.
+function recordEnded(record Count) returns bool
+	if __Raw.loadAcquire(record, offset: openEndedOffset) != unset or not hostTake(record) then return true
+	let ended = hostEnded(record)
+	hostGive(record)
+	return ended
+end 'recordEnded'
+
+// watchUntilEnd is the entry of one wait for the end of a record's process (hostWatch), or exitGone where the process has ended: its
+// mark, the host, or a host that refuses to watch a process whose exit is under way.
+function watchUntilEnd(record Count) returns Count
+	if __Raw.loadAcquire(record, offset: openEndedOffset) != unset or not hostTake(record) then return exitGone
+	var entry = exitGone
+	if not hostEnded(record) then entry = hostWatch(record)
+	hostGive(record)
+	return entry
+end 'watchUntilEnd'
 
 // What a wait for an open process's end answers (osProcessWait): that the process has ended, that the deadline passed first, that the
 // word was closed meanwhile, that the coroutine was cancelled, that the host has no way to be told of the end, and, for a word that
@@ -840,8 +915,9 @@ end 'waitAnswerOf'
 // the process may have ended, and a process that has ended is asked about, here and before every park, so that an end that came before the entry was made is not waited for. The record's mark is asked first, which
 // another wait may have made and woken this one for, and the exit event of a host that reports it before it can be asked about
 // (eventExitSeen) comes before the host: an event that a wake used up is not reported again, so a wait that parked again for it would
-// not be woken. A close of a process that has ended answers its end, which the wait still holds the record to ask about: a streaming
-// child's wait closes the word of its child once it has taken its status, and a watch armed before then posts, as a wait answers.
+// not be woken. A close of a process that has ended answers its end, from the mark that the close made before it evicted the entry: a
+// streaming child's wait closes the word of its child once it has taken its status, and a watch armed before then posts, as a wait
+// answers.
 function waitOnEntry(record Count, entry Count, deadline Count) returns Count
 	while true 'wait'
 		if endSeen(record, entry: entry) then return processSeenEnded(record, own: entry)
@@ -854,7 +930,7 @@ end 'waitOnEntry'
 
 // endSeen is whether the process of a record has ended: the record's mark first, then the exit event of the wait's entry, then the host.
 function endSeen(record Count, entry Count) returns bool
-	return __Raw.loadAcquire(record, offset: openEndedOffset) != unset or eventExitSeen(entry) or hostEnded(record)
+	return __Raw.loadAcquire(record, offset: openEndedOffset) != unset or eventExitSeen(entry) or recordEnded(record)
 end 'endSeen'
 
 // waitForEnd waits for the end of the record's process, which it has been told already when it has been seen to end (and the host is
@@ -862,17 +938,19 @@ end 'endSeen'
 // every host, whether or not the host can park a wait (hostEnded is the check that the details make too); only a process that still
 // runs, on a host that cannot park on it, answers that it is unsupported. The entry of the wait is the host's own for this one
 // (hostWatch), so that any number of waits may be parked on one process; a host that refuses to watch a process that has begun to
-// end (exitGone) says it has ended.
+// end (exitGone) says it has ended. A wait that finds the record closed before it lists its entry answers the end where the close
+// marked it, as a parked one does.
 function waitForEnd(record Count, deadline Count) returns Count
-	if __Raw.loadAcquire(record, offset: openEndedOffset) != unset or hostEnded(record) then return processSeenEnded(record, own: 0)
-	let entry = hostWatch(record)
+	let entry = watchUntilEnd(record)
 	if entry == exitGone then return processSeenEnded(record, own: 0)
 	if entry == noEntry then return processWaitUnsupported
 	var answer = processWaitClosed
 	if waiterAdd(record, entry: entry) 'listed'
 		answer = waitOnEntry(record, entry: entry, deadline: deadline)
 		waiterRemove(record, entry: entry)
-	end 'listed'
+	end 'listed' else if __Raw.loadAcquire(record, offset: openEndedOffset) != unset 'marked'
+		answer = processWaitEnded
+	end 'marked'
 	eventExitFree(entry)
 	return answer
 end 'waitForEnd'
@@ -890,11 +968,15 @@ function osProcessWait(handle Count, ms Count) returns Count
 end 'osProcessWait'
 
 // osProcessExitStatus gives the exit status of the open process that a word names where it has ended and the host gives it for any
-// process, and processExitUnknown otherwise.
+// process, and processExitUnknown otherwise: also where a close of the word has shut what the host opened for it (hostShut).
 function osProcessExitStatus(handle Count) returns Count
 	let record = processHold(handle)
 	if record == 0 then return processExitUnknown
-	let status = hostExitStatus(record)
+	var status = processExitUnknown
+	if hostTake(record) 'asked'
+		status = hostExitStatus(record)
+		hostGive(record)
+	end 'asked'
 	processDrop(record)
 	return status
 end 'osProcessExitStatus'
@@ -952,21 +1034,29 @@ end 'osProcessSignalOpen'
 // the process cannot change that, then the end of the process, which no host's signal may follow.
 function signalOpen(record Count, number Count) returns Count
 	if not hostSignals(number) then return processSignalUnsupported
-	if __Raw.loadAcquire(record, offset: openEndedOffset) != unset or hostEnded(record) 'ended'
+	if recordEnded(record) 'ended'
 		processMarkEnded(record, own: 0)
 		return processSignalNotFound
 	end 'ended'
-	return hostSignal(record, number: number)
+	if not hostTake(record) then return processSignalNotFound
+	let answer = hostSignal(record, number: number)
+	hostGive(record)
+	return answer
 end 'signalOpen'
 
 // osProcessEndTree ends the open process that a word names and every process below it, as the host knows the tree (hostEndOpenTree),
 // and gives 0 once none is left running, -2 where the root's end was refused (nothing was ended), and -3 where part of the tree
 // still ran after treeEndBoundMs. It gives -1 for a word that names no open process, and where the host cannot tie the tree to
-// the root's identity any more: a root that has ended (Linux and macOS), or whose id another process has taken.
+// the root's identity any more: a root that has ended (Linux and macOS), or whose id another process has taken, and a root whose word
+// a close shut what the host opened for (hostShut), which has ended.
 function osProcessEndTree(handle Count) returns Count
 	let record = processHold(handle)
 	if record == 0 then return processEndTreeNotFound
-	let answer = hostEndOpenTree(record)
+	var answer = processEndTreeNotFound
+	if hostTake(record) 'asked'
+		answer = hostEndOpenTree(record)
+		hostGive(record)
+	end 'asked'
 	processDrop(record)
 	return answer
 end 'osProcessEndTree'
@@ -1092,13 +1182,8 @@ end 'notifyPostedNow'
 function osProcessNotify(handle Count, record Count) returns Count
 	let open = processHold(handle)
 	if open == 0 then return processNotifyNoProcess
-	var ended = __Raw.loadAcquire(open, offset: openEndedOffset) != unset or hostEnded(open)
-	var entry = noEntry
-	if not ended 'watching'
-		entry = hostWatch(open)
-		ended = entry == exitGone
-	end 'watching'
-	if ended 'now'
+	let entry = watchUntilEnd(open)
+	if entry == exitGone 'now'
 		processMarkEnded(open, own: 0)
 		processDrop(open)
 		return notifyPostedNow(record)
@@ -1250,7 +1335,10 @@ function osProcessDetails(handle Count, buffer Count, capacity Count) returns Co
 	let record = processHold(handle)
 	if record == 0 then return processDetailsNoProcess
 	let work = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(processDetailsFixedBytes, right: detailsPathRoomBytes), right: detailsOwnerRoomBytes))
-	hostDetails(record, work: work)
+	if hostTake(record) 'asked'
+		hostDetails(record, work: work)
+		hostGive(record)
+	end 'asked'
 	if __Raw.loadAcquire(record, offset: openEndedOffset) != unset then detailsEnd(work)
 	processDrop(record)
 	let pathLength = wordAt(work, offset: processDetailsPathLengthOffset)

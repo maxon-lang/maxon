@@ -964,8 +964,11 @@ end 'tookBreak'
 	// OVERLAPPED_ENTRY's dwNumberOfBytesTransferred.
 	let waitPacketMessage = 0 as Count
 
-	// A process's and an open process's exit's entry hold their wait packet where a handle's holds the OVERLAPPED of a read.
+	// A process's and an open process's exit's entry hold their wait packet where a handle's holds the OVERLAPPED of a read, noPacket
+	// once it is untied (waitPacketUntie).
 	let entryPacketOffset = entryReadOverlappedOffset
+
+	let noPacket = 0 as Count
 
 	// NtCancelWaitCompletionPacket's RemoveSignaledPacket: a completion that the packet queued and no thread has taken out of the
 	// port is taken back.
@@ -1012,7 +1015,7 @@ end 'tookBreak'
 			return
 		end 'coarse'
 		let packet = waitPacketMade(scheduler)
-		if packet == 0 'unpacketed'
+		if packet == noPacket 'unpacketed'
 			closeHandle(timer)
 			return
 		end 'unpacketed'
@@ -1020,11 +1023,11 @@ end 'tookBreak'
 		__Raw.storeWord(scheduler, offset: schedWaitPacketOffset, value: packet)
 	end 'initWaitTimer'
 
-	// waitPacketMade is a new wait completion packet, or 0 where the system has none or refused one.
+	// waitPacketMade is a new wait completion packet, or noPacket where the system has none or refused one.
 	function waitPacketMade(scheduler Count) returns Count
 		let create = __Raw.loadWord(scheduler, offset: schedWaitCreateOffset)
-		if create == 0 then return 0
-		var packet = 0 as Count
+		if create == 0 then return noPacket
+		var packet = noPacket
 		_ = __Raw.callHost3(create, arg1: __Raw.addressOf(packet), arg2: genericAll, arg3: 0)
 		return packet
 	end 'waitPacketMade'
@@ -1047,7 +1050,7 @@ end 'tookBreak'
 	// expiry leaves, a call that failed, or a test that holds testHoldShortWaits).
 	function eventTimerQueue(scheduler Count, delay Count) returns Count
 		let packet = __Raw.loadWord(scheduler, offset: schedWaitPacketOffset)
-		if packet == 0 or shortWaitsHeld(scheduler) then return packetUntied
+		if packet == noPacket or shortWaitsHeld(scheduler) then return packetUntied
 		let cancelled = waitPacketCancelled(scheduler, packet: packet)
 		if cancelled != statusSuccess and cancelled != statusCancelled then return packetUntied
 		let timer = __Raw.loadWord(scheduler, offset: schedWaitTimerOffset)
@@ -1312,7 +1315,7 @@ end 'tookBreak'
 	// is signalled already is not tied, and the system says so: the entry has its event kept.
 	function waitPacketTie(scheduler Count, entry Count, object Count) returns bool
 		let packet = waitPacketMade(scheduler)
-		if packet == 0 then return false
+		if packet == noPacket then return false
 		let outcome = waitPacketAssociated(scheduler, packet: packet, object: object, key: entryKey(entry))
 		if outcome == packetUntied 'untied'
 			closeHandle(packet)
@@ -1326,10 +1329,13 @@ end 'tookBreak'
 		return true
 	end 'waitPacketTie'
 
-	// waitPacketUntie cancels the wait packet of an entry (waitPacketCancelled) and closes it. A completion that a thread took out of
-	// the port already is dropped, its key's sequence being old (deliveryEntered).
+	// waitPacketUntie cancels the wait packet of an entry (waitPacketCancelled) and closes it, once: a run's entry is untied when its
+	// child's status is taken (statusTaken) and again as it is given back (entryUnregister), which finds no packet. A completion that a
+	// thread took out of the port already is dropped where the entry was given back, its key's sequence being old (deliveryEntered),
+	// and is delivered where it was not, as any event of the entry is.
 	function waitPacketUntie(scheduler Count, entry Count)
-		let packet = __Raw.loadWord(entry, offset: entryPacketOffset)
+		let packet = __Raw.atomicExchange(entry, offset: entryPacketOffset, value: noPacket)
+		if packet == noPacket then return
 		_ = waitPacketCancelled(scheduler, packet: packet)
 		closeHandle(packet)
 	end 'waitPacketUntie'

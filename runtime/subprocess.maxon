@@ -173,13 +173,13 @@ end 'bitsSet'
 // the processes of the tree that a Windows end of it (endTree) found were still running after its bound (on macOS, whether the end saw
 // a process outside the child's group still running then), the dump grace in milliseconds
 // (askedForDump, 0 for none), on Linux the pid of the run's reaper and the key of the entry of the child's own exit once the reaper ended before it
-// relayed the child's status (noEntry until then: the status is lost, runStatusLost), whether a green thread is asking whether the
-// child has exited (lookHold), what an end of the child's run left (runEndedTree), what the end of the tree at the child's exit left
-// (exitEnd: the room and the length of its report, its verdict and the id of a process it did not end), the launcher route of the
-// child (subprocessLauncherRoute: a record of its program and arguments, 0 for none) and whether the end it made was incomplete
-// (routeEnded), the key of the user entry that a wait for the run parks on (waitForRun), kicked once the run is settled and once each
-// output stream has ended (noEntry where no such wait can come), what the reap that took the child's status measured of it (a usage),
-// and a record for each of the two output streams and for the input.
+// relayed the child's status (noEntry until then: the status is lost, runStatusLost), what an end of the child's run left
+// (runEndedTree), what the end of the tree at the child's exit left (exitEnd: the room and the length of its report, its verdict and
+// the id of a process it did not end), the launcher route of the child (subprocessLauncherRoute: a record of its program and
+// arguments, 0 for none) and whether the end it made was incomplete (routeEnded), the key of the user entry that a wait for the run
+// parks on (waitForRun), kicked once the run is settled and once each output stream has ended (noEntry where no such wait can come),
+// the mutexes that the settle is made under (settleRun) and that a look at the child is made under (waitLookLockOffset), what the
+// reap that took the child's status measured of it (a usage), and a record for each of the two output streams and for the input.
 let waitProcessKeyOffset = 0
 
 let waitChildOffset = 8
@@ -208,25 +208,31 @@ let waitReaperOffset = 96
 
 let waitLostKeyOffset = 104
 
-let waitLookOffset = 112
+let waitRunEndedOffset = 112
 
-let waitRunEndedOffset = 120
+let waitLeftOffset = 120
 
-let waitLeftOffset = 128
+let waitLeftLengthOffset = 128
 
-let waitLeftLengthOffset = 136
+let waitLeftVerdictOffset = 136
 
-let waitLeftVerdictOffset = 144
+let waitLeftUnendedOffset = 144
 
-let waitLeftUnendedOffset = 152
+let waitRouteOffset = 152
 
-let waitRouteOffset = 160
+let waitRouteIncompleteOffset = 160
 
-let waitRouteIncompleteOffset = 168
+let waitProgressKeyOffset = 168
 
-let waitProgressKeyOffset = 176
+let waitSettleLockOffset = 176
 
-let waitUsageOffset = 184
+// A look at the child, which asks the system whether it has exited (childExited), is made by one green thread at a time, under the
+// wait's look mutex: a look takes what it finds, the relay's STATUS, the child's reap or, on Windows, the child's handle, which it
+// closes, so a second look made at once would find nothing, and park for an exit that the first took, or ask a handle that is
+// closed. A look may block in the system (the reaper's answer to REAP), so another waits for it parked.
+let waitLookLockOffset = (waitSettleLockOffset + mutexWords * wordBytes) as Count
+
+let waitUsageOffset = (waitLookLockOffset + mutexWords * wordBytes) as Count
 
 let waitOutputOffset = waitUsageOffset + usageBytes
 
@@ -343,27 +349,30 @@ let streamWaitOffset = 32
 let streamLimitOffset = 40
 
 // A stream holds the bytes of its text that were given already (its read position, a streaming child's), what a read of it found
-// (streamOpen, or what ended it: streamAtEof, streamReadFailed or streamHeld) and whether a read is in progress, which one green
-// thread at a time makes (streamBusy): the reader, or the end of the run (settleOutput).
+// (streamOpen, or what ended it: streamAtEof, streamReadFailed or streamHeld) and the mutex of its reads (streamClaimOffset, the
+// runtime's mutex of green threads), which one green thread at a time holds: the reader, or the end of the run (settleOutput). A
+// reader holds it while it is parked on the pipe, so another waits for it parked, never spinning, as a goroutine waits on a
+// sync.Mutex.
 let streamReadOffset = 48
 
 let streamStateOffset = 56
 
-let streamBusyOffset = 64
+let streamClaimOffset = 64
 
 // A stream whose end is evicted by the end of the run (settleOutput) holds whether a read has measured what the pipe held then
 // (drainChunk), how many of those bytes it has yet to read, and which end it was (streamEndOffset).
-let streamDrainMeasuredOffset = 72
+let streamDrainMeasuredOffset = (streamClaimOffset + mutexWords * wordBytes) as Count
 
-let streamDrainLeftOffset = 80
+let streamDrainLeftOffset = (streamDrainMeasuredOffset + wordBytes) as Count
 
-let streamEndOffset = 88
+let streamEndOffset = (streamDrainLeftOffset + wordBytes) as Count
 
-let streamBytes = 96
+let streamBytes = (streamEndOffset + wordBytes) as Count
 
-// Which end of the run ended a stream (streamEndOffset), the first one that came: none yet; an end that answers no held stream (a
-// deadline before the child's exit, a RunEnd, the caller's end of the tree, the release of a streaming child); and a deadline after
-// the child's exit, at which a stream whose pipe a process still holds is held (outputHeld).
+// Which end ended a stream (streamEndOffset), the first one that came: none yet; an end that answers no held stream (the stream's
+// own read at the end of its pipe or with a failure, a deadline before the child's exit, a RunEnd, the caller's end of the tree, the
+// release of a streaming child); and a deadline after the child's exit, at which a stream whose pipe a process still holds is held
+// (outputHeld).
 let streamNotEnded = 0 as Count
 
 let streamEndedPlain = 1 as Count
@@ -719,7 +728,7 @@ function startStream(stream Count, wait Count)
 	__Raw.storeWord(stream, offset: streamWaitOffset, value: wait)
 	__Raw.storeWord(stream, offset: streamReadOffset, value: 0)
 	__Raw.storeWord(stream, offset: streamStateOffset, value: streamOpen if wordAt(stream, offset: endKeyOffset) != noEntry else streamAtEof)
-	__Raw.storeWord(stream, offset: streamBusyOffset, value: 0)
+	mutexInit(stream, offset: streamClaimOffset)
 	__Raw.storeWord(stream, offset: streamDrainMeasuredOffset, value: unset)
 	__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: 0)
 	__Raw.storeWord(stream, offset: streamEndOffset, value: streamNotEnded)
@@ -963,16 +972,6 @@ function closeEnd(wait Count)
 	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endClosed)
 end 'closeEnd'
 
-// lookHold makes the caller the one green thread that asks the system whether the child of a wait has exited (childExited), once no
-// other is, until it stores unset back. A look takes what it finds, the relay's STATUS, the child's reap or, on Windows, the child's
-// handle, which it closes: a second look made at once would find nothing, and park for an exit that the first took, or ask a handle
-// that is closed.
-function lookHold(wait Count)
-	while __Raw.compareExchange(wait, offset: waitLookOffset, expected: unset, desired: set) != unset 'held'
-		greenYield()
-	end 'held'
-end 'lookHold'
-
 // noDumpGrace is the dump grace of a child that is not asked for its dump.
 let noDumpGrace = 0 as Count
 
@@ -1074,13 +1073,10 @@ function freeRoute(wait Count)
 	if route != noRoute then freeUncounted(route)
 end 'freeRoute'
 
-// The states of the settle of a run at its child's exit (waitSettleOffset): not made, under way in the one green thread that makes
-// it, and made.
+// The states of the settle of a run at its child's exit (waitSettleOffset): not made, and made.
 let settleNotMade = 0 as Count
 
-let settleUnderWay = 1 as Count
-
-let settleMade = 2 as Count
+let settleMade = 1 as Count
 
 // childSettled is whether the child of a wait has exited, asked without waiting (childExited), with the run settled once it has
 // (settleRun): every observer of a child's exit sees it here, so none answers an exit whose run is not settled.
@@ -1103,18 +1099,19 @@ end 'exitSeenSettled'
 // closed with what was not written of it dropped (inputClose), and a wait for the run is woken. The output streams go on until their
 // pipes end, as Go's Cmd.Wait waits for its copying goroutines (awaitGoroutines) after the exit: a process the child started may
 // still write to them, or be about to let them go (a job that forks first and redirects after), which no look at the exit can tell
-// apart, so only the end of the run ends them (settleOutputs).
+// apart, so only the end of the run ends them (settleOutputs). It is Go's sync.Once Do and doSlow: the settle is made under the
+// run's settle mutex (waitSettleLockOffset), and every other green thread that sees the exit parks on that mutex until it is made,
+// since the end of the tree may wait out its bound (treeAwaited) meanwhile.
 function settleRun(wait Count)
-	if __Raw.compareExchange(wait, offset: waitSettleOffset, expected: settleNotMade, desired: settleUnderWay) != settleNotMade 'other'
-		while __Raw.loadAcquire(wait, offset: waitSettleOffset) != settleMade 'underWay'
-			greenYield()
-		end 'underWay'
-		return
-	end 'other'
-	exitEnd(wait)
-	inputClose(fieldAt(wait, offset: waitInputOffset))
-	__Raw.storeRelease(wait, offset: waitSettleOffset, value: settleMade)
-	runProgressed(wait)
+	if settled(wait) then return
+	mutexLock(wait, offset: waitSettleLockOffset)
+	if not settled(wait) 'make'
+		exitEnd(wait)
+		inputClose(fieldAt(wait, offset: waitInputOffset))
+		__Raw.storeRelease(wait, offset: waitSettleOffset, value: settleMade)
+		runProgressed(wait)
+	end 'make'
+	mutexUnlock(wait, offset: waitSettleLockOffset)
 end 'settleRun'
 
 // settled is whether a run is settled at its child's exit (settleRun).
@@ -1127,50 +1124,48 @@ function runProgressed(wait Count)
 	eventKeyed(__Raw.loadAcquire(wait, offset: waitProgressKeyOffset), evicts: false)
 end 'runProgressed'
 
-// settleOutputs ends both output streams of a run with what their pipes hold (settleOutput), by the end that ended the run.
+// settleOutputs ends both output streams of a run with what their pipes hold (settleOutput), by the end that ended the run, and only
+// then closes the run's ends of both pipes, as Go's Cmd.awaitGoroutines closes every pipe at once at WaitDelay (closeDescriptors): a
+// process that holds both pipes ends at its first write to one whose reader has gone (a Maxon or Go program at its standard streams),
+// which would end the other pipe before the end found it held.
 function settleOutputs(wait Count, endedBy Count)
-	settleOutput(fieldAt(wait, offset: waitOutputOffset), endedBy: endedBy)
-	settleOutput(fieldAt(wait, offset: waitErrorOffset), endedBy: endedBy)
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	let errors = fieldAt(wait, offset: waitErrorOffset)
+	settleOutput(output, endedBy: endedBy)
+	settleOutput(errors, endedBy: endedBy)
+	releaseOurEnd(output)
+	releaseOurEnd(errors)
 end 'settleOutputs'
 
 // settleOutput ends a stream at the end of its run, the only place where what its pipe holds is taken without a wait for its end: it
 // keeps which end it was where none came first (streamEndOffset), ends every wait of a read of its pipe (eventKeyed), so a read
-// parked there wakes and none parks after, and reads the stream (streamClaim) until a read takes what the pipe holds and finds what
-// ended it (drainChunk). A stream whose pipe has ended already, or that has none, has nothing to settle.
+// parked there wakes and none parks after, and reads the stream under its claim (streamClaimOffset) until a read takes what the pipe
+// holds and finds what ended it (drainChunk). The eviction comes before the claim: a reader parked on the pipe holds the claim, and
+// only the eviction wakes it to let it go, which wakes the settle parked on it. A stream whose pipe has ended already, or that has
+// none, has nothing to settle.
 function settleOutput(stream Count, endedBy Count)
 	_ = __Raw.compareExchange(stream, offset: streamEndOffset, expected: streamNotEnded, desired: endedBy)
 	eventKeyed(__Raw.loadAcquire(stream, offset: endKeyOffset), evicts: true)
-	streamClaim(stream)
+	mutexLock(stream, offset: streamClaimOffset)
 	var reading = true
 	while reading 'drain'
 		reading = streamPulled(stream)
 	end 'drain'
-	streamLetGo(stream)
+	mutexUnlock(stream, offset: streamClaimOffset)
 end 'settleOutput'
 
-// streamClaim makes the caller the one green thread that reads a stream, once no other does, until streamLetGo.
-function streamClaim(stream Count)
-	while __Raw.compareExchange(stream, offset: streamBusyOffset, expected: unset, desired: set) != unset 'busy'
-		greenYield()
-	end 'busy'
-end 'streamClaim'
-
-// readerClaim is the claim of a stream's reader (streamClaim), made where a test of the runtime holds the reader before its read
-// (testHoldRunRead): the hold comes before the claim, since a reader held after it would hold the stream from the end of the run
-// that settles it (settleOutput), which waits for the claim.
+// readerClaim is the claim of a stream's reader (streamClaimOffset), made where a test of the runtime holds the reader before its
+// read (testHoldRunRead): the hold comes before the claim, since a reader held after it would hold the stream from the end of the
+// run that settles it (settleOutput), which waits for the claim.
 function readerClaim(stream Count)
 	endHold(true, hold: testHoldRunRead)
-	streamClaim(stream)
+	mutexLock(stream, offset: streamClaimOffset)
 end 'readerClaim'
 
-function streamLetGo(stream Count)
-	__Raw.storeRelease(stream, offset: streamBusyOffset, value: unset)
-end 'streamLetGo'
-
-// streamPulled reads a stream's pipe once into its text (readChunk) where the stream is open, which the caller holds (streamClaim),
-// latches what ended it, and says whether a read may go on: one that took bytes. The end of a stream that ended is let go
-// (releaseOurEnd), and a wait for the run's output is woken (runProgressed). A read whose green thread was cancelled leaves the
-// stream open.
+// streamPulled reads a stream's pipe once into its text (readChunk) where the stream is open, which the caller holds
+// (streamClaimOffset), latches what ended it, and says whether a read may go on: one that took bytes. The end of a stream that ended
+// is let go (releaseStreamEnd), and a wait for the run's output is woken (runProgressed). A read whose green thread was cancelled
+// leaves the stream open.
 function streamPulled(stream Count) returns bool
 	let entry = entryOfWord(stream, offset: endKeyOffset)
 	if wordAt(stream, offset: streamStateOffset) != streamOpen or entry == noEntry then return false
@@ -1178,12 +1173,21 @@ function streamPulled(stream Count) returns bool
 	if got == 0 then __Raw.storeWord(stream, offset: streamStateOffset, value: streamAtEof)
 	if got == transferFailed then __Raw.storeWord(stream, offset: streamStateOffset, value: streamReadFailed)
 	if wordAt(stream, offset: streamStateOffset) != streamOpen 'ended'
-		releaseOurEnd(stream)
+		releaseStreamEnd(stream)
 		runProgressed(wordAt(stream, offset: streamWaitOffset))
 		return false
 	end 'ended'
 	return got <= readMostBytes
 end 'streamPulled'
+
+// releaseStreamEnd closes the run's end of a stream's pipe where the stream's own read ends it before the run's end comes, which it
+// says as that stream's end (streamEndOffset); a stream that the run's end came to first is closed by that end, once it has judged
+// both streams (settleOutputs).
+function releaseStreamEnd(stream Count)
+	if __Raw.compareExchange(stream, offset: streamEndOffset, expected: streamNotEnded, desired: streamEndedPlain) == streamNotEnded 'first'
+		releaseOurEnd(stream)
+	end 'first'
+end 'releaseStreamEnd'
 
 // outputEnded is whether both output streams of a run have ended (or have no pipe).
 function outputEnded(wait Count) returns bool
@@ -1280,8 +1284,8 @@ function streamReaderMain(g Count) returns Count
 	while reading 'read'
 		readerClaim(stream)
 		reading = streamPulled(stream)
-		if not reading then releaseOurEnd(stream)
-		streamLetGo(stream)
+		if not reading then releaseStreamEnd(stream)
+		mutexUnlock(stream, offset: streamClaimOffset)
 	end 'read'
 	return 0
 end 'streamReaderMain'
@@ -2017,12 +2021,12 @@ end 'osRunCommandLine'
 	let waitObjectSignalled = 0
 
 	// endedNow is whether the child of a wait has ended: its status taken (childExited), or its handle signalled, a look that never
-	// blocks, made under the look at the child (lookHold), since the look that takes the status closes the handle.
+	// blocks, made under the look at the child (waitLookLockOffset), since the look that takes the status closes the handle.
 	function endedNow(wait Count) returns bool
 		if isReaped(wait) then return true
-		lookHold(wait)
+		mutexLock(wait, offset: waitLookLockOffset)
 		let ended = isReaped(wait) or handleSignalled(wordAt(wait, offset: waitChildOffset))
-		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
+		mutexUnlock(wait, offset: waitLookLockOffset)
 		return ended
 	end 'endedNow'
 
@@ -2078,19 +2082,22 @@ end 'osRunCommandLine'
 		return dword(__Raw.callImport3("K32GetProcessMemoryInfo", arg1: process, arg2: counters, arg3: windowsProcessMemoryCountersBytes)) != 0
 	end 'readMemoryCounters'
 
-	// childExited is whether the child has exited, which its handle says, and once it has, keeps its exit code and usage in the wait
-	// and closes the handle: the look that takes the child's status for a wait or a poll lets go of the process, as a POSIX one reaps
-	// it, so that once the wait has returned the run pins no id. This is Go's Process.Wait, whose wait releases the process's handle
-	// (Process.Release, closeHandle) once it has its status. Nothing reads the handle after: every look asks isReaped first.
+	// childExited is whether the child has exited, which its handle says, and once it has, keeps its exit code and usage in the wait,
+	// unties the wait packet of the run's exit entry and closes the handle: the look that takes the child's status for a wait or a poll
+	// lets go of the process, as a POSIX one reaps it, so that once the wait has returned the run holds nothing of the child. This is
+	// Go's Process.Wait, whose wait releases the process's handle (Process.Release, closeHandle) once it has its status. Nothing reads
+	// the handle after: every look asks isReaped first.
 	function childExited(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
-		lookHold(wait)
+		mutexLock(wait, offset: waitLookLockOffset)
 		let exited = isReaped(wait) or statusTaken(wait, child: child)
-		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
+		mutexUnlock(wait, offset: waitLookLockOffset)
 		return exited
 	end 'childExited'
 
-	// statusTaken is childExited under the look at the child (lookHold), where no look has taken the status yet.
+	// statusTaken is childExited under the look at the child (waitLookLockOffset), where no look has taken the status yet. The untie
+	// may take back the completion that the child's exit queued, so the exit's entry is kicked once the status is taken: its watcher
+	// (exitWatchMain) asks again and finds the child reaped.
 	function statusTaken(wait Count, child Count) returns bool
 		if not handleSignalled(child) then return false
 		var exitCode = 0 as Count
@@ -2098,8 +2105,11 @@ end 'osRunCommandLine'
 		__Raw.storeWord(wait, offset: waitStatusOffset, value: exitCode)
 		let usage = fieldAt(wait, offset: waitUsageOffset)
 		if wordAt(usage, offset: usageKnownOffset) == 0 then noteChildUsage(usage, child: child)
+		let key = __Raw.loadAcquire(wait, offset: waitProcessKeyOffset)
+		if key != noEntry then waitPacketUntie(schedulerOf(__Raw.threadContext()), entry: entryOfKey(key))
 		closeHandle(child)
 		__Raw.storeRelease(wait, offset: waitReapedOffset, value: set)
+		eventKeyed(key, evicts: false)
 		return true
 	end 'statusTaken'
 
@@ -2920,8 +2930,8 @@ end 'osRunCommandLine'
 		end 'wait'
 	end 'orphanWaited'
 
-	// recordLook is the one place a look at the child (lookHold) records what it took from the system, a word of the wait (the child
-	// reaped, waitReapedOffset, which a second wait for it would fail at; its status lost, waitLostKeyOffset), and wakes
+	// recordLook is the one place a look at the child (waitLookLockOffset) records what it took from the system, a word of the wait
+	// (the child reaped, waitReapedOffset, which a second wait for it would fail at; its status lost, waitLostKeyOffset), and wakes
 	// the wait for the exit that may be parked on it (waitForExit): the look took what the event queue's take would have reported, so
 	// no event may come for it (an edge-triggered relay re-polled after its STATUS is read says only that it is writable). The kick
 	// leaves an event for a wait that has not yet parked. The entry is the one a wait parks on before the store, which may change it

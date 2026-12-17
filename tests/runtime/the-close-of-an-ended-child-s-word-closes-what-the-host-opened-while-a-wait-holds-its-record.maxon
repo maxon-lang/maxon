@@ -1,0 +1,79 @@
+// The close of the word of an open process that has ended closes what the host opened for it before it returns, although a wait for
+// the process holds the record: the close marks the record ended first, the wait answers the end from the mark and asks the host
+// nothing, so the close does not leave the host's handle to the last hold. It is a StreamingSubprocess's wait, which closes the word
+// of its child once it has the child's status, beside the child's waitExit on another green thread: the test opens the child as its
+// spawn does, holds a wait for it at testHoldProcessUse with the record held, waits for the child and closes the word, and only then
+// lets the wait go.
+//> the wait for the child gave its exit code: 3
+//> the close closed what the host opened while the wait held the record: true
+//> the held wait answered that the process ended: true
+
+let childWaitMillis = 10000 as Count
+
+let holdLookNanos = 200000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let blob = exitThree()
+	let child = subprocessSpawnStreaming(blob, argc: exitThreeTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	free(collectionData(blob))
+	free(blob)
+	if child == noHandle then panic("the child did not start")
+	let open = osProcessOpen(subprocessGetPid(child), start: 0, check: 0)
+	if failed(open) then panic("the child's process did not open")
+	let record = handleFindHolding(open, kind: processKind, remove: false, hold: holdNothing)
+	if record == 0 then panic("the open process has no record")
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldProcessUse)
+	let waiter = greenSpawn(__Raw.codeAddress("heldWait"))
+	greenSetArgument(waiter, index: 0, value: open)
+	greenReady(waiter)
+	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'holding'
+		greenSleep(holdLookNanos)
+	end 'holding'
+	let code = subprocessWaitExit(child, ms: childWaitMillis)
+	osProcessClose(open)
+	let closed = __Raw.loadAcquire(record, offset: openHostStateOffset) == hostClosed
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	let answer = greenAwait(waiter)
+	subprocessReleaseHandle(child)
+	print("the wait for the child gave its exit code: {itoa(code, unsigned: false)}\n")
+	print("the close closed what the host opened while the wait held the record: {closed}\n")
+	print("the held wait answered that the process ended: {answer == processWaitEnded}\n")
+	return 0
+end 'main'
+
+// heldWait waits for the end of the open process that its argument names, held at testHoldProcessUse with the record held.
+function heldWait(g Count) returns Count
+	return osProcessWait(greenArgument(g, index: 0), ms: 0)
+end 'heldWait'
+
+// exitThree is a blob of the tokens of the host's shell exiting with 3 (exitThreeTokens of them).
+#if os(Windows)
+	let exitThreeTokens = 4 as Count
+
+	function exitThree() returns Count
+		let blob = bytesNew()
+		appendToken(blob, text: "cmd.exe")
+		appendToken(blob, text: "/c")
+		appendToken(blob, text: "exit")
+		appendToken(blob, text: "3")
+		return blob
+	end 'exitThree'
+#else
+	let exitThreeTokens = 3 as Count
+
+	function exitThree() returns Count
+		let blob = bytesNew()
+		appendToken(blob, text: "sh")
+		appendToken(blob, text: "-c")
+		appendToken(blob, text: "exit 3")
+		return blob
+	end 'exitThree'
+#endif
+
+// appendToken adds a text and its NUL to a blob of tokens.
+function appendToken(blob Count, text String)
+	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(at, offset: 0, value: 0)
+end 'appendToken'

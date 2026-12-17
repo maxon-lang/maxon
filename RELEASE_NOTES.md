@@ -17,8 +17,9 @@ release's version as its heading when the release is cut.
 
 - The `wait()` of a `StreamingSubprocess`, and a `pollExit()` or `pollTermination()` that sees the child's exit, let go of the
   child on every host, as Go's `Process.Wait` does: from then on `details()` throws `notFound` on every host, where a host
-  that had not reaped the child answered its details, and on Windows the child's id is free for another process at once
-  (`Process.open` of it throws `notFound`), where `release()` freed it. `hasEnded()` answers true, `waitExit()` and another
+  that had not reaped the child answered its details, and on Windows every handle the run held to the child is closed at once,
+  where `release()` closed them, so its id is free for another process once no process holds a handle of it (`Process.open` of
+  it opens the ended child until then, never another process). `hasEnded()` answers true, `waitExit()` and another
   `wait()` give the exit again, and a `notifyExit` armed then is posted at once.
   Fix: read `details()` before the wait, or take `notFound` after it as the child having ended; on Windows open a
   `ProcessHandle` of the child (`openProcess()`) before its wait where its id is to stay its own after.

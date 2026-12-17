@@ -1,0 +1,84 @@
+// A run's deadline that comes after its child's exit judges both output streams held before it closes its end of either pipe, as
+// Go's Cmd.awaitGoroutines closes every pipe at once at WaitDelay: a process that holds both and ends at its first write to one whose
+// reader has gone, as a Maxon or Go program does at its standard output, lets the error go only once the deadline has found it
+// held. The test is that holder, holding both write ends. The run's end (settleOutputs) runs on a green thread of its own and finds
+// the error stream claimed, as its reader's parked read claims it, so it waits there with the output judged; the test then writes to
+// the output, lets both ends go where that write fails, and lets the error stream go.
+//> the holder's write to the output once the output is judged: written true
+//> the run names its output and its error held: true
+
+let childOutput = "out:one\n"
+
+let childError = "err:one\n"
+
+let holderNoise = "noise\n"
+
+function main() returns ExitCode
+	let wait = allocUncounted(waitBytes)
+	__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
+	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset, value: noEntry)
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	let errors = fieldAt(wait, offset: waitErrorOffset)
+	let outputEnds = heldPipe(output, wait: wait)
+	let errorEnds = heldPipe(errors, wait: wait)
+	let outputWriter = endOf(outputEnds, writeEnd: true)
+	let errorWriter = endOf(errorEnds, writeEnd: true)
+	_ = writeTo(outputWriter, text: childOutput)
+	_ = writeTo(errorWriter, text: childError)
+	mutexLock(errors, offset: streamClaimOffset)
+	let settler = greenSpawn(__Raw.codeAddress("settleAtDeadlineMain"))
+	greenSetArgument(settler, index: 0, value: wait)
+	greenReady(settler)
+	while __Raw.loadAcquire(errors, offset: streamEndOffset) == streamNotEnded 'judging'
+		greenYield()
+	end 'judging'
+	let written = writeTo(outputWriter, text: holderNoise) == 0
+	if not written 'ends'
+		closeSystemHandle(outputWriter)
+		closeSystemHandle(errorWriter)
+	end 'ends'
+	mutexUnlock(errors, offset: streamClaimOffset)
+	_ = greenAwait(settler)
+	if written 'held'
+		closeSystemHandle(outputWriter)
+		closeSystemHandle(errorWriter)
+	end 'held'
+	say("the holder's write to the output once the output is judged: written {written}\n")
+	say("the run names its output and its error held: {heldStreams(wait) == (resultHeldStdout or resultHeldStderr)}\n")
+	freeStream(output)
+	freeStream(errors)
+	freeUncounted(outputEnds)
+	freeUncounted(errorEnds)
+	freeUncounted(wait)
+	return 0
+end 'main'
+
+// heldPipe makes the pipe of a stream of a run's wait, whose write end the test holds, and gives its ends.
+function heldPipe(stream Count, wait Count) returns Count
+	let ends = allocUncounted(pipeEndBytes)
+	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
+	let entry = eventRegister(endOf(ends, writeEnd: false))
+	if entry == noEntry then panic("cannot register a pipe")
+	storeEntryKey(stream, offset: endKeyOffset, entry: entry)
+	startStream(stream, wait: wait)
+	__Raw.storeWord(stream, offset: streamLimitOffset, value: noLimit)
+	return ends
+end 'heldPipe'
+
+// settleAtDeadlineMain ends the output streams of the run's wait that is its argument as a deadline after the child's exit does.
+function settleAtDeadlineMain(g Count) returns Count
+	settleOutputs(greenArgument(g, index: 0), endedBy: streamEndedAtDeadline)
+	return 0
+end 'settleAtDeadlineMain'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'
+
+// writeTo writes a text whole to a pipe's end through a slot of its own, as the runtime writes every handle, and gives 0 or the
+// failure of the write.
+function writeTo(handle Count, text String) returns Count
+	let slot = __Raw.frameBuffer(slotBytes)
+	initSlot(slot, handle: handle)
+	return writeSlotBlocking(slot, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+end 'writeTo'
