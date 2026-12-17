@@ -16,9 +16,6 @@ plan just worked included. The stages are local commits; `main` receives the pla
 sessions, whose resets and pushes of `main` would drop or publish a stage commit sitting there. The branch
 is never pushed: a pushed branch starts the landing workflow.
 
-**A plan is the maintainer's, not the fleet's.** Send no `REQUEST` and run no `fleet.mjs` for it, and never
-invoke the `fleet-worker` skill from it.
-
 **The plan file is the plan's whole record.** A member is the plan's "Members" line; a ruling is the
 plan's "Design" and "Rulings". An issue number a stage waits on is met when its fixing commit is on
 `main`: `git log origin/main --grep "#<n>"`. **A defect nothing in `plans/` owns** is a line under

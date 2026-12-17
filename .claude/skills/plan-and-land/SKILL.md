@@ -110,8 +110,8 @@ contributor and by the orchestrator on any machine, and outside the checkout: `g
 tree, so an in-repo plan file would be either dirt or swept into the commit.
 Work in a clone of the wiki in your scratchpad (`git clone https://github.com/maxon-lang/maxon.wiki.git`),
 and commit and push every edit to the page at once — an unpushed page is invisible to everyone else.
-Not deleted after landing; the `STATUS:` line is stamped instead. Nothing about the maintainer's
-agent fleet goes on the page (`AGENTS.md`).
+Not deleted after landing; the `STATUS:` line is stamped instead. Nothing private goes on the page: no
+session, machine or account name.
 
 ```
 # <the change in one line>          <- the line every brief carries
@@ -140,8 +140,7 @@ BASE:   <sha>, tree clean, <date>  <- the staleness anchor for the surveys
 
 ## 5. ⛔ HALT — present it and wait
 
-**In chat** — the file is the record, the halt is the conversation; for a fleet worker, a
-`QUESTION` to the orchestrator (the `fleet-worker` skill) — in this order:
+**In chat** — the file is the record, the halt is the conversation — in this order:
 
 1. **The change, one line.** If N > 1 stages: **`<N> STAGES — <named condition>`** as the very first thing.
 2. **The mechanism**, 2–4 sentences.
@@ -202,8 +201,7 @@ pushed at once, after every stage. ⛔ It is never a commit to the repository.
 the pushed commit.
 
 Unrelated defects found on the way are fixed **after the LAST stage** (never between stages) and before
-the landing, in the change's own commit (`AGENTS.md`); a fleet worker sends a `FOUND` for each as it finds it
-and fixes it in its task, unless told another worker has it. A gap in the
+the landing, in the change's own commit (`AGENTS.md`). A gap in the
 converter is the exception: it is fixed when it is met (`maxon-bin/AGENTS.md`).
 
 ---
