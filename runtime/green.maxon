@@ -617,15 +617,29 @@ end 'parked'
 // notified while it ran stays so on the queue and when it runs again, as one that a ready finds on the queue is made so
 // (markReady): it may have read its condition before the ready and be about to park on it, which only the permit then ends.
 function requeue(context Count, g Count)
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenRunnable)
+	queueGlobal(context, g: g)
+end 'requeue'
+
+// readyYielded is the ready of the member of a strand that a yield hands the strand to (strandYield), which runs in the
+// yielder's place: as requeue puts a yielder, it goes to the global run queue, never to runnext, so it starts a slice of its
+// own behind what waits on the processor. Through runnext it would run on the yielder's slice (runqGet), and two members
+// that yield to each other in the runtime's code, where no stop lands, would pass one slice back and forth for good while
+// the processor's queue, which may hold what they wait for, never ran.
+function readyYielded(context Count, g Count)
+	if markReady(g) then queueGlobal(context, g: g)
+end 'readyYielded'
+
+// queueGlobal puts a runnable green thread on the global run queue for goschedImpl (requeue, readyYielded).
+function queueGlobal(context Count, g Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	lock(scheduler, offset: schedLockOffset)
 	let alone = proc != noProc and runqEmpty(proc) and not globalQueued(scheduler)
 	globalPut(scheduler, g: g)
 	unlock(scheduler, offset: schedLockOffset)
 	if not alone then wakeProc(scheduler)
-end 'requeue'
+end 'queueGlobal'
 
 // finished is Go's goexit0: the green thread's stack goes back to the pool, a behaviour's record is freed and an awaited
 // one's waiter readied, and the processor's count of live ones drops (stepLive): the main thread's drain ends once the

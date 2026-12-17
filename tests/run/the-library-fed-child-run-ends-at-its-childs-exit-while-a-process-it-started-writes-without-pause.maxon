@@ -5,6 +5,10 @@
 // would end with that child), this program run again, that writes without pause, and then this program run once more as the child,
 // which prints its anchor once the survivor has said it runs and, once it is fed its line, exits; the run reports the exit, ends the
 // survivor, and does so within a bound that the survivor's own life, ninety seconds, is far above.
+// The survivor's noise begins only once the child has written all it writes. On Windows the child and the survivor write through
+// one inherited handle of the pipe, a synchronous file object, whose lock a write that waits for room in the pipe holds: once the run
+// reads more slowly than the survivor writes, as under load, the survivor holds that lock nearly always and a write of the child's
+// waits for it without bound.
 // native-only
 //> ending exited 0, tree ended at the exit, survivor gone true, prompt true
 
@@ -64,6 +68,9 @@ end 'pathOf'
 function writeNoise(marker String) returns ExitCode
 	print("{SurvivorLine}{ownIdentity()}\n")
 	try File.writeText(pathOf(marker), content: "") otherwise panic("the survivor cannot write its marker")
+	while not File.exists(pathOf(doneMarkerOf(marker))) 'childDone'
+		sleep(MarkerPollMs)
+	end 'childDone'
 	let begun = Clock.nowMs()
 	while Clock.elapsedMs(begun) < SurvivorLifeMs 'noise'
 		print("{NoiseLine}\n")
@@ -94,9 +101,15 @@ function shellArguments(me FilePath, marker String) returns StringArray
 	#endif
 end 'shellArguments'
 
-// removeStaged removes the marker, and on Windows the script that shellArguments staged for it.
+// doneMarkerOf is the marker that the child writes once it has written all it writes, which starts the survivor's noise.
+function doneMarkerOf(marker String) returns String
+	return "{marker}.done"
+end 'doneMarkerOf'
+
+// removeStaged removes the markers, and on Windows the script that shellArguments staged for them.
 function removeStaged(marker String)
 	if File.exists(pathOf(marker)) then try File.delete(pathOf(marker)) otherwise panic("the marker {marker} cannot be deleted")
+	if File.exists(pathOf(doneMarkerOf(marker))) then try File.delete(pathOf(doneMarkerOf(marker))) otherwise panic("the marker of the child's last write cannot be deleted")
 	#if os(Windows)
 		if File.exists(pathOf("{marker}.cmd")) then try File.delete(pathOf("{marker}.cmd")) otherwise panic("the script of {marker} cannot be deleted")
 	#endif
@@ -111,6 +124,7 @@ function runChild(marker String) returns ExitCode
 	var input = Console.stdin()
 	_ = try input.readLine() otherwise LineOrEnd.ended
 	print("done\n")
+	try File.writeText(pathOf(doneMarkerOf(marker)), content: "") otherwise panic("the child cannot write its marker of its last write")
 	return 0
 end 'runChild'
 

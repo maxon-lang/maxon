@@ -481,7 +481,7 @@ type SharedRuntime
 
 	// projectForProgram is a copy of the project for one program to be added to: the runtime's, or the runtime's and the
 	// library's where the program's options ask for the library (Options.sharesLibrary). The shared project was made for no build
-	// in particular: a program's own flags that the lowering reads are its.
+	// in particular (programProjectFrom).
 	function projectForProgram(options Options) returns ast.Project
 		if not sameSwitches(options.runtimeSwitches, other: p.switches) 'switches'
 			panic("compile: a program with {options.runtimeSwitches.text()} is compiled on a runtime prepared with {p.switches.text()}")
@@ -489,17 +489,8 @@ type SharedRuntime
 		if options.coverage != p.coverage or options.countsBoundsTests != p.countsBoundsTests 'keyed'
 			panic("compile: a program with coverage {options.coverage} and bounds counted {options.countsBoundsTests} is compiled on a runtime prepared with coverage {p.coverage} and bounds counted {p.countsBoundsTests}")
 		end 'keyed'
-		var program as ast.Project
-		if options.sharesLibrary 'library'
-			program = copyOfProject(libraryFor(options).p)
-		end 'library' else 'runtime'
-			program = copyOfProject(p)
-		end 'runtime'
-		program.debugStream = options.debugStream
-		program.bootstrap = options.bootstrap
-		program.keepsSpans = options.debugInfo
-		program.reportsReach = options.emitsReach
-		return program
+		if options.sharesLibrary then return programProjectFrom(libraryFor(options).p, options: options)
+		return programProjectFrom(p, options: options)
 	end 'projectForProgram'
 
 	// readyFor is the code that a program compiled on projectForProgram(options) is linked with.
@@ -604,9 +595,9 @@ type SharedLibrary
 		return Option.some(SharedLibrary{p: freeze(p)})
 	end 'prepare'
 
-	// projectForProgram is a copy of the project for one program to be added to.
-	function projectForProgram() returns ast.Project
-		return copyOfProject(p)
+	// projectForProgram is a copy of the project for the program compiled with options to be added to (programProjectFrom).
+	function projectForProgram(options Options) returns ast.Project
+		return programProjectFrom(p, options: options)
 	end 'projectForProgram'
 end 'SharedLibrary'
 
@@ -624,20 +615,33 @@ end 'compileLibrary'
 // the ASCII bit of each owned String it drops or copies too, and one that writes debug info keeps the spans of its code.
 function projectFor(options Options) returns ast.Project
 	var p = ast.Project.new("", home: options.home.clone(), target: options.target.clone())
-	p.entry = options.entry.clone()
 	p.checksStrings = options.countAllocations
 	p.countsBoundsTests = options.countsBoundsTests
 	p.coverage = options.coverage
 	p.minted = options.minted.clone()
 	p.stagedFrom = options.stagedFrom.clone()
 	p.switches = options.runtimeSwitches.clone()
-	p.debugStream = options.debugStream
-	p.bootstrap = options.bootstrap
 	p.sourceOrder = options.sourceOrder
-	p.keepsSpans = options.debugInfo
-	p.reportsReach = options.emitsReach
+	takeProgramFields(p, options: options)
 	return p
 end 'projectFor'
+
+// programProjectFrom is a copy of shared, a project that many programs start from (SharedRuntime, SharedLibrary), for the program
+// compiled with options: shared was prepared for none of them, so the fields that are a program's own are this one's.
+function programProjectFrom(shared ast.Project, options Options) returns ast.Project
+	var program = copyOfProject(shared)
+	takeProgramFields(program, options: options)
+	return program
+end 'programProjectFrom'
+
+// takeProgramFields sets the fields of p that are the program's own: the function it starts in, and the flags its lowering reads.
+function takeProgramFields(mutates p ast.Project, options Options)
+	p.entry = options.entry.clone()
+	p.debugStream = options.debugStream
+	p.bootstrap = options.bootstrap
+	p.keepsSpans = options.debugInfo
+	p.reportsReach = options.emitsReach
+end 'takeProgramFields'
 
 // sameSwitches is whether switches and other are the same runtime switches, by the digest every compile's key holds of them,
 // which writes every field.

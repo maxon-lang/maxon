@@ -1,0 +1,69 @@
+// Two members of a strand that spin on claims, yielding until a green thread outside the strand lets each go, end: a yield
+// ends the slice, so the member it hands the strand to goes to the global run queue and the holders queued on the processor
+// run first, as Go's Gosched puts the yielder there. At one processor nothing else runs them, and the spin is code where no
+// stop lands (testHoldNoPreempt, as in the runtime's own spins), so a hand-off through runnext, on the inherited slice, would
+// pass the strand from spinner to spinner for good. Main readies the holders before it parks on the first spinner, so both
+// wait behind the spinners on its processor.
+//> two spinners of a strand let their claims' holders run
+
+// testDeadlineNanos is how long a spinner spins before the test fails, within the runner's 10 seconds.
+let testDeadlineNanos = 4000000000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
+	let first = heldClaim()
+	let second = heldClaim()
+	let firstSpinner = startSpinner(first)
+	let secondSpinner = startSpinner(second)
+	let firstHolder = readyHolder(first)
+	let secondHolder = readyHolder(second)
+	_ = asyncAwait(firstSpinner)
+	_ = asyncAwait(secondSpinner)
+	_ = greenAwait(firstHolder)
+	_ = greenAwait(secondHolder)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	free(first)
+	free(second)
+	print("two spinners of a strand let their claims' holders run\n")
+	return 0
+end 'main'
+
+function heldClaim() returns Count
+	let claim = alloc(wordBytes)
+	__Raw.storeWord(claim, offset: 0, value: set)
+	return claim
+end 'heldClaim'
+
+// startSpinner queues a coroutine of main's strand that spins on a claim.
+function startSpinner(claim Count) returns Count
+	let spinner = asyncNew(__Raw.codeAddress("spinOnClaim"))
+	greenSetArgument(spinner, index: 0, value: claim)
+	asyncStart(spinner)
+	return spinner
+end 'startSpinner'
+
+// readyHolder readies a green thread outside the strand that lets a claim go.
+function readyHolder(claim Count) returns Count
+	let holder = greenSpawn(__Raw.codeAddress("letGo"))
+	greenSetArgument(holder, index: 0, value: claim)
+	greenReady(holder)
+	return holder
+end 'readyHolder'
+
+// spinOnClaim yields until its claim is let go. It reads the runtime's clock, never a blocking call's, whose processor the
+// monitor could hand to another thread.
+function spinOnClaim(g Count) returns Count
+	let claim = greenArgument(g, index: 0)
+	let giveUp = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: testDeadlineNanos)
+	while __Raw.loadAcquire(claim, offset: 0) == set 'held'
+		if nanotime(__Raw.threadContext()) > giveUp then panic("a spinner of a strand yielded for 4 s while its claim's holder was runnable")
+		greenYield()
+	end 'held'
+	return 0
+end 'spinOnClaim'
+
+function letGo(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: unset)
+	return 0
+end 'letGo'

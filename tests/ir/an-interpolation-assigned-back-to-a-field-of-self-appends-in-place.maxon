@@ -1,0 +1,101 @@
+// An interpolation assigned back to the String it starts with appends to that String in place, whether the place is a local,
+// a field named bare in a method, a field of `self` spelled out, a field of a field of `self` or a field of a `mutates`
+// parameter: each is one append, never a join that copies the whole String for each part added. A part that reads the place
+// again reads the String as it was before the append, and a closure that borrows the place reads it as it is after.
+// expect-ir: addLocal calls rt.str.extend
+// expect-ir: Capture.addBare calls rt.str.extend
+// expect-ir: Capture.addOfSelf calls rt.str.extend
+// expect-ir: Capture.addNested calls rt.str.extend
+// expect-ir: Capture.doubleOfSelf calls rt.str.append
+// expect-ir: Capture.doubleMeasured calls rt.str.extend
+// expect-ir: addToParameter calls rt.str.extend
+//> headthree|zero|one|two|four|headthree|zero|one|two|four| nest| ab-ab-2 6 cggcggg
+typealias Grow = function() returns Count mutates captures
+
+type Inner
+	var text as String
+
+	static function make(consumes text String) returns Inner
+		return Inner{text: text}
+	end 'make'
+end 'Inner'
+
+type Capture
+	var text as String
+	var inner as Inner
+
+	static function empty() returns Capture
+		return Capture{text: "", inner: Inner.make("")}
+	end 'empty'
+
+	function addBare(mutates self, line String)
+		text = "{text}{line}\n"
+	end 'addBare'
+
+	function addOfSelf(mutates self, line String)
+		self.text = "{self.text}{line}\n"
+	end 'addOfSelf'
+
+	function addNested(mutates self, line String)
+		self.inner.text = "{self.inner.text}{line}\n"
+	end 'addNested'
+
+	function doubleOfSelf(mutates self)
+		self.text = "{self.text}{self.text}"
+	end 'doubleOfSelf'
+
+	function doubleMeasured(mutates self, n Count)
+		self.text = "{self.text}-{self.text}-{n}"
+	end 'doubleMeasured'
+end 'Capture'
+
+function addLocal(line String) returns String
+	var text = "head"
+	text = "{text}{line}\n"
+	return text
+end 'addLocal'
+
+function addToParameter(mutates capture Capture, line String)
+	capture.text = "{capture.text}{line}\n"
+end 'addToParameter'
+
+// seenByClosure is the length that a closure borrowing the field reads after the field was appended to.
+function seenByClosure(mutates capture Capture) returns Count
+	let length = function() gives capture.text.byteLength()
+	capture.text = "{capture.text}{capture.text}"
+	return length()
+end 'seenByClosure'
+
+function grow(mutates s String) returns Count
+	s = "{s}g"
+	return s.byteLength()
+end 'grow'
+
+function twice(mutates f Grow) returns Count
+	_ = f()
+	return f()
+end 'twice'
+
+function main() returns ExitCode
+	var capture = Capture.empty()
+	capture.addBare("zero")
+	capture.addOfSelf("one")
+	addToParameter(capture, line: "two")
+	capture.addNested("nest")
+	addToParameter(capture, line: "four")
+	var doubled = Capture.empty()
+	doubled.text = "ab"
+	doubled.doubleMeasured(2)
+	var measured = Capture.empty()
+	measured.text = "abc"
+	let seen = seenByClosure(measured)
+	var held = "c"
+	_ = twice(function() gives grow(held))
+	held = "{held}{held}"
+	_ = grow(held)
+	var shown = Capture.empty()
+	shown.text = "{addLocal("three")}{capture.text}"
+	shown.doubleOfSelf()
+	print("{shown.text.replace("\n", with: "|")} {capture.inner.text.replace("\n", with: "|")} {doubled.text} {seen} {held}\n")
+	return 0
+end 'main'

@@ -101,9 +101,17 @@ function pathOf(spelling String) returns FilePath
 end 'pathOf'
 
 // survivor prints its identity, which reaches the run before the marker it writes next says it has, and then sleeps or writes without
-// pause.
+// pause. A noisy survivor writes its marker and its noise only once the child has written all it writes (doneMarkerOf): on Windows
+// the child and the survivor write through one inherited handle of the pipe, a synchronous file object, whose lock a write that waits
+// for room in the pipe holds, so once the run reads more slowly than the survivor writes, as under load, a write of the child's waits
+// for that lock without bound.
 function survivor(noisy bool, marker String) returns ExitCode
 	print("{SurvivorLine}{ownIdentity()}\n")
+	if noisy 'childDone'
+		while not File.exists(pathOf(doneMarkerOf(marker))) 'written'
+			sleep(MarkerPollMs)
+		end 'written'
+	end 'childDone'
 	try File.writeText(pathOf(marker), content: "") otherwise panic("the survivor cannot write its marker")
 	if noisy 'writes'
 		let begun = Clock.nowMs()
@@ -165,19 +173,30 @@ end 'runChild'
 // exitingChild is a child that, once it is fed and its survivor has written the marker, ends.
 function exitingChild(marker String) returns ExitCode
 	readFeed()
+	print("done\n")
+	writtenAll(marker)
 	while not File.exists(pathOf(marker)) 'survivorUp'
 		sleep(MarkerPollMs)
 	end 'survivorUp'
-	print("done\n")
 	return 0
 end 'exitingChild'
 
 // waitingChild is a child that, once it is fed, does not end by itself.
-function waitingChild() returns ExitCode
+function waitingChild(marker String) returns ExitCode
 	readFeed()
+	writtenAll(marker)
 	sleep(HeldDeadlineMs)
 	return 0
 end 'waitingChild'
+
+// doneMarkerOf is the marker that a child writes once it has written all it writes, which a noisy survivor waits for.
+function doneMarkerOf(marker String) returns String
+	return "{marker}.done"
+end 'doneMarkerOf'
+
+function writtenAll(marker String)
+	try File.writeText(pathOf(doneMarkerOf(marker)), content: "") otherwise panic("the child cannot write the marker of its last write")
+end 'writtenAll'
 
 function fedRun(executable Executable, argv StringArray, deadlineMs WaitDeadlineMs, runEnd Option with RunEnd.handle) returns FedChildOutcome
 	return try runChildFedAfterLine(executable, argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, anchor: AnchorLine, feed: FeedLine, runEnd: runEnd) otherwise (e) 'failed'
@@ -241,6 +260,8 @@ end 'endAtMarker'
 function removeMarker(marker String)
 	let path = pathOf(marker)
 	if File.exists(path) then try File.delete(path) otherwise panic("the marker {marker} cannot be deleted")
+	let done = pathOf(doneMarkerOf(marker))
+	if File.exists(done) then try File.delete(done) otherwise panic("the marker of the child's last write cannot be deleted")
 end 'removeMarker'
 
 function clean(me FilePath) returns String
@@ -292,11 +313,18 @@ function main() returns ExitCode
 	if mode == NoisySurvivorRole then return survivor(true, marker: marker)
 	if mode == QuietChildRole then return runChild(true)
 	if mode == ExitingChildRole then return exitingChild(marker)
-	if mode == WaitingChildRole then return waitingChild()
-	print("clean: {clean(me)}\n")
-	print("holder: {heldAtDeadline(me, survivorRole: SleepingSurvivorRole)}\n")
-	print("chatty: {heldAtDeadline(me, survivorRole: NoisySurvivorRole)}\n")
-	print("ended holder: {endedByRunEnd(me, survivorRole: SleepingSurvivorRole)}\n")
-	print("ended chatty: {endedByRunEnd(me, survivorRole: NoisySurvivorRole)}\n")
+	if mode == WaitingChildRole then return waitingChild(marker)
+	// The runs go at once, each with markers of its own, since two of them last until their deadline and every one waits for its
+	// processes to start: one after another, under load, they would outlast the deadline the runner gives this program.
+	let cleanRun = async clean(me.clone())
+	let holderRun = async heldAtDeadline(me.clone(), survivorRole: SleepingSurvivorRole)
+	let chattyRun = async heldAtDeadline(me.clone(), survivorRole: NoisySurvivorRole)
+	let endedHolderRun = async endedByRunEnd(me.clone(), survivorRole: SleepingSurvivorRole)
+	let endedChattyRun = async endedByRunEnd(me.clone(), survivorRole: NoisySurvivorRole)
+	print("clean: {await cleanRun}\n")
+	print("holder: {await holderRun}\n")
+	print("chatty: {await chattyRun}\n")
+	print("ended holder: {await endedHolderRun}\n")
+	print("ended chatty: {await endedChattyRun}\n")
 	return 0
 end 'main'

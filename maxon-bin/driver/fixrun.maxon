@@ -204,6 +204,7 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	var walk = project.Walk.new()
 	for i in 0 upto paths.count() 'paths'
 		if not isSpecPath(paths.get(i)) 'program'
+			markTargets(checked, targets: ast.knownTargets())
 			jobs.push(FixJob.program(paths.get(i).clone()))
 			continue 'paths'
 		end 'program'
@@ -227,7 +228,7 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	window = try runWorkers() * testsPerWorker otherwise panic("fix: more workers than memory")
 	let scratch = try Scratch.make(options.scratches, kind: "fix", suffix: executableExtension(hostTarget()))
 	let board = spawn FixBoard.create(jobs.count(), scratch: scratch.clone())
-	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, given: options), libraries: prepareFixLibraries(checked, given: options), skips: codeSkipTable(), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
+	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, given: options), libraries: prepareFixLibraries(checked, programs: jobs.count(), given: options), skips: codeSkipTable(), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
 	try board.start(share(bench)) otherwise panic("fix: the board ended before the run")
 	parallel _ in 0 upto window 'lanes'
 		runFixLane(bench)
@@ -280,6 +281,13 @@ function noTargetFlags() returns Flags
 	return flags
 end 'noTargetFlags'
 
+// knownTargetFlags is a flag for each of the compiler's targets, every one set: the targets fix checks a program for.
+function knownTargetFlags() returns Flags
+	var flags = noTargetFlags()
+	markTargets(flags, targets: ast.knownTargets())
+	return flags
+end 'knownTargetFlags'
+
 // markFixTargets marks in needed the target that fix compiles a spec test for, and in checked those it checks it for.
 function markFixTargets(mutates needed Flags, mutates checked Flags, test SpecTest)
 	try needed.set(fixTargetOf(test), value: true) otherwise panic("needed: index out of range")
@@ -307,7 +315,7 @@ function fixSpecText(display String, text String, exe String, given Options, cho
 		markFixTargets(needed, checked: checked, test: test)
 	end 'targets'
 	let shared = prepareSharedRuntimes(needed, given: given)
-	let libraries = prepareFixLibraries(checked, given: given)
+	let libraries = prepareFixLibraries(checked, programs: loaded.tests.count(), given: given)
 	let skips = codeSkipTable()
 	var all = FixResult.new()
 	for test in loaded.tests 'tests'
