@@ -108,7 +108,8 @@ function checkedProgram(of String, text String, shared bool) returns FixCheck
 end 'checkedProgram'
 
 // The module pick reads the target in its tree (a conditional) and wide in its check (a range): a compile that restores each from
-// the build cache reads what the compile that kept them read.
+// the build cache reads what the compile that kept them read. Wide's 300 is an ExitCode on Windows alone, so the project is compiled
+// for x64 Windows on every host.
 let targetCachedMain = "function main() returns ExitCode\n\tif pick.word() == 1 then return wide.code()\n\treturn 0\nend 'main'\n"
 
 let targetPickSource = "export function word() returns Count\n\t#if os(Linux)\n\t\treturn 2\n\t#else\n\t\treturn 1\n\t#endif\nend 'word'\n"
@@ -123,13 +124,14 @@ test 'a module restored from the build cache reads of the target what its first 
 	writeTestFile(FilePath.joinedSpelling(madeIn(root, name: "pick"), name: "pick.maxon"), text: targetPickSource)
 	writeTestFile(FilePath.joinedSpelling(madeIn(root, name: "wide"), name: "wide.maxon"), text: targetWideSource)
 	let metrics = made.root.join("metrics.tsv")
-	let cold = cachedReads(root, options: options, metrics: metrics)
+	let target = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)
+	let cold = cachedReads(root, target: target, options: options, metrics: metrics)
 	let coldLowered = loweredIn(metrics)
-	let warm = cachedReads(root, options: options, metrics: metrics)
+	let warm = cachedReads(root, target: target, options: options, metrics: metrics)
 	let warmLowered = loweredIn(metrics)
 	let mainPath = FilePath.joinedSpelling(root, name: "main.maxon")
 	writeTestFile(mainPath, text: "{targetCachedMain}// touched\n")
-	let touched = cachedReads(root, options: options, metrics: metrics)
+	let touched = cachedReads(root, target: target, options: options, metrics: metrics)
 	let touchedLowered = loweredIn(metrics)
 	made.ended()
 	if not cold.holds(ast.TargetRead.conditional) or not cold.holds(ast.TargetRead.range) then panic("the first compile read {cold.text()}")
@@ -139,11 +141,12 @@ test 'a module restored from the build cache reads of the target what its first 
 	if touched.text() != cold.text() then panic("the compile after a touch of main read {touched.text()}, and the one that kept the modules {cold.text()}")
 end 'a module restored from the build cache reads of the target what its first compile read'
 
-// cachedReads is what the compile of the units of the project at root, on the build cache of options, read of the target; its
-// metrics go to metrics.
-function cachedReads(root String, options Options, metrics FilePath) returns ast.TargetReads
+// cachedReads is what the compile of the units of the project at root for target, on the build cache of options, read of the
+// target; its metrics go to metrics.
+function cachedReads(root String, target ast.Target, options Options, metrics FilePath) returns ast.TargetReads
 	try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
 	var measured = options.clone()
+	measured.target = target.clone()
 	measured.metrics = metrics.path.clone()
 	measured.generatesCode = true
 	var errs = diag.ErrorList.create(0)
