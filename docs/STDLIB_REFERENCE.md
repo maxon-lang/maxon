@@ -3701,7 +3701,8 @@ the program ends or the tree is empty. A process that must outlive the program t
 detach that a member of a run makes stays in the run's tree on Windows and Linux (on macOS it leaves the groups the run
 holds, and is outside the tree).
 
-- **Windows:** the child is created inside the run's job object, so no instant passes in which it runs outside it. The
+- **Windows:** the child is created suspended inside a job of the program's own, which ends it if the program ends first, and
+  runs only once it is inside the run's job object, so no instant passes in which it runs outside it. The
   job ends its members when its last handle closes, and only this program holds that handle, so the tree ends when the
   program ends however it dies. Nothing leaves the job, and a process that breaks away
   inside it (a fork of msys's `sh`) stays in it, so the tree is the job's members whether or not their parents still

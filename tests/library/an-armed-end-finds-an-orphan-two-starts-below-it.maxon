@@ -1,9 +1,10 @@
 // An armed process's end finds an orphan two starts below it, whose parent it did not start: the child, armed by maxon's
-// token, runs a middle process, which detaches an inner one that detaches a sleeper and ends; the middle process waits for the
-// inner one, says the sleeper's identity (the inner one wrote it into a file, a detach having no output) and ends, so the
-// sleeper's parent and the parent's parent have ended before the child's exit gate looks. A detach made by a member of the armed
-// process's run stays in the run's tree, whatever starts it: Linux's subreaper and Windows' job keep it findable. (A detach made
-// below a run that the middle process made would end with the middle process, which owns that run's tree.) On macOS the sleeper
+// token, detaches a middle process, which detaches an inner one that detaches a sleeper and ends; the middle process waits for
+// the inner one and ends, and the child waits for the middle one and says the sleeper's identity (the inner one wrote it into a
+// file, a detach having no output), so the sleeper's parent and the parent's parent have ended before the child's exit gate
+// looks. The sleeper is what the child's own detach left running, the one thing a program leaves that its gate names: Linux's
+// subreaper and Windows' job keep it findable. (Below a run the child made, a detach would stay in that run's tree, which ends
+// with the child, and the gate would name none of it.) On macOS the sleeper
 // leads a group of its own, which no end of the armed process holds, so it is outside the tree there
 // (an-end-leaves-a-process-that-leaves-its-group pins that).
 // native-only
@@ -35,25 +36,25 @@ function modeConfiguration(mode String, said String) returns Configuration
 	return config
 end 'modeConfiguration'
 
-// runMiddle is the child: it runs the middle process and says what it said.
-function runMiddle(said String) returns ExitCode
-	let ran = try modeConfiguration("middle", said: said).run() otherwise return 3
-	print(ran.stdout)
-	return 0
-end 'runMiddle'
+// detachedEnded detaches the process of a mode and says whether it has ended within the wait an ended process is given.
+function detachedEnded(mode String, said String) returns bool
+	let detached = try modeConfiguration(mode, said: said).runDetached() otherwise return false
+	let identity = detached.identity()
+	detached.close()
+	return endedWithin(identity)
+end 'detachedEnded'
 
-// detachInner is the middle process: it detaches the inner one, waits for it to have ended and says what it wrote in the file.
+// detachMiddle is the child: it detaches the middle process, waits for it to have ended and says what the inner one wrote in
+// the file.
+function detachMiddle(said String) returns ExitCode
+	if not detachedEnded("middle", said: said) then return 3
+	print(try File.readText(pathOf(said)) otherwise return 4)
+	return 0
+end 'detachMiddle'
+
+// detachInner is the middle process: it detaches the inner one and ends once the inner one has.
 function detachInner(said String) returns ExitCode
-	let inner = try modeConfiguration("inner", said: said).runDetached() otherwise return 3
-	let innerIdentity = inner.identity()
-	inner.close()
-	let waited = try innerIdentity.waitExit(WaitDeadline.within(endsWithinMs)) otherwise return 4
-	let ended = match waited 'waited'
-		ended gives true
-		stillRunning gives false
-	end 'waited'
-	if not ended then return 5
-	print(try File.readText(pathOf(said)) otherwise return 6)
+	if not detachedEnded("inner", said: said) then return 3
 	return 0
 end 'detachInner'
 
@@ -92,7 +93,7 @@ function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 2 'mode'
 		let mode = args.get(1)
-		if mode == "child" then return runMiddle(args.get(2))
+		if mode == "child" then return detachMiddle(args.get(2))
 		if mode == "middle" then return detachInner(args.get(2))
 		if mode == "inner" then return detachSleeper(args.get(2))
 		sleep(sleeperMs)

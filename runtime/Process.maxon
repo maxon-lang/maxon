@@ -196,13 +196,18 @@ end 'schedulerOfThread'
 
 // descendantsAtStart decides the tracking as the process starts, before main runs, as maxon arms it at bring-up
 // (ProcessRuntime.maxon, descendantArmingOf): so every child is started with it in place, and a job the program makes of its
-// own is inside the tracking's, never around it. The link puts rt.unbracketed in its place where the live code reaches no
+// own is inside the tracking's, never around it, as on Windows the program's job is (programJobMade), which every start there
+// needs. The link puts rt.unbracketed in its place where the live code reaches no
 // tracking (descendantTracking: no child is started and no end of the descendants is made), so such a program does no work
 // for it at start.
 function descendantsAtStart()
 	// The scheduler is made here where main's green thread has not made it yet.
 	let scheduler = schedulerOf(__Raw.threadContext())
-	__Raw.storeRelease(scheduler, offset: schedDescendantsOffset, value: decideTracking())
+	let tracking = decideTracking()
+	#if os(Windows)
+		if not programJobMade() then runtimeFatal("the host refused the job that ends this program's children with it")
+	#endif
+	__Raw.storeRelease(scheduler, offset: schedDescendantsOffset, value: tracking)
 end 'descendantsAtStart'
 
 // descendantTracking is the tracking's record, or trackOff.
@@ -4595,6 +4600,20 @@ end 'writeFramedLines'
 		__Raw.storeWord(tracking, offset: trackHostOffset, value: outer)
 		return true
 	end 'hostTrack'
+
+	// programJobMade puts this process in a job of its own, the program's job, made once as the process starts and after hostTrack, so
+	// that it nests inside the tracking's jobs where they are armed, and says whether the system took it. A child that a start creates
+	// suspended is in it until it joins its own jobs, which nest inside it (attachedResumed), so the program's job ends a child that
+	// this process leaves as it ends, however it ends, in that window: its one handle is this process's, never inheritable and never
+	// closed, and the system closes it at the end. It lets a process of it start one that leaves it, which a detach does. Go's
+	// syscall/exec_windows.go starts a child with PROC_THREAD_ATTRIBUTE_PARENT_PROCESS and PROC_THREAD_ATTRIBUTE_HANDLE_LIST alone and
+	// its os/exec makes no job, which leaves that window open; PROC_THREAD_ATTRIBUTE_JOB_LIST would close it but CreateProcessW refuses
+	// it for a packaged (MSIX) program, so the runtime closes it with this job.
+	function programJobMade() returns bool
+		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		if job == 0 then return false
+		return jobLimitsSet(job, flags: jobKillOnClose or jobBreakawayOk) and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: job, arg2: thisProcessHandle)) != 0
+	end 'programJobMade'
 
 	// hostHoldsStarts is false: Windows has no orphans to wait for, and its job holds the descendants.
 	function hostHoldsStarts() returns bool

@@ -1189,8 +1189,7 @@ system will not let it search with `error: cannot write <output>: the system den
 ## Targets
 
 `--target=<arch>-<os>` (on `build`, `run`, `check`, `test` and the runners `selftest`, `corpus` and `spec-test`; `execute` takes none, as maxon's) names what a compile is for, as maxon spells it: `x64-windows`, a PE
-executable that imports kernel32 (the one it makes for a program that runs a child process needs Windows 10 or later: its start creates the child inside the run's jobs (`PROC_THREAD_ATTRIBUTE_JOB_LIST`), so that the tree ends with the
-program however the program ends, and its ntdll
+executable that imports kernel32 (the one it makes for a program that runs a child process needs Windows 10 or later, whose ntdll
 has the wait completion packets that the run watches the child's exit with: `NtCreateWaitCompletionPacket`,
 `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`; on a system without either, as Wine can be, the run stops with a
 message that says so), or `x64-linux` or `arm64-linux`, a static ELF executable (`ET_EXEC` at maxon's fixed load
