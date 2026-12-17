@@ -12,8 +12,8 @@
 #
 #   maxon-bin         the compiler's own directory.
 #   script-programs   each program directory `tools/scripts/build-script-programs.sh` builds.
-#   multicore-stress  each program `tools/scripts/multicore-stress/compile-all.sh` builds, linted as one program
-#                     with the preludes it is compiled with, in the order it is built with them.
+#   multicore-stress  each program `tools/scripts/multicore-stress/compile-all.sh` builds, linted as the one
+#                     directory that holds it and the preludes it is compiled with (`program_source_dir`).
 #   test-corpora      each corpus `tools/scripts/run-test-corpora.sh` can run, found the way it finds them and
 #                     linted with `--tests`, as `maxon test` compiles it, whatever job or lane it declares.
 #   manifests         each tracked `.maxproj` and `.maxtasks` file outside the fixture directories,
@@ -79,18 +79,18 @@ group_subjects() {
 }
 
 subject_arguments() {
-	local group="$1" subject="$2" prelude
+	local group="$1" subject="$2" program
 
 	if [ "$group" = "test-corpora" ]; then
 		printf '%s\n' "--tests"
 	fi
 
-	printf '%s\n' "$subject"
-
 	if [ "$group" = "multicore-stress" ]; then
-		for prelude in $(program_preludes "$(basename "$subject" .maxon)"); do
-			printf '%s\n' "${prelude#"$repo_root"/}"
-		done
+		program="$(basename "$subject" .maxon)"
+		program_source_dir "$program" "$out/$program"
+		printf '\n'
+	else
+		printf '%s\n' "$subject"
 	fi
 }
 

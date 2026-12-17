@@ -51,11 +51,16 @@ header for why).
   scheduler queries into binaries whose readings are dated.
 - **`monitor-witness.maxon`** — `monitorActions()`, the system monitor's three counters summed, and the reading
   lines every program prints from them: `printSchedulerReadings()` (`workers=`, `steals=`, `monitor=`,
-  `procs=`, `cpucount=`) and `printLeakReadings(bound)`, which puts `leaked=` and `carved=`/`bound=` before them.
-  Compiled into the `MONITOR_WITNESS_PROGRAMS` (`lib.sh`).
-- **`harness.maxon`** — the `Integer` the work is counted in, `sumReplies`, the order-independent total of a
-  batch of replies, and `mixedSum`, the pure-integer spin whose total is a function of its seed and length.
-  Compiled into the `HARNESS_PROGRAMS` (`lib.sh`).
+  `procs=`, `cpucount=`). Compiled into the `MONITOR_WITNESS_PROGRAMS` (`lib.sh`).
+- **`leak-witness.maxon`** — `printLeakReadings(bound)`, which puts `leaked=` and `carved=`/`bound=` before
+  the scheduler readings. Compiled into the `LEAK_WITNESS_PROGRAMS` (`lib.sh`).
+- **`harness.maxon`** — the `Integer` the work is counted in and the promise types of its replies. Compiled into the
+  `HARNESS_PROGRAMS` (`lib.sh`), with the two totals below, each a file of its own because a function that a program does
+  not call is an unused declaration in it (`maxon lint`).
+- **`sum-replies.maxon`** — `sumReplies`, the order-independent total of a batch of replies. Compiled into the
+  `SUM_REPLIES_PROGRAMS` (`lib.sh`).
+- **`mixed-sum.maxon`** — `mixedSum`, the pure-integer spin whose total is a function of its seed and length. Compiled
+  into the `MIXED_SUM_PROGRAMS` (`lib.sh`).
 
 ### ⭐⭐ "A WORKER M RAN" IS BLOCKED ON, NOT SAMPLED
 

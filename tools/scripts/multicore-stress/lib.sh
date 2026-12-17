@@ -39,8 +39,16 @@ spawns_green_threads() {
 # green thread reaching a worker.
 MONITOR_WITNESS_PROGRAMS="${MONITOR_WITNESS_PROGRAMS:-steal-torture drop-running-torture drop-sleeping-torture park-torture alloc-torture remote-free-torture refcount-torture service-torture service-fanin-torture syscall-stack-torture}"
 
-# The programs that sum their replies or spin through `harness.maxon`.
+# The programs that count their work in `harness.maxon`'s types: every program of the next two lists, and no other.
 HARNESS_PROGRAMS="${HARNESS_PROGRAMS:-steal-torture drop-running-torture park-torture alloc-torture remote-free-torture refcount-torture class-churn-bench scavenge-race-torture service-async-strand-torture}"
+
+# The programs that call `sumReplies`, and the programs that call `mixedSum`: each is a file of its own, because a function that
+# a program does not call is an unused declaration in it (`maxon lint`).
+SUM_REPLIES_PROGRAMS="${SUM_REPLIES_PROGRAMS:-steal-torture park-torture alloc-torture remote-free-torture refcount-torture class-churn-bench scavenge-race-torture service-async-strand-torture}"
+MIXED_SUM_PROGRAMS="${MIXED_SUM_PROGRAMS:-steal-torture drop-running-torture park-torture}"
+
+# The programs that call `printLeakReadings`, for the same reason.
+LEAK_WITNESS_PROGRAMS="${LEAK_WITNESS_PROGRAMS:-drop-running-torture drop-sleeping-torture}"
 
 # ⭐⭐ PROGRAMS THAT MUST NOT COMPILE, AND THE CODE EACH MUST BE REFUSED WITH.
 # `refcount-torture.maxon` has twelve tasks read ONE module-level heap `String` — the
@@ -60,7 +68,10 @@ REFUSED_PROGRAMS="${REFUSED_PROGRAMS:-refcount-service-refused:E3102}"
 WORKER_ARRIVAL_PRELUDE=worker-arrival
 MONITOR_WITNESS_PRELUDE=monitor-witness
 HARNESS_PRELUDE=harness
-PRELUDE_SOURCES="$WORKER_ARRIVAL_PRELUDE $MONITOR_WITNESS_PRELUDE $HARNESS_PRELUDE"
+SUM_REPLIES_PRELUDE=sum-replies
+MIXED_SUM_PRELUDE=mixed-sum
+LEAK_WITNESS_PRELUDE=leak-witness
+PRELUDE_SOURCES="$WORKER_ARRIVAL_PRELUDE $MONITOR_WITNESS_PRELUDE $HARNESS_PRELUDE $SUM_REPLIES_PRELUDE $MIXED_SUM_PRELUDE $LEAK_WITNESS_PRELUDE"
 
 refused_program_names() {
 	local entry
@@ -124,6 +135,15 @@ program_preludes() {
 	fi
 	if list_has "$HARNESS_PROGRAMS" "$prog"; then
 		printf '%s\n' "$MULTICORE_HERE/$HARNESS_PRELUDE.maxon"
+	fi
+	if list_has "$SUM_REPLIES_PROGRAMS" "$prog"; then
+		printf '%s\n' "$MULTICORE_HERE/$SUM_REPLIES_PRELUDE.maxon"
+	fi
+	if list_has "$MIXED_SUM_PROGRAMS" "$prog"; then
+		printf '%s\n' "$MULTICORE_HERE/$MIXED_SUM_PRELUDE.maxon"
+	fi
+	if list_has "$LEAK_WITNESS_PROGRAMS" "$prog"; then
+		printf '%s\n' "$MULTICORE_HERE/$LEAK_WITNESS_PRELUDE.maxon"
 	fi
 }
 

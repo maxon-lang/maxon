@@ -5,7 +5,8 @@
 # under `tools/scripts/` holding a `.maxon` file; the set is derived so a new one is built without anyone
 # listing it. A directory holding a `compile-all.sh` builds its own programs and is left to that script.
 # Every directory is built even after one fails, so one run names all of them. A failure keeps
-# `temp/build-script-programs/` with each directory's log.
+# `temp/build-script-programs/` with each directory's log. `MAXON=<path>` builds with that compiler, as the drivers
+# of `multicore-stress/` take it.
 
 set -euo pipefail
 
@@ -16,7 +17,7 @@ cd "$repo_root"
 . tools/scripts/lib/script-programs.sh
 . tools/scripts/lib/subject-loop.sh
 
-compiler="$(maxon_compiler_path .)"
+compiler="${MAXON:-$(maxon_compiler_path .)}"
 [ -x "$compiler" ] || { echo "build-script-programs.sh: no compiler at $compiler — run \`./tools/gate.sh build\` at the repo root" >&2; exit 1; }
 
 out="temp/build-script-programs"
