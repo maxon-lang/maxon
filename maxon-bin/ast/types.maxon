@@ -2798,6 +2798,13 @@ export function isManagedType(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 	end 'k'
 end 'isManagedType'
 
+// lendsPlace is whether a value of the type t may lend a place or hold one: it is managed, or it holds a borrow, as a view
+// does, which is not managed. The ownership pass asks it wherever a value lends or holds; whether a value is counted, which
+// drops and obligations ask, is isManagedType's answer.
+export function lendsPlace(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return isManagedType(tt, reads: reads, t: t) or holdsBorrow(tt, reads: reads, t: t)
+end 'lendsPlace'
+
 export function contentType(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
 	var cur = t
 	while cur != noType and typeKind(tt, reads: reads, t: cur) == TypeKind.builtinFrozen 'unwrap'
@@ -3616,9 +3623,9 @@ end 'rangeTypeName'
 export let rangeCreateName = "create"
 
 // lentTupleElements is how many elements the tuple has that a function lends, 0 for one that lends no tuple. A tuple it
-// lends is a box of borrows, one word for each element, in the caller's frame: the caller passes its address after the
+// lends is a box of borrows laid out as the tuple's own box, in the caller's frame: the caller passes its address after the
 // parameters, and the function writes the borrows there and returns it (docs/SUBSET.md, "Tuples"). An instance has its types
-// substituted, so every call of it and its own body read the same count.
+// substituted, so every call of it and its own body read the same layout.
 export function lentTupleElements(tt TypeSlot, reads TypeTable, f FuncEntry) returns Count
 	if f.result != ResultConv.resultBorrowed or not isTupleType(tt, reads: reads, t: f.retTy) then return 0
 	return typeEntry(tt, reads: reads, t: f.retTy).typeArgs.count()
@@ -3722,6 +3729,18 @@ end 'throughPlace'
 export function isLentTry(typing Typing, e NodeID) returns bool
 	return typing.lentTries.has(e as Count)
 end 'isLentTry'
+
+// fallbackHold is the local that holds the fallback of the lent try e, where the fallback is a value made there
+// (check.holdFallback), and none where it is a place the try lends as it stands.
+export function fallbackHold(typing Typing, e NodeID) returns Option with LocalID
+	return typing.fallbackHolds.copied(e as Count)
+end 'fallbackHold'
+
+// keptValue is the local that stands for the value e where a binding keeps it (Typing.keptValues), and none where the
+// statement drops it.
+export function keptValue(typing Typing, e NodeID) returns Option with LocalID
+	return typing.keptValues.copied(e as Count)
+end 'keptValue'
 
 // isProjectionCall is whether a call gives a place that its callee borrows from the arguments, as a get gives an
 // element of its collection, rather than a value of its own.

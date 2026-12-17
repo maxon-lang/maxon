@@ -576,9 +576,31 @@ release's version as its heading when the release is cut.
   panics at once. Under 0.6.0 it parked for good, ending only in the scheduler's deadlock (exit 2), which a service or a
   pending timer hid, so the program hung.
   Fix: do not `awaitAny` an array with no promise left: check `count()`, or keep a promise in the array.
+- A view lends and holds as a place does, so the ownership check refuses programs 0.6.0 compiled and then ran into freed
+  memory. A place a call lends from a view argument (`firstOf(names.slice(0, endIndex: 1))`, where `firstOf` returns
+  `borrowed String`) holds the array the view sees, so changing the array while the result is used is `E3186`, and
+  returning it past a local array is `E3926`. A view argument is held while later arguments run, so
+  `show(names.slice(0, endIndex: 2), w: wipe(names))`, where `wipe` replaces `names`, is `E3186`. A place lent from `self`
+  (`self.firstName()`) is held as that place, not as `self` whole, so a later argument that changes `self` is `E3186`.
+  A view stored through a place a call lends (`setView(holder.view(), to: short.slice(0, endIndex: 1))`, or
+  `outer.inner().v = ...`) must not outlive what it borrows, as a store through the place itself must not (`E3927`).
+  A `try` with a value on a failure holds what its fallback holds as well as what its call does: the view
+  `try a.slice(0, endIndex: 5) otherwise (try fb.slice(0, endIndex: 2) otherwise panic("short"))` borrows `fb` as well
+  as `a` (`E3186`, `E3927`, `E3943`), and a function that returns a borrowed place
+  (`return try h.find(key) otherwise local`) returns its fallback on a failure, so a local fallback is `E3926`. A field
+  of what such a `try` gives lies in either as well: `(try box.holder(k) otherwise g).names` passed beside `mutates g` is
+  `E3186`, and returned from a function whose `g` is a local, or a value it makes, is `E3926`.
+  A binding to a borrowed result keeps a value its fallback makes only until its block ends or, for a `var`, until the
+  statement gives it another value, so a borrow lent from it that outlives that (`y = firstName(x)`, where `y` is declared
+  outside the loop whose `x = try h.find(i) otherwise (try Holder.make("z").find(1) otherwise panic("z"))` keeps that value)
+  is `E3927`.
+  Fix: end the view, or await, before the call or the change; or copy instead of borrowing (`.clone()`, `toArray()`).
 
 ### Fixed
 
+- A `try` over a call that lends a place, with a value on a failure, in the condition of a `while`
+  (`while (try names.get(i) otherwise "none {i}").byteLength() > 0`) leaked the fallback it made on every pass but the last:
+  the fallback is now dropped where each evaluation of the condition ends.
 - On Windows a wait for a child's exit could wait to its deadline, or after a deadline's kill forever, when the system did not
   deliver the message of the child's job object that said the child had ended, which Windows does not promise to deliver. The
   exit is now read from the child's process handle, which nothing can lose.

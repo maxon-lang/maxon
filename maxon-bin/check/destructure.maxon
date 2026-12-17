@@ -28,7 +28,8 @@ function nameRefAt(offset diag.U32) returns diag.U32
 	return try (offset + 1) as diag.U32 otherwise panic("a name starts past the last offset of a module")
 end 'nameRefAt'
 
-// declareHidden makes a local that no name reaches, for a tuple that is taken apart where it is not a variable.
+// declareHidden makes a local that no name reaches, named by what the program wrote where it stands (the names a tuple is
+// taken apart into, the fallback a lent try holds), which every message that names the local gives.
 function declareHidden(mutates c Checker, name String, t ast.TypeID, definedAt ast.NodeID) returns ast.LocalID
 	let entry = newLocalEntry(c, name: name, t: t, isVar: false, definedAt: definedAt)
 	let id = c.typing.allocLocal(entry)
@@ -36,6 +37,61 @@ function declareHidden(mutates c Checker, name String, t ast.TypeID, definedAt a
 	c.fnLocals.push(id)
 	return id
 end 'declareHidden'
+
+// writtenText is the text the program writes for e on one line, each break between its lines and the indent around it one
+// space: the name of a local the compiler made for e (declareHidden, ownership's keepValue), which messages and the debug
+// info give.
+function writtenText(tree ast.Tree, e ast.NodeID) returns String
+	let text = exprText(tree, e: e)
+	var out = ByteArray.create(0)
+	var blanks = ByteArray.create(0)
+	var broken = false
+	for i in 0 upto text.byteLength() 'bytes'
+		let b = text.byteAt(i)
+		if ast.isSpaceByte(b) 'blank'
+			if b == newlineByte 'lineBreak'
+				broken = true
+			end 'lineBreak' else 'inLine'
+				blanks.push(b)
+			end 'inLine'
+			continue 'bytes'
+		end 'blank'
+		if broken 'joined'
+			out.push(spaceByte)
+		end 'joined' else 'spaced'
+			out.append(blanks)
+		end 'spaced'
+		blanks = ByteArray.create(0)
+		broken = false
+		out.push(b)
+	end 'bytes'
+	return String.from(out)
+end 'writtenText'
+
+// patternText is the names that the statement s, which takes a tuple apart, gives its elements, as the program writes them.
+function patternText(tree ast.Tree, s ast.NodeID) returns String
+	let k = tree.kindOf(s)
+	var refs = ast.U32List.create(0)
+	if k == ast.NodeKind.destructStmt or k == ast.NodeKind.forStmt 'binds'
+		let names = ast.destructStmtNamesRef(tree, id: s) if k == ast.NodeKind.destructStmt else ast.forStmtVarsRef(tree, id: s)
+		for i in 0 upto tree.listLen(names) 'each'
+			refs.push(ast.bindNameNameRef(tree, id: tree.listAt(names, index: i) as ast.NodeID))
+		end 'each'
+	end 'binds' else if k == ast.NodeKind.tupleAssignStmt 'targets'
+		let targets = ast.tupleAssignStmtTargetsRef(tree, id: s)
+		for i in 0 upto tree.listLen(targets) 'each'
+			refs.push(ast.assignTargetNameRef(tree, id: tree.listAt(targets, index: i) as ast.NodeID))
+		end 'each'
+	end 'targets' else 'other'
+		panic("destructure: a statement of kind {k.name} takes no tuple apart")
+	end 'other'
+	var text = ""
+	for i in 0 upto refs.count() 'each'
+		let sep = "" if i == 0 else ", "
+		text = "{text}{sep}{tree.nameAt(refs.get(i))}"
+	end 'each'
+	return "({text})"
+end 'patternText'
 
 // elementRead makes the expression that reads the element at index of the tuple an expression of the type ownerTy gives, at
 // a binding whose name the message about it uses.
@@ -87,10 +143,13 @@ function receiverLends(c Checker) returns bool
 	return false
 end 'receiverLends'
 
-// lendsResult is whether the call at e gives a place that it borrows from its arguments, a tuple that is lent.
+// lendsResult is whether e gives a place that is lent rather than a value of its own: a call of a function that returns a
+// place it borrows from its arguments, seen through a transparent try, or a try that lends such a place or its fallback
+// (ast.isLentTry). A binding of what it gives borrows it, a tuple's elements included.
 function lendsResult(c Checker, tree ast.Tree, e ast.NodeID) returns bool
-	if tree.kindOf(e) != ast.NodeKind.callExpr then return false
-	return ast.isProjectionCall(c.typing, call: e)
+	if ast.isLentTry(c.typing, e: e) then return true
+	let n = ast.through(tree, e: e)
+	return tree.kindOf(n) == ast.NodeKind.callExpr and ast.isProjectionCall(c.typing, call: n)
 end 'lendsResult'
 
 // tupleSource types the tuple that the statement s takes apart, and holds it in a local of its own when it is not a place
@@ -106,7 +165,7 @@ function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let hold = ast.newLetStmt(ms.ownTree, start: ms.tree().startOf(s))
 	ast.setLetStmtNameRef(ms.ownTree, id: hold, ref: nameRefAt(ms.tree().startOf(s)))
 	ast.setLetStmtInit(ms.ownTree, id: hold, value: value)
-	let local = declareHidden(c, name: "tuple", t: t, definedAt: hold)
+	let local = declareHidden(c, name: patternText(ms.tree(), s: s), t: t, definedAt: hold)
 	let lends = lendsResult(c, tree: ms.tree(), e: value)
 	c.typing.localAt(local as Count).projected = lends
 	c.typing.nodeLocals.insert(hold as Count, value: local)
@@ -259,7 +318,7 @@ function declareTupleVariable(mutates c Checker, p ast.Project, mutates ms ast.M
 	let namesRef = ast.forStmtVarsRef(ms.tree(), id: s)
 	let count = ms.tree().listLen(namesRef)
 	if not requireTupleOf(c, p: p, ms: ms, s: s, t: varType, names: count, assignment: false, errs: errs) then return ast.noLocal
-	let local = declareHidden(c, name: "tuple", t: varType, definedAt: s)
+	let local = declareHidden(c, name: patternText(ms.tree(), s: s), t: varType, definedAt: s)
 	let name = localNameExpr(c, ms: ms, start: ms.tree().startOf(s), refAt: ms.tree().startOf(s), local: local, t: varType)
 	let source = TupleSource.make(name, ty: varType, lends: lends)
 	bindNamedElements(c, p: p, ms: ms, source: source, namesRef: namesRef, isVar: false, syn: bound, errs: errs)

@@ -34,6 +34,8 @@ export function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	l.slotWords = Array.create(0)
 	l.slotAreas = Array.create(0)
 	l.slotScopes = Array.create(0)
+	l.keepScope = Option.none
+	l.retired = PendingList.create(0)
 	l.mergeConds = Array.create(0)
 	l.selfOwner = noSlot
 	declareSlots(l, p: p, ms: ms)
@@ -450,13 +452,29 @@ function visitStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	panic("lower: the node {s} of kind {k.name} is no statement")
 end 'visitStmt'
 
-// condition lowers a condition, dropping its temporaries before the branch: the value it gives is a scalar.
+// condition lowers a condition as a block of its own, dropping before the branch its temporaries and the locals it owns (the
+// hold of a lent try's fallback): the value it gives is a scalar, and a while evaluates it again on every pass, which would
+// refill a local that the block around the loop owned.
 function condition(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
-	pushScope(l, block: false)
+	pushScope(l, block: true)
 	let v = lowerExpr(l, p: p, ms: ms, e: e)
 	popScope(l, p: p, ms: ms)
 	return v
 end 'condition'
+
+// lowerBinding lowers e, the value bound to slot, which borrows it, while the binding's block keeps the values it keeps.
+function lowerBinding(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slot Count, e ast.NodeID) returns Reg
+	let scope = bindingScope(l, slot: slot)
+	let outer = exchange(l.keepScope, value: Option.some(scope))
+	let outerRetired = exchange(l.retired, value: PendingList.create(0))
+	let v = lowerExpr(l, p: p, ms: ms, e: e)
+	let retired = exchange(l.retired, value: outerRetired)
+	for d in retired 'retired'
+		emitDropSlot(l, slot: d.slot, ty: d.ty)
+	end 'retired'
+	l.keepScope = outer
+	return v
+end 'lowerBinding'
 
 function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
 	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
@@ -466,9 +484,9 @@ function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	// borrows what it is bound to, and owns nothing.
 	if sym.projected 'lent'
 		recordSlotScope(l, slot: slotOf(sym))
-		let v = lowerExpr(l, p: p, ms: ms, e: init)
+		let v = lowerBinding(l, p: p, ms: ms, slot: slotOf(sym), e: init)
 		if not readsBuiltConstant(l, p: p, ms: ms, e: init) 'borrowed'
-			bindBorrowedSlot(l, slot: slotOf(sym), v: v)
+			emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: owning(regKind(l, v: v))))
 			return
 		end 'borrowed'
 		// The checker lends a constant it judged laid out in the data (check.lendsConstant), and only reads the let: one
@@ -602,34 +620,33 @@ function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	seal(l, t: newRet(area))
 end 'returnPlaced'
 
-// lentTuple writes the tuple that a function lends into the frame area its caller passed, a borrow of each element, and
-// gives the area: the elements of a tuple written in the return, or the words of the tuple box it lends a place of. The
-// elements of a written tuple are all read before any is stored, since a store ends every read the optimizer could
-// otherwise share between them (motion.maxon), and no element reads the area.
+// lentTuple writes the tuple that a function lends into the frame area its caller passed, laid out as the tuple's box with
+// a borrow of each element (a view's own words, which borrow what the view does), and gives the area: the elements of a
+// tuple written in the return, or those of the tuple box it lends a place of. Every element is read before any is
+// stored, since a store ends every read the optimizer could otherwise share between them (motion.maxon), and no element
+// reads the area.
 function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns Reg
 	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindManaged)
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 	let tuple = applyType(l, p: p, ms: ms, t: declared)
+	var elements = RegList.create(0)
 	if p.moduleAt(l.mi).tree.kindOf(value) == ast.NodeKind.tupleExpr 'written'
 		let lit = structLitInfoAt(p, module: l.module, node: value)
-		var elements = RegList.create(0)
 		for i in 0 upto lit.ordered.count() 'elements'
 			elements.push(lowerExpr(l, p: p, ms: ms, e: lit.ordered.get(i)))
 		end 'elements'
-		for i in 0 upto elements.count() 'stores'
-			let offset = recordFieldOffset(ms.types, reads: p.types, owner: tuple, index: i)
-			emit(l, i: newStoreField(area, offset: offset, src: elements.get(i), borrow: owning(regKind(l, v: elements.get(i)))))
-		end 'stores'
-		return area
-	end 'written'
-	let box = lowerExpr(l, p: p, ms: ms, e: value)
-	for i in 0 upto l.lentElements 'words'
+	end 'written' else 'place'
+		let box = lowerExpr(l, p: p, ms: ms, e: value)
+		for i in 0 upto l.lentElements 'elements'
+			let element = ast.typeEntry(ms.types, reads: p.types, t: tuple).typeArgAt(i)
+			elements.push(elementOf(l, p: p, ms: ms, obj: box, owner: tuple, index: i, t: element))
+		end 'elements'
+	end 'place'
+	for i in 0 upto elements.count() 'stores'
 		let element = ast.typeEntry(ms.types, reads: p.types, t: tuple).typeArgAt(i)
-		let kind = kindOf(l, p: p, ms: ms, t: element)
-		let offset = recordFieldOffset(ms.types, reads: p.types, owner: tuple, index: i)
-		let word = readField(l, obj: box, offset: offset, kind: kind)
-		emit(l, i: newStoreField(area, offset: offset, src: word, borrow: owning(regKind(l, v: word))))
-	end 'words'
+		let v = elements.get(i)
+		placeField(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element, v: v, borrow: owning(regKind(l, v: v)))
+	end 'stores'
 	return area
 end 'lentTuple'
 
@@ -680,12 +697,12 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	if k == ast.NodeKind.nameExpr 'name'
 		let name = nameInfoAt(p, module: l.module, node: target)
 		if name.kind == ast.NameKind.nameLocal 'local'
-			let v = lowerExpr(l, p: p, ms: ms, e: value)
 			let loc = localEntry(p, module: l.fnModule, id: name.local)
+			let v = lowerBinding(l, p: p, ms: ms, slot: slotOf(loc), e: value) if loc.isView() else lowerExpr(l, p: p, ms: ms, e: value)
 			if assignParallelElement(l, p: p, ms: ms, local: name.local, v: v, loc: loc) then return
 			// A var bound to a borrowed result owns nothing: it is given another, which it borrows as its binding did.
 			if loc.isView() 'view'
-				bindBorrowedSlot(l, slot: slotOf(loc), v: v)
+				emit(l, i: newStoreSlot(slotOf(loc), src: v, borrow: owning(regKind(l, v: v))))
 				return
 			end 'view'
 			if isByRef(loc) and isVectorKind(regKind(l, v: v)) 'vector'

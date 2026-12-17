@@ -1337,7 +1337,7 @@ A borrowed value is moved somewhere that would own it.
 
 The compiler reports it as:
 
-- `copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back`
+- `{copy} when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back`
 
 ### E3901 — `moveOutOfField`
 

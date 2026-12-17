@@ -5847,7 +5847,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/regions-byref-order/cure-names-the-other-operand-a-receiver.maxon:19:21: 'h' and 'h.n' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3186: specs/regions-byref-order/cure-names-the-other-operand-a-receiver.maxon:19:21: 'h' and 'h.n' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass separate values, or pass a copy of the borrowed one: 'h.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: cure-rewrite-of-a-receiver-compiles -->
@@ -7473,4 +7473,403 @@ end 'main'
 ```
 ```maxoncstderr
 error E3186: <fragment>:13:50: argument 'a' is read by another operand of this statement and passed by reference to 'put' (parameter 'text') — a hold cannot protect a value its by-reference cell overwrites. Copy 'a' into a `let` in an earlier statement (`.clone()` a record, array or string) and use the copy for the other operand
+```
+
+<!-- test: error.a-view-argument-is-held-while-a-later-argument-rewrites-its-array -->
+`show` takes a view of `b` and then `wipe(b)` replaces `b`. The view is held until the call, so the later argument that writes `b` is refused as it is for a `String` read out of `b`.
+```maxon
+typealias Names = Array with String
+
+function wipe(mutates a Names) returns String
+	a = Names.create(0)
+	a.push("other{3}")
+	return "w"
+end 'wipe'
+
+function show(v ArrayView with String, w String) returns String
+	return "{try v.get(1) otherwise "none"} {v.count()} {w}"
+end 'show'
+
+function main() returns ExitCode
+	var b = Names.create(0)
+	b.push("element{1}")
+	b.push("second{2}")
+	print("{show(b.slice(0, endIndex: 2), w: wipe(b))}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-view-argument-is-held-while-a-later-argument-rewrites-its-array.maxon:18:48: 'b' is borrowed by the argument 'b', which the enclosing call holds while this runs; pass a copy: 'b.clone()', or compute this first into a variable
+```
+
+<!-- test: error.a-borrowed-result-of-self-is-held-while-a-later-argument-changes-self -->
+`self.firstName()` lends the place `self.name`, and `self.stop()` replaces it while the call holds it. Both calls are refused as `self.show(self.name, n: self.stop())` is.
+```maxon
+type Box
+	var name as String
+
+	static function make(consumes name String) returns Box
+		return Box{name: name}
+	end 'make'
+
+	function firstName() returns borrowed String
+		return name
+	end 'firstName'
+
+	function stop(mutates self) returns Count
+		self.name = "replaced{2}"
+		return 1
+	end 'stop'
+
+	function show(s String, n Count) returns String
+		return "{s} {n}"
+	end 'show'
+
+	function go(mutates self)
+		print("{self.show(self.firstName(), n: self.stop())}\n")
+		print("{join(self.firstName(), n: self.stop())}\n")
+	end 'go'
+end 'Box'
+
+function join(s String, n Count) returns String
+	return "{s} {n}"
+end 'join'
+
+function main() returns ExitCode
+	var b = Box.make("original{1}")
+	b.go()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-is-held-while-a-later-argument-changes-self.maxon:23:42: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-is-held-while-a-later-argument-changes-self.maxon:24:37: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+```
+
+<!-- test: error.a-borrowed-result-of-self-passed-to-a-function-is-held-while-a-later-argument-changes-self -->
+`join(self.firstName(), n: self.stop())` holds the place `self.name` that `firstName` lends while `stop` replaces it, as `join(self.name, n: self.stop())` does.
+```maxon
+type Box
+	var name as String
+
+	static function make(consumes name String) returns Box
+		return Box{name: name}
+	end 'make'
+
+	function firstName() returns borrowed String
+		return name
+	end 'firstName'
+
+	function stop(mutates self) returns Count
+		self.name = "replaced{2}"
+		return 1
+	end 'stop'
+
+	function show(s String, n Count) returns String
+		return "{s} {n}"
+	end 'show'
+
+	function go(mutates self)
+		print("{join(self.firstName(), n: self.stop())}\n")
+	end 'go'
+end 'Box'
+
+function join(s String, n Count) returns String
+	return "{s} {n}"
+end 'join'
+
+function main() returns ExitCode
+	var b = Box.make("original{1}")
+	b.go()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-passed-to-a-function-is-held-while-a-later-argument-changes-self.maxon:23:37: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+```
+
+<!-- test: error.a-view-of-a-lent-let-is-held-while-a-later-argument-replaces-what-the-let-is-lent-from -->
+`a` is lent `h.names` by `items`, and the view of `a` passed to `show` is held while `wipe(h)` replaces `h`, so the call would read freed elements.
+```maxon
+typealias Names = Array with String
+
+type Shelf
+	var names as Names
+
+	static function make() returns Shelf
+		var n = Names.create(0)
+		n.push("shelf{1}")
+		return Shelf{names: n}
+	end 'make'
+
+	function items() returns borrowed Names
+		return names
+	end 'items'
+end 'Shelf'
+
+function wipe(mutates s Shelf) returns String
+	s = Shelf.make()
+	return "w"
+end 'wipe'
+
+function show(v ArrayView with String, w String) returns String
+	return "{try v.get(0) otherwise "none"} {w}"
+end 'show'
+
+function main() returns ExitCode
+	var h = Shelf.make()
+	let a = h.items()
+	print("{show(try a.slice(0, endIndex: 1) otherwise panic("short"), w: wipe(h))}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-view-of-a-lent-let-is-held-while-a-later-argument-replaces-what-the-let-is-lent-from.maxon:30:77: 'h' is lent to 'a', and 'a' is passed to this call as well, so 'h' cannot be changed or moved here; change it after the last use of 'a', or copy what 'a' is bound to with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+```
+
+<!-- test: error.a-view-a-try-falls-back-to-is-held-while-a-later-argument-replaces-the-fallback-array -->
+The first argument is a view of `a` on a success and of `fb` on a failure, and `wipe(fb)` replaces `fb` while the call holds that view.
+```maxon
+typealias Names = Array with String
+
+function names(tag String) returns Names
+	var n = Names.create(0)
+	n.push("{tag}{1}")
+	n.push("{tag}{2}")
+	return n
+end 'names'
+
+function wipe(mutates n Names) returns Count
+	n = names("w")
+	return 1
+end 'wipe'
+
+function show(v ArrayView with String, n Count) returns String
+	return "{try v.get(1) otherwise "none"} {n}"
+end 'show'
+
+function main() returns ExitCode
+	let a = names("a")
+	var fb = names("f")
+	print("{show(try a.slice(0, endIndex: 5) otherwise (try fb.slice(0, endIndex: 2) otherwise panic("short")), n: wipe(fb))}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-view-a-try-falls-back-to-is-held-while-a-later-argument-replaces-the-fallback-array.maxon:23:118: 'fb' is borrowed by the argument 'fb', which the enclosing call holds while this runs; pass a copy: 'fb.clone()', or compute this first into a variable
+```
+
+<!-- test: error.a-view-of-a-borrowed-result-is-held-while-a-later-argument-changes-its-lender -->
+The first argument is a view of what `h.list()` lends, which lies in `h`, and `wipe(h)` replaces `h.names` while the call holds it.
+```maxon
+typealias Names = Array with String
+
+type Holder
+	export var names as Names
+
+	static function make(consumes names Names) returns Holder
+		return Holder{names: names}
+	end 'make'
+
+	function list() returns borrowed Names
+		return names
+	end 'list'
+end 'Holder'
+
+function wipe(mutates h Holder) returns Count
+	h.names = Names.create(0)
+	return 1
+end 'wipe'
+
+function show(v ArrayView with String, n Count) returns String
+	return "{try v.get(1) otherwise "none"} {n}"
+end 'show'
+
+function main() returns ExitCode
+	var n = Names.create(0)
+	n.push("a{1}")
+	n.push("b{2}")
+	var h = Holder.make(n)
+	print("{show(try h.list().slice(0, endIndex: 2) otherwise panic("short"), n: wipe(h))}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-view-of-a-borrowed-result-is-held-while-a-later-argument-changes-its-lender.maxon:30:84: 'h' is borrowed by the argument 'h', which the enclosing call holds while this runs; pass a copy: 'h.clone()', or compute this first into a variable
+```
+
+<!-- test: error.a-view-of-a-field-of-self-is-held-while-a-later-argument-changes-self -->
+The first argument is a view of `self.names`, and `self.wipe()` replaces that field while the call holds the view: the view lies in what the change replaces, so it is not the hold of `self` whole that a change leaves in place.
+```maxon
+typealias Names = Array with String
+
+function show(v ArrayView with String, n Count) returns String
+	return "{try v.get(1) otherwise "none"} {n}"
+end 'show'
+
+type Box
+	var names as Names
+
+	static function make(consumes names Names) returns Box
+		return Box{names: names}
+	end 'make'
+
+	function wipe(mutates self) returns Count
+		self.names = Names.create(0)
+		return 1
+	end 'wipe'
+
+	function run(mutates self) returns String
+		return show(try self.names.slice(0, endIndex: 2) otherwise panic("short"), n: self.wipe())
+	end 'run'
+end 'Box'
+
+function main() returns ExitCode
+	var n = Names.create(0)
+	n.push("a{1}")
+	n.push("b{2}")
+	var b = Box.make(n)
+	print("{b.run()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-view-of-a-field-of-self-is-held-while-a-later-argument-changes-self.maxon:21:81: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+```
+
+<!-- test: error.a-borrowed-result-of-self-as-a-receiver-is-held-while-its-argument-changes-self -->
+`self.firstName()` lends the place `self.name`, which is the receiver of `contains`, and `self.stop()` replaces it while the call holds it.
+```maxon
+type Box
+	var name as String
+
+	static function make(consumes name String) returns Box
+		return Box{name: name}
+	end 'make'
+
+	function firstName() returns borrowed String
+		return name
+	end 'firstName'
+
+	function stop(mutates self) returns String
+		self.name = "replaced{2}"
+		return "r"
+	end 'stop'
+
+	function check(mutates self) returns bool
+		return self.firstName().contains(self.stop())
+	end 'check'
+end 'Box'
+
+function main() returns ExitCode
+	var b = Box.make("first{1}")
+	print("{b.check()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-self-as-a-receiver-is-held-while-its-argument-changes-self.maxon:19:36: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+```
+
+<!-- test: error.a-borrowed-result-of-a-view-is-held-by-an-interpolation-while-a-later-part-replaces-the-array -->
+The first part is what `second` lends from a view of `a`, and the part after it replaces `a` before the string is joined.
+```maxon
+typealias Names = Array with String
+
+function second(v ArrayView with String) returns borrowed String
+	return try v.get(1) otherwise panic("short")
+end 'second'
+
+function wipe(mutates n Names) returns Count
+	n = Names.create(0)
+	return 1
+end 'wipe'
+
+function main() returns ExitCode
+	var a = Names.create(0)
+	a.push("a{1}")
+	a.push("b{2}")
+	print("{second(try a.slice(0, endIndex: 2) otherwise panic("short"))} {wipe(a)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-borrowed-result-of-a-view-is-held-by-an-interpolation-while-a-later-part-replaces-the-array.maxon:17:78: 'a' is borrowed by the part 'a' of an enclosing string, which holds it until the string is joined after its last part; interpolate a copy: 'a.clone()', or compute this first into a variable
+```
+
+<!-- test: error.a-view-an-extension-method-gives-is-held-while-a-later-argument-replaces-the-array -->
+`a.head()` gives a view of `a`, and `wipe(a)` replaces `a` while the call holds it.
+```maxon
+typealias Names = Array with String
+
+extension Array
+	function head() returns ArrayView with Element
+		return try self.slice(0, endIndex: 1) otherwise panic("short")
+	end 'head'
+end 'Array'
+
+function wipe(mutates n Names) returns Count
+	n = Names.create(0)
+	return 1
+end 'wipe'
+
+function show(v ArrayView with String, n Count) returns String
+	return "{try v.get(0) otherwise "none"} {n}"
+end 'show'
+
+function main() returns ExitCode
+	var a = Names.create(0)
+	a.push("a{1}")
+	print("{show(a.head(), n: wipe(a))}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-view-an-extension-method-gives-is-held-while-a-later-argument-replaces-the-array.maxon:22:33: 'a' is borrowed by the argument 'a', which the enclosing call holds while this runs; pass a copy: 'a.clone()', or compute this first into a variable
+```
+
+<!-- test: error.a-lent-view-that-falls-back-to-a-view-is-held-while-a-later-argument-replaces-its-array -->
+The first argument is the view `h.view(0)` lends, or on a failure a view of `short`, and `wipe(short)` replaces `short` while the call holds it.
+```maxon
+typealias Names = Array with String
+
+function names(tag String) returns Names
+	var n = Names.create(0)
+	n.push("{tag}{1}")
+	n.push("{tag}{2}")
+	return n
+end 'names'
+
+type Holder
+	var v as ArrayView with String
+
+	static function make(v ArrayView with String) returns Holder
+		return Holder{v: v}
+	end 'make'
+
+	function view(k Count) returns borrowed ArrayView with String throws ArrayError
+		if k == 0 then throw ArrayError.indexOutOfBounds
+		return v
+	end 'view'
+end 'Holder'
+
+function wipe(mutates n Names) returns Count
+	n = names("w")
+	return 1
+end 'wipe'
+
+function show(v ArrayView with String, n Count) returns String
+	return "{try v.get(1) otherwise "none"} {n}"
+end 'show'
+
+function main() returns ExitCode
+	let long = names("l")
+	var short = names("s")
+	let h = Holder.make(long)
+	print("{show(try h.view(0) otherwise (try short.slice(0, endIndex: 2) otherwise panic("short")), n: wipe(short))}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/regions-byref-order/error.a-lent-view-that-falls-back-to-a-view-is-held-while-a-later-argument-replaces-its-array.maxon:37:107: 'short' is borrowed by the argument 'short', which the enclosing call holds while this runs; pass a copy: 'short.clone()', or compute this first into a variable
 ```

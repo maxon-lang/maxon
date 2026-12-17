@@ -721,7 +721,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   value the caller owns. `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else.
   Every `return` of such a function names a place in what the caller lent it: a `let` or `mutates` parameter or a `self`
   that is not `consumes`, a field or an element of one at any depth, or a call of another such function whose lenders
-  are such places (a scalar argument lends nothing to a place that is not a scalar). The place may be a frozen value
+  are such places (a scalar argument lends nothing to a place that is not a scalar, and a managed place lent from a view lies in what the view borrows, which must then be such a place). The place may be a frozen value
   that holds a `T` (`frozen with T`, at any depth): the function returns its contents, a read-only place rooted where
   the frozen value lies, as a `let` parameter and a `let` receiver read the contents of a frozen value they are given
   (one rule: `check.lendsContents`, and `ir.contentsLent` in lowering, the word `rt.frozen.get` gives). A local, a match
@@ -754,7 +754,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   passes to a `let` or `mutates` parameter, the receiver among them, for as long as the caller uses it: everywhere a
   place is held (an argument while later ones are evaluated, an operand, a for over it, a match binding
   of it) it holds each of those, and an argument passed `mutates`, `consumes` or `sets` beside it that overlaps one is
-  `E3186`. A scalar argument lends nothing to a result that is not a scalar.
+  `E3186`. A scalar argument lends nothing to a result that is not a scalar. A view is no scalar: it lends, and a managed
+  result lent from it lies in what the view borrows (`check.standsForBorrows`), which the result then holds, so
+  `firstOf(names.slice(0, endIndex: 1))` holds `names` and a change of `names` while the result is used is `E3186`. A
+  value that holds a borrow, made in the statement and held there (an argument while later ones are evaluated), holds what
+  it borrows the same way.
 - **A lending method lends with the access its caller has to the receiver**, as Hylo's subscript has a `let` and an
   `inout` accessor, here one body. A method with a `let` receiver whose every returned place lies in `self`, a field of it
   at any depth or what another such call gives of one, which the checker proves from the body (`check.lendsInSelf`, kept in
@@ -808,18 +812,29 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `readRoot`), so nothing is computed but where a lender changes, and nothing changes at run time. Each place lent must outlive the statement: one made there, such as `name().trim()`, is `E3927`, fixed the
   same way; a literal and a constant outlive it. A result lent from such a `let` lies in what the `let` holds, so it holds
   that in its place (`check.boundPaths`).
-- **A try over a call that lends a managed place, with a value on a failure, lends one or the other** (`ast.isLentTry`):
+- **A try over a call that lends a place (a managed one or a view, `ast.lendsPlace`), with a value on a failure, lends one
+  or the other** (`ast.isLentTry`):
   `let name = try shelf.name(i) otherwise "none"` binds a borrow of the element on a success and of the fallback on a
-  failure, and copies neither. The borrow holds what either may lend from, the call's lenders and the fallback's (a place
-  it names, or the local below), so changing either meanwhile is `E3186` (`check.addLentPaths`). A fallback that is a value
-  made there, such as `"#{i}"` or a call's result, moves into a local of the enclosing block that the checker declares for
-  it (`check.holdFallback`), which is filled only on a failure and dropped where the block ends; a String literal with no
+  failure, and copies neither. The borrow, and one of a field of what the try gives, holds what either may lend from, the
+  call's lenders and the fallback's (a place it names, a place a lent try it falls back to lends, or the local below with
+  what the value in it borrows), so changing either meanwhile is `E3186` (`check.addLentPaths`, through
+  `check.placeBases`), and a function that returns it, or a field of it, returns both, so a fallback in a local of its own
+  is `E3926`. A value that holds a borrow of it, such as a slice of what it gives, is `E3927` where it outlives the
+  statement (bound, kept in a record, or given to an `async` call) and the place or the fallback lies in a value the
+  statement makes and drops (`check.temporaryIn`). A binding to a borrowed result keeps instead each value its statement
+  makes that it lends from through a fallback, and each constant read there that is built where it is read, no datum of
+  the executable (`check.keepValue`, `ast.keptValue`): the value lives until the binding's block ends or, for a `var`,
+  until the statement runs again and has made its new value, so a borrow lent from the binding that outlives either is
+  `E3927`. A fallback that is a value made there, such as `"#{i}"`, a call's result or a `try` that lends no
+  place, moves into a local of the enclosing block that the checker declares for it (`check.holdFallback`,
+  `ast.fallbackHold`), which is filled only on a failure and dropped where the block ends, or for a try in the condition
+  of an `if` or a `while`, a block of its own, where that evaluation of the condition ends; a String literal with no
   parts is static and needs none. Either is lent only to be read: assigning through it or passing it `mutates` is `E2013`,
   and a change in place goes in a try that leaves on a failure, as a try block does. Moving it out is `E3900`/`E3901`, whose
   fix copies the whole try, `(try ... otherwise "none").clone()`; a scalar read out is a value, as it is from any place.
 - **A `var` bound to a borrowed result is a view** (`ast.LocalEntry.isView`): it borrows as such a `let` does, owns nothing
   and holds what its binding lends from until its last use, as such a `let` does, and it may be assigned another borrowed result that lends only
-  from within what it holds or from itself, as a parser narrows what is left to read with `rest = rest.sliceBytes(n,
+  from within what it holds, from itself, or from what the assignment keeps (above), as a parser narrows what is left to read with `rest = rest.sliceBytes(n,
   endPos: rest.byteLength())`: no copy, no allocation, and nothing drops. A result lent from another place, which the
   `var` could outlive, is `E3927`, any other value, which would need an owner, is `E3901`, and changing it in place
   (passing it `mutates` or `sets`) is `E2013`; each is fixed by binding the `var` to a copy, `.clone()`, which owns its
@@ -839,7 +854,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   An argument that is a borrowed place stays borrowed while the later
   arguments are evaluated, and so does the target of an assignment while its value is, so a call nested there that
   changes an overlapping place is refused too (`E3186`), except for two holds that a change leaves where they are:
-  `self` whole held as an argument (`self.captureOf(try self.stop())`) and a field `self.f` held as the target of an
+  `self` whole held as an argument (`self.captureOf(try self.stop())`), never a place lent from it, which the change may
+  replace (`self.show(self.firstName(), n: self.stop())` is refused), and a field `self.f` held as the target of an
   assignment (`self.f = try self.stop()`), where `stop` mutates `self`. No call replaces `self` (it is never assigned, and is
   passed `mutates` only as a receiver), so its box and its field's slot stay put, and the read or the store after the call sees
   what the call left, as maxon's order has it; a move out of either is still refused (`check.keepsItsPlace`, and the
@@ -1427,10 +1443,10 @@ end 'main'
   one is: each element is held to the law of a borrowed return (`E3926` for one made in the function, a nested tuple among
   them), and the tuple holds the borrows of all of them, as a value of a type that holds a borrow does: it lives in the
   caller's scope, cannot be moved, and holds what it borrows until it ends (Hylo's projections captured by a tuple). It is
-  lowered with no box: the caller passes a frame area of a word for each element after the arguments (`ir.FrameArea`,
-  `ast.lentTupleElements`), the function writes the borrows there and returns it, and a call through a requirement or an
-  interface's table does the same at the instance it calls. A record literal of lent places is not lent: a borrowed record
-  is one a parameter holds.
+  lowered with no box: the caller passes a frame area laid out as the tuple's box after the arguments (`ir.FrameArea`,
+  `ast.lentTupleElements`), the function writes the borrows there, a view's words among them, and returns it, and a call
+  through a requirement or an interface's table does the same at the instance it calls. A record literal of lent places is
+  not lent: a borrowed record is one a parameter holds.
 
 A value that must be ended in one of several ways (a transaction that commits or rolls back, a socket, a reply token) is
 the "Higher RAII" of [Vale's linear types](https://verdagon.dev/blog/higher-raii-uses-linear-types), built here from

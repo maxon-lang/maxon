@@ -6117,3 +6117,336 @@ end 'main'
 ```stdout
 7 7 7
 ```
+
+<!-- test: a-lent-tuple-gives-a-view-beside-a-lent-element -->
+`pair` lends an element of `a` and gives a view of `a`, which both live as long as `a`.
+```maxon
+typealias Names = Array with String
+
+function pair(a Names) returns borrowed (String, ArrayView with String)
+	return (try a.get(0) otherwise panic("e"), try a.slice(0, endIndex: 2) otherwise panic("short"))
+end 'pair'
+
+function main() returns ExitCode
+	var a = Names.create(0)
+	a.push("a{1}-lives-on-the-heap")
+	a.push("b{2}-lives-on-the-heap")
+	let t = pair(a)
+	print("{t.0} {try t.1.get(1) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+a1-lives-on-the-heap b2-lives-on-the-heap
+```
+
+<!-- test: a-lent-tuple-gives-a-view-before-a-lent-element -->
+A view keeps its three words among the lent tuple's own, so the String after it sits past them, where the caller reads it.
+```maxon
+typealias Names = Array with String
+
+function pair(a Names) returns borrowed (ArrayView with String, String)
+	return (try a.slice(1, endIndex: 3) otherwise panic("short"), try a.get(0) otherwise panic("e"))
+end 'pair'
+
+function main() returns ExitCode
+	var a = Names.create(0)
+	a.push("a{1}-lives-on-the-heap")
+	a.push("b{2}-lives-on-the-heap")
+	a.push("c{3}-lives-on-the-heap")
+	let t = pair(a)
+	print("{t.1} {t.0.count()} {try t.0.get(0) otherwise "none"} {try t.0.get(1) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+a1-lives-on-the-heap 2 b2-lives-on-the-heap c3-lives-on-the-heap
+```
+
+<!-- test: a-lent-tuple-gives-two-views -->
+Each view of a lent tuple is copied into the caller's area whole, so neither reads a word of the callee's frame.
+```maxon
+typealias Names = Array with String
+
+function names(tag String) returns Names
+	var n = Names.create(0)
+	n.push("{tag}{1}-lives-on-the-heap")
+	n.push("{tag}{2}-lives-on-the-heap")
+	n.push("{tag}{3}-lives-on-the-heap")
+	return n
+end 'names'
+
+function views(a Names, b Names) returns borrowed (ArrayView with String, ArrayView with String)
+	return (try a.slice(0, endIndex: 2) otherwise panic("short"), try b.slice(1, endIndex: 3) otherwise panic("short"))
+end 'views'
+
+function main() returns ExitCode
+	let a = names("a")
+	let b = names("b")
+	let (x, y) = views(a, b: b)
+	print("{x.count()} {try x.get(1) otherwise "none"} {y.count()} {try y.get(1) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+2 a2-lives-on-the-heap 2 b3-lives-on-the-heap
+```
+
+<!-- test: a-lent-tuple-gives-a-view-beside-a-count -->
+A scalar beside a view is its value, after the view's words or before them.
+```maxon
+typealias Names = Array with String
+
+function names() returns Names
+	var n = Names.create(0)
+	n.push("a{1}-lives-on-the-heap")
+	n.push("a{2}-lives-on-the-heap")
+	n.push("a{3}-lives-on-the-heap")
+	return n
+end 'names'
+
+function viewThenCount(a Names) returns borrowed (ArrayView with String, Count)
+	return (try a.slice(1, endIndex: 3) otherwise panic("short"), a.count())
+end 'viewThenCount'
+
+function countThenView(a Names) returns borrowed (Count, ArrayView with String)
+	return (a.count(), try a.slice(0, endIndex: 1) otherwise panic("short"))
+end 'countThenView'
+
+function main() returns ExitCode
+	let a = names()
+	let s = viewThenCount(a)
+	let t = countThenView(a)
+	print("{try s.0.get(1) otherwise "none"} {s.1} {t.0} {t.1.count()} {try t.1.get(0) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+a3-lives-on-the-heap 3 3 1 a1-lives-on-the-heap
+```
+
+<!-- test: a-lent-tuple-with-a-view-passes-on-through-another-function-that-lends-one -->
+`again` lends the tuple `pair` lends it, the view's words copied from one area to the next.
+```maxon
+typealias Names = Array with String
+
+function pair(a Names) returns borrowed (String, ArrayView with String)
+	return (try a.get(0) otherwise panic("e"), try a.slice(0, endIndex: 2) otherwise panic("short"))
+end 'pair'
+
+function again(a Names) returns borrowed (String, ArrayView with String)
+	return pair(a)
+end 'again'
+
+function main() returns ExitCode
+	var a = Names.create(0)
+	a.push("a{1}-lives-on-the-heap")
+	a.push("b{2}-lives-on-the-heap")
+	let (s, v) = again(a)
+	print("{s} {v.count()} {try v.get(1) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+a1-lives-on-the-heap 2 b2-lives-on-the-heap
+```
+
+<!-- test: a-lent-tuple-place-of-a-field-gives-its-view -->
+`lent` lends the tuple a field holds, a place of its box: the view's words are copied out of the box, not its address.
+```maxon
+typealias Names = Array with String
+
+type Held
+	var pair as (String, ArrayView with String)
+
+	static function make(consumes tag String, view ArrayView with String) returns Held
+		return Held{pair: (tag, view)}
+	end 'make'
+
+	function lent() returns borrowed (String, ArrayView with String)
+		return pair
+	end 'lent'
+end 'Held'
+
+function main() returns ExitCode
+	var a = Names.create(0)
+	a.push("a{1}-lives-on-the-heap")
+	a.push("a{2}-lives-on-the-heap")
+	let h = Held.make("h-lives-on-the-heap", view: a)
+	let (tag, view) = h.lent()
+	print("{tag} {view.count()} {try view.get(1) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+h-lives-on-the-heap 2 a2-lives-on-the-heap
+```
+
+<!-- test: a-lent-tuple-with-a-view-through-an-interface-and-a-generic-instance -->
+A call through an interface's table, and one of a generic function's instance, pass an area laid out as the tuple they
+lend at that instance.
+```maxon
+typealias Names = Array with String
+
+function names(tag String) returns Names
+	var n = Names.create(0)
+	n.push("{tag}{1}-lives-on-the-heap")
+	n.push("{tag}{2}-lives-on-the-heap")
+	n.push("{tag}{3}-lives-on-the-heap")
+	return n
+end 'names'
+
+interface Splits
+	function split() returns borrowed (String, ArrayView with String)
+end 'Splits'
+
+type Line implements Splits
+	var words as Names
+
+	static function make(consumes words Names) returns Line
+		return Line{words: words}
+	end 'make'
+
+	function split() returns borrowed (String, ArrayView with String)
+		return (try words.get(0) otherwise panic("empty"), try words.slice(1, endIndex: words.count()) otherwise panic("short"))
+	end 'split'
+end 'Line'
+
+function headOf(s Splits) returns String
+	let (head, rest) = s.split()
+	return "{head} {rest.count()} {try rest.get(1) otherwise "none"}"
+end 'headOf'
+
+function headAndRest(a Array with T) uses T returns borrowed (T, ArrayView with T)
+	return (try a.get(0) otherwise panic("empty"), try a.slice(1, endIndex: a.count()) otherwise panic("short"))
+end 'headAndRest'
+
+function main() returns ExitCode
+	let line = Line.make(names("w"))
+	print("{headOf(line)}\n")
+	let a = names("g")
+	let (h, r) = headAndRest(a)
+	print("{h} {r.count()} {try r.get(0) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+w1-lives-on-the-heap 2 w3-lives-on-the-heap
+g1-lives-on-the-heap 2 g2-lives-on-the-heap
+```
+
+<!-- test: a-lent-tuple-place-of-a-field-gives-a-nested-tuple-beside-a-view -->
+The nested tuple is a box the lent tuple borrows by its word, and the view beside it is copied after it as its words.
+```maxon
+typealias Names = Array with String
+
+type Held
+	var nested as ((String, Count), ArrayView with String)
+
+	static function make(consumes tag String, view ArrayView with String) returns Held
+		return Held{nested: ((tag, 7), view)}
+	end 'make'
+
+	function lent() returns borrowed ((String, Count), ArrayView with String)
+		return nested
+	end 'lent'
+end 'Held'
+
+function main() returns ExitCode
+	var a = Names.create(0)
+	a.push("a{1}-lives-on-the-heap")
+	a.push("a{2}-lives-on-the-heap")
+	let h = Held.make("h-lives-on-the-heap", view: a)
+	let (inner, view) = h.lent()
+	print("{inner.0} {inner.1} {view.count()} {try view.get(1) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+h-lives-on-the-heap 7 2 a2-lives-on-the-heap
+```
+
+<!-- test: a-lent-try-of-a-lent-tuple-with-a-view-falls-back-to-a-tuple-or-another-lent-try -->
+A lent tuple holding a view is lent from a field, from a tuple a field holds, and through a try that falls back to a tuple made in place or to another such try.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+
+function makeNames(tag Step) returns Names
+	var n = Names.create(0)
+	n.push("m{tag}-lives-on-the-heap")
+	n.push("n{tag}-lives-on-the-heap")
+	return n
+end 'makeNames'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+type Wrap
+	export var v as ArrayView with String
+	export var tag as String
+
+	static function make(v ArrayView with String, consumes tag String) returns Wrap
+		return Wrap{v: v, tag: tag}
+	end 'make'
+end 'Wrap'
+
+type Pairs
+	export var p as (ArrayView with String, String)
+	export var w as Wrap
+
+	static function make(consumes p (ArrayView with String, String), consumes w Wrap) returns Pairs
+		return Pairs{p: p, w: w}
+	end 'make'
+
+	function both() returns borrowed (ArrayView with String, String)
+		return p
+	end 'both'
+
+	function wrapped() returns borrowed (Wrap, Count)
+		return (w, 3)
+	end 'wrapped'
+
+	function inner() returns borrowed (String, Wrap)
+		return (p.1, w)
+	end 'inner'
+end 'Pairs'
+
+function pairOf(a Names, k Step) returns borrowed (ArrayView with String, String) throws ArrayError
+	if k == 0 then throw ArrayError.indexOutOfBounds
+	return (try a.slice(0, endIndex: 2) otherwise panic("s"), try a.get(1) otherwise panic("e"))
+end 'pairOf'
+
+function main() returns ExitCode
+	let a = makeNames(1)
+	let b = makeNames(2)
+	let ps = Pairs.make((try a.slice(1, endIndex: 2) otherwise panic("s"), "tag{7}-lives-on-the-heap"), w: Wrap.make(try b.slice(0, endIndex: 2) otherwise panic("s"), tag: "wt{8}-lives-on-the-heap"))
+	let t = ps.both()
+	print("{t.0.count()} {try t.0.get(0) otherwise "none"} {t.1}\n")
+	let u = ps.wrapped()
+	print("{u.0.v.count()} {try u.0.v.get(1) otherwise "none"} {u.0.tag} {u.1}\n")
+	let (s, x) = ps.inner()
+	print("{s} {x.tag} {try x.v.get(0) otherwise "none"} {churn()}\n")
+	let q = try pairOf(a, k: 1) otherwise panic("q")
+	print("{try q.0.get(1) otherwise "none"} {q.1}\n")
+	let r = try pairOf(a, k: 0) otherwise (try b.slice(0, endIndex: 1) otherwise panic("s"), "fb{3}-lives-on-the-heap")
+	print("{try r.0.get(0) otherwise "none"} {r.1} {churn()}\n")
+	let z = try pairOf(a, k: 0) otherwise (try pairOf(b, k: 0) otherwise (try pairOf(b, k: 1) otherwise panic("z")))
+	print("{try z.0.get(1) otherwise "none"} {z.1} {churn()}\n")
+	return 0
+end 'main'
+```
+```stdout
+1 n1-lives-on-the-heap tag7-lives-on-the-heap
+2 n2-lives-on-the-heap wt8-lives-on-the-heap 3
+tag7-lives-on-the-heap wt8-lives-on-the-heap m2-lives-on-the-heap 50
+n1-lives-on-the-heap n1-lives-on-the-heap
+m2-lives-on-the-heap fb3-lives-on-the-heap 50
+n2-lives-on-the-heap n2-lives-on-the-heap 50
+```

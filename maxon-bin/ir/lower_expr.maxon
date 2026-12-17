@@ -88,7 +88,12 @@ function settle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e 
 		return v
 	end 'constant'
 	if not ast.isStorage(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), node: e) 'fresh'
-		if not consumed and not isImmortal(l, p: p, e: e) then ownTemp(l, p: p, ms: ms, v: v, t: ty)
+		if consumed or isImmortal(l, p: p, e: e) then return v
+		if ast.keptValue(p.typingAt(l.mi), e: e).isSome() 'kept'
+			keepValue(l, p: p, ms: ms, e: e, v: v, t: ty)
+		end 'kept' else 'temporary'
+			ownTemp(l, p: p, ms: ms, v: v, t: ty)
+		end 'temporary'
 		return v
 	end 'fresh'
 	if consumed and ast.sharesOnCopy(ms.types, reads: p.types, t: ty) 'shared'
@@ -1024,7 +1029,7 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		// The method that meets a requirement lending a tuple lends one at the instance the call sees.
 		let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result == ast.ResultConv.resultBorrowed and ast.isTupleType(ms.types, reads: p.types, t: result) 'lentTuple'
-			rest.push(frameArea(l, elements: ast.typeEntry(ms.types, reads: p.types, t: result).typeArgs.count()))
+			rest.push(lentTupleArea(l, p: p, ms: ms, tuple: result))
 		end 'lentTuple' else if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result != ast.ResultConv.resultBorrowed 'owned'
 			pushResultArea(l, p: p, ms: ms, args: rest, t: result)
 		end 'owned'

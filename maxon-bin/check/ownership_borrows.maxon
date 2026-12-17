@@ -15,26 +15,35 @@ function holdsBorrowOf(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	return holds
 end 'holdsBorrowOf'
 
-// valueBorrows is what the value of e borrows, which must be a value whose type holds a borrow.
-function valueBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns OwnBorrows
+// valueBorrows is what the value of e borrows, which must be a value whose type holds a borrow. A managed argument that lies
+// in a value the statement makes and drops borrows what the compiler cannot follow (untracked), as temporaryIn finds it;
+// fallback says whether e is reached through the fallback of a lent try, whose values a binding keeps.
+function valueBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool) returns OwnBorrows
 	var out = OwnBorrows.new()
-	addValueBorrows(o, p: p, ms: ms, e: e, out: out)
+	addValueBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
 	return out
 end 'valueBorrows'
 
-function addValueBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out OwnBorrows)
+// fallsBackUnheld is whether tried, a value the try e gives, is the fallback of a lent try that holds no local of its own.
+function fallsBackUnheld(o Ownership, ms ast.ModuleState, e ast.NodeID, tried ast.NodeID) returns bool
+	return tried == ast.tryFallback(ms.tree(), e: e) and isLentTryOwn(o, ms: ms, e: e) and not ast.fallbackHold(o.c.typing, e: e).isSome()
+end 'fallsBackUnheld'
+
+function addValueBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.castExpr 'cast'
-		addValueBorrows(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), out: out)
+		addValueBorrows(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), fallback: fallback, out: out)
 		return
 	end 'cast'
 	if k == ast.NodeKind.tryExpr 'try'
-		addValueBorrows(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), out: out)
+		for tried in triedValues(o, p: p, ms: ms, e: e) 'tried'
+			addValueBorrows(o, p: p, ms: ms, e: tried, fallback: fallback or fallsBackUnheld(o, ms: ms, e: e, tried: tried), out: out)
+		end 'tried'
 		return
 	end 'try'
 	if k == ast.NodeKind.condExpr 'cond'
-		addValueBorrows(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e), out: out)
-		addValueBorrows(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e), out: out)
+		addValueBorrows(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e), fallback: fallback, out: out)
+		addValueBorrows(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e), fallback: fallback, out: out)
 		return
 	end 'cond'
 	if k == ast.NodeKind.nameExpr 'name'
@@ -55,16 +64,16 @@ function addValueBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		return
 	end 'self'
 	if k == ast.NodeKind.memberExpr 'member'
-		addValueBorrows(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), out: out)
+		addValueBorrows(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), fallback: fallback, out: out)
 		return
 	end 'member'
 	if k == ast.NodeKind.callExpr 'call'
-		addCallBorrows(o, p: p, ms: ms, e: e, out: out)
+		addCallBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
 		return
 	end 'call'
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'literal'
-		let lit = try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the record literal at node {e} was not typed")
-		addPartBorrows(o, p: p, ms: ms, parts: lit.ordered, out: out)
+		let parts = (try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the record literal at node {e} was not typed")).ordered.clone()
+		addPartBorrows(o, p: p, ms: ms, parts: parts, fallback: fallback, out: out)
 		return
 	end 'literal'
 	// A value made any other way holds a borrow that is not followed: what it borrows is not known here.
@@ -81,20 +90,20 @@ function addLocalBorrows(o Ownership, local ast.LocalID, mutates out OwnBorrows)
 end 'addLocalBorrows'
 
 // addPartBorrows adds what the parts of a literal or the payload of a case borrow.
-function addPartBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, parts ast.NodeIDList, mutates out OwnBorrows)
+function addPartBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, parts ast.NodeIDList, fallback bool, mutates out OwnBorrows)
 	for i in 0 upto parts.count() 'parts'
 		if parts.get(i) != 0 and holdsBorrow(p, ms: ms, t: ownType(o, node: parts.get(i))) 'holds'
-			addValueBorrows(o, p: p, ms: ms, e: parts.get(i), out: out)
+			addValueBorrows(o, p: p, ms: ms, e: parts.get(i), fallback: fallback, out: out)
 		end 'holds'
 	end 'parts'
 end 'addPartBorrows'
 
 // addCallBorrows adds what the value a call gives borrows: what each argument that holds a borrow borrows, and each managed
 // place the call is lent, which the value may point into.
-function addCallBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out OwnBorrows)
-	let call = ownCall(o, node: e)
+function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
+	let call = ownCall(o, node: e).clone()
 	if call.kind == ast.CallKind.callUnionCtor 'payload'
-		addPartBorrows(o, p: p, ms: ms, parts: call.ordered, out: out)
+		addPartBorrows(o, p: p, ms: ms, parts: call.ordered, fallback: fallback, out: out)
 		return
 	end 'payload'
 	if call.kind == ast.CallKind.callSend 'send'
@@ -103,39 +112,41 @@ function addCallBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, 
 	end 'send'
 	let receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
 	if call.kind == ast.CallKind.callCopy 'copy'
-		addValueBorrows(o, p: p, ms: ms, e: receiver, out: out)
+		addValueBorrows(o, p: p, ms: ms, e: receiver, fallback: fallback, out: out)
 		return
 	end 'copy'
 	if call.kind == ast.CallKind.callValue 'value'
 		out.addAll(borrowsOf(o, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: e)))
 	end 'value'
-	if receiver != 0 then addArgumentBorrows(o, p: p, ms: ms, arg: receiver, conv: call.selfConv, out: out)
+	if receiver != 0 then addArgumentBorrows(o, p: p, ms: ms, arg: receiver, conv: call.selfConv, fallback: fallback, out: out)
 	for i in 0 upto call.ordered.count() 'args'
 		if call.ordered.get(i) != 0 'given'
-			addArgumentBorrows(o, p: p, ms: ms, arg: call.ordered.get(i), conv: call.paramSpecAt(i).conv, out: out)
+			addArgumentBorrows(o, p: p, ms: ms, arg: call.ordered.get(i), conv: call.paramSpecAt(i).conv, fallback: fallback, out: out)
 		end 'given'
 	end 'args'
 end 'addCallBorrows'
 
 // addArgumentBorrows adds what a value a call makes may borrow through one argument: what it borrows itself, if it holds a
-// borrow, and the place, if it is a managed value the call is lent that a cursor could point into. A scalar, a value the
-// call owns or a String literal, which lasts the whole run, lends nothing, and a value of a type that holds a borrow is no
-// buffer; a value of a type parameter may be either, so it lends both.
-function addArgumentBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, conv ast.Convention, mutates out OwnBorrows)
+// borrow, and each place it is or is lent from (lentPaths), if it is a managed value the call is lent that a cursor could point
+// into. A scalar, a value the call owns or a String literal, which lasts the whole run, lends nothing, and a value of a type
+// that holds a borrow is no buffer; a value of a type parameter may be either, so it lends both.
+function addArgumentBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, conv ast.Convention, fallback bool, mutates out OwnBorrows)
 	let t = ownType(o, node: arg)
 	if holdsBorrow(p, ms: ms, t: t) 'holds'
-		addValueBorrows(o, p: p, ms: ms, e: arg, out: out)
+		addValueBorrows(o, p: p, ms: ms, e: arg, fallback: fallback, out: out)
 		if ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)) != ast.TypeKind.typeParam 'concrete'
 			return
 		end 'concrete'
 	end 'holds'
-	if ast.ownsValue(conv) or not ast.isManagedType(ms.types, reads: p.types, t: t) or isStaticString(ms, e: arg) then return
-	let path = pathOf(o, p: p, ms: ms, e: arg)
-	if not path.isPlace() 'temporary'
+	if ast.ownsValue(conv) or not ast.lendsPlace(ms.types, reads: p.types, t: t) or isStaticString(ms, e: arg) then return
+	let lent = lentPaths(o, p: p, ms: ms, e: arg)
+	if lent.count() == 0 or temporaryIn(o, p: p, ms: ms, e: arg, fallback: fallback).isSome() 'temporary'
 		out.untracked = true
 		return
 	end 'temporary'
-	out.add(o.c.typing.localAt(path.root as Count).name, root: path.root, changes: false)
+	for path in lent 'lent'
+		out.add(o.c.typing.localAt(path.root as Count).name, root: path.root, changes: false)
+	end 'lent'
 end 'addArgumentBorrows'
 
 // bindBorrowHolder records that a local declared here holds what its value borrows, and holds each place it borrows for as
@@ -143,7 +154,7 @@ end 'addArgumentBorrows'
 function bindBorrowHolder(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, e ast.NodeID)
 	let ty = o.c.typing.localAt(local as Count).ty
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ty) then return
-	let b = valueBorrows(o, p: p, ms: ms, e: e)
+	let b = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
 	let name = o.c.typing.localAt(local as Count).name.clone()
 	if b.untracked 'untracked'
 		// A slice of a temporary array, which maxon's copy outlived: a fix keeps a copy of the view instead.
@@ -244,20 +255,29 @@ end 'borrowedName'
 
 // requireStoredBorrows refuses a value that holds a borrow where it is stored in target, a place rooted at a local.
 function requireStoredBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, value ast.NodeID, site diag.U32)
-	let stored = storedRoot(o, p: p, ms: ms, typed: value, target: target)
-	if not stored.isSome() then return
-	let b = valueBorrows(o, p: p, ms: ms, e: value)
-	requireHeldBy(o, p: p, ms: ms, b: b, holder: stored.unwrap(), site: site)
+	let stored = storedRoots(o, p: p, ms: ms, typed: value, target: target)
+	if stored.count() == 0 then return
+	let b = valueBorrows(o, p: p, ms: ms, e: value, fallback: false)
+	requireHeldByEach(o, p: p, ms: ms, b: b, holders: stored, site: site)
 end 'requireStoredBorrows'
 
-// storedRoot is the local that target is rooted at, where target is a place and the type of typed, what is stored there,
-// holds a borrow.
-function storedRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, typed ast.NodeID, target ast.NodeID) returns Option with ast.LocalID
-	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: typed)) then return Option.none
-	let path = pathOf(o, p: p, ms: ms, e: target)
-	if not path.isPlace() then return Option.none
-	return Option.some(path.root)
-end 'storedRoot'
+// storedRoots are the locals that the place target is rooted at, where the type of typed, what is stored there, holds a
+// borrow: the root of the place target names, or of each place it is lent from (lentPaths), which the stored value
+// outlives with it.
+function storedRoots(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, typed ast.NodeID, target ast.NodeID) returns ast.LocalIDList
+	var out = ast.LocalIDList.create(0)
+	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: typed)) then return out
+	for path in lentPaths(o, p: p, ms: ms, e: target) 'paths'
+		if not out.contains(path.root) then out.push(path.root)
+	end 'paths'
+	return out
+end 'storedRoots'
+
+function requireHeldByEach(mutates o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, holders ast.LocalIDList, site diag.U32)
+	for holder in holders 'holders'
+		requireHeldBy(o, p: p, ms: ms, b: b, holder: holder, site: site)
+	end 'holders'
+end 'requireHeldByEach'
 
 // requireAbsorbedBorrows refuses a call that could store what its other arguments borrow, or a place they are, in an
 // argument passed 'mutates' whose type holds a borrow, which would then outlive them.
@@ -273,19 +293,19 @@ function requireAbsorbedBorrows(mutates o Ownership, p ast.Project, mutates ms a
 end 'requireAbsorbedBorrows'
 
 function requireAbsorbedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.CallInfo, receiver ast.NodeID, target ast.NodeID)
-	let stored = storedRoot(o, p: p, ms: ms, typed: target, target: target)
-	if not stored.isSome() then return
+	let stored = storedRoots(o, p: p, ms: ms, typed: target, target: target)
+	if stored.count() == 0 then return
 	var b = OwnBorrows.new()
 	if receiver != 0 and receiver != target 'receiver'
-		addArgumentBorrows(o, p: p, ms: ms, arg: receiver, conv: call.selfConv, out: b)
+		addArgumentBorrows(o, p: p, ms: ms, arg: receiver, conv: call.selfConv, fallback: false, out: b)
 	end 'receiver'
 	for i in 0 upto call.ordered.count() 'args'
 		if call.ordered.get(i) != 0 and call.ordered.get(i) != target 'other'
-			addArgumentBorrows(o, p: p, ms: ms, arg: call.ordered.get(i), conv: call.paramSpecAt(i).conv, out: b)
+			addArgumentBorrows(o, p: p, ms: ms, arg: call.ordered.get(i), conv: call.paramSpecAt(i).conv, fallback: false, out: b)
 		end 'other'
 	end 'args'
 	if b.roots.count() == 0 and b.inherits.count() == 0 and not b.untracked then return
-	requireHeldBy(o, p: p, ms: ms, b: b, holder: stored.unwrap(), site: site)
+	requireHeldByEach(o, p: p, ms: ms, b: b, holders: stored, site: site)
 end 'requireAbsorbedBy'
 
 // requireBorrowsStay refuses a value that holds a borrow where it is consumed into something that may outlive what it
@@ -317,6 +337,6 @@ function failTakenOver(mutates o Ownership, p ast.Project, site diag.U32, dest O
 end 'failTakenOver'
 
 function requireReturnable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32)
-	let b = valueBorrows(o, p: p, ms: ms, e: e)
+	let b = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
 	requireOutlivesCall(o, p: p, ms: ms, b: b, site: site, what: "returned")
 end 'requireReturnable'

@@ -205,19 +205,24 @@ end 'isView'
 // 0 where e is no part of such a place. Such a place is a projection as an element is: it is read where it stands, and
 // never moved, changed or kept.
 function projectionOf(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
-	let n = placeThrough(o, ms: ms, e: e)
-	let k = ms.tree().kindOf(n)
-	if k == ast.NodeKind.callExpr 'call'
-		if ast.isProjectionCall(o.c.typing, call: n) then return n
-		return 0 as ast.NodeID
-	end 'call'
-	if k == ast.NodeKind.memberExpr 'member'
-		if not isPlaceMember(ownMember(o, node: n).kind) then return 0 as ast.NodeID
-		return projectionOf(o, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
-	end 'member'
+	let n = lentBase(o, ms: ms, e: e)
 	if isLentTryOwn(o, ms: ms, e: n) then return projectionOf(o, ms: ms, e: ast.tryExprE(ms.tree(), id: n))
+	if isProjectionOwn(o, ms: ms, e: n) then return n
 	return 0 as ast.NodeID
 end 'projectionOf'
+
+// lentBase is the expression whose place e is, or selects a field, an element or a view of.
+function lentBase(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	let n = placeThrough(o, ms: ms, e: e)
+	let k = ms.tree().kindOf(n)
+	if k == ast.NodeKind.memberExpr and isPlaceMember(ownMember(o, node: n).kind) then return lentBase(o, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+	return n
+end 'lentBase'
+
+// isProjectionOwn is whether e is a call of a function that returns a borrowed place.
+function isProjectionOwn(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
+	return ms.tree().kindOf(e) == ast.NodeKind.callExpr and ast.isProjectionCall(o.c.typing, call: e)
+end 'isProjectionOwn'
 
 // isLentTryOwn is ast.isLentTry for the ownership pass.
 function isLentTryOwn(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
@@ -227,21 +232,69 @@ end 'isLentTryOwn'
 // readsLentTry is whether e is, or selects a field or an element of, a try that lends a place or its fallback (isLentTry),
 // which lends either only to be read: on a failure the place is the fallback, which nothing may change through the try.
 function readsLentTry(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
-	let n = placeThrough(o, ms: ms, e: e)
-	let k = ms.tree().kindOf(n)
-	if k == ast.NodeKind.memberExpr 'member'
-		return isPlaceMember(ownMember(o, node: n).kind) and readsLentTry(o, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
-	end 'member'
-	return isLentTryOwn(o, ms: ms, e: n)
+	return isLentTryOwn(o, ms: ms, e: lentBase(o, ms: ms, e: e))
 end 'readsLentTry'
+
+// PlaceBase is what the place of an expression, or the place it is a part of, lies in (placeBases). fallback says whether
+// the place reaches it through the fallback of a lent try that holds no local of its own, where a binding keeps what the
+// statement makes (keepValue).
+union PlaceBase
+	// lent is the call of a function that returns the borrowed place that value is, or is a part of: the place lies in
+	// what the call is lent (lenders).
+	lent(value ast.NodeID, call ast.NodeID, fallback bool)
+	// own is a value of no such call: the place it names, or a value of its own.
+	own(value ast.NodeID, fallback bool)
+	// held is a value made in the statement that a local stands for: a fallback made where a lent try stands, which lies in
+	// the local the checker declared for it (check.holdFallback) until the block around the try ends, or a value a binding
+	// keeps (ast.keptValue).
+	held(value ast.NodeID, local ast.LocalID)
+end 'PlaceBase'
+
+typealias PlaceBases = Array with PlaceBase
+
+// placeBases are what the place of e lies in: through its fields, elements and views, the call that lends it or the value
+// it is, and through a try that lends a place or its fallback (isLentTry), those of each value the try gives
+// (triedValues), nested tries included. Every rule that asks what a place lies in asks it here, so none follows the place
+// on a success and misses the fallback.
+function placeBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns PlaceBases
+	var out = PlaceBases.create(0)
+	addPlaceBases(o, p: p, ms: ms, e: e, fallback: false, out: out)
+	return out
+end 'placeBases'
+
+function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out PlaceBases)
+	let n = lentBase(o, ms: ms, e: e)
+	if isLentTryOwn(o, ms: ms, e: n) 'lentTry'
+		let failure = ast.tryFallback(ms.tree(), e: n)
+		for tried in triedValues(o, p: p, ms: ms, e: n) 'tried'
+			if tried != failure 'success'
+				addPlaceBases(o, p: p, ms: ms, e: tried, fallback: fallback, out: out)
+				continue 'tried'
+			end 'success'
+			match ast.fallbackHold(o.c.typing, e: n) 'hold'
+				some(local) then out.push(PlaceBase.held(tried, local: local))
+				none then addPlaceBases(o, p: p, ms: ms, e: tried, fallback: true, out: out)
+			end 'hold'
+		end 'tried'
+		return
+	end 'lentTry'
+	if isProjectionOwn(o, ms: ms, e: n) 'call'
+		out.push(PlaceBase.lent(e, call: n, fallback: fallback))
+		return
+	end 'call'
+	match ast.keptValue(o.c.typing, e: n) 'kept'
+		some(local) then out.push(PlaceBase.held(e, local: local))
+		none then out.push(PlaceBase.own(e, fallback: fallback))
+	end 'kept'
+end 'addPlaceBases'
 
 // lenders are the arguments that a call of a function returning a borrowed place may lend it from: each one it passes to a
 // let or a mutates parameter, the receiver among them, and for a place lent to be changed the receiver alone. Which one the place is in is the callee's to decide and is not
 // known at the call, so the place borrows all of them, as a let projection borrows its let arguments in Hylo. A scalar
 // argument lends nothing to a place that is not a scalar, as a position given to a slice of a String does not.
-function lenders(o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.NodeIDList
+function lenders(o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns ast.NodeIDList
 	let info = ownCall(o, node: call)
-	let managed = ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: call))
+	let resultLends = ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: call))
 	var out = ast.NodeIDList.create(0)
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
 	if ast.lendsToChange(info.result, selfConv: info.selfConv) or (info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn)) 'inSelf'
@@ -250,21 +303,40 @@ function lenders(o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID
 		out.push(receiver)
 		return out
 	end 'inSelf'
-	if receiver != 0 and lends(info.selfConv) and mayLend(o, p: p, ms: ms, arg: receiver, managed: managed) 'receiver'
+	if receiver != 0 and lends(info.selfConv) and mayLend(o, p: p, ms: ms, arg: receiver, resultLends: resultLends) 'receiver'
 		out.push(receiver)
 	end 'receiver'
 	for i in 0 upto info.ordered.count() 'args'
-		if info.ordered.get(i) != 0 and lends(info.paramSpecAt(i).conv) and mayLend(o, p: p, ms: ms, arg: info.ordered.get(i), managed: managed) 'lent'
+		if info.ordered.get(i) != 0 and lends(info.paramSpecAt(i).conv) and mayLend(o, p: p, ms: ms, arg: info.ordered.get(i), resultLends: resultLends) 'lent'
 			out.push(info.ordered.get(i))
 		end 'lent'
 	end 'args'
 	return out
 end 'lenders'
 
-// mayLend is whether an argument may hold the place a call lends, whose result is managed or a scalar.
-function mayLend(o Ownership, p ast.Project, ms ast.ModuleState, arg ast.NodeID, managed bool) returns bool
-	return not managed or ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: arg))
+// mayLend is whether an argument may hold the place a call lends, whose result lends a place (ast.lendsPlace) or is a scalar.
+function mayLend(o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, resultLends bool) returns bool
+	return not resultLends or ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: arg))
 end 'mayLend'
+
+// standsForBorrows is whether lender, which the call lends its result from, stands for what it borrows: a managed result
+// lent from a value that is not managed, a view, lies in what the view borrows, since the view's own words hold no managed
+// value.
+function standsForBorrows(o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID, lender ast.NodeID) returns bool
+	return ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: call)) and not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: lender))
+end 'standsForBorrows'
+
+// addBorrowedPaths adds the places that e, a value that holds a borrow, holds: each local it borrows, and each whose borrows
+// it carries.
+function addBorrowedPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths)
+	let b = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
+	for root in b.roots 'roots'
+		paths.push(AccessPath.at(root))
+	end 'roots'
+	for local in b.inherits 'inherits'
+		paths.push(AccessPath.at(local))
+	end 'inherits'
+end 'addBorrowedPaths'
 
 // lends is whether a parameter of a convention borrows its argument for the call, so that a place the callee returns may
 // lie in it.
@@ -272,39 +344,68 @@ function lends(conv ast.Convention) returns bool
 	return conv == ast.Convention.convLet or conv == ast.Convention.convMutates
 end 'lends'
 
-// lentPaths are the places that a borrow of e keeps: the place e names, or for a part of a borrowed result, every place
-// its call may lend it from, through the calls nested in those. A fresh value among the lenders is a temporary of the
-// statement, which nothing else can reach.
-function lentPaths(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPaths
+// lentPaths are the places that e holds, which every rule that asks what a borrow of e keeps asks here: the place e names,
+// what a value made here that holds a borrow borrows, or for a part of a borrowed result, every place its call may lend it
+// from, through the calls nested in those, a view among them standing for what it borrows (standsForBorrows). Any other
+// fresh value among the lenders is a temporary of the statement, which nothing else can reach.
+function lentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns AccessPaths
 	var out = AccessPaths.create(0)
 	addLentPaths(o, p: p, ms: ms, e: e, paths: out)
 	return out
 end 'lentPaths'
 
-function addLentPaths(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths)
-	let n = placeThrough(o, ms: ms, e: e)
-	if isLentTryOwn(o, ms: ms, e: n) 'lentTry'
-		// The place on a success, or the fallback on a failure: the borrow holds both.
-		addLentPaths(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: n), paths: paths)
-		let fallback = ast.tryFallback(ms.tree(), e: n)
-		if o.c.typing.nodeLocals.has(fallback as Count) 'held'
-			paths.push(AccessPath.at(try o.c.typing.nodeLocals.get(fallback as Count) otherwise panic("table: no local was recorded for the node")))
-		end 'held' else 'fallback'
-			addLentPaths(o, p: p, ms: ms, e: fallback, paths: paths)
-		end 'fallback'
-		return
-	end 'lentTry'
-	let call = projectionOf(o, ms: ms, e: e)
-	if call == 0 'place'
-		let path = pathOf(o, p: p, ms: ms, e: e)
-		if path.isPlace() then paths.push(path)
-		return
-	end 'place'
+function addLentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths)
+	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
+		match base 'base'
+			lent(_, call, _) then addLenderPaths(o, p: p, ms: ms, call: call, paths: paths)
+			own(value, _) then addValuePaths(o, p: p, ms: ms, e: value, paths: paths)
+			held(value, local) then addHeldPaths(o, p: p, ms: ms, e: value, local: local, paths: paths)
+		end 'base'
+	end 'bases'
+end 'addLentPaths'
+
+// addLenderPaths adds what the place a call lends holds: every place it may lend it from, a view among them standing for
+// what it borrows (standsForBorrows).
+function addLenderPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates paths AccessPaths)
 	let from = lenders(o, p: p, ms: ms, call: call)
 	for i in 0 upto from.count() 'each'
-		addLentPaths(o, p: p, ms: ms, e: from.get(i), paths: paths)
+		if standsForBorrows(o, p: p, ms: ms, call: call, lender: from.get(i)) 'view'
+			addBorrowedPaths(o, p: p, ms: ms, e: from.get(i), paths: paths)
+		end 'view' else 'lender'
+			addLentPaths(o, p: p, ms: ms, e: from.get(i), paths: paths)
+		end 'lender'
 	end 'each'
-end 'addLentPaths'
+end 'addLenderPaths'
+
+// addValuePaths adds what e, which no call lends, holds: the place it names, or what a value made here that holds a borrow
+// borrows.
+function addValuePaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths)
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if path.isPlace() 'named'
+		paths.push(path)
+		return
+	end 'named'
+	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then addBorrowedPaths(o, p: p, ms: ms, e: e, paths: paths)
+end 'addValuePaths'
+
+// addHeldPaths adds what a fallback held in local holds: the local, and what the value in it borrows.
+function addHeldPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, local ast.LocalID, mutates paths AccessPaths)
+	paths.push(AccessPath.at(local))
+	addValuePaths(o, p: p, ms: ms, e: e, paths: paths)
+end 'addHeldPaths'
+
+// triedValues are the expressions whose value the try e gives: its expression on a success, and its fallback on a failure
+// unless the fallback panics or never comes back. Every rule that asks what a try's value borrows, holds or is lent from
+// asks it of each of them, nested tries included.
+function triedValues(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.NodeIDList
+	var out = ast.NodeIDList.create(0)
+	out.push(ast.tryExprE(ms.tree(), id: e))
+	let fallback = ast.tryFallback(ms.tree(), e: e)
+	if fallback == 0 then return out
+	let t = ownType(o, node: fallback)
+	if t != p.builtins.neverTy and t != p.builtins.voidTy then out.push(fallback)
+	return out
+end 'triedValues'
 
 // projectionName is how a message names the function whose borrowed result a projection is part of: for a call through a
 // bound or an interface value, which runs no function of its own, the requirement it calls.

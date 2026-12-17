@@ -120,6 +120,71 @@ end 'OwnFact'
 
 export typealias OwnFacts = Array with OwnFact
 
+// OwnHold is a local, held, that the var holder, bound to a borrowed result, may lie in beyond what its binding holds.
+export type OwnHold
+	export var holder as ast.LocalID
+	export var held as ast.LocalID
+
+	export static function make(holder ast.LocalID, held ast.LocalID) returns OwnHold
+		return OwnHold{holder: holder, held: held}
+	end 'make'
+
+	export function same(b OwnHold) returns bool
+		return holder == b.holder and held == b.held
+	end 'same'
+end 'OwnHold'
+
+export typealias OwnHolds = Array with OwnHold
+
+function hasHold(holds OwnHolds, hold OwnHold) returns bool
+	for h in holds 'each'
+		if h.same(hold) then return true
+	end 'each'
+	return false
+end 'hasHold'
+
+// unitedHolds are the holds of either path into a join: a var may hold a place on either.
+function unitedHolds(a OwnHolds, b OwnHolds) returns OwnHolds
+	var out = OwnHolds.create(0)
+	for h in a 'first'
+		out.push(OwnHold.make(h.holder, held: h.held))
+	end 'first'
+	for h in b 'second'
+		if not hasHold(out, hold: h) then out.push(OwnHold.make(h.holder, held: h.held))
+	end 'second'
+	return out
+end 'unitedHolds'
+
+function sameHolds(a OwnHolds, b OwnHolds) returns bool
+	if a.count() != b.count() then return false
+	for h in a 'each'
+		if not hasHold(b, hold: h) then return false
+	end 'each'
+	return true
+end 'sameHolds'
+
+// OwnBinding is a var or a let bound to a borrowed result, holder, and the statement at that binds it.
+export type OwnBinding
+	export var holder as ast.LocalID
+	export var at as ast.NodeID
+
+	export static function make(holder ast.LocalID, at ast.NodeID) returns OwnBinding
+		return OwnBinding{holder: holder, at: at}
+	end 'make'
+end 'OwnBinding'
+
+// OwnKept is a value that the statement of a binding keeps, named by the local kept (keepValue).
+export type OwnKept
+	export var kept as ast.LocalID
+	export var by as OwnBinding
+
+	export static function make(kept ast.LocalID, holder ast.LocalID, at ast.NodeID) returns OwnKept
+		return OwnKept{kept: kept, by: OwnBinding.make(holder, at: at)}
+	end 'make'
+end 'OwnKept'
+
+export typealias OwnKeeps = Array with OwnKept
+
 // OwnState is what the pass knows at a point of a function: the facts of the locals that hold nothing or only part of
 // their value, in the order of their LocalIDs, or that no path reaches the point.
 export type OwnState
@@ -131,13 +196,16 @@ export type OwnState
 	// emptied are the arrays that a walk of a drain left empty and nothing has used since, each a local or a field of one,
 	// in the order of pathBefore: such an array holds no element to drop, so it is dropped though its elements cannot be.
 	export var emptied as AccessPaths
+	// holds are the locals that a var bound to a borrowed result was given a place in beyond what its binding holds
+	// (viewAssignOwn): a value its statement keeps, or a fallback that a lent try holds in its block.
+	export var holds as OwnHolds
 
 	export static function clean() returns OwnState
-		return OwnState{dead: false, facts: OwnFacts.create(0), lends: OwnLends.create(0), emptied: AccessPaths.create(0)}
+		return OwnState{dead: false, facts: OwnFacts.create(0), lends: OwnLends.create(0), emptied: AccessPaths.create(0), holds: OwnHolds.create(0)}
 	end 'clean'
 
 	export static function unreachable() returns OwnState
-		return OwnState{dead: true, facts: OwnFacts.create(0), lends: OwnLends.create(0), emptied: AccessPaths.create(0)}
+		return OwnState{dead: true, facts: OwnFacts.create(0), lends: OwnLends.create(0), emptied: AccessPaths.create(0), holds: OwnHolds.create(0)}
 	end 'unreachable'
 
 	// isEmptied is whether the place is an array that a drain left empty.
@@ -298,8 +366,10 @@ function mergeOwn(consumes a OwnState, consumes b OwnState, mutates steps Count)
 		if j < b.emptied.count() and samePath(b.emptied.get(j), b: a.emptied.get(i)) then common.push(a.emptied.get(i).clone())
 	end 'each'
 	steps = try steps + a.emptied.count() + j otherwise panic("ownership: a count of merge steps past memory")
+	let holds = unitedHolds(a.holds, b: b.holds)
 	var out = mergeHeld(a, b: b, steps: steps)
 	out.emptied = common
+	out.holds = holds
 	return out
 end 'mergeOwn'
 
@@ -339,7 +409,7 @@ end 'mergeHeld'
 
 // sameState is whether two states say the same: a loop whose next entry says nothing new needs no further walk.
 function sameState(a OwnState, b OwnState) returns bool
-	if a.dead != b.dead or a.facts.count() != b.facts.count() or not sameLends(a.lends, b: b.lends) or a.emptied.count() != b.emptied.count() 'differ'
+	if a.dead != b.dead or a.facts.count() != b.facts.count() or not sameLends(a.lends, b: b.lends) or a.emptied.count() != b.emptied.count() or not sameHolds(a.holds, b: b.holds) 'differ'
 		return false
 	end 'differ'
 	for i in 0 upto a.emptied.count() 'emptied'
@@ -504,19 +574,22 @@ export type OwnProjection
 	// lender is, for a let bound to a borrowed result or to what a lent tuple holds, the let, which holds the place until
 	// its last use rather than for its scope (requireNotProjected); ast.noLocal for every other hold.
 	export var lender as ast.LocalID
+	// lentFrom is whether subject is a place that the held expression was lent from, or that a value it made borrows, rather
+	// than the place it names (keepsItsPlace).
+	export var lentFrom as bool
 
 	export static function make(consumes subject AccessPath, place ast.NodeID, kind OwnProjectionKind, ty ast.TypeID) returns OwnProjection
-		return OwnProjection{subject: subject, place: place, kind: kind, ty: ty, holder: "", bound: 0 as ast.NodeID, at: place, lender: ast.noLocal}
+		return OwnProjection{subject: subject, place: place, kind: kind, ty: ty, holder: "", bound: 0 as ast.NodeID, at: place, lender: ast.noLocal, lentFrom: false}
 	end 'make'
 
 	export static function capture(consumes subject AccessPath, kind OwnProjectionKind, ty ast.TypeID, consumes holder String) returns OwnProjection
-		return OwnProjection{subject: subject, place: 0 as ast.NodeID, kind: kind, ty: ty, holder: holder, bound: 0 as ast.NodeID, at: 0 as ast.NodeID, lender: ast.noLocal}
+		return OwnProjection{subject: subject, place: 0 as ast.NodeID, kind: kind, ty: ty, holder: holder, bound: 0 as ast.NodeID, at: 0 as ast.NodeID, lender: ast.noLocal, lentFrom: false}
 	end 'capture'
 
 	// lent is the hold of the place subject by the let local, bound to bound: a borrowed result (projectLent), or what a
 	// lent tuple holds (projectBorrow).
 	export static function lent(consumes subject AccessPath, kind OwnProjectionKind, ty ast.TypeID, consumes holder String, bound ast.NodeID, local ast.LocalID) returns OwnProjection
-		return OwnProjection{subject: subject, place: 0 as ast.NodeID, kind: kind, ty: ty, holder: holder, bound: bound, at: 0 as ast.NodeID, lender: local}
+		return OwnProjection{subject: subject, place: 0 as ast.NodeID, kind: kind, ty: ty, holder: holder, bound: bound, at: 0 as ast.NodeID, lender: local, lentFrom: false}
 	end 'lent'
 end 'OwnProjection'
 
@@ -725,6 +798,16 @@ export type Ownership
 	// leaves are written before the line that closes it (ownerEndsFix).
 	export var scopeBody as diag.U32
 	export var endsBlock as bool
+	// walking are the blocks being walked, the innermost last: a fallback that a lent try holds ends with the innermost block
+	// around it, where lowering declares its local (ir.lentTry).
+	export var walking as ast.U32List
+	// keeping is the binding whose statement the walk of its value keeps the values for (keepValue), and keeps are the values
+	// the bindings of the function keep, each named by a local.
+	export var keeping as Option with OwnBinding
+	export var keeps as OwnKeeps
+	// destructuring is the statement that takes a tuple apart whose steps the walk is in, which a message about an element
+	// names by the name the program gives it (lentTupleCall).
+	export var destructuring as Option with ast.NodeID
 	// leavingMatch is the innermost match statement being walked each of whose arms leaves the function (armsAllLeave), or 0:
 	// the ends of owners that an exit inside it leaves are written before it.
 	export var leavingMatch as ast.NodeID
@@ -757,7 +840,7 @@ export type Ownership
 	export var mergeSteps as Count
 
 	export static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, walking: ast.U32List.create(0), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -916,6 +999,9 @@ function resetOwn(mutates o Ownership, fid ast.FuncID)
 	o.linearDrains = OwnDrains.create(0)
 	o.ownerFound = diag.ErrorList.create(0)
 	o.stale = OwnStales.create(0)
+	o.keeping = Option.none
+	o.keeps = OwnKeeps.create(0)
+	o.destructuring = Option.none
 	o.arguing = 0 as Count
 end 'resetOwn'
 
@@ -992,9 +1078,9 @@ function lacksDroppable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 end 'lacksDroppable'
 
 // advisedMessage is lead followed by the advice that has the reader copy a value of type t, or do fallback where it cannot be
-// copied; where fix, the copy, is a choice, the advice names both choices instead.
+// copied; where fix, the copy, is a choice, the advice names fallback and both choices instead.
 function advisedMessage(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lead String, t ast.TypeID, ifCopyable String, fallback String, fix diag.Fix) returns String
-	let advice = copyChoiceAdvice(fix, advice: copyAdviceText(o.c, p: p, ms: ms, t: t, ifCopyable: ifCopyable, otherwiseText: fallback))
+	let advice = copyChoiceAdvice(fix, copy: ifCopyable, otherwise: fallback, advice: copyAdviceText(o.c, p: p, ms: ms, t: t, ifCopyable: ifCopyable, otherwiseText: fallback))
 	return "{lead}; {advice}"
 end 'advisedMessage'
 
@@ -1079,7 +1165,7 @@ function endingFixFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let exits = d.kind == OwnDropKind.dropReturn or d.kind == OwnDropKind.dropBreak or d.kind == OwnDropKind.dropContinue
 	// A failure is an exit the fix can end the value before only where it is a throw statement, which leaves at its own words.
 	let thrown = d.kind == OwnDropKind.dropFailure and ms.tree().text.sliceBytes(site as Count, endPos: ast.logicalLineEnd(ms.tree(), at: site as Count)).startsWith("throw ")
-	if (not exits and not thrown) or d.name == "" or d.name.contains(".") then return diag.Fix.none()
+	if (not exits and not thrown) or not namesVariable(d.name) then return diag.Fix.none()
 	var value = 0 as ast.NodeID if thrown else o.exitValue
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result == ast.ResultConv.resultBorrowed 'lent'
 		value = 0 as ast.NodeID
@@ -1089,6 +1175,16 @@ function endingFixFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		none then return diag.Fix.none()
 	end 'ending'
 end 'endingFixFor'
+
+// namesVariable is whether name is a variable the program declared, which a fix may write: not a field of self, nor a local
+// the compiler made, which is named by what the program wrote where it stands (declareHidden).
+function namesVariable(name String) returns bool
+	if name == "" then return false
+	for b in name.toByteArray() 'bytes'
+		if not ast.isIdentByte(b) then return false
+	end 'bytes'
+	return true
+end 'namesVariable'
 
 function endingCall(name String, ending Ending) returns String
 	if ending.fails then return "try {name}{ending.path} otherwise ignore"
@@ -1398,14 +1494,6 @@ function failFixed(mutates o Ownership, p ast.Project, site diag.U32, code Strin
 	err.fix = fix
 	report(o, err: err)
 end 'failFixed'
-
-// failCopyChoice is failFixed for a message that offers no copy of its own, with the copy of the place e, of the type t, as its
-// fix, and both choices after lead where that copy is one.
-function failCopyChoice(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, code String, consumes lead String, e ast.NodeID, t ast.TypeID)
-	let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
-	let msg = withCopyChoice(lead, fix: fix)
-	failFixed(o, p: p, site: site, code: code, msg: msg, fix: fix)
-end 'failCopyChoice'
 
 // canCopy is whether a value of type t can be copied, which is when a message offers '.clone()'.
 function canCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool

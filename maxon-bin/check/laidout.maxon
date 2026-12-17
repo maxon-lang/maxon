@@ -37,6 +37,21 @@ function lendsConstant(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeI
 	end 'value'
 end 'lendsConstant'
 
+// builtAtRead is whether e, of type t, names a constant whose value owns heap and is built where it is read, no datum of the
+// executable (ir.readsBuiltConstant): each read is a value of its own, which the statement that reads it makes and drops.
+function builtAtRead(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns bool
+	if not ast.isManagedType(ms.types, reads: p.types, t: t) then return false
+	let n = ast.through(ms.tree(), e: e)
+	if ms.tree().kindOf(n) != ast.NodeKind.nameExpr then return false
+	let name = nameInfoOf(c.typing, node: n)
+	if name.kind != ast.NameKind.nameConst then return false
+	if name.refit != 0 then return true
+	match consumes ast.declConst(p, ms: ms, ref: name.decl) 'value'
+		some(value) then return value.instanceOf != ast.noType or not value.known
+		none then panic("check: a constant read before it has a value")
+	end 'value'
+end 'builtAtRead'
+
 // datumForm is the form of the value of the expression e of a constant of the module, by the walk of ir.datumWord: a
 // constant it names has the form its value was given when it was typed, and a call of a literal factory is a box where
 // its arguments are known, since the factory's body, which the checker types later, is one record literal.

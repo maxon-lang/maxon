@@ -268,7 +268,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/argument-overlap/error.a-field-handed-beside-its-owner-to-a-callee-that-takes-the-field-mutable.maxon:23:23: 'h.n' and 'h' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3186: specs/argument-overlap/error.a-field-handed-beside-its-owner-to-a-callee-that-takes-the-field-mutable.maxon:23:23: 'h.n' and 'h' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass separate values, or pass a copy of the borrowed one: 'h.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.a-record-handed-first-and-a-field-of-it-to-a-mutable-parameter-second -->
@@ -296,7 +296,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/argument-overlap/error.a-record-handed-first-and-a-field-of-it-to-a-mutable-parameter-second.maxon:19:23: 'h' and 'h.n' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3186: specs/argument-overlap/error.a-record-handed-first-and-a-field-of-it-to-a-mutable-parameter-second.maxon:19:23: 'h' and 'h.n' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass separate values, or pass a copy of the borrowed one: 'h.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: error.only-the-function-that-takes-the-parameter-mutable-refuses-the-overlap -->
@@ -330,7 +330,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/argument-overlap/error.only-the-function-that-takes-the-parameter-mutable-refuses-the-overlap.maxon:24:25: 'h.n' and 'h' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3186: specs/argument-overlap/error.only-the-function-that-takes-the-parameter-mutable-refuses-the-overlap.maxon:24:25: 'h.n' and 'h' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass separate values, or pass a copy of the borrowed one: 'h.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: the-function-that-takes-the-parameter-by-value-accepts-the-overlap -->
@@ -389,7 +389,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3186: specs/argument-overlap/error.a-receiver-handed-beside-a-field-the-method-takes-mutable.maxon:19:21: 'h' and 'h.n' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass a copy of the borrowed one: 'h.clone()', or pass separate values; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3186: specs/argument-overlap/error.a-receiver-handed-beside-a-field-the-method-takes-mutable.maxon:19:21: 'h' and 'h.n' overlap, and 'h.n' is passed mutates, so the callee would reach one place through two names; pass separate values, or pass a copy of the borrowed one: 'h.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: a-call-result-beside-a-mutable-parameter-is-a-fresh-counted-value -->
