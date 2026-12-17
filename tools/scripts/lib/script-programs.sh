@@ -1,5 +1,5 @@
-# WHICH DIRECTORIES UNDER `tools/scripts/` HOLD A PROGRAM THAT A SCRIPT BUILDS OR LINTS FOR ITSELF — written
-# ONCE, so the set that is built and the set that is linted cannot drift apart.
+# WHICH DIRECTORIES UNDER `tools/scripts/` HOLD A PROGRAM THAT A SCRIPT BUILDS FOR ITSELF — written
+# ONCE, so the scripts that read it cannot drift apart.
 #
 # Bash, for the process substitution. Source it from the repository root and call `script_program_dirs`:
 # it prints the name of each tracked directory directly under `tools/scripts/` that holds a `.maxon` file, one

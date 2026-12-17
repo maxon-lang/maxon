@@ -1,0 +1,101 @@
+// The first-party trees that the gate holds to the language, one row each. A row makes both of its steps, the one that compiles the
+// tree and the one that lints it: `check`, `build` and `test` run none of the lint rules (docs/COMPILER.md, "The lint tier"), so a tree
+// that a step only compiles leaves a discarded result, an unused export or an unused declaration to be found by nobody.
+
+// Upkeep is how a tree's own step compiles it.
+export union Upkeep
+	// checked is `check` of the tree with the flags.
+	checked(flags StringArray)
+	// checkedForEachTarget is `check` with the flags for each target whose branches of the tree differ, which no build of the host reaches.
+	checkedForEachTarget(flags StringArray)
+	// built is the program of the tree, built by the compiler under test and run by nothing here.
+	built
+	// tested is `maxon test` of the tree.
+	tested
+	// testedAndTimed is `maxon test` of the tree, which says how long it took and which tests took longest.
+	testedAndTimed
+
+	export function runsTests() returns bool
+		return match self 'upkeep'
+			tested or
+			testedAndTimed gives true
+			checked or
+			checkedForEachTarget or
+			built gives false
+		end 'upkeep'
+	end 'runsTests'
+end 'Upkeep'
+
+// lintPrefix begins the name of the step that lints a tree.
+let lintPrefix = "lint "
+
+// Tree is a row of the table: a directory from the repository's root, the step that compiles it and how, and whether its lint reads
+// its files of tests.
+export type Tree
+	export var root as String
+	export var step as String
+	export var lane as String
+	export var upkeep as Upkeep
+	// tests is whether the tree's lint reads its files of tests (`lint --tests`), as the tree has some: a test holds the row to it.
+	export var tests as bool
+
+	static function make(root String, step String, lane String, consumes upkeep Upkeep, tests bool) returns Tree
+		return Tree{root: root.clone(), step: step.clone(), lane: lane.clone(), upkeep: upkeep, tests: tests}
+	end 'make'
+
+	// lintStep is the name of the step that lints the tree.
+	export function lintStep() returns String
+		return "{lintPrefix}{root}"
+	end 'lintStep'
+
+	// prefix begins the path of every file of the tree.
+	export function prefix() returns String
+		return "{root}/"
+	end 'prefix'
+
+	// command is the compiler's arguments that run the verb on the tree with the flags.
+	export function command(verb String, flags StringArray) returns StringArray
+		var args = StringArray.create(0)
+		args.push(verb.clone())
+		args.push(root.clone())
+		args.append(flags.clone())
+		return args
+	end 'command'
+
+	// lintCommand is the compiler's arguments that lint the tree.
+	export function lintCommand() returns StringArray
+		var flags = StringArray.create(0)
+		if tests then flags.push(testsFlag.clone())
+		return self.command("lint", flags: flags)
+	end 'lintCommand'
+end 'Tree'
+
+export typealias Trees = Array with Tree
+
+let testsFlag = "--tests"
+
+// trees are the rows, in the order of their steps.
+export function trees() returns Trees
+	var all = Trees.create(0)
+	// Nothing compiles the runtime's source until a program is built, so this is what holds it to the language and to the signatures
+	// the compiler calls, for each target, whose branches of the source differ.
+	all.push(Tree.make(runtimeUnit().root, step: "runtime", lane: checksLane, upkeep: Upkeep.checkedForEachTarget(StringArray.create(0)), tests: false))
+	// A program compiles only the library modules it names, so this is what holds the whole standard library to the language, for each
+	// target.
+	all.push(Tree.make(libraryUnit().root, step: "stdlib", lane: checksLane, upkeep: Upkeep.checkedForEachTarget(StringArray.create(0)), tests: true))
+	// The compiler's own source is a program too: a rule that it breaks would otherwise show only when the seed is renewed.
+	all.push(Tree.make(compilerRoot, step: "self", lane: checksLane, upkeep: Upkeep.checked(words("--tests --verify-reads")), tests: true))
+	// The converter (tools/convert/) is a program of its own that nothing else builds: this holds it to the language and the library.
+	all.push(Tree.make(programs.converterSource, step: "converter", lane: checksLane, upkeep: Upkeep.checked(words("--tests")), tests: true))
+	// tools/fuzzshards/ is run only by the nightly fuzz workflow, which builds it: this holds it to the language and the library.
+	all.push(Tree.make(programs.fuzzShardsSource, step: "nightly fuzz runner", lane: checksLane, upkeep: Upkeep.built, tests: false))
+	// tools/benchrun/ is run by hand to compare minimaxon with Go (docs/benchmarks.md): this holds it to the language and the library.
+	all.push(Tree.make(programs.benchRunnerSource, step: "bench runner", lane: checksLane, upkeep: Upkeep.built, tests: false))
+	// The generators written in Maxon (tools/gen/) run in the step "generators"; their tests run here.
+	all.push(Tree.make(programs.generatorsSource, step: "generators' tests", lane: checksLane, upkeep: Upkeep.tested, tests: true))
+	// The gate written in Maxon (tools/gate/) is built when a command of it runs; its tests run here.
+	all.push(Tree.make(programs.gateSource, step: "gate's tests", lane: checksLane, upkeep: Upkeep.testedAndTimed, tests: true))
+	all.push(Tree.make(serverTestsSource, step: serverTestsStep, lane: serversLane, upkeep: Upkeep.tested, tests: true))
+	all.push(Tree.make(coverageTestsSource, step: "coverage tests", lane: serversLane, upkeep: Upkeep.tested, tests: true))
+	return all
+end 'trees'

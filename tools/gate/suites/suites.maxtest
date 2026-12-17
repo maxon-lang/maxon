@@ -48,6 +48,35 @@ function hostsOf(table hosts.Targets) returns Hosts
 	return out
 end 'hostsOf'
 
+// The lint rules are no part of `check` or `build`, so every tree that a step compiles is linted by a step of its own: a row of the
+// table of trees makes both, and each unit that is compiled for every target is a row.
+test 'every tree that a step compiles has a lint step'
+	let suite = Suite.make(repositoryRoot, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Option.none), compiler: "maxon")
+	var placed = StringArray.create(0)
+	for s in suite.steps() 'steps'
+		placed.push("{s.name} in {s.lane}")
+	end 'steps'
+	var rows = StringArray.create(0)
+	for tree in trees() 'trees'
+		rows.push(tree.root.clone())
+		for name in [tree.step.clone(), tree.lintStep()] 'names'
+			if not placed.contains("{name} in {tree.lane}") then panic("{tree.root} has no step {name} in the lane {tree.lane}")
+		end 'names'
+		let holdsTests = try holdsTestFile(repositoryRoot, dir: tree.root) otherwise panic("the files of tests of {tree.root} cannot be found")
+		if tree.tests != holdsTests then panic("{tree.root} {"holds" if holdsTests else "holds no"} file of tests and its row says tests: {tree.tests}")
+	end 'trees'
+	for name in [driverFilesStep, lintDriverFilesStep] 'driver'
+		if not placed.contains("{name} in {checksLane}") then panic("no step {name} in the lane {checksLane}")
+	end 'driver'
+	let units = unitRoots()
+	for root in units 'units'
+		if not rows.contains(root) then panic("{root} is compiled for every target and is no row of the table of trees, so no step lints it: give it a row in trees.maxon")
+	end 'units'
+	for root in rows 'rows'
+		if not units.contains(root) then panic("{root} is a row of the table of trees and no unit compiled for every target")
+	end 'rows'
+end 'every tree that a step compiles has a lint step'
+
 // No lane of a seeded host runs the executables of a target that runs a cross-built compiler: the gate uses no emulator, and
 // they run on that target's native job alone. What another host does for that target is compile.
 test 'no lane of a seeded host runs a cross-built target'
@@ -271,10 +300,10 @@ test 'a report of tests gives the slowest first and the tests that did not pass'
 	if slowest.count() != 3 then panic("{slowest.count()} tests are named")
 	if not slowest.get(0).contains("86.0 s  a.maxtest: slow") or not slowest.get(2).contains("0.0 s  a.maxtest: quick") then panic("the slowest tests are {slowest.joined(separator: "|")}")
 	if times.failed.count() != 1 or not times.failed.get(0).contains("b.maxtest: broken: failed\nboom") then panic("the failed tests are {times.failed.joined(separator: "|")}")
-	_ = try TestTimes.read("not json", command: "maxon test") otherwise (error) 'refused'
+	let refused = try TestTimes.read("not json", command: "maxon test") otherwise (error) 'refused'
 		return
 	end 'refused'
-	panic("a report that is no JSON was read")
+	panic("a report that is no JSON was read, as one of {refused.compileMs} ms of compile")
 end 'a report of tests gives the slowest first and the tests that did not pass'
 
 test 'a run of every part is named all in its budget line'

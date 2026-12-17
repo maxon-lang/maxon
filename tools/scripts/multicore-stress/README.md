@@ -40,7 +40,7 @@ header for why).
   builds every program with the leak check (`--count-allocations`, `tools/scripts/lib/leak-check.sh`)
   so that a run that ends with a box, a behaviour or a green thread live exits `LEAK_EXIT`, the field readers,
   `SPAWNING_PROGRAMS`, and `program_preludes`, the prelude sources a program is compiled with, which
-  `compile-all.sh` builds and `tools/scripts/lint-tree.sh` lints each program with. Its list test, `list_has`,
+  `compile-all.sh` builds each program with. Its list test, `list_has`,
   is `tools/scripts/lib/word-lists.sh`'s.
   ⭐ **THAT ROSTER IS ONE FACT WITH TWO READERS** — the prelude a program is compiled with, and the
   family `pin-matrix.sh` asserts for it. Kept in one place so a program appended to the wrong list

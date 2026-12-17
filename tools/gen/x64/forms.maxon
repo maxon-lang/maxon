@@ -51,17 +51,28 @@ function isImmediate(k Kind) returns bool
 	return k == Kind.imm8 or k == Kind.imm32 or k == Kind.imm32U or k == Kind.imm64
 end 'isImmediate'
 
-// scaleBits is the SIB byte's scale field for a scale: its power of two.
-function scaleBits(given Option with FullRangeInt, line Count) returns Count throws insn.Problem
+typealias ScaleList = Array with FullRangeInt
+
+// indexScales are the scales of an index, each at the SIB byte's scale field that encodes it.
+let indexScales = ScaleList from [1, 2, 4, 8]
+
+// checkScale refuses an indexed operand with no scale, and one whose scale is none of an index's.
+function checkScale(given Option with FullRangeInt, line Count) throws insn.Problem
 	let scale = match given 'given'
 		some(s) gives s
 		none throws insn.Problem.at(arch, line: line, what: "an indexed operand has no scale")
 	end 'given'
-	if scale == 1 then return 0
-	if scale == 2 then return 1
-	if scale == 4 then return 2
-	if scale == 8 then return 3
-	throw insn.Problem.at(arch, line: line, what: "{scale} is no scale of an index")
+	if not indexScales.contains(scale) then throw insn.Problem.at(arch, line: line, what: "{scale} is no scale of an index")
+end 'checkScale'
+
+// scaleBits is the SIB byte's scale field for a scale: its power of two.
+function scaleBits(given Option with FullRangeInt, line Count) returns Count throws insn.Problem
+	try checkScale(given, line: line)
+	let scale = given.clone().unwrap()
+	for (bits, s) in indexScales.enumerated() 'scales'
+		if s == scale then return bits as Count
+	end 'scales'
+	panic("x64: the scale {scale} has no field")
 end 'scaleBits'
 
 // paramsOf are the parameters of operands.

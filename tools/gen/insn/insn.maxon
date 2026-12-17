@@ -10,7 +10,7 @@ export enum Arch
 end 'Arch'
 
 // tablePath is the instruction table of an architecture.
-export function tablePath(arch Arch) returns String
+function tablePath(arch Arch) returns String
 	return "maxon-bin/backend/{arch.name}.tsv"
 end 'tablePath'
 
@@ -326,27 +326,28 @@ export type Form
 	end 'checkAlloc'
 
 	function checkFixed(arch Arch, file target.RegisterFile, set StringArray) throws Problem
-		var seen = StringArray.create(0)
+		var seen = 0 as isa.RegMask
 		for r in set 'regs'
-			_ = try registerNumber(arch, file: file, register: r)
+			let bit = try registerBit(arch, file: file, register: r)
 			if file.reserved.contains(r) then throw Problem.at(arch, line: line, what: "{name} fixes {r}, which is reserved")
-			if seen.contains(r) then throw Problem.at(arch, line: line, what: "{name} names {r} twice in one column")
-			seen.push(r.clone())
+			if (seen and bit) != 0 then throw Problem.at(arch, line: line, what: "{name} names {r} twice in one column")
+			seen = seen or bit
 		end 'regs'
 	end 'checkFixed'
 
-	function registerNumber(arch Arch, file target.RegisterFile, register String) returns Count throws Problem
-		return match file.number(register) 'number'
+	function registerBit(arch Arch, file target.RegisterFile, register String) returns isa.RegMask throws Problem
+		let number = match file.number(register) 'number'
 			some(n) gives n
 			none throws Problem.at(arch, line: line, what: "{register} is no register")
 		end 'number'
-	end 'registerNumber'
+		return (1 as isa.RegMask) shl number
+	end 'registerBit'
 
 	// maskOf is the set of the named registers, which the check has found in the register file.
 	function maskOf(arch Arch, file target.RegisterFile, names StringArray) returns isa.RegMask throws Problem
 		var m = 0 as isa.RegMask
 		for r in names 'names'
-			m = m or ((1 as isa.RegMask) shl try registerNumber(arch, file: file, register: r))
+			m = m or (try registerBit(arch, file: file, register: r))
 		end 'names'
 		return m
 	end 'maskOf'

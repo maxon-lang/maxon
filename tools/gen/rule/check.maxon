@@ -7,14 +7,23 @@ union Target
 	generic
 	machine(set isa.InstructionSet)
 
-	// condition is r's condition as rewriteExpr writes it, open to the names of an instruction selection rule's context.
-	function condition(r Rule, vars Vars, locals bool) returns String throws Problem
-		let open = match self 'open'
+	// isOpen is whether an expression of a rule may name the context of an instruction selection rule.
+	function isOpen() returns bool
+		return match self 'open'
 			generic gives false
 			machine gives true
 		end 'open'
-		return try rewriteExpr(r, expr: tsv.held(r.cond, what: "condition"), vars: vars, locals: locals, open: open)
+	end 'isOpen'
+
+	// condition is r's condition as rewriteExpr writes it, open to the names of an instruction selection rule's context.
+	function condition(r Rule, vars Vars) returns String throws Problem
+		return try rewriteExpr(r, expr: tsv.held(r.cond, what: "condition"), vars: vars, locals: true, open: self.isOpen())
 	end 'condition'
+
+	// checkCondition refuses what condition refuses.
+	function checkCondition(r Rule, vars Vars) throws Problem
+		try checkExpr(r, expr: tsv.held(r.cond, what: "condition"), vars: vars, open: self.isOpen())
+	end 'checkCondition'
 end 'Target'
 
 // Checked is a rule that the generator makes code of: the rule, its terms resolved, and its patterns, the rule's own and
@@ -91,7 +100,7 @@ function checkRules(rules Rules, tg Target, tables Tables) returns Checkeds thro
 			generic then try checkGenericRoot(r, tables: tables)
 			machine(set) then try checkMachineNames(r, vars: vars, set: set)
 		end 'pattern'
-		if r.cond.isSome() then _ = try tg.condition(r, vars: vars, locals: false)
+		if r.cond.isSome() then try tg.checkCondition(r, vars: vars)
 		match tg 'results'
 			generic then r.results = try checkGenericResult(r, vars: vars, tables: tables)
 			machine(set) then try checkMachineResults(r, vars: vars, set: set, tables: tables)
@@ -492,7 +501,7 @@ end 'checkNested'
 // variables.
 function checkResultValue(r Rule, out OpTerm, text String, x ir.Operand, vars Vars) throws Problem
 	if text == "_" then throw r.at.fail("a result has no _: it gives {out.name}'s {output.lowerFirst(x.name)}")
-	_ = try rewriteExpr(r, expr: text, vars: vars, locals: false, open: false)
+	try checkExpr(r, expr: text, vars: vars, open: false)
 end 'checkResultValue'
 
 // machineContext are the names that the conditions and expressions of an instruction selection rule may name besides its
@@ -640,10 +649,10 @@ function checkMachineResults(r Rule, vars Vars, set isa.InstructionSet, tables T
 			end 'def' else if p.role == isa.Role.rel 'rel'
 				let text = try valueOf(r, res: res, p: p, a: a)
 				if isEdgeVar(vars, name: text) then continue 'args'
-				_ = try rewriteExpr(r, expr: text, vars: vars, locals: false, open: true)
+				try checkExpr(r, expr: text, vars: vars, open: true)
 			end 'rel' else 'value'
 				let text = try valueOf(r, res: res, p: p, a: a)
-				_ = try rewriteExpr(r, expr: text, vars: vars, locals: false, open: true)
+				try checkExpr(r, expr: text, vars: vars, open: true)
 			end 'value'
 		end 'args'
 	end 'results'
@@ -947,3 +956,9 @@ function rewriteExpr(r Rule, expr String, vars Vars, locals bool, open bool) ret
 	end 'bytes'
 	return "{b}{expr.sliceBytes(plain, endPos: n)}"
 end 'rewriteExpr'
+
+// checkExpr refuses the names of an expression of a rule that rewriteExpr refuses, and writes nothing.
+function checkExpr(r Rule, expr String, vars Vars, open bool) throws Problem
+	let kept = try rewriteExpr(r, expr: expr, vars: vars, locals: false, open: open)
+	if kept != expr then panic("rule: {output.quoted(expr)} was written as {output.quoted(kept)} with no locals")
+end 'checkExpr'

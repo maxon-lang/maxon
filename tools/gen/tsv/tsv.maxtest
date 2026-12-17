@@ -6,52 +6,54 @@ test 'a hexadecimal cell is read in either case'
 	Expect.equal(try integer("017", line: 1) otherwise panic("017 is refused"), expected: 17, message: "a leading 0 is no octal")
 	let p = try pattern("0xaB", line: 1) otherwise panic("0xaB is refused")
 	if p != 0xAB then panic("0xaB is not 0xAB")
-	_ = try integer("1a", line: 1) otherwise return
-	panic("1a is taken")
+	let taken = try integer("1a", line: 1) otherwise return
+	panic("1a is taken as {taken}")
 end 'a hexadecimal cell is read in either case'
 
 // refusal is the refusal of a cell, or empty where it is read.
 function refusal(row Row) returns String
-	_ = try row.number(1) otherwise (error) 'refused'
+	let number = try row.number(1) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	_ = try row.choice(2, first: "yes", second: "no") otherwise (error) 'unchosen'
+	let chosen = try row.choice(2, first: "yes", second: "no") otherwise (error) 'unchosen'
 		return error.text()
 	end 'unchosen'
-	panic("the row was accepted, where a test expects a refusal")
+	panic("the row was accepted as {number} and {chosen}, where a test expects a refusal")
 end 'refusal'
 
 test 'a cell that does not hold what its column does is refused at its line'
 	let read = Row.make(3, cols: ["k", "0x10", "yes"])
-	_ = try read.number(1) otherwise (error) 'number'
+	let number = try read.number(1) otherwise (error) 'number'
 		panic("a hex number: {error.text()}")
 	end 'number'
-	_ = try read.choice(2, first: "yes", second: "no") otherwise (error) 'choice'
+	Expect.equal(number, expected: 16, message: "a hex number")
+	let chosen = try read.choice(2, first: "yes", second: "no") otherwise (error) 'choice'
 		panic("a choice: {error.text()}")
 	end 'choice'
+	Expect.isTrue(chosen, message: "the first word of a choice")
 	Expect.equal(refusal(Row.make(3, cols: ["k", "1x", "yes"])), expected: "3: \"1x\" is no number", message: "a bad number")
 	Expect.equal(refusal(Row.make(4, cols: ["k", "-2", "yes"])), expected: "4: \"-2\" is past the integers of its column: write one from 0 to 18446744073709551615", message: "a negative number")
 	Expect.equal(refusal(Row.make(5, cols: ["k", "2", "maybe"])), expected: "5: \"maybe\" is none of its column's words: write yes or no", message: "an unknown word")
-	_ = try pattern("12", line: 6) otherwise (error) 'refused'
+	let taken = try pattern("12", line: 6) otherwise (error) 'refused'
 		Expect.equal(error.text(), expected: "6: \"12\" is no pattern", message: "a pattern without 0x")
 		return
 	end 'refused'
-	panic("12 is taken as a pattern")
+	panic("12 is taken as the pattern {taken}")
 end 'a cell that does not hold what its column does is refused at its line'
 
 // wordRefusal is the refusal of a number cell of a word that a test expects refused, and patternRefusal of a pattern cell.
 function wordRefusal(cell String) returns String
-	_ = try unsigned(cell, line: 7) otherwise (error) 'refused'
+	let taken = try unsigned(cell, line: 7) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	panic("{cell} is taken")
+	panic("{cell} is taken as {taken}")
 end 'wordRefusal'
 
 function patternRefusal(cell String) returns String
-	_ = try pattern(cell, line: 7) otherwise (error) 'refused'
+	let taken = try pattern(cell, line: 7) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	panic("{cell} is taken as a pattern")
+	panic("{cell} is taken as the pattern {taken}")
 end 'patternRefusal'
 
 test 'a number cell holds every integer of a word in decimal and in hex, and none past it'
@@ -80,10 +82,10 @@ test 'a signed number cell holds every integer of a signed word, and none past i
 	Expect.equal(try integer("0x7fffffffffffffff", line: 8) otherwise panic("the most is refused"), expected: ascii.maxSigned as FullRangeInt, message: "the most, hex")
 	let past = "is past the integers of its column: write one from -9223372036854775808 to 9223372036854775807"
 	for cell in StringArray from ["9223372036854775808", "0x8000000000000000", "-9223372036854775809", "18446744073709551616"] 'past'
-		_ = try integer(cell, line: 8) otherwise (error) 'refused'
+		let taken = try integer(cell, line: 8) otherwise (error) 'refused'
 			Expect.equal(error.text(), expected: "8: \"{cell}\" {past}", message: cell)
 			continue 'past'
 		end 'refused'
-		panic("{cell} is taken")
+		panic("{cell} is taken as {taken}")
 	end 'past'
 end 'a signed number cell holds every integer of a signed word, and none past it'

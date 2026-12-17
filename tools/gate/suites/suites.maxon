@@ -265,19 +265,14 @@ end 'crossBuiltLanes'
 union Work
 	realGit
 	selftest
-	checkRuntime
-	checkStdlib
 	libraryTests
-	checkSelf
 	driverFiles
+	lintsDriverFiles
 	driverTasks
-	converter
-	nightlyFuzz
-	benchRunner
-	generatorsTests
-	gateTests
-	serverTests
-	coverageTests
+	// compilesTree is the step of a row of the table of trees that compiles the tree.
+	compilesTree(tree Tree)
+	// lintsTree is the step of a row of the table of trees that lints the tree.
+	lintsTree(tree Tree)
 	tmpdirUnset
 	unwritableOutput
 	layout
@@ -313,21 +308,14 @@ union Work
 			realGit or
 			selftest or
 			libraryTests or
-			generatorsTests or
-			gateTests or
-			serverTests or
-			coverageTests or
 			cache or
 			cacheRerun or
 			selftestOn gives true
-			checkRuntime or
-			checkStdlib or
-			checkSelf or
+			compilesTree(tree) gives tree.upkeep.runsTests()
 			driverFiles or
+			lintsDriverFiles or
 			driverTasks or
-			converter or
-			nightlyFuzz or
-			benchRunner or
+			lintsTree or
 			tmpdirUnset or
 			unwritableOutput or
 			layout or
@@ -408,30 +396,15 @@ export type Suite
 		// The tests of the landing that run git are a manual file of tools/gate/land, which the gate's tests leave out for their time.
 		all.push(Step.make(realGitStep, lane: checksLane, work: Work.realGit))
 		all.push(Step.make(selftestStep, lane: checksLane, work: Work.selftest))
-		// Nothing compiles the runtime's source until a program is built, so this is what holds it to the language and to the
-		// signatures the compiler calls, for each target, whose branches of the source differ.
-		all.push(Step.make("runtime", lane: checksLane, work: Work.checkRuntime))
-		// A program compiles only the library modules it names, so this is what holds the whole standard library to the
-		// language, for each target.
-		all.push(Step.make("stdlib", lane: checksLane, work: Work.checkStdlib))
+		for tree in trees() 'trees'
+			all.push(Step.make(tree.step, lane: tree.lane, work: Work.compilesTree(tree.clone())))
+			all.push(Step.make(tree.lintStep(), lane: tree.lane, work: Work.lintsTree(tree.clone())))
+		end 'trees'
 		// A module of the library is the package its files of tests are compiled in, so they run module by module.
 		all.push(Step.make(libraryTestsStep, lane: checksLane, work: Work.libraryTests))
-		// The compiler's own source is a program too: a rule that it breaks would otherwise show only when the seed is renewed.
-		all.push(Step.make("self", lane: checksLane, work: Work.checkSelf))
 		all.push(Step.make(driverFilesStep, lane: checksLane, work: Work.driverFiles))
+		all.push(Step.make(lintDriverFilesStep, lane: checksLane, work: Work.lintsDriverFiles))
 		all.push(Step.make(driverTasksStep, lane: checksLane, work: Work.driverTasks))
-		// The converter (tools/convert/) is a program of its own that nothing else builds: this holds it to the language and the library.
-		all.push(Step.make("converter", lane: checksLane, work: Work.converter))
-		// tools/fuzzshards/ is run only by the nightly fuzz workflow, which builds it: this holds it to the language and the library.
-		all.push(Step.make("nightly fuzz runner", lane: checksLane, work: Work.nightlyFuzz))
-		// tools/benchrun/ is run by hand to compare minimaxon with Go (docs/benchmarks.md): this holds it to the language and the library.
-		all.push(Step.make("bench runner", lane: checksLane, work: Work.benchRunner))
-		// The generators written in Maxon (tools/gen/) run in the step "generators"; their tests run here.
-		all.push(Step.make("generators' tests", lane: checksLane, work: Work.generatorsTests))
-		// The gate written in Maxon (tools/gate/) is built when a command of it runs; its tests run here.
-		all.push(Step.make("gate's tests", lane: checksLane, work: Work.gateTests))
-		all.push(Step.make(serverTestsStep, lane: serversLane, work: Work.serverTests))
-		all.push(Step.make("coverage tests", lane: serversLane, work: Work.coverageTests))
 		all.push(Step.make("TMPDIR unset", lane: checksLane, work: Work.tmpdirUnset))
 		all.push(Step.make("unwritable output", lane: checksLane, work: Work.unwritableOutput))
 		all.push(Step.make("layout", lane: checksLane, work: Work.layout))
@@ -518,19 +491,12 @@ export type Suite
 		match work 'work'
 			realGit then try self.runTestFiles(words(realGitTests))
 			selftest then try self.compile(words("selftest"))
-			checkRuntime then try self.eachCheckedTarget(runtimeUnit().command())
-			checkStdlib then try self.eachCheckedTarget(words("check stdlib"))
 			libraryTests then try self.testLibrary()
-			checkSelf then try self.compile(words("check maxon-bin --tests --verify-reads"))
-			driverFiles then try checkDriverFiles(self)
+			driverFiles then try compileDriverFiles(self, verb: "check")
+			lintsDriverFiles then try compileDriverFiles(self, verb: "lint")
 			driverTasks then try checkDriverTasks(self)
-			converter then try self.compile(words("check {programs.converterSource} --tests"))
-			nightlyFuzz then _ = try programs.program(root, compiler: compiler, source: programs.fuzzShardsSource)
-			benchRunner then _ = try programs.program(root, compiler: compiler, source: programs.benchRunnerSource)
-			generatorsTests then try self.compile(words("test {programs.generatorsSource}"))
-			gateTests then try timedTests(root, compiler: compiler, env: env, args: words("test {programs.gateSource}"))
-			serverTests then try self.compile(words("test {serverTestsSource}"))
-			coverageTests then try self.compile(words("test {coverageTestsSource}"))
+			compilesTree(tree) then try self.compileTree(tree)
+			lintsTree(tree) then try self.compile(tree.lintCommand())
 			tmpdirUnset then try self.compilesWithoutTmpdir()
 			unwritableOutput then try self.refusesUnwritableOutput()
 			layout then try self.compile(words("fmt --check ."))
@@ -610,6 +576,17 @@ export type Suite
 			try self.compile(args)
 		end 'runs'
 	end 'runTestFiles'
+
+	// compileTree does the work of the tree's own step.
+	function compileTree(tree Tree) throws sys.Failure
+		match tree.upkeep 'upkeep'
+			checked(flags) then try self.compile(tree.command("check", flags: flags))
+			checkedForEachTarget(flags) then try self.eachCheckedTarget(tree.command("check", flags: flags))
+			built then _ = try programs.program(root, compiler: compiler, source: tree.root)
+			tested then try self.compile(tree.command("test", flags: StringArray.create(0)))
+			testedAndTimed then try timedTests(root, compiler: compiler, env: env, args: tree.command("test", flags: StringArray.create(0)))
+		end 'upkeep'
+	end 'compileTree'
 
 	// eachCheckedTarget runs the compiler's command for each target whose branches of the runtime and the library differ, but those
 	// whose `compiles for` step compiles every unit of the table.
