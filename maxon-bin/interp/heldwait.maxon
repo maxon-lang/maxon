@@ -1,0 +1,304 @@
+// The held wait oracle checks E3221's claim where it would break rather than at the deadlock the break can cause (Linux
+// lockdep's design): no thread that holds a service parks on another party, a reply or the watch of a stop. A thread holds
+// one by the factory or finish it runs in, wherever that runs, or by the behaviour of the service its family root runs. A coroutine's or a worker's park is its family's, so a wait reached
+// through either is found at that member's own park, and each park asks one test. The walk that names the wait-for chain
+// runs only on a failure, which the run makes an internal error: the checker accepted a program that waits while it holds.
+let oracleHeldWait = "held wait"
+
+// WaitVerb is how a parked thread waits on the promises it is the waiter of: in an await, in an awaitAny, in the drop of a
+// promise its cancel waits for, or in a parallel loop's join.
+enum WaitVerb
+	awaits
+	awaitsAny
+	drops
+	joins
+end 'WaitVerb'
+
+// checkAwaitHeld is the oracle at a park in an await or an awaitAny of the promises at rows. It runs once the thread is
+// parked and the waiter of each, which is what the walk reads of it.
+function checkAwaitHeld(mutates vm Vm, rows project.CountList)
+	for row in rows 'rows'
+		if onAnotherParty(vm, row: row) 'party'
+			checkHolds(vm)
+			return
+		end 'party'
+	end 'rows'
+end 'checkAwaitHeld'
+
+// checkWaitHeld is the oracle at a park in the wait for one promise, of a drop or of a join.
+function checkWaitHeld(mutates vm Vm, row Count)
+	if onAnotherParty(vm, row: row) then checkHolds(vm)
+end 'checkWaitHeld'
+
+// onAnotherParty is whether the promise at row is one that no coroutine or worker of the run finishes: a reply, which a
+// message gives, or the watch of a stop, which a service's end finishes.
+function onAnotherParty(vm Vm, row Count) returns bool
+	return vm.promises.threadAt(row) == 0
+end 'onAnotherParty'
+
+// checkHolds fails the oracle where the thread that parks runs in the hold of a factory or a finish, or else is of a family
+// whose root's behaviour holds its service, which excludes the end of a behaviour that gave its service back already; once
+// for each hold and each behaviour, so that the park that closes a cycle, which is another's, is named however often the
+// first waits.
+function checkHolds(mutates vm Vm)
+	let hold = holdOfRunning(vm)
+	if hold != 0 'body'
+		if not vm.heldBodies.firstFailure(hold) then return
+	end 'body' else 'behaviour'
+		if not holdsService(vm, t: vm.cur) then return
+		let b = behaviourOf(vm, t: vm.cur)
+		if vm.heldWaits.contains(b) then return
+		vm.heldWaits.push(b)
+	end 'behaviour'
+	oracleFails(vm, oracle: oracleHeldWait, found: heldWaitText(vm, hold: hold))
+end 'checkHolds'
+
+function holdsService(vm Vm, t Count) returns bool
+	let b = behaviourOf(vm, t: t)
+	return b != 0 and vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))).running == b
+end 'holdsService'
+
+// HolderBody is what a function is of a service: its factory or its finish, each of which holds the service wherever it runs,
+// a behaviour of the service or the frame of the spawn of a factory that throws or of the last drop of a service that ends;
+// or neither, whose frame runs in the hold of the frame that calls it.
+enum HolderBody
+	neither
+	factory
+	finish
+end 'HolderBody'
+
+function holderBodyOf(p ast.Project, f ast.FuncEntry) returns HolderBody
+	if ast.isServiceFactory(ast.TypeSlot.none(), reads: p.types, f: f) then return HolderBody.factory
+	if ast.isServiceFinish(p, tt: ast.TypeSlot.none(), reads: p.types, f: f) then return HolderBody.finish
+	return HolderBody.neither
+end 'holderBodyOf'
+
+// HeldBodies are the holds of the run, from 1, each a frame that ran a factory or a finish: its function, and whether the
+// oracle failed it.
+type HeldBodies
+	var fn as project.CountList
+	var failed as BoolList
+
+	static function new() returns HeldBodies
+		var held = HeldBodies{fn: project.CountList.create(0), failed: BoolList.create(0)}
+		// Row 0 is no hold.
+		_ = held.add(0)
+		return held
+	end 'new'
+
+	function add(mutates self, fnIndex Count) returns Count
+		fn.push(fnIndex)
+		failed.push(false)
+		return fn.count() - 1
+	end 'add'
+
+	function fnAt(at Count) returns borrowed Count
+		return try fn.get(at) otherwise panic("HeldBodies.fn: an index past the end")
+	end 'fnAt'
+
+	// firstFailure marks the hold at row failed, and is whether it had not failed before.
+	function firstFailure(mutates self, row Count) returns bool
+		let before = try failed.get(row) otherwise panic("HeldBodies.failed: an index past the end")
+		if before then return false
+		try failed.set(row, value: true) otherwise panic("HeldBodies.failed: an index past the end")
+		return true
+	end 'firstFailure'
+end 'HeldBodies'
+
+// holdOfCall is the hold a new frame of the function fn runs in: one of its own where fn is a factory or a finish, and else
+// that of the frame that runs.
+function holdOfCall(mutates vm Vm, fn Count) returns Count
+	return match vm.prog.fnHolderAt(fn) 'holder'
+		factory or
+		finish gives vm.heldBodies.add(fn)
+		neither gives holdOfRunning(vm)
+	end 'holder'
+end 'holdOfCall'
+
+// holdOfRunning is the hold of the frame that runs, or of a thread that has no frame yet the one it was started in.
+function holdOfRunning(vm Vm) returns Count
+	if vm.top != 0 then return vm.fr.holdAt(vm.top)
+	return vm.threadAt(vm.cur).hold
+end 'holdOfRunning'
+
+// heldWaitText names the holder and the chain of waits from its family's root, or from the thread that parks where the root
+// is not parked itself, each parked thread once.
+function heldWaitText(vm Vm, hold Count) returns String
+	let root = familyRoot(vm, t: vm.cur)
+	var chain = WaitChain.new()
+	if vm.threadAt(root).parked then chain.walk(vm, t: root)
+	if not chain.seen.contains(vm.cur) then chain.walk(vm, t: vm.cur)
+	return "{holdText(vm, hold: hold, b: vm.threadAt(root).behaviour)} waits on another party while it holds its service: {chain.text}"
+end 'heldWaitText'
+
+// holdText names the holder: the factory or finish of hold, with behaviour b where that runs it, or b where hold is 0.
+function holdText(vm Vm, hold Count, b Count) returns String
+	if hold == 0 then return behaviourText(vm, b: b)
+	let fn = vm.heldBodies.fnAt(hold)
+	let body = match vm.prog.fnHolderAt(fn) 'holder'
+		factory gives "the factory"
+		finish gives "the finish"
+		neither gives panic("interp: a hold of a function that is neither a factory nor a finish")
+	end 'holder'
+	if b == 0 then return "{body} {vm.prog.symbolAt(fn)}"
+	return "{body} {vm.prog.symbolAt(fn)}, in {behaviourText(vm, b: b)},"
+end 'holdText'
+
+// WaitChain is the wait-for chain as a walk names it: the clause of each parked thread it reached, in the order it reached
+// them, the threads it has seen, and those on the path from the thread it started at, a return to which is a cycle.
+type WaitChain
+	var text as String
+	var seen as project.CountList
+	var path as project.CountList
+
+	static function new() returns WaitChain
+		return WaitChain{text: "", seen: project.CountList.create(0), path: project.CountList.create(0)}
+	end 'new'
+
+	// walk names what thread t waits on, and then what each thread it waits on waits on, depth first.
+	function walk(mutates self, vm Vm, t Count)
+		seen.push(t)
+		if not vm.threadAt(t).parked then return
+		path.push(t)
+		var next = project.CountList.create(0)
+		let clause = "{threadText(vm, t: t)} {self.waitText(vm, t: t, next: next)}"
+		text = clause if text == "" else "{text}; {clause}"
+		for u in next 'next'
+			if not seen.contains(u) then self.walk(vm, t: u)
+		end 'next'
+		_ = try path.pop() otherwise panic("interp: a wait-for walk left a thread it never entered")
+	end 'walk'
+
+	// waitText is what parked thread t waits on, with the threads that hold what it waits for put in next.
+	function waitText(vm Vm, t Count, mutates next project.CountList) returns String
+		let rows = waitedRows(vm, t: t)
+		if rows.count() == 0 then return parkText(vm, t: t)
+		var targets = ""
+		for row in rows 'rows'
+			let target = self.rowText(vm, row: row, next: next)
+			targets = target if targets == "" else "{targets}, {target}"
+		end 'rows'
+		return match waitVerbOf(vm, t: t, rows: rows) 'verb'
+			awaits gives "awaits {targets}"
+			awaitsAny gives "awaits any of {targets}"
+			drops gives "drops and waits for {targets}"
+			joins gives "joins {targets}"
+		end 'verb'
+	end 'waitText'
+
+	// rowText names the promise at row, a parked thread waits for, and puts the thread that holds it in next.
+	function rowText(vm Vm, row Count, mutates next project.CountList) returns String
+		let watched = vm.promises.watchAt(row)
+		if watched != 0 then return "the stop of {objectText(vm, o: watched)}{self.holderText(vm, svc: watched, b: 0, next: next)}"
+		let t = vm.promises.threadAt(row)
+		if t != 0 then return "{threadText(vm, t: t)}{self.reached(t, next: next)}"
+		let carried = replyBehaviour(vm, row: row)
+		if not carried.isSome() then return "a reply that no message carries"
+		let b = carried.unwrap()
+		let svc = vm.behaviours.serviceAt(b)
+		return "a reply of {behaviourText(vm, b: b)}{self.holderText(vm, svc: svc, b: b, next: next)}"
+	end 'rowText'
+
+	// holderText is what holds service svc, which behaviour b of it, or the stop of it where b is 0, waits for: the behaviour
+	// that runs, or the one kept muted, put in next, or nothing, which ends the chain there.
+	function holderText(vm Vm, svc Count, b Count, mutates next project.CountList) returns String
+		let running = vm.h.sharedAt(vm.h.oDataAt(svc)).running
+		if running == 0 'free'
+			let kept = vm.h.sharedAt(vm.h.oDataAt(svc)).kept
+			if kept != 0 then return ", which its muted behaviour #{vm.behaviours.seqAt(kept)} holds"
+			return ""
+		end 'free'
+		let holder = behaviourThread(vm, b: running)
+		if running == b then return self.reached(holder, next: next)
+		return ", which behaviour #{vm.behaviours.seqAt(running)} holds{self.reached(holder, next: next)}"
+	end 'holderText'
+
+	// reached puts thread t in next, and says where it closes a cycle.
+	function reached(t Count, mutates next project.CountList) returns String
+		next.push(t)
+		if path.contains(t) then return " (a cycle)"
+		return ""
+	end 'reached'
+end 'WaitChain'
+
+// waitedRows are the promises thread t is the waiter of, in the order they were made.
+function waitedRows(vm Vm, t Count) returns project.CountList
+	var rows = project.CountList.create(0)
+	for row in 1 upto vm.promises.waiter.count() 'rows'
+		if vm.promises.waiterAt(row) == t then rows.push(row)
+	end 'rows'
+	return rows
+end 'waitedRows'
+
+// waitVerbOf is how parked thread t waits on rows, which are not empty.
+function waitVerbOf(vm Vm, t Count, rows project.CountList) returns WaitVerb
+	if vm.threadAt(t).joining != 0 then return WaitVerb.joins
+	let first = try rows.get(0) otherwise panic("interp: a thread parked on promises waits on none")
+	if t == vm.cur and dropsFirst(vm.dropWaits, row: first) then return WaitVerb.drops
+	if t != vm.cur and dropsFirst(vm.threadAt(t).dropWaits, row: first) then return WaitVerb.drops
+	if rows.count() > 1 then return WaitVerb.awaitsAny
+	return WaitVerb.awaits
+end 'waitVerbOf'
+
+// dropsFirst is whether the first of a thread's drop waits, the one settleDrops waits for, is the promise at row.
+function dropsFirst(drops project.CountList, row Count) returns bool
+	return drops.count() > 0 and drops.get(0) == row
+end 'dropsFirst'
+
+// parkText is what a thread parked on no promise waits for: a timer, the turn of a send that backpressure slows, or the quiet
+// that quiesce waits for, the only parks that take no promise.
+function parkText(vm Vm, t Count) returns String
+	if vm.threadAt(t).wakeAt != noTimer then return "sleeps"
+	if vm.quiescer == t then return "waits in quiesce for every other green thread to idle"
+	if parkedAtSend(vm, t: t) then return "is slowed at a send"
+	panic("interp: {describeThread(vm, t: t)} is parked on nothing a park makes")
+end 'parkText'
+
+// replyBehaviour is the message whose behaviour holds the cell of the reply at row, which it captured; none carries the
+// reply of a send whose behaviour was never queued.
+function replyBehaviour(vm Vm, row Count) returns Option with Count
+	for b in 1 upto vm.behaviours.capturesR.count() 'behaviours'
+		for r in vm.behaviours.capturesRAt(b) 'captures'
+			if r > 0 and vm.h.oKindAt(r as Count) == kindPromise and vm.h.oDataAt(r as Count) == row then return Option.some(b)
+		end 'captures'
+	end 'behaviours'
+	return Option.none
+end 'replyBehaviour'
+
+// behaviourThread is the thread of a behaviour that has started and not finished, which holds its service.
+function behaviourThread(vm Vm, b Count) returns Count
+	var t = vm.live.nextAt(0)
+	while t != 0 'threads'
+		if vm.threadAt(t).behaviour == b then return t
+		t = vm.live.nextAt(t)
+	end 'threads'
+	panic("interp: behaviour #{vm.behaviours.seqAt(b)} holds its service and has no thread")
+end 'behaviourThread'
+
+function behaviourText(vm Vm, b Count) returns String
+	return "behaviour #{vm.behaviours.seqAt(b)} of {objectText(vm, o: vm.behaviours.serviceAt(b))}"
+end 'behaviourText'
+
+// threadText names a thread of a wait-for chain by what it runs and the functions of its frames, the newest last.
+function threadText(vm Vm, t Count) returns String
+	var who = describeThread(vm, t: t)
+	if vm.threadAt(t).behaviour != 0 then who = behaviourText(vm, b: vm.threadAt(t).behaviour)
+	var stack = ""
+	if t == vm.cur 'running'
+		stack = stackText(vm, frames: vm.frames)
+	end 'running' else 'saved'
+		stack = stackText(vm, frames: vm.threadAt(t).frames)
+	end 'saved'
+	if stack == "" then return who
+	return "{who} in {stack}"
+end 'threadText'
+
+// stackText is the functions of frames, the newest last; a thread's frames are the interpreter's while it has the turn.
+function stackText(vm Vm, frames project.CountList) returns String
+	var stack = ""
+	for frame in frames 'frames'
+		let name = vm.prog.symbolAt(vm.fr.fnAt(frame))
+		stack = name.clone() if stack == "" else "{stack} > {name}"
+	end 'frames'
+	return stack
+end 'stackText'

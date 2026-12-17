@@ -98,11 +98,7 @@ let chunkBytes = 1048576 as Count
 
 let firstChunkBytes = 16384 as Count
 
-// largeBoxPadBytes is what a large box's run holds before the box: the header in its last word, and a word before it so
-// that the box keeps the 16-byte alignment a buffer that a loop walks wants. That word holds the length of the run
-// (largeBoxLengthOffset), its pages' bytes, which giving it back takes.
-let largeBoxPadBytes = 16 as Count
-
+// largeBoxLengthOffset is where a large box's run holds its length (largeBoxPadBytes).
 let largeBoxLengthOffset = 0 as Count
 
 // firstStackBytes is the size of a class's first stack of its own, 512 addresses; a full stack doubles, up to its room.
@@ -803,7 +799,7 @@ function growStack(heap Count, key Count, most Count) returns Count
 	let capacity = __Raw.wrappingSub(__Raw.loadWord(heap, offset: limitAt), right: base)
 	let used = __Raw.wrappingAdd(__Raw.wrappingSub(__Raw.loadWord(heap, offset: key), right: base), right: wordBytes)
 	let empty = __Raw.wrappingAdd(heap, right: heapEmptyStackOffset)
-	var grown = __Raw.wrappingAdd(capacity, right: capacity)
+	var grown = runEnd(capacity, before: capacity)
 	if base == empty then grown = firstStackBytes
 	if grown > most then grown = most
 	let pages = heapPages(heap)
@@ -948,7 +944,7 @@ function allocLarge(heap Count, bytes LargeBoxBytes, zeroed bool) returns Count
 	if block != noBox 'kept'
 		if zeroed then zeroRange(block, from: largeBoxPadBytes, count: bytes as ZeroedBytes)
 	end 'kept' else 'new'
-		let zeroTo = __Raw.wrappingAdd(largeBoxPadBytes, right: bytes as Count) if zeroed else largeBoxPadBytes
+		let zeroTo = runEnd(bytes as Count, before: largeBoxPadBytes) if zeroed else largeBoxPadBytes
 		block = pageAlloc(heapPages(heap), count: length shr pageShift, zeroFrom: largeBoxPadBytes, zeroTo: zeroTo)
 		__Raw.storeWord(block, offset: largeBoxLengthOffset, value: length)
 	end 'new'
@@ -968,12 +964,14 @@ end 'largeBytesOf'
 // largeBlockBytes is the length of the run of a large box of a number of bytes: the box and its pad in whole pages, which
 // the run holds all of, so that a kept run serves any box its pages hold.
 function largeBlockBytes(bytes Count) returns Count
-	return runBytes(pagesFor(__Raw.wrappingAdd(bytes, right: largeBoxPadBytes)))
+	return runBytes(pagesFor(runEnd(bytes, before: largeBoxPadBytes)))
 end 'largeBlockBytes'
 
 // takeKept takes out of heap's kept runs the shortest that holds length bytes and is at most a quarter longer, so that a
 // box never holds much more than it needs, or gives noBox.
 function takeKept(heap Count, length Count) returns Count
+	// No kept run is longer than largeKeptBytes, and a length past it would wrap longest.
+	if length > largeKeptBytes then return noBox
 	let longest = __Raw.wrappingAdd(length, right: length shr largeKeptWasteShift)
 	var best = noSlot
 	var bestLength = 0 as Count

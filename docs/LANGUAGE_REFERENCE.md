@@ -5911,7 +5911,8 @@ as it does for a leak. Exit code 2 with `fatal error: <reason>` on stderr is a b
 compiler or its runtime, worth reporting with the program that produced it. Exit code 2 with
 `fatal error: cannot open standard fds` is the start-up check described under [Entry Point](#entry-point). Exit code 2 with
 `fatal error: runtime: out of memory` is the system refusing the runtime the address space or the memory it asked for, as Go's runtime
-throws it. On Linux and
+throws it, and a program asking for one block of more than 2^48 bytes (an array's room, a `ByteArray.create(n)`), which no
+system gives, gets it at once, in `maxon interp` as in an executable. On Linux and
 macOS, SIGQUIT ends a program that runs the scheduler with exit code 2, after the dump of its runtime's state on stderr,
 unless the program watches `quit`; on Windows the event `Local\maxon-dump-<pid>` does (the [CLI reference](CLI_REFERENCE.md)
 describes the dump).

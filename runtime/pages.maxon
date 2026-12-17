@@ -60,12 +60,6 @@ let leastSystemPageBytes = 4096 as Count
 
 let mostSystemPageBytes = 524288 as Count
 
-// largestRunBytes is the most bytes a run holds, which pagesFor can round up to a whole page without passing a word.
-let largestRunBytes = 18446744073709543424 as Count
-
-// outOfMemory is Go's throw of a heap that the system gives no more memory (mem_linux.go sysMapOS).
-let outOfMemory = "runtime: out of memory"
-
 let systemPageUnknown = "failed to get system page size"
 
 let systemPageBad = "bad system page size"
@@ -75,9 +69,6 @@ let mapRefused = "runtime: cannot map pages in arena address space"
 let usedRefused = "runtime: failed to commit pages"
 
 let unusedRefused = "runtime: cannot give pages back to the system"
-
-// largestArenaPages is the most pages a run may ask an arena for: past it the arena's bytes would pass a word.
-let largestArenaPages = 1125899906842624 as Count
 
 let refusedPrefix = "runtime: a call on pages failed with errno="
 
@@ -140,10 +131,17 @@ let noArena = 0 as Count
 // noReleasable is no group of an arena: the first group holds the header's first page, so no release gives it back.
 let noReleasable = 0 as Count
 
+// runEnd is where a block of a number of bytes ends in a run that has a number of bytes before it (a pad, a header, the
+// block's own earlier half), and ends the process out of memory where no run holds that many (largestRunBytes). Every size
+// that a run is made from, where a caller's count sets one operand, is this sum, so none wraps.
+function runEnd(bytes Count, before Count) returns Count
+	if not spanWithin(before, count: bytes, bound: largestRunBytes) then runtimeFatal(outOfMemory)
+	return __Raw.wrappingAdd(before, right: bytes)
+end 'runEnd'
+
 // pagesFor is how many pages hold a number of bytes.
 function pagesFor(bytes Count) returns Count
-	if bytes > largestRunBytes then runtimeFatal(outOfMemory)
-	return __Raw.wrappingAdd(bytes, right: pageMask) shr pageShift
+	return __Raw.wrappingAdd(runEnd(bytes, before: 0), right: pageMask) shr pageShift
 end 'pagesFor'
 
 // pageAlloc is the address of a new run of count pages of the page heap whose first arena is pages, with its bytes from
@@ -246,9 +244,10 @@ end 'pagesNextPass'
 // newArena reserves an arena that has a free run of count pages after its header, arenaPages or a multiple of it, maps
 // the groups that hold its header and marks every other page free and released. The words of its header start zero, so the
 // first arena of a page heap starts with no pass timed (passUntimed), no page freed and no monitor (unset). pages is the page
-// heap the arena joins, whose lock the caller holds, or noArena for the first arena, which has no lock yet.
+// heap the arena joins, whose lock the caller holds, or noArena for the first arena, which has no lock yet. A run past
+// largestRunBytes ends the process here, since runEnd's end would wait for the lock the caller holds.
 function newArena(pages Count, count Count) returns Count
-	if count > largestArenaPages then pagesOutOfMemory(pages)
+	if count > largestRunBytes shr pageShift then pagesOutOfMemory(pages)
 	let group = releaseGroupPages(physPageSize())
 	var total = alignedUp(count, unit: arenaPages)
 	while total < __Raw.wrappingAdd(count, right: headerPages(total)) 'size'

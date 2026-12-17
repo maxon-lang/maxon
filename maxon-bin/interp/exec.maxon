@@ -3,25 +3,31 @@ function slotCell(vm Vm, slot Count) returns Count
 	return try vm.slotBase + slot otherwise panic("interp: a slot past memory")
 end 'slotCell'
 
-// copyToReg gives a register the value that a cell holds.
+// copyToReg gives a register the value that a cell holds, and whether its word lends what it names.
 function copyToReg(mutates vm Vm, dst ir.Reg, c Count)
-	let at = vm.regAt(dst)
-	try vm.regN.set(at, value: vm.h.cellNAt(c)) otherwise panic("Vm.regN: an index past the end")
-	try vm.regR.set(at, value: vm.h.cellRAt(c)) otherwise panic("Vm.regR: an index past the end")
+	vm.setWordsAt(vm.regAt(dst), n: vm.h.cellWords.nAt(c), w: vm.h.cellWords.rAt(c), lent: vm.h.cellWords.lentAt(c))
 end 'copyToReg'
 
-// copyFromReg gives a cell the value that a register holds, as it is: the cell owns nothing it did not own before.
+// copyFromReg gives a cell the value that a register holds, as it is: the cell owns nothing it did not own before, and lends
+// what it names where the register's word does, so a record that a view's words are copied into frees none of the array.
 function copyFromReg(mutates vm Vm, c Count, src ir.Reg)
 	let at = vm.regAt(src)
-	try vm.h.cellN.set(c, value: vm.regNAt(at)) otherwise panic("Heap.cellN: an index past the end")
-	try vm.h.cellR.set(c, value: vm.regRAt(at)) otherwise panic("Heap.cellR: an index past the end")
+	putWords(vm, c: c, at: at, lent: vm.regLentAt(at))
 end 'copyFromReg'
 
 // lendToCell gives a cell the object a register holds, which must be live, as a borrow that the cell does not own.
 function lendToCell(mutates vm Vm, c Count, src ir.Reg, what String) throws Halt
 	_ = try live(vm, o: vm.ref(src), what: what)
-	copyFromReg(vm, c: c, src: src)
+	putWords(vm, c: c, at: vm.regAt(src), lent: true)
 end 'lendToCell'
+
+// putWords gives a cell the words of the register at at of the thread's words, which it does not own, and whether it lends
+// what they name.
+function putWords(mutates vm Vm, c Count, at Count, lent bool)
+	let n = vm.regNAt(at)
+	let r = vm.regRAt(at)
+	vm.h.cellWords.set(c, n: n, r: r, lent: lent)
+end 'putWords'
 
 // The exec functions run one operation each. An operation whose check fails leaves
 // the block it goes to in failTo.
@@ -81,9 +87,7 @@ end 'execSlotAddr'
 
 function execLoadParam(mutates vm Vm, x ir.Instr)
 	let from = vm.paramAt(ir.loadParamParam(x))
-	let at = vm.regAt(x.dst)
-	try vm.regN.set(at, value: try vm.regN.get(from) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Vm.regN: an index past the end")
-	try vm.regR.set(at, value: try vm.regR.get(from) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Vm.regR: an index past the end")
+	vm.setWordsAt(vm.regAt(x.dst), n: vm.regNAt(from), w: vm.regRAt(from), lent: vm.regLentAt(from))
 end 'execLoadParam'
 
 // fieldOf is the word of a box that an offset names.
@@ -122,7 +126,6 @@ function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try changed(vm, c: c, o: 0)
 	if ir.storeFieldBorrow(x) 'lends'
 		try lendToCell(vm, c: c, src: ir.storeFieldSrc(x), what: "a value a field borrows")
-		try vm.h.cellLent.set(c, value: true) otherwise panic("Heap.cellLent: an index past the end")
 		return
 	end 'lends'
 	try store(vm, f: f, c: c, src: ir.storeFieldSrc(x), what: "the field store")
@@ -420,7 +423,7 @@ end 'argumentRegions'
 function regionCell(vm Vm, i Count, region Count) returns Count
 	if region == 0 then return addressedCell(vm.argRAt(i))
 	let capture = vm.h.field(argumentClosure(vm, i: i), i: captureWord(region - 1))
-	return addressedCell(vm.h.cellRAt(capture))
+	return addressedCell(vm.h.cellWords.rAt(capture))
 end 'regionCell'
 
 // regionObject is the object of the region at an index that argument word i reaches, or 0: a closure's captures are reached
@@ -492,7 +495,7 @@ function execCallValue(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if vm.h.oKindAt(o) != kindClosure 'notClosure'
 		panic("interp: a call through {objectText(vm, o: o)}, which is not a function value")
 	end 'notClosure'
-	let callee = try vm.h.cellNAt(vm.h.field(o, i: closureFnWord)) as Count otherwise panic("interp: a closure that calls no function")
+	let callee = try vm.h.cellWords.nAt(vm.h.field(o, i: closureFnWord)) as Count otherwise panic("interp: a closure that calls no function")
 	var first = 1 as Count
 	if vm.prog.fnTakesClosureAt(callee) then first = 0
 	clearArguments(vm)
@@ -540,7 +543,7 @@ let boxValueWord = (ir.ifaceValueOffset / wordBytes) as Count
 // copy where the table does.
 function setBoxTable(mutates vm Vm, o Count, t ir.WitnessTable)
 	let index = try vm.prog.tables.get(t.symbol) otherwise panic("interp: the table {t.symbol} was not indexed")
-	try vm.h.cellN.set(vm.h.field(o, i: boxTableWord), value: try index as ir.Word otherwise panic("interp: a table past a word")) otherwise panic("Heap.cellN: an index past the end")
+	vm.h.cellWords.set(vm.h.field(o, i: boxTableWord), n: try index as ir.Word otherwise panic("interp: a table past a word"), r: 0, lent: false)
 	let copies = try vm.prog.tableCopies.get(index) otherwise panic("Program.tableCopies: an index past the end")
 	try vm.h.oTrapsCopy.set(o, value: not copies) otherwise panic("Heap.oTrapsCopy: an index past the end")
 end 'setBoxTable'
@@ -603,7 +606,7 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let start = ir.callWitnessArgsStart(x)
 	let count = ir.callWitnessArgsCount(x)
 	let o = try live(vm, o: vm.ref(f.argAt(start)), what: "a call through an interface value")
-	let index = try vm.h.cellNAt(vm.h.field(o, i: boxTableWord)) as Count otherwise panic("interp: an interface value with no table")
+	let index = try vm.h.cellWords.nAt(vm.h.field(o, i: boxTableWord)) as Count otherwise panic("interp: an interface value with no table")
 	let callee = try vm.prog.tableMethodAt(index).get(ir.callWitnessSlot(x)) otherwise panic("tableMethodAt: index out of range")
 	var c = vm.h.field(o, i: boxValueWord)
 	let conv = ir.callWitnessRecv(x)
@@ -615,15 +618,14 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		c = vm.h.field(held, i: 0)
 	end 'frozen'
 	clearArguments(vm)
-	vm.argN.push(vm.h.cellNAt(c))
-	vm.argR.push(vm.h.cellRAt(c))
+	vm.argN.push(vm.h.cellWords.nAt(c))
+	vm.argR.push(vm.h.cellWords.rAt(c))
 	if conv == ir.ReceiverConv.receiverMoved 'moved'
 		if vm.h.refOf(c) != 0 'object'
 			try changed(vm, c: c, o: 0)
 			_ = try release(vm, c: c, what: "a call that consumes the value of an interface value")
 		end 'object'
-		try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
-		try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
+		vm.h.clearCell(c)
 		try drop(vm, o: o)
 	end 'moved'
 	var err = -1 as ir.Word
@@ -634,7 +636,7 @@ end 'execCallWitness'
 // execIsType tests the type of the value an interface value holds, which its table names.
 function execIsType(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try live(vm, o: vm.ref(ir.isTypeSrc(x)), what: "a cast of an interface value")
-	let index = try vm.h.cellNAt(vm.h.field(o, i: boxTableWord)) as Count otherwise panic("interp: an interface value with no table")
+	let index = try vm.h.cellWords.nAt(vm.h.field(o, i: boxTableWord)) as Count otherwise panic("interp: an interface value with no table")
 	if vm.prog.tableTypeAt(index) == ir.isTypeTy(f, x: x) 'same'
 		vm.setNum(x.dst, n: 1)
 	end 'same' else 'other'

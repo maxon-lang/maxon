@@ -1433,7 +1433,8 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | `timeline` | the trace that `--trace=` writes (`timeline.maxon`): the layout of a compile's trace, made before its tasks start, its modules' names and each task's stage, module and arguments (`TraceLayout`), the drain of the run log once it is stopped, and the laying of each task as one slice for each run of its green thread on that run's processor's lane (`slicesOf`) | `ast`, `table`, `target` |
 | `scratch` | a process's scratch directories (`scratch.maxon`), and the trace of the process's compile, which the compile's own end or else an order's exit writes (`Registry.registerTrace`, `takeTrace`), named by a prefix, the tag of the process's pid space and the process's id, and a tail where its maker gives one (the library's `ownEntryAfterSweep`), which every name the compiler makes from its id spells in ten digits, zero-filled (`ast.processTag`), so that a compile's allocations do not depend on the id, in the system's directory of temporary files (`Directory.temporary`; `ast.noTemporaryDirectoryProblem` says the fix where the system names none, for its caller to report) or a project's: making one empty (`fresh`), and the door to a directory of the process (`ownAfterSweep`), which removes those of a prefix, with any tail, whose process, of this pid space, has ended, through `ownEntryAfterSweep` with `project.removeAfterRun` as its removal, then makes the process's own; `Registry`, the service that holds every scratch directory and temporary executable the process has made and not removed, which a maker registers before it makes one and withdraws once it has removed it, and which decides how the process exits: an order closes it (`close`) before it ends what the process started, after which no register and no command's own end (`finish`, `finished`) is answered, and its last message removes what it holds and exits (`removeAllThenExit`, `toolchild.exitOnOrder`), while a command that finished first exits by its own end; each process creates one at its entry point and the driver passes its handle down in `Options`, which `test`, `mcp` and the runners of the corpus and the spec tests all use: a runner's executables, tier copies and build cache are one directory of the temporary area, `minimaxon-<kind>-<space>-<process id>` (`Scratch`, `scratch.maxon` of `driver`), which the run removes when it ends | `ast`, `project`, `timeline` |
 | `backend` | the line table of the code it writes and the sidecar of an executable (`lines.maxon`, `sidecar.maxon`; see "Debug info"), the x64 and arm64 encoders (generated), the assembler and code unit (`unit.maxon`: labels, fixups of a kind, sections; x64's instructions in `asm_x64.maxon`, arm64's and the patching of their fields in `asm_arm64.maxon`), instruction selection (`isel.maxon`: the module's functions into machine IR by the rules of each instruction set, `x64.rules` generated into `lower_x64_gen.maxon` and `arm64.rules` into `lower_arm64_gen.maxon`, the helpers every architecture shares, and the primitives of the machine they call, which `isel_x64.maxon` writes for x64 and `isel_arm64.maxon` for arm64, each with its half of the calls and the helpers only its rules name; `rules.maxon`), the machine IR (`mir.maxon`: forms by `FormID`, conditions by `MCond`), what the allocator asks of every architecture and form (`machine.maxon`, over `machine_gen.maxon`), x64's register file and conventions (`regs_x64.maxon`, over the target table's `regs_x64_gen.maxon` and `target`'s register files) and arm64's (`regs_arm64.maxon`, over `regs_arm64_gen.maxon`), liveness, register pressure and spilling with the E5001 test (`liveness.maxon`, `pressure.maxon`, `spill.maxon`), block parameters in memory (`params_memory.maxon`), colouring, SSA destruction and the colouring's checker (`regalloc.maxon`, `ssa_destruction.maxon`, `colour_check.maxon`) and each architecture's encoder of the machine IR (`encode_x64.maxon`, `encode_arm64.maxon`, which writes maxon's arm64 frame), the drop and copy routine of each type (`routines.maxon`, written in the instructions of `routine_asm.maxon`, which each architecture's assembler writes, naming its registers by their roles), the entry stub of each system (`entry.maxon`, `entry_linux.maxon`, and arm64's `entry_arm64.maxon`) with the green threads' code (`green.maxon`, `green_arm64.maxon`) and the two ways it starts main (`start.maxon`), the linker, which decides between them by what the program reaches, and the writers of the executable's formats behind one image (`image.maxon`: the PE writer `pe.maxon`, the ELF writer `elf.maxon`, of either machine, and the Mach-O writer `macho.maxon`, signed by `target`'s ad-hoc code signature) | `ast`, `diag`, `ir`, `mxdbg`, `project`, `table`, `target`; the library's `crypto/sha2` |
-| `interp` | the tracking interpreter: runs the IR of a whole program with the primitives written in Maxon and a simulated scheduler of behaviours, and reports a violation of the memory model | `ast`, `ir`, `table` |
+| `cells` | `Words` (`cells.maxon`), the value of every cell of the interpreter's heap (two words and whether the cell lends what it names), in a module of its own so that its one `set` is the only write of a column: another module's write of a field is `E3014` | `ir` |
+| `interp` | the tracking interpreter: runs the IR of a whole program with the primitives written in Maxon and a simulated scheduler of behaviours, and reports a violation of the memory model | `ast`, `cells`, `ir`, `table` |
 | `fuzz` | the random program generator the `fuzz` command runs | `table` |
 | `commandline` | the command line's surface, maxon's (`maxon-bin/Main.maxon`): the roster of the commands, the roster of the options with the commands that take each, their spellings, the refusals of a command line before its command runs and the list of the commands they print; the reference that `help` prints, each command's description and each option's, and `version` (`reference.maxon`) | `ir` |
 | `toolchild` | the compiler's own `maxon <command>` children (`toolchild.maxon`): `ToolChild`, a child started with `--exit-on-stdin-eof` and its standard input held by the parent, ended by closing that input, a wait for its exit bounded by the end bound of `abi.tsv` (`treeEndBoundMs`, its generated `layout_gen.maxon`) and an exit allowance, and the end of what is left of its tree; several children are ended against one shared deadline (`closeInput`, then `settle`); `endOf`, the one mapping of what the wait and the end answered to how the end went (an exit code, a lost exit, or a tree that could not be ended); `exitOnOrder`, the exit an order makes: the close of the process's `scratch.Registry`, the end of the descendants, and the registry's removal of what it holds and exit with the order's code; `OrderWatch` (`watchOrder`), the green thread of its own that reads a command's standard input to its end, which the driver starts for every command given the flag but those that read their input as their own (`debug`, `lsp`, `mcp` and `dap`, which take `exitOnOrder` when they end) | `commandline`, `scratch` |
@@ -4516,7 +4517,10 @@ nothing.
   mapped (a data limit, `vm.overcommit_memory=2`) charges what runs take. The system's page size is read from the system
   (`AT_PAGESZ` of the auxiliary vector on Linux, `hw.pagesize` on macOS, `GetSystemInfo` on Windows), never assumed. A system call
   that the system refuses ends the process through the fatal door, `fatal error: runtime: out of memory` where the system has
-  no more memory, as Go's `throw` does, once the page heap's lock is given up. An arena has a bitmap of the 8 KB pages given
+  no more memory, as Go's `throw` does, once the page heap's lock is given up. So does a block of more bytes than a run holds,
+  `largestRunBytes` (2^48, past every target's address space), before any call of the system: every size that a run is made from
+  is `runEnd`'s checked sum of a caller's bytes and what shares their run (a large box's pad, a stack's doubled room), so none
+  wraps, and the interpreter ends a run that asks an array for room past the largest box with the same line and exit code. An arena has a bitmap of the 8 KB pages given
   out, those written since the system zeroed them, those the system holds no memory for, and those freed since the last release
   pass, and one of the groups a release may give back (a group is the system's page, and at least 16 KB; no page given out,
   one committed), so a release examines those alone, not the arena; a run is the
@@ -4554,7 +4558,13 @@ from the shape of the values and from the drops the IR says. `maxon interp <path
 runtime module, and runs it (`maxon-bin/driver/interp.maxon`); the program's
 output and exit code are its own, a violation exits with 4 and a program that outlives the step limit with 5.
 
-- **What it records.** Every heap value's owner (the place that holds it) and whether it was freed; every address with the
+- **What it records.** Every heap value's owner (the place that holds it) and whether it was freed; whether a place lends
+  what it names rather than owning it (a view's first word, a cursor's source), which a copy of the word keeps through
+  registers, block arguments and places alike, so freeing a record that a view's words were copied into frees none of the
+  array, while a place that holds what it neither owns nor lends is refused when it is freed (the mark is the copy's own,
+  set by one writer of a cell's words, which clears it for every word that does not lend: a lent word copied through a
+  scalar register is taken as lending, so a compiler bug that copied a borrowed owner's word into a field that a typed
+  drop frees is not told apart from a view copy); every address with the
   version of its structure; and the borrows that a call is waiting to use. A place has one owner, so storing a value that is
   already owned is an error, and so is overwriting a value that the place owns. A frozen value and a service's record have many owners: it
   records the places that hold one, and a count. A cell (a place), an object (a value), a frame and a thread are handles that
@@ -4653,6 +4663,33 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   time (a parallel loop over a large array: 690 ms to 740 ms) and nothing otherwise, so the test runner, the spec run, the
   oracles of `fuzz` and `fuzz --services` run it and `interp` only with `--race`. The tests are in `race.maxtest`, on
   traces of accesses and on IR that uses a lent place before its await.
+- **The held wait oracle** (`heldwait.maxon`) checks the checker's claim that no message, factory or finish waits on
+  another party while it holds its service (E3221), at the wait itself rather than at the deadlock it can cause (Linux
+  lockdep's design), so it finds two services that wait on each other while main still runs, which the deadlock check
+  cannot. Its edges are exactly E3221's party waits: every park in an await, an `awaitAny`, a drop's wait for what it
+  cancelled, a parallel loop's join or `Scheduler.quiesce` asks one test: a thread that holds a service, parked on a
+  reply, on the watch of a stop or in quiesce, fails it, once for each hold. A thread holds a service by the frame of a
+  factory or a finish it runs in, wherever that frame runs: as a behaviour of the service, in the spawner's own thread
+  for a factory that throws (`spawn` calls it where it is), or where the last drop of a service runs its finish; a
+  coroutine or a worker runs in the hold of the frame that started it. Otherwise it holds one where its family root runs
+  a behaviour that holds its service. A coroutine's or a worker's park is its family's, so a wait reached through one is
+  failed at that member's own park. The failure is an internal error, as an oracle of backpressure's is (the run names
+  every failure, one a line), and names the holder (`the factory Asker.create`, with the behaviour it runs in where it
+  runs in one, or the behaviour) and the wait-for chain from it: each parked thread with its behaviour, its
+  service and the functions of its frames, what it waits on (`awaits`, `awaits any of` with one edge for each promise,
+  `drops and waits for`, `joins`, `waits in quiesce for every other green thread to idle`), and for a reply or a stop
+  the behaviour that holds that service, followed on to a thread that runs, a service that holds nothing, or `(a cycle)`;
+  a quiesce waits on every other green thread, so the chain ends there. Of two services that await each other through
+  interpolation, the second park names the cycle: `behaviour #3 of service#1 (made in main b0 #1) in
+  Probe.toString$when0 > Store.get > Back.toString awaits a reply of behaviour #4 of service#2 (made in main b0 #6), which
+  behaviour #2 holds; behaviour #2 of service#2 (made in main b0 #6) in main$when2 > Asker.ask > Probe.toString awaits a
+  reply of behaviour #3 of service#1 (made in main b0 #1) (a cycle)`. It is always on, in every run of the interpreter,
+  and costs a test of each park; the walk runs only on a failure. The tests are in `heldwait.maxtest`, on
+  IR: each edge, a wait reached through an iterator's `current()`, interpolation's `toString` and `==`'s `equals` (each
+  a call in the IR they lower to, which the oracle follows whatever the checker sees of it), a factory, a factory that
+  throws, called by main, by a one-shot's spawn and by a message, a quiesce of a message, of a factory, of a coroutine of
+  one and through those doors, and a coroutine that waits on no other party and a main that awaits after its factory
+  that throws returned or threw, which pass.
 - **A service's finish.** A count that reaches 0 can happen deep inside freeing a record or an array that holds the reference,
   where a call cannot be made. The interpreter takes the state out of the service's record, frees the record, and appends (finish, state) to
   a list; once the instruction that dropped has finished, the thread that ran it calls the destructors in list order, which is

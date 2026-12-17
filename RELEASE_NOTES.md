@@ -15,6 +15,11 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- An array whose size overflows a word panics with `panic: array size overflows`, as an index out of range does, where 0.6.0
+  wrote `panic at arrays.maxon:<line>: array size overflows`. An allocation past 2^48 bytes (the largest user address space of
+  the targets) ends `fatal error: runtime: out of memory`, exit 2, on every target, where 0.6.0 left it to the system, which
+  could hand back a short block for a size near 2^64.
+  Fix: a test or script that matches the old panic text matches `panic: array size overflows`.
 - On Windows, `FilePath.from` throws `FilePathError` for a file URL whose escape spells a character Windows does not allow in
   a path (`file:///C:/a%7Cb`, `|`), as it throws for the plain text `C:\a|b`, where 0.6.0 gave a path that every file
   operation then refused.

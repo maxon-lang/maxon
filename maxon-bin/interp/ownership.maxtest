@@ -1,0 +1,132 @@
+// A place that lends what it names (a view's first word, a cursor's source) gives up nothing when the record it is part of is
+// freed, and a word keeps whether it lends through every copy of it, through registers too; a place that holds what it
+// neither owns nor lends is still refused when it is freed.
+
+// lendingBox is a new box of one word that lends the value lent, as a view's first word lends its array.
+function lendingBox(mutates b Fn, lent ir.Reg) returns ir.Reg
+	let box = b.alloc(1)
+	b.emit(ir.newStoreField(box, offset: 0, src: lent, borrow: true))
+	return box
+end 'lendingBox'
+
+// copiedInto is a new box of one word that holds the word w, stored as a record's field is from a register that owns nothing.
+function copiedInto(mutates b Fn, w ir.Reg) returns ir.Reg
+	let box = b.alloc(1)
+	b.storeField(box, src: w)
+	return box
+end 'copiedInto'
+
+// lendingPair is a slot of main's that owns a box, and a box of main's that lends that box.
+function lendingPair(mutates b Fn) returns (Count, ir.Reg)
+	let s = b.slot(ir.IrKind.kindManaged)
+	let owned = b.storeNewBox(s)
+	let view = lendingBox(b, lent: owned)
+	return (s, view)
+end 'lendingPair'
+
+// lentWordMain is lendingPair with the word that the box that lends holds, read as a register that owns nothing.
+function lentWordMain(mutates b Fn) returns (Count, ir.Reg, ir.Reg)
+	let (s, view) = lendingPair(b)
+	let word = b.loadField(view)
+	return (s, view, word)
+end 'lentWordMain'
+
+// ownedWord is the word of a new box that owns another, read as a register that owns nothing.
+function ownedWord(mutates b Fn) returns ir.Reg
+	let owner = b.alloc(1)
+	let inner = b.alloc(1)
+	b.storeField(owner, src: inner)
+	return b.loadField(owner)
+end 'ownedWord'
+
+function endLending(mutates b Fn, copy ir.Reg, view ir.Reg, s Count) returns ir.IrFunction
+	b.drop(copy)
+	b.drop(view)
+	return b.endWith(s)
+end 'endLending'
+
+test 'a word copied out of a place that lends it is not freed with the record it is copied into'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let (s, view, word) = lentWordMain(b)
+	let copy = copiedInto(b, w: word)
+	expectClean("copied", out: runMain(p, main: endLending(b, copy: copy, view: view, s: s)), exit: 0)
+end 'a word copied out of a place that lends it is not freed with the record it is copied into'
+
+test 'a word that lends keeps it through a block argument and a slot'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let (s, view, word) = lentWordMain(b)
+	let next = b.b.newBlock()
+	let param = b.b.blockParam(next, kind: ir.IrKind.kindScalar)
+	let edge = b.b.jumpWith(next, args: ir.regs1(word))
+	b.b.terminate(b.cur, t: edge)
+	b.cur = next
+	let held = b.slot(ir.IrKind.kindScalar)
+	b.store(held, v: param)
+	let reread = b.load(held)
+	let copy = copiedInto(b, w: reread)
+	expectClean("edge and slot", out: runMain(p, main: endLending(b, copy: copy, view: view, s: s)), exit: 0)
+end 'a word that lends keeps it through a block argument and a slot'
+
+// scalarReader is a message whose thread writes registers that lend nothing at the places of the thread's words where main's
+// registers are, while main waits for it.
+function scalarReader(mutates p ast.Project) returns ir.IrFunction
+	var body = message(p, name: "reader", convs: convs1(ast.Convention.convMutates))
+	let held = body.slot(ir.IrKind.kindScalar)
+	let five = body.konst(5)
+	body.store(held, v: five)
+	for i in 0 upto 8 'reads'
+		_ = body.load(held)
+	end 'reads'
+	return body.idle()
+end 'scalarReader'
+
+test 'a word that lends keeps it while another thread runs'
+	var p = ir.irProject()
+	let reader = scalarReader(p)
+	for seed in 0 upto seedsToTry 'seeds'
+		var b = Fn.main(p)
+		let (s, view, word) = lentWordMain(b)
+		let c = b.service(1)
+		b.send(reader.clone(), handle: c, captures: ir.RegList.create(0))
+		shutDown(p, b: b, handle: c)
+		let copy = copiedInto(b, w: word)
+		_ = runCleanAt(p, main: endLending(b, copy: copy, view: view, s: s), seed: seed)
+	end 'seeds'
+end 'a word that lends keeps it while another thread runs'
+
+// lentThenStored is main storing, into the place of a box that lent, a new box it owns or a word read out of a place that owns
+// it, and then freeing the box.
+function lentThenStored(mutates b Fn, owned bool) returns ir.IrFunction
+	let (s, view) = lendingPair(b)
+	let value = b.alloc(1) if owned else ownedWord(b)
+	b.storeField(view, src: value)
+	b.drop(view)
+	return b.endWith(s)
+end 'lentThenStored'
+
+test 'a place that lent and then owns frees what it owns'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	expectClean("lent then owns", out: runMain(p, main: lentThenStored(b, owned: true)), exit: 0)
+end 'a place that lent and then owns frees what it owns'
+
+// A word read out of a place that owns it owns nothing in a register, so a record it is copied into does not own it either,
+// though the record's native drop frees it.
+test 'a word copied out of a place that owns it is not the copy to give up'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let word = ownedWord(b)
+	let copy = copiedInto(b, w: word)
+	b.drop(copy)
+	let fragments = says("freeing its owner", b: "not that place's to give up", c: "a part of record#", d: "")
+	expectViolation("owned word", out: runMain(p, main: b.idle()), kind: "ownership", fragments: fragments)
+end 'a word copied out of a place that owns it is not the copy to give up'
+
+test 'a place that lent and then holds a word it does not lend is the place to give it up'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let fragments = says("freeing its owner", b: "not that place's to give up", c: "", d: "")
+	expectViolation("relent", out: runMain(p, main: lentThenStored(b, owned: false)), kind: "ownership", fragments: fragments)
+end 'a place that lent and then holds a word it does not lend is the place to give it up'

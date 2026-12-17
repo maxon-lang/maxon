@@ -80,6 +80,50 @@ function collectionWord(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, 
 	return (a, ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)))
 end 'collectionWord'
 
+// byteElementBytes is the size of an element of a byte array.
+let byteElementBytes = 1 as Count
+
+// largestBoxBytes is the most bytes a box has: a larger one's run, with its pad before it, passes largestRunBytes.
+let largestBoxBytes = ir.largestRunBytes - ir.largeBoxPadBytes
+
+let fatalErrorPrefix = "fatal error: "
+
+// Room is what the size of a collection that takes more elements is: held by a word and a run, past the count or the bytes that
+// a word holds, or held by a word but past the largest box.
+enum Room
+	fits
+	overflowsWord
+	pastBox
+end 'Room'
+
+// roomOf is the Room of a collection of length elements that takes count more, of elementBytes bytes each: the runtime's
+// collectionExtend and collectionBytes, which panic where a word does not hold the count or the bytes, and the allocation
+// of the bytes (runEnd), which ends the process out of memory where no run holds them.
+function roomOf(length Count, count Count, elementBytes Count) returns Room
+	let total = try length + count otherwise return Room.overflowsWord
+	let bytes = try total * elementBytes otherwise return Room.overflowsWord
+	if bytes > largestBoxBytes then return Room.pastBox
+	return Room.fits
+end 'roomOf'
+
+// requireRoom goes on when roomOf says the room fits, and else ends the run as the runtime does: every entry that gives a
+// collection room takes its size through it, though the interpreter keeps a collection's elements and no buffer.
+function requireRoom(mutates vm Vm, length Count, count Count, elementBytes Count) throws Halt
+	match roomOf(length, count: count, elementBytes: elementBytes) 'room'
+		fits then break
+		overflowsWord then throw trap(vm, message: ir.arraySizeOverflows)
+		pastBox then throw panicLine(vm, prefix: fatalErrorPrefix, message: ir.outOfMemory)
+	end 'room'
+end 'requireRoom'
+
+// fillTarget is collectionWord of a fill, held to the room for the count more that argument 1 says, which the collection
+// takes after its own: a fill that does not fit ends as the runtime's does, before it changes anything.
+function fillTarget(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, elementBytes Count) returns (Count, Count) throws Halt
+	let (a, count) = try collectionWord(vm, f: f, x: x, kind: kind, what: "a fill")
+	try requireRoom(vm, length: collectionCount(vm, o: a), count: count, elementBytes: elementBytes)
+	return (a, count)
+end 'fillTarget'
+
 // IndexRoom is where an index may fall in a collection of n: below n for an element, at most n for an insertion.
 enum IndexRoom
 	element
@@ -336,6 +380,12 @@ function entryArrayNew(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveRef(vm, x: x, o: made)
 end 'entryArrayNew'
 
+// entryArrayNewWith is an empty array that has room for the count at argument 0 of elements of the bytes at argument 1 each.
+function entryArrayNewWith(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try requireRoom(vm, length: 0, count: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0)), elementBytes: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)))
+	entryArrayNew(vm, f: f, x: x)
+end 'entryArrayNewWith'
+
 function entryArrayLen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let n = try arrayCount(vm, o: argRef(vm, f: f, x: x, i: 0))
 	giveNum(vm, x: x, n: n)
@@ -420,7 +470,7 @@ end 'outsideAccess'
 // an empty slot, since no slot below the count of an array of its type is empty, so a cell that holds nothing is that
 // invariant broken.
 function requireFilledCell(mutates vm Vm, c Count, what String) throws Halt
-	if vm.h.cellRAt(c) == 0 'empty'
+	if vm.h.cellWords.rAt(c) == 0 'empty'
 		throw violation(vm, kind: emptySlotRead, message: "{what}{ir.emptySlotReadViolationTail}")
 	end 'empty'
 end 'requireFilledCell'
@@ -618,7 +668,7 @@ end 'entryStrsOpen'
 
 // entryStrsFill appends count empty cells.
 function entryStrsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (a, count) = try collectionWord(vm, f: f, x: x, kind: kindArray, what: "a fill")
+	let (a, count) = try fillTarget(vm, f: f, x: x, kind: kindArray, elementBytes: ir.stringValueBytes)
 	try restructure(vm, o: a)
 	for _ in 0 upto count 'cells'
 		let cell = elementPlace(vm, a: a)
@@ -641,9 +691,13 @@ function entryRecsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveCell(vm, x: x, c: e)
 end 'entryRecsOpen'
 
-// recordWords is the words of an element of an array of records, whose bytes are argument 2.
+// recordBytes is the bytes of an element of an array of records, which are argument 2.
+function recordBytes(vm Vm, f ir.IrFunction, x ir.Instr) returns Count
+	return ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
+end 'recordBytes'
+
 function recordWords(vm Vm, f ir.IrFunction, x ir.Instr) returns Count
-	return ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2)) / ir.wordBytes
+	return recordBytes(vm, f: f, x: x) / ir.wordBytes
 end 'recordWords'
 
 // openRecord puts a cell at an index of the array a, which may be the length, that owns a new box of words words, 0, and
@@ -658,7 +712,7 @@ end 'openRecord'
 // entryRecsFill appends count cells, each owning a new box of the element's words, 0, as as many rt.recs.open at the end
 // would (openRecord): the model holds an element of an array of records as a box of its own, so each is made.
 function entryRecsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (a, count) = try collectionWord(vm, f: f, x: x, kind: kindArray, what: "a fill")
+	let (a, count) = try fillTarget(vm, f: f, x: x, kind: kindArray, elementBytes: recordBytes(vm, f: f, x: x))
 	let words = recordWords(vm, f: f, x: x)
 	for _ in 0 upto count 'records'
 		_ = try openRecord(vm, a: a, i: collectionCount(vm, o: a), words: words)
@@ -674,7 +728,7 @@ end 'entryRecsShrink'
 
 // entryArrayFill appends count copies of a word, each in a place of its own as an insert's element is.
 function entryArrayFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (a, count) = try collectionWord(vm, f: f, x: x, kind: kindArray, what: "a fill")
+	let (a, count) = try fillTarget(vm, f: f, x: x, kind: kindArray, elementBytes: ir.wordBytes)
 	try restructure(vm, o: a)
 	for _ in 0 upto count 'words'
 		let e = try moveIn(vm, f: f, holder: a, src: ir.callRuntimeArg(f, x: x, i: 2), what: "the fill")
@@ -687,11 +741,17 @@ function entryArrayCapacity(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	throw unmodelled(vm, what: "an array's capacity is the native runtime's buffer, which the interpreter does not model")
 end 'entryArrayCapacity'
 
-// reserve is a reserve of room in the collection of the kind at argument 0, which changes nothing the interpreter's model of it
-// has: a buffer's capacity is no part of it.
-function reserve(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count) throws Halt
+// reserve is a reserve of room for the count at argument 1 of elements of elementBytes bytes each in the collection of the kind
+// at argument 0, which changes nothing the interpreter's model of it has: a buffer's capacity is no part of it.
+function reserve(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, elementBytes Count) throws Halt
 	_ = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kind, what: "a reserve")
+	try requireRoom(vm, length: 0, count: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)), elementBytes: elementBytes)
 end 'reserve'
+
+// reserveRecords is a reserve for an array of records held in place, whose element's bytes are argument 2.
+function reserveRecords(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try reserve(vm, f: f, x: x, kind: kindArray, elementBytes: recordBytes(vm, f: f, x: x))
+end 'reserveRecords'
 
 // entryArrayShrink sets the length of an array or a byte array. The elements above it were dropped in place by the code
 // before it or hold no value that is owned, which a lowering that left one would show as a leak at the end of the run.
@@ -834,7 +894,7 @@ end 'appendBytes'
 // entryBytesFill appends count copies of a byte: one array of them, made by the host's own filled (one fill of its buffer
 // once the interpreter is compiled), appended in one step.
 function entryBytesFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (b, count) = try collectionWord(vm, f: f, x: x, kind: kindBytes, what: "a fill")
+	let (b, count) = try fillTarget(vm, f: f, x: x, kind: kindBytes, elementBytes: byteElementBytes)
 	if count == 0 then return
 	try restructure(vm, o: b)
 	appendBytes(vm, b: b, more: ByteArray.filled(count, value: lowByte(argNum(vm, f: f, x: x, i: 2))))
@@ -879,7 +939,7 @@ end 'pushCell'
 // pushOwned puts the object o, which no one owns, after the last element of the array arr, in a place of its own that owns it.
 function pushOwned(mutates vm Vm, arr Count, o Count)
 	let cell = vm.h.newCell(arr)
-	try vm.h.cellR.set(cell, value: handleWord(o)) otherwise panic("Heap.cellR: an index past the end")
+	vm.h.cellWords.set(cell, n: 0, r: handleWord(o), lent: false)
 	try vm.h.oOwner.set(o, value: cell) otherwise panic("Heap.oOwner: an index past the end")
 	pushCell(vm, a: arr, c: cell)
 end 'pushOwned'
@@ -909,7 +969,7 @@ end 'entryArrayAppendMoved'
 // moveCell moves what one place holds into another, empty, place: a word as it is, and an object it owns given up by the
 // one and owned by the other.
 function moveCell(mutates vm Vm, dst Count, source Count) throws Halt
-	if vm.h.refOf(source) == 0 or (try vm.h.cellLent.get(source) otherwise panic("interp: a place past the heap")) 'word'
+	if vm.h.refOf(source) == 0 or vm.h.cellWords.lentAt(source) 'word'
 		copyWords(vm, dst: dst, source: source)
 		return
 	end 'word'
@@ -1002,7 +1062,7 @@ end 'copyObject'
 // owns.
 function copyCell(mutates vm Vm, dst Count, source Count) throws Halt
 	let ref = vm.h.refOf(source)
-	if ref == 0 or vm.h.cellLentAt(source) 'word'
+	if ref == 0 or vm.h.cellWords.lentAt(source) 'word'
 		copyWords(vm, dst: dst, source: source)
 		return
 	end 'word'
@@ -1012,7 +1072,8 @@ end 'copyCell'
 
 // copyWords makes one place hold the words of another, a scalar or a lent address, which neither owns.
 function copyWords(mutates vm Vm, dst Count, source Count)
-	try vm.h.cellN.set(dst, value: try vm.h.cellN.get(source) otherwise panic("Heap.cellN: an index past the end")) otherwise panic("Heap.cellN: an index past the end")
-	try vm.h.cellR.set(dst, value: try vm.h.cellR.get(source) otherwise panic("Heap.cellR: an index past the end")) otherwise panic("Heap.cellR: an index past the end")
-	try vm.h.cellLent.set(dst, value: try vm.h.cellLent.get(source) otherwise panic("Heap.cellLent: an index past the end")) otherwise panic("Heap.cellLent: an index past the end")
+	let n = vm.h.cellWords.nAt(source)
+	let r = vm.h.cellWords.rAt(source)
+	let lent = vm.h.cellWords.lentAt(source)
+	vm.h.cellWords.set(dst, n: n, r: r, lent: lent)
 end 'copyWords'

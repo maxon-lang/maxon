@@ -714,6 +714,148 @@ test 'a word write past the end of a byte array is an access past the end'
 	expectOutside("a word write", symbol: ir.Rt.rtBytesWriteWord, bytes: true, index: 0, trailing: 2, what: "a word write at index 0, count 1")
 end 'a word write past the end of a byte array is an access past the end'
 
+// The counts that no word holds the bytes of: 2^61 + 1 elements of 8 bytes or more, and a byte array's length plus the largest
+// count.
+let oversizedCount = 2305843009213693953 as ir.Word
+
+let mostCount = 0xFFFFFFFFFFFFFFFF as Count
+
+// RoomHolder is what an entry that gives room is given before its count: nothing, an empty array, or a byte array of one byte.
+enum RoomHolder
+	nothing
+	array
+	bytes
+end 'RoomHolder'
+
+// roomRefusal is what a run says on standard error when main calls the entry symbol, after the holder, with the count and then
+// the words trailing.
+function roomRefusal(symbol ir.Rt, kind ir.IrKind, holder RoomHolder, count ir.Word, trailing ir.WordList) returns String
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	var args = ir.RegList.create(0)
+	match holder 'holder'
+		nothing then break
+		array then args.push(b.newArray())
+		bytes then args.push(zeroedBytes(b, count: 1))
+	end 'holder'
+	args.push(b.konst(count))
+	for word in trailing 'trailing'
+		args.push(b.konst(word))
+	end 'trailing'
+	_ = b.runtime(symbol, kind: kind, args: args)
+	let out = runMain(p, main: b.idle())
+	return out.stderr.clone()
+end 'roomRefusal'
+
+// RoomEnd is how the runtime ends a run that asks for room it cannot give: a size that no word holds is a panic, and a size that
+// a word holds but no run holds is a fatal error, the process out of memory.
+enum RoomEnd
+	panics
+	outOfMemory
+end 'RoomEnd'
+
+function roomEndText(ends RoomEnd) returns String
+	match ends 'ends'
+		panics then return "panic: {ir.arraySizeOverflows}\n"
+		outOfMemory then return "fatal error: {ir.outOfMemory}\n"
+	end 'ends'
+end 'roomEndText'
+
+// expectRoomRefusal holds the entry symbol to the end of a size that the runtime refuses.
+function expectRoomRefusal(symbol ir.Rt, kind ir.IrKind, holder RoomHolder, count ir.Word, trailing ir.WordList, ends RoomEnd)
+	let said = roomRefusal(symbol, kind: kind, holder: holder, count: count, trailing: trailing)
+	if said != roomEndText(ends) then panic("{ir.rtText(symbol)} given a count of {count} says\n{said}")
+end 'expectRoomRefusal'
+
+function wordsOf1(a ir.Word) returns ir.WordList
+	var words = ir.WordList.create(0)
+	words.push(a)
+	return words
+end 'wordsOf1'
+
+test 'an array made with room for a count whose bytes no word holds panics as the runtime does'
+	expectRoomRefusal(ir.Rt.rtArrayNewWith, kind: ir.IrKind.kindManaged, holder: RoomHolder.nothing, count: oversizedCount, trailing: wordsOf1(8), ends: RoomEnd.panics)
+end 'an array made with room for a count whose bytes no word holds panics as the runtime does'
+
+test 'a fill of an array of words by a count whose bytes no word holds panics as the runtime does'
+	expectRoomRefusal(ir.Rt.rtArrayFill, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: oversizedCount, trailing: wordsOf1(7), ends: RoomEnd.panics)
+end 'a fill of an array of words by a count whose bytes no word holds panics as the runtime does'
+
+test 'a fill of an array of strings by a count whose bytes no word holds panics as the runtime does'
+	expectRoomRefusal(ir.Rt.rtStrsFill, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: oversizedCount, trailing: ir.WordList.create(0), ends: RoomEnd.panics)
+end 'a fill of an array of strings by a count whose bytes no word holds panics as the runtime does'
+
+test 'a fill of an array of records by a count whose bytes no word holds panics as the runtime does'
+	expectRoomRefusal(ir.Rt.rtRecsFill, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: oversizedCount, trailing: wordsOf1(8), ends: RoomEnd.panics)
+end 'a fill of an array of records by a count whose bytes no word holds panics as the runtime does'
+
+test 'a fill of a byte array past the count that a word holds panics as the runtime does'
+	expectRoomRefusal(ir.Rt.rtBytesFill, kind: ir.IrKind.kindScalar, holder: RoomHolder.bytes, count: ir.wordOfBits(mostCount), trailing: wordsOf1(0), ends: RoomEnd.panics)
+end 'a fill of a byte array past the count that a word holds panics as the runtime does'
+
+test 'a reserve in an array of words for a count whose bytes no word holds panics as the runtime does'
+	expectRoomRefusal(ir.Rt.rtArrayReserve, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: oversizedCount, trailing: ir.WordList.create(0), ends: RoomEnd.panics)
+end 'a reserve in an array of words for a count whose bytes no word holds panics as the runtime does'
+
+test 'a reserve in an array of strings for a count whose bytes no word holds panics as the runtime does'
+	expectRoomRefusal(ir.Rt.rtStrsReserve, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: oversizedCount, trailing: ir.WordList.create(0), ends: RoomEnd.panics)
+end 'a reserve in an array of strings for a count whose bytes no word holds panics as the runtime does'
+
+test 'a reserve in an array of records for a count whose bytes no word holds panics as the runtime does'
+	expectRoomRefusal(ir.Rt.rtRecsReserve, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: oversizedCount, trailing: wordsOf1(8), ends: RoomEnd.panics)
+end 'a reserve in an array of records for a count whose bytes no word holds panics as the runtime does'
+
+// pastBoxCount is a count of elements of 8 bytes or more whose bytes a word holds and no run does: 2^48 bytes of words.
+let pastBoxCount = 35184372088832 as ir.Word
+
+test 'an array made with room for a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+	expectRoomRefusal(ir.Rt.rtArrayNewWith, kind: ir.IrKind.kindManaged, holder: RoomHolder.nothing, count: pastBoxCount, trailing: wordsOf1(8), ends: RoomEnd.outOfMemory)
+end 'an array made with room for a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+
+test 'a fill of an array of words by a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+	expectRoomRefusal(ir.Rt.rtArrayFill, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: pastBoxCount, trailing: wordsOf1(7), ends: RoomEnd.outOfMemory)
+end 'a fill of an array of words by a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+
+test 'a fill of an array of strings by a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+	expectRoomRefusal(ir.Rt.rtStrsFill, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: pastBoxCount, trailing: ir.WordList.create(0), ends: RoomEnd.outOfMemory)
+end 'a fill of an array of strings by a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+
+test 'a fill of an array of records by a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+	expectRoomRefusal(ir.Rt.rtRecsFill, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: pastBoxCount, trailing: wordsOf1(8), ends: RoomEnd.outOfMemory)
+end 'a fill of an array of records by a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+
+test 'a fill of a byte array by a count that a word holds and no run does ends out of memory as the runtime does'
+	expectRoomRefusal(ir.Rt.rtBytesFill, kind: ir.IrKind.kindScalar, holder: RoomHolder.bytes, count: oversizedCount, trailing: wordsOf1(0), ends: RoomEnd.outOfMemory)
+end 'a fill of a byte array by a count that a word holds and no run does ends out of memory as the runtime does'
+
+test 'a reserve in an array of words for a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+	expectRoomRefusal(ir.Rt.rtArrayReserve, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: pastBoxCount, trailing: ir.WordList.create(0), ends: RoomEnd.outOfMemory)
+end 'a reserve in an array of words for a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+
+test 'a reserve in an array of strings for a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+	expectRoomRefusal(ir.Rt.rtStrsReserve, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: pastBoxCount, trailing: ir.WordList.create(0), ends: RoomEnd.outOfMemory)
+end 'a reserve in an array of strings for a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+
+test 'a reserve in an array of records for a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+	expectRoomRefusal(ir.Rt.rtRecsReserve, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: pastBoxCount, trailing: wordsOf1(8), ends: RoomEnd.outOfMemory)
+end 'a reserve in an array of records for a count whose bytes a word holds and no run does ends out of memory as the runtime does'
+
+test 'the largest box that a run holds is room and one more byte is not'
+	let most = largestBoxBytes
+	if roomOf(0, count: most, elementBytes: 1) != Room.fits then panic("a box of the largest bytes is not room")
+	if roomOf(0, count: most + 1, elementBytes: 1) != Room.pastBox then panic("a box of one byte more is room")
+	if roomOf(0, count: most / ir.wordBytes, elementBytes: ir.wordBytes) != Room.fits then panic("the largest words are not room")
+	if roomOf(0, count: most / ir.wordBytes + 1, elementBytes: ir.wordBytes) != Room.pastBox then panic("a word more than the largest box is room")
+	if roomOf(mostCount, count: 1, elementBytes: 1) != Room.overflowsWord then panic("a count past a word is held")
+	if roomOf(0, count: mostCount, elementBytes: 2) != Room.overflowsWord then panic("bytes past a word are held")
+	if roomOf(0, count: mostCount, elementBytes: 0) != Room.fits then panic("elements of no bytes are not room")
+end 'the largest box that a run holds is room and one more byte is not'
+
+test 'a count that a word holds the bytes of is room'
+	let said = roomRefusal(ir.Rt.rtArrayFill, kind: ir.IrKind.kindScalar, holder: RoomHolder.array, count: 3, trailing: wordsOf1(7))
+	if said != "" then panic("a fill of three words says\n{said}")
+end 'a count that a word holds the bytes of is room'
+
 test 'a checked add that overflows goes to its failure block'
 	var p = ir.irProject()
 	var b = Fn.main(p)

@@ -195,8 +195,7 @@ function constantObject(mutates vm Vm, d ir.Datum) returns Count
 				vm.h.elementAt(vm.h.oDataAt(o)).push(c)
 			end 'element'
 			let ref = constantWordRef(vm, d: d, word: word, objects: objects)
-			try vm.h.cellN.set(c, value: constantWordNum(word)) otherwise panic("Heap.cellN: an index past the end")
-			try vm.h.cellR.set(c, value: ref) otherwise panic("Heap.cellR: an index past the end")
+			vm.h.cellWords.set(c, n: constantWordNum(word), r: ref, lent: false)
 		end 'words'
 	end 'fill'
 	if d.shared then vm.h.sharedBoxes.push(try objects.get(d.root) otherwise panic("objects: index out of range"))
@@ -292,8 +291,7 @@ function adopt(mutates vm Vm, c Count, o Count, what String) throws Halt
 			try vm.h.oOwner.set(o, value: c) otherwise panic("Heap.oOwner: an index past the end")
 		end 'owned'
 	end 'mortal'
-	try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
-	try vm.h.cellR.set(c, value: handleWord(o)) otherwise panic("Heap.cellR: an index past the end")
+	vm.h.cellWords.set(c, n: 0, r: handleWord(o), lent: false)
 end 'adopt'
 
 // isManaged is whether a register holds an object, as against a scalar or an address.
@@ -318,8 +316,7 @@ function release(mutates vm Vm, c Count, what String) returns Count throws Halt
 	let o = vm.h.refOf(c)
 	if o == 0 then return 0
 	try requireWritable(vm, c: c, what: what)
-	try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
-	try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
+	vm.h.clearCell(c)
 	if vm.h.oImmortalAt(o) then return o
 	if vm.h.oFreedFlagAt(o) 'freed'
 		let message = "{what}: {objectText(vm, o: o)} was freed at {siteText(vm, site: vm.h.oFreedAtAt(o))} but {cellText(vm, c: c)} still holds it"
@@ -426,8 +423,8 @@ function free(mutates vm Vm, o Count) throws Halt
 			return
 		end 'plain'
 		// The value leaves the service and is in flight until its destructor takes it.
-		let n = vm.h.cellNAt(first)
-		let r = vm.h.cellRAt(first)
+		let n = vm.h.cellWords.nAt(first)
+		let r = vm.h.cellWords.rAt(first)
 		if vm.h.refOf(first) != 0 'holds'
 			_ = try release(vm, c: first, what: "freeing a service")
 			vm.endingFn.push(ending)
@@ -442,8 +439,7 @@ function free(mutates vm Vm, o Count) throws Halt
 			if vm.h.sharedAt(data).ownedAt(i) 'owned'
 				try freeCell(vm, c: c)
 			end 'owned' else 'held'
-				try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
-				try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
+				vm.h.clearCell(c)
 			end 'held'
 		end 'captures'
 		return
@@ -477,7 +473,7 @@ end 'markFreed'
 
 // freeCell frees what a place owns, as part of freeing the object the place belongs to.
 function freeCell(mutates vm Vm, c Count) throws Halt
-	if vm.h.cellLentAt(c) 'lent'
+	if vm.h.cellWords.lentAt(c) 'lent'
 		vm.h.clearCell(c)
 		return
 	end 'lent'

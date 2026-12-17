@@ -1,0 +1,60 @@
+// A record that holds a view is reassigned whole, changed through a mutates parameter, and held by a coroutine across a
+// sleep, while other coroutines run between its loads and its stores. Each old record is dropped, freeing its String and
+// nothing of the array its view lends.
+typealias Names = Array with String
+
+type Holder
+	export var v as ArrayView with String
+	export var name as String
+
+	static function make(v ArrayView with String, consumes name String) returns Holder
+		return Holder{v: v, name: name}
+	end 'make'
+
+	function first() returns String
+		return (try self.v.get(0) otherwise "none").clone()
+	end 'first'
+end 'Holder'
+
+function retarget(mutates h Holder, to ArrayView with String)
+	h = Holder.make(to, name: "retargeted{1}")
+end 'retarget'
+
+function slowFirst(h Holder, delay Milliseconds) returns String
+	let before = h.first()
+	sleep(delay)
+	let after = h.first()
+	return "{before}{after}{h.name}"
+end 'slowFirst'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 40 'each'
+		xs.push("churn{i}")
+	end 'each'
+	return xs.count()
+end 'churn'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("a{1}")
+	long.push("b{2}")
+	long.push("c{3}")
+	var h = Holder.make(long, name: "first{0}")
+	for i in 0 upto 3 'whole'
+		h = Holder.make(long.slice(i, endIndex: 3), name: "n{i}")
+		_ = churn()
+	end 'whole'
+	print("{h.first()} {h.name}\n")
+	retarget(h, to: long.slice(1, endIndex: 3))
+	_ = churn()
+	print("{h.first()} {h.name}\n")
+	let p = async slowFirst(Holder.make(long, name: "p"), delay: 5)
+	let q = async slowFirst(Holder.make(long.slice(2, endIndex: 3), name: "q"), delay: 1)
+	print("{await p} {await q}\n")
+	return 0
+end 'main'
+
+//> c3 n2
+//> b2 retargeted1
+//> a1a1p c3c3q

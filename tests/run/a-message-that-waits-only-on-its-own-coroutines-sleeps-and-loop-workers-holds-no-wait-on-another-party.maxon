@@ -1,0 +1,61 @@
+// A message waits only on its own family: it awaits a coroutine that awaits one that sleeps, drops a coroutine's promise
+// while it sleeps (a cancel and a wait for it), and joins a parallel loop. None of these is a wait on another party, so the
+// held wait oracle passes each; main, which holds no service, awaits replies.
+typealias Tag = int(0 to 1000)
+
+typealias Tags = Array with Tag
+
+function nap(delay Milliseconds, tag Tag) returns Tag
+	sleep(delay)
+	return tag
+end 'nap'
+
+function relay(delay Milliseconds, tag Tag) returns Tag
+	let inner = async nap(delay, tag: tag)
+	return await inner
+end 'relay'
+
+service Worker
+	var total as Tag
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function napped() returns Tag
+		let one = async relay(5, tag: 3)
+		return await one
+	end 'napped'
+
+	export function dropped() returns Tag
+		let slow = async nap(100, tag: 9)
+		sleep(1)
+		slow.cancel()
+		return 4
+	end 'dropped'
+
+	export function summed(mutates self) returns Tag
+		var xs = Tags.create(0)
+		for i in 0 upto 8 'fill'
+			xs.push(i as Tag)
+		end 'fill'
+		parallel x in xs 'square'
+			if x > 100 then print("never\n")
+		end 'square'
+		self.total = 8
+		return self.total
+	end 'summed'
+end 'Worker'
+
+function main() returns ExitCode
+	let w = spawn Worker.create()
+	let a = try await w.napped() otherwise 0
+	let c = try await w.dropped() otherwise 0
+	let d = try await w.summed() otherwise 0
+	print("{a} {c} {d}\n")
+	w.handle.shutdown()
+	w.wait()
+	return 0
+end 'main'
+
+//> 3 4 8

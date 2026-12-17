@@ -168,6 +168,7 @@ function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = strandOf(vm, t: caller)
 	var thread = Thread.new(callee, behaviour: 0)
 	thread.strand = s
+	thread.hold = holdOfRunning(vm)
 	thread.startN = vm.argN.clone()
 	thread.startR = vm.argR.clone()
 	thread.moved = ir.asyncOwnsMask(x)
@@ -245,6 +246,7 @@ end 'finishThread'
 function waitFor(mutates vm Vm, row Count)
 	registerWaiter(vm, row: row)
 	parkThread(vm)
+	checkWaitHeld(vm, row: row)
 end 'waitFor'
 
 // registerWaiter makes the thread that runs the waiter of a promise, which a finish readies.
@@ -270,6 +272,7 @@ function parkAwait(mutates vm Vm, rows project.CountList)
 		vm.threadAt(vm.cur).awaits = true
 	end 'cancellable'
 	waitHere(vm)
+	checkAwaitHeld(vm, rows: rows)
 end 'parkAwait'
 
 // cancelPromise marks a promise cancelled: its coroutine does not start a function that has not started, and the sleep it is
@@ -374,7 +377,7 @@ end 'giveValue'
 function waitUnlessFinished(mutates vm Vm, row Count) returns bool
 	if vm.promises.finishedAt(row) then return false
 	registerWaiter(vm, row: row)
-	var rows = project.CountList.create(1)
+	var rows = project.CountList.create(1, zeroed: false)
 	rows.push(row)
 	parkAwait(vm, rows: rows)
 	return true
@@ -456,7 +459,7 @@ function entryAsyncAwaitAny(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 			return
 		end 'finished'
 	end 'scan'
-	var rows = project.CountList.create(n)
+	var rows = project.CountList.create(n, zeroed: false)
 	for i in 0 upto n 'register'
 		let p = elementPromise(vm, data: data, i: i)
 		if p != 0 'held'
@@ -494,6 +497,7 @@ function entrySchedQuiesce(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	end 'taken'
 	vm.quiescer = t
 	waitHere(vm)
+	checkHolds(vm)
 end 'entrySchedQuiesce'
 
 // answerQuiescer readies the thread that waits in quiesce with the count of the others still live.
@@ -1535,7 +1539,7 @@ function messageBox(mutates vm Vm, b Count) returns Count throws Halt
 		words = try words + capturedWords(vm, b: b, k: k) otherwise panic("interp: a message past memory")
 	end 'size'
 	let message = vm.h.newBox(words, site: vm.site())
-	try vm.h.cellN.set(vm.h.field(message, i: 0), value: try vm.behaviours.capturesNAt(b).get(messageCapture) otherwise panic("capturesNAt: index out of range")) otherwise panic("Heap.cellN: an index past the end")
+	vm.h.cellWords.set(vm.h.field(message, i: 0), n: try vm.behaviours.capturesNAt(b).get(messageCapture) otherwise panic("capturesNAt: index out of range"), r: 0, lent: false)
 	var at = 1 as Count
 	for k in messageCapture + 1 upto past 'args'
 		let c = vm.h.field(message, i: at)
@@ -1543,8 +1547,7 @@ function messageBox(mutates vm Vm, b Count) returns Count throws Halt
 		if r > 0 'held'
 			try adopt(vm, c: c, o: r as Count, what: "a view's message")
 		end 'held' else 'word'
-			try vm.h.cellN.set(c, value: try vm.behaviours.capturesNAt(b).get(k) otherwise panic("capturesNAt: index out of range")) otherwise panic("Heap.cellN: an index past the end")
-			try vm.h.cellR.set(c, value: r) otherwise panic("Heap.cellR: an index past the end")
+			vm.h.cellWords.set(c, n: try vm.behaviours.capturesNAt(b).get(k) otherwise panic("capturesNAt: index out of range"), r: r, lent: false)
 		end 'word'
 		at = try at + capturedWords(vm, b: b, k: k) otherwise panic("interp: a message past memory")
 	end 'args'
@@ -1585,8 +1588,7 @@ function entryServiceViewClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 	for i in 0 upto cells.count() 'messages'
 		let c = cells.get(i)
 		let message = vm.h.refOf(c)
-		try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
-		try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
+		vm.h.clearCell(c)
 		giveBackArguments(vm, message: message)
 		try free(vm, o: message)
 		vm.h.givePlaceUp(arr, c: c)
@@ -1606,8 +1608,7 @@ function giveBackArguments(mutates vm Vm, message Count)
 				try vm.h.oOwner.set(o, value: 0) otherwise panic("Heap.oOwner: an index past the end")
 			end 'owned'
 		end 'held'
-		try vm.h.cellN.set(c, value: 0) otherwise panic("Heap.cellN: an index past the end")
-		try vm.h.cellR.set(c, value: 0) otherwise panic("Heap.cellR: an index past the end")
+		vm.h.clearCell(c)
 	end 'cells'
 end 'giveBackArguments'
 

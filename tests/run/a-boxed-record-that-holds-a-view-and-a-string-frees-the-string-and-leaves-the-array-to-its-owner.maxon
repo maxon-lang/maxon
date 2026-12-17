@@ -1,0 +1,74 @@
+// A record that holds a view and a String is a box, whose view's words are copied in from the view it is made of: freeing
+// the box frees the String it owns and nothing of the array the view lends, which its owner frees.
+typealias Names = Array with String
+
+type Holder
+	export var v as ArrayView with String
+	export var name as String
+
+	static function make(v ArrayView with String, consumes name String) returns Holder
+		return Holder{v: v, name: name}
+	end 'make'
+end 'Holder'
+
+type Outer
+	export var h as Holder
+
+	static function make(consumes h Holder) returns Outer
+		return Outer{h: h}
+	end 'make'
+end 'Outer'
+
+type Pair
+	export var a as ArrayView with String
+	export var b as ArrayView with String
+
+	static function make(a ArrayView with String, b ArrayView with String) returns Pair
+		return Pair{a: a, b: b}
+	end 'make'
+end 'Pair'
+
+type Deep
+	export var p as Pair
+	export var tag as String
+
+	static function make(consumes p Pair, consumes tag String) returns Deep
+		return Deep{p: p, tag: tag}
+	end 'make'
+end 'Deep'
+
+function pick(c bool, x ArrayView with String, y ArrayView with String) returns Holder
+	if c then return Holder.make(x, name: "x{1}")
+	return Holder.make(y, name: "y{2}")
+end 'pick'
+
+// churn makes and frees strings, so that a string freed by mistake would be reused before the read after it.
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'each'
+		xs.push("churn{i}")
+	end 'each'
+	return xs.count()
+end 'churn'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("long{1}")
+	long.push("long{2}")
+	let o = Outer.make(Holder.make(long, name: "name{2}"))
+	_ = churn()
+	print("{try o.h.v.get(0) otherwise "none"} {o.h.name}\n")
+	let d = Deep.make(Pair.make(long.slice(0, endIndex: 1), b: long.slice(1, endIndex: 2)), tag: "t{4}")
+	print("{try d.p.b.get(0) otherwise "none"} {d.tag}\n")
+	let k = pick(long.count() > 1, x: long.slice(1, endIndex: 2), y: long)
+	print("{try k.v.get(0) otherwise "none"} {k.name}\n")
+	var h = Holder.make(long, name: "a{5}")
+	h.v = long.slice(1, endIndex: 2)
+	print("{try h.v.get(0) otherwise "none"} {h.name}\n")
+	return 0
+end 'main'
+
+//> long1 name2
+//> long2 t4
+//> long2 x1
+//> long2 a5

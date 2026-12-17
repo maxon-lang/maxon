@@ -537,15 +537,18 @@ function takeEdge(mutates vm Vm, f ir.IrFunction, target ir.BlockID, start Count
 	if count > 0 'args'
 		var ns = ir.WordList.create(0)
 		var rs = ir.WordList.create(0)
+		var lents = BoolList.create(0)
 		for i in 0 upto count 'read'
 			let at = vm.regAt(f.argAt(try start + i otherwise panic("interp: an edge argument past the pool")))
 			ns.push(vm.regNAt(at))
 			rs.push(vm.regRAt(at))
+			lents.push(vm.regLentAt(at))
 		end 'read'
 		for i in 0 upto count 'write'
-			let at = vm.regAt(f.blockParam(block, i: i))
-			try vm.regN.set(at, value: try ns.get(i) otherwise panic("ns: index out of range")) otherwise panic("Vm.regN: an index past the end")
-			try vm.regR.set(at, value: try rs.get(i) otherwise panic("rs: index out of range")) otherwise panic("Vm.regR: an index past the end")
+			let n = try ns.get(i) otherwise panic("ns: index out of range")
+			let r = try rs.get(i) otherwise panic("rs: index out of range")
+			let lent = try lents.get(i) otherwise panic("lents: index out of range")
+			vm.setWordsAt(vm.regAt(f.blockParam(block, i: i)), n: n, w: r, lent: lent)
 		end 'write'
 	end 'args'
 	// A borrow held for a call in a block this edge leaves behind, as the call of the branch a copied lazy function does not
@@ -653,23 +656,21 @@ function enterFrame(mutates vm Vm, fn Count, dst ir.Word, err ir.Word) throws Ha
 	let base = vm.stackTop
 	let first = try base + params otherwise panic("interp: a frame past memory")
 	let top = try first + regs otherwise panic("interp: a frame past memory")
-	while vm.regN.count() < top 'grow'
-		vm.regN.push(0)
-		vm.regR.push(0)
-	end 'grow'
+	vm.growRegisters(top)
+	// An argument's word lends nothing in the callee: lowering passes a view as the address of its words, whose places keep
+	// whether they lend.
 	for i in 0 upto params 'params'
 		let at = try base + i otherwise panic("interp: a parameter past memory")
-		try vm.regN.set(at, value: vm.argN.get(i)) otherwise panic("Vm.regN: an index past the end")
-		try vm.regR.set(at, value: try vm.argR.get(i) otherwise panic("Vm.argR: an index past the end")) otherwise panic("Vm.regR: an index past the end")
+		let n = try vm.argN.get(i) otherwise panic("Vm.argN: an index past the end")
+		vm.setWordsAt(at, n: n, w: vm.argRAt(i), lent: false)
 	end 'params'
 	for i in 0 upto regs 'regs'
-		let at = try first + i otherwise panic("interp: a register past memory")
-		try vm.regN.set(at, value: 0) otherwise panic("Vm.regN: an index past the end")
-		try vm.regR.set(at, value: 0) otherwise panic("Vm.regR: an index past the end")
+		vm.setWordsAt(try first + i otherwise panic("interp: a register past memory"), n: 0, w: 0, lent: false)
 	end 'regs'
 	vm.calls = table.successor(vm.calls)
 	let slots = takeSlots(vm, fn: fn)
-	let serial = vm.fr.push(fn, onThread: vm.cur, params: base, regs: first, slots: slots, frameBoxes: vm.prog.fnFrameBoxAt(fn), dst: dst, err: err, call: vm.calls)
+	let hold = holdOfCall(vm, fn: fn)
+	let serial = vm.fr.push(fn, onThread: vm.cur, params: base, regs: first, slots: slots, frameBoxes: vm.prog.fnFrameBoxAt(fn), dst: dst, err: err, call: vm.calls, holdRow: hold)
 	for i in 0 upto vm.prog.fnSlotAt(fn) 'slots'
 		let c = try slots + i otherwise panic("interp: a slot past memory")
 		vm.h.clearCell(c)
@@ -714,7 +715,7 @@ function takeSlots(mutates vm Vm, fn Count) returns Count
 		vm.slotBlocks.push(project.CountList.create(0))
 	end 'functions'
 	if vm.slotBlocks.get(fn).count() > 0 then return vm.slotBlocks.get(fn).pop()
-	let first = vm.h.cellN.count()
+	let first = vm.h.cellWords.count()
 	for _ in 0 upto vm.prog.fnSlotAt(fn) 'cells'
 		_ = vm.h.newCell(0)
 	end 'cells'
@@ -770,14 +771,10 @@ function leaveFrame(mutates vm Vm, n ir.Word, r ir.Word, err ir.Word, errRef ir.
 	vm.top = vm.frames.get(vm.frames.count() - 1)
 	loadTop(vm)
 	if dst >= 0 'gives'
-		let at = try vm.regBase + (dst as Count) otherwise panic("interp: a register past memory")
-		try vm.regN.set(at, value: n) otherwise panic("Vm.regN: an index past the end")
-		try vm.regR.set(at, value: r) otherwise panic("Vm.regR: an index past the end")
+		vm.setWordsAt(try vm.regBase + (dst as Count) otherwise panic("interp: a register past memory"), n: n, w: r, lent: false)
 	end 'gives'
 	if errReg >= 0 'throws'
-		let at = try vm.regBase + (errReg as Count) otherwise panic("interp: a register past memory")
-		try vm.regN.set(at, value: err) otherwise panic("Vm.regN: an index past the end")
-		try vm.regR.set(at, value: errRef) otherwise panic("Vm.regR: an index past the end")
+		vm.setWordsAt(try vm.regBase + (errReg as Count) otherwise panic("interp: a register past memory"), n: err, w: errRef, lent: false)
 	end 'throws'
 end 'leaveFrame'
 

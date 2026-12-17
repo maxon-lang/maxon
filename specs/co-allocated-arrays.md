@@ -1346,3 +1346,103 @@ end 'main'
 ```exitcode
 0
 ```
+
+<!-- test: an-array-made-with-room-past-the-largest-run-ends-out-of-memory -->
+`create(n)` asks for room of 2^64 - 8 bytes: a word holds the size, so no size overflows, but no run of the heap is that long, so the executable ends at once out of memory. **If the run's length wraps past a word, the heap gives a short run and the first write lands outside it.**
+
+```maxon
+// An array made with room for 2^61 - 1 words: the bytes, 2^64 - 8, fit a word, so no size overflows, but they pass the
+// largest run the native heap gives (its pagesFor), so the executable ends at once with `runtime: out of memory`, whatever
+// the machine's memory.
+typealias Counts = Array with Count
+
+function huge(k Count) returns Count
+	return try (1 shl 61) - k otherwise 0
+end 'huge'
+
+function main() returns ExitCode
+	let n = huge(1)
+	var a = Counts.create(n)
+	a.push(1)
+	print("count {a.count()}\n")
+	return 0
+end 'main'
+```
+```stderr
+fatal error: runtime: out of memory
+```
+```exitcode
+2
+```
+
+<!-- test: a-byte-array-made-with-room-past-the-largest-run-ends-out-of-memory -->
+`ByteArray.create(n)` asks for 2^64 - 8 bytes, one for each element: a word holds the size, so no size overflows, but no run of the heap is that long, so the executable ends at once out of memory. **If the run's length wraps past a word, the heap gives a short run and the fill writes outside it.**
+
+```maxon
+// A byte array made with 2^64 - 8 bytes: they fit a word but pass the largest run the native heap gives, so the executable
+// ends at once with `runtime: out of memory`, whatever the machine's memory.
+function huge(k Count) returns Count
+	return u64.max - k
+end 'huge'
+
+function main() returns ExitCode
+	let bytes = ByteArray.create(huge(7))
+	print("count {bytes.count()}\n")
+	return 0
+end 'main'
+```
+```stderr
+fatal error: runtime: out of memory
+```
+```exitcode
+2
+```
+
+<!-- test: a-byte-array-made-with-more-bytes-than-an-address-space-holds-ends-out-of-memory -->
+`ByteArray.create(n)` asks for 2^61 + 1 bytes, which a word holds and no process's address space does: the run is refused by the heap's own bound, so the executable ends out of memory on every target whatever its system answers a request for that many pages. **If the bound is the system's answer alone, a system that reserves address space it cannot back gives the run.**
+
+```maxon
+function huge(k Count) returns Count
+	return try (1 shl 61) + k otherwise 0
+end 'huge'
+
+function main() returns ExitCode
+	let bytes = ByteArray.create(huge(1))
+	print("count {bytes.count()}\n")
+	return 0
+end 'main'
+```
+```stderr
+fatal error: runtime: out of memory
+```
+```exitcode
+2
+```
+
+<!-- test: a-fixed-array-made-with-room-past-the-largest-run-ends-out-of-memory -->
+`create(n)` of a fixed array of words asks for 2^64 - 8 bytes in all: a word holds the size, so no size overflows, but no run of the heap is that long, so the executable ends at once out of memory. **If the run's length wraps past a word, the heap gives a short run and the first write lands outside it.**
+
+```maxon
+// A fixed array made with room for 2^61 - 1 words: the bytes, 2^64 - 8, fit a word but pass the largest run the native
+// heap gives, so the executable ends at once with `runtime: out of memory`, whatever the machine's memory.
+typealias Word = bits(64)
+
+typealias Cells = FixedArray with Word
+
+function huge(k Count) returns Count
+	return try (1 shl 61) - k otherwise 0
+end 'huge'
+
+function main() returns ExitCode
+	var cells = Cells.create(huge(1))
+	try cells.set(0, value: 1) otherwise panic("set")
+	print("first {try cells.get(0) otherwise panic("get")}\n")
+	return 0
+end 'main'
+```
+```stderr
+fatal error: runtime: out of memory
+```
+```exitcode
+2
+```

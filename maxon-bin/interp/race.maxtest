@@ -103,9 +103,13 @@ function lentWriter(mutates p ast.Project) returns ir.IrFunction
 	return w.idle()
 end 'lentWriter'
 
-// lendingMain lends a slot to an async call of writer and writes the slot itself, before the await or after it.
-function lendingMain(mutates p ast.Project, writer ir.IrFunction, beforeAwait bool) returns ir.IrFunction
+// lendingMain lends a slot to an async call of writer and writes the slot itself, before the await or after it. The slot comes
+// after spare others, which puts its cell past the end of the table of objects, as the cell of an array's element is.
+function lendingMain(mutates p ast.Project, writer ir.IrFunction, beforeAwait bool, spare Count) returns ir.IrFunction
 	var b = Fn.main(p)
+	for _ in 0 upto spare 'spare'
+		_ = b.slot(ir.IrKind.kindScalar)
+	end 'spare'
 	let s = b.slot(ir.IrKind.kindScalar)
 	let zero = b.konst(0)
 	b.store(s, v: zero)
@@ -119,19 +123,23 @@ function lendingMain(mutates p ast.Project, writer ir.IrFunction, beforeAwait bo
 end 'lendingMain'
 
 // lentRun is the run, under the oracles, of lendingMain with a lentWriter.
-function lentRun(beforeAwait bool) returns Outcome
+function lentRun(beforeAwait bool, spare Count) returns Outcome
 	var p = ir.irProject()
 	let writer = lentWriter(p)
-	let main = lendingMain(p, writer: writer, beforeAwait: beforeAwait)
+	let main = lendingMain(p, writer: writer, beforeAwait: beforeAwait, spare: spare)
 	return runOracles(p, main: main, others: others1(writer), seed: 0)
 end 'lentRun'
 
 test 'a place lent to an async call and written before the await races'
-	expectOracle("lent", out: lentRun(true), oracle: oracleRace, fragment: "writes slot s0 of main")
+	expectOracle("lent", out: lentRun(true, spare: 0), oracle: oracleRace, fragment: "writes slot s0 of main")
 end 'a place lent to an async call and written before the await races'
 
+test 'a race on a cell past the end of the table of objects is reported'
+	expectOracle("lent", out: lentRun(true, spare: 12), oracle: oracleRace, fragment: "writes slot s12 of main")
+end 'a race on a cell past the end of the table of objects is reported'
+
 test 'a place lent to an async call and written after the await does not race'
-	let out = lentRun(false)
+	let out = lentRun(false, spare: 0)
 	if out.oracleFailures.count() != 0 or out.violations.count() != 0 'raced'
 		panic("{out.oracleFailures.count()} oracle failures, {out.violations.count()} violations")
 	end 'raced'

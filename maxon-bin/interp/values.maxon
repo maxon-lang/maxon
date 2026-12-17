@@ -212,18 +212,16 @@ typealias SharedDatas = Array with SharedData
 type Heap
 	// A cell is a place that holds a value: a frame slot, a word of a box, an element of a primitive. A value is two words: a
 	// scalar is n; a handle of an object is r; and an address, a borrow of a cell that a callee may change, has the cell's
-	// handle negated in r and the version of the structure it was taken in in n.
-	var cellN as ir.WordList
-	var cellR as ir.WordList
+	// handle negated in r and the version of the structure it was taken in in n. A cell lends the object it names rather than
+	// owning it where its word does: a cursor's word that borrows the buffer it walks, which the cell's owner neither frees
+	// nor copies.
+	var cellWords as cells.Words
 	// cellHolder is the object that a cell is a part of, or 0. cellFrame is, for a slot, the frame it belongs to while the frame
 	// runs, and returnedSlot plus the frame's function once it has returned; 0 for any other cell. A frame's slots are a block of
 	// cells that only frames of its function take, one after another.
 	var cellHolder as project.CountList
 	var cellFrame as project.CountList
 	var cellIndex as project.CountList
-	// cellLent is whether a cell lends the object it names rather than owning it: a cursor's word that borrows the buffer
-	// it walks, which the cell's owner neither frees nor copies.
-	var cellLent as BoolList
 	// An object's columns. oData is where its contents are: the first cell of a box, an index into the heap's texts, buffers,
 	// element lists or shared data by its kind.
 	var oKind as project.CountList
@@ -266,7 +264,7 @@ type Heap
 	var sharedBoxes as project.CountList
 
 	static function new() returns Heap
-		var h = Heap{cellN: ir.WordList.create(0), cellR: ir.WordList.create(0), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), cellLent: BoolList.create(0), oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oTrapsCopy: BoolList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
+		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oTrapsCopy: BoolList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
 		// Handle 0 names nothing, so every column starts with a row that is never used.
 		_ = h.newCell(0)
 		h.oKind.push(0)
@@ -291,13 +289,11 @@ type Heap
 	end 'new'
 
 	function newCell(mutates self, holder Count) returns Count
-		let c = cellN.count()
-		cellN.push(0)
-		cellR.push(0)
+		let c = cellWords.count()
+		cellWords.push()
 		cellHolder.push(holder)
 		cellFrame.push(0)
 		cellIndex.push(0)
-		cellLent.push(false)
 		return c
 	end 'newCell'
 
@@ -328,7 +324,7 @@ type Heap
 	// in its words from closureHeaderWords on.
 	function newClosure(mutates self, fn Count, captures Count, consumes owned BoolList, site Count) returns Count
 		let o = self.newObject(kindClosure, site: site)
-		let first = cellN.count()
+		let first = cellWords.count()
 		let words = captureWord(captures)
 		for _ in 0 upto words 'each'
 			_ = self.newCell(o)
@@ -336,14 +332,14 @@ type Heap
 		(try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).cell = first
 		(try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).owned = owned
 		try oSize.set(o, value: words) otherwise panic("oSize: index out of range")
-		try cellN.set(first + closureFnWord, value: try fn as ir.Word otherwise panic("interp: a function past a word")) otherwise panic("cellN: index out of range")
+		cellWords.set(try first + closureFnWord otherwise panic("interp: a word past memory"), n: try fn as ir.Word otherwise panic("interp: a function past a word"), r: 0, lent: false)
 		return o
 	end 'newClosure'
 
 	// newBox makes a record of words, each its own cell.
 	function newBox(mutates self, words Count, site Count) returns Count
 		let o = self.newObject(kindBox, site: site)
-		try oData.set(o, value: cellN.count()) otherwise panic("oData: index out of range")
+		try oData.set(o, value: cellWords.count()) otherwise panic("oData: index out of range")
 		try oSize.set(o, value: words) otherwise panic("oSize: index out of range")
 		for _ in 0 upto words 'each'
 			_ = self.newCell(o)
@@ -400,9 +396,7 @@ type Heap
 
 	// clearCell empties the place c: it holds nothing and lends nothing.
 	function clearCell(mutates self, c Count)
-		try cellN.set(c, value: 0) otherwise panic("cellN: index out of range")
-		try cellR.set(c, value: 0) otherwise panic("cellR: index out of range")
-		try cellLent.set(c, value: false) otherwise panic("cellLent: index out of range")
+		cellWords.set(c, n: 0, r: 0, lent: false)
 	end 'clearCell'
 
 	// freeElementPlaces takes the places of the elements of the array a, which was freed and has given up what they held, for the
@@ -444,7 +438,7 @@ type Heap
 	end 'field'
 
 	function refOf(c Count) returns Count
-		let r = try cellR.get(c) otherwise panic("cellR: index out of range")
+		let r = cellWords.rAt(c)
 		if r > 0 then return r as Count
 		return 0
 	end 'refOf'
@@ -533,18 +527,6 @@ type Heap
 	function cellIndexAt(at Count) returns borrowed Count
 		return try cellIndex.get(at) otherwise panic("Heap.cellIndex: an index past the end")
 	end 'cellIndexAt'
-
-	function cellLentAt(at Count) returns borrowed bool
-		return try cellLent.get(at) otherwise panic("Heap.cellLent: an index past the end")
-	end 'cellLentAt'
-
-	function cellNAt(at Count) returns borrowed ir.Word
-		return try cellN.get(at) otherwise panic("Heap.cellN: an index past the end")
-	end 'cellNAt'
-
-	function cellRAt(at Count) returns borrowed ir.Word
-		return try cellR.get(at) otherwise panic("Heap.cellR: an index past the end")
-	end 'cellRAt'
 
 	function elementAt(at Count) returns borrowed project.CountList
 		return try elements.get(at) otherwise panic("Heap.elements: an index past the end")

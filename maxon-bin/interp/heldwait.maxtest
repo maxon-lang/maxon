@@ -1,0 +1,429 @@
+// The held wait oracle fails a thread of a family that holds a service as it parks on another party, by each edge of the
+// wait-for chain, and names the chain; on IR, since a program that waits so is one the checker refuses.
+
+// answerAfter is how long a message that gives a reply sleeps first, past main's sleep, so that a run's waits are all made
+// while it holds its service.
+let answerAfter = 1000 as ir.Word
+
+// giver is a message whose behaviour captures a reply cell, sleeps, and gives the reply 0.
+function giver(mutates p ast.Project, name String) returns ir.IrFunction
+	var b = message(p, name: name, convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let reply = b.param(1, kind: ir.IrKind.kindManaged)
+	b.sleep(answerAfter)
+	let zero = b.konst(0)
+	_ = b.runtime(ir.Rt.rtReplyGive, kind: ir.IrKind.kindScalar, args: regs3(reply, b: zero, c: zero))
+	return b.idle()
+end 'giver'
+
+// asks sends body to the service of handle with a new reply cell, as a send whose reply is kept does, and gives the cell.
+function asks(mutates b Fn, body ir.IrFunction, handle ir.Reg) returns ir.Reg
+	let reply = b.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	b.send(body.clone(), handle: handle, captures: ir.regs1(reply))
+	return reply
+end 'asks'
+
+// asker is a message of a service that is given the handle of another, as a scalar.
+function asker(mutates p ast.Project, name String) returns Fn
+	return message(p, name: name, convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+end 'asker'
+
+// heldRuns runs a main that sends the message ask, given the handle of a second service, to a first, and sleeps past the
+// waits it makes, under each seed of the test, and gives the outcomes.
+function heldRuns(mutates p ast.Project, ask ir.IrFunction, others ir.IrFunctionList) returns OutcomeList
+	return behaviourRuns(p, body: ask, sent: true, others: others)
+end 'heldRuns'
+
+// behaviourRuns is heldRuns of a behaviour body that is sent as a message, or else queued as a factory's is, with no place
+// taken in the mailbox.
+function behaviourRuns(mutates p ast.Project, body ir.IrFunction, sent bool, others ir.IrFunctionList) returns OutcomeList
+	var outs = OutcomeList.create(0)
+	for seed in 0 upto seedsToTry 'seeds'
+		var b = Fn.main(p)
+		let s = b.service(1)
+		let t = b.service(1)
+		if sent 'message'
+			b.send(body.clone(), handle: s, captures: ir.regs1(t))
+		end 'message' else 'factory'
+			let record = b.record(s)
+			b.schedule(body.clone(), record: record, captures: ir.regs1(t))
+		end 'factory'
+		b.sleep(1)
+		outs.push(runOracles(p, main: b.idle(), others: others, seed: seedOfTest(seed)))
+	end 'seeds'
+	return outs
+end 'behaviourRuns'
+
+typealias OutcomeList = Array with Outcome
+
+// expectHeldWait holds each run to a failure of the held wait oracle whose report has every fragment.
+function expectHeldWait(label String, outs OutcomeList, fragments ast.StringList)
+	for seed in 0 upto outs.count() 'seeds'
+		if not heldWaitSays(outs.get(seed), fragments: fragments) 'missed'
+			panic("{label}, seed {seed}: no held wait names the chain the test wants; the oracles found {outs.get(seed).oracleFailures.count()}: {failuresText(outs.get(seed))}")
+		end 'missed'
+	end 'seeds'
+end 'expectHeldWait'
+
+function heldWaitSays(out Outcome, fragments ast.StringList) returns bool
+	for failure in out.oracleFailures 'failures'
+		if not table.contains(failure, fragment: "the {oracleHeldWait} oracle failed: ") then continue 'failures'
+		var all = true
+		for fragment in fragments 'fragments'
+			if not table.contains(failure, fragment: fragment) then all = false
+		end 'fragments'
+		if all then return true
+	end 'failures'
+	return false
+end 'heldWaitSays'
+
+function failuresText(out Outcome) returns String
+	var text = ""
+	for failure in out.oracleFailures 'failures'
+		text = "{text}\n{failure}"
+	end 'failures'
+	return text
+end 'failuresText'
+
+function functions3(a ir.IrFunction, b ir.IrFunction, c ir.IrFunction) returns ir.IrFunctionList
+	var out = twoFunctions(a, b: b)
+	out.push(c.clone())
+	return out
+end 'functions3'
+
+// A message that awaits a reply of another service holds its own while it waits.
+test 'a message that awaits a reply fails held wait'
+	var p = ir.irProject()
+	let get = giver(p, name: "tGet")
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	awaitsReply(ask, get: get, handle: t)
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: twoFunctions(askFn, b: get))
+	expectHeldWait("reply", outs: outs, fragments: says("behaviour #0 of service#", b: "waits on another party while it holds its service: behaviour #0 of service#", c: " in sAsk awaits a reply of behaviour #1 of service#", d: ""))
+end 'a message that awaits a reply fails held wait'
+
+// Two messages that await each other's reply name the cycle: tGet, on its service, awaits sBack, queued behind sAsk, which
+// awaits tGet.
+test 'two messages that await each other name the cycle'
+	var p = ir.irProject()
+	let back = giver(p, name: "sBack")
+	var getConvs = convs2(ast.Convention.convMutates, b: ast.Convention.convLet)
+	getConvs.push(ast.Convention.convLet)
+	var get = message(p, name: "tGet", convs: getConvs)
+	let s = get.param(1, kind: ir.IrKind.kindScalar)
+	let inner = asks(get, body: back, handle: s)
+	awaitPromise(get, promise: inner)
+	let getFn = get.idle()
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	let own = ask.runtime(ir.Rt.rtServiceSelfHandle, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	let reply = ask.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	ask.send(getFn.clone(), handle: t, captures: ir.regs2(own, b: reply))
+	awaitPromise(ask, promise: reply)
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: getFn, c: back))
+	expectHeldWait("cycle", outs: outs, fragments: says(" in tGet awaits a reply of behaviour #2 of service#", b: ", which behaviour #0 holds; behaviour #0 of service#", c: " in sAsk awaits a reply of behaviour #1 of service#", d: " (a cycle)"))
+end 'two messages that await each other name the cycle'
+
+// replyAwaiter is a function, given a handle, that asks the message get of its service and awaits the reply, yielding
+// between the two where yields says so.
+function replyAwaiter(mutates p ast.Project, name String, get ir.IrFunction, yields bool) returns ir.IrFunction
+	var b = Fn.new(p, name: name, convs: convs1(ast.Convention.convLet))
+	let t = b.param(0, kind: ir.IrKind.kindScalar)
+	let reply = asks(b, body: get, handle: t)
+	if yields then _ = b.runtime(ir.Rt.rtYield, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	awaitPromise(b, promise: reply)
+	return b.idle()
+end 'replyAwaiter'
+
+// A coroutine of a message is of its family: its park on a reply is the message's, and the chain names the await of the
+// coroutine.
+test 'a message that awaits a coroutine that awaits a reply fails held wait'
+	var p = ir.irProject()
+	let get = giver(p, name: "tGet")
+	let co = replyAwaiter(p, name: "co", get: get, yields: false)
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	let promise = startAsync(ask, target: co.decl, args: ir.regs1(t))
+	awaitPromise(ask, promise: promise)
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: get, c: co))
+	expectHeldWait("coroutine", outs: outs, fragments: says(" in sAsk awaits co (coroutine) in co; co (coroutine) in co awaits a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+end 'a message that awaits a coroutine that awaits a reply fails held wait'
+
+// An awaitAny waits on each promise of its array: one edge for each, here two replies of one service, the second queued
+// behind the first.
+test 'a message whose awaitAny holds a reply fails held wait with an edge for each promise'
+	var p = ir.irProject()
+	let first = giver(p, name: "tFirst")
+	let second = giver(p, name: "tSecond")
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	let a = asks(ask, body: first, handle: t)
+	let b = asks(ask, body: second, handle: t)
+	let promises = ask.newArray()
+	ask.insertFront(promises, v: b)
+	ask.insertFront(promises, v: a)
+	_ = ask.runtime(ir.Rt.rtAsyncAwaitAny, kind: ir.IrKind.kindScalar, args: ir.regs1(promises))
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: first, c: second))
+	expectHeldWait("awaitAny", outs: outs, fragments: says(" in sAsk awaits any of a reply of behaviour #1 of service#", b: ", a reply of behaviour #2 of service#", c: "", d: ""))
+end 'a message whose awaitAny holds a reply fails held wait with an edge for each promise'
+
+// The drop of a promise waits for it after its cancel: a message that drops the promise of its coroutine waits for the
+// coroutine, which the cancel does not take off a reply it awaits. The coroutine yields between its send and its await, so
+// that the message drops it first.
+test 'a message whose drop waits for a coroutine that awaits a reply fails held wait'
+	var p = ir.irProject()
+	let get = giver(p, name: "tGet")
+	let co = replyAwaiter(p, name: "co", get: get, yields: true)
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	let promise = startAsync(ask, target: co.decl, args: ir.regs1(t))
+	_ = ask.runtime(ir.Rt.rtYield, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	ask.drop(promise)
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: get, c: co))
+	expectHeldWait("drop", outs: outs, fragments: says(" in sAsk drops and waits for co (coroutine) in co; co (coroutine) in co awaits a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+end 'a message whose drop waits for a coroutine that awaits a reply fails held wait'
+
+// The drop of a reply that has not come waits for it, a wait on its service as an await of it is.
+test 'a message whose drop waits for a reply fails held wait'
+	var p = ir.irProject()
+	let get = giver(p, name: "tGet")
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	let reply = asks(ask, body: get, handle: t)
+	ask.drop(reply)
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: twoFunctions(askFn, b: get))
+	expectHeldWait("dropped reply", outs: outs, fragments: says(" in sAsk drops and waits for a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+end 'a message whose drop waits for a reply fails held wait'
+
+// A watch of another service's stop is a wait on that service.
+test 'a message that awaits the stop of a service fails held wait'
+	var p = ir.irProject()
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	waitForEnd(ask, handle: t)
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: others1(askFn))
+	expectHeldWait("stop", outs: outs, fragments: says(" in sAsk awaits the stop of service#", b: "", c: "", d: ""))
+end 'a message that awaits the stop of a service fails held wait'
+
+// The three doors the checker missed, an iterator's current(), interpolation's toString and `==`'s equals, are calls in the
+// IR their programs lower to: a message that reaches a wait through each is failed, with the door in the chain.
+test 'a message that reaches a reply through a door the checker missed fails held wait'
+	for door in ["Cursor.current", "Probe.toString", "Probe.equals"] 'doors'
+		var p = ir.irProject()
+		let get = giver(p, name: "tGet")
+		let doorFn = replyAwaiter(p, name: door, get: get, yields: false)
+		var ask = asker(p, name: "sAsk")
+		let t = ask.param(1, kind: ir.IrKind.kindScalar)
+		ask.call(doorFn.decl, args: ir.regs1(t))
+		let askFn = ask.idle()
+		let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: get, c: doorFn))
+		expectHeldWait(door, outs: outs, fragments: says(" in sAsk > {door} awaits a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+	end 'doors'
+end 'a message that reaches a reply through a door the checker missed fails held wait'
+
+// A factory runs as a behaviour of its service, which it holds as a message does.
+test 'a factory that awaits a reply fails held wait'
+	var p = ir.irProject()
+	let get = giver(p, name: "tGet")
+	var create = Fn.new(p, name: "sCreate", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let state = create.param(0, kind: ir.IrKind.kindScalar)
+	_ = create.runtime(ir.Rt.rtServiceBehaviourStart, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
+	let t = create.param(1, kind: ir.IrKind.kindScalar)
+	awaitsReply(create, get: get, handle: t)
+	let createFn = create.idle()
+	let outs = behaviourRuns(p, body: createFn, sent: false, others: twoFunctions(createFn, b: get))
+	expectHeldWait("factory", outs: outs, fragments: says(" in sCreate awaits a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+end 'a factory that awaits a reply fails held wait'
+
+// factoryOf is the function name of a new type service declared `service`, static, that returns the type and takes Counts
+// by convs: a factory of the service.
+function factoryOf(mutates p ast.Project, service String, name String, convs ir.ConvList) returns Fn
+	var state = ast.TypeEntry.make(ast.TypeKind.record, name: service.clone())
+	state.isService = true
+	let ty = ast.makeType(p, module: 0 as diag.ModuleID, e: state)
+	var entry = ir.interpEntry(p, name: name, convs: convs)
+	entry.isStatic = true
+	entry.ownerTy = ty
+	entry.retTy = ty
+	let decl = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+	return Fn.of(p, decl: decl)
+end 'factoryOf'
+
+// FactoryEnd is how the factory of throwingFactory ends: it awaits a reply of the service it is given first, or it only
+// returns, or it throws.
+enum FactoryEnd
+	awaits
+	returns
+	throws
+end 'FactoryEnd'
+
+// throwingFactory is the factory W.create of a factory that throws, which the spawn calls where it is rather than queue it
+// as a behaviour of W, given the handle of another service, whose message get it sends where it awaits the reply.
+function throwingFactory(mutates p ast.Project, get ir.IrFunction, ends FactoryEnd) returns ir.IrFunction
+	var create = factoryOf(p, service: "W", name: "create", convs: convs1(ast.Convention.convLet))
+	let t = create.param(0, kind: ir.IrKind.kindScalar)
+	match ends 'ends'
+		awaits then awaitsReply(create, get: get, handle: t)
+		returns then return create.idle()
+		throws then return throwsOne(create)
+	end 'ends'
+	return create.idle()
+end 'throwingFactory'
+
+// awaitsReply sends get to the service of handle and awaits its reply.
+function awaitsReply(mutates b Fn, get ir.IrFunction, handle ir.Reg)
+	let reply = asks(b, body: get, handle: handle)
+	awaitPromise(b, promise: reply)
+end 'awaitsReply'
+
+// throwsOne ends the function with a throw of the error 1.
+function throwsOne(mutates b Fn) returns ir.IrFunction
+	let failed = b.konst(1)
+	b.b.terminate(b.cur, t: ir.newThrow(failed))
+	return b.b.finish()
+end 'throwsOne'
+
+// spawnsHere is a spawn of a factory that throws as the lowering writes it: a call of the factory create given the handle t,
+// then the new service, which a one-shot adopts and shuts down at once.
+function spawnsHere(mutates b Fn, create ir.IrFunction, t ir.Reg, oneShot bool)
+	b.call(create.decl, args: ir.regs1(t))
+	let w = b.service(1)
+	if oneShot 'oneShot'
+		_ = b.runtime(ir.Rt.rtServiceAdopt, kind: ir.IrKind.kindScalar, args: ir.regs1(w))
+		_ = b.runtime(ir.Rt.rtServiceShutdown, kind: ir.IrKind.kindScalar, args: ir.regs1(w))
+	end 'oneShot'
+end 'spawnsHere'
+
+// spawnRuns runs a main that spawns the factory create given the handle of a service whose message is get, then awaits a
+// reply of get itself where awaitsAfter says so, under each seed of the test, and gives the outcomes.
+function spawnRuns(mutates p ast.Project, create ir.IrFunction, get ir.IrFunction, oneShot bool, awaitsAfter bool) returns OutcomeList
+	var outs = OutcomeList.create(0)
+	for seed in 0 upto seedsToTry 'seeds'
+		var b = Fn.main(p)
+		let t = b.service(1)
+		spawnsHere(b, create: create, t: t, oneShot: oneShot)
+		if awaitsAfter then awaitsReply(b, get: get, handle: t)
+		b.sleep(1)
+		outs.push(runOracles(p, main: b.idle(), others: twoFunctions(create, b: get), seed: seedOfTest(seed)))
+	end 'seeds'
+	return outs
+end 'spawnRuns'
+
+// A factory that throws runs where the spawn is, in main's thread here, and holds its service there as on the service.
+test 'a factory that throws and awaits a reply fails held wait'
+	for oneShot in [false, true] 'forms'
+		var p = ir.irProject()
+		let get = giver(p, name: "tGet")
+		let create = throwingFactory(p, get: get, ends: FactoryEnd.awaits)
+		let outs = spawnRuns(p, create: create, get: get, oneShot: oneShot, awaitsAfter: false)
+		expectHeldWait("factory that throws, one-shot {oneShot}", outs: outs, fragments: says("the factory W.create waits on another party while it holds its service: ", b: " in main > W.create awaits a reply of behaviour #0 of service#", c: "", d: ""))
+	end 'forms'
+end 'a factory that throws and awaits a reply fails held wait'
+
+// Spawned from a message, the factory that throws holds its own service as well as the message's, and the oracle names it.
+test 'a factory that throws spawned from a message and awaits a reply fails held wait naming the factory'
+	var p = ir.irProject()
+	let get = giver(p, name: "tGet")
+	let create = throwingFactory(p, get: get, ends: FactoryEnd.awaits)
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	spawnsHere(ask, create: create, t: t, oneShot: false)
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: create, c: get))
+	expectHeldWait("factory in a message", outs: outs, fragments: says("the factory W.create, in behaviour #0 of service#", b: ", waits on another party while it holds its service: behaviour #0 of service#", c: " in sAsk > W.create awaits a reply of behaviour #1 of service#", d: ""))
+end 'a factory that throws spawned from a message and awaits a reply fails held wait naming the factory'
+
+// What the factory held ends with its frame, whether it returned or threw: main then awaits a reply holding nothing.
+test 'a factory that throws and awaits nothing passes held wait'
+	for ends in [FactoryEnd.returns, FactoryEnd.throws] 'ends'
+		var p = ir.irProject()
+		let get = giver(p, name: "tGet")
+		let create = throwingFactory(p, get: get, ends: ends)
+		let outs = spawnRuns(p, create: create, get: get, oneShot: false, awaitsAfter: true)
+		for seed in 0 upto outs.count() 'seeds'
+			if outs.get(seed).oracleFailures.count() != 0 then panic("seed {seed}: {failuresText(outs.get(seed))}")
+		end 'seeds'
+	end 'ends'
+end 'a factory that throws and awaits nothing passes held wait'
+
+// quiescer is a function that parks in Scheduler.quiesce.
+function quiescer(mutates p ast.Project, name String) returns ir.IrFunction
+	var b = Fn.new(p, name: name, convs: ir.convs0())
+	_ = b.runtime(ir.Rt.rtSchedQuiesce, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	return b.idle()
+end 'quiescer'
+
+let quiesceClause = " waits in quiesce for every other green thread to idle"
+
+// Scheduler.quiesce waits for every other green thread to idle, which the behaviours queued on the service of the thread that
+// waits, and the threads that await its replies, are not while it holds the service.
+test 'a message that quiesces fails held wait'
+	var p = ir.irProject()
+	var ask = asker(p, name: "sAsk")
+	_ = ask.runtime(ir.Rt.rtSchedQuiesce, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: others1(askFn))
+	expectHeldWait("quiesce", outs: outs, fragments: says("behaviour #0 of service#", b: "waits on another party while it holds its service: behaviour #0 of service#", c: " in sAsk{quiesceClause}", d: ""))
+end 'a message that quiesces fails held wait'
+
+test 'a factory that quiesces fails held wait'
+	var p = ir.irProject()
+	var create = Fn.new(p, name: "sCreate", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let state = create.param(0, kind: ir.IrKind.kindScalar)
+	_ = create.runtime(ir.Rt.rtServiceBehaviourStart, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
+	_ = create.runtime(ir.Rt.rtSchedQuiesce, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	let createFn = create.idle()
+	let outs = behaviourRuns(p, body: createFn, sent: false, others: others1(createFn))
+	expectHeldWait("factory quiesce", outs: outs, fragments: says(" in sCreate{quiesceClause}", b: "", c: "", d: ""))
+end 'a factory that quiesces fails held wait'
+
+// A coroutine of a message is of its family: its park in quiesce is the message's, found at the coroutine's own park.
+test 'a message whose coroutine quiesces fails held wait'
+	var p = ir.irProject()
+	let co = quiescer(p, name: "co")
+	var ask = asker(p, name: "sAsk")
+	let promise = startAsync(ask, target: co.decl, args: ir.RegList.create(0))
+	awaitPromise(ask, promise: promise)
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: twoFunctions(askFn, b: co))
+	expectHeldWait("coroutine quiesce", outs: outs, fragments: says(" in sAsk awaits co (coroutine) in co; co (coroutine) in co{quiesceClause}", b: "", c: "", d: ""))
+end 'a message whose coroutine quiesces fails held wait'
+
+// The doors the checker missed lead to a quiesce as they lead to a reply.
+test 'a message that reaches a quiesce through a door the checker missed fails held wait'
+	for door in ["Cursor.current", "Probe.toString", "Probe.equals"] 'doors'
+		var p = ir.irProject()
+		let doorFn = quiescer(p, name: door)
+		var ask = asker(p, name: "sAsk")
+		ask.call(doorFn.decl, args: ir.RegList.create(0))
+		let askFn = ask.idle()
+		let outs = heldRuns(p, ask: askFn, others: twoFunctions(askFn, b: doorFn))
+		expectHeldWait(door, outs: outs, fragments: says(" in sAsk > {door}{quiesceClause}", b: "", c: "", d: ""))
+	end 'doors'
+end 'a message that reaches a quiesce through a door the checker missed fails held wait'
+
+// What holds no service may wait on another: a message's coroutine that only sleeps, and main, which awaits a reply.
+test 'a message that awaits a coroutine that waits on no other party passes held wait'
+	var p = ir.irProject()
+	let get = giver(p, name: "tGet")
+	let co = sleeper(p, name: "co", convs: ir.convs0(), before: "", ms: 5, after: "co;")
+	var ask = asker(p, name: "sAsk")
+	let promise = startAsync(ask, target: co.decl, args: ir.RegList.create(0))
+	awaitPromise(ask, promise: promise)
+	let askFn = ask.idle()
+	for seed in 0 upto seedsToTry 'seeds'
+		var b = Fn.main(p)
+		let s = b.service(1)
+		let t = b.service(1)
+		b.send(askFn.clone(), handle: s, captures: ir.regs1(t))
+		awaitsReply(b, get: get, handle: t)
+		let out = runOracles(p, main: b.idle(), others: functions3(askFn, b: get, c: co), seed: seedOfTest(seed))
+		if out.oracleFailures.count() != 0 then panic("seed {seed}: {failuresText(out)}")
+	end 'seeds'
+end 'a message that awaits a coroutine that waits on no other party passes held wait'

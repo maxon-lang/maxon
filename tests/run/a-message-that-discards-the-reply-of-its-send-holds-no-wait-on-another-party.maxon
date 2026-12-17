@@ -1,0 +1,47 @@
+// A message of Front sends Calc a request whose reply it discards: it keeps no reply, so it does not wait on Calc, and the
+// held wait oracle passes it.
+service Calc
+	var n as Count
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function bump(mutates self) returns Count
+		self.n = try self.n + 1 otherwise 0
+		return self.n
+	end 'bump'
+
+	export function total() returns Count
+		return self.n
+	end 'total'
+end 'Calc'
+
+service Front
+	var calc as Calc.handle
+
+	static function create(consumes calc Calc.handle) returns Self
+		return Self{calc: calc}
+	end 'create'
+
+	export function poke() returns Count
+		_ = try self.calc.bump() otherwise return 0
+		_ = try self.calc.bump() otherwise return 0
+		return 2
+	end 'poke'
+end 'Front'
+
+function main() returns ExitCode
+	let calc = spawn Calc.create()
+	let front = spawn Front.create(calc.handle)
+	let sent = try await front.poke() otherwise 0
+	front.handle.shutdown()
+	front.wait()
+	let total = try await calc.total() otherwise 0
+	print("{sent} {total}\n")
+	calc.handle.shutdown()
+	calc.wait()
+	return 0
+end 'main'
+
+//> 2 2

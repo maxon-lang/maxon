@@ -9,13 +9,13 @@ category: concurrency
 
 ## Documentation
 
-`Scheduler.quiesce()` parks the caller until every other green thread is idle, and `CownTorture.violations` spawns green threads that acquire cowns and joins them. Both wait on other parties, so a function that calls either waits, and a message or spawn factory that reaches one is refused (E3221): the caller's own service is pending while it parks, so the wait could not end. Inside a `modify` block, a one-call open or an `acquire` block they are refused (E3205), directly or through a callee. `main` and a plain coroutine hold nothing and may call them.
+`Scheduler.quiesce()` parks the caller until every other green thread is idle, and `CownTorture.violations` spawns green threads that acquire cowns and joins them. Both wait on other parties, so a function that calls either waits, and a message or spawn factory that reaches one is refused (E3221): while it parks, the behaviours queued on its own service, and every thread awaiting a reply from it, cannot run, so the quiet it is answered with is one its own hold creates, and the count it returns counts them as live. Inside a `modify` block, a one-call open or an `acquire` block they are refused (E3205), directly or through a callee. `main` and a plain coroutine hold nothing and may call them.
 
 ## Tests
 
 <!-- test: runtime-park-waits.error.a-message-that-quiesces-is-refused -->
 <!-- positions: moved -->
-`settle` runs in `Settler`'s own message, so the scheduler could never go idle while it parks.
+`settle` runs in `Settler`'s own message, so the behaviours queued on `Settler` cannot run while it parks, and the quiet it is answered with is one its own hold creates.
 
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -363,4 +363,264 @@ end 'main'
 ```
 ```exitcode
 0
+```
+
+<!-- test: runtime-park-waits.error.a-message-that-awaits-a-reply-through-interpolation-is-refused -->
+`ask` interpolates a `Probe`, whose `toString` awaits a reply of `Store` while `Asker` is held.
+
+```maxon
+// A message of Asker interpolates a Probe, whose toString awaits a reply of Store: a wait on another party while Asker is
+// held, reached through interpolation.
+export typealias Amount = int(0 to 1000000)
+
+service Store
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 7}
+	end 'create'
+
+	export function get() returns Amount
+		return self.n
+	end 'get'
+end 'Store'
+
+type Probe
+	var store as Store.handle
+
+	static function make(consumes store Store.handle) returns Self
+		return Self{store: store}
+	end 'make'
+
+	function toString() returns String
+		let v = try await self.store.get() otherwise 0
+		return "probe {v}"
+	end 'toString'
+end 'Probe'
+
+service Asker
+	var store as Store.handle
+
+	static function create(consumes store Store.handle) returns Self
+		return Self{store: store}
+	end 'create'
+
+	export function ask() returns Amount
+		let p = Probe.make(self.store.clone())
+		let text = "{p}"
+		return try text.count() as Amount otherwise 0
+	end 'ask'
+end 'Asker'
+
+function main() returns ExitCode
+	let store = spawn Store.create()
+	let asker = spawn Asker.create(store.handle)
+	print("{try await asker.ask() otherwise 0}\n")
+	asker.handle.shutdown()
+	asker.wait()
+	store.handle.shutdown()
+	store.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3221: <fragment>:37:2: the message 'ask' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+```
+
+<!-- test: runtime-park-waits.error.a-coroutine-of-a-message-that-awaits-a-reply-through-interpolation-is-refused -->
+`ask` starts and awaits `measure`, whose interpolation of a `Probe` awaits a reply of `Store`: the coroutine's wait is its message's, while `Asker` is held.
+
+```maxon
+// A message of Asker starts a coroutine that interpolates a Probe, whose toString awaits a reply of Store, and awaits the
+// coroutine: the coroutine's park is the message's family's, while Asker is held.
+export typealias Amount = int(0 to 1000000)
+
+service Store
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 7}
+	end 'create'
+
+	export function get() returns Amount
+		return self.n
+	end 'get'
+end 'Store'
+
+type Probe
+	var store as Store.handle
+
+	static function make(consumes store Store.handle) returns Self
+		return Self{store: store}
+	end 'make'
+
+	function toString() returns String
+		let v = try await self.store.get() otherwise 0
+		return "probe {v}"
+	end 'toString'
+end 'Probe'
+
+function measure(consumes p Probe) returns Amount
+	let text = "{p}"
+	return try text.count() as Amount otherwise 0
+end 'measure'
+
+service Asker
+	var store as Store.handle
+
+	static function create(consumes store Store.handle) returns Self
+		return Self{store: store}
+	end 'create'
+
+	export function ask() returns Amount
+		let pending = async measure(Probe.make(self.store.clone()))
+		return await pending
+	end 'ask'
+end 'Asker'
+
+function main() returns ExitCode
+	let store = spawn Store.create()
+	let asker = spawn Asker.create(store.handle)
+	print("{try await asker.ask() otherwise 0}\n")
+	asker.handle.shutdown()
+	asker.wait()
+	store.handle.shutdown()
+	store.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3221: <fragment>:42:2: the message 'ask' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+```
+
+<!-- test: runtime-park-waits.error.a-finish-that-awaits-a-reply-through-interpolation-is-refused -->
+`finish` holds `Asker` while it runs, and its interpolation of a `Probe` awaits a reply of `Store`.
+
+```maxon
+// Asker's finish interpolates a Probe, whose toString awaits a reply of Store: a finish holds its service while it runs, so
+// this is a wait on another party while Asker is held.
+export typealias Amount = int(0 to 1000000)
+
+service Store
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 7}
+	end 'create'
+
+	export function get() returns Amount
+		return self.n
+	end 'get'
+end 'Store'
+
+type Probe
+	var store as Store.handle
+
+	static function make(consumes store Store.handle) returns Self
+		return Self{store: store}
+	end 'make'
+
+	function toString() returns String
+		let v = try await self.store.get() otherwise 0
+		return "probe {v}"
+	end 'toString'
+end 'Probe'
+
+service Asker implements Ends
+	var store as Store.handle
+
+	static function create(consumes store Store.handle) returns Self
+		return Self{store: store}
+	end 'create'
+
+	export function ping() returns Amount
+		return 1
+	end 'ping'
+
+	function finish(consumes self)
+		let p = Probe.make(self.store.clone())
+		print("{p}\n")
+	end 'finish'
+end 'Asker'
+
+function main() returns ExitCode
+	let store = spawn Store.create()
+	let asker = spawn Asker.create(store.handle)
+	print("{try await asker.ping() otherwise 0}\n")
+	asker.handle.shutdown()
+	asker.wait()
+	store.handle.shutdown()
+	store.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3221: <fragment>:41:2: the finish 'finish' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+```
+
+<!-- test: runtime-park-waits.error.a-factory-that-throws-and-awaits-a-reply-through-interpolation-is-refused -->
+A factory that throws runs where the spawn is, in `main` here, and holds `Asker`'s service while it runs: its interpolation of a `Probe` awaits a reply of `Store`.
+
+```maxon
+// A factory that throws runs where the spawn is: Asker's factory interpolates a Probe, whose toString awaits a reply of
+// Store. The factory holds Asker's service while it runs, wherever it runs.
+export typealias Amount = int(0 to 1000000)
+
+enum Refused implements Error
+	never
+end 'Refused'
+
+service Store
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 7}
+	end 'create'
+
+	export function get() returns Amount
+		return self.n
+	end 'get'
+end 'Store'
+
+type Probe
+	var store as Store.handle
+
+	static function make(consumes store Store.handle) returns Self
+		return Self{store: store}
+	end 'make'
+
+	function toString() returns String
+		let v = try await self.store.get() otherwise 0
+		return "probe {v}"
+	end 'toString'
+end 'Probe'
+
+service Asker
+	var seen as Amount
+
+	static function create(store Store.handle) returns Self throws Refused
+		let p = Probe.make(store.clone())
+		let text = "{p}"
+		if text.count() == 0 then throw Refused.never
+		return Self{seen: try text.count() as Amount otherwise 0}
+	end 'create'
+
+	export function shown() returns Amount
+		return self.seen
+	end 'shown'
+end 'Asker'
+
+function main() returns ExitCode
+	let store = spawn Store.create()
+	let asker = try spawn Asker.create(store.handle) otherwise panic("refused")
+	print("{try await asker.shown() otherwise 0}\n")
+	asker.handle.shutdown()
+	asker.wait()
+	store.handle.shutdown()
+	store.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3221: <fragment>:37:2: the factory 'create' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```

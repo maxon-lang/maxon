@@ -1,0 +1,77 @@
+// A record that holds a view goes through each door a value takes: a coroutine given one, a
+// tuple, a record returned from a function that made its view of its parameter, a loop that reassigns the view, a record
+// nested in a box with a String. Freeing each frees nothing of the array the view lends, which its owner
+// frees.
+typealias Names = Array with String
+
+type Holder
+	export var v as ArrayView with String
+	export var name as String
+
+	static function make(v ArrayView with String, consumes name String) returns Holder
+		return Holder{v: v, name: name}
+	end 'make'
+
+	function first() returns String
+		return (try self.v.get(0) otherwise "none").clone()
+	end 'first'
+end 'Holder'
+
+type Box
+	export var inner as Holder
+	export var tag as String
+
+	static function make(consumes inner Holder, consumes tag String) returns Box
+		return Box{inner: inner, tag: tag}
+	end 'make'
+end 'Box'
+
+function tail(of ArrayView with String) returns Holder
+	return Holder.make(try of.slice(1, endIndex: of.count()) otherwise of, name: "tail{1}")
+end 'tail'
+
+function firstOf(h Holder) returns String
+	return h.first()
+end 'firstOf'
+
+function pair(v ArrayView with String) returns (Holder, Count)
+	return (Holder.make(v, name: "pair{3}"), v.count())
+end 'pair'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 40 'each'
+		xs.push("churn{i}")
+	end 'each'
+	return xs.count()
+end 'churn'
+
+function main() returns ExitCode
+	var long = Names.create(0)
+	long.push("a{1}")
+	long.push("b{2}")
+	long.push("c{3}")
+	let t = tail(long)
+	_ = churn()
+	print("{t.first()} {t.name}\n")
+	let p = async firstOf(Holder.make(long, name: "async{4}"))
+	print("{await p}\n")
+	let (ph, n) = pair(long)
+	print("{ph.first()} {n}\n")
+	var moving = Holder.make(long, name: "moving{5}")
+	for i in 0 upto 3 'move'
+		moving.v = long.slice(i, endIndex: 3)
+		_ = churn()
+	end 'move'
+	print("{moving.first()}\n")
+	let b = Box.make(Holder.make(long.slice(1, endIndex: 2), name: "boxed{6}"), tag: "tag{7}")
+	_ = churn()
+	print("{b.inner.first()} {b.inner.name} {b.tag}\n")
+	return 0
+end 'main'
+
+//> b2 tail1
+//> a1
+//> a1 3
+//> c3
+//> b2 boxed6 tag7
