@@ -8539,3 +8539,1139 @@ end 'main'
 ```stdout
 50 z1-lives-on-the-heap
 ```
+
+<!-- test: a-kept-value-retired-on-a-pass-that-continues-is-dropped-when-the-next-pass-retires-another -->
+On the passes where `i` is 2 and 3 the statement makes `Holder.make("z{i}")`, which ends what it kept before, and leaves the pass through `continue` before `x` is given anything; the next pass ends a value again, so every value the statement made must be dropped once, the one `x` still lies in included.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 or key == 2 or key == 3 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function key(i Step) returns Step
+	if i == 2 or i == 3 then return 2
+	return 1
+end 'key'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	for i in 0 upto 5 'l'
+		x = try h.find(0) otherwise (try Holder.make("z{i}").find(key(i)) otherwise continue 'l')
+		print("{churn()} {try x.get(0) otherwise "none"}\n")
+	end 'l'
+	print("{churn()} {try x.get(0) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+50 z01-lives-on-the-heap
+50 z11-lives-on-the-heap
+50 z41-lives-on-the-heap
+50 z41-lives-on-the-heap
+```
+
+<!-- test: a-kept-value-made-on-a-pass-that-breaks-out-of-the-inner-loop-is-dropped-when-the-outer-loop-runs-the-statement-again -->
+The statement leaves the inner loop through `break` on the pass where `i` is 2, after it made `Holder.make("z{j}2")` and before `x` is given anything, so `x` still lies in what the pass before kept; the next pass of the outer loop runs the statement again, and every value it made must be dropped once.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 or key == 2 or key == 3 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function key(i Step) returns Step
+	if i == 2 or i == 3 then return 2
+	return 1
+end 'key'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	for j in 0 upto 2 'o'
+		for i in 0 upto 5 'l'
+			x = try h.find(0) otherwise (try Holder.make("z{j}{i}").find(key(i)) otherwise break 'l')
+			print("{churn()} {try x.get(0) otherwise "none"}\n")
+		end 'l'
+	end 'o'
+	print("{churn()} {try x.get(0) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+50 z001-lives-on-the-heap
+50 z011-lives-on-the-heap
+50 z101-lives-on-the-heap
+50 z111-lives-on-the-heap
+50 z111-lives-on-the-heap
+```
+
+<!-- test: a-kept-value-made-on-a-pass-whose-fallback-throws-to-a-try-block-is-dropped-when-the-next-pass-keeps-another -->
+On the passes where `i` is 2 and 3 the fallback's call throws to the try block around the statement after it made `Holder.make("z{i}")`, so `x` is given nothing and still lies in what the pass before kept; the next pass that keeps a value ends it, and every value the statement made must be dropped once.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 or key == 2 or key == 3 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function key(i Step) returns Step
+	if i == 2 or i == 3 then return 2
+	return 1
+end 'key'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	for i in 0 upto 5 'l'
+		try 't'
+			x = try h.find(0) otherwise (Holder.make("z{i}").find(key(i)))
+			print("{churn()} {try x.get(0) otherwise "none"}\n")
+		end 't' otherwise 'caught'
+			print("caught\n")
+		end 'caught'
+	end 'l'
+	print("{churn()} {try x.get(0) otherwise "none"}\n")
+	return 0
+end 'main'
+```
+```stdout
+50 z01-lives-on-the-heap
+50 z11-lives-on-the-heap
+caught
+caught
+50 z41-lives-on-the-heap
+50 z41-lives-on-the-heap
+```
+
+<!-- test: a-kept-value-made-on-a-pass-that-returns-from-the-fallback-is-dropped-with-the-function -->
+The fallback leaves `run` through `return` after it made `Holder.make("{tag}2")`, so the value it made and the one `x` still lies in are both dropped as the function ends.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 or key == 2 or key == 3 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function key(i Step) returns Step
+	if i == 2 or i == 3 then return 2
+	return 1
+end 'key'
+
+function run(h Holder, tag String) returns Step
+	var x = try h.find(1) otherwise panic("x")
+	for i in 0 upto 5 'l'
+		x = try h.find(0) otherwise (try Holder.make("{tag}{i}").find(key(i)) otherwise return i)
+		print("{churn()} {try x.get(0) otherwise "none"}\n")
+	end 'l'
+	return 9
+end 'run'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	print("{run(h, tag: "a")}\n")
+	print("{run(h, tag: "b")}\n")
+	return 0
+end 'main'
+```
+```stdout
+50 a01-lives-on-the-heap
+50 a11-lives-on-the-heap
+2
+50 b01-lives-on-the-heap
+50 b11-lives-on-the-heap
+2
+```
+
+<!-- test: a-kept-value-made-on-a-pass-whose-fallback-throws-out-of-the-function-is-dropped-with-it -->
+The fallback's call throws out of `run` after it made `Holder.make("{tag}2")`, so the value it made and the one `x` still lies in are both dropped as the function ends.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 or key == 2 or key == 3 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function key(i Step) returns Step
+	if i == 2 or i == 3 then return 2
+	return 1
+end 'key'
+
+function run(h Holder, tag String) returns Step throws ArrayError
+	var x = try h.find(1) otherwise panic("x")
+	for i in 0 upto 5 'l'
+		x = try h.find(0) otherwise (try Holder.make("{tag}{i}").find(key(i)))
+		print("{churn()} {try x.get(0) otherwise "none"}\n")
+	end 'l'
+	return 9
+end 'run'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	print("{try run(h, tag: "a") otherwise 7}\n")
+	print("{try run(h, tag: "b") otherwise 7}\n")
+	return 0
+end 'main'
+```
+```stdout
+50 a01-lives-on-the-heap
+50 a11-lives-on-the-heap
+7
+50 b01-lives-on-the-heap
+50 b11-lives-on-the-heap
+7
+```
+
+<!-- test: a-loop-over-a-var-given-a-kept-value-cannot-run-the-statement-that-ends-it -->
+`y` is given what `x`'s statement keeps, and the next pass walks `y` while that statement runs again and ends the value `y` lies in.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var y = ident(try h.find(1) otherwise panic("y"))
+	for i in 0 upto 3 'l'
+		for s in y 'w'
+			x = try h.find(0) otherwise (try Holder.make("z{i}").find(1) otherwise panic("z"))
+			print("{churn()} {s}\n")
+		end 'w'
+		y = ident(x)
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/borrow-liveness/a-loop-over-a-var-given-a-kept-value-cannot-run-the-statement-that-ends-it.maxon:38:4: 'Holder.make("z{i}")' is lent to 'y', and an enclosing loop walks 'y', so 'Holder.make("z{i}")' cannot be changed or moved here; change it after the last use of 'y'
+```
+
+<!-- test: a-closure-of-a-var-given-a-kept-value-cannot-be-called-after-the-statement-ends-it -->
+`peek` captures `y`, which is given what `x`'s statement keeps; the statement runs again before `peek` is called, so `peek` would read a dropped value.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function firstName(a Names) returns borrowed String
+	return try a.get(0) otherwise panic("empty")
+end 'firstName'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var y = ident(try h.find(1) otherwise panic("y"))
+	for i in 0 upto 3 'l'
+		y = ident(x)
+		let peek = function() gives firstName(y).byteLength()
+		x = try h.find(0) otherwise (try Holder.make("z{i}").find(1) otherwise panic("z"))
+		print("{churn()} {peek()}\n")
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/borrow-liveness/a-closure-of-a-var-given-a-kept-value-cannot-be-called-after-the-statement-ends-it.maxon:43:3: 'Holder.make("z{i}")' is lent to 'y', and 'y' is borrowed by 'peek', which lives until its scope ends, so 'Holder.make("z{i}")' cannot be changed or moved here; change it after the last use of 'y'
+```
+
+<!-- test: a-promise-of-a-var-given-a-kept-value-is-awaited-before-the-statement-ends-it -->
+The coroutine of `countOf(y)` reads `y`, which lies in what `x`'s statement kept the pass before; the statement ends that value before the promise is awaited.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function countOf(a Names) returns Count
+	Scheduler.yield()
+	print("{churn()} {try a.get(0) otherwise "none"}\n")
+	return a.count()
+end 'countOf'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var y = ident(try h.find(1) otherwise panic("y"))
+	for i in 0 upto 3 'l'
+		y = ident(x)
+		let pr = async countOf(y)
+		x = try h.find(0) otherwise (try Holder.make("z{i}").find(1) otherwise panic("z"))
+		print("{await pr}\n")
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/borrow-liveness/a-promise-of-a-var-given-a-kept-value-is-awaited-before-the-statement-ends-it.maxon:45:3: 'Holder.make("z{i}")' is lent to 'y', and 'y' is lent to the coroutine of an `async` call until its promise is awaited, so 'Holder.make("z{i}")' cannot be changed or moved here; change it after the last use of 'y'
+```
+
+<!-- test: a-record-cannot-be-given-a-view-of-a-var-given-a-kept-value -->
+`b` holds a view, and `y` lies in what `x`'s statement keeps; `b` outlives the pass, so it cannot be given a slice of `y`.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+type Box
+	export var v as ArrayView with String
+
+	static function make(v ArrayView with String) returns Box
+		return Box{v: v}
+	end 'make'
+end 'Box'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function firstOf(v ArrayView with String) returns borrowed String
+	return try v.get(0) otherwise panic("empty")
+end 'firstOf'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var y = ident(try h.find(1) otherwise panic("y"))
+	var b = Box.make(try (try h.find(1) otherwise panic("b")).slice(0, endIndex: 1) otherwise panic("s"))
+	for i in 0 upto 3 'l'
+		x = try h.find(0) otherwise (try Holder.make("z{i}").find(1) otherwise panic("z"))
+		print("{churn()} {firstOf(b.v)}\n")
+		y = ident(x)
+		b = Box.make(try y.slice(0, endIndex: 1) otherwise panic("s"))
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/borrow-liveness/a-record-cannot-be-given-a-view-of-a-var-given-a-kept-value.maxon:53:3: this stores a value that borrows 'y' in 'b', which does not borrow it already and could outlive it; declare a new variable with the value, in the scope of 'y'
+```
+
+<!-- test: a-view-var-cannot-be-given-a-slice-of-a-var-given-a-kept-value -->
+`v` is a view of the block around the loop, and `y` lies in what `x`'s statement keeps, which the next pass ends; `v` cannot be given a slice of `y`.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function firstOf(v ArrayView with String) returns borrowed String
+	return try v.get(0) otherwise panic("empty")
+end 'firstOf'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var y = ident(try h.find(1) otherwise panic("y"))
+	var v = try (try h.find(1) otherwise panic("v")).slice(0, endIndex: 1) otherwise panic("s")
+	for i in 0 upto 3 'l'
+		x = try h.find(0) otherwise (try Holder.make("z{i}").find(1) otherwise panic("z"))
+		print("{churn()} {firstOf(v)}\n")
+		y = ident(x)
+		v = try y.slice(0, endIndex: 1) otherwise panic("s")
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/borrow-liveness/a-view-var-cannot-be-given-a-slice-of-a-var-given-a-kept-value.maxon:45:3: this stores a value that borrows 'y' in 'v', which does not borrow it already and could outlive it; declare a new variable with the value, in the scope of 'y'
+```
+
+<!-- test: a-var-given-a-kept-value-in-one-branch-is-stale-once-the-statement-ends-it -->
+`y` is given what `x`'s statement keeps on one branch only; the statement runs again before `y` is read, so the read is refused for the branch that gave it.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function firstName(a Names) returns borrowed String
+	return try a.get(0) otherwise panic("empty")
+end 'firstName'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var y = ident(try h.find(1) otherwise panic("y"))
+	for i in 0 upto 4 'l'
+		x = try h.find(0) otherwise (try Holder.make("z{i}").find(1) otherwise panic("z"))
+		print("{churn()} {firstName(y)}\n")
+		if i == 0 or i == 2 'even'
+			y = ident(x)
+		end 'even' else 'odd'
+			y = ident(try h.find(1) otherwise panic("h"))
+		end 'odd'
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/borrow-liveness/a-var-given-a-kept-value-in-one-branch-is-stale-once-the-statement-ends-it.maxon:41:3: 'Holder.make("z{i}")' is lent to 'y', which is still used at line 42, so 'Holder.make("z{i}")' cannot be changed or moved here; change it after the last use of 'y'
+```
+
+<!-- test: a-var-of-a-block-around-the-keeper-cannot-be-given-a-kept-value-through-an-inner-var -->
+`y` of the innermost block may hold what `x`'s statement keeps, but `z` is declared outside `x`'s block and outlives the value, so it cannot be given what `ident` lends from `y`.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function firstName(a Names) returns borrowed String
+	return try a.get(0) otherwise panic("empty")
+end 'firstName'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var z = ident(try h.find(1) otherwise panic("z"))
+	if churn() == 50 'b'
+		var x = try h.find(1) otherwise panic("x")
+		for j in 0 upto 2 'j'
+			x = try h.find(0) otherwise (try Holder.make("z{j}").find(1) otherwise panic("q"))
+			if churn() == 50 'inner'
+				var y = ident(try h.find(1) otherwise panic("y"))
+				y = ident(x)
+				z = ident(y)
+			end 'inner'
+		end 'j'
+	end 'b'
+	print("{churn()} {firstName(z)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/borrow-liveness/a-var-of-a-block-around-the-keeper-cannot-be-given-a-kept-value-through-an-inner-var.maxon:46:9: 'z' holds only what it was bound to lends from, so it cannot be given what 'ident' lends from 'Holder.make("z{j}")', which it could outlive; lend from what 'z' holds or from 'z' itself, or bind 'z' to a copy with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+```
+
+<!-- test: a-var-of-an-inner-block-given-a-kept-value-is-stale-once-a-loop-of-its-block-ends-it -->
+`y` is declared in a block inside `x`'s, so it may hold what `x`'s statement keeps; the loop of `y`'s block runs that statement again before `y` is read.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function firstName(a Names) returns borrowed String
+	return try a.get(0) otherwise panic("empty")
+end 'firstName'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	if churn() == 50 'b'
+		var y = ident(try h.find(1) otherwise panic("y"))
+		for j in 0 upto 3 'j'
+			x = try h.find(0) otherwise (try Holder.make("z{j}").find(1) otherwise panic("q"))
+			print("{churn()} {firstName(y)}\n")
+			y = ident(x)
+		end 'j'
+	end 'b'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/borrow-liveness/a-var-of-an-inner-block-given-a-kept-value-is-stale-once-a-loop-of-its-block-ends-it.maxon:42:4: 'Holder.make("z{j}")' is lent to 'y', which is still used at line 43, so 'Holder.make("z{j}")' cannot be changed or moved here; change it after the last use of 'y'
+```
+
+<!-- test: a-var-given-what-two-statements-keep-is-stale-once-either-ends-it -->
+`y` is given what the statement of `x` or that of `w` keeps; the statement of `x` runs again before `y` is read.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function firstName(a Names) returns borrowed String
+	return try a.get(0) otherwise panic("empty")
+end 'firstName'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function pickAlt(a Names, other Names, takeA bool) returns borrowed Names
+	if takeA then return a
+	return other
+end 'pickAlt'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var w = try h.find(1) otherwise panic("w")
+	var y = ident(try h.find(1) otherwise panic("y"))
+	for i in 0 upto 4 'l'
+		x = try h.find(0) otherwise (try Holder.make("a{i}").find(1) otherwise panic("a"))
+		print("{churn()} {firstName(y)}\n")
+		w = try h.find(0) otherwise (try Holder.make("b{i}").find(1) otherwise panic("b"))
+		y = pickAlt(x, other: w, takeA: i == 0 or i == 2)
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/borrow-liveness/a-var-given-what-two-statements-keep-is-stale-once-either-ends-it.maxon:47:3: 'Holder.make("a{i}")' is lent to 'y', which is still used at line 48, so 'Holder.make("a{i}")' cannot be changed or moved here; change it after the last use of 'y'
+```
+
+<!-- test: a-var-given-a-kept-value-reads-it-after-a-break-leaves-the-statement-that-would-end-it -->
+On the pass where `i` is 2 the statement makes `Holder.make("z2")`, which ends what it kept before, and leaves the loop through `break` before `x` is given anything: `x` and `y` still lie in the value it kept before, which lives until the block ends.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function firstName(a Names) returns borrowed String
+	return try a.get(0) otherwise panic("empty")
+end 'firstName'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function key(i Step) returns Step
+	if i == 2 then return 0
+	return 1
+end 'key'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var y = ident(try h.find(1) otherwise panic("y"))
+	for i in 0 upto 4 'l'
+		print("{churn()} {firstName(y)}\n")
+		x = try h.find(0) otherwise (try Holder.make("z{i}").find(key(i)) otherwise break 'l')
+		y = ident(x)
+	end 'l'
+	print("{churn()} {firstName(x)} {firstName(y)}\n")
+	return 0
+end 'main'
+```
+```stdout
+50 h1-lives-on-the-heap
+50 z01-lives-on-the-heap
+50 z11-lives-on-the-heap
+50 z11-lives-on-the-heap z11-lives-on-the-heap
+```
+
+<!-- test: a-var-given-what-two-statements-keep-is-read-before-either-runs-again -->
+`y` is given what the statement of `x` or that of `w` keeps, and read on the next pass before either runs again.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function firstName(a Names) returns borrowed String
+	return try a.get(0) otherwise panic("empty")
+end 'firstName'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function pickAlt(a Names, other Names, takeA bool) returns borrowed Names
+	if takeA then return a
+	return other
+end 'pickAlt'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var w = try h.find(1) otherwise panic("w")
+	var y = ident(try h.find(1) otherwise panic("y"))
+	for i in 0 upto 4 'l'
+		print("{churn()} {firstName(y)}\n")
+		x = try h.find(0) otherwise (try Holder.make("a{i}").find(1) otherwise panic("a"))
+		w = try h.find(0) otherwise (try Holder.make("b{i}").find(1) otherwise panic("b"))
+		y = pickAlt(x, other: w, takeA: i == 0 or i == 2)
+	end 'l'
+	print("{churn()} {firstName(y)}\n")
+	return 0
+end 'main'
+```
+```stdout
+50 h1-lives-on-the-heap
+50 a01-lives-on-the-heap
+50 b11-lives-on-the-heap
+50 a21-lives-on-the-heap
+50 b31-lives-on-the-heap
+```
+
+<!-- test: a-var-of-a-loop-body-holds-what-a-var-of-that-body-keeps -->
+`x` and `y` are declared in the loop's body, and `x`'s statement runs once for each: `y` may hold what it keeps, which the body's end drops.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function firstName(a Names) returns borrowed String
+	return try a.get(0) otherwise panic("empty")
+end 'firstName'
+
+function ident(a Names) returns borrowed Names
+	return a
+end 'ident'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	for i in 0 upto 4 'l'
+		var x = try h.find(1) otherwise panic("x")
+		var y = ident(try h.find(1) otherwise panic("y"))
+		x = try h.find(0) otherwise (try Holder.make("z{i}").find(1) otherwise panic("z"))
+		y = ident(x)
+		print("{churn()} {firstName(y)}\n")
+	end 'l'
+	return 0
+end 'main'
+```
+```stdout
+50 z01-lives-on-the-heap
+50 z11-lives-on-the-heap
+50 z21-lives-on-the-heap
+50 z31-lives-on-the-heap
+```
+
+<!-- test: a-var-holds-the-string-another-var-s-statement-keeps-until-that-statement-runs-again -->
+`x` keeps the String its fallback builds, `y` is given what `same` lends from `x`, and `y` is read only before the statement of `x` runs again.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function same(s String) returns borrowed String
+	return s
+end 'same'
+
+function nameAt(a Names, key Step) returns borrowed String throws ArrayError
+	if key == 0 then throw ArrayError.indexOutOfBounds
+	return try a.get(0) otherwise panic("empty")
+end 'nameAt'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try nameAt(h.names, key: 1) otherwise panic("x")
+	var y = same(x)
+	for i in 0 upto 4 'l'
+		print("{churn()} {y}\n")
+		x = try nameAt(h.names, key: 0) otherwise same("z{i}-lives-on-the-heap")
+		y = same(x)
+	end 'l'
+	print("{churn()} {y}\n")
+	return 0
+end 'main'
+```
+```stdout
+50 h1-lives-on-the-heap
+50 z0-lives-on-the-heap
+50 z1-lives-on-the-heap
+50 z2-lives-on-the-heap
+50 z3-lives-on-the-heap
+```
+
+<!-- test: a-var-keeps-a-tuple-its-statement-makes-on-each-pass -->
+`t` keeps `Twin.make(i)`, which its fallback lends from, until it is given another value; each pass ends what the pass before kept.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function makeNames(tag Step) returns Names
+	var n = Names.create(0)
+	n.push("m{tag}-lives-on-the-heap")
+	return n
+end 'makeNames'
+
+type Twin
+	export var p as (Names, String)
+
+	static function make(tag Step) returns Twin
+		return Twin{p: (makeNames(tag), "t{tag}-lives-on-the-heap")}
+	end 'make'
+
+	function pair(k Step) returns borrowed (Names, String) throws ArrayError
+		if k == 0 then throw ArrayError.indexOutOfBounds
+		return p
+	end 'pair'
+end 'Twin'
+
+function main() returns ExitCode
+	let tw = Twin.make(1)
+	var t = try tw.pair(1) otherwise panic("t")
+	for i in 0 upto 4 'l'
+		t = try tw.pair(0) otherwise (try Twin.make(i).pair(1) otherwise panic("p"))
+		print("{churn()} {t.1}\n")
+	end 'l'
+	print("{churn()} {t.1}\n")
+	return 0
+end 'main'
+```
+```stdout
+50 t0-lives-on-the-heap
+50 t1-lives-on-the-heap
+50 t2-lives-on-the-heap
+50 t3-lives-on-the-heap
+50 t3-lives-on-the-heap
+```
+
+<!-- test: a-var-given-an-element-of-a-kept-value-is-stale-once-the-statement-ends-it -->
+`s` is given an element of what `x`'s statement keeps, and read on the next pass after that statement ends the value.
+```maxon
+typealias Names = Array with String
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}1-lives-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function churn() returns Count
+	var xs = Names.create(0)
+	for i in 0 upto 50 'e'
+		xs.push("churn{i}-lives-on-the-heap")
+	end 'e'
+	return xs.count()
+end 'churn'
+
+function firstName(a Names) returns borrowed String
+	return try a.get(0) otherwise panic("empty")
+end 'firstName'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	var s = firstName(try h.find(1) otherwise panic("s"))
+	for i in 0 upto 3 'l'
+		x = try h.find(0) otherwise (try Holder.make("z{i}").find(1) otherwise panic("z"))
+		print("{churn()} {s}\n")
+		s = try x.get(0) otherwise panic("e")
+	end 'l'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/borrow-liveness/a-var-given-an-element-of-a-kept-value-is-stale-once-the-statement-ends-it.maxon:37:3: 'Holder.make("z{i}")' is lent to 's', which is still used at line 38, so 'Holder.make("z{i}")' cannot be changed or moved here; change it after the last use of 's'
+```

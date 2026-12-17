@@ -78,13 +78,26 @@ end 'runtimeSanitizing'
 // says, keeping its IR as lowered for the interpreter.
 function plantedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant Option with Plant, debugInfo bool) returns CompiledProgram
 	var options = interpretedTestOptions(shared.blankOptions())
-	options.plant = plant.clone()
 	options.debugInfo = debugInfo
+	return plantedBuildWith(shared, made: made, name: name, source: source, plant: plant, options: options)
+end 'plantedBuild'
+
+// uncountedBuild compiles source as plantedBuild does, with the options `maxon execute` builds it with, which count no
+// allocations.
+function uncountedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant Option with Plant) returns CompiledProgram
+	var options = shared.blankOptions()
+	options.buildsToRun(RunImage.executed)
+	return plantedBuildWith(shared, made: made, name: name, source: source, plant: plant, options: options)
+end 'uncountedBuild'
+
+function plantedBuildWith(shared SharedRuntime, made TestDirectory, name String, source String, plant Option with Plant, consumes options Options) returns CompiledProgram
+	var planted = options
+	planted.plant = plant.clone()
 	var errs = diag.ErrorList.create(0)
-	let compiled = compileSourceWith(shared, path: "{name}{sourceExtension}", text: source, output: stagedExecutable(made.path, name: name, target: hostTarget()), options: options, errs: errs)
+	let compiled = compileSourceWith(shared, path: "{name}{sourceExtension}", text: source, output: stagedExecutable(made.path, name: name, target: hostTarget()), options: planted, errs: errs)
 	if errs.count() > 0 then panic("sanitize: {name} does not compile: {joinErrors(errs)}")
 	return compiled
-end 'plantedBuild'
+end 'plantedBuildWith'
 
 // builtRun is the run of the program name that made holds.
 function builtRun(made TestDirectory, name String) returns ProgramOutput
@@ -298,7 +311,7 @@ function leakStopped(made TestDirectory, name String)
 	if programExitCode(out) != backend.leakExitCode or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {programExitCode(out)}, not the leak exit {backend.leakExitCode}: {out.stdout}{out.stderr}")
 end 'leakStopped'
 
-test 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build, and by the interpreter except where it drops by the box'
+test 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build whether it counts its allocations or not, and by the interpreter except where it drops by the box'
 	var made = TestDirectory.make("sanitize", of: "heapplants")
 	let plain = runtimeSanitizing(made, sanitizes: false)
 	let sanitized = runtimeSanitizing(made, sanitizes: true)
@@ -313,11 +326,13 @@ test 'a heap plant is silent or stopped by its own leak check in a plain build, 
 		for section in heapSections(plant) 'sections'
 			if not report.contains(section) then panic("sanitize: the report of {plant.name} has no `{section}`: {report}")
 		end 'sections'
+		_ = uncountedBuild(sanitized, made: made, name: "{plant.name}-uncounted", source: heapPlantSource(plant), plant: Option.some(Plant.heapPlant(plant)))
+		table.assertEqStr(sanitizerReport(made, name: "{plant.name}-uncounted"), expected: sanitizerReport(made, name: "{plant.name}-caught"), label: "the report of {plant.name} by a sanitized build that counts no allocations")
 		interpretedHeap(planted, plant: plant)
 		plainHeapPlanted(made, name: "{plant.name}-planted", plant: plant, printed: printed)
 	end 'plants'
 	made.ended()
-end 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build, and by the interpreter except where it drops by the box'
+end 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build whether it counts its allocations or not, and by the interpreter except where it drops by the box'
 
 function exitedWith(code ExitInt, stderr String) returns ProgramOutput
 	return ProgramOutput.make(TerminationStatus.exited(code), stdout: "", stderr: stderr.clone())
