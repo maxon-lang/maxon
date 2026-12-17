@@ -1933,7 +1933,7 @@
   were never audited; here a library `export` is a name another directory of the library writes, and `maxon lint stdlib` reports
   E3092 on one that only its own directory, or a program of `tests/library`, names: such a test is staged in its module (`// tier:
   stdlib/<module>`, docs/COMPILER.md "The lint tier"). The lint of the library reads every module's files of tests, as Go's
-  `unused` reads `_test.go` files, and the spec cases staged in its modules, whose uses count, so a seam that only they call is
+  `unused` reads `_test.go` files, and the spec cases and the programs of `tests/library` staged in its modules, whose uses count, so a seam that only they call is
   no E3219.
 - A diagnostic with a maxon code has maxon's code and position, except where the language differs; its text is
   minimaxon's own, and the spec runner compares a diagnostic by its code, line and column alone. The text keeps

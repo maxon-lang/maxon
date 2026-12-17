@@ -1,0 +1,44 @@
+let StagedUserCaseDirName = "cli-lint-of-the-library-counts-a-staged-test-of-the-library"
+
+let LintCommandWord = "lint"
+
+let LibraryWord = "stdlib"
+
+let ProbeHelpersPath = "stdlib/net/net/ProbeHelpers.maxtest"
+
+let ProbeProgramPath = "tests/library/a-test-that-calls-a-helper-of-net-s-tests.maxon"
+
+let CalledHelper = "calledOnlyByAStagedTest"
+
+let UncalledHelper = "calledByNothing"
+
+let LibraryTestsDir = "tests/library"
+
+let ErrorLinePrefix = "error "
+
+// A test of the library staged in a module (`// tier: stdlib/<module>`) is compiled with that module's files of tests and may call
+// their helpers, so the library's own lint, which reads those files whole, counts it as a user: the helper it calls is live and the
+// one nothing calls is still E3219. The home's library is a copy of the checkout's with the helpers added, and its corpus and specs
+// hold the checkout's tests of the library and staged spec cases, the other users of the library's seams, so that this helper is
+// the lint's one finding.
+test 'the lint of the library counts a staged test of the library as a user of its module s test helpers'
+	let helpers = harness.sourceText([helperSource(CalledHelper), "", helperSource(UncalledHelper), ""])
+	let program = harness.sourceText(["// tier: stdlib/net/net", harness.functionSource("main", statements: ["if {CalledHelper}() then return 0", "return 1"])])
+	let home = CorpusHomeCase.staged(StagedUserCaseDirName, files: [harness.TreeFile.make(ProbeHelpersPath, content: helpers), harness.TreeFile.make(ProbeProgramPath, content: program)], copiesLibrary: true)
+	copiedFilesAdded(harness.checkoutFile(LibraryTestsDir), into: home.commands.tree.join(FilePath.fromSlash(LibraryTestsDir)), suffix: ".maxon")
+	copiedTierSpecs(harness.stagingDir("{specsIn(home.commands.tree).path}"))
+	let ran = home.run([LintCommandWord, LibraryWord])
+	home.discard()
+	let output = "{ran.stdout}{ran.stderr}"
+	if ran.succeeded() then panic("`maxon lint stdlib` passed a helper of a file of tests that nothing calls: {output}")
+	if output.contains(CalledHelper) then panic("`maxon lint stdlib` reported a helper that a test of the library staged in its module calls: {output}")
+	var findings = 0 as Count
+	for line in output.split("\n") 'lines'
+		if line.startsWith(ErrorLinePrefix) then findings = findings + 1
+	end 'lines'
+	if findings != 1 or not output.contains("E3219") or not output.contains("unused function: '{UncalledHelper}'") then panic("`maxon lint stdlib` did not report the one helper that nothing calls, E3219 on {UncalledHelper}, alone: {output}")
+end 'the lint of the library counts a staged test of the library as a user of its module s test helpers'
+
+function helperSource(name String) returns String
+	return harness.sourceText(["function {name}() returns bool", "\treturn true", "end '{name}'"])
+end 'helperSource'

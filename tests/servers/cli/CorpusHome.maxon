@@ -7,23 +7,29 @@ public type CorpusHomeCase
 	public let compiler as FilePath
 	let linksTests as bool
 	let linksSpecs as bool
+	let copiesLibrary as bool
 
 	// staged is the home with the files below its tree. With linksSpecs the files below `specs/` are staged in a directory that
-	// `specs/` is a link to, so that a path below the home's specs is spelled through a link.
-	public static function staged(caseDirName String, files harness.TreeFileArray, linksTests bool = false, linksSpecs bool = false) returns CorpusHomeCase
+	// `specs/` is a link to, so that a path below the home's specs is spelled through a link. With copiesLibrary its library is a
+	// copy of the checkout's that the files below `stdlib/` are added to, where a case may add a file the checkout has not.
+	public static function staged(caseDirName String, files harness.TreeFileArray, linksTests bool = false, linksSpecs bool = false, copiesLibrary bool = false) returns CorpusHomeCase
 		var placed = files.clone()
 		if linksSpecs then placed = filesMovedTo(files, dir: LinkedSpecsDirName)
 		let commands = harness.CommandCase.stagedIn(caseDirName, files: placed)
 		if linksSpecs then harness.plantedDirectoryLink(specsIn(commands.tree), target: LinkedSpecsDirName)
 		_ = harness.stagingDir("{harness.compilerDirIn(commands.tree).path}")
-		harness.plantedDirectoryLink(harness.stdlibTierIn(commands.tree), target: "{harness.stdlibTierIn(harness.checkoutRoot()).path}")
+		if copiesLibrary 'copied'
+			copiedFilesAdded(harness.stdlibTierIn(harness.checkoutRoot()), into: harness.stdlibTierIn(commands.tree), suffix: "")
+		end 'copied' else 'linked'
+			harness.plantedDirectoryLink(harness.stdlibTierIn(commands.tree), target: "{harness.stdlibTierIn(harness.checkoutRoot()).path}")
+		end 'linked'
 		harness.plantedDirectoryLink(harness.runtimeTierIn(commands.tree), target: "{harness.runtimeTierIn(harness.checkoutRoot()).path}")
 		if linksTests then harness.plantedDirectoryLink(testsIn(commands.tree), target: "{testsIn(harness.checkoutRoot()).path}")
 		let compiler = harness.executableIn(harness.stagingDir("{commands.root.join(HomedCompilerDirName).path}"), stem: HomedCompilerStem)
 		harness.copyTestedCompilerTo(compiler)
 		let homeStart = try FilePath.from("{compiler.path}{HomeStartSuffix}") otherwise panic("the gate could not run — {compiler.path} takes no suffix.")
 		harness.writeStagedFile(homeStart, content: "{commands.tree.path}")
-		return Self{commands: commands, compiler: compiler, linksTests: linksTests, linksSpecs: linksSpecs}
+		return Self{commands: commands, compiler: compiler, linksTests: linksTests, linksSpecs: linksSpecs, copiesLibrary: copiesLibrary}
 	end 'staged'
 
 	public function run(arguments StringArray, overrides EnvMap = EnvMap.create()) returns MxCollectedOutput
@@ -33,7 +39,7 @@ public type CorpusHomeCase
 	// discard removes the links to the checkout's runtime and library, and not what they name, and then the tree.
 	public function discard()
 		if self.linksSpecs then harness.removedDirectoryLink(specsIn(self.commands.tree))
-		harness.removedDirectoryLink(harness.stdlibTierIn(self.commands.tree))
+		if not self.copiesLibrary then harness.removedDirectoryLink(harness.stdlibTierIn(self.commands.tree))
 		harness.removedDirectoryLink(harness.runtimeTierIn(self.commands.tree))
 		if self.linksTests then harness.removedDirectoryLink(testsIn(self.commands.tree))
 		self.commands.discard()
@@ -45,6 +51,19 @@ let CorpusTestsDirName = "tests"
 function testsIn(checkout FilePath) returns FilePath
 	return checkout.join(CorpusTestsDirName)
 end 'testsIn'
+
+// copiedFilesAdded copies each file below from whose name ends with suffix to its place below into, but one the case staged
+// there already.
+function copiedFilesAdded(from FilePath, into FilePath, suffix String)
+	for file in harness.filesUnderEndingWith(from, suffix: suffix) 'eachFile'
+		let relative = try file.relativeTo(from) otherwise panic("the gate could not run — {file.path} is not below {from.path}")
+		let target = into.join(relative.path)
+		if File.exists(target) then continue 'eachFile'
+		let parent = try target.parent() otherwise panic("the gate could not run — {target.path} has no parent directory")
+		_ = harness.stagingDir("{parent.path}")
+		try File.writeBinary(target, content: harness.fileBytes(file)) otherwise panic("the gate could not run — could not copy {file.path} to {target.path}")
+	end 'eachFile'
+end 'copiedFilesAdded'
 
 let TierDirectiveText = "tier:"
 

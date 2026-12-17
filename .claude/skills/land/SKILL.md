@@ -159,8 +159,8 @@ change to what no later run can fix forward, and runs the change's own cases; ev
 below and the chain (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor:
 C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3. A case is a file the diff itself
 changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case of its
-own: it selects the corpus's cases that claim the IR (`// expect-ir:`), which no build or chain holds, and a source of the spec runner
-its server tests (below).
+own: it selects the corpus's cases that claim the IR (`// expect-ir:`), which no build or chain holds, a source of the spec runner
+its server tests, and a path of the library the library-tier cases (below).
 
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
 
@@ -174,6 +174,7 @@ its server tests (below).
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
 | `tools/gate/` | `gate's tests` (`maxon test tools/gate`), and `real git tests` for the land machinery's sources and the record of the focused gates (`tools/gate/check/record.maxon`) |
 | `maxon-bin/driver/spec*.maxon`, the spec runner, which decides what a spec-test run reads, skips and refuses | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`, one `test tests/servers --filter=...`) |
+| any path under `stdlib/`, whatever row it is of besides, a document and a deleted one too | the library-tier cases: the spec files whose cases have a `// --- stdlib-overlay:` section (`spec cases`), each of which judges a library of its own whole as its lint does, and `tests/servers/cli/spec-test-library-tier-cases.maxtest` (`test files`); the files are the named set `libraryTierSpecFiles`, held by a gate test to the spec files with such a section; the `<!-- tier: -->` files are not run, since they compile on the shipped library, which no lint judges there |
 | any other path under `maxon-bin/`, `runtime/` or `stdlib/` but a document (`.md`), a deleted one too: its change can move the optimized IR of any program | every program and project of the corpus with an `// expect-ir:` line, as a change of each selects it (`corpus cases`) |
 | a deleted case of any other kind; any other path | no case |
 
@@ -201,7 +202,7 @@ tests compile with, is named and runs none); `docs/`, `website/`, `maxon-bin/`, 
 repository path the documents cite: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs `node` on `PATH`
 and `npm ci` run in `website/`); `vscode-extension/` adds `extension types` (`node node_modules/typescript/bin/tsc --noEmit` in
 `vscode-extension/`, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's
-TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a path under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/gate/scale/` adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); a path under `maxon-bin/`, `runtime/` or `stdlib/` adds `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all: nothing else compiles a branch of the library or of its files of tests that only another target compiles, and `other targets` runs only selected corpus cases, which a library path never selects); `examples/` or `bench/` adds
+TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a path under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/gate/scale/` adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); a path under `stdlib/` or `tests/library/` adds `stdlib lints` (`lint stdlib`, ~10 s: the library's own lint, which judges it whole against its uses, the staged tests of the library among them, and which no check or build runs); a path under `maxon-bin/`, `runtime/` or `stdlib/` adds `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all: nothing else compiles a branch of the library or of its files of tests that only another target compiles, and `other targets` runs only selected corpus cases, which a library path never selects); `examples/` or `bench/` adds
 `examples`; a changed `docs/*.md` adds `samples`, of the changed documents alone; a change of the test runner (`maxon-bin/driver/testrun.maxon`,
 `unittests.maxon`) adds every step that runs `maxon test`, as each step's work declares (`Work.runsTests` in `tools/gate/suites/suites.maxon`):
 `real git tests`, `selftest`, `stdlib's tests` of every module, `generators' tests`, `gate's tests`, `server tests`, `coverage tests`, `cache`

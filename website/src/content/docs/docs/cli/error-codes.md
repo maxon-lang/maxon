@@ -1301,7 +1301,7 @@ The compiler reports it as:
 
 ### E3219 — `semanticUnusedUnexportedDeclaration`
 
-An unexported top-level declaration that nothing live in its directory names, or a local 'let' or 'var' that nothing reads. The files of tests and, in the library, the spec cases staged in a module count as users. Delete it, or use it.
+An unexported top-level declaration that nothing live in its directory names, or a local 'let' or 'var' that nothing reads. The files of tests and, in the library, the spec cases and the tests of the library (`tests/library`) that a tier line stages in a module count as users. Delete it, or use it.
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 

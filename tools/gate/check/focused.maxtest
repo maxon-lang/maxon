@@ -114,8 +114,10 @@ test 'a change of the compiler, its runtime or its library selects the cases tha
 	end 'units'
 	let claiming = casesOf("maxon-bin/opt/buffers.maxon", host: "x64-windows")
 	if claiming != "corpus tests/ir/a-swar-loop-over-a-string-reads-one-word-a-trip.maxon; corpus tests/modules/a-copied-loop-whose-bound-lost-its-check-to-a-covering-sum-is-unrolled; corpus tests/runtime/the-word-search-of-a-string-reads-two-proven-words.maxon" then panic("a change of the optimizer selected \"{claiming}\" of the fixture")
-	expectCases("maxon-bin/ir/ops.tsv maxon-bin/check/access.maxon runtime/textops.maxon runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon", host: "x64-windows", want: claiming)
-	expectCases("maxon-bin/AGENTS.md stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: "")
+	expectCases("maxon-bin/ir/ops.tsv maxon-bin/check/access.maxon runtime/textops.maxon runtime/no-such-file.maxon", host: "x64-windows", want: claiming)
+	expectCases("maxon-bin/ir/ops.tsv runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon", host: "x64-windows", want: "{claiming}; {libraryTierLines()}")
+	expectCases("maxon-bin/AGENTS.md", host: "x64-windows", want: "")
+	expectCases("maxon-bin/AGENTS.md stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: libraryTierLines())
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
 	if got != "compiler through C1, selftest, layout, single-line ifs, duplication ledger, compile grows linearly, site pages, {libraryCompiles().joined(separator: ", ")}, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
 end 'a change of the compiler, its runtime or its library selects the cases that claim the IR'
@@ -228,8 +230,8 @@ end 'a test file is selected, a manual one too'
 // holds files of tests, the base of the library as any other, so such a file of tests, a deleted one too, is no case of `test files`;
 // the other trees' files of tests and a manual file of the library are runs of `test files`.
 test 'a file of tests of the library is held by the stdlib tests step, not by test files'
-	expectCases("stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: "")
-	expectCases("stdlib/crypto/curves/Dudect.manual.maxtest", host: "x64-windows", want: "test stdlib/crypto/curves/Dudect.manual.maxtest")
+	expectCases("stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: libraryTierLines())
+	expectCases("stdlib/crypto/curves/Dudect.manual.maxtest", host: "x64-windows", want: "test {libraryTierTests}; test stdlib/crypto/curves/Dudect.manual.maxtest; {libraryTierSpecLines()}")
 	expectCases("maxon-bin/check/rules.maxtest tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test maxon-bin/check/rules.maxtest; test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
 	expectChosenBy(suites.libraryTestsStep, choosing: "stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest stdlib/crypto/curves/NistCurves.maxon stdlib/net/tls/no-such-file.maxon", notChoosing: "stdlib/crypto/curves/Dudect.manual.maxtest stdlib/files.txt stdlib/bytes/bytes.maxon stdlib/core/Array.maxon stdlib/no-such-module/a.maxon maxon-bin/check/rules.maxtest tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
 end 'a file of tests of the library is held by the stdlib tests step, not by test files'
@@ -282,14 +284,61 @@ test 'a spec file is selected, a deleted one too, and a deleted program is not'
 end 'a spec file is selected, a deleted one too, and a deleted program is not'
 
 // A spec file is a case when the diff touches it or a row of it: a change of what every spec test compiles against runs no other, which
-// CI's spec step holds.
+// CI's spec step holds, but the library-tier spec files for a change of the library.
 test 'the spec cases are the spec files the change touches alone'
-	let compiler = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/check/access.maxon runtime/no-such-file.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
+	let compiler = try Selection.of(repositoryRoot, changed: changedOf("maxon-bin/check/access.maxon runtime/no-such-file.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
 	if CaseStep.specs.cases(compiler).count() != 0 then panic("a change of the compiler selected the spec files {CaseStep.specs.cases(compiler).joined(separator: ", ")}")
 	let named = try Selection.of(repositoryRoot, changed: changedOf("specs/abs.md docs/COMPILER.md runtime/sched.maxon tools/gate/check/cases.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "", irClaiming: fixtureIrClaiming()) otherwise panic("no selection")
 	let cases = CaseStep.specs.cases(named).joined(separator: ", ")
 	if cases != "abs.md" then panic("the spec cases are \"{cases}\"")
 end 'the spec cases are the spec files the change touches alone'
+
+// libraryTierSpecLines are the lines of the spec files that a change of the library selects, and libraryTierLines those and the line
+// of their server tests, as Selection.lines writes them.
+function libraryTierSpecLines() returns String
+	var lines = StringArray.create(0)
+	for file in suites.words(libraryTierSpecFiles) 'files'
+		lines.push("spec {file}")
+	end 'files'
+	return lines.joined(separator: "; ")
+end 'libraryTierSpecLines'
+
+function libraryTierLines() returns String
+	return "test {libraryTierTests}; {libraryTierSpecLines()}"
+end 'libraryTierLines'
+
+// Any path of the library, a document, a deleted file and a file of tests included, selects the spec files whose cases judge a
+// library of their own whole and the server tests of such cases, and has the library linted; a path outside the library and the
+// tests of the library does neither, and a test of the library lints it, whose users such a test is.
+test 'a change of the library selects the library-tier cases and lints the library'
+	for path in suites.words("stdlib/net/net/LoopbackPorts.maxtest stdlib/net/tls/no-such.maxtest stdlib/README.md") 'library'
+		expectCases(path, host: "x64-windows", want: libraryTierLines())
+	end 'library'
+	let claiming = casesOf("maxon-bin/opt/buffers.maxon", host: "x64-windows")
+	expectCases("stdlib/net/net/dial.maxon stdlib/no-such-module/a.maxon stdlib/files.txt", host: "x64-windows", want: "{claiming}; {libraryTierLines()}")
+	expectCases("maxon-bin/AGENTS.md runtime/README.md specs/abs.md tests/library/a-nameserver-is-asked-over-udp-first.maxon", host: "x64-windows", want: "corpus tests/library/a-nameserver-is-asked-over-udp-first.maxon; spec abs.md")
+	expectChosenBy(suites.libraryLintStep, choosing: "stdlib/net/net/LoopbackPorts.maxtest stdlib/net/net/dial.maxon stdlib/README.md tests/library/a-nameserver-is-asked-over-udp-first.maxon", notChoosing: "maxon-bin/check/references.maxon runtime/sched.maxon specs/abs.md tests/run/no-such-program.maxon docs/COMPILER.md")
+end 'a change of the library selects the library-tier cases and lints the library'
+
+// The named set of library-tier spec files is every spec file that holds a case with an overlay of the library, and no other.
+test 'the library-tier spec files are those that overlay the library'
+	var holding = StringArray.create(0)
+	let listed = try sys.filesBelowRoot(repositoryRoot, dir: "specs") otherwise (error) 'unlisted'
+		panic("the specs were not listed: {error.text()}")
+	end 'unlisted'
+	for each in listed 'files'
+		let path = FilePath.toSlash(each)
+		if not path.startsWith(specsPrefix) or not path.endsWith(specExtension) then continue 'files'
+		let name = path.sliceBytes(specsPrefix.byteLength(), endPos: path.byteLength()).clone()
+		if name.contains("/") then continue 'files'
+		let text = try sys.readText(sys.inRoot(repositoryRoot, path: path)) otherwise panic("{path} was not read")
+		if text.contains("\n// --- stdlib-overlay:") then holding.push(name.clone())
+	end 'files'
+	holding.sort()
+	var named = suites.words(libraryTierSpecFiles)
+	named.sort()
+	if holding.joined(separator: " ") != named.joined(separator: " ") then panic("the spec files that overlay the library are \"{holding.joined(separator: " ")}\", and libraryTierSpecFiles names \"{named.joined(separator: " ")}\"")
+end 'the library-tier spec files are those that overlay the library'
 
 // What a spec-test run reads, skips and refuses is pinned by the server tests of the command alone, which no build or chain runs.
 test 'a source of the spec runner selects the server tests of the spec-test command, run as their project'

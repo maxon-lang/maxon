@@ -2,7 +2,8 @@
 // what it selects, each kind in one run however many cases it has (the files of tests in one for each directory). A case is a file
 // the diff itself changes: nothing is inferred from a source file's text, and a change of the compiler, its runtime or its library
 // selects no case of its own, as the build and the chain hold it on the host and CI's lanes hold it everywhere else, but the cases of
-// what only cases pin: the IR it makes (PathKind.irSource) and the spec runner's reads (PathKind.specRunner).
+// what only cases pin: the IR it makes (PathKind.irSource), the spec runner's reads (PathKind.specRunner) and, for any path of the
+// library, the verdict of a compile that judges a library given whole (Selection.addLibraryTierCases).
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
@@ -29,6 +30,15 @@ let specRunnerTestsDirectory = "tests/servers/cli"
 let specRunnerTestsPrefix = "spec-test-"
 
 let irSourceDirectories = "maxon-bin/ runtime/ stdlib/"
+
+// libraryTierSpecFiles are the spec files that hold a case with a `// --- stdlib-overlay:` section, whose compile is given a library in
+// place of the shipped one and judges it whole, as the library's lint does: a change of the library that the lint refuses fails each
+// such case. The set is named here, since nothing is inferred from a file's text; the gate's test of the selection holds it to the
+// files of specs/ that hold such a section. A case with a tier line compiles on the shipped library, which no lint judges there.
+export let libraryTierSpecFiles = "console-stdin.md enum-interface-conformance.md global-file-private-same-name.md inline-leaves.md interface-dispatch.md print-error-function.md reserved-double-underscore.md runtime-source-tier.md service-registry.md services.md stack-guard-pages.md stdlib-loading.md stdlib-user-shadows.md stream-reader.md type-name-collision.md typealias-collision.md unused-export.md"
+
+// libraryTierTests is the file of server tests of the spec runner's library-tier cases, each of which stages a library of its own.
+export let libraryTierTests = "tests/servers/cli/spec-test-library-tier-cases.maxtest"
 
 // PathKind is what a changed path is to the focused gate. A path is of the first kind whose row holds it, in the order of the
 // members.
@@ -159,12 +169,13 @@ export type Selection
 	// root is the root of the repository whose files the changed paths name.
 	var root as String
 	var irClaimsAdded as bool
+	var libraryTierAdded as bool
 
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
 	// give the rows that changed, read only when the list is a changed path. irClaiming are the sources of the corpus that claim
 	// their IR (irClaimingSources), which a source of the compiler, its runtime or its library selects.
 	export static function of(root String, changed StringArray, host String, passedBefore String, passedAfter String, irClaiming StringArray) returns Selection throws sys.Failure
-		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), root: root.clone(), irClaimsAdded: false}
+		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone(), root: root.clone(), irClaimsAdded: false, libraryTierAdded: false}
 		for path in changed 'paths'
 			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter, irClaiming: irClaiming)
 		end 'paths'
@@ -185,7 +196,9 @@ export type Selection
 		return try Selection.of(root, changed: changed, host: hosts.target(), passedBefore: before, passedAfter: after, irClaiming: try irClaimingFor(root, changed: changed))
 	end 'make'
 
+	// add adds the cases of the path's kind, and for any path of the library, whatever its kind, the library-tier cases besides.
 	function add(mutates self, path String, passedBefore String, passedAfter String, irClaiming StringArray) throws sys.Failure
+		if path.startsWith(libraryDirectory) then self.addLibraryTierCases()
 		match classify(root, path: path) 'kind'
 			debugInfo then try self.addDebugInfo(path)
 			project then try self.addProgram(projectOf(path))
@@ -224,6 +237,18 @@ export type Selection
 			if name.startsWith(specRunnerTestsPrefix) and name.endsWith(suites.testFileExtension) and not name.endsWith(suites.manualTestFileSuffix) then once(testFiles, path: "{specRunnerTestsDirectory}/{name}")
 		end 'names'
 	end 'addSpecRunnerTests'
+
+	// addLibraryTierCases adds the spec files whose cases judge a library of their own whole (libraryTierSpecFiles) and the server tests
+	// of such cases, once however many paths of the library call for them: a change of the library can leave a declaration of it that
+	// nothing uses, which only a compile that judges the library whole refuses.
+	function addLibraryTierCases(mutates self)
+		if libraryTierAdded then return
+		libraryTierAdded = true
+		for file in suites.words(libraryTierSpecFiles) 'files'
+			once(specFiles, path: file)
+		end 'files'
+		once(testFiles, path: libraryTierTests)
+	end 'addLibraryTierCases'
 
 	// addIrClaims adds every source that claims its IR as a change of it would add it, once however many sources call for them.
 	function addIrClaims(mutates self, irClaiming StringArray) throws sys.Failure

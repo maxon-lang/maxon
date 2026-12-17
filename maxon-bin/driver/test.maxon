@@ -348,13 +348,12 @@ function hasByteOrderMark(text String) returns bool
 	return text.byteLength() >= byteOrderMarkBytes and text.byteAt(0) == 0xEF and text.byteAt(1) == 0xBB and text.byteAt(2) == 0xBF
 end 'hasByteOrderMark'
 
-// readLines is the lines of a file, whatever its line endings, without a byte order mark.
-function readLines(path String) returns StringArray
-	let content = readText(path)
+// linesOfText is the lines of a file's text, whatever its line endings, without a byte order mark.
+function linesOfText(content String) returns StringArray
 	var text = content.clone()
 	if hasByteOrderMark(text) then text = text.sliceBytes(byteOrderMarkBytes, endPos: text.byteLength()).clone()
 	return withoutCarriageReturns(text, loneToo: true).split(newlineText)
-end 'readLines'
+end 'linesOfText'
 
 // directiveNumber is the number a directive's text holds, for the directive that file has on one of its lines.
 function directiveNumber(text String, file String, directive String) returns Count
@@ -461,18 +460,32 @@ function readExpectation(program String, mutates errs diag.ErrorList) returns Ex
 			if not files.contains(file) then files.push(file.clone())
 		end 'below'
 	end 'unloaded'
-	for f in 0 upto files.count() 'files'
-		let lines = readLines(files.get(f))
-		for l in 0 upto lines.count() 'lines'
-			applyDirective(expect, stdout: stdout, stdin: stdin, line: trimLeft(lines.get(l)), file: files.get(f))
-			if not expect.mentionsConcurrency and mentionsConcurrency(lines.get(l)) then expect.mentionsConcurrency = true
-		end 'lines'
+	for file in files 'files'
+		applyDirectives(expect, stdout: stdout, stdin: stdin, text: readText(file), file: file)
 	end 'files'
 	expect.stdout = String.from(stdout)
 	expect.stdin = String.from(stdin)
 	expect.files = files
 	return expect
 end 'readExpectation'
+
+// applyDirectives adds what each line of text, the text of file, says to the expectation.
+function applyDirectives(mutates expect Expectation, mutates stdout ByteArray, mutates stdin ByteArray, text String, file String)
+	for line in linesOfText(text) 'lines'
+		applyDirective(expect, stdout: stdout, stdin: stdin, line: trimLeft(line), file: file)
+		if not expect.mentionsConcurrency and mentionsConcurrency(line) then expect.mentionsConcurrency = true
+	end 'lines'
+end 'applyDirectives'
+
+// compilesCleanOn is whether the corpus compiles the program of one file whose text is text, at file, on target and expects
+// no compile error of it: one that names no expect-error, does not name target among its unsupported ones and is no command case.
+function compilesCleanOn(text String, file String, target ast.Target) returns bool
+	var expect = Expectation.new()
+	var stdout = ByteArray.create(0)
+	var stdin = ByteArray.create(0)
+	applyDirectives(expect, stdout: stdout, stdin: stdin, text: text, file: file)
+	return expect.errors.isEmpty() and not expect.buildCase and not listsTarget(expect.unsupportedTargets, target: target.name())
+end 'compilesCleanOn'
 
 // programFiles are the files of the program at path: the source files of a project's directory, in the order of its load, which
 // refuses in errs what the load would, or the file itself.
@@ -542,13 +555,12 @@ typealias HoldsProjects = Array with bool
 
 // collectCorpus adds to files the programs and cases of fix of each directory of programs at and under dir, a directory of the
 // corpus at root whose role is role, and each project of tests/modules there. The walk refuses in errs a directory it cannot
-// list and a place it reaches a second time.
-function collectCorpus(dir String, root String, role DirectoryRole, includesBenchmarks bool, mutates files ast.StringList, mutates errs diag.ErrorList)
+// list and a place it reaches a second time. It lists through walk's view.
+function collectCorpus(dir String, root String, role DirectoryRole, includesBenchmarks bool, mutates files ast.StringList, mutates errs diag.ErrorList, mutates walk project.Walk)
 	var roles = DirectoryRoles.create(0)
 	// The directory of the projects of tests/modules is the one whose own role is projects; each below it is one project.
 	var holdsProjects = HoldsProjects.create(0)
 	// The walk lists each directory after the one above it, whose role decides first.
-	var walk = project.Walk.new()
 	for listed in project.listedUnder(dir, given: dir, walk: walk, errs: errs) 'listed'
 		var held = role
 		var projects = role == DirectoryRole.projects
@@ -573,6 +585,15 @@ function collectCorpus(dir String, root String, role DirectoryRole, includesBenc
 		end 'fixCases'
 	end 'listed'
 end 'collectCorpus'
+
+// corpusProgramsOf is what collectCorpus collects at and under dir, a directory of programs of the corpus at root, listed as the
+// disk holds it.
+function corpusProgramsOf(dir String, root String, includesBenchmarks bool, mutates errs diag.ErrorList) returns ast.StringList
+	var files = ast.StringList.create(0)
+	var walk = project.Walk.new()
+	collectCorpus(dir, root: root, role: DirectoryRole.programs, includesBenchmarks: includesBenchmarks, files: files, errs: errs, walk: walk)
+	return files
+end 'corpusProgramsOf'
 
 function aboveOf(listed project.ListedDirectory) returns Count
 	return match listed.above 'above'
@@ -954,8 +975,7 @@ type CorpusCollection
 		for i in 0 upto roots.count() 'known'
 			if roots.get(i) == root then return filesWithin(try files.get(i) otherwise panic("CorpusCollection: a root with no files"), dir: dir)
 		end 'known'
-		var collected = ast.StringList.create(0)
-		collectCorpus(root, root: root, role: DirectoryRole.programs, includesBenchmarks: false, files: collected, errs: errs)
+		var collected = corpusProgramsOf(root, root: root, includesBenchmarks: false, errs: errs)
 		collected.sort()
 		let kept = filesWithin(collected, dir: dir)
 		roots.push(root.clone())

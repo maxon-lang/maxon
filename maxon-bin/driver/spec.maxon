@@ -1737,12 +1737,54 @@ function loadStagedCases(mutates p ast.Project, target ast.Target, mutates memor
 				paths.push(file.path.clone())
 				memory.add(file.clone())
 			end 'paths'
-			let m = project.addFilesModule(p, paths: paths, modulePath: "{module}.{stagedCaseModule}{ordinal}")
-			p.moduleToChange(m).tier.stageInLibrary(module)
-			p.moduleToChange(m).tier.addsUsesOnly = true
+			addStagedUse(p, paths: paths, module: module, modulePath: "{module}.{stagedCaseModule}{ordinal}")
 		end 'tests'
 	end 'files'
 end 'loadStagedCases'
+
+// loadStagedPrograms adds to p, a compile that judges the library tier whole (stageDiscovered), a module for each test of the
+// library in its home's corpus (`tests/library`) that its tier line stages in a module of the library (project.libraryStagingOf,
+// as its own compile stages it) and that the corpus compiles on target expecting no compile error. Such a program is compiled
+// with that module's files of tests and may call their helpers (project.addStagedTestFiles), so what it names counts as a use of
+// that module's declarations, as a staged spec case's does (loadStagedCases); it gets no finding of its own. Its text is read
+// with memory, through walk's view, so that the language server's store sees a change to it.
+function loadStagedPrograms(mutates p ast.Project, target ast.Target, memory project.SourceFiles, mutates walk project.Walk)
+	let tests = match consumes p.home.tests.clone() 'tests'
+		some(found) gives found
+		none gives ""
+	end 'tests'
+	if tests == "" then return
+	let dir = FilePath.joinedSpelling(tests, name: project.libraryTestsDirName)
+	if not walk.isDirectory(dir) then return
+	var programs = ast.StringList.create(0)
+	var refused = diag.ErrorList.create(0)
+	collectCorpus(dir, root: tests, role: directoryRole(dir, root: tests), includesBenchmarks: false, files: programs, errs: refused, walk: walk)
+	if refused.count() > 0 then panic("driver: the tests of the library at {dir} cannot be walked: {refused.get(0).message}")
+	// A program is named by its place among every test of the library walked, whatever the target, as a staged case is.
+	var ordinal = 0 as Count
+	for path in programs 'programs'
+		if not project.endsWithMaxon(path) then continue 'programs'
+		ordinal = table.successor(ordinal)
+		let text = match consumes memory.readText(path, walk: walk) 'read'
+			some(found) gives found
+			none panic("driver: the test of the library {path} cannot be read")
+		end 'read'
+		// A tier line that names no tier is refused by the program's own compile, which stages it in the library's root.
+		let staging = project.libraryStagingOf(text)
+		if staging.refused.isSome() or staging.module == "" or not holdsLibraryModule(p, path: staging.module) or not compilesCleanOn(text, file: path, target: target) then continue 'programs'
+		var paths = ast.StringList.create(0)
+		paths.push(path.clone())
+		addStagedUse(p, paths: paths, module: staging.module, modulePath: "{staging.module}.{stagedProgramModule}{ordinal}")
+	end 'programs'
+end 'loadStagedPrograms'
+
+// addStagedUse adds to p a module at modulePath of the files at paths, staged in the library module at the path module and read
+// only for its uses (ast.ModuleTier.addsUsesOnly): a use of the library that its lint counts and judges nothing of.
+function addStagedUse(mutates p ast.Project, paths ast.StringList, module String, modulePath String)
+	let m = project.addFilesModule(p, paths: paths, modulePath: modulePath)
+	p.moduleToChange(m).tier.stageInLibrary(module)
+	p.moduleToChange(m).tier.addsUsesOnly = true
+end 'addStagedUse'
 
 // holdsLibraryModule is whether the library of p has the module at path. A case is staged in a module that the compiler's own
 // list of the library names (project.tierPlaceOf), and a home's library that is not the one the list was made for, a copy or
@@ -1759,6 +1801,10 @@ end 'holdsLibraryModule'
 let stagedCaseSeparator = ": "
 
 let stagedCaseModule = "specCase"
+
+// stagedProgramModule starts the name of the module that a test of the library is as the library's lint reads it
+// (loadStagedPrograms).
+let stagedProgramModule = "libraryTest"
 
 // fragmentText is the file that a case's one block of source makes, as the runner compiles it.
 function fragmentText(test SpecTest, source String) returns String
