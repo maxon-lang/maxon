@@ -134,48 +134,65 @@ end 'killed'
 // heldIndexed is how many records a held build's writer indexes before it holds the index records of the rest.
 let heldIndexed = 2 as Count
 
-// spawnedBuild starts the compiler under test on a build of a program in dir, with its cache at cacheRoot and variables set.
-function spawnedBuild(dir String, cacheRoot String, consumes variables EnvMap) returns StreamingSubprocess
-	let source = FilePath.joinedSpelling(dir, name: "held.maxon")
+// builtName names the program of a spawned build, and its output.
+let builtName = "held"
+
+// buildCacheName names the cache of a spawned build in its directory. It differs from builtName: where executables have no
+// suffix the output is the file builtName, and a cache there makes the build refuse its output (E6002) before it compiles.
+let buildCacheName = "cache"
+
+// buildCacheOf is the root of the cache of the build spawned in dir.
+function buildCacheOf(dir String) returns String
+	return FilePath.joinedSpelling(dir, name: buildCacheName)
+end 'buildCacheOf'
+
+// spawnedBuild starts the compiler under test on a build of a program in dir, with its cache at buildCacheOf(dir) and variables
+// set.
+function spawnedBuild(dir String, consumes variables EnvMap) returns StreamingSubprocess
+	let source = FilePath.joinedSpelling(dir, name: "{builtName}.maxon")
 	let at = try FilePath.from(source) otherwise panic("segstore test: {source} is not a path")
 	try File.writeText(at, content: "function main() returns ExitCode\n\tprint(\"held\\n\")\n\treturn 0\nend 'main'\n") otherwise panic("segstore test: {source} cannot be written")
 	let compiler = try TestCompiler.path() otherwise panic("segstore test: the test runs under no maxon test")
 	var arguments = StringArray.create(0)
 	arguments.push("build")
 	arguments.push(source.clone())
-	arguments.push("--output={FilePath.joinedSpelling(dir, name: "held")}")
+	arguments.push("--output={FilePath.joinedSpelling(dir, name: builtName)}")
 	var set = variables
-	set.upsert(cacheRootVariable, value: cacheRoot.clone())
+	set.upsert(cacheRootVariable, value: buildCacheOf(dir))
 	return try StreamingSubprocess.spawnWithEnvironment(Executable.path(compiler), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inheritUpdating(set)) otherwise panic("segstore test: the compiler under test does not start")
 end 'spawnedBuild'
 
-// heldBuild starts a build of a program in dir with the compiler under test and its cache at cacheRoot, held by storeHoldVariable
-// once its writer has indexed heldIndexed records.
-function heldBuild(dir String, cacheRoot String) returns StreamingSubprocess
+// heldBuild starts a build of a program in dir with the compiler under test, held by storeHoldVariable once its writer has indexed
+// heldIndexed records.
+function heldBuild(dir String) returns StreamingSubprocess
 	var variables = EnvMap.create()
 	variables.upsert(storeHoldVariable, value: "{heldIndexed}")
-	return spawnedBuild(dir, cacheRoot: cacheRoot, variables: variables)
+	return spawnedBuild(dir, variables: variables)
 end 'heldBuild'
 
-// lastWordSaid is the last word of the first line of errors that holds line, trimmed, where unsaid is what the test says when
-// errors end before it.
+// lastWordSaid is the last word of the first line of errors that holds line, trimmed, where unsaid is what the test says, with
+// the lines before, when errors end before it.
 function lastWordSaid(mutates errors ChildOutputReader, line String, unsaid String) returns String
+	var before = StringArray.create(0)
 	while true 'lines'
 		let text = match consumes (try errors.readLine() otherwise panic("segstore test: the compile's errors cannot be read")) 'line'
 			line(said) gives said
-			ended gives panic("segstore test: {unsaid}")
+			ended gives panic("segstore test: {unsaid}; its errors were: {before.joined(separator: " | ")}")
 		end 'line'
-		if not text.contains(line) then continue 'lines'
+		if not text.contains(line) 'other'
+			before.push(text.trim().clone())
+			continue 'lines'
+		end 'other'
 		let words = text.trim().split(" ")
 		return (try words.get(words.count() - 1) otherwise panic("segstore test: the line {text} has no word")).clone()
 	end 'lines'
 	panic("segstore test: the compile's errors ended unread")
 end 'lastWordSaid'
 
-// killedHeldBuild holds a build of a program in dir with its cache at cacheRoot, kills it there and is the name (recordName) of the
-// first record it did not index.
-function killedHeldBuild(dir String, cacheRoot String) returns String
-	var child = heldBuild(dir, cacheRoot: cacheRoot)
+// killedHeldBuild holds a build of a program in dir, kills it there and is the name (recordName) of the first record it did not
+// index.
+function killedHeldBuild(dir String) returns String
+	var child = heldBuild(dir)
 	var errors = try child.takeStderr() otherwise panic("segstore test: the compile's errors cannot be taken")
 	let held = lastWordSaid(errors, line: storeHeldLine, unsaid: "the compile ended without holding its writer")
 	_ = killed(child, what: "the held compile")
@@ -210,7 +227,7 @@ end 'indexedEnd'
 
 test 'a writer killed between a record and its index record loses that record alone, and every record it indexed hits'
 	let dir = storeDir("crash")
-	let held = killedHeldBuild(dir, cacheRoot: FilePath.joinedSpelling(dir, name: "cache"))
+	let held = killedHeldBuild(dir)
 	let segments = match consumes segmentsDirBelow(dir) 'dir'
 		some(found) gives found
 		none gives panic("segstore test: the held compile wrote no segment")
@@ -230,9 +247,10 @@ end 'a writer killed between a record and its index record loses that record alo
 
 let builtWaitMs = 120000 as Count
 
-// builtRecords is how many records a build in dir leaves indexed in a fresh cache at cacheRoot.
-function builtRecords(dir String, cacheRoot String) returns Count
-	var child = spawnedBuild(dir, cacheRoot: cacheRoot, variables: EnvMap.create())
+// builtRecords is how many records a build in dir leaves indexed in a fresh cache.
+function builtRecords(dir String) returns Count
+	let cacheRoot = buildCacheOf(dir)
+	var child = spawnedBuild(dir, variables: EnvMap.create())
 	let exit = match try child.waitExit(MxWaitDeadline.within(builtWaitMs as WaitDeadlineMs)) otherwise panic("segstore test: the build cannot be waited for") 'waited'
 		ended(code) gives code.clone()
 		stillRunning gives panic("segstore test: the build of {cacheRoot} still runs {builtWaitMs} ms after its start")
@@ -258,8 +276,8 @@ test 'a build exits only once its store has taken every record it put, as many a
 	let dir = storeDir("settle")
 	let unheldDir = storeDir("settle-unheld")
 	// The unheld build runs while the held one does, which keeps the test to the time of one build.
-	var child = heldBuild(dir, cacheRoot: FilePath.joinedSpelling(dir, name: "held"))
-	let every = builtRecords(unheldDir, cacheRoot: FilePath.joinedSpelling(unheldDir, name: "every"))
+	var child = heldBuild(dir)
+	let every = builtRecords(unheldDir)
 	var errors = try child.takeStderr() otherwise panic("segstore test: the compile's errors cannot be taken")
 	_ = lastWordSaid(errors, line: storeHeldLine, unsaid: "the compile ended without holding its writer")
 	let settled = lastWordSaid(errors, line: storeSettledLine, unsaid: "the compile exited before its store settled")
