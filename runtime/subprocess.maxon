@@ -895,17 +895,6 @@ function transportAwaited(wait Count)
 	if not exitEndMade(wait) then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftAwaited)
 end 'transportAwaited'
 
-// treeAwaited waits, as long as an end of a tree's bound (treeEndDeadline), until no process of the child's tree runs (treeRuns, each
-// system's), ending none, and says whether it came to.
-function treeAwaited(wait Count) returns bool
-	let deadline = treeEndDeadline()
-	while treeRuns(wait) 'running'
-		if monotonicNanos() >= deadline then return false
-		sleepMs(treePollMs)
-	end 'running'
-	return true
-end 'treeAwaited'
-
 // exitEndMade is whether the end at the child's exit has been made (exitEnd), whatever its verdict.
 function exitEndMade(wait Count) returns bool
 	let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
@@ -1872,12 +1861,11 @@ end 'osRunCommandLine'
 	// most treeEndBoundMs, ends any that the job's end was racing, and says in the wait how many still ran (treeEnded). One that names
 	// keeps the members its first list held in the wait (noteLeft).
 	function endTree(wait Count, names bool) returns Count
-		let job = wordAt(entryOfWord(wait, offset: waitProcessKeyOffset), offset: entryHandleOffset)
 		var refused = 0 as Count
 		var unended = 0 as Count
 		var found = foundNew(osProcessId(), record: noMember)
 		let foundAddress = __Raw.addressOf(found) if names else noFoundList
-		let survived = jobMembersEnded(job, tracking: trackOff, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended))
+		let survived = jobMembersEnded(outerJob(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended))
 		__Raw.storeWord(wait, offset: waitSweptOffset, value: survived)
 		if names then noteLeft(wait, found: found, complete: survived == 0 and refused == 0, unended: unended)
 		freeUncounted(found)
@@ -2006,13 +1994,24 @@ end 'osRunCommandLine'
 		return keptOnce(schedLiveTreesOffset, made: keep(liveTreesRecordBytes), bytes: liveTreesRecordBytes)
 	end 'liveTreesRecord'
 
-	// treeRuns is whether the outer job of the child holds a process, which counts a process that an end could not open.
-	function treeRuns(wait Count) returns bool
-		return jobActiveProcesses(wordAt(entryOfWord(wait, offset: waitProcessKeyOffset), offset: entryHandleOffset)) != 0
-	end 'treeRuns'
+	// outerJob is the outer job of a wait's child (jobsNested), whose members are the child's tree.
+	function outerJob(wait Count) returns Count
+		return wordAt(entryOfWord(wait, offset: waitProcessKeyOffset), offset: entryHandleOffset)
+	end 'outerJob'
 
-	// treeEnded waits until the outer job of the child holds no process (treeAwaited), and says whether it came to and the end of the
-	// job's members (endTree) found none running after its own bound.
+	// treeAwaited waits, as long as an end of a tree's bound (treeEndDeadline), until every member of the outer job of the child has
+	// ended by itself, ending none, and says whether it came to. The job's count of its active processes is no answer: a process
+	// whose exit is under way leaves it, and the job's list, before its handle is signalled, which is the end that
+	// ProcessHandle.hasEnded reads. So each member is held by a handle opened while it is listed and waited for on that handle
+	// (jobMembersEnded), as an end waits for what it ends. Each wait is Go's Process.wait (exec_windows.go), WaitForSingleObject on the
+	// process's handle; Go waits for no tree.
+	function treeAwaited(wait Count) returns bool
+		var unended = 0 as Count
+		return jobMembersEnded(outerJob(wait), tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, deadline: treeEndDeadline(), greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended)) == 0
+	end 'treeAwaited'
+
+	// treeEnded waits until every member of the outer job of the child has ended (treeAwaited), and says whether it came to and the
+	// end of the job's members (endTree) found none running after its own bound.
 	function treeEnded(wait Count) returns bool
 		return treeAwaited(wait) and wordAt(wait, offset: waitSweptOffset) == 0
 	end 'treeEnded'
@@ -2641,6 +2640,17 @@ end 'osRunCommandLine'
 #endif
 
 #if os(Linux) or os(macOS)
+	// treeAwaited waits, as long as an end of a tree's bound (treeEndDeadline), until no process of the child's tree runs (treeRuns, each
+	// system's), ending none, and says whether it came to.
+	function treeAwaited(wait Count) returns bool
+		let deadline = treeEndDeadline()
+		while treeRuns(wait) 'running'
+			if monotonicNanos() >= deadline then return false
+			sleepMs(treePollMs)
+		end 'running'
+		return true
+	end 'treeAwaited'
+
 	// forkLockMade is the address of the fork lock, the scheduler's word (schedForkLockOffset), which it makes when there is none yet:
 	// a spawn's, and on Linux an open's or a close's of a file open for writing, whose fd must be on the list a later clone reads.
 	function forkLockMade() returns Count

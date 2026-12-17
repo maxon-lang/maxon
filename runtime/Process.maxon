@@ -4799,11 +4799,14 @@ end 'writeFramedLines'
 		return (flags and processDeletingFlag) != 0
 	end 'processExiting'
 
-	// processOpenedToEnd opens the process of an id with the access to end it, to ask about it and to wait for it, which keeps its id
-	// from any other process while the handle is open, or gives 0 with the system's error left to read.
-	function processOpenedToEnd(pid Count) returns Count
-		return __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: pid)
-	end 'processOpenedToEnd'
+	// processOpened opens the process of an id with the access to ask about it and to wait for it, and to end it where ends is set,
+	// which keeps its id from any other process while the handle is open, or gives 0 with the system's error left to read. An open
+	// that only waits asks no more, so that a process which refuses to be ended to this one is still held.
+	function processOpened(pid Count, ends bool) returns Count
+		var access = processQueryLimited or processSynchronize
+		if ends then access = access or processTerminate
+		return __Raw.callImport3("OpenProcess", arg1: access, arg2: 0, arg3: pid)
+	end 'processOpened'
 
 	// endedByDeadline waits for the process of a handle to have ended, at most until a deadline (the monotonic clock, in nanoseconds),
 	// and says whether it had, waiting again for the time left (timeLeft) where the system ends a wait early. The wait blocks the thread, which a green thread tells the scheduler of; the gate, which ends the
@@ -4825,7 +4828,7 @@ end 'writeFramedLines'
 	// hostDebugAdopt is whether the end of the descendants takes the process of a listed id: it is in the job and runs. Windows has
 	// no listing that names a parent, so what a stale listing can name is a process the job does not hold.
 	function hostDebugAdopt(tracking Count, pid Count) returns Count
-		let process = processOpenedToEnd(pid)
+		let process = processOpened(pid, ends: true)
 		if process == 0 then return debugNotAdopted
 		let adopted = jobMemberRunning(process, job: __Raw.loadWord(tracking, offset: trackHostOffset))
 		closeHandle(process)
@@ -4899,7 +4902,8 @@ end 'writeFramedLines'
 	// jobMembersEnded ends the members of a job by its list of ids, round after round, at most until the deadline (the event queue's
 	// clock, in nanoseconds): each listed id is opened, and a process that is in the job and whose handle is not signalled (jobMemberUnended, asked of the handle that is
 	// acted on, so that an id another process took between the listing and the open is left) is held, then each held one is
-	// terminated and waited for. The handles are opened before any end: a process that the job's end or its own reaches leaves the
+	// terminated where terminates is set, and waited for. Where it is not, the members end by themselves: a run's wait for the tree
+	// of its transport (treeAwaited), or an end whose members a test has outlive it (membersOutlive). The handles are opened before any end: a process that the job's end or its own reaches leaves the
 	// job's list before its handle is signalled, so only a handle opened before tells when it has ended. Where the job is to be ended
 	// as a whole (refusedAddress is not noJobEnd), the first round ends it (TerminateJobObject) once its members are held, which reaches
 	// what no list named yet, and writes the system's error of a refusal, or 0, at that address. A listed member whose open is
@@ -4910,11 +4914,10 @@ end 'writeFramedLines'
 	// (endsAtExit), a member of one of the program's own attached runs' trees (ownRunMember), which it ends unnamed, as Linux's
 	// roleOwnRun. It gives how many members
 	// still ran after the bound, a listing that failed counting one, since the members are then not known to have ended, and notes
-	// the first that ran on at an address (noteUnended). The tracking is that of an end of the descendants, whose members a test may
-	// have outlive it (membersOutlive), or trackOff for the end of a run's tree.
-	function jobMembersEnded(job Count, tracking Count, foundAddress Count, refusedAddress Count, deadline Count, greenThread bool, unendedAddress Count) returns Count
+	// the first that ran on at an address (noteUnended). The tracking is that of an end of the descendants, or trackOff for a run's
+	// tree.
+	function jobMembersEnded(job Count, tracking Count, terminates bool, foundAddress Count, refusedAddress Count, deadline Count, greenThread bool, unendedAddress Count) returns Count
 		let own = osProcessId()
-		let terminates = not membersOutlive(tracking)
 		var first = true
 		var room = 0 as Count
 		if foundAddress != noFoundList then room = allocUncounted(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
@@ -4935,7 +4938,7 @@ end 'writeFramedLines'
 			for i in 0 upto listed 'members'
 				let pid = __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes))
 				if pid == own then continue 'members'
-				let process = processOpenedToEnd(pid)
+				let process = processOpened(pid, ends: terminates)
 				if process == 0 'refused'
 					if win32Error() != errorInvalidParameter 'withheld'
 						if withheld == 0 then firstWithheld = pid
@@ -4996,7 +4999,7 @@ end 'writeFramedLines'
 			var begun = 0 as Count
 			complete = startsAwaited(tracking, deadline: deadline, greenThread: greenThread, begunAddress: __Raw.addressOf(begun))
 			if not complete then break 'ends'
-			complete = jobMembersEnded(job, tracking: tracking, foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: deadline, greenThread: greenThread, unendedAddress: unendedAddress) == 0
+			complete = jobMembersEnded(job, tracking: tracking, terminates: not membersOutlive(tracking), foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: deadline, greenThread: greenThread, unendedAddress: unendedAddress) == 0
 			endHold(greenThread, hold: testHoldEndRound)
 			ending = complete and not startsQuiet(tracking, begun: begun)
 			if ending and monotonicNanos() > deadline then complete = false
@@ -5194,7 +5197,7 @@ end 'writeFramedLines'
 	function hostOpen(record Count, start Count, check bool) returns Count
 		let pid = wordAt(record, offset: openPidOffset)
 		if (pid and processIdGranuleMask) != 0 then return processOpenNotFound
-		let process = __Raw.callImport3("OpenProcess", arg1: processQueryLimited or processSynchronize, arg2: 0, arg3: pid)
+		let process = processOpened(pid, ends: false)
 		if process == 0 'unopened'
 			let error = win32Error()
 			if error == errorInvalidParameter then return processOpenNotFound
@@ -5266,7 +5269,7 @@ end 'writeFramedLines'
 	// record of the wait and answers TerminateProcess's error for a process that ended under another's kill; libuv's uv_kill and
 	// Rust's Child::kill ask the process, as this does).
 	function hostSignal(record Count, number Count) returns Count
-		let process = processOpenedToEnd(wordAt(record, offset: openPidOffset))
+		let process = processOpened(wordAt(record, offset: openPidOffset), ends: true)
 		if process == 0 'unopened'
 			let error = win32Error()
 			if error == errorInvalidParameter then return processSignalNotFound
@@ -5500,7 +5503,7 @@ end 'writeFramedLines'
 	// keeps the handle if the process is the one that was listed: its creation time is the one listed. It gives the Win32 error of an
 	// open that was refused, and else 0.
 	function sweepOpen(member Count) returns Count
-		let process = processOpenedToEnd(__Raw.loadWord(member, offset: memberPidOffset))
+		let process = processOpened(__Raw.loadWord(member, offset: memberPidOffset), ends: true)
 		if process == 0 'unopened'
 			let error = win32Error()
 			if error == errorInvalidParameter 'gone'
