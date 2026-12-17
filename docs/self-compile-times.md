@@ -1023,6 +1023,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-17 | f9d90e79 | fix and lint check a program for its first target, and for the others only where that check read what another target may answer otherwise | 281202 | 4208 | 4269 | 4251 | 12665316 | 1149.0 | 1198.1 | desky x64-windows |  | 2457 | 84767 | 3.9 | 2.6 | 0.5 |
 | 2026-12-17 | 29ec2a36 | The tests of a check's reads of the target compile for a target they name, never the host's | 281202 | 4306 | 4381 | 4308 | 12665316 | 1149.5 | 1197.3 | desky x64-windows |  | 2492 | 84767 | 2.7 | 9.1 | 1.4 |
 | 2026-12-17 | 5aa84653 | The programs under tools/scripts compile with today's compiler again, and a gate step builds them so they cannot rot unseen | 281202 | 4546 | 4380 | 4260 | 12665316 | 1151.6 | 1200.9 | desky x64-windows |  | 2191 | 84767 | 3.7 | 22.3 | 2.3 |
+| 2026-12-17 | 8dee2aeb | The compiler lints clean: a generator exports and writes a declaration only where its table says something reads it | 279490 | 4306 | 4533 | 4260 | 12666148 | 1151.6 | 1200.7 | desky x64-windows |  | 2408 | 84767 | 1.3 | 2.3 | 1.6 |
 
 ## Growth with the size of a program
 
@@ -1203,6 +1204,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-17 | f9d90e79 | desky x64-windows | 6 | 65765181 | 10407.4 | 8640 | 1127.3 | 1.999 | 2.28 | 1.86 | — | 168691188 | 2.015 |
 | 2026-12-17 | 29ec2a36 | desky x64-windows | 6 | 65765221 | 10409.3 | 8640 | 1120.7 | 1.999 | 1.76 | 1.77 | — | 168691324 | 2.015 |
 | 2026-12-17 | 5aa84653 | desky x64-windows | 6 | 65765181 | 10407.4 | 8843 | 1127.3 | 1.999 | 2.25 | 1.93 | — | 168691188 | 2.015 |
+| 2026-12-17 | 8dee2aeb | desky x64-windows | 6 | 65687890 | 10405.4 | 8484 | 1127.3 | 1.999 | 2.17 | 1.87 | — | 168710042 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
