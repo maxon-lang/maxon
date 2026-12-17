@@ -1,0 +1,242 @@
+// tier: stdlib/net/net
+// Go's Resolver.exchange (stdlib/net/net/dnsclient.maxon, dnsExchange) asks a nameserver over a datagram socket first and over
+// a stream only for a truncated answer or where the configuration says use-vc. The nameserver is a datagram socket that the test
+// serves on the loopback, with a listening stream socket on the same port that nobody may connect to: the lookup is answered
+// over the datagrams, and the stream's listener, whose accept is then given a deadline of one millisecond, has no connection.
+// native-only
+//> example.test -> 10.1.2.3
+//> asked: example.test. A, example.test. AAAA
+//> a connection to the stream port: false
+let kindA = 1 as Count
+
+let kindAaaa = 28 as Count
+
+let headerBytes = 12 as Count
+
+let datagramMost = 512 as Count
+
+let peerRoomBytes = 32 as Count
+
+let idleMs = 3000 as Count
+
+let lookupMs = 5000 as SocketDeadlineMs
+
+let flagsAnswered = 0x8180 as Count
+
+let namePointer = 0xC00C as Count
+
+let classInternet = 1 as Count
+
+type Asked
+	let name as String
+	let kind as Count
+
+	static function of(consumes name String, kind Count) returns Asked
+		return Asked{name: name, kind: kind}
+	end 'of'
+end 'Asked'
+
+typealias AskedList = Array with Asked
+
+function loopback() returns ByteArray
+	var address = ByteArray.create(0)
+	address.push(127)
+	address.push(0)
+	address.push(0)
+	address.push(1)
+	return address
+end 'loopback'
+
+function push16(mutates bytes ByteArray, value Count)
+	bytes.push(((value shr 8) and 0xFF) as Byte)
+	bytes.push((value and 0xFF) as Byte)
+end 'push16'
+
+function plus(left Count, right Count) returns Count
+	return try left + right otherwise panic("the sum of two small counts")
+end 'plus'
+
+// questionEnd is the index past a query's question: its name's labels, then the type and the class.
+function questionEnd(query ByteArray) returns Count
+	var at = headerBytes
+	while true 'labels'
+		let length = (try query.get(at) otherwise return at) as Count
+		at = plus(at, right: 1)
+		if length == 0 then break 'labels'
+		at = plus(at, right: length)
+	end 'labels'
+	return plus(at, right: 4)
+end 'questionEnd'
+
+// nameOf is the question's name, each label followed by a dot.
+function nameOf(query ByteArray) returns String
+	var name = ByteArray.create(0)
+	var at = headerBytes
+	while true 'labels'
+		let length = (try query.get(at) otherwise break 'labels') as Count
+		at = plus(at, right: 1)
+		if length == 0 then break 'labels'
+		for i in 0 upto length 'bytes'
+			name.push(try query.get(plus(at, right: i)) otherwise 0)
+		end 'bytes'
+		name.push(46)
+		at = plus(at, right: length)
+	end 'labels'
+	return String.from(name)
+end 'nameOf'
+
+function kindOf(query ByteArray) returns Count
+	let at = try questionEnd(query) - 4 otherwise 0
+	return (((try query.get(at) otherwise 0) as Count) shl 8) + ((try query.get(plus(at, right: 1)) otherwise 0) as Count)
+end 'kindOf'
+
+// reply is the response to a query: its ID and question, the flags, and one answer of the question's type holding rdata, if any.
+function reply(query ByteArray, flags Count, rdata ByteArray) returns ByteArray
+	var message = ByteArray.create(0)
+	message.push(try query.get(0) otherwise 0)
+	message.push(try query.get(1) otherwise 0)
+	push16(message, value: flags)
+	push16(message, value: 1)
+	push16(message, value: 0 if rdata.isEmpty() else 1)
+	push16(message, value: 0)
+	push16(message, value: 0)
+	for i in headerBytes upto questionEnd(query) 'question'
+		message.push(try query.get(i) otherwise 0)
+	end 'question'
+	if not rdata.isEmpty() 'record'
+		push16(message, value: namePointer)
+		push16(message, value: kindOf(query))
+		push16(message, value: classInternet)
+		push16(message, value: 0)
+		push16(message, value: 60)
+		push16(message, value: rdata.count())
+		message.append(rdata.clone())
+	end 'record'
+	return message
+end 'reply'
+
+let acceptProbeMs = 1 as Count
+
+let listenAttempts = 8 as Count
+
+// respond is the nameserver's answer: 10.1.2.3 for the A query, and no record for the AAAA query.
+function respond(query ByteArray) returns ByteArray
+	var rdata = ByteArray.create(0)
+	if kindOf(query) == kindA 'a'
+		rdata.push(10)
+		rdata.push(1)
+		rdata.push(2)
+		rdata.push(3)
+	end 'a'
+	return reply(query, flags: flagsAnswered, rdata: rdata)
+end 'respond'
+
+// serveDatagrams answers `queries` datagrams on a socket, each to its sender, and gives what it was asked, in order.
+function serveDatagrams(socket Count, queries Count) returns AskedList
+	var log = AskedList.create(0)
+	for _ in 0 upto queries 'served'
+		var buffer = try ByteMemory.create(datagramMost, elementSize: 1) otherwise return log
+		var peer = try ByteMemory.create(peerRoomBytes, elementSize: 1) otherwise return log
+		_ = try __Builtins.socketReadFrom(socket, buffer, datagramMost, peer) otherwise return log
+		let query = ByteArray.init(buffer)
+		log.push(Asked.of(nameOf(query), kind: kindOf(query)))
+		let sender = ByteArray.init(peer)
+		let length = (try sender.get(0) otherwise return log) as Count
+		var address = ByteArray.create(0)
+		for i in 0 upto length 'address'
+			address.push(try sender.get(plus(i, right: 1)) otherwise return log)
+		end 'address'
+		let portAt = plus(length, right: 1)
+		let port = ((((try sender.get(portAt) otherwise 0) as Count) shl 8) + ((try sender.get(plus(portAt, right: 1)) otherwise 0) as Count)) as NetworkPort
+		let response = respond(query)
+		_ = try __Builtins.socketSendTo(socket, response.managed, 0, response.count(), address.managed, port) otherwise return log
+	end 'served'
+	return log
+end 'serveDatagrams'
+
+function shown(address ByteArray) returns String
+	var text = ""
+	for b in address 'bytes'
+		text = "{text}." if not text.isEmpty() else text
+		text = "{text}{b}"
+	end 'bytes'
+	return text
+end 'shown'
+
+// kindName is a type's name in the log.
+function kindName(kind Count) returns String
+	return "A" if kind == kindA else "AAAA"
+end 'kindName'
+
+// shownAsked is a log of the queries of names that each ask for A and AAAA at once, so that the two arrive in either order:
+// each name's pair is shown with the A first.
+function shownAsked(log AskedList) returns String
+	var text = ""
+	var heldName = ""
+	var heldKind = 0 as Count
+	var holding = false
+	for entry in log 'entries'
+		if not holding 'first'
+			heldName = entry.name.clone()
+			heldKind = entry.kind
+			holding = true
+			continue 'entries'
+		end 'first'
+		holding = false
+		text = "{text}, " if not text.isEmpty() else text
+		let aFirst = heldKind < entry.kind
+		let low = heldKind if aFirst else entry.kind
+		let high = entry.kind if aFirst else heldKind
+		text = "{text}{heldName} {kindName(low)}, {heldName} {kindName(high)}"
+	end 'entries'
+	return text
+end 'shownAsked'
+
+// listenBoth is a listening stream socket and a datagram socket bound to the same port, which the system picks for the first
+// and the second then takes, another port where the second is taken.
+function listenBoth() returns (Count, Count) throws __ManagedListenerError
+	for _ in 0 upto listenAttempts 'attempts'
+		let stream = try __Builtins.socketListen(loopback().managed, 0, false)
+		let port = try __Builtins.socketBoundPort(stream)
+		let datagram = try __Builtins.socketListen(loopback().managed, port, true) otherwise (e) 'taken'
+			try __Builtins.socketClose(stream) otherwise ignore
+			continue 'attempts'
+		end 'taken'
+		return (stream, datagram)
+	end 'attempts'
+	throw __ManagedListenerError.bindFailed
+end 'listenBoth'
+
+// connected is whether a connection waits at a listening stream socket, which is closed.
+function connected(stream Count) returns bool
+	__Builtins.socketSetReadDeadline(stream, acceptProbeMs)
+	let connection = try __Builtins.socketAccept(stream) otherwise return false
+	try __Builtins.socketClose(connection) otherwise ignore
+	return true
+end 'connected'
+
+function main() returns ExitCode
+	let (stream, datagram) = try listenBoth() otherwise return 1
+	let port = try __Builtins.socketBoundPort(datagram) otherwise return 2
+	__Builtins.socketSetReadDeadline(datagram, idleMs)
+	var config = ResolverConfig.defaults()
+	config.servers.push(DnsServer.of(loopback(), port: port))
+	config.order = HostLookupOrder.dns
+	let serving = async serveDatagrams(datagram, queries: 2)
+	let found = try lookupWith(config, name: "example.test".toByteArray(), started: Clock.nowMs(), deadlineMs: lookupMs) otherwise (e) 'failed'
+		print("example.test -> {e.name}\n")
+		_ = await serving
+		try __Builtins.socketClose(datagram) otherwise ignore
+		try __Builtins.socketClose(stream) otherwise ignore
+		return 3
+	end 'failed'
+	for address in found 'addresses'
+		print("example.test -> {shown(address)}\n")
+	end 'addresses'
+	let log = await serving
+	print("asked: {shownAsked(log)}\n")
+	print("a connection to the stream port: {connected(stream)}\n")
+	try __Builtins.socketClose(datagram) otherwise return 4
+	try __Builtins.socketClose(stream) otherwise return 5
+	return 0
+end 'main'

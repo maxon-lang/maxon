@@ -474,6 +474,21 @@ release's version as its heading when the release is cut.
   is removed, since every attached run now has what it asked for.
   Fix: start a child that must outlive the program with `runDetached`; delete a call of `__Builtins.endChildrenWithProcess()`;
   run a program that starts children on Windows 10 or later.
+- A host name resolves to every address it has, IPv4 and IPv6, and `TcpClient.connect` dials them as Go's `Dialer` does: the
+  first address's family first, the other family's 300 ms later or as soon as the first has failed, so a name with an `AAAA`
+  record is reached over IPv6 where 0.6.0 gave it one IPv4 address. `TcpListener.bind` takes a name's first IPv4 address, else
+  its first. On Linux the library's resolver is a copy of Go's: a name that holds fewer dots than `ndots` (1, so a name with no dot)
+  is asked with each `search` suffix of `/etc/resolv.conf` before it is asked as written, where 0.6.0 asked it as written only, so
+  a dotless name that a search suffix completes reaches that host and not the one a bare lookup gave; it asks A and AAAA over
+  UDP, and over TCP where an answer is truncated or `options use-vc` says so, of up to 3 nameservers, where 0.6.0 asked A over TCP.
+  Fix: write a fully qualified name with a trailing dot (`"host.example.com."`) to have it asked as written, or an address
+  literal (`"192.0.2.1"`, `"::1"`) to choose the family; a program that needs IPv4 only dials the literal.
+- A cancel reaches the coroutines the cancelled coroutine waits on: when it is parked in an `await` or an `awaitAny`, or
+  enters one after its cancel, each coroutine it waits on there is cancelled too, and so on down the chain, so their sleeps
+  and event-queue waits end early, where under 0.6.0 they ran to their natural end. The `await` still returns the coroutine's
+  result, and the `awaitAny` the index of one that finished.
+  Fix: start and await a coroutine that must finish outside the coroutine that may be cancelled, or send its work to a
+  service, whose message runs on whatever cancels the awaiter of its reply.
 
 ### Fixed
 

@@ -14,20 +14,60 @@ receiving green thread reads and writes it; the network poller wakes that thread
 `TcpListener` and a `TlsStream`.
 
 A host holding a colon is a bare IPv6 literal (`::1`, `2001:db8::7`, `::ffff:192.0.2.1`; no brackets and no
-zone id) and connects over an IPv6 socket; one outside the address grammar throws `resolveFailed`. Every
-other host resolves to an IPv4 address.
+zone id) and connects over an IPv6 socket, an IPv4-mapped one as its IPv4 address; one outside the address
+grammar throws `resolveFailed`. A dotted quad connects over IPv4. Any other host is a name, which resolves to
+every address it has, IPv4 and IPv6.
+
+`connect` dials the addresses as Go's `Dialer` does (`dialParallel`): they are split by the family of the first
+address, the first family's addresses are tried in turn, and the other family's start 300 ms later, or at once
+when the first family has failed. The first connection made is kept and the other attempt is ended. A
+`deadlineMs` bounds the resolution and the whole dial together, and each address of several is given an equal
+share of what is left, at least 2 s while the deadline allows it (Go's `partialDeadline`). Where no connection
+is made, the first error of the first family decides what `connect` throws. `TcpListener.bind` binds the first
+IPv4 address of a name, else its first address.
 
 Available on `x64-windows`, `arm64-macos`, `arm64-linux` and `x64-linux`; refused at compile time (E3104) on
-`wasm32-wasi`. Windows and macOS resolve host names through the platform resolver. On Windows a non-ASCII
-host name reaches the resolver in its Unicode form, and Windows applies IDNA to it; the other targets hand
-the name's UTF-8 bytes to their resolver as they are. The two Linux targets link a built-in resolver: it
-accepts a numeric address, reads `/etc/hosts`, and otherwise sends an `A` query over TCP to the first
-`nameserver` in `/etc/resolv.conf`. It looks the name up exactly as written, ignoring `search`/`domain`
-lines, asks that one nameserver only, and waits on it for as long as it takes to answer.
+`wasm32-wasi`. Windows and macOS resolve host names through the platform resolver (`GetAddrInfoW` and
+`getaddrinfo`, asked for both address families), which returns every address the name has, in the order the
+system gives them; on Windows a call that fails with `WSATRY_AGAIN` is made again, up to two calls within 5 s.
+A call of the platform resolver is not bounded by a deadline. On Windows a non-ASCII host name reaches the
+resolver in its Unicode form, and Windows applies IDNA to it; the other targets hand the name's UTF-8 bytes to
+their resolver as they are.
+
+The two Linux targets link no libc and resolve with a built-in copy of Go's own resolver (the pure-Go resolver
+of package `net`):
+
+- **Sources.** The `hosts` line of `/etc/nsswitch.conf` gives the order of `/etc/hosts` and DNS: files, then
+  DNS where the file or the line is missing, and a source other than `files` and `dns` reads as DNS. A name
+  lists every IPv4 and IPv6 address of the `/etc/hosts` lines that carry it.
+- **Configuration.** `/etc/resolv.conf` is read at each lookup: at most 3 `nameserver` lines, each an IPv4 or
+  an IPv6 address (127.0.0.1 and `::1` where it names none), the last `search` or `domain` line (the domain
+  part of the machine's name where it has none), and the options `ndots:`, `timeout:`, `attempts:`, `rotate`,
+  `single-request`, `use-vc` and `trust-ad`.
+- **Names.** A name that ends in a dot is asked as it is. Any other is asked as it is first when it holds
+  `ndots` dots or more (1 by default), then with each search suffix, and as it is last when it holds fewer: a
+  name with no dot is completed by the search list before it is asked alone. DNS is not asked for a name that
+  ends in `.onion`.
+- **Queries.** `A` and `AAAA` are asked at once (one after the other with `single-request`), each with a random
+  ID and an EDNS0 record that advertises 1232 bytes. A query goes out over UDP and, when the answer is
+  truncated, again over TCP; with `use-vc` it goes over TCP alone. Each exchange ends after the configuration's
+  `timeout` (5 s by default) or at the caller's deadline, whichever comes first, and the servers are asked in
+  turn, up to `attempts` times (2 by default). A server that answers with a failure code, or with a referral
+  that holds no answer, is followed by the next server; a name that does not exist stops the servers being
+  asked for that name. The first name of the list that has any address ends the lookup, and a family that
+  fails beside the other's addresses is no failure.
+- **Order.** The addresses are sorted by RFC 6724 over the source address each would be reached from on this
+  machine, so a destination with no route follows those that have one, and a name with only an `AAAA` record
+  is reached over IPv6.
+
+The Linux resolver differs from Go's in four ways: it does not cache the two files, which it reads at each
+lookup; it leaves out an IPv6 address whose zone names an interface (`fe80::1%eth0`), and keeps one whose zone
+is a number; it does not follow `CNAME` records, using the address records that a recursive server puts in the
+same answer; and it always sends the EDNS0 record.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `TcpClient.connect(host String, port NetworkPort, deadlineMs SocketDeadlineMs = 0)` | `TcpClient` | `NetworkError` | Resolve `host` and connect. `resolveFailed` or `connectFailed`, or `timedOut` when the connection is not made within `deadlineMs`; `0` waits with no deadline. |
+| `TcpClient.connect(host String, port NetworkPort, deadlineMs SocketDeadlineMs = 0)` | `TcpClient` | `NetworkError` | Resolve `host` and dial every address it has (above). `resolveFailed` or `connectFailed`, or `timedOut` when the resolution and the dial together take longer than `deadlineMs`; `0` waits with no deadline. |
 | `TcpClient.adopt(socket)` | `TcpClient` | — | Wrap an already-connected socket; how `TcpListener.accept()` returns its connections. |
 | `send(data String)` | `int(0 to u64.max)` | `NetworkError` | Send every byte, looping over partial sends; returns the byte count. |
 | `readSome(most ReadCapacity)` | `ByteArray` | `StreamError` | Between one and `most` bytes, and an empty array once the peer has closed: the client is a [`ByteSource`](/docs/stdlib/io/#stream), and `StreamReader.over(client)` reads lines and exact counts from it. A read past the read deadline throws `timedOut`, and an OS error `failed(reason)`. |
@@ -123,7 +163,7 @@ thread. It is ended by `close()`, as a `TcpClient` is. Same targets as `TcpClien
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `TcpListener.bind(host String, port NetworkPort)` | `TcpListener` | `NetworkError` | Bind and listen. Port `0` takes any free port. A bare IPv6 literal such as `::1` binds an IPv6 socket, as `TcpClient.connect` reads one. |
+| `TcpListener.bind(host String, port NetworkPort)` | `TcpListener` | `NetworkError` | Bind and listen. Port `0` takes any free port. A name binds its first IPv4 address, else its first address. A bare IPv6 literal such as `::1` binds an IPv6 socket, as `TcpClient.connect` reads one. |
 | `port()` | `NetworkPort` | — | The bound port, as the OS reports it. |
 | `accept()` | `TcpClient` | `NetworkError` | The next connection. Throws `timedOut` past the accept deadline, `acceptInterrupted` when the OS refused one connection, and `acceptFailed` when the listener is closed or has failed. |
 | `setAcceptDeadline(milliseconds SocketDeadlineMs)` | — | `NetworkError` | Make an `accept()` still waiting `milliseconds` after this call throw `timedOut`; `0` clears it. Throws `acceptFailed` when the listener is closed. |
@@ -181,7 +221,7 @@ system's trust unless `TlsClientOptions` names others. Available on `x64-windows
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `TlsClient.connect(host String, port NetworkPort, options TlsClientOptions = TlsClientOptions.create(), dialDeadlineMs SocketDeadlineMs = 0)` | `TlsStream` | `TlsError` | Resolve `host`, connect, handshake. `dialDeadlineMs` bounds the connection: one that takes longer throws `timedOut`; `0` waits with no deadline. The handshake is bounded by the options' [handshake deadline](#tlsclientoptions), and one that outlasts it throws `handshakeTimedOut`. A failure after the connection was made closes it. |
+| `TlsClient.connect(host String, port NetworkPort, options TlsClientOptions = TlsClientOptions.create(), dialDeadlineMs SocketDeadlineMs = 0)` | `TlsStream` | `TlsError` | Resolve `host`, connect, handshake. `dialDeadlineMs` bounds the resolution and the dial together, as `TcpClient.connect`'s `deadlineMs` does: one that takes longer throws `timedOut`; `0` waits with no deadline. The handshake is bounded by the options' [handshake deadline](#tlsclientoptions), and one that outlasts it throws `handshakeTimedOut`. A failure after the connection was made closes it. |
 
 The name the certificate is verified for, and the server name sent in the ClientHello, is `host`; `setServerName`
 replaces it. An IP address literal is verified against the certificate's IP addresses, and no server name is

@@ -16,6 +16,11 @@
 
 	let soError = 0x1007 as Count
 
+	let soBroadcast = 0x20 as Count
+
+	// Go's setDefaultSockopts on Windows allows a broadcast on an IPv4 datagram socket alone.
+	let broadcastOverIpv6 = false
+
 	let ipprotoTcp = 6 as Count
 
 	let tcpNodelay = 1 as Count
@@ -77,6 +82,10 @@
 	// and HANDLE_FLAG_INHERIT.
 	let sockStream = 1 as Count
 
+	let sockDgram = 2 as Count
+
+	let ipprotoUdp = 17 as Count
+
 	let socketCreateFlags = 0x81 as Count
 
 	let fionbio = 0x8004667E as Count
@@ -93,6 +102,12 @@
 	let initialRtoNoSynRetransmissions = 0xFEFFFF as Count
 
 	let initialRtoBytes = 4 as Count
+
+	// SIO_UDP_CONNRESET and SIO_UDP_NETRESET (IOC_IN, IOC_VENDOR and 12 and 15) take a flag of 4 bytes: 0 stops a UDP socket from
+	// reporting an ICMP port unreachable and an ICMP network unreachable as a failed read, as Go's netFD.init asks.
+	let sioUdpConnreset = 0x9800000C as Count
+
+	let sioUdpNetreset = 0x9800000F as Count
 
 	// SIO_GET_EXTENSION_FUNCTION_POINTER, and WSAID_CONNECTEX ({25a207b9-ddf3-4660-8ee9-76e58c74063e}) as the two words of its
 	// bytes, which it is asked for: ConnectEx is not exported by name.
@@ -171,9 +186,9 @@
 
 	let wsaGetLastErrorSlot = 128 as Count
 
-	let getaddrinfoSlot = 136 as Count
+	let getAddrInfoWSlot = 136 as Count
 
-	let freeaddrinfoSlot = 144 as Count
+	let freeAddrInfoWSlot = 144 as Count
 
 	let ntCreateFileSlot = 152 as Count
 
@@ -194,13 +209,18 @@
 	// mswsock's ConnectEx, which WSAIoctl gives (connectExFind).
 	let connectExSlot = 208 as Count
 
+	// recvfrom and sendto, a datagram socket's read and send.
+	let recvfromSlot = 216 as Count
+
+	let sendtoSlot = 224 as Count
+
 	// winsockGroupsOffset is where the table holds the first of the groups of AFD handles that have room for a socket, and
 	// winsockSpareGroupsOffset the first of the group records that are free, both under the scheduler's lock.
-	let winsockGroupsOffset = 216 as Count
+	let winsockGroupsOffset = 232 as Count
 
-	let winsockSpareGroupsOffset = 224 as Count
+	let winsockSpareGroupsOffset = 240 as Count
 
-	let winsockTableBytes = 232 as Count
+	let winsockTableBytes = 248 as Count
 
 	// winsockTable is the table of the process's sockets, which the first call makes: ws2_32 loaded and started, and the functions
 	// the sockets call found (keptOnce).
@@ -238,8 +258,10 @@
 		winsockFind(table, slot: wsaIoctlSlot, module: winsock, name: "WSAIoctl")
 		winsockFind(table, slot: closesocketSlot, module: winsock, name: "closesocket")
 		winsockFind(table, slot: wsaGetLastErrorSlot, module: winsock, name: "WSAGetLastError")
-		winsockFind(table, slot: getaddrinfoSlot, module: winsock, name: "getaddrinfo")
-		winsockFind(table, slot: freeaddrinfoSlot, module: winsock, name: "freeaddrinfo")
+		winsockFind(table, slot: getAddrInfoWSlot, module: winsock, name: "GetAddrInfoW")
+		winsockFind(table, slot: freeAddrInfoWSlot, module: winsock, name: "FreeAddrInfoW")
+		winsockFind(table, slot: recvfromSlot, module: winsock, name: "recvfrom")
+		winsockFind(table, slot: sendtoSlot, module: winsock, name: "sendto")
 		winsockFind(table, slot: ntCreateFileSlot, module: native, name: "NtCreateFile")
 		winsockFind(table, slot: ntDeviceIoControlFileSlot, module: native, name: "NtDeviceIoControlFile")
 		winsockFind(table, slot: ntCancelIoFileExSlot, module: native, name: "NtCancelIoFileEx")
@@ -354,11 +376,15 @@
 		return 0
 	end 'closeSocketHandle'
 
-	// socketOpen opens a TCP socket of the family of an address of a length that does not wait, and gives it or -error.
-	function socketOpen(length Count) returns Count
-		let fd = socketResult(__Raw.callHost6(winsockFunction(wsaSocketSlot), arg1: systemFamily(length), arg2: sockStream, arg3: ipprotoTcp, arg4: 0, arg5: 0, arg6: socketCreateFlags))
+	// socketOpen opens a TCP socket, or a UDP one for a datagram, of the family of an address of a length that does not wait, and
+	// gives it or -error. A UDP socket is told not to report ICMP errors as failed reads, as Go's netFD.init tells it.
+	function socketOpen(length Count, datagram bool) returns Count
+		let kind = sockDgram if datagram else sockStream
+		let protocol = ipprotoUdp if datagram else ipprotoTcp
+		let fd = socketResult(__Raw.callHost6(winsockFunction(wsaSocketSlot), arg1: systemFamily(length), arg2: kind, arg3: protocol, arg4: 0, arg5: 0, arg6: socketCreateFlags))
 		if not failed(fd) 'opened'
-			let refused = nonblocking(fd)
+			var refused = nonblocking(fd)
+			if not failed(refused) and datagram then refused = udpErrorsSilenced(fd)
 			if failed(refused) 'refused'
 				closeFd(fd)
 				return refused
@@ -366,6 +392,21 @@
 		end 'opened'
 		return fd
 	end 'socketOpen'
+
+	// udpErrorsSilenced stops a UDP socket reporting an ICMP port or network unreachable as an error of its next read
+	// (SIO_UDP_CONNRESET, SIO_UDP_NETRESET off), and gives 0 or -error.
+	function udpErrorsSilenced(fd Count) returns Count
+		let reset = udpErrorOff(fd, control: sioUdpConnreset)
+		if failed(reset) then return reset
+		return udpErrorOff(fd, control: sioUdpNetreset)
+	end 'udpErrorsSilenced'
+
+	// udpErrorOff turns a UDP socket's report of an ICMP error off by a WSAIoctl control code that takes a flag.
+	function udpErrorOff(fd Count, control Count) returns Count
+		var flag = 0 as Count
+		var returned = 0 as Count
+		return intResult(__Raw.callHost9(winsockFunction(wsaIoctlSlot), arg1: fd, arg2: control, arg3: __Raw.addressOf(flag), arg4: intBytes, arg5: 0, arg6: 0, arg7: __Raw.addressOf(returned), arg8: 0, arg9: 0))
+	end 'udpErrorOff'
 
 	// nonblocking makes a socket not wait (FIONBIO), and gives 0 or -error.
 	function nonblocking(fd Count) returns Count
@@ -414,13 +455,16 @@
 	end 'acceptCall'
 
 	// connectCall starts the connect of a socket by ConnectEx, as Go's connect does on Windows, and gives 0 where it connected at
-	// once, -EINPROGRESS where it goes on, or -error. The attempt is its OVERLAPPED, which the kernel writes the outcome into
+	// once, -EINPROGRESS where it goes on, or -error. A datagram socket's connect is Winsock's own, which ends at once:
+	// ConnectEx does not support connectionless sockets (Go's canUseConnectEx), and the bind and the loopback's fast failure are
+	// a stream's. The attempt is its OVERLAPPED, which the kernel writes the outcome into
 	// (connectOutcome) and which is not given back before the call has ended (connectAttemptEnd). ConnectEx needs a bound socket,
 	// so the socket is bound to its family's wildcard address and a port the system picks, as Go binds it. Winsock's connect on a
 	// socket that does not wait is not used: once it has ended, the calls that read the connection (getsockopt's SO_ERROR,
 	// getpeername) wait for Winsock's own account of the connect, 10 ms to 25 ms in about one connect in fifty over the loopback,
 	// where a ConnectEx's outcome is in its OVERLAPPED when the socket polls writable.
-	function connectCall(fd Count, name Count, length Count, attempt Count) returns Count
+	function connectCall(fd Count, name Count, length Count, attempt Count, datagram bool) returns Count
+		if datagram then return intResult(__Raw.callHost3(winsockFunction(connectSlot), arg1: fd, arg2: name, arg3: length))
 		if isLoopbackName(name, length: length) then failFastOnLoopback(fd)
 		let local = allocUncounted(sockaddrRoomBytes)
 		__Raw.storeWord16(local, offset: 0, value: __Raw.loadWord16(name, offset: 0))
@@ -516,6 +560,17 @@
 		return intResult(__Raw.callHost4(winsockFunction(recvSlot), arg1: fd, arg2: buffer, arg3: length, arg4: 0))
 	end 'socketCall'
 
+	// receiveFromSystem is one recvfrom of a datagram socket, which writes the sender's sockaddr into a peer block (socket.maxon's
+	// peerBlockBytes), its count or -error: a datagram longer than the buffer fails WSAEMSGSIZE.
+	function receiveFromSystem(fd Count, buffer Count, length Count, peer Count) returns Count
+		return intResult(__Raw.callHost6(winsockFunction(recvfromSlot), arg1: fd, arg2: buffer, arg3: length, arg4: 0, arg5: __Raw.wrappingAdd(peer, right: peerNameOffset), arg6: peer))
+	end 'receiveFromSystem'
+
+	// sendToSystem is one sendto of a datagram to the sockaddr of a peer block, its count or -error.
+	function sendToSystem(fd Count, buffer Count, length Count, peer Count) returns Count
+		return intResult(__Raw.callHost6(winsockFunction(sendtoSlot), arg1: fd, arg2: buffer, arg3: length, arg4: 0, arg5: __Raw.wrappingAdd(peer, right: peerNameOffset), arg6: __Raw.loadWord(peer, offset: 0)))
+	end 'sendToSystem'
+
 	// sockaddrFamily writes the family of an address of a length into a sockaddr, 16 bits at its start.
 	function sockaddrFamily(name Count, length Count)
 		__Raw.storeWord16(name, offset: 0, value: systemFamily(length))
@@ -530,9 +585,13 @@
 		return base
 	end 'baseHandle'
 
-	// The calls of the system's resolver (socket.maxon's socketResolve): getaddrinfo, whose ADDRINFOA is 48 bytes, its family at 4,
-	// its socket type at 8 and its address at 32.
+	// The calls of the system's resolver (socket.maxon's socketResolve): GetAddrInfoW, whose ADDRINFOW is 48 bytes, its family at 4,
+	// its socket type at 8, its address at 32 and the next entry at 40. Go's hints for it hold no flags.
 	let addrinfoBytes = 48 as Count
+
+	let addrinfoNextOffset = 40 as Count
+
+	let resolveHintFlags = 0 as Count
 
 	let addrinfoFamilyOffset = 4 as Count
 
@@ -540,13 +599,37 @@
 
 	let addrinfoAddrOffset = 32 as Count
 
+	// wsaTryAgain is WSATRY_AGAIN, which GetAddrInfoW gives for a temporary failure of the name's lookup, and resolveAttempts and
+	// resolveTimeoutNanos the attempts that Go's resolver makes at one and the time it stops making them after (the defaults
+	// of its dnsConfig: attempts 2, timeout 5 s).
+	let wsaTryAgain = 11002 as Count
+
+	let resolveAttempts = 2 as Count
+
+	let resolveTimeoutNanos = 5000000000 as Count
+
+	// resolveCall is GetAddrInfoW, made again while it gives WSATRY_AGAIN, up to resolveAttempts calls and until
+	// resolveTimeoutNanos have passed since the first, as Go's lookupIP on Windows does (net/lookup_windows.go). It gives 0 or the
+	// Winsock error.
 	function resolveCall(name Count, hints Count, found Count) returns Count
-		return dword(__Raw.callHost4(winsockFunction(getaddrinfoSlot), arg1: name, arg2: 0, arg3: hints, arg4: found))
+		let start = nanotime(__Raw.threadContext())
+		var status = 0 as Count
+		for attempt in 0 upto resolveAttempts 'attempts'
+			status = dword(__Raw.callHost4(winsockFunction(getAddrInfoWSlot), arg1: name, arg2: 0, arg3: hints, arg4: found))
+			if status != wsaTryAgain or __Raw.wrappingSub(nanotime(__Raw.threadContext()), right: start) > resolveTimeoutNanos then break 'attempts'
+		end 'attempts'
+		return status
 	end 'resolveCall'
 
 	function resolveFree(found Count)
-		_ = __Raw.callHost1(winsockFunction(freeaddrinfoSlot), arg1: found)
+		_ = __Raw.callHost1(winsockFunction(freeAddrInfoWSlot), arg1: found)
 	end 'resolveFree'
+
+	// resolveNameOf is the name of a host, the length bytes of UTF-8 at an address, as GetAddrInfoW reads it: zero-terminated
+	// UTF-16, which the caller frees.
+	function resolveNameOf(source Count, length Count) returns Count
+		return wideOfBytes(source, length: length)
+	end 'resolveNameOf'
 
 	// The io vector of a vectored send: an iovec is the buffer's address and then its length, 8 bytes each, and a WSABUF the
 	// reverse, a 32-bit length padded to 8 bytes and then the address, so the vector's words cannot be handed to WSASend as

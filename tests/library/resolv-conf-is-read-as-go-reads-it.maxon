@@ -1,0 +1,157 @@
+// tier: stdlib/net/net
+// The resolver's configuration is read from /etc/resolv.conf as Go's dnsReadConfig reads it (stdlib/net/net/dnsconfig.maxon):
+// the defaults where the file names nothing (the loopback over IPv4 and IPv6, the search list of the machine's domain, one
+// dot, five seconds, two attempts), at most three servers of either family, the last `domain` or `search` line, the options
+// clamped as Go clamps them and the ones that switch a behaviour on. The names that a lookup tries, nameList, follow the
+// configuration's ndots and search list: a rooted name alone, the name as it is first or last by its dots, `.onion` names left
+// out of DNS and a name too long for a message left out whole.
+//> defaults: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search example.com. ndots 1 timeout 5000 attempts 2 flags -
+//> no domain: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 1 timeout 5000 attempts 2 flags -
+//> three servers: servers 10.0.0.1 10.0.0.2 10.0.0.3 search - ndots 1 timeout 5000 attempts 2 flags -
+//> ipv6 server: servers v6(32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.1) 10.0.0.9 search - ndots 1 timeout 5000 attempts 2 flags -
+//> comments and a bad address: servers 10.0.0.4 search - ndots 1 timeout 5000 attempts 2 flags -
+//> search wins after domain: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search b.example. c.example. ndots 1 timeout 5000 attempts 2 flags -
+//> domain wins after search: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search d.example. ndots 1 timeout 5000 attempts 2 flags -
+//> root in search is dropped: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search e.example. ndots 1 timeout 5000 attempts 2 flags -
+//> options clamp high: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 15 timeout 100000 attempts 7 flags -
+//> options clamp low: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 0 timeout 1000 attempts 1 flags -
+//> timeout in seconds: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 2 timeout 3000 attempts 2 flags -
+//> options need a number: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 0 timeout 1000 attempts 1 flags -
+//> use-vc: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 1 timeout 5000 attempts 2 flags tcp
+//> usevc: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 1 timeout 5000 attempts 2 flags tcp
+//> tcp: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 1 timeout 5000 attempts 2 flags tcp
+//> rotate: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 1 timeout 5000 attempts 2 flags rotate
+//> single-request: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 1 timeout 5000 attempts 2 flags single
+//> single-request-reopen: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 1 timeout 5000 attempts 2 flags single
+//> trust-ad: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 1 timeout 5000 attempts 2 flags ad
+//> unread options: servers 127.0.0.1 v6(0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1) search - ndots 1 timeout 5000 attempts 2 flags -
+//> a name with a dot: a.b. a.b.x.example. a.b.y.example.
+//> a name with none: host.x.example. host.y.example. host.
+//> a name under ndots 2: a.b.x.example. a.b.y.example. a.b.
+//> a rooted name: host.
+//> an onion name: foo.onion.x.example. foo.onion.y.example.
+//> a rooted onion name: -
+//> a name of 253 bytes: 1 of 254 bytes
+//> a name of 254 bytes: -
+//> a rooted name of 254 bytes: 1 of 254 bytes
+//> a rooted name of 255 bytes: -
+//> a suffix past 254 bytes: 1 of 245 bytes
+function dotted(address ByteArray) returns String
+	var text = ""
+	for b in address 'bytes'
+		text = "{text}." if not text.isEmpty() else text
+		text = "{text}{b}"
+	end 'bytes'
+	return text
+end 'dotted'
+
+function showAddress(address ByteArray) returns String
+	if address.count() == 4 then return dotted(address)
+	return "v6({dotted(address)})"
+end 'showAddress'
+
+function showNames(names ByteArrays) returns String
+	if names.isEmpty() then return "-"
+	var text = ""
+	for name in names 'names'
+		text = "{text} " if not text.isEmpty() else text
+		text = "{text}{String.from(name)}"
+	end 'names'
+	return text
+end 'showNames'
+
+function showConfig(config ResolverConfig) returns String
+	var servers = ""
+	for server in config.servers 'servers'
+		servers = "{servers} " if not servers.isEmpty() else servers
+		servers = "{servers}{showAddress(server.address)}"
+	end 'servers'
+	var flags = ""
+	if config.useTcp then flags = "{flags}tcp"
+	if config.rotate then flags = "{flags}rotate"
+	if config.singleRequest then flags = "{flags}single"
+	if config.trustAd then flags = "{flags}ad"
+	if flags.isEmpty() then flags = "-"
+	return "servers {servers} search {showNames(config.search)} ndots {config.ndots} timeout {config.timeoutMs} attempts {config.attempts} flags {flags}"
+end 'showConfig'
+
+function configOf(content String) returns ResolverConfig
+	return dnsParseConfig(content.toByteArray(), hostname: "machine.example.com".toByteArray())
+end 'configOf'
+
+function plainOf(content String) returns ResolverConfig
+	return dnsParseConfig(content.toByteArray(), hostname: "machine".toByteArray())
+end 'plainOf'
+
+function configCase(label String, config ResolverConfig)
+	print("{label}: {showConfig(config)}\n")
+end 'configCase'
+
+function searching(search String, ndots Count) returns ResolverConfig
+	var config = ResolverConfig.defaults()
+	config.ndots = ndots
+	for suffix in search.split(" ") 'suffixes'
+		config.search.push(dnsEnsureRooted(suffix.toByteArray()))
+	end 'suffixes'
+	return config
+end 'searching'
+
+function namesCase(label String, config ResolverConfig, name String)
+	print("{label}: {showNames(dnsNameList(config, name: name.toByteArray()))}\n")
+end 'namesCase'
+
+function lengthCase(label String, config ResolverConfig, name ByteArray)
+	let names = dnsNameList(config, name: name)
+	if names.isEmpty() 'empty'
+		print("{label}: -\n")
+		return
+	end 'empty'
+	print("{label}: {names.count()} of {names.first().count()} bytes\n")
+end 'lengthCase'
+
+function repeated(piece String, count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto count 'copies'
+		bytes.append(piece.toByteArray())
+	end 'copies'
+	return bytes
+end 'repeated'
+
+function main() returns ExitCode
+	configCase("defaults", config: configOf(""))
+	configCase("no domain", config: plainOf(""))
+	configCase("three servers", config: plainOf("nameserver 10.0.0.1\nnameserver 10.0.0.2\nnameserver 10.0.0.3\nnameserver 10.0.0.4\n"))
+	configCase("ipv6 server", config: plainOf("nameserver 2001:db8::1\nnameserver 10.0.0.9\n"))
+	configCase("comments and a bad address", config: plainOf("; nameserver 10.0.0.1\n# nameserver 10.0.0.2\nnameserver not-an-address\nnameserver\nnameserver 10.0.0.4\n"))
+	configCase("search wins after domain", config: plainOf("domain a.example\nsearch b.example c.example\n"))
+	configCase("domain wins after search", config: plainOf("search b.example c.example\ndomain d.example\n"))
+	configCase("root in search is dropped", config: plainOf("search . e.example\n"))
+	configCase("options clamp high", config: plainOf("options ndots:99 timeout:100 attempts:7\n"))
+	configCase("options clamp low", config: plainOf("options ndots:0 timeout:0 attempts:0\n"))
+	configCase("timeout in seconds", config: plainOf("options ndots:2 timeout:3\n"))
+	configCase("options need a number", config: plainOf("options ndots: timeout:x attempts:\n"))
+	configCase("use-vc", config: plainOf("options use-vc\n"))
+	configCase("usevc", config: plainOf("options usevc\n"))
+	configCase("tcp", config: plainOf("options tcp\n"))
+	configCase("rotate", config: plainOf("options rotate\n"))
+	configCase("single-request", config: plainOf("options single-request\n"))
+	configCase("single-request-reopen", config: plainOf("options single-request-reopen\n"))
+	configCase("trust-ad", config: plainOf("options trust-ad\n"))
+	configCase("unread options", config: plainOf("options edns0 no-reload inet6 debug\n"))
+	let two = searching("x.example y.example", ndots: 1)
+	namesCase("a name with a dot", config: two, name: "a.b")
+	namesCase("a name with none", config: two, name: "host")
+	namesCase("a name under ndots 2", config: searching("x.example y.example", ndots: 2), name: "a.b")
+	namesCase("a rooted name", config: two, name: "host.")
+	namesCase("an onion name", config: two, name: "foo.onion")
+	namesCase("a rooted onion name", config: two, name: "foo.onion.")
+	lengthCase("a name of 253 bytes", config: two, name: repeated("a", count: 253))
+	lengthCase("a name of 254 bytes", config: two, name: repeated("a", count: 254))
+	var rooted = repeated("a", count: 253)
+	rooted.push(46)
+	lengthCase("a rooted name of 254 bytes", config: two, name: rooted)
+	rooted.push(46)
+	lengthCase("a rooted name of 255 bytes", config: two, name: rooted)
+	lengthCase("a suffix past 254 bytes", config: two, name: repeated("a", count: 244))
+	return 0
+end 'main'

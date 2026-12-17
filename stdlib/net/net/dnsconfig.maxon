@@ -1,0 +1,336 @@
+// The resolver's configuration as Go's net package reads it on a Unix system: /etc/resolv.conf (dnsconfig_unix.go dnsReadConfig),
+// the names a lookup tries (dnsclient_unix.go nameList) and the servers it asks. Go re-reads resolv.conf at most every five
+// seconds and keeps its parse in a process-wide cell; a tier has no state of that kind, so every lookup reads the file anew
+// (Go's getSystemDNSConfig) and a `rotate` option starts each lookup at a server chosen at random, where Go's counter would
+// carry the next lookup on from the last.
+
+/// A name server's address, 4 bytes of an IPv4 address, 16 of an IPv6 one or 20 of an IPv6 one with its numeric zone behind it
+/// (the runtime's address form), and its port. resolv.conf names no port, so a server it names has 53.
+type DnsServer
+	var address as ByteArray
+	var port as NetworkPort
+
+	static function of(consumes address ByteArray, port NetworkPort) returns DnsServer
+		return DnsServer{address: address, port: port}
+	end 'of'
+end 'DnsServer'
+
+typealias DnsServers = Array with DnsServer
+
+let resolvConfPath = "/etc/resolv.conf"
+
+let hostsFilePath = "/etc/hosts"
+
+let dnsPort = 53 as NetworkPort
+
+// Go's defaults of dnsReadConfig: the options a resolv.conf without them leaves.
+let defaultNdots = 1 as Count
+
+let defaultTimeoutMs = 5000 as Count
+
+let defaultAttempts = 2 as Count
+
+let mostNameservers = 3 as Count
+
+// Go's options clamps: ndots lies in 0 to 15, a timeout and the attempts are at least one, a timeout counted in seconds.
+let mostNdots = 15 as Count
+
+let leastTimeoutSeconds = 1 as Count
+
+let leastAttempts = 1 as Count
+
+let msPerSecond = 1000 as Count
+
+// dtoi's cap: a number of this many or more is this many and no number (parse.go big).
+let decimalCap = 0xFFFFFF as Count
+
+let zoneByte = 37 as Byte
+
+let semicolonByte = 59 as Byte
+
+let scopeBytes = 4 as Count
+
+let zoneBits = 8 as Count
+
+/// The resolver's configuration: what resolv.conf says (Go's dnsConfig), where the hosts file is and in which order the hosts
+/// file and the servers are asked (Go's hostLookupOrder). A test builds one from `defaults()` and sets the fields it varies.
+type ResolverConfig
+	var servers as DnsServers
+	var search as ByteArrays
+	var ndots as Count
+	var timeoutMs as Count
+	var attempts as Count
+	var rotate as bool
+	var singleRequest as bool
+	var useTcp as bool
+	var trustAd as bool
+	var hostsPath as String
+	var order as HostLookupOrder
+
+	/// Go's dnsConfig before resolv.conf is read: one dot, five seconds, two attempts, no servers and no search list.
+	static function defaults() returns ResolverConfig
+		return ResolverConfig{servers: DnsServers.create(0), search: ByteArrays.create(0), ndots: defaultNdots, timeoutMs: defaultTimeoutMs, attempts: defaultAttempts, rotate: false, singleRequest: false, useTcp: false, trustAd: false, hostsPath: hostsFilePath, order: HostLookupOrder.filesDNS}
+	end 'defaults'
+end 'ResolverConfig'
+
+// defaultNameservers is Go's defaultNS: the loopback on port 53, over IPv4 and over IPv6.
+function defaultNameservers() returns DnsServers
+	var servers = DnsServers.create(0)
+	servers.push(DnsServer.of(b"\x7F\x00\x00\x01", port: dnsPort))
+	servers.push(DnsServer.of(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01", port: dnsPort))
+	return servers
+end 'defaultNameservers'
+
+// dnsLines is the lines of a file's content, as Go's file.readLine gives them: each ends at a newline and the last may end at
+// the end of the content, where it counts only if it holds anything.
+function dnsLines(content ByteArray) returns ByteArrays
+	var lines = ByteArrays.create(0)
+	var line = ByteArray.create(0)
+	for b in content 'bytes'
+		if b == newlineByte 'ended'
+			lines.push(line.clone())
+			line.clear()
+			continue 'bytes'
+		end 'ended'
+		line.push(b)
+	end 'bytes'
+	if not line.isEmpty() then lines.push(line)
+	return lines
+end 'dnsLines'
+
+// dnsFields is Go's getFields: the pieces of a line between spaces, tabs and returns, none empty.
+function dnsFields(line ByteArray) returns ByteArrays
+	var fields = ByteArrays.create(0)
+	var field = ByteArray.create(0)
+	for b in line 'bytes'
+		if b == spaceByte or b == tabByte or b == returnByte or b == newlineByte 'space'
+			if not field.isEmpty() 'ended'
+				fields.push(field.clone())
+				field.clear()
+			end 'ended'
+			continue 'bytes'
+		end 'space'
+		field.push(b)
+	end 'bytes'
+	if not field.isEmpty() then fields.push(field)
+	return fields
+end 'dnsFields'
+
+// dnsHasPrefix is Go's stringslite.HasPrefix.
+function dnsHasPrefix(text ByteArray, prefix ByteArray) returns bool
+	if text.count() < prefix.count() then return false
+	for (i, b) in prefix.enumerated() 'bytes'
+		if (try text.get(i) otherwise return false) != b then return false
+	end 'bytes'
+	return true
+end 'dnsHasPrefix'
+
+// dnsHasSuffixFold is Go's stringsHasSuffixFold: whether a text ends with a suffix, whatever the case of ASCII letters.
+function dnsHasSuffixFold(text ByteArray, suffix ByteArray) returns bool
+	if text.count() < suffix.count() then return false
+	let start = text.count() - suffix.count()
+	for (i, b) in suffix.enumerated() 'bytes'
+		let at = try start + i otherwise return false
+		if lowered(try text.get(at) otherwise return false) != lowered(b) then return false
+	end 'bytes'
+	return true
+end 'dnsHasSuffixFold'
+
+// dnsDecimal is the number that Go's dtoi reads from the digits that a text holds from an index, 0 where it holds none, and
+// its cap where they pass it.
+function dnsDecimal(text ByteArray, from Count) returns Count
+	var n = 0 as Count
+	for (i, b) in text.enumerated() 'digits'
+		if i < from then continue 'digits'
+		if b < zeroByte or b > nineByte then return n
+		n = try n * 10 + ((b - zeroByte) as Count) otherwise return decimalCap
+		if n >= decimalCap then return decimalCap
+	end 'digits'
+	return n
+end 'dnsDecimal'
+
+// dnsEnsureRooted is Go's ensureRooted.
+function dnsEnsureRooted(name ByteArray) returns ByteArray
+	var rooted = name.clone()
+	if (try rooted.last() otherwise zeroByte) != dotByte then rooted.push(dotByte)
+	return rooted
+end 'dnsEnsureRooted'
+
+// dnsDefaultSearch is Go's dnsDefaultSearch: the domain part of the machine's name, where it has one.
+function dnsDefaultSearch(hostname ByteArray) returns ByteArrays
+	var search = ByteArrays.create(0)
+	for (i, b) in hostname.enumerated() 'bytes'
+		if b != dotByte then continue 'bytes'
+		if dnsPlus(i as Count, more: 1) < hostname.count() 'domain'
+			var domain = ByteArray.create(0)
+			for (j, c) in hostname.enumerated() 'copy'
+				if j > i then domain.push(c)
+			end 'copy'
+			search.push(dnsEnsureRooted(domain))
+		end 'domain'
+		break 'bytes'
+	end 'bytes'
+	return search
+end 'dnsDefaultSearch'
+
+// dnsParseAddress is the address that Go's netip.ParseAddr reads from a nameserver line: a dotted quad, or an IPv6 address
+// with the zone of a numeric `%zone` as the 4 bytes after its 16. A zone that names an interface is no address here, since the
+// runtime has no if_nametoindex to turn it into a number.
+function dnsParseAddress(text ByteArray) returns ByteArray throws __ManagedSocketError
+	var host = ByteArray.create(0)
+	var zone = ByteArray.create(0)
+	var inZone = false
+	for b in text 'bytes'
+		if b == zoneByte and not inZone 'zoneStart'
+			inZone = true
+			continue 'bytes'
+		end 'zoneStart'
+		if inZone 'zoned'
+			zone.push(b)
+		end 'zoned' else 'hosted'
+			host.push(b)
+		end 'hosted'
+	end 'bytes'
+	if host.isEmpty() then throw __ManagedSocketError.resolveFailed
+	var colon = false
+	for b in host 'scan'
+		if b == colonByte then colon = true
+	end 'scan'
+	if not colon 'quad'
+		if inZone then throw __ManagedSocketError.resolveFailed
+		return try ipv4Literal(host.managed, from: 0, to: host.count())
+	end 'quad'
+	var address = try ipv6Literal(host.managed)
+	if not inZone then return address
+	if zone.isEmpty() then throw __ManagedSocketError.resolveFailed
+	var scope = 0 as Count
+	for b in zone 'digits'
+		if b < zeroByte or b > nineByte then throw __ManagedSocketError.resolveFailed
+		scope = try scope * 10 + ((b - zeroByte) as Count) otherwise throw __ManagedSocketError.resolveFailed
+		if scope > 0xFFFFFFFF then throw __ManagedSocketError.resolveFailed
+	end 'digits'
+	for shift in 0 upto scopeBytes 'scopeBytes'
+		let down = (scopeBytes - 1 - shift) * zoneBits
+		address.push(((scope shr down) and 0xFF) as Byte)
+	end 'scopeBytes'
+	return address
+end 'dnsParseAddress'
+
+// dnsParseConfig is Go's dnsReadConfig over the content of a resolv.conf, given the name of the machine that dnsDefaultSearch
+// reads: `nameserver` lines (at most three, any address of either family), `domain` and `search` (the last of either wins),
+// and the options `ndots:`, `timeout:`, `attempts:`, `rotate`, `single-request`, `single-request-reopen`, `use-vc`, `usevc`,
+// `tcp`, `trust-ad`, `edns0` and `no-reload`, which are all that Go reads. A line that starts with `;` or `#` is a comment.
+function dnsParseConfig(content ByteArray, hostname ByteArray) returns ResolverConfig
+	var config = ResolverConfig.defaults()
+	for line in dnsLines(content) 'lines'
+		let first = try line.first() otherwise continue 'lines'
+		if first == semicolonByte or first == hashByte then continue 'lines'
+		let fields = dnsFields(line)
+		let keyword = try fields.first() otherwise continue 'lines'
+		if keyword == b"nameserver" 'nameserver'
+			if fields.count() > 1 and config.servers.count() < mostNameservers 'room'
+				let text = fields.get(1)
+				if let address = try dnsParseAddress(text) 'address'
+					config.servers.push(DnsServer.of(address, port: dnsPort))
+				end 'address'
+			end 'room'
+		end 'nameserver' else if keyword == b"domain" 'domain'
+			if fields.count() > 1 'named'
+				config.search = ByteArrays.create(0)
+				config.search.push(dnsEnsureRooted(fields.get(1)))
+			end 'named'
+		end 'domain' else if keyword == b"search" 'search'
+			config.search = ByteArrays.create(0)
+			for (i, name) in fields.enumerated() 'names'
+				if i == 0 then continue 'names'
+				let rooted = dnsEnsureRooted(name)
+				if rooted != dnsRootName then config.search.push(rooted)
+			end 'names'
+		end 'search' else if keyword == b"options" 'options'
+			for (i, option) in fields.enumerated() 'each'
+				if i == 0 then continue 'each'
+				dnsApplyOption(config, option: option)
+			end 'each'
+		end 'options'
+	end 'lines'
+	if config.servers.isEmpty() then config.servers = defaultNameservers()
+	if config.search.isEmpty() then config.search = dnsDefaultSearch(hostname)
+	return config
+end 'dnsParseConfig'
+
+// dnsApplyOption is one word of an `options` line in Go's dnsReadConfig. A word that Go does not read is left out: it only
+// marks the file as one that a cgo resolver would read, and the Go resolver reads none.
+function dnsApplyOption(mutates config ResolverConfig, option ByteArray)
+	if dnsHasPrefix(option, prefix: b"ndots:") 'ndots'
+		config.ndots = min(dnsDecimal(option, from: 6), mostNdots)
+	end 'ndots' else if dnsHasPrefix(option, prefix: b"timeout:") 'timeout'
+		let seconds = max(dnsDecimal(option, from: 8), leastTimeoutSeconds)
+		config.timeoutMs = try seconds * msPerSecond otherwise defaultTimeoutMs
+	end 'timeout' else if dnsHasPrefix(option, prefix: b"attempts:") 'attempts'
+		config.attempts = max(dnsDecimal(option, from: 9), leastAttempts)
+	end 'attempts' else if option == b"rotate" 'rotate'
+		config.rotate = true
+	end 'rotate' else if option == b"single-request" or option == b"single-request-reopen" 'singleRequest'
+		config.singleRequest = true
+	end 'singleRequest' else if option == b"use-vc" or option == b"usevc" or option == b"tcp" 'useTcp'
+		config.useTcp = true
+	end 'useTcp' else if option == b"trust-ad" 'trustAd'
+		config.trustAd = true
+	end 'trustAd'
+end 'dnsApplyOption'
+
+// dnsReadConfig is Go's dnsReadConfig of a file: the file's parse, or the defaults and the search list of the machine's name
+// where it cannot be read.
+function dnsReadConfig(path String) returns ResolverConfig
+	let hostname = machineName()
+	if let content = try fileBytes(path) 'read'
+		return dnsParseConfig(content, hostname: hostname)
+	end 'read' else 'unread'
+		var config = ResolverConfig.defaults()
+		config.servers = defaultNameservers()
+		config.search = dnsDefaultSearch(hostname)
+		return config
+	end 'unread'
+end 'dnsReadConfig'
+
+// machineName is the name of the machine, as Go's os.Hostname gives it: the bytes of the floor of Process.hostname, none where
+// the host does not say, which dnsDefaultSearch reads as a name with no domain (Go's "best effort").
+function machineName() returns ByteArray
+	return ByteArray.init(__Builtins.hostname())
+end 'machineName'
+
+// dnsAvoid is Go's avoidDNS: a name that a lookup does not ask DNS for, "" and what ends in `.onion` (RFC 7686).
+function dnsAvoid(name ByteArray) returns bool
+	if name.isEmpty() then return true
+	var trimmed = name.clone()
+	if (try trimmed.last() otherwise zeroByte) == dotByte then _ = try trimmed.pop() otherwise panic("resolver: a name that ends in a dot is not empty")
+	return dnsHasSuffixFold(trimmed, suffix: b".onion")
+end 'dnsAvoid'
+
+// dnsNameList is Go's nameList: the names a lookup of a name asks in turn, each rooted. A rooted name is the only one; another
+// is asked as it is first where it has ndots dots or more, then with each search suffix, and as it is last where it has
+// fewer. A name or a candidate of more than 254 bytes, and one that dnsAvoid names, is no candidate.
+function dnsNameList(config ResolverConfig, name ByteArray) returns ByteArrays
+	var names = ByteArrays.create(0)
+	let rooted = (try name.last() otherwise zeroByte) == dotByte
+	if name.count() > dnsMostNameBytes or (name.count() == dnsMostNameBytes and not rooted) then return names
+	if rooted 'rooted'
+		if not dnsAvoid(name) then names.push(name.clone())
+		return names
+	end 'rooted'
+	var dots = 0 as Count
+	for b in name 'dots'
+		if b == dotByte then dots = dnsPlus(dots, more: 1)
+	end 'dots'
+	let hasNdots = dots >= config.ndots
+	var fqdn = name.clone()
+	fqdn.push(dotByte)
+	if hasNdots and not dnsAvoid(fqdn) then names.push(fqdn.clone())
+	for suffix in config.search 'suffixes'
+		var candidate = fqdn.clone()
+		candidate.append(suffix.clone())
+		if not dnsAvoid(candidate) and candidate.count() <= dnsMostNameBytes then names.push(candidate)
+	end 'suffixes'
+	if not hasNdots and not dnsAvoid(fqdn) then names.push(fqdn)
+	return names
+end 'dnsNameList'

@@ -697,7 +697,7 @@ const	greenErrorOffset	53	words	runtime backend	-	where a coroutine holds what i
 const	greenLastFailureOffset	54	words	runtime	-	where a green thread holds the last failure that a call of the runtime's subprocess and process rows recorded on it (setLastError), 0 while none has, as a thread holds its errno: a failure another green thread records meanwhile never replaces the one the caller reads after its call.
 # Word 55 holds nothing: greenCancelOffset is a backend row, and the pinned seed's backend reads it at 56 in the
 # code it emits for the runtime C1 links, so it moves only with a seed that has the move.
-const	greenCancelOffset	56	words	runtime backend	-	where a coroutine holds 1 once its promise is cancelled: its thunk does not start a function that has not started, and its sleeps end at once.
+const	greenCancelOffset	56	words	runtime backend	-	where a coroutine holds 1 once its promise is cancelled: its thunk does not start a function that has not started, and its sleeps end at once; while it waits in an await before its cancel, the await's selector, tagged, which the cancel exchanges 1 for and wakes as a finish does a promise's waiter.
 const	greenHandedOffset	57	words	runtime	-	where a green thread that runs behaviours holds the behaviour that the release of the one it ran made runnable and handed on to it, to run next in the same turn, 0 for none; only its own thread reads and writes it.
 # A pin (Go's LockOSThread): the thread a green thread runs on alone, and how many pins it holds.
 const	greenLockedOffset	58	words	runtime	-	where a green thread holds the context of the thread it is pinned to (Go's g.lockedm), 0 while it is pinned to none.
@@ -736,11 +736,11 @@ const	noGreenId	0	plain	runtime debugger	-	the id of a record that holds no gree
 const	greenIdBatch	16	plain	runtime debugger	-	how many ids a processor takes from schedNextGreenIdOffset at a time, with one atomic add (Go's _GoidCacheBatch).
 const	noGreenCode	0	plain	runtime	-	the code of an awaited cell, a reply's or a stop watch's (newCell): a record that is awaited and runs nothing.
 
-# A selector: the record of an awaitAny that waits, which every promise it waits on names as its waiter, tagged, as the
-# one sudog of Go's select that every case shares.
+# A selector: the record of an await or an awaitAny that waits, which every promise it waits on names as its waiter, tagged,
+# and so does the cancel word of the coroutine that waits, as the one sudog of Go's select that every case shares.
 const	selectorGreenOffset	0	words	runtime	-	where a selector holds the green thread that waits.
-const	selectorDoneOffset	1	words	runtime	-	where a selector holds 1 once a finish has claimed the wake of its green thread, by a compare-exchange from 0.
-const	selectorRefsOffset	2	words	runtime	-	where a selector holds how many hold it, the green thread and each promise it is the waiter of, stepped atomically: the last to let it go frees it.
+const	selectorDoneOffset	1	words	runtime	-	where a selector holds 1 once a finish or a cancel has claimed the wake of its green thread, by a compare-exchange from 0.
+const	selectorRefsOffset	2	words	runtime	-	where a selector holds how many hold it, the green thread and each word it is the waiter in, stepped atomically: the last to let it go frees it.
 const	selectorBytes	3	words	runtime	-	the size of a selector.
 
 # A pooled stack: a reserve of stackReserveBytes that the system commits a page at a time, its lowest page the guard,
@@ -1032,6 +1032,7 @@ const	linuxPollFdBytes	8	plain	runtime	-	the size of a struct pollfd.
 const	linuxAfInet	2	plain	runtime	-	AF_INET, the family of a struct sockaddr_in, 16 bits at its start.
 const	linuxAfInet6	10	plain	runtime	-	AF_INET6, the family of a struct sockaddr_in6.
 const	linuxSockStream	1	plain	runtime	-	SOCK_STREAM: a TCP socket of the family.
+const	linuxSockDgram	2	plain	runtime	-	SOCK_DGRAM: a UDP socket of the family, which keeps the bounds of each datagram.
 const	linuxSockNonblock	0x800	plain	runtime	-	SOCK_NONBLOCK: a socket, or an accepted one, whose calls that would wait fail with EAGAIN.
 const	linuxSockCloexec	0x80000	plain	runtime	-	SOCK_CLOEXEC: a socket, or an accepted one, that an execve closes.
 const	linuxAfUnix	1	plain	runtime	-	AF_UNIX: a socket of this machine's, as socketpair makes them.
@@ -1039,6 +1040,7 @@ const	linuxSockSeqpacket	5	plain	runtime	-	SOCK_SEQPACKET: a connected socket th
 const	linuxMsgNosignal	0x4000	plain	runtime	-	MSG_NOSIGNAL: a send to a socket whose peer has closed fails with EPIPE and sends no SIGPIPE.
 const	linuxSolSocket	1	plain	runtime	-	SOL_SOCKET: the level of a socket's own options.
 const	linuxSoReuseaddr	2	plain	runtime	-	SO_REUSEADDR: a listener may bind a port that a connection of an earlier one still holds in TIME_WAIT, as Go sets it on every listener.
+const	linuxSoBroadcast	6	plain	runtime	-	SO_BROADCAST: a datagram socket may send to a broadcast address, as Go sets it on every datagram socket.
 const	linuxSoError	4	plain	runtime	-	SO_ERROR: the error a socket has pending, which reading clears: a non-blocking connect's outcome.
 const	linuxIpprotoTcp	6	plain	runtime	-	IPPROTO_TCP: the level of TCP's options.
 const	linuxTcpNodelay	1	plain	runtime	-	TCP_NODELAY: a send goes out at once, not held back to join the next (Nagle's algorithm off), as Go sets it.
@@ -1374,8 +1376,10 @@ const	macosEisconn	56	plain	runtime	-	EISCONN: a connect of a socket that is con
 const	macosAfInet	2	plain	runtime	-	AF_INET, the family of a struct sockaddr_in, the byte after its length.
 const	macosAfInet6	30	plain	runtime	-	AF_INET6, the family of a struct sockaddr_in6.
 const	macosSockStream	1	plain	runtime	-	SOCK_STREAM: a TCP socket of the family.
+const	macosSockDgram	2	plain	runtime	-	SOCK_DGRAM: a UDP socket of the family, which keeps the bounds of each datagram.
 const	macosSolSocket	0xFFFF	plain	runtime	-	SOL_SOCKET: the level of a socket's own options.
 const	macosSoReuseaddr	4	plain	runtime	-	SO_REUSEADDR: a listener may bind a port that a connection of an earlier one still holds in TIME_WAIT, as Go sets it on every listener.
+const	macosSoBroadcast	0x20	plain	runtime	-	SO_BROADCAST: a datagram socket may send to a broadcast address, as Go sets it on every datagram socket.
 const	macosSoError	0x1007	plain	runtime	-	SO_ERROR: the error a socket has pending, which reading clears: a non-blocking connect's outcome.
 const	macosIpprotoTcp	6	plain	runtime	-	IPPROTO_TCP: the level of TCP's options.
 const	macosTcpNodelay	1	plain	runtime	-	TCP_NODELAY: a send goes out at once, not held back to join the next (Nagle's algorithm off), as Go sets it.
@@ -1399,6 +1403,11 @@ const	macosAddrinfoBytes	48	plain	runtime	-	a struct addrinfo: ai_flags, ai_fami
 const	macosAddrinfoFamilyOffset	4	plain	runtime	-	where a struct addrinfo holds ai_family, 32 bits.
 const	macosAddrinfoSocktypeOffset	8	plain	runtime	-	where a struct addrinfo holds ai_socktype, 32 bits.
 const	macosAddrinfoAddrOffset	32	plain	runtime	-	where a struct addrinfo holds ai_addr, the address of its sockaddr: after ai_canonname, which BSD puts first.
+const	macosAddrinfoNextOffset	40	plain	runtime	-	where a struct addrinfo holds ai_next, the next of the addresses a name resolved to.
+const	macosAiCanonname	0x2	plain	runtime	-	AI_CANONNAME: a flag of getaddrinfo's hints, which Go's darwin resolver asks with (cgoAddrInfoFlags).
+const	macosAiAll	0x100	plain	runtime	-	AI_ALL: a flag of getaddrinfo's hints, in cgoAddrInfoFlags before AI_MASK takes the ones the system accepts.
+const	macosAiV4mapped	0x800	plain	runtime	-	AI_V4MAPPED: a flag of getaddrinfo's hints, in cgoAddrInfoFlags before AI_MASK takes the ones the system accepts.
+const	macosAiMask	0x1407	plain	runtime	-	AI_MASK: the flags of getaddrinfo's hints that the system accepts (internal/syscall/unix/net_darwin.go).
 
 # The actions of signals; the struct sigaction that __sigaction gives an action back in: the handler, the mask and the flags, 16
 # bytes; and the struct __sigaction it takes one in, which names the trampoline as well: the handler, the trampoline, the
@@ -1548,6 +1557,8 @@ import	macos	_exit	-
 import	macos	write	-
 import	macos	writev	-
 import	macos	sendfile	-
+import	macos	sendto	-
+import	macos	recvfrom	-
 import	macos	lseek	-
 import	macos	read	-
 import	macos	open	2

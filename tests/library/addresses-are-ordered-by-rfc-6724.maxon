@@ -1,0 +1,184 @@
+// tier: stdlib/net/net
+// A name's addresses are tried in the order RFC 6724 6 gives, as Go's sortByRFC6724withSrcs orders them
+// (stdlib/net/net/addrselect.maxon), over the source address that each destination would be reached from: the cases of Go's
+// addrselect_test.go, each run again starting backwards where Go does. The policy table is Go's, in its order, an address falls
+// under the first entry that holds it, an address has the scope RFC 6724 3.1 and RFC 4007 give it, and two addresses of a
+// family share the bits that Go's commonPrefixLen counts.
+//> sort: prefer matching scope: 2001:db8:1::1 198.51.100.121 | backwards 2001:db8:1::1 198.51.100.121
+//> sort: prefer matching scope again: 198.51.100.121 2001:db8:1::1 | backwards 198.51.100.121 2001:db8:1::1
+//> sort: prefer higher precedence: 2001:db8:1::1 10.1.2.3 | backwards 2001:db8:1::1 10.1.2.3
+//> sort: prefer smaller scope: fe80::1 2001:db8:1::1 | backwards fe80::1 2001:db8:1::1
+//> sort: a 10/8 source does not prefer 23/8: 54.83.193.112 184.72.238.214 23.23.172.185 75.101.148.21 23.23.134.56 23.21.50.150
+//> table 0: 0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1/128 precedence 50 label 0
+//> table 1: 0.0.0.0.0.0.0.0.0.0.255.255.0.0.0.0/96 precedence 35 label 4
+//> table 2: 0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0/96 precedence 1 label 3
+//> table 3: 32.1.0.0.0.0.0.0.0.0.0.0.0.0.0.0/32 precedence 5 label 5
+//> table 4: 32.2.0.0.0.0.0.0.0.0.0.0.0.0.0.0/16 precedence 30 label 2
+//> table 5: 63.254.0.0.0.0.0.0.0.0.0.0.0.0.0.0/16 precedence 1 label 12
+//> table 6: 254.192.0.0.0.0.0.0.0.0.0.0.0.0.0.0/10 precedence 1 label 11
+//> table 7: 252.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0/7 precedence 3 label 13
+//> table 8: 0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0/0 precedence 40 label 1
+//> table order: descending
+//> classify 127.0.0.1: precedence 35 label 4
+//> classify 2601:645:8002:a500:986f:1db8:c836:bd65: precedence 40 label 1
+//> classify ::1: precedence 50 label 0
+//> classify 2002::ab12: precedence 30 label 2
+//> scope 127.0.0.1: 2
+//> scope ::1: 2
+//> scope 169.254.1.2: 2
+//> scope fec0::1: 5
+//> scope 8.8.8.8: 14
+//> scope ff02::: 2
+//> scope ff05::: 5
+//> scope ff04::: 4
+//> scope ff0e::: 14
+//> scope ::224.0.0.0: 14
+//> scope ::224.2.2.2: 14
+//> scope 224.0.0.0: 14
+//> scope 224.2.2.2: 14
+//> prefix fe80::1 fe80::2: 64
+//> prefix fe81::1 fe80::2: 15
+//> prefix 127.0.0.1 fe80::1: 0
+//> prefix 1.2.3.4 1.2.3.4: 32
+//> prefix 1.2.255.255 1.2.0.0: 16
+//> prefix 1.2.127.255 1.2.0.0: 17
+//> prefix 1.2.63.255 1.2.0.0: 18
+//> prefix 1.2.31.255 1.2.0.0: 19
+//> prefix 1.2.15.255 1.2.0.0: 20
+//> prefix 1.2.7.255 1.2.0.0: 21
+//> prefix 1.2.3.255 1.2.0.0: 22
+//> prefix 1.2.1.255 1.2.0.0: 23
+//> prefix 1.2.0.255 1.2.0.0: 24
+function dotted(address ByteArray) returns String
+	var text = ""
+	for b in address 'bytes'
+		text = "{text}." if not text.isEmpty() else text
+		text = "{text}{b}"
+	end 'bytes'
+	return text
+end 'dotted'
+
+function addr(text String) returns ByteArray
+	return try dnsParseAddress(text.toByteArray()) otherwise panic("the test's address {text} does not parse")
+end 'addr'
+
+function addrs(texts String) returns ByteArrays
+	var list = ByteArrays.create(0)
+	for text in texts.split(" ") 'texts'
+		list.push(addr(text))
+	end 'texts'
+	return list
+end 'addrs'
+
+function reversed(list ByteArrays) returns ByteArrays
+	var backwards = ByteArrays.create(0)
+	for i in 0 upto list.count() 'each'
+		backwards.push((try list.get(dnsMinus(dnsMinus(list.count(), less: i), less: 1)) otherwise panic("reversed: an index of the list")).clone())
+	end 'each'
+	return backwards
+end 'reversed'
+
+// shownList is the addresses as their texts, the one that the test gave, which an IPv4 address and an IPv6 one tell apart by
+// their bytes.
+function shownList(list ByteArrays, names ByteArrays, texts ByteArrays) returns String
+	var line = ""
+	for address in list 'addresses'
+		var text = "?"
+		for (i, candidate) in names.enumerated() 'candidates'
+			if candidate == address then text = String.from(try texts.get(i) otherwise panic("shownList: a text for each address"))
+		end 'candidates'
+		line = "{line} " if not line.isEmpty() else line
+		line = "{line}{text}"
+	end 'addresses'
+	return line
+end 'shownList'
+
+function textsOf(text String) returns ByteArrays
+	var list = ByteArrays.create(0)
+	for word in text.split(" ") 'words'
+		list.push(word.toByteArray())
+	end 'words'
+	return list
+end 'textsOf'
+
+function sorted(label String, destinations String, sources String, backwards bool)
+	let names = addrs(destinations)
+	let texts = textsOf(destinations)
+	var forward = addrs(destinations)
+	sortByRFC6724withSrcs(forward, srcs: addrs(sources))
+	var line = "sort: {label}: {shownList(forward, names: names, texts: texts)}"
+	if backwards 'again'
+		var back = reversed(addrs(destinations))
+		sortByRFC6724withSrcs(back, srcs: reversed(addrs(sources)))
+		line = "{line} | backwards {shownList(back, names: names, texts: texts)}"
+	end 'again'
+	print("{line}\n")
+end 'sorted'
+
+function classified(text String)
+	let attributes = addressAttributesOf(addr(text), table: rfc6724PolicyTable())
+	print("classify {text}: precedence {attributes.precedence} label {attributes.label}\n")
+end 'classified'
+
+function scoped(text String)
+	print("scope {text}: {classifyScope(addressAs16(addr(text)))}\n")
+end 'scoped'
+
+function scopedWide(text String, wide ByteArray)
+	print("scope {text}: {classifyScope(wide)}\n")
+end 'scopedWide'
+
+function shared(source String, destination String)
+	print("prefix {source} {destination}: {commonPrefixLen(addr(source), destination: addr(destination))}\n")
+end 'shared'
+
+function main() returns ExitCode
+	sorted("prefer matching scope", destinations: "2001:db8:1::1 198.51.100.121", sources: "2001:db8:1::2 169.254.13.78", backwards: true)
+	sorted("prefer matching scope again", destinations: "2001:db8:1::1 198.51.100.121", sources: "fe80::1 198.51.100.117", backwards: true)
+	sorted("prefer higher precedence", destinations: "2001:db8:1::1 10.1.2.3", sources: "2001:db8:1::2 10.1.2.4", backwards: true)
+	sorted("prefer smaller scope", destinations: "2001:db8:1::1 fe80::1", sources: "2001:db8:1::2 fe80::2", backwards: true)
+	sorted("a 10/8 source does not prefer 23/8", destinations: "54.83.193.112 184.72.238.214 23.23.172.185 75.101.148.21 23.23.134.56 23.21.50.150", sources: "10.2.3.4 10.2.3.4 10.2.3.4 10.2.3.4 10.2.3.4 10.2.3.4", backwards: false)
+	let table = rfc6724PolicyTable()
+	for (i, entry) in table.enumerated() 'table'
+		print("table {i}: {dotted(entry.prefix)}/{entry.bits} precedence {entry.precedence} label {entry.label}\n")
+	end 'table'
+	var descending = true
+	var previous = 128 as Count
+	for entry in table 'order'
+		if entry.bits > previous then descending = false
+		previous = entry.bits
+	end 'order'
+	let direction = "descending" if descending else "ascending"
+	print("table order: {direction}\n")
+	classified("127.0.0.1")
+	classified("2601:645:8002:a500:986f:1db8:c836:bd65")
+	classified("::1")
+	classified("2002::ab12")
+	scoped("127.0.0.1")
+	scoped("::1")
+	scoped("169.254.1.2")
+	scoped("fec0::1")
+	scoped("8.8.8.8")
+	scoped("ff02::")
+	scoped("ff05::")
+	scoped("ff04::")
+	scoped("ff0e::")
+	scopedWide("::224.0.0.0", wide: b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xE0\x00\x00\x00")
+	scopedWide("::224.2.2.2", wide: b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xE0\x02\x02\x02")
+	scoped("224.0.0.0")
+	scoped("224.2.2.2")
+	shared("fe80::1", destination: "fe80::2")
+	shared("fe81::1", destination: "fe80::2")
+	shared("127.0.0.1", destination: "fe80::1")
+	shared("1.2.3.4", destination: "1.2.3.4")
+	shared("1.2.255.255", destination: "1.2.0.0")
+	shared("1.2.127.255", destination: "1.2.0.0")
+	shared("1.2.63.255", destination: "1.2.0.0")
+	shared("1.2.31.255", destination: "1.2.0.0")
+	shared("1.2.15.255", destination: "1.2.0.0")
+	shared("1.2.7.255", destination: "1.2.0.0")
+	shared("1.2.3.255", destination: "1.2.0.0")
+	shared("1.2.1.255", destination: "1.2.0.0")
+	shared("1.2.0.255", destination: "1.2.0.0")
+	return 0
+end 'main'

@@ -578,13 +578,14 @@ entry	FileUnlock	rt.file.unlock	Os	call	change	other	-	-	(handle, error): gives 
 entry	FileClose	rt.file.close	Os	call	change	other	-	-	(handle, error): closes the handle and frees its box, in one bracketed call into the kernel, which never parks the green thread or yields; what the system's close reports sets the error word with writeFailed, the handle closed all the same
 # The socket's entries (runtime/socket.maxon); one that fails sets the error word with a __ManagedSocketError's case, or a
 # __ManagedListenerError's of a listener's entry.
-entry	SocketListen	rt.socket.listen	Os	call	change	other	-	-	(address ByteArray, port, error) -> socket: a TCP socket of the address's family (4 bytes IPv4, 16 IPv6) bound to the address and the port (0 for one the system picks) and listening, a backlog of 128 and no SO_REUSEADDR, as maxon's; bindFailed when the system refuses the socket, the bind or the listen
+entry	SocketListen	rt.socket.listen	Os	call	change	other	-	-	(address ByteArray, port, datagram, error) -> socket: a TCP socket of the address's family (4 bytes IPv4, 16 IPv6, 20 IPv6 and its scope) bound to the address and the port (0 for one the system picks) and listening, a backlog of 128 and no SO_REUSEADDR, as maxon's; with datagram, a UDP socket that is bound alone (Go's listenDatagram); bindFailed when the system refuses the socket, the bind or the listen
 entry	SocketBoundPort	rt.socket.boundPort	Os	call	change	other	-	-	(socket, error) -> the port the socket is bound to; addressFailed when the system cannot say
 entry	SocketAccept	rt.socket.accept	Os	call	change	other	-	-	(socket, error) -> socket: the next connection to the listening socket, parking while there is none, until the socket's read deadline (acceptFailed, timedOut set); a connection that ended before it was taken is passed over, acceptFailed when the listener cannot accept (ENOTSOCK, EBADF, EINVAL, EFAULT) and acceptRetriable for any other refusal, after which it can take the next
-entry	SocketConnect	rt.socket.connect	Os	call	change	other	-	-	(address ByteArray, port, ms, error) -> socket: a TCP socket connected to the address and the port, parking while the connection is made, until ms milliseconds (0 for none) have passed (timedOut); connectFailed for a refusal or any other failure
+entry	SocketConnect	rt.socket.connect	Os	call	change	other	-	-	(address ByteArray, port, ms, datagram, error) -> socket: a TCP socket connected to the address and the port, parking while the connection is made, until ms milliseconds (0 for none) have passed (timedOut); with datagram, a UDP socket whose peer is the address and the port, which sets no TCP option and ends at once; connectFailed for a refusal or any other failure, and at once where the running green thread is cancelled
 entry	SocketReadAppending	rt.socket.readAppending	Os	call	change	other	-	-	(socket, buffer ByteArray, most, error) -> count: reads up to most bytes after the buffer's length, which grows by them, within its capacity (bufferOutOfBounds past it), 0 once the peer has ended its sending, parking only while none have come, until the read deadline (timedOut); recvFailed for a read the system refused
 entry	SocketSendFrom	rt.socket.sendFrom	Os	call	change	other	-	-	(socket, buffer ByteArray, at, count, error) -> count: sends up to count bytes of the buffer from the index, which must lie in its length (bufferOutOfBounds), in one call that may take fewer, parking only while the socket takes none, until the write deadline (timedOut); sendFailed for a send the system refused, a peer that has gone among them, which raises no signal
 entry	SocketSendPair	rt.socket.sendPair	Os	call	change	other	-	-	(socket, first ByteArray, at, second ByteArray, error) -> count: sends the first buffer from the index, which must lie in its length (bufferOutOfBounds), and then the second, in one vectored call that may take fewer, parking only while the socket takes none, until the write deadline (timedOut); sendFailed as sendFrom's
+entry	SocketSendTo	rt.socket.sendTo	Os	call	change	other	-	-	(socket, buffer ByteArray, at, count, address ByteArray, port, error) -> count: sends count bytes of the buffer from the index, which must lie in its length (bufferOutOfBounds), as one datagram to the address (4, 16 or 20 bytes, of the socket's family) and the port, and gives what the system took, parking only while it takes none, until the write deadline (timedOut); sendFailed for a send the system refused
 entry	SocketSendFile	rt.socket.sendFile	Os	call	change	other	-	-	(socket, file, count, error) -> count: sends up to count bytes of the open file from its position, which it moves on, by the system's sendfile, in one call that may take fewer, 0 at the end of the file, parking only while the socket takes none, until the write deadline (timedOut); sendFailed as sendFrom's, and for a file the system cannot send from
 entry	SocketSetReadDeadline	rt.socket.setReadDeadline	Os	call	change	other	-	-	(socket, ms): the deadline of the socket's reads and accepts, ms milliseconds from now, or none for 0
 entry	SocketSetWriteDeadline	rt.socket.setWriteDeadline	Os	call	change	other	-	-	(socket, ms): the deadline of the socket's sends, ms milliseconds from now, or none for 0
@@ -596,7 +597,9 @@ entry	SocketNotify	rt.socket.notify	Os	call	change	other	-	-	(socket, mode, reco
 entry	SocketTryRead	rt.socket.tryRead	Os	call	change	other	-	-	(socket, buffer ByteArray, most, error) -> count: reads up to most bytes after the buffer's length in one call that never waits: 0 once the peer has ended its sending, 2^62 where none have come
 entry	SocketTrySend	rt.socket.trySend	Os	call	change	other	-	-	(socket, buffer ByteArray, at, count, error) -> count: sends up to count bytes of the buffer from the index in one call that never waits, 0 where the socket takes none
 entry	SocketTryAccept	rt.socket.tryAccept	Os	call	change	other	-	-	(socket, error) -> socket: the next connection to the listening socket, registered with the event queue, in one call that never waits: 0 where none is waiting
-entry	SocketResolve	rt.socket.resolve	Os	call	change	other	-	-	(host ByteArray, error) -> the IPv4 address the host's name resolves to, its first byte the most significant of the low 32 bits; resolveFailed when it resolves to none. macOS's getaddrinfo, in the blocking bracket; the library resolves names on Linux itself
+entry	SocketResolve	rt.socket.resolve	Os	call	change	other	fresh	-	(host ByteArray, error) -> ByteArray: every address the host's name resolves to, IPv4 and IPv6, each a length byte (4, 16, or 20 for an IPv6 address and its scope id, 4 bytes, high first) and that many bytes, in the order the system gave them; resolveFailed when it resolves to none. macOS's getaddrinfo and Windows' GetAddrInfoW, in the blocking bracket; the library resolves names on Linux itself
+entry	SocketLocalAddress	rt.socket.localAddress	Os	call	change	other	-	-	(socket, buffer ByteArray, error) -> count: appends the socket's local address (getsockname) to the buffer after its length, as a length byte (4, 16 or 20) and that many bytes, within its capacity (bufferOutOfBounds past it), and gives the bytes appended; connectFailed when the system cannot say. Never waits
+entry	SocketReadFrom	rt.socket.readFrom	Os	call	change	other	-	-	(socket, buffer ByteArray, most, peer ByteArray, error) -> count: reads one datagram of up to most bytes after the buffer's length, which grows by them, within its capacity, and appends its sender to the peer after its length: a length byte (4, 16 or 20), that many bytes of address and the port, 2 bytes, high first; 0 for an empty datagram; bufferOutOfBounds past the capacity of either buffer, parking only while none has come, until the read deadline (timedOut); recvFailed for a read the system refused
 # The debug port's entries, on Windows; a read or a write that fails sets its error word as an OS entry's does.
 entry	DebugLaunch	rt.debug.launch	Os	call	change	other	-	-	(executable String, arguments Array with String, outputToError, error) -> process id: starts the executable as the calling thread's debuggee
 entry	OsRun	rt.os.run	Os	call	change	other	-	-	(executable String, arguments Array with String, deadlineMs, stdout, stderr, error) -> exit code: runs the executable with the arguments quoted as the C runtime splits them, and stores what the child wrote to each stream as a String at the address given for it; a child still running deadlineMs milliseconds after it started, when that is not 0, is terminated and the run fails with the timeout case
@@ -1128,10 +1131,10 @@ function	FilePosition	filePosition(handle Count, errorAddress Count) Count
 function	FileLock	fileLock(handle Count, exclusive Count, wait Count, errorAddress Count) Count
 function	FileUnlock	fileUnlock(handle Count, errorAddress Count)
 function	FileClose	fileClose(handle Count, errorAddress Count)
-function	SocketListen	socketListen(address Count, port Count, errorAddress Count) Count
+function	SocketListen	socketListen(address Count, port Count, datagram Bool, errorAddress Count) Count
 function	SocketBoundPort	socketBoundPort(socket Count, errorAddress Count) Count
 function	SocketAccept	socketAccept(socket Count, errorAddress Count) Count
-function	SocketConnect	socketConnect(address Count, port Count, ms Count, errorAddress Count) Count
+function	SocketConnect	socketConnect(address Count, port Count, ms Count, datagram Bool, errorAddress Count) Count
 function	SocketReadAppending	socketReadAppending(socket Count, buffer Count, most Count, errorAddress Count) Count
 function	SocketSendFrom	socketSendFrom(socket Count, buffer Count, at Count, count Count, errorAddress Count) Count
 function	SocketSendPair	socketSendPair(socket Count, first Count, at Count, second Count, errorAddress Count) Count
@@ -1143,6 +1146,9 @@ function	SocketTimedOut	socketTimedOut(socket Count) Bool
 function	SocketShutdownWrite	socketShutdownWrite(socket Count, errorAddress Count)
 function	SocketClose	socketClose(socket Count, errorAddress Count)
 function	SocketResolve	socketResolve(host Count, errorAddress Count) Count
+function	SocketLocalAddress	socketLocalAddress(socket Count, buffer Count, errorAddress Count) Count
+function	SocketReadFrom	socketReadFrom(socket Count, buffer Count, most Count, peer Count, errorAddress Count) Count
+function	SocketSendTo	socketSendTo(socket Count, buffer Count, at Count, count Count, address Count, port Count, errorAddress Count) Count
 function	SocketNotify	socketNotify(socket Count, mode Count, record Count)
 function	SocketTryRead	socketTryRead(socket Count, buffer Count, most Count, errorAddress Count) Count
 function	SocketTrySend	socketTrySend(socket Count, buffer Count, at Count, count Count, errorAddress Count) Count
@@ -1438,6 +1444,9 @@ interp	SocketTryRead	run=Socket
 interp	SocketTrySend	run=Socket
 interp	SocketTryAccept	run=Socket
 interp	SocketResolve	run=Socket
+interp	SocketLocalAddress	run=Socket
+interp	SocketReadFrom	run=Socket
+interp	SocketSendTo	run=Socket
 family	SharedMemory	haltSharedMemoryRow	any
 interp	ShmCreate	run=SharedMemory
 interp	ShmAdopt	run=SharedMemory

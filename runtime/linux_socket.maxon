@@ -13,6 +13,11 @@
 
 	let soReuseaddr = linuxSoReuseaddr
 
+	let soBroadcast = linuxSoBroadcast
+
+	// Go's setDefaultSockopts on Linux allows a broadcast on a datagram socket of either family.
+	let broadcastOverIpv6 = true
+
 	let ipprotoTcp = linuxIpprotoTcp
 
 	let tcpNodelay = linuxTcpNodelay
@@ -61,9 +66,11 @@
 
 	let noSocketFlags = 0 as Count
 
-	// socketOpen opens a TCP socket of the family of an address of a length, and gives its fd or -errno.
-	function socketOpen(length Count) returns Count
-		return __Raw.syscall3(linuxSysSocket, arg1: systemFamily(length), arg2: linuxSockStream or socketFlags, arg3: 0)
+	// socketOpen opens a TCP socket, or a UDP one for a datagram, of the family of an address of a length, and gives its fd or
+	// -errno.
+	function socketOpen(length Count, datagram bool) returns Count
+		let kind = linuxSockDgram if datagram else linuxSockStream
+		return __Raw.syscall3(linuxSysSocket, arg1: systemFamily(length), arg2: kind or socketFlags, arg3: 0)
 	end 'socketOpen'
 
 	function socketBind(fd Count, name Count, length Count) returns Count
@@ -93,7 +100,7 @@
 		return __Raw.syscall4(linuxSysAccept4, arg1: fd, arg2: noPeer, arg3: noPeer, arg4: socketFlags)
 	end 'acceptCall'
 
-	function connectCall(fd Count, name Count, length Count, attempt Count) returns Count
+	function connectCall(fd Count, name Count, length Count, attempt Count, datagram bool) returns Count
 		return __Raw.syscall3(linuxSysConnect, arg1: fd, arg2: name, arg3: length)
 	end 'connectCall'
 
@@ -116,6 +123,17 @@
 		end 'send'
 		return __Raw.syscall6(linuxSysRecvfrom, arg1: fd, arg2: buffer, arg3: length, arg4: noSocketFlags, arg5: noPeer, arg6: noPeer)
 	end 'socketCall'
+
+	// receiveFromSystem is one recvfrom of a datagram socket, which writes the sender's sockaddr into a peer block (socket.maxon's
+	// peerBlockBytes): its count or -errno.
+	function receiveFromSystem(fd Count, buffer Count, length Count, peer Count) returns Count
+		return __Raw.syscall6(linuxSysRecvfrom, arg1: fd, arg2: buffer, arg3: length, arg4: noSocketFlags, arg5: __Raw.wrappingAdd(peer, right: peerNameOffset), arg6: peer)
+	end 'receiveFromSystem'
+
+	// sendToSystem is one sendto of a datagram to the sockaddr of a peer block, its count or -errno.
+	function sendToSystem(fd Count, buffer Count, length Count, peer Count) returns Count
+		return __Raw.syscall6(linuxSysSendto, arg1: fd, arg2: buffer, arg3: length, arg4: noSocketFlags, arg5: __Raw.wrappingAdd(peer, right: peerNameOffset), arg6: __Raw.loadWord(peer, offset: 0))
+	end 'sendToSystem'
 
 	// sockaddrFamily writes the family of an address of a length into a sockaddr, 16 bits at its start.
 	function sockaddrFamily(name Count, length Count)

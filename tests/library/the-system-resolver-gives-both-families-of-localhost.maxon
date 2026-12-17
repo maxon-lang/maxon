@@ -1,0 +1,42 @@
+// tier: stdlib/net/net
+// The name `localhost` resolves through the library's public path, addressesOf, whose resolver on macOS is the system's
+// (getaddrinfo, as Go's resolver is there, conf.go hostLookupOrder), to both families: an IPv4 and an IPv6 address, each as the
+// runtime's entry of a length byte and the address. Elsewhere the list depends on the machine: Windows answers from its DNS client
+// and its hosts file, whose entries for `localhost` are comments by default, and Go's own resolver, which Linux uses, reads
+// /etc/hosts, which a container may give an IPv4 address alone. Go's tests of its resolvers name `localhost` by their own table
+// for that reason (lookup_test.go lookupLocalhost).
+// native-only
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> localhost has an IPv4 address: true
+//> localhost has an IPv6 address: true
+let ipv4Bytes = 4
+
+let ipv6Bytes = 16
+
+let scopedIpv6Bytes = 20
+
+// familiesOf is whether the runtime's list of addresses holds an IPv4 address and whether it holds an IPv6 one, with or without
+// a scope id.
+function familiesOf(entries ByteArray) returns (bool, bool)
+	var hasIpv4 = false
+	var hasIpv6 = false
+	var at = 0 as Count
+	while at < entries.count() 'entries'
+		let length = entries.get(at) as Count
+		if length == ipv4Bytes then hasIpv4 = true
+		if length == ipv6Bytes or length == scopedIpv6Bytes then hasIpv6 = true
+		at = at + 1 + length
+	end 'entries'
+	return (hasIpv4, hasIpv6)
+end 'familiesOf'
+
+function main() returns ExitCode
+	let entries = try addressesOf("localhost".addressableBytes(), started: Clock.nowMs(), deadlineMs: NoDeadlineMs) otherwise (e) 'failed'
+		print("localhost -> {e.name}\n")
+		return 1
+	end 'failed'
+	let (hasIpv4, hasIpv6) = familiesOf(entries)
+	print("localhost has an IPv4 address: {hasIpv4}\n")
+	print("localhost has an IPv6 address: {hasIpv6}\n")
+	return 0
+end 'main'

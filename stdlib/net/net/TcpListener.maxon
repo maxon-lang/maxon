@@ -1,6 +1,7 @@
-/// TCP server networking with automatic resource cleanup.
+/// TCP server networking.
 /// @category System
-/// TCP listening socket. Automatically closes when it goes out of scope.
+/// TCP listening socket, which exactly one owner closes: it has no drop, so every path that holds one closes it or
+/// moves it on.
 ///
 /// A listener is not a connection: it has no `send` and no `readSome`, and `accept()` is the only way to get
 /// something that does. The box underneath is the same one a `TcpClient` holds.
@@ -10,12 +11,15 @@ public type TcpListener
 	/// Bind to a host and port and begin listening.
 	/// `port: 0` takes whichever free port the kernel gives, which `port()` reports — and is how two
 	/// programs on one machine avoid choosing the same address.
-	/// The returned TcpListener auto-closes when it goes out of scope.
 	public static function bind(host String, port NetworkPort) returns TcpListener throws NetworkError
 		let bound = try __ManagedSocket.bindListener(host.addressableBytes(), port: port) otherwise (e) 'bindErr'
 			match e 'matchBind'
 				resolveFailed then throw NetworkError.resolveFailed
-				default throws NetworkError.bindFailed
+				bindFailed then throw NetworkError.bindFailed
+				acceptFailed or
+				addressFailed or
+				closed or
+				acceptRetriable then panic("TcpListener.bind: `bindListener` does not throw `{e.name}`")
 			end 'matchBind'
 		end 'bindErr'
 		return TcpListener{socket: bound}
@@ -33,7 +37,7 @@ public type TcpListener
 	end 'port'
 
 	/// Take the next connection, suspending this green thread on the network poller until one arrives.
-	/// The returned TcpClient owns its own socket and auto-closes when it goes out of scope.
+	/// The returned TcpClient owns its own socket, which its owner closes.
 	/// Throws `timedOut` past the accept deadline, and `acceptInterrupted` when the OS refused one
 	/// connection and the listener can still take the next.
 	public function accept(mutates self) returns TcpClient throws NetworkError
@@ -60,8 +64,7 @@ public type TcpListener
 	end 'setAcceptDeadline'
 
 	/// Explicitly stop listening and release the port.
-	/// Safe to call multiple times (idempotent).
-	/// Also called automatically when the last reference goes out of scope.
+	/// It is closed whether or not this throws; `sendFailed` says the system's close reported an error.
 	public function close(destructs self) throws NetworkError
 		try socket.close() otherwise (e) 'unclosed'
 			throw closeFailureOf(e)

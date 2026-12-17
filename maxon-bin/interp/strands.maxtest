@@ -170,21 +170,57 @@ test 'a wait that nothing ends is a deadlock'
 	expectDeadlock("deadlock", out: out)
 end 'a wait that nothing ends is a deadlock'
 
-// A cancel ends the sleep a coroutine is in at once, so a sleep that only a cancel ends costs the run nothing.
-test 'a cancel ends the sleep of its coroutine'
-	var p = ir.irProject()
-	let long = sleeper(p, name: "long", convs: ir.convs0(), before: "", ms: 4000000000000, after: "woke;")
+// cancelledRun runs a main that starts each watchdog and then `cancelled` as coroutines, sleeps, cancels `cancelled`, awaits
+// it, writes "main;" and awaits the watchdogs; `others` are the functions the run has besides main.
+function cancelledRun(mutates p ast.Project, cancelled ir.IrFunction, watchdogs ir.IrFunctionList, others ir.IrFunctionList) returns Outcome
 	var b = Fn.main(p)
-	let promise = startAsync(b, target: long.decl, args: ir.RegList.create(0))
+	var watched = ir.RegList.create(0)
+	for i in 0 upto watchdogs.count() 'start'
+		watched.push(startAsync(b, target: watchdogs.get(i).decl, args: ir.RegList.create(0)))
+	end 'start'
+	let promise = startAsync(b, target: cancelled.decl, args: ir.RegList.create(0))
 	b.sleep(1)
 	_ = b.runtime(ir.Rt.rtAsyncCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
 	awaitPromise(b, promise: promise)
 	b.write("main;")
-	let out = runAlone(p, main: b.idle(), other: long)
+	for i in 0 upto watched.count() 'await'
+		awaitPromise(b, promise: watched.get(i))
+	end 'await'
+	return runWith(p, main: b.idle(), others: others, seed: 0, wantFrees: false)
+end 'cancelledRun'
+
+// A cancel ends the sleep a coroutine is in at once, so a sleep that only a cancel ends costs the run nothing.
+test 'a cancel ends the sleep of its coroutine'
+	var p = ir.irProject()
+	let long = sleeper(p, name: "long", convs: ir.convs0(), before: "", ms: 4000000000000, after: "woke;")
+	let out = cancelledRun(p, cancelled: long, watchdogs: ir.IrFunctionList.create(0), others: others1(long))
 	if out.violations.count() != 0 or out.stdout != "woke;main;" 'wrong'
 		panic("{out.violations.count()} violations, {out.stdout}")
 	end 'wrong'
 end 'a cancel ends the sleep of its coroutine'
+
+// A cancel reaches the coroutine that the cancelled coroutine awaits, whether the cancel finds it parked in the await or it
+// enters the await after the cancel: the inner coroutine's sleep ends, so both finish before the watchdog's sleep, which
+// nothing cancels, ends.
+test 'a cancel reaches the coroutine its coroutine awaits'
+	for sleepsFirst in [false, true] 'orders'
+		var p = ir.irProject()
+		let inner = sleeper(p, name: "inner", convs: ir.convs0(), before: "", ms: 4000000000000, after: "inner;")
+		let dog = sleeper(p, name: "dog", convs: ir.convs0(), before: "", ms: 100, after: "dog;")
+		var outer = Fn.new(p, name: "outer", convs: ir.convs0())
+		let child = startAsync(outer, target: inner.decl, args: ir.RegList.create(0))
+		if sleepsFirst then outer.sleep(4000000000000)
+		awaitPromise(outer, promise: child)
+		outer.write("outer;")
+		let outerFn = outer.idle()
+		var others = twoFunctions(inner, b: dog)
+		others.push(outerFn.clone())
+		let out = cancelledRun(p, cancelled: outerFn, watchdogs: others1(dog), others: others)
+		if out.violations.count() != 0 or out.stdout != "inner;outer;main;dog;" 'wrong'
+			panic("sleeps first {sleepsFirst}: {out.violations.count()} violations, {out.stdout}")
+		end 'wrong'
+	end 'orders'
+end 'a cancel reaches the coroutine its coroutine awaits'
 
 // serviceMessage is the body of a message of a service that captures a number of services: it starts, then sends to the
 // first sends of them, a place taken in each mailbox.

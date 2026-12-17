@@ -614,11 +614,14 @@ function	Builtins	debuggeeLaunch	static	_ String, _ Array with String, _ Bool	Co
 # accept acceptFailed, and timedOut says so after it, as maxon's does. A read appends to the buffer after its length, up
 # to most bytes, within its capacity, and gives the count, 0 once the peer has ended its sending; a send sends up to count
 # bytes of the buffer from an index, once, and gives what the system took. The close ends the socket whether or not it
-# throws. A socket's word is one that exactly one __ManagedSocket holds.
-function	Builtins	socketListen	static	_ ManagedMemory with Byte, _ NetworkPort	Count	ManagedListenerError	ManagedSocketListen	entry=SocketListen	TcpListener.bind(host, port)
+# throws. A socket's word is one that exactly one __ManagedSocket holds. An address is also the 20 bytes of an IPv6 one
+# followed by the 4 of its scope id, high byte first. The last argument of socketListen and socketConnect is whether the
+# socket is a datagram (UDP) one: a listen binds alone, a connect names the peer that sends go to, and neither sets a TCP
+# option; a connect fails at once where the running green thread is cancelled.
+function	Builtins	socketListen	static	_ ManagedMemory with Byte, _ NetworkPort, _ Bool	Count	ManagedListenerError	ManagedSocketListen	entry=SocketListen	TcpListener.bind(host, port)
 function	Builtins	socketBoundPort	static	_ Count	NetworkPort	ManagedListenerError	ManagedSocketBoundPort	entry=SocketBoundPort	a TcpListener's port()
 function	Builtins	socketAccept	static	_ Count	Count	ManagedListenerError	ManagedSocketAccept	entry=SocketAccept	a TcpListener's accept()
-function	Builtins	socketConnect	static	_ ManagedMemory with Byte, _ NetworkPort, _ Count	Count	ManagedSocketError	ManagedSocketConnect	entry=SocketConnect	TcpClient.connect(host, port)
+function	Builtins	socketConnect	static	_ ManagedMemory with Byte, _ NetworkPort, _ Count, _ Bool	Count	ManagedSocketError	ManagedSocketConnect	entry=SocketConnect	TcpClient.connect(host, port)
 function	Builtins	socketReadAppending	static	_ Count, mutates _ ManagedMemory with Byte, _ Count	Count	ManagedSocketError	ManagedSocketReadAppending	entry=SocketReadAppending	a TcpClient's readSome(most)
 function	Builtins	socketSendFrom	static	_ Count, _ ManagedMemory with Byte, _ Count, _ Count	Count	ManagedSocketError	ManagedSocketSendFrom	entry=SocketSendFrom	a TcpClient's send(data)
 # socketSendPair sends the bytes of a first buffer from an index and then a second buffer, in one vectored send of the
@@ -654,6 +657,14 @@ function	Builtins	socketNotify	static	_ Count, _ Count, _ Count	-	-	ManagedSocke
 function	Builtins	socketTryRead	static	_ Count, mutates _ ManagedMemory with Byte, _ Count	Count	ManagedSocketError	ManagedSocketTryRead	entry=SocketTryRead	a TcpClient's readAvailable(most)
 function	Builtins	socketTrySend	static	_ Count, _ ManagedMemory with Byte, _ Count, _ Count	Count	ManagedSocketError	ManagedSocketTrySend	entry=SocketTrySend	a TcpClient's trySend(data)
 function	Builtins	socketTryAccept	static	_ Count	Count	ManagedListenerError	ManagedSocketTryAccept	entry=SocketTryAccept	a TcpListener's tryAccept()
-# The resolve of a host's name to an IPv4 address, the system's resolver's on macOS (getaddrinfo, in the blocking bracket, as
-# Go's darwin resolver asks libSystem); the library resolves names itself on Linux, and has no sockets on Windows yet.
-function	Builtins	socketResolve	static	_ ManagedMemory with Byte	Count	ManagedSocketError	ManagedSocketResolve	entry=SocketResolve	TcpClient.connect(host, port)
+# The resolve of a host's name to every address it has, the system's resolver's on macOS (getaddrinfo, in the blocking
+# bracket, as Go's darwin resolver asks libSystem) and on Windows (GetAddrInfoW); the library resolves names itself on Linux.
+# Each address is a length byte, 4, 16 or 20 (an IPv6 address and its scope id), and that many bytes. socketLocalAddress appends
+# a socket's local address in that form to a buffer and gives the bytes appended, and never waits; socketReadFrom reads one
+# datagram into a buffer and appends its sender to another, as a length byte, the address and the port (2 bytes, high
+# first), and gives the count; socketSendTo sends bytes of a buffer from an index as one datagram to an address and a port.
+# The last two park only while the socket would wait, until its read or write deadline.
+function	Builtins	socketResolve	static	_ ManagedMemory with Byte	ManagedMemory with Byte	ManagedSocketError	ManagedSocketResolve	entry=SocketResolve	TcpClient.connect(host, port)
+function	Builtins	socketLocalAddress	static	_ Count, mutates _ ManagedMemory with Byte	Count	ManagedSocketError	ManagedSocketLocalAddress	entry=SocketLocalAddress	a datagram socket's source address
+function	Builtins	socketReadFrom	static	_ Count, mutates _ ManagedMemory with Byte, _ Count, mutates _ ManagedMemory with Byte	Count	ManagedSocketError	ManagedSocketReadFrom	entry=SocketReadFrom	a datagram socket's read
+function	Builtins	socketSendTo	static	_ Count, _ ManagedMemory with Byte, _ Count, _ Count, _ ManagedMemory with Byte, _ NetworkPort	Count	ManagedSocketError	ManagedSocketSendTo	entry=SocketSendTo	a datagram socket's send

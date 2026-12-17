@@ -6,8 +6,9 @@
 //
 // A host is an address literal or a name. A literal is read here, IPv4's dotted quad or IPv6's grammar (RFC 4291 2.2, as Go's
 // netip reads it: no zone, no brackets), and never reaches a resolver; a host holding a colon is an IPv6 literal or nothing. A
-// name is resolved by the system's resolver (resolver.maxon), to IPv4 addresses alone, as maxon's are. An empty host and a host
-// holding a NUL name nothing, on every system.
+// name is resolved to all of its addresses, IPv4 and IPv6 (resolver.maxon). A connect dials them as Go's Dialer does
+// (dial.maxon), and a bind takes the first IPv4 address, else the first, as Go's addrList.forResolve does. An empty host and a
+// host holding a NUL name nothing, on every system.
 
 /// A buffer of bytes, which the rows of a socket read into and send from. A converted file of maxon's library calls a static of
 /// maxon's bare buffer, `__ManagedMemory.create(n, 1)`, through it (tools/convert/filebuffers.maxon, rewriteFileBuffers).
@@ -17,17 +18,26 @@ typealias ByteMemory = __ManagedMemory with Byte
 public type __ManagedSocket
 	let word as Count
 
-	/// Connect to a host and a port, waiting at most `milliseconds` for the connection (0, the default, for no limit).
+	/// Connect to a host and a port, waiting at most `milliseconds` for the resolution and the dial together (0, the default, for
+	/// no limit).
 	public static function tcpConnect(host __ManagedMemory with Byte, port NetworkPort, milliseconds SocketDeadlineMs = NoDeadlineMs) returns __ManagedSocket throws __ManagedSocketError
-		let address = try hostAddress(host) otherwise throw __ManagedSocketError.resolveFailed
-		return __ManagedSocket{word: try __Builtins.socketConnect(address.managed, port, milliseconds as Count)}
+		let started = Clock.nowMs()
+		let addresses = try hostAddresses(host, started: started, deadlineMs: milliseconds)
+		return try dial(addresses, port: port, started: started, deadlineMs: milliseconds)
 	end 'tcpConnect'
 
 	/// Bind a listener to a host's address and a port (0 for one the system picks), listening.
 	public static function bindListener(host __ManagedMemory with Byte, port NetworkPort) returns __ManagedSocket throws __ManagedListenerError
-		let address = try hostAddress(host) otherwise throw __ManagedListenerError.resolveFailed
-		return __ManagedSocket{word: try __Builtins.socketListen(address.managed, port)}
+		let addresses = try hostAddresses(host, started: Clock.nowMs(), deadlineMs: NoDeadlineMs) otherwise throw __ManagedListenerError.resolveFailed
+		let address = forResolve(addresses)
+		return __ManagedSocket{word: try __Builtins.socketListen(address.managed, port, false)}
 	end 'bindListener'
+
+	// dialSingle is Go's sysDialer.dialSingle for TCP: a socket connected to one address and a port, waiting at most
+	// `milliseconds` (0 for no limit).
+	static function dialSingle(address ByteArray, port NetworkPort, milliseconds SocketDeadlineMs) returns __ManagedSocket throws __ManagedSocketError
+		return __ManagedSocket{word: try __Builtins.socketConnect(address.managed, port, milliseconds as Count, false)}
+	end 'dialSingle'
 
 	/// The port the socket is bound to.
 	public function boundPort() returns NetworkPort throws __ManagedListenerError
@@ -104,8 +114,9 @@ let groupRadix = 16 as parsable.Radix
 function parsableAnchor(anchored parsable.ParseError)
 end 'parsableAnchor'
 
-// hostAddress is the 4 or 16 bytes of the address a host names, its most significant first.
-function hostAddress(host __ManagedMemory with Byte) returns ByteArray throws __ManagedSocketError
+// hostAddresses is every address a host names, as Go's internetAddrList gives them: a literal's one address, read here, or what
+// the resolver gives for a name, at least one (Go's filterAddrList), within what is left of a deadline.
+function hostAddresses(host __ManagedMemory with Byte, started InstantMs, deadlineMs SocketDeadlineMs) returns ByteArrays throws __ManagedSocketError
 	let length = host.length()
 	if length == 0 then throw __ManagedSocketError.resolveFailed
 	var colon = false
@@ -114,12 +125,21 @@ function hostAddress(host __ManagedMemory with Byte) returns ByteArray throws __
 		if b == nulByte then throw __ManagedSocketError.resolveFailed
 		if b == colonByte then colon = true
 	end 'scan'
-	if colon then return try ipv6Literal(host)
+	if colon then return literalAddresses(try ipv6Literal(host))
 	if let quad = try ipv4Literal(host, from: 0, to: length) 'four'
-		return quad
+		return literalAddresses(quad)
 	end 'four'
-	return try resolveName(host)
-end 'hostAddress'
+	let addresses = addressesIn(try addressesOf(host, started: started, deadlineMs: deadlineMs))
+	if addresses.isEmpty() then throw __ManagedSocketError.resolveFailed
+	return addresses
+end 'hostAddresses'
+
+// literalAddresses is the list of a literal's one address.
+function literalAddresses(consumes address ByteArray) returns ByteArrays
+	var one = ByteArrays.create(0)
+	one.push(unmapped(address))
+	return one
+end 'literalAddresses'
 
 // ipv4Literal is the 4 bytes of the dotted quad that the bytes of a host from an index to another spell: four decimal numbers
 // of 0 to 255, with no leading zero, between three dots.

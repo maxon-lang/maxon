@@ -1,0 +1,49 @@
+// tier: stdlib/net/net
+// A cancel of the coroutine that runs a dial reaches both of its racers, as the cancel of Go's context reaches both of
+// dialParallel's goroutines (stdlib/net/net/dial.maxon): the primaries' racer waits stallMs before its connect and the
+// fallbacks' waits the fallback delay, 300 ms, and the dial is cancelled while both wait. Both address the one listener, so a
+// racer that outlived the cancel would connect to it once its wait had passed, and no connection waits at the listener after
+// the longer of the waits, which the program lets pass.
+// native-only
+//> a racer connected after the cancel: false
+let stallMs = 500
+
+let racersWaitingMs = 50
+
+let longestWaitMs = 800
+
+function loopback4() returns ByteArray
+	var address = ByteArray.create(0)
+	address.push(127)
+	address.push(0)
+	address.push(0)
+	address.push(1)
+	return address
+end 'loopback4'
+
+// connectedAgain is whether a connection waits at the listener, which it closes.
+function connectedAgain(mutates listener TcpListener) returns bool
+	let attempt = try listener.tryAccept() otherwise return true
+	match consumes attempt 'attempt'
+		accepted(other) then try other.close() otherwise ignore
+		wouldBlock then return false
+	end 'attempt'
+	return true
+end 'connectedAgain'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var primaries = ByteArrays.create(0)
+	primaries.push(loopback4())
+	var fallbacks = ByteArrays.create(0)
+	fallbacks.push(loopback4())
+	let port = listener.port()
+	let started = Clock.nowMs()
+	let dialer = async dialParallel(primaries, fallbacks: fallbacks, port: port, started: started, deadlineMs: NoDeadlineMs, primaryAfterMs: stallMs)
+	sleep(racersWaitingMs)
+	dialer.cancel()
+	sleep(longestWaitMs)
+	print("a racer connected after the cancel: {connectedAgain(listener)}\n")
+	try listener.close() otherwise ignore
+	return 0
+end 'main'

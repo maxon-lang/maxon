@@ -15,6 +15,11 @@
 
 	let soReuseaddr = macosSoReuseaddr
 
+	let soBroadcast = macosSoBroadcast
+
+	// Go's setDefaultSockopts on the BSDs, macOS among them, allows a broadcast on a datagram socket of either family.
+	let broadcastOverIpv6 = true
+
 	let ipprotoTcp = macosIpprotoTcp
 
 	let tcpNodelay = macosTcpNodelay
@@ -57,9 +62,11 @@
 
 	let noPeer = 0 as Count
 
-	// socketOpen opens a TCP socket of the family of an address of a length, and gives its fd or -errno.
-	function socketOpen(length Count) returns Count
-		let fd = checkedInt(__Raw.callImport3("socket", arg1: systemFamily(length), arg2: macosSockStream, arg3: 0))
+	// socketOpen opens a TCP socket, or a UDP one for a datagram, of the family of an address of a length, and gives its fd or
+	// -errno.
+	function socketOpen(length Count, datagram bool) returns Count
+		let kind = macosSockDgram if datagram else macosSockStream
+		let fd = checkedInt(__Raw.callImport3("socket", arg1: systemFamily(length), arg2: kind, arg3: 0))
 		if not failed(fd) then socketFlags(fd)
 		return fd
 	end 'socketOpen'
@@ -98,7 +105,7 @@
 		return accepted
 	end 'acceptCall'
 
-	function connectCall(fd Count, name Count, length Count, attempt Count) returns Count
+	function connectCall(fd Count, name Count, length Count, attempt Count, datagram bool) returns Count
 		return checkedInt(__Raw.callImport3("connect", arg1: fd, arg2: name, arg3: length))
 	end 'connectCall'
 
@@ -120,6 +127,17 @@
 		return sysRead(fd, buffer: buffer, length: length)
 	end 'socketCall'
 
+	// receiveFromSystem is one recvfrom of a datagram socket, which writes the sender's sockaddr into a peer block (socket.maxon's
+	// peerBlockBytes): its count or -errno.
+	function receiveFromSystem(fd Count, buffer Count, length Count, peer Count) returns Count
+		return checked(__Raw.callImport6("recvfrom", arg1: fd, arg2: buffer, arg3: length, arg4: 0, arg5: __Raw.wrappingAdd(peer, right: peerNameOffset), arg6: peer))
+	end 'receiveFromSystem'
+
+	// sendToSystem is one sendto of a datagram to the sockaddr of a peer block, its count or -errno.
+	function sendToSystem(fd Count, buffer Count, length Count, peer Count) returns Count
+		return checked(__Raw.callImport6("sendto", arg1: fd, arg2: buffer, arg3: length, arg4: 0, arg5: __Raw.wrappingAdd(peer, right: peerNameOffset), arg6: __Raw.loadWord(peer, offset: 0)))
+	end 'sendToSystem'
+
 	// sockaddrFamily writes the length of the sockaddr of an address of a length and its family, a byte each.
 	function sockaddrFamily(name Count, length Count)
 		__Raw.storeByte(name, offset: 0, value: (sockaddrBytes(length) and byteMask) as Byte)
@@ -130,6 +148,18 @@
 
 	// The system's resolver (socket.maxon's socketResolve): getaddrinfo, whose struct addrinfo is addrinfoBytes.
 	let addrinfoBytes = macosAddrinfoBytes
+
+	let addrinfoNextOffset = macosAddrinfoNextOffset
+
+	// resolveHintFlags are the flags of the hints that Go's darwin resolver gives getaddrinfo, cgoAddrInfoFlags:
+	// (AI_CANONNAME | AI_V4MAPPED | AI_ALL) & AI_MASK (net/cgo_darwin.go), the ones the system accepts.
+	let resolveHintFlags = (macosAiCanonname or macosAiV4mapped or macosAiAll) and macosAiMask
+
+	// resolveNameOf is the name of a host, the length bytes at an address, as getaddrinfo reads it: zero-terminated, which the
+	// caller frees.
+	function resolveNameOf(source Count, length Count) returns Count
+		return cStringOfBytes(source, length: length)
+	end 'resolveNameOf'
 
 	let addrinfoFamilyOffset = macosAddrinfoFamilyOffset
 

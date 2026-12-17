@@ -1,0 +1,52 @@
+// The hosts file as Go's hosts.go reads it: each line is an address followed by the names of the host, and a name lists every
+// address that a line gives it. Go caches the parse for five seconds; a tier has no state to keep it in, so every lookup reads
+// the file (a file that cannot be read lists nothing, as one that Go cannot open for want of it or of permission does).
+
+/// A file's lines, each as its fields.
+typealias Lines = Array with ByteArrays
+
+// linesOf is the whitespace-separated fields of each line of a file, with what a '#' starts left out and the lines that hold
+// no field dropped, or none where the file cannot be read.
+function linesOf(path String) returns Lines
+	var lines = Lines.create(0)
+	let content = try fileBytes(path) otherwise return lines
+	for line in dnsLines(content) 'raw'
+		var text = line.clone()
+		if let hash = try nssIndexOf(text, target: hashByte) 'comment'
+			text = bytesBetween(text, from: 0, to: hash)
+		end 'comment'
+		let fields = dnsFields(text)
+		if not fields.isEmpty() then lines.push(fields)
+	end 'raw'
+	return lines
+end 'linesOf'
+
+// hostsKey is Go's absDomainName of a name in lower case: a name with a dot in it and none at its end is given one, and a name
+// with no dot, a host's own name in the file, is left as it is.
+function hostsKey(name ByteArray) returns ByteArray
+	var key = ByteArray.create(0)
+	var dotted = false
+	for b in name 'bytes'
+		if b == dotByte then dotted = true
+		key.push(lowered(b))
+	end 'bytes'
+	if dotted and (try key.last() otherwise zeroByte) != dotByte then key.push(dotByte)
+	return key
+end 'hostsKey'
+
+// hostsAddresses is the addresses that the hosts file at a path lists for a name, in the file's order, as Go's lookupStaticHost
+// gives them to goLookupIPFiles: a line whose first field is no address is no line, a name is any field behind it, and an
+// address of a zone that names an interface is left out, since the runtime cannot number the interface.
+function hostsAddresses(path String, host ByteArray) returns ByteArrays
+	var addresses = ByteArrays.create(0)
+	let wanted = hostsKey(host)
+	for fields in linesOf(path) 'lines'
+		if fields.count() < 2 then continue 'lines'
+		let literal = fields.first()
+		let address = try dnsParseAddress(literal) otherwise continue 'lines'
+		for (i, name) in fields.enumerated() 'names'
+			if i > 0 and hostsKey(name) == wanted then addresses.push(address.clone())
+		end 'names'
+	end 'lines'
+	return addresses
+end 'hostsAddresses'

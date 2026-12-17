@@ -5445,6 +5445,11 @@ waits for any, so none that has not started starts.
   blocks its OS thread instead (a regular file's read or write, standard input or output) is not interrupted; the
   cancel waits for it to return. The coroutine runs on to the end of its own code, so a linear value it holds is still
   ended by that code.
+- The cancel reaches the coroutines the cancelled one waits on. When it is parked in an `await` or an `awaitAny`, or
+  enters one after the cancel, each coroutine it waits on there is cancelled too, and so on down the chain: their waits
+  end early and they run to the end of their own code. The `await` returns that coroutine's result, and the `awaitAny`
+  gives the index of one that finished, as each does without a cancel. A coroutine that must finish whatever happens is
+  awaited outside the coroutine that may be cancelled. A service's message runs on whatever cancels its reply's awaiter.
 - The cancel then drops what the coroutine returned, a value or an error.
 
 ### Yielding

@@ -1,14 +1,26 @@
 // tier: stdlib/net/net
-// The Linux resolver's exchange with a nameserver (stdlib/net/net/resolver.maxon), pointed by its seam, resolveAt, at a nameserver
-// that the test runs itself on the loopback, so no network outside is needed: the query of type A comes over TCP, framed by
-// its length; an answer whose name is a pointer to the question's gives the address, and an answer that says the name does
-// not exist (RCODE 3) fails to resolve.
+// The Go resolver's exchange with a nameserver (stdlib/net/net/dnsclient.maxon, lookupWith), told to use a stream alone as
+// resolv.conf's `options use-vc` tells Go, and pointed at a nameserver that the test runs itself on the loopback, so no network
+// outside is needed: each query comes over TCP, framed by its length; an answer to the query of type A, whose name is a pointer
+// to the question's, gives the address, and an answer that says the name does not exist (RCODE 3) fails the lookup.
 // native-only
 //> example.test -> 10.1.2.3
-//> missing.test -> resolveFailed
+//> missing.test -> noSuchHost
 typealias Bytes = __ManagedMemory with Byte
 
 let mostQueryBytes = 512 as Count
+
+let kindA = 1 as Count
+
+let headerBytes = 12 as Count
+
+let idleMs = 3000 as Count
+
+let lookupMs = 5000 as SocketDeadlineMs
+
+let lengthBytes = 2 as Count
+
+let exampleInitial = 101 as Byte
 
 function loopback() returns ByteArray
 	var address = ByteArray.create(0)
@@ -24,21 +36,47 @@ function push16(mutates bytes ByteArray, value Count)
 	bytes.push((value and 0xFF) as Byte)
 end 'push16'
 
-// answer is the framed response to a framed query: its ID and question, then one answer of type A pointing at the question's
-// name, or no answer and RCODE 3 where found is not set.
-function answer(query ByteArray, found bool) returns ByteArray
+// questionEnd is the index past a query's question: its name's labels, then the type and the class.
+function questionEnd(query ByteArray) returns Count
+	var at = headerBytes
+	while true 'labels'
+		let length = (try query.get(at) otherwise return at) as Count
+		at = try at + 1 + length otherwise return at
+		if length == 0 then break 'labels'
+	end 'labels'
+	return try at + 4 otherwise at
+end 'questionEnd'
+
+// exists is whether the name asked is `example.test`, the one name the nameserver knows, told from `missing.test` by its first
+// letter.
+function exists(query ByteArray) returns bool
+	return (try query.get(headerBytes + 1) otherwise 0) == exampleInitial
+end 'exists'
+
+// isTypeA is whether the query asks for the type A.
+function isTypeA(query ByteArray) returns bool
+	let at = try questionEnd(query) - 4 otherwise return false
+	let kind = (((try query.get(at) otherwise 0) as Count) shl 8) + ((try query.get(at + 1) otherwise 0) as Count)
+	return kind == kindA
+end 'isTypeA'
+
+// answer is the framed response to a query without its frame: its ID and question, then one answer of type A pointing at the
+// question's name for `example.test`, or no answer where that name has no such record, and RCODE 3 for a name that is not
+// `example.test`.
+function answer(query ByteArray) returns ByteArray
+	let hasRecord = exists(query) and isTypeA(query)
 	var message = ByteArray.create(0)
-	message.push(try query.get(2) otherwise 0)
-	message.push(try query.get(3) otherwise 0)
-	push16(message, value: 0x8180 if found else 0x8183)
+	message.push(try query.get(0) otherwise 0)
+	message.push(try query.get(1) otherwise 0)
+	push16(message, value: 0x8180 if exists(query) else 0x8183)
 	push16(message, value: 1)
-	push16(message, value: 1 if found else 0)
+	push16(message, value: 1 if hasRecord else 0)
 	push16(message, value: 0)
 	push16(message, value: 0)
-	for i in 14 upto query.count() 'question'
-		message.push(query.get(i))
+	for i in headerBytes upto questionEnd(query) 'question'
+		message.push(try query.get(i) otherwise 0)
 	end 'question'
-	if found 'found'
+	if hasRecord 'found'
 		push16(message, value: 0xC00C)
 		push16(message, value: 1)
 		push16(message, value: 1)
@@ -57,20 +95,25 @@ function answer(query ByteArray, found bool) returns ByteArray
 end 'answer'
 
 // serveOnce accepts one connection, reads one framed query and answers it.
-function serveOnce(listener Count, found bool) returns bool
+function serveOnce(listener Count) returns bool
 	let connection = try __Builtins.socketAccept(listener) otherwise return false
+	__Builtins.socketSetReadDeadline(connection, idleMs)
 	var buffer = try Bytes.create(mostQueryBytes, elementSize: 1) otherwise return false
-	var wanted = 2 as Count
+	var wanted = lengthBytes
 	var ok = true
 	while buffer.length() < wanted and ok 'read'
 		let got = try __Builtins.socketReadAppending(connection, buffer, try wanted - buffer.length() otherwise panic("the loop reads while the buffer is short of wanted")) otherwise 0
 		if got == 0 then ok = false
-		if wanted == 2 and buffer.length() >= 2 'framed'
-			wanted = 2 + (((try buffer.byteAt(0) otherwise 0) as Count) shl 8) + ((try buffer.byteAt(1) otherwise 0) as Count)
+		if wanted == lengthBytes and buffer.length() >= lengthBytes 'framed'
+			wanted = lengthBytes + (((try buffer.byteAt(0) otherwise 0) as Count) shl 8) + ((try buffer.byteAt(1) otherwise 0) as Count)
 		end 'framed'
 	end 'read'
 	if ok 'answer'
-		let response = answer(ByteArray.init(buffer), found: found)
+		var query = ByteArray.create(0)
+		for (i, b) in ByteArray.init(buffer).enumerated() 'bytes'
+			if i >= lengthBytes then query.push(b)
+		end 'bytes'
+		let response = answer(query)
 		var done = 0 as Count
 		while done < response.count() 'send'
 			let sent = try __Builtins.socketSendFrom(connection, response.managed, done, response.count() - done) otherwise response.count()
@@ -81,11 +124,13 @@ function serveOnce(listener Count, found bool) returns bool
 	return ok
 end 'serveOnce'
 
-// serve answers two queries in turn, the first found, the second not.
+// serve answers the two queries of each of two lookups, for A and for AAAA, each over a connection of its own.
 function serve(listener Count) returns bool
-	let first = serveOnce(listener, found: true)
-	let second = serveOnce(listener, found: false)
-	return first and second
+	var all = true
+	for _ in 0 upto 4 'queries'
+		if not serveOnce(listener) then all = false
+	end 'queries'
+	return all
 end 'serve'
 
 function shown(address ByteArray) returns String
@@ -97,25 +142,27 @@ function shown(address ByteArray) returns String
 	return text
 end 'shown'
 
-// resolveAt is the IPv4 address that the nameserver at an IPv4 literal and a port answers for a host's name, asked as the
-// resolver of Linux asks one of /etc/resolv.conf: the seam a test of the exchange points at a nameserver of its own.
-function resolveAt(host __ManagedMemory with Byte, server __ManagedMemory with Byte, port NetworkPort) returns ByteArray throws __ManagedSocketError
-	let name = try canonicalName(host)
-	let address = try ipv4Literal(server, from: 0, to: server.length())
-	return try askNameserver(address, port: port, name: name)
-end 'resolveAt'
+// lookedUp is the address that the nameserver at the loopback and a port gives a name, asked over TCP alone as `options
+// use-vc` of resolv.conf asks, or the name of the error that the lookup fails with.
+function lookedUp(name String, port NetworkPort) returns String
+	var config = ResolverConfig.defaults()
+	config.servers.push(DnsServer.of(loopback(), port: port))
+	config.order = HostLookupOrder.dns
+	config.useTcp = true
+	let addresses = try lookupWith(config, name: name.toByteArray(), started: Clock.nowMs(), deadlineMs: lookupMs) otherwise (e) 'failed'
+		return e.name
+	end 'failed'
+	if addresses.count() != 1 then return "{addresses.count()} addresses"
+	return shown(addresses.first())
+end 'lookedUp'
 
 function main() returns ExitCode
-	let listener = try __Builtins.socketListen(loopback().managed, 0) otherwise return 1
+	let listener = try __Builtins.socketListen(loopback().managed, 0, false) otherwise return 1
 	let port = try __Builtins.socketBoundPort(listener) otherwise return 2
+	__Builtins.socketSetReadDeadline(listener, idleMs)
 	let server = async serve(listener)
-	let found = try resolveAt("example.test".addressableBytes(), server: "127.0.0.1".addressableBytes(), port: port) otherwise ByteArray.create(0)
-	print("example.test -> {shown(found)}\n")
-	if let missing = try resolveAt("missing.test".addressableBytes(), server: "127.0.0.1".addressableBytes(), port: port) 'found'
-		print("missing.test -> {shown(missing)}\n")
-	end 'found' else (e) 'failed'
-		print("missing.test -> {e.name}\n")
-	end 'failed'
+	print("example.test -> {lookedUp("example.test", port: port)}\n")
+	print("missing.test -> {lookedUp("missing.test", port: port)}\n")
 	let served = await server
 	try __Builtins.socketClose(listener) otherwise return 3
 	return 0 if served else 4

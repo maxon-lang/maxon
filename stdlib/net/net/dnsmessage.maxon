@@ -1,0 +1,540 @@
+// The DNS wire format as Go's vendored golang.org/x/net/dns/dnsmessage reads and writes it, to the extent net's resolver uses it
+// (dnsclient.maxon): a request of one question with an EDNS(0) pseudo record, and a parser of a response's sections. A word of a
+// message, a type, a class, a TTL and an offset are all Counts: each is read from bytes that bound it, and a sum of offsets
+// that overflows is a malformed message. A name is its presentation form with the dot that ends each label, as Go's Name.Data
+// holds it, "." for the root.
+
+/// What a parser or a packer refuses. Go's ErrSectionDone ends a section; every other error of the package is one malformed
+/// message to the resolver, which tells them apart by this case alone.
+enum DnsParseError implements Error
+	sectionDone
+	malformed
+end 'DnsParseError'
+
+let dnsTypeA = 1 as Count
+
+let dnsTypeCname = 5 as Count
+
+let dnsTypeAaaa = 28 as Count
+
+let dnsTypeOpt = 41 as Count
+
+let dnsClassInet = 1 as Count
+
+let dnsRcodeSuccess = 0 as Count
+
+let dnsRcodeServerFailure = 2 as Count
+
+let dnsRcodeNameError = 3 as Count
+
+let dnsMessageHeaderBytes = 12 as Count
+
+let dnsBitResponse = 0x8000 as Count
+
+let dnsBitAuthoritative = 0x0400 as Count
+
+let dnsBitTruncated = 0x0200 as Count
+
+let dnsBitRecursionDesired = 0x0100 as Count
+
+let dnsBitRecursionAvailable = 0x0080 as Count
+
+let dnsBitAuthenticData = 0x0020 as Count
+
+let dnsRcodeMask = 0x000F as Count
+
+// RFC 6891 6.1.3: the extended RCode is the high eight bits of an OPT record's TTL, version zero is the one that is read.
+let dnsEdnsVersionMask = 0x00FF0000 as Count
+
+let dnsEdnsRcodeShift = 24 as Count
+
+let dnsEdnsRcodeLowBits = 4 as Count
+
+// The longest name a message carries unencoded, and the pointer budget of a name (Go's nonEncodedNameMax, errTooManyPtr).
+let dnsMostNameBytes = 254 as Count
+
+let dnsMostLabelBytes = 63 as Count
+
+let dnsMostPointers = 10 as Count
+
+// The two top bits of a label's length byte: both set is a pointer, one of them a reserved prefix.
+let dnsPointerBits = 0xC0 as Count
+
+let dnsPointerOffsetBits = 8 as Count
+
+let dnsWordBits = 8 as Count
+
+let dnsLongHighShift = 16 as Count
+
+let dnsRootName = b"."
+
+// Go's maxDNSPacketSize, what a request says an answer may take (RFC 6891) and the most that a datagram read takes.
+let dnsMaxPacketBytes = 1232 as Count
+
+// A request's message is behind the two bytes that a stream's length takes.
+let dnsLengthSlotBytes = 2 as Count
+
+/// Go's dnsmessage section: the part of a message a parser is in.
+enum DnsSection
+	notStarted
+	header
+	questions
+	answers
+	authorities
+	additionals
+	done
+end 'DnsSection'
+
+// dnsSectionAfter is the section that follows another in a message; none follows the last.
+function dnsSectionAfter(section DnsSection) returns DnsSection
+	match section 'which'
+		notStarted then return DnsSection.header
+		header then return DnsSection.questions
+		questions then return DnsSection.answers
+		answers then return DnsSection.authorities
+		authorities then return DnsSection.additionals
+		additionals then return DnsSection.done
+		done then panic("dnsmessage: no section follows the last")
+	end 'which'
+end 'dnsSectionAfter'
+
+/// Go's dnsmessage.Header, to the fields the resolver reads.
+type DnsHeader
+	var id as Count
+	var response as bool
+	var authoritative as bool
+	var truncated as bool
+	var recursionAvailable as bool
+	var rcode as Count
+
+	static function of(id Count, bits Count) returns DnsHeader
+		return DnsHeader{id: id, response: (bits and dnsBitResponse) != 0, authoritative: (bits and dnsBitAuthoritative) != 0, truncated: (bits and dnsBitTruncated) != 0, recursionAvailable: (bits and dnsBitRecursionAvailable) != 0, rcode: bits and dnsRcodeMask}
+	end 'of'
+end 'DnsHeader'
+
+/// Go's dnsmessage.Question.
+type DnsQuestion
+	var name as ByteArray
+	var kind as Count
+	var klass as Count
+
+	static function of(consumes name ByteArray, kind Count, klass Count) returns DnsQuestion
+		return DnsQuestion{name: name, kind: kind, klass: klass}
+	end 'of'
+end 'DnsQuestion'
+
+/// Go's dnsmessage.ResourceHeader.
+type DnsResourceHeader
+	var name as ByteArray
+	var kind as Count
+	var klass as Count
+	var ttl as Count
+	var length as Count
+
+	static function of(consumes name ByteArray, kind Count, klass Count, ttl Count, length Count) returns DnsResourceHeader
+		return DnsResourceHeader{name: name, kind: kind, klass: klass, ttl: ttl, length: length}
+	end 'of'
+
+	// Go's ResourceHeader.ExtendedRCode.
+	function extendedRCode(rcode Count) returns Count
+		if (ttl and dnsEdnsVersionMask) != 0 then return rcode
+		return (((ttl shr dnsEdnsRcodeShift) and 0xFF) shl dnsEdnsRcodeLowBits) or rcode
+	end 'extendedRCode'
+end 'DnsResourceHeader'
+
+// dnsSum is a sum of two offsets of a message, which is malformed where it overflows.
+function dnsSum(left Count, right Count) returns Count throws DnsParseError
+	return try left + right otherwise throw DnsParseError.malformed
+end 'dnsSum'
+
+// dnsPlus, dnsMinus and dnsTimes are the arithmetic of sizes that a list or a message bounds far below a count's range (an index
+// of a sort, the bits of an address): the call is the claim that it holds, and a result out of range is a defect of the caller.
+function dnsPlus(left Count, more Count) returns Count
+	return try left + more otherwise panic("resolver: a sum of sizes is out of the range of a count")
+end 'dnsPlus'
+
+function dnsMinus(left Count, less Count) returns Count
+	return try left - less otherwise panic("resolver: a difference of sizes is below zero")
+end 'dnsMinus'
+
+function dnsTimes(left Count, by Count) returns Count
+	return try left * by otherwise panic("resolver: a product of sizes is out of the range of a count")
+end 'dnsTimes'
+
+// dnsByteAt is the byte of a message at an index, as Go's unpackUint16 and unpackBytes read it (errBaseLen where the message ends).
+function dnsByteAt(msg ByteArray, at Count) returns Count throws DnsParseError
+	return (try msg.get(at) otherwise throw DnsParseError.malformed) as Count
+end 'dnsByteAt'
+
+// dnsUnpackWord is Go's unpackUint16: the 16 bits of a message at an offset, the high byte first, which it moves past them.
+function dnsUnpackWord(msg ByteArray, mutates at Count) returns Count throws DnsParseError
+	let high = try dnsByteAt(msg, at: at)
+	let low = try dnsByteAt(msg, at: try dnsSum(at, right: 1))
+	at = try dnsSum(at, right: 2)
+	return ((high and 0xFF) shl dnsWordBits) or low
+end 'dnsUnpackWord'
+
+// dnsUnpackLong is Go's unpackUint32.
+function dnsUnpackLong(msg ByteArray, mutates at Count) returns Count throws DnsParseError
+	let high = try dnsUnpackWord(msg, at: at)
+	let low = try dnsUnpackWord(msg, at: at)
+	return ((high and 0xFFFF) shl dnsLongHighShift) or low
+end 'dnsUnpackLong'
+
+// dnsUnpackBytes is Go's unpackBytes: the count bytes of a message at an offset, which it moves past them.
+function dnsUnpackBytes(msg ByteArray, mutates at Count, count Count) returns ByteArray throws DnsParseError
+	let finish = try dnsSum(at, right: count)
+	let view = try msg.slice(at, endIndex: finish) otherwise throw DnsParseError.malformed
+	var bytes = ByteArray.create(0)
+	for b in view 'copy'
+		bytes.push(b)
+	end 'copy'
+	at = finish
+	return bytes
+end 'dnsUnpackBytes'
+
+// dnsUnpackName is Go's Name.unpack: the name that a message holds at an offset, labels and pointers, which it moves past the
+// name's own bytes, a pointer's target belonging to another name.
+function dnsUnpackName(msg ByteArray, mutates at Count) returns ByteArray throws DnsParseError
+	var name = ByteArray.create(0)
+	var current = at
+	var next = at
+	var pointers = 0 as Count
+	while true 'segments'
+		let c = try dnsByteAt(msg, at: current)
+		current = try dnsSum(current, right: 1)
+		let prefix = c and dnsPointerBits
+		if prefix == 0 'label'
+			if c == 0 then break 'segments'
+			let labelEnd = try dnsSum(current, right: c)
+			let view = try msg.slice(current, endIndex: labelEnd) otherwise throw DnsParseError.malformed
+			if (try dnsSum(name.count(), right: c)) >= dnsMostNameBytes then throw DnsParseError.malformed
+			for b in view 'bytes'
+				if b == dotByte then throw DnsParseError.malformed
+				name.push(b)
+			end 'bytes'
+			name.push(dotByte)
+			current = labelEnd
+		end 'label' else if prefix == dnsPointerBits 'pointer'
+			let low = try dnsByteAt(msg, at: current)
+			current = try dnsSum(current, right: 1)
+			if pointers == 0 then next = current
+			pointers = try dnsSum(pointers, right: 1)
+			if pointers > dnsMostPointers then throw DnsParseError.malformed
+			current = (((c xor dnsPointerBits) and 0x3F) shl dnsPointerOffsetBits) or low
+		end 'pointer' else 'reserved'
+			throw DnsParseError.malformed
+		end 'reserved'
+	end 'segments'
+	if name.isEmpty() then name.push(dotByte)
+	if pointers == 0 then next = current
+	at = next
+	return name
+end 'dnsUnpackName'
+
+// dnsSkipName is Go's skipName.
+function dnsSkipName(msg ByteArray, mutates at Count) throws DnsParseError
+	var next = at
+	while true 'segments'
+		let c = try dnsByteAt(msg, at: next)
+		next = try dnsSum(next, right: 1)
+		let prefix = c and dnsPointerBits
+		if prefix == 0 'label'
+			if c == 0 then break 'segments'
+			next = try dnsSum(next, right: c)
+			if next > msg.count() then throw DnsParseError.malformed
+		end 'label' else if prefix == dnsPointerBits 'pointer'
+			next = try dnsSum(next, right: 1)
+			break 'segments'
+		end 'pointer' else 'reserved'
+			throw DnsParseError.malformed
+		end 'reserved'
+	end 'segments'
+	at = next
+end 'dnsSkipName'
+
+// dnsPackWord is Go's packUint16.
+function dnsPackWord(mutates msg ByteArray, value Count)
+	msg.push(((value shr dnsWordBits) and 0xFF) as Byte)
+	msg.push((value and 0xFF) as Byte)
+end 'dnsPackWord'
+
+// dnsPackLong is Go's packUint32.
+function dnsPackLong(mutates msg ByteArray, value Count)
+	dnsPackWord(msg, value: value shr (2 * dnsWordBits))
+	dnsPackWord(msg, value: value and 0xFFFF)
+end 'dnsPackLong'
+
+// dnsPackName is Go's Name.pack without compression: each label behind its length, the root behind a zero. A name must end in a
+// dot and hold no empty label or one of 64 bytes or more.
+function dnsPackName(mutates msg ByteArray, name ByteArray) throws DnsParseError
+	if name.count() > dnsMostNameBytes or name.isEmpty() then throw DnsParseError.malformed
+	if name.last() != dotByte then throw DnsParseError.malformed
+	if name == dnsRootName 'root'
+		msg.push(0)
+		return
+	end 'root'
+	var label = ByteArray.create(0)
+	for b in name 'bytes'
+		if b != dotByte 'inLabel'
+			label.push(b)
+			continue 'bytes'
+		end 'inLabel'
+		if label.isEmpty() or label.count() > dnsMostLabelBytes then throw DnsParseError.malformed
+		msg.push(label.count() as Byte)
+		msg.append(label)
+		label = ByteArray.create(0)
+	end 'bytes'
+	msg.push(0)
+end 'dnsPackName'
+
+/// A request that the resolver sends: its ID, and the message behind the two bytes that a stream's length takes. The same message
+/// goes in a datagram from its third byte (Go's newRequest, whose tcpReq and udpReq are the one array).
+type DnsRequest
+	var id as Count
+	var packet as ByteArray
+
+	/// Go's newRequest: a message with a random ID, recursion desired, authentic data where asked, the one question and an
+	/// OPT record that says the answer may take 1232 bytes (RFC 6891).
+	static function of(question DnsQuestion, ad bool) returns DnsRequest throws DnsParseError
+		var packet = ByteArray.create(0)
+		dnsPackWord(packet, value: 0)
+		let id = dnsRandomId()
+		var bits = dnsBitRecursionDesired
+		if ad then bits = bits or dnsBitAuthenticData
+		dnsPackWord(packet, value: id)
+		dnsPackWord(packet, value: bits)
+		dnsPackWord(packet, value: 1)
+		dnsPackWord(packet, value: 0)
+		dnsPackWord(packet, value: 0)
+		dnsPackWord(packet, value: 1)
+		try dnsPackName(packet, name: question.name)
+		dnsPackWord(packet, value: question.kind)
+		dnsPackWord(packet, value: question.klass)
+		try dnsPackName(packet, name: dnsRootName)
+		dnsPackWord(packet, value: dnsTypeOpt)
+		dnsPackWord(packet, value: dnsMaxPacketBytes)
+		dnsPackLong(packet, value: 0)
+		dnsPackWord(packet, value: 0)
+		let length = dnsMinus(packet.count(), less: dnsLengthSlotBytes)
+		try packet.set(0, value: ((length shr dnsWordBits) and 0xFF) as Byte) otherwise panic("dnsmessage: a request holds its length slot")
+		try packet.set(1, value: (length and 0xFF) as Byte) otherwise panic("dnsmessage: a request holds its length slot")
+		return DnsRequest{id: id, packet: packet}
+	end 'of'
+end 'DnsRequest'
+
+// dnsRandomId is Go's randInt cut to an ID: two bytes of the system's entropy, which refusing to give any is a panic here as it
+// is the runtime's.
+function dnsRandomId() returns Count
+	var drawn = ByteArray.create(2)
+	if __Builtins.fillRandom(drawn.managed) != 0 then panic("resolver: the system gave no entropy for a query's ID")
+	return (((try drawn.first() otherwise 0) as Count) shl dnsWordBits) or ((try drawn.last() otherwise 0) as Count)
+end 'dnsRandomId'
+
+/// Go's dnsmessage.Parser: the sections of one message, read in order. A header or a record is read by its own call, and the
+/// resource calls (aResource, aaaaResource, cnameResource) read the body of the header that the last call read.
+type DnsParser
+	var msg as ByteArray
+	var id as Count
+	var bits as Count
+	var questions as Count
+	var answers as Count
+	var authorities as Count
+	var additionals as Count
+	var section as DnsSection
+	var off as Count
+	var index as Count
+	var resHeaderValid as bool
+	var resHeaderOffset as Count
+	var resHeaderKind as Count
+	var resHeaderLength as Count
+
+	/// Go's Parser.Start: the header of a message, after which its questions are read.
+	static function start(consumes msg ByteArray) returns DnsParser throws DnsParseError
+		var at = 0 as Count
+		let id = try dnsUnpackWord(msg, at: at)
+		let bits = try dnsUnpackWord(msg, at: at)
+		let questions = try dnsUnpackWord(msg, at: at)
+		let answers = try dnsUnpackWord(msg, at: at)
+		let authorities = try dnsUnpackWord(msg, at: at)
+		let additionals = try dnsUnpackWord(msg, at: at)
+		return DnsParser{msg: msg, id: id, bits: bits, questions: questions, answers: answers, authorities: authorities, additionals: additionals, section: DnsSection.questions, off: at, index: 0, resHeaderValid: false, resHeaderOffset: 0, resHeaderKind: 0, resHeaderLength: 0}
+	end 'start'
+
+	function header() returns DnsHeader
+		return DnsHeader.of(id, bits: bits)
+	end 'header'
+
+	function countOf(sec DnsSection) returns Count
+		match sec 'sections'
+			questions then return self.questions
+			answers then return self.answers
+			authorities then return self.authorities
+			additionals then return self.additionals
+			notStarted then return 0
+			header then return 0
+			done then return 0
+		end 'sections'
+		panic("dnsmessage: a section of no kind")
+	end 'countOf'
+
+	// Go's Parser.checkAdvance: ErrNotStarted is a malformed message here, since a caller that reads a section before its
+	// turn is a message that does not hold it.
+	function checkAdvance(mutates self, sec DnsSection) throws DnsParseError
+		if self.section.ordinal < sec.ordinal then throw DnsParseError.malformed
+		if self.section.ordinal > sec.ordinal then throw DnsParseError.sectionDone
+		self.resHeaderValid = false
+		if self.index == self.countOf(sec) 'ended'
+			self.index = 0
+			self.section = dnsSectionAfter(self.section)
+			throw DnsParseError.sectionDone
+		end 'ended'
+	end 'checkAdvance'
+
+	// Go's Parser.resourceHeader.
+	function resourceHeader(mutates self, sec DnsSection) returns DnsResourceHeader throws DnsParseError
+		if self.resHeaderValid then self.off = self.resHeaderOffset
+		try self.checkAdvance(sec)
+		var at = self.off
+		let name = try dnsUnpackName(self.msg, at: at)
+		let kind = try dnsUnpackWord(self.msg, at: at)
+		let klass = try dnsUnpackWord(self.msg, at: at)
+		let ttl = try dnsUnpackLong(self.msg, at: at)
+		let length = try dnsUnpackWord(self.msg, at: at)
+		self.resHeaderValid = true
+		self.resHeaderOffset = self.off
+		self.resHeaderKind = kind
+		self.resHeaderLength = length
+		self.off = at
+		return DnsResourceHeader.of(name, kind: kind, klass: klass, ttl: ttl, length: length)
+	end 'resourceHeader'
+
+	// Go's Parser.skipResource: the record whose header was read is skipped by its length, any other by its own.
+	function skipResource(mutates self, sec DnsSection) throws DnsParseError
+		if self.resHeaderValid and self.section == sec 'headerRead'
+			let after = try dnsSum(self.off, right: self.resHeaderLength)
+			if after > self.msg.count() then throw DnsParseError.malformed
+			self.off = after
+			self.resHeaderValid = false
+			self.index = try dnsSum(self.index, right: 1)
+			return
+		end 'headerRead'
+		try self.checkAdvance(sec)
+		var at = self.off
+		try dnsSkipName(self.msg, at: at)
+		_ = try dnsUnpackWord(self.msg, at: at)
+		_ = try dnsUnpackWord(self.msg, at: at)
+		_ = try dnsUnpackLong(self.msg, at: at)
+		let length = try dnsUnpackWord(self.msg, at: at)
+		at = try dnsSum(at, right: length)
+		if at > self.msg.count() then throw DnsParseError.malformed
+		self.off = at
+		self.index = try dnsSum(self.index, right: 1)
+	end 'skipResource'
+
+	/// Go's Parser.Question.
+	function question(mutates self) returns DnsQuestion throws DnsParseError
+		try self.checkAdvance(DnsSection.questions)
+		var at = self.off
+		let name = try dnsUnpackName(self.msg, at: at)
+		let kind = try dnsUnpackWord(self.msg, at: at)
+		let klass = try dnsUnpackWord(self.msg, at: at)
+		self.off = at
+		self.index = try dnsSum(self.index, right: 1)
+		return DnsQuestion.of(name, kind: kind, klass: klass)
+	end 'question'
+
+	/// Go's Parser.SkipQuestion.
+	function skipQuestion(mutates self) throws DnsParseError
+		try self.checkAdvance(DnsSection.questions)
+		var at = self.off
+		try dnsSkipName(self.msg, at: at)
+		at = try dnsSum(at, right: 4)
+		if at > self.msg.count() then throw DnsParseError.malformed
+		self.off = at
+		self.index = try dnsSum(self.index, right: 1)
+	end 'skipQuestion'
+
+	/// Go's Parser.AnswerHeader.
+	function answerHeader(mutates self) returns DnsResourceHeader throws DnsParseError
+		return try self.resourceHeader(DnsSection.answers)
+	end 'answerHeader'
+
+	/// Go's Parser.SkipAnswer.
+	function skipAnswer(mutates self) throws DnsParseError
+		try self.skipResource(DnsSection.answers)
+	end 'skipAnswer'
+
+	/// Go's Parser.SkipAllAnswers.
+	function skipAllAnswers(mutates self) throws DnsParseError
+		while true 'answers'
+			try self.skipAnswer() otherwise (e) 'ended'
+				match e 'why'
+					sectionDone then return
+					malformed then throw DnsParseError.malformed
+				end 'why'
+			end 'ended'
+		end 'answers'
+	end 'skipAllAnswers'
+
+	/// Go's Parser.SkipAllAuthorities.
+	function skipAllAuthorities(mutates self) throws DnsParseError
+		while true 'authorities'
+			try self.skipResource(DnsSection.authorities) otherwise (e) 'ended'
+				match e 'why'
+					sectionDone then return
+					malformed then throw DnsParseError.malformed
+				end 'why'
+			end 'ended'
+		end 'authorities'
+	end 'skipAllAuthorities'
+
+	/// Go's Parser.AdditionalHeader.
+	function additionalHeader(mutates self) returns DnsResourceHeader throws DnsParseError
+		return try self.resourceHeader(DnsSection.additionals)
+	end 'additionalHeader'
+
+	/// Go's Parser.SkipAdditional.
+	function skipAdditional(mutates self) throws DnsParseError
+		try self.skipResource(DnsSection.additionals)
+	end 'skipAdditional'
+
+	// Go's Parser.XResource: the body of the record whose header was read, which must be of the kind the call reads, after which
+	// the record is read.
+	function finishResource(mutates self, kind Count) throws DnsParseError
+		if not self.resHeaderValid or self.resHeaderKind != kind then throw DnsParseError.malformed
+	end 'finishResource'
+
+	function endResource(mutates self) throws DnsParseError
+		self.off = try dnsSum(self.off, right: self.resHeaderLength)
+		self.resHeaderValid = false
+		self.index = try dnsSum(self.index, right: 1)
+	end 'endResource'
+
+	/// Go's Parser.AResource: the 4 bytes of an address.
+	function aResource(mutates self) returns ByteArray throws DnsParseError
+		try self.finishResource(dnsTypeA)
+		var at = self.off
+		let address = try dnsUnpackBytes(self.msg, at: at, count: 4)
+		try self.endResource()
+		return address
+	end 'aResource'
+
+	/// Go's Parser.AAAAResource: the 16 bytes of an address.
+	function aaaaResource(mutates self) returns ByteArray throws DnsParseError
+		try self.finishResource(dnsTypeAaaa)
+		var at = self.off
+		let address = try dnsUnpackBytes(self.msg, at: at, count: 16)
+		try self.endResource()
+		return address
+	end 'aaaaResource'
+
+	/// Go's Parser.CNAMEResource, which only checks that the name is one: the resolver takes the addresses of the answers and
+	/// leaves the aliases.
+	function cnameResource(mutates self) throws DnsParseError
+		try self.finishResource(dnsTypeCname)
+		var at = self.off
+		_ = try dnsUnpackName(self.msg, at: at)
+		try self.endResource()
+	end 'cnameResource'
+end 'DnsParser'

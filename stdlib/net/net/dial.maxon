@@ -1,0 +1,240 @@
+// The dial of a TCP connection to every address a host has, as Go's Dialer dials "tcp" (dial.go, ipsock.go): the addresses
+// are split by family, the first address's family first (addrList.partition), and two coroutines race, each trying the
+// addresses of its family in turn (dialSerial), the other family's starting fallbackDelayMs later, or at once where the first
+// family has failed (dialParallel). The first connection made is kept and the other racer is ended. A deadline bounds the
+// whole dial, each address given its share of what is left (partialDeadline). An address is 4 bytes of IPv4, 16 of IPv6, or
+// 20 of IPv6 and its 32-bit scope id, the most significant byte first.
+
+typealias DialPromise = Promise with (__ManagedSocket, __ManagedSocketError)
+
+typealias DialPromises = Array with DialPromise
+
+// A count of addresses a racer has still to try, the one it is trying among them.
+typealias AddressesLeft = int(1 to u64.max)
+
+enum Racer
+	primary
+	fallback
+end 'Racer'
+
+typealias Racers = Array with Racer
+
+// Go's fallbackDelay: the head start of the first family's racer over the other's.
+let fallbackDelayMs = 300 as sleep.Milliseconds
+
+let startsAtOnce = 0 as sleep.Milliseconds
+
+// Go's partialDeadline's saneMinimum: the least time an address of several is given while the deadline allows it.
+let saneMinimumMs = 2000 as clock.DurationMs
+
+let scopedIpv6Bytes = 20 as Count
+
+// An IPv4-mapped IPv6 address (RFC 4291 2.5.5.2) is ten bytes of zero, two of 0xFF, then the IPv4 address.
+let mappedMarkFrom = 10 as Count
+
+let mappedPrefixBytes = 12 as Count
+
+let mappedMark = 0xFF as Byte
+
+// addressesIn is each address of a list in the runtime's form, an entry of a length byte (4, 16 or 20) and that many bytes.
+// An IPv4-mapped address is given as its IPv4 address (unmapped).
+function addressesIn(list ByteArray) returns ByteArrays
+	var addresses = ByteArrays.create(0)
+	var at = 0 as Count
+	while at < list.count() 'entries'
+		let length = list.get(at) as Count
+		if length != ipv4Bytes and length != ipv6Bytes and length != scopedIpv6Bytes 'malformed'
+			panic("addressesIn: an address list holds an entry of {length} bytes")
+		end 'malformed'
+		let first = at + 1
+		let past = first + length
+		var address = ByteArray.create(0)
+		for i in first upto past 'bytes'
+			address.push(try list.get(i) otherwise panic("addressesIn: an address list ends inside an entry"))
+		end 'bytes'
+		addresses.push(unmapped(address))
+		at = past
+	end 'entries'
+	return addresses
+end 'addressesIn'
+
+// unmapped is an address with an IPv4-mapped IPv6 address given as its 4 bytes, and any other as it is: Go's IP is one value
+// for both spellings, and a socket's family is chosen by IP.To4 (favoriteAddrFamily, ipToSockaddr), where the runtime chooses
+// it by the address's length.
+function unmapped(consumes address ByteArray) returns ByteArray
+	if address.count() < ipv6Bytes then return address
+	for i in 0 upto mappedPrefixBytes 'prefix'
+		let wanted = mappedMark if i >= mappedMarkFrom else nulByte
+		if address.get(i) != wanted then return address
+	end 'prefix'
+	var quad = ByteArray.create(0)
+	for i in mappedPrefixBytes upto ipv6Bytes 'quad'
+		quad.push(address.get(i))
+	end 'quad'
+	return quad
+end 'unmapped'
+
+// isIPv4 is Go's isIPv4.
+function isIPv4(address ByteArray) returns bool
+	return address.count() == ipv4Bytes
+end 'isIPv4'
+
+// partition is Go's addrList.partition(isIPv4): the first address and every address of its family are the primaries, in
+// their order, and the others the fallbacks.
+function partition(consumes addresses ByteArrays, sets primaries ByteArrays, sets fallbacks ByteArrays)
+	primaries = ByteArrays.create(0)
+	fallbacks = ByteArrays.create(0)
+	var list = addresses
+	var primaryLabel = false
+	for address in list.drain() 'addresses'
+		let label = isIPv4(address)
+		if primaries.isEmpty() or label == primaryLabel 'primary'
+			primaryLabel = label
+			primaries.push(address)
+		end 'primary' else 'fallback'
+			fallbacks.push(address)
+		end 'fallback'
+	end 'addresses'
+end 'partition'
+
+// forResolve is Go's addrList.forResolve: the first IPv4 address, else the first. Go prefers IPv6 for an IPv6 literal, whose
+// list is that one address, so the first of it is the same.
+function forResolve(consumes addresses ByteArrays) returns ByteArray
+	var list = addresses
+	var first = core.Option.none as core.Option with ByteArray
+	for address in list.drain() 'addresses'
+		if isIPv4(address) then return address
+		if not first.isSome() then first = core.Option.some(address)
+	end 'addresses'
+	return match consumes first 'first'
+		some(address) gives address
+		none gives panic("forResolve: a host's addresses are never empty (hostAddresses)")
+	end 'first'
+end 'forResolve'
+
+// dial is the end of Go's Dialer.DialContext for "tcp", whose Dialer is dual-stack: the addresses partitioned by family and
+// dialed by dialParallel.
+function dial(consumes addresses ByteArrays, port NetworkPort, started InstantMs, deadlineMs SocketDeadlineMs) returns __ManagedSocket throws __ManagedSocketError
+	var primaries as ByteArrays
+	var fallbacks as ByteArrays
+	partition(addresses, primaries: primaries, fallbacks: fallbacks)
+	return try dialParallel(primaries, fallbacks: fallbacks, port: port, started: started, deadlineMs: deadlineMs, primaryAfterMs: startsAtOnce)
+end 'dial'
+
+// dialParallel is Go's sysDialer.dialParallel: the primaries' racer starts at once and the fallbacks' racer fallbackDelayMs
+// later, or at once where the primaries' has failed by then; the first connection made is kept and the other racer retired;
+// where both fail, the primaries' first error is the dial's (dialFailure). Its racers are coroutines whose promises an array
+// holds for awaitAny, in place of goroutines that send on a channel, so the fallback's timer is its racer's own wait
+// (startAfterMs) and its promise exists from the start: where Go stops a timer that has not fired and resets it to 0, this
+// cancels the racer still in its wait, which Clock says it is, and starts a fresh one with none. primaryAfterMs is a wait of
+// the primaries' racer before its first connect, which a dial gives none and a test gives one to stall it, as Go's tests do
+// with testHookDialTCP.
+function dialParallel(consumes primaries ByteArrays, consumes fallbacks ByteArrays, port NetworkPort, started InstantMs, deadlineMs SocketDeadlineMs, primaryAfterMs sleep.Milliseconds) returns __ManagedSocket throws __ManagedSocketError
+	if fallbacks.isEmpty() 'serial'
+		return try dialSerial(primaries, port: port, started: started, deadlineMs: deadlineMs, startAfterMs: primaryAfterMs) otherwise (e) 'failed'
+			throw dialFailure(e)
+		end 'failed'
+	end 'serial'
+	var racing = DialPromises.create(0)
+	var roles = Racers.create(0)
+	racing.push(async dialSerial(primaries, port: port, started: started, deadlineMs: deadlineMs, startAfterMs: primaryAfterMs))
+	roles.push(Racer.primary)
+	let fallbackStarted = Clock.nowMs()
+	racing.push(async dialSerial(fallbacks.clone(), port: port, started: started, deadlineMs: deadlineMs, startAfterMs: fallbackDelayMs))
+	roles.push(Racer.fallback)
+	var primaryFailure = core.Option.none as core.Option with __ManagedSocketError
+	while not racing.isEmpty() 'race'
+		let ready = racing.awaitAny()
+		let finished = try racing.remove(ready) otherwise panic("dialParallel: awaitAny named no racer")
+		let role = try roles.remove(ready) otherwise panic("dialParallel: a racer has no role")
+		if let socket = try await finished 'won'
+			for loser in racing.drain() 'losers'
+				retire(loser)
+			end 'losers'
+			return socket
+		end 'won' else (e) 'lost'
+			if role == Racer.primary 'primary'
+				primaryFailure = core.Option.some(e)
+				let waiting = (fallbackDelayMs as clock.DurationMs) > Clock.elapsedMs(fallbackStarted)
+				if waiting and not racing.isEmpty() 'headStart'
+					retire(racing.pop())
+					_ = try roles.pop() otherwise panic("dialParallel: the fallbacks' racer has no role")
+					racing.push(async dialSerial(fallbacks.clone(), port: port, started: started, deadlineMs: deadlineMs, startAfterMs: startsAtOnce))
+					roles.push(Racer.fallback)
+				end 'headStart'
+			end 'primary'
+		end 'lost'
+	end 'race'
+	match consumes primaryFailure 'failure'
+		some(e) then throw dialFailure(e)
+		none then panic("dialParallel: both racers failed and the primaries' gave no error")
+	end 'failure'
+end 'dialParallel'
+
+// retire ends a racer that lost: one that has finished is awaited and the connection it made closed, as Go's racer closes its
+// connection once dialParallel has returned, and one still dialing is cancelled. A cancelled racer never finishes with a
+// connection: the runtime's socketConnect fails at once in a cancelled coroutine and ends a parked connect at the cancel, and
+// dialSerial waits nowhere between a connect and its return. That must hold, since the cancel's drop of what the racer gave
+// closes no socket.
+function retire(consumes racer DialPromise)
+	if racer.isComplete() 'finished'
+		let socket = try await racer otherwise return
+		try socket.close() otherwise ignore
+		return
+	end 'finished'
+	racer.cancel()
+end 'retire'
+
+// dialSerial is Go's sysDialer.dialSerial: each address in turn until one connects, each connect given its partial deadline,
+// and the first error where none does. Go's check of the context before each address is socketConnect's own, which fails at
+// once in a cancelled coroutine. startAfterMs is the racer's wait before its first connect (dialParallel).
+function dialSerial(consumes addresses ByteArrays, port NetworkPort, started InstantMs, deadlineMs SocketDeadlineMs, startAfterMs sleep.Milliseconds) returns __ManagedSocket throws __ManagedSocketError
+	if startAfterMs > 0 then sleep.sleep(startAfterMs)
+	var firstFailure = core.Option.none as core.Option with __ManagedSocketError
+	let count = addresses.count()
+	for i in 0 upto count 'addresses'
+		let remaining = (count - i) as AddressesLeft
+		let milliseconds = try partialDeadlineMs(started, deadlineMs: deadlineMs, remaining: remaining) otherwise (e) 'outOfTime'
+			if not firstFailure.isSome() then firstFailure = core.Option.some(e)
+			break 'addresses'
+		end 'outOfTime'
+		let address = addresses.get(i)
+		let socket = try __ManagedSocket.dialSingle(address, port: port, milliseconds: milliseconds) otherwise (e) 'unconnected'
+			if not firstFailure.isSome() then firstFailure = core.Option.some(e)
+			continue 'addresses'
+		end 'unconnected'
+		return socket
+	end 'addresses'
+	match consumes firstFailure 'failure'
+		some(e) then throw e
+		none then panic("dialSerial: a racer was given no address")
+	end 'failure'
+end 'dialSerial'
+
+// partialDeadlineMs is Go's partialDeadline: the time the connect to one of the remaining addresses is given, an equal share of
+// what is left of the dial's deadline, raised to saneMinimumMs where the deadline allows it so that the last addresses lose
+// time rather than all of them; timedOut once the deadline has passed. A deadline is the dial's start and its milliseconds,
+// 0 for none, as a socket's deadline is.
+function partialDeadlineMs(started InstantMs, deadlineMs SocketDeadlineMs, remaining AddressesLeft) returns SocketDeadlineMs throws __ManagedSocketError
+	if deadlineMs == NoDeadlineMs then return NoDeadlineMs
+	let left = Clock.remainingMs(started, deadlineMs: deadlineMs as clock.DurationMs)
+	if left == 0 then throw __ManagedSocketError.timedOut
+	var timeout = left / (remaining as clock.DurationMs)
+	if timeout < saneMinimumMs then timeout = left if left < saneMinimumMs else saneMinimumMs
+	return try timeout as SocketDeadlineMs otherwise panic("partialDeadlineMs: a share longer than the deadline")
+end 'partialDeadlineMs'
+
+// dialFailure is a dial's error for the first error of its primaries: timedOut where a deadline ended it, as Go's OpError is a
+// Timeout, and connectFailed otherwise.
+function dialFailure(e __ManagedSocketError) returns __ManagedSocketError
+	return match e 'kind'
+		timedOut gives __ManagedSocketError.timedOut
+		bufferOutOfBounds or
+		resolveFailed or
+		connectFailed or
+		sendFailed or
+		recvFailed or
+		connectionClosed or
+		closed gives __ManagedSocketError.connectFailed
+	end 'kind'
+end 'dialFailure'

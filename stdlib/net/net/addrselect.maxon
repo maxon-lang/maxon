@@ -1,0 +1,438 @@
+// The order in which a lookup's addresses are tried, as Go's addrselect.go sorts them: RFC 6724 section 6's rules, over the
+// source address that each destination would be reached from. Go sorts with slices.SortStableFunc, whose comparison is not a
+// total order (Rule 1 calls two unusable destinations equal and an unusable one before nothing), so the order that comes
+// out depends on the algorithm: dnsStableSort is slices' stableCmpFunc, which orders a list of up to 20 addresses by insertion
+// and a longer one by merging blocks, as Go's does.
+
+let scopeInterfaceLocal = 0x1 as Count
+
+let scopeLinkLocal = 0x2 as Count
+
+let scopeSiteLocal = 0x5 as Count
+
+let scopeGlobal = 0xE as Count
+
+let multicastScopeMask = 0x0F as Count
+
+let ipv4LoopbackFirst = 127 as Byte
+
+let ipv4LinkLocalFirst = 169 as Byte
+
+let ipv4LinkLocalSecond = 254 as Byte
+
+let ipv6LinkLocalFirst = 0xFE as Byte
+
+let ipv6LinkLocalMask = 0xC0 as Byte
+
+let ipv6LinkLocalSecond = 0x80 as Byte
+
+let ipv6SiteLocalSecond = 0xC0 as Byte
+
+let ipv6MulticastFirst = 0xFF as Byte
+
+let byteBits = 8 as Count
+
+let commonPrefixMostBits = 64 as Count
+
+let udpProbePort = 53 as NetworkPort
+
+// A stable sort merges runs of this many after it has ordered each by insertion (slices' stableCmpFunc blockSize).
+let stableBlockSize = 20 as Count
+
+/// RFC 6724 2.1's policy table entry that an address falls under: its prefix of the first `bits` bits, its precedence and its
+/// label (Go's policyTableEntry).
+type PolicyEntry
+	var prefix as ByteArray
+	var bits as Count
+	var precedence as Count
+	var label as Count
+
+	static function of(head ByteArray, bits Count, precedence Count, label Count) returns PolicyEntry
+		var prefix = head.clone()
+		while prefix.count() < ipv6Bytes 'pad'
+			prefix.push(0)
+		end 'pad'
+		return PolicyEntry{prefix: prefix, bits: bits, precedence: precedence, label: label}
+	end 'of'
+
+	function contains(address ByteArray) returns bool
+		for (i, b) in prefix.enumerated() 'bytes'
+			let covered = dnsTimes(i as Count, by: byteBits)
+			if covered >= bits then return true
+			let remaining = dnsMinus(bits, less: covered)
+			let theirs = try address.get(i) otherwise return false
+			if remaining >= byteBits and theirs != b then return false
+			if remaining < byteBits and (theirs shr (byteBits - remaining)) != (b shr (byteBits - remaining)) then return false
+		end 'bytes'
+		return true
+	end 'contains'
+end 'PolicyEntry'
+
+typealias PolicyEntries = Array with PolicyEntry
+
+typealias AddressInfos = Array with AddressInfo
+
+// rfc6724PolicyTable is Go's rfc6724policyTable, from the longest prefix to the shortest.
+function rfc6724PolicyTable() returns PolicyEntries
+	var table = PolicyEntries.create(0)
+	table.push(PolicyEntry.of(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01", bits: 128, precedence: 50, label: 0))
+	table.push(PolicyEntry.of(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xFF\xFF", bits: 96, precedence: 35, label: 4))
+	table.push(PolicyEntry.of(b"", bits: 96, precedence: 1, label: 3))
+	table.push(PolicyEntry.of(b"\x20\x01", bits: 32, precedence: 5, label: 5))
+	table.push(PolicyEntry.of(b"\x20\x02", bits: 16, precedence: 30, label: 2))
+	table.push(PolicyEntry.of(b"\x3F\xFE", bits: 16, precedence: 1, label: 12))
+	table.push(PolicyEntry.of(b"\xFE\xC0", bits: 10, precedence: 1, label: 11))
+	table.push(PolicyEntry.of(b"\xFC", bits: 7, precedence: 3, label: 13))
+	table.push(PolicyEntry.of(b"", bits: 0, precedence: 40, label: 1))
+	return table
+end 'rfc6724PolicyTable'
+
+/// What RFC 6724 knows of an address: its scope, and the precedence and label of the policy that covers it (Go's ipAttr).
+type AddressAttributes
+	var scope as Count
+	var precedence as Count
+	var label as Count
+
+	static function of(scope Count, precedence Count, label Count) returns AddressAttributes
+		return AddressAttributes{scope: scope, precedence: precedence, label: label}
+	end 'of'
+end 'AddressAttributes'
+
+/// A destination, the source it would be reached from, and the attributes of both (Go's byRFC6724Info). An empty source is
+/// Go's invalid netip.Addr: the destination has no route.
+type AddressInfo
+	var address as ByteArray
+	var addressAttributes as AddressAttributes
+	var source as ByteArray
+	var sourceAttributes as AddressAttributes
+
+	static function of(consumes address ByteArray, consumes addressAttributes AddressAttributes, consumes source ByteArray, consumes sourceAttributes AddressAttributes) returns AddressInfo
+		return AddressInfo{address: address, addressAttributes: addressAttributes, source: source, sourceAttributes: sourceAttributes}
+	end 'of'
+end 'AddressInfo'
+
+// addressAs16 is netip.Addr.As16 of an address of the runtime's forms: an IPv4 address as the IPv6 address that maps it, an IPv6
+// one without its scope.
+function addressAs16(address ByteArray) returns ByteArray
+	var wide = ByteArray.create(0)
+	if address.count() == ipv4Bytes 'four'
+		for _ in 0 upto 10 'zeros'
+			wide.push(0)
+		end 'zeros'
+		wide.push(0xFF)
+		wide.push(0xFF)
+		wide.append(address.clone())
+		return wide
+	end 'four'
+	for (i, b) in address.enumerated() 'sixteen'
+		if i < ipv6Bytes then wide.push(b)
+	end 'sixteen'
+	return wide
+end 'addressAs16'
+
+// addressIsMapped is whether a 16-byte address is an IPv4 address in an IPv6 one (netip's Is4In6), which every IPv4 address
+// of addressAs16 is.
+function addressIsMapped(wide ByteArray) returns bool
+	for (i, b) in wide.enumerated() 'prefix'
+		if i >= mappedPrefixBytes then return true
+		let expected = 0xFF as Byte if i >= mappedPrefixBytes - 2 else 0
+		if b != expected then return false
+	end 'prefix'
+	return true
+end 'addressIsMapped'
+
+// classifyScope is Go's classifyScope: RFC 6724 3.1's scope of an address.
+function classifyScope(wide ByteArray) returns Count
+	let mapped = addressIsMapped(wide)
+	let first = try wide.get(0) otherwise 0
+	let second = try wide.get(1) otherwise 0
+	var loopback = false
+	var linkLocal = false
+	if mapped 'four'
+		let a = try wide.get(mappedPrefixBytes) otherwise 0
+		let b = try wide.get(mappedPrefixBytes + 1) otherwise 0
+		loopback = a == ipv4LoopbackFirst
+		linkLocal = a == ipv4LinkLocalFirst and b == ipv4LinkLocalSecond
+	end 'four' else 'six'
+		var allZero = true
+		for (i, byte) in wide.enumerated() 'leading'
+			if i < ipv6Bytes - 1 and byte != 0 then allZero = false
+		end 'leading'
+		loopback = allZero and (try wide.last() otherwise 0) == 1
+		linkLocal = first == ipv6LinkLocalFirst and (second and ipv6LinkLocalMask) == ipv6LinkLocalSecond
+	end 'six'
+	if loopback or linkLocal then return scopeLinkLocal
+	if not mapped 'six'
+		if first == ipv6MulticastFirst then return (second as Count) and multicastScopeMask
+		if first == ipv6LinkLocalFirst and (second and ipv6LinkLocalMask) == ipv6SiteLocalSecond then return scopeSiteLocal
+	end 'six'
+	return scopeGlobal
+end 'classifyScope'
+
+// addressAttributesOf is Go's ipAttrOf of a valid address: its scope and the first policy of the table that holds it.
+function addressAttributesOf(address ByteArray, table PolicyEntries) returns AddressAttributes
+	let wide = addressAs16(address)
+	let scope = classifyScope(wide)
+	for entry in table 'table'
+		if entry.contains(wide) then return AddressAttributes.of(scope, precedence: entry.precedence, label: entry.label)
+	end 'table'
+	panic("addrselect: the policy table ends with the prefix of every address")
+end 'addressAttributesOf'
+
+// commonPrefixLen is Go's commonPrefixLen of a source and a destination: the bits that two addresses of one family share, up to
+// the 64 bits of an IPv6 network prefix.
+function commonPrefixLen(source ByteArray, destination ByteArray) returns Count
+	let wideDestination = addressAs16(destination)
+	var theirs = destination.clone()
+	if addressIsMapped(wideDestination) 'unmap'
+		theirs = ByteArray.create(0)
+		for (i, b) in wideDestination.enumerated() 'tail'
+			if i >= mappedPrefixBytes then theirs.push(b)
+		end 'tail'
+	end 'unmap' else 'wide'
+		theirs = wideDestination.clone()
+	end 'wide'
+	var mine = source.clone()
+	if mine.count() > ipv6Bytes then mine = bytesBetween(source, from: 0, to: ipv6Bytes)
+	if mine.count() != theirs.count() then return 0
+	var common = 0 as Count
+	for (i, a) in mine.enumerated() 'bytes'
+		if dnsTimes(i as Count, by: byteBits) >= commonPrefixMostBits then return common
+		let b = try theirs.get(i) otherwise return common
+		if a == b 'same'
+			common = dnsPlus(common, more: byteBits)
+			continue 'bytes'
+		end 'same'
+		var left = a as Count
+		var right = b as Count
+		var bits = byteBits
+		while true 'bits'
+			left = left shr 1
+			right = right shr 1
+			bits = dnsMinus(bits, less: 1)
+			if left == right then return dnsPlus(common, more: bits)
+		end 'bits'
+	end 'bytes'
+	return common
+end 'commonPrefixLen'
+
+// rfc6724Before is whether Go's compareByRFC6724 of two destinations is negative: whether RFC 6724 6 puts a before b.
+function rfc6724Before(a AddressInfo, b AddressInfo) returns bool
+	if a.source.isEmpty() and b.source.isEmpty() then return false
+	if b.source.isEmpty() then return true
+	if a.source.isEmpty() then return false
+	let matchA = a.addressAttributes.scope == a.sourceAttributes.scope
+	let matchB = b.addressAttributes.scope == b.sourceAttributes.scope
+	if matchA and not matchB then return true
+	if not matchA and matchB then return false
+	let labelA = a.sourceAttributes.label == a.addressAttributes.label
+	let labelB = b.sourceAttributes.label == b.addressAttributes.label
+	if labelA and not labelB then return true
+	if not labelA and labelB then return false
+	if a.addressAttributes.precedence > b.addressAttributes.precedence then return true
+	if a.addressAttributes.precedence < b.addressAttributes.precedence then return false
+	if a.addressAttributes.scope < b.addressAttributes.scope then return true
+	if a.addressAttributes.scope > b.addressAttributes.scope then return false
+	if not addressIsMapped(addressAs16(a.address)) and not addressIsMapped(addressAs16(b.address)) 'longest'
+		let commonA = commonPrefixLen(a.source, destination: a.address)
+		let commonB = commonPrefixLen(b.source, destination: b.address)
+		if commonA > commonB then return true
+		if commonA < commonB then return false
+	end 'longest'
+	return false
+end 'rfc6724Before'
+
+// dnsStableSort is slices.SortStableFunc over the order of a list: blocks of 20 by insertion, then merged pairwise
+// (stableCmpFunc). `order` holds the indexes of `infos`, which it puts in the order RFC 6724 gives.
+function dnsStableSort(mutates order Counts, infos AddressInfos)
+	let n = order.count()
+	var blockSize = stableBlockSize
+	var a = 0 as Count
+	var b = blockSize
+	while b <= n 'blocks'
+		dnsInsertionSort(order, infos: infos, from: a, to: b)
+		a = b
+		b = dnsPlus(b, more: blockSize)
+	end 'blocks'
+	dnsInsertionSort(order, infos: infos, from: a, to: n)
+	while blockSize < n 'merges'
+		a = 0
+		b = dnsTimes(blockSize, by: 2)
+		while b <= n 'pairs'
+			dnsSymMerge(order, infos: infos, a: a, m: dnsPlus(a, more: blockSize), b: b)
+			a = b
+			b = dnsPlus(b, more: dnsTimes(blockSize, by: 2))
+		end 'pairs'
+		let m = dnsPlus(a, more: blockSize)
+		if m < n then dnsSymMerge(order, infos: infos, a: a, m: m, b: n)
+		blockSize = dnsTimes(blockSize, by: 2)
+	end 'merges'
+end 'dnsStableSort'
+
+// dnsBefore is slices' `cmp(data[x], data[y]) < 0` over the infos that two entries of an order name.
+function dnsBefore(order Counts, infos AddressInfos, x Count, y Count) returns bool
+	let left = try order.get(x) otherwise panic("addrselect: an index of the order lies in it")
+	let right = try order.get(y) otherwise panic("addrselect: an index of the order lies in it")
+	let leftInfo = try infos.get(left) otherwise panic("addrselect: the order names an info")
+	let rightInfo = try infos.get(right) otherwise panic("addrselect: the order names an info")
+	return rfc6724Before(leftInfo, b: rightInfo)
+end 'dnsBefore'
+
+// dnsSwap exchanges two entries of an order.
+function dnsSwap(mutates order Counts, i Count, j Count)
+	let left = try order.get(i) otherwise panic("addrselect: an index of the order lies in it")
+	let right = try order.get(j) otherwise panic("addrselect: an index of the order lies in it")
+	try order.set(i, value: right) otherwise panic("addrselect: an index of the order lies in it")
+	try order.set(j, value: left) otherwise panic("addrselect: an index of the order lies in it")
+end 'dnsSwap'
+
+// dnsInsertionSort is slices' insertionSortCmpFunc.
+function dnsInsertionSort(mutates order Counts, infos AddressInfos, from Count, to Count)
+	var i = dnsPlus(from, more: 1)
+	while i < to 'outer'
+		var j = i
+		while j > from and dnsBefore(order, infos: infos, x: j, y: j - 1) 'inner'
+			dnsSwap(order, i: j, j: j - 1)
+			j = j - 1
+		end 'inner'
+		i = i + 1
+	end 'outer'
+end 'dnsInsertionSort'
+
+// dnsSwapRange is slices' swapRangeCmpFunc.
+function dnsSwapRange(mutates order Counts, a Count, b Count, n Count)
+	for i in 0 upto n 'swap'
+		dnsSwap(order, i: dnsPlus(a, more: i), j: dnsPlus(b, more: i))
+	end 'swap'
+end 'dnsSwapRange'
+
+// dnsRotate is slices' rotateCmpFunc.
+function dnsRotate(mutates order Counts, a Count, m Count, b Count)
+	var i = dnsMinus(m, less: a)
+	var j = dnsMinus(b, less: m)
+	while i != j 'rotate'
+		if i > j 'left'
+			dnsSwapRange(order, a: dnsMinus(m, less: i), b: m, n: j)
+			i = i - j
+		end 'left' else 'right'
+			dnsSwapRange(order, a: dnsMinus(m, less: i), b: dnsMinus(dnsPlus(m, more: j), less: i), n: i)
+			j = j - i
+		end 'right'
+	end 'rotate'
+	dnsSwapRange(order, a: dnsMinus(m, less: i), b: m, n: i)
+end 'dnsRotate'
+
+// dnsMove moves the entry at `from` to `to` by exchanging it with its neighbours.
+function dnsMove(mutates order Counts, from Count, to Count)
+	var k = from
+	while k < to 'forward'
+		dnsSwap(order, i: k, j: dnsPlus(k, more: 1))
+		k = dnsPlus(k, more: 1)
+	end 'forward'
+	while k > to 'backward'
+		dnsSwap(order, i: k, j: dnsMinus(k, less: 1))
+		k = dnsMinus(k, less: 1)
+	end 'backward'
+end 'dnsMove'
+
+// dnsInsertOne is the two cases of slices' symMergeCmpFunc where a run is a single entry: that entry, the first of [a, b) when
+// `pivotFirst` and the last otherwise, is binary searched into the other run and moved there.
+function dnsInsertOne(mutates order Counts, infos AddressInfos, a Count, m Count, b Count, pivotFirst bool)
+	var pivot = m
+	var i = a
+	var j = m
+	if pivotFirst 'first'
+		pivot = a
+		i = m
+		j = b
+	end 'first'
+	while i < j 'search'
+		let h = dnsPlus(i, more: j) shr 1
+		let later = dnsBefore(order, infos: infos, x: h, y: pivot) if pivotFirst else not dnsBefore(order, infos: infos, x: pivot, y: h)
+		if later 'later'
+			i = dnsPlus(h, more: 1)
+		end 'later' else 'earlier'
+			j = h
+		end 'earlier'
+	end 'search'
+	var destination = i
+	if pivotFirst then destination = dnsMinus(i, less: 1)
+	dnsMove(order, from: pivot, to: destination)
+end 'dnsInsertOne'
+
+// dnsSymMerge is slices' symMergeCmpFunc: the two sorted runs [a, m) and [m, b) of an order, merged in place.
+function dnsSymMerge(mutates order Counts, infos AddressInfos, a Count, m Count, b Count)
+	if dnsMinus(m, less: a) == 1 or dnsMinus(b, less: m) == 1 'insertOne'
+		dnsInsertOne(order, infos: infos, a: a, m: m, b: b, pivotFirst: dnsMinus(m, less: a) == 1)
+		return
+	end 'insertOne'
+	let mid = dnsPlus(a, more: b) shr 1
+	let n = dnsPlus(mid, more: m)
+	var start = a
+	var r = m
+	if m > mid 'upper'
+		start = dnsMinus(n, less: b)
+		r = mid
+	end 'upper'
+	let p = dnsMinus(n, less: 1)
+	while start < r 'bisect'
+		let c = dnsPlus(start, more: r) shr 1
+		if not dnsBefore(order, infos: infos, x: dnsMinus(p, less: c), y: c) 'later'
+			start = dnsPlus(c, more: 1)
+		end 'later' else 'earlier'
+			r = c
+		end 'earlier'
+	end 'bisect'
+	let stop = dnsMinus(n, less: start)
+	if start < m and m < stop then dnsRotate(order, a: start, m: m, b: stop)
+	if a < start and start < mid then dnsSymMerge(order, infos: infos, a: a, m: start, b: mid)
+	if mid < stop and stop < b then dnsSymMerge(order, infos: infos, a: mid, m: stop, b: b)
+end 'dnsSymMerge'
+
+/// Go's sortByRFC6724withSrcs: addresses in the order RFC 6724 6 gives, each reached from the source address of the same index
+/// (empty where it has no route). The sort is stable.
+function sortByRFC6724withSrcs(mutates addrs ByteArrays, srcs ByteArrays)
+	if addrs.count() != srcs.count() then panic("addrselect: one source for each address")
+	let table = rfc6724PolicyTable()
+	var infos = AddressInfos.create(0)
+	for (i, address) in addrs.enumerated() 'infos'
+		let source = try srcs.get(i) otherwise panic("addrselect: one source for each address")
+		var sourceAttributes = AddressAttributes.of(0, precedence: 0, label: 0)
+		if not source.isEmpty() then sourceAttributes = addressAttributesOf(source, table: table)
+		infos.push(AddressInfo.of(address.clone(), addressAttributes: addressAttributesOf(address, table: table), source: source.clone(), sourceAttributes: sourceAttributes))
+	end 'infos'
+	var order = Counts.create(0)
+	for i in 0 upto infos.count() 'indexes'
+		order.push(i)
+	end 'indexes'
+	dnsStableSort(order, infos: infos)
+	var sorted = ByteArrays.create(0)
+	for index in order 'sorted'
+		sorted.push((try addrs.get(index) otherwise panic("addrselect: the order names an address")).clone())
+	end 'sorted'
+	addrs = sorted
+end 'sortByRFC6724withSrcs'
+
+// srcAddrs is Go's srcAddrs: the address that each destination would be reached from, which a datagram socket connected to it
+// tells without sending a packet (the port is irrelevant), or empty where it cannot be connected.
+function srcAddrs(addrs ByteArrays) returns ByteArrays
+	var sources = ByteArrays.create(0)
+	for address in addrs 'each'
+		var source = ByteArray.create(0)
+		if let socket = try ResolverSocket.connect(address, port: udpProbePort, deadlineMs: 0, datagram: true) 'connected'
+			if let local = try socket.localAddress() 'named'
+				source = local
+			end 'named'
+			try socket.close() otherwise ignore
+		end 'connected'
+		sources.push(source)
+	end 'each'
+	return sources
+end 'srcAddrs'
+
+/// Go's sortByRFC6724: addresses in the order RFC 6724 gives them from this machine's routes.
+function sortByRFC6724(mutates addrs ByteArrays)
+	if addrs.count() < 2 then return
+	let srcs = srcAddrs(addrs)
+	sortByRFC6724withSrcs(addrs, srcs: srcs)
+end 'sortByRFC6724'

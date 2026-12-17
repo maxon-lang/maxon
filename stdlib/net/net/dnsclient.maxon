@@ -1,0 +1,504 @@
+// The DNS client of Go's net package (dnsclient_unix.go): a query to each of the servers of a configuration in turn over a
+// datagram socket and, when the answer is truncated or the configuration says so, over a stream, and the lookup of a name's
+// addresses that asks for the A and the AAAA records at once. Where Go gives a lookup a context, a lookup here is given a
+// deadline in milliseconds (0 for none), and each exchange is bounded by the earlier of it and the configuration's timeout,
+// as context.WithDeadline of an exchange is. Go's strict-errors mode (Resolver.StrictErrors) is not offered, so a temporary
+// error never ends a lookup early.
+
+/// What a lookup fails with: Go's errNoSuchHost and the other errors of dnsclient_unix.go, and the two ways that the transport
+/// fails (a deadline that ended an exchange, and any other failure to connect, send or read).
+enum DnsError implements Error
+	noSuchHost
+	lameReferral
+	serverMisbehaving
+	serverTemporarilyMisbehaving
+	cannotUnmarshal
+	cannotMarshal
+	invalidResponse
+	noAnswer
+	timedOut
+	unreachable
+end 'DnsError'
+
+let dnsStreamLengthBytes = 2 as Count
+
+/// A datagram or stream socket that the resolver talks to a name server over, or probes a route with (Go's net.Conn of a
+/// Resolver.dial). It is closed by close alone.
+type ResolverSocket
+	let word as Count
+
+	/// Go's Dialer.DialContext of a name server's address: connected, for a datagram socket as the system's connect call does
+	/// it, which sends nothing.
+	static function connect(address ByteArray, port NetworkPort, deadlineMs Count, datagram bool) returns ResolverSocket throws __ManagedSocketError
+		return ResolverSocket{word: try __Builtins.socketConnect(address.managed, port, deadlineMs, datagram)}
+	end 'connect'
+
+	/// Go's SetDeadline: both directions end, `milliseconds` from now (0 for no end).
+	function setDeadline(mutates self, milliseconds Count)
+		__Builtins.socketSetReadDeadline(word, milliseconds)
+		__Builtins.socketSetWriteDeadline(word, milliseconds)
+	end 'setDeadline'
+
+	/// Go's Conn.Write of the bytes of a packet from an index: every one of them, or the failure.
+	function sendAll(mutates self, packet ByteArray, from Count) throws __ManagedSocketError
+		var done = from
+		while done < packet.count() 'send'
+			let sent = try __Builtins.socketSendFrom(word, packet.managed, done, packet.count() - done)
+			if sent == 0 then throw __ManagedSocketError.connectionClosed
+			done = try done + sent otherwise throw __ManagedSocketError.sendFailed
+		end 'send'
+	end 'sendAll'
+
+	/// Go's Conn.Read: what is there to read, at most `most` bytes, after the length of the buffer, parking until something is.
+	function readSome(mutates self, mutates buffer ByteMemory, most Count) returns Count throws __ManagedSocketError
+		return try __Builtins.socketReadAppending(word, buffer, most)
+	end 'readSome'
+
+	/// Go's io.ReadFull of `count` bytes.
+	function readFull(mutates self, count Count) returns ByteArray throws __ManagedSocketError
+		var whole = ByteArray.create(0)
+		if count == 0 then return whole
+		var buffer = try ByteMemory.create(count, elementSize: 1) otherwise throw __ManagedSocketError.bufferOutOfBounds
+		while buffer.length() < count 'read'
+			let missing = try count - buffer.length() otherwise panic("resolver: the buffer holds more than it wanted")
+			let got = try __Builtins.socketReadAppending(word, buffer, missing)
+			if got == 0 then throw __ManagedSocketError.connectionClosed
+		end 'read'
+		whole = ByteArray.init(buffer)
+		return whole
+	end 'readFull'
+
+	/// Go's Conn.LocalAddr of a connected socket: the address that the system would send from, in the runtime's address form.
+	function localAddress() returns ByteArray throws __ManagedSocketError
+		var entry = try ByteMemory.create(scopedIpv6Bytes + 1, elementSize: 1) otherwise throw __ManagedSocketError.bufferOutOfBounds
+		_ = try __Builtins.socketLocalAddress(word, entry)
+		var address = ByteArray.create(0)
+		for (i, b) in ByteArray.init(entry).enumerated() 'bytes'
+			if i > 0 then address.push(b)
+		end 'bytes'
+		return address
+	end 'localAddress'
+
+	/// Whether the last read or send was ended by the socket's deadline.
+	function timedOut() returns bool
+		return __Builtins.socketTimedOut(word)
+	end 'timedOut'
+
+	function close(destructs self) throws __ManagedSocketError
+		try __Builtins.socketClose(word)
+	end 'close'
+end 'ResolverSocket'
+
+// dnsFailureOf is the DnsError of a socket operation that failed: a deadline that ended it, or any other failure.
+function dnsFailureOf(socket ResolverSocket, failure __ManagedSocketError) returns DnsError
+	if socket.timedOut() then return DnsError.timedOut
+	return dnsFailureOfConnect(failure)
+end 'dnsFailureOf'
+
+// dnsFailureOfConnect is the DnsError of a connect that failed.
+function dnsFailureOfConnect(failure __ManagedSocketError) returns DnsError
+	match failure 'why'
+		timedOut then return DnsError.timedOut
+		bufferOutOfBounds then return DnsError.unreachable
+		resolveFailed then return DnsError.unreachable
+		connectFailed then return DnsError.unreachable
+		sendFailed then return DnsError.unreachable
+		recvFailed then return DnsError.unreachable
+		connectionClosed then return DnsError.unreachable
+		closed then return DnsError.unreachable
+	end 'why'
+	panic("resolver: a socket failure of no kind")
+end 'dnsFailureOfConnect'
+
+/// The instant that a lookup or an exchange must end by, or none: what a Go context's deadline is.
+type LookupDeadline
+	var endMs as Count
+	var bounded as bool
+
+	static function unbounded() returns LookupDeadline
+		return LookupDeadline{endMs: 0, bounded: false}
+	end 'unbounded'
+
+	/// A deadline `milliseconds` after an instant, none for 0 (the library's NoDeadlineMs).
+	static function after(started InstantMs, milliseconds Count) returns LookupDeadline
+		if milliseconds == 0 then return LookupDeadline.unbounded()
+		return LookupDeadline{endMs: dnsPlus(started as Count, more: milliseconds), bounded: true}
+	end 'after'
+
+	/// Go's context.WithDeadline(ctx, now+timeout): the earlier of this deadline and one `milliseconds` from now.
+	function capped(milliseconds Count) returns LookupDeadline
+		let later = LookupDeadline.after(__Builtins.currentTimeMs(), milliseconds: milliseconds)
+		if bounded and endMs < later.endMs then return LookupDeadline{endMs: endMs, bounded: true}
+		return later
+	end 'capped'
+
+	function passed() returns bool
+		return bounded and (__Builtins.currentTimeMs() as Count) >= endMs
+	end 'passed'
+
+	/// The milliseconds a socket row is given: what is left, at least 1 since the rows take 0 for none, and 0 where unbounded.
+	function rowMs() returns Count
+		if not bounded then return 0
+		let now = __Builtins.currentTimeMs() as Count
+		if now >= endMs then return 1
+		return endMs - now
+	end 'rowMs'
+end 'LookupDeadline'
+
+// checkResponse is Go's checkResponse: whether a response answers the request that was sent, by the ID, the type and class of its
+// question and its name, which is compared in any case.
+function checkResponse(reqId Count, reqQues DnsQuestion, respHdr DnsHeader, respQues DnsQuestion) returns bool
+	if not respHdr.response then return false
+	if reqId != respHdr.id then return false
+	if reqQues.kind != respQues.kind or reqQues.klass != respQues.klass then return false
+	return equalASCIIName(reqQues.name, y: respQues.name)
+end 'checkResponse'
+
+// equalASCIIName is Go's equalASCIIName.
+function equalASCIIName(x ByteArray, y ByteArray) returns bool
+	if x.count() != y.count() then return false
+	for (i, a) in x.enumerated() 'bytes'
+		if lowered(a) != lowered(try y.get(i) otherwise return false) then return false
+	end 'bytes'
+	return true
+end 'equalASCIIName'
+
+// dnsPacketRoundTrip is Go's dnsPacketRoundTrip: the request goes out as one datagram, and what comes back is read until a
+// response to it does, a datagram that does not parse or answer it being ignored as a forgery would be, until the socket's
+// deadline ends the wait.
+function dnsPacketRoundTrip(mutates socket ResolverSocket, request DnsRequest, question DnsQuestion) returns DnsParser throws DnsError
+	try socket.sendAll(request.packet, from: dnsLengthSlotBytes) otherwise (e) 'sendFailed'
+		throw dnsFailureOf(socket, failure: e)
+	end 'sendFailed'
+	while true 'reads'
+		var buffer = try ByteMemory.create(dnsMaxPacketBytes, elementSize: 1) otherwise panic("resolver: no room for a datagram")
+		_ = try socket.readSome(buffer, most: dnsMaxPacketBytes) otherwise (e) 'readFailed'
+			throw dnsFailureOf(socket, failure: e)
+		end 'readFailed'
+		var parser = try DnsParser.start(ByteArray.init(buffer)) otherwise continue 'reads'
+		let echoed = try parser.question() otherwise continue 'reads'
+		if not checkResponse(request.id, reqQues: question, respHdr: parser.header(), respQues: echoed) then continue 'reads'
+		return parser
+	end 'reads'
+	panic("resolver: a read loop ends by a response or a failure")
+end 'dnsPacketRoundTrip'
+
+// dnsStreamRoundTrip is Go's dnsStreamRoundTrip: the request, its length first, goes out on the stream and one message, its
+// length first, is read back. A response that does not parse or does not answer the request is an error here.
+function dnsStreamRoundTrip(mutates socket ResolverSocket, request DnsRequest, question DnsQuestion) returns DnsParser throws DnsError
+	try socket.sendAll(request.packet, from: 0) otherwise (e) 'sendFailed'
+		throw dnsFailureOf(socket, failure: e)
+	end 'sendFailed'
+	let lengthBytes = try socket.readFull(dnsStreamLengthBytes) otherwise (e) 'lengthFailed'
+		throw dnsFailureOf(socket, failure: e)
+	end 'lengthFailed'
+	let length = ((try lengthBytes.get(0) otherwise 0) as Count) shl dnsWordBits or ((try lengthBytes.get(1) otherwise 0) as Count)
+	let body = try socket.readFull(length) otherwise (e) 'bodyFailed'
+		throw dnsFailureOf(socket, failure: e)
+	end 'bodyFailed'
+	var parser = try DnsParser.start(body) otherwise throw DnsError.cannotUnmarshal
+	let echoed = try parser.question() otherwise throw DnsError.cannotUnmarshal
+	if not checkResponse(request.id, reqQues: question, respHdr: parser.header(), respQues: echoed) then throw DnsError.invalidResponse
+	return parser
+end 'dnsStreamRoundTrip'
+
+// dnsExchange is Go's Resolver.exchange: the question put to a server over a datagram socket and then, where the answer is
+// truncated, over a stream, or over a stream alone where the configuration asks for it; each socket is connected afresh and
+// ended by the earlier of the lookup's deadline and the timeout. The parser it gives has read the question.
+function dnsExchange(server DnsServer, question DnsQuestion, timeoutMs Count, useTcp bool, ad bool, deadline LookupDeadline) returns DnsParser throws DnsError
+	let request = try DnsRequest.of(question, ad: ad) otherwise throw DnsError.cannotMarshal
+	for pass in 0 upto 2 'networks'
+		if useTcp and pass == 0 then continue 'networks'
+		let datagram = pass == 0
+		let networkDeadline = deadline.capped(timeoutMs)
+		if networkDeadline.passed() then throw DnsError.timedOut
+		var socket = try ResolverSocket.connect(server.address, port: server.port, deadlineMs: networkDeadline.rowMs(), datagram: datagram) otherwise (e) 'dialFailed'
+			throw dnsFailureOfConnect(e)
+		end 'dialFailed'
+		socket.setDeadline(networkDeadline.rowMs())
+		var reply as DnsParser
+		if datagram 'udp'
+			reply = try dnsPacketRoundTrip(socket, request: request, question: question) otherwise (e) 'udpFailed'
+				try socket.close() otherwise ignore
+				throw e
+			end 'udpFailed'
+		end 'udp' else 'tcp'
+			reply = try dnsStreamRoundTrip(socket, request: request, question: question) otherwise (e) 'tcpFailed'
+				try socket.close() otherwise ignore
+				throw e
+			end 'tcpFailed'
+		end 'tcp'
+		try socket.close() otherwise ignore
+		var questionsEnded = false
+		try reply.skipQuestion() otherwise (e) 'skipped'
+			match e 'why'
+				sectionDone then questionsEnded = true
+				malformed then questionsEnded = false
+			end 'why'
+		end 'skipped'
+		if not questionsEnded then throw DnsError.invalidResponse
+		if reply.header().truncated and datagram then continue 'networks'
+		return reply
+	end 'networks'
+	throw DnsError.noAnswer
+end 'dnsExchange'
+
+// dnsExtendedRCode is Go's extractExtendedRCode: the response code of a message, widened by the OPT record that a response
+// may carry, and whether it has any record of its additional section. It reads a copy of the parser, as Go's by-value one.
+function dnsExtendedRCode(parser DnsParser, header DnsHeader) returns (Count, bool)
+	var scan = parser.clone()
+	try scan.skipAllAnswers() otherwise ignore
+	try scan.skipAllAuthorities() otherwise ignore
+	var hasAdditional = false
+	while true 'additionals'
+		let record = try scan.additionalHeader() otherwise return (header.rcode, hasAdditional)
+		hasAdditional = true
+		if record.kind == dnsTypeOpt then return (record.extendedRCode(header.rcode), hasAdditional)
+		try scan.skipAdditional() otherwise return (header.rcode, hasAdditional)
+	end 'additionals'
+	panic("resolver: the additional records end by a return")
+end 'dnsExtendedRCode'
+
+/// What reading the first answer header of a parser found.
+enum AnswerProbe
+	present
+	ended
+	malformed
+end 'AnswerProbe'
+
+// probeAnswerHeader reads the next answer header, which stays the one the parser reads next.
+function probeAnswerHeader(mutates parser DnsParser) returns AnswerProbe
+	_ = try parser.answerHeader() otherwise (e) 'failed'
+		match e 'why'
+			sectionDone then return AnswerProbe.ended
+			malformed then return AnswerProbe.malformed
+		end 'why'
+	end 'failed'
+	return AnswerProbe.present
+end 'probeAnswerHeader'
+
+// dnsCheckHeader is Go's checkHeader: the sanity checks of a response's header. A name that does not exist is the answer;
+// a referral with no answer, and a response code that is not success, mean the next server is to be asked.
+function dnsCheckHeader(mutates parser DnsParser, header DnsHeader) throws DnsError
+	let (rcode, hasAdditional) = dnsExtendedRCode(parser, header: header)
+	if rcode == dnsRcodeNameError then throw DnsError.noSuchHost
+	let probe = probeAnswerHeader(parser)
+	if probe == AnswerProbe.malformed then throw DnsError.cannotUnmarshal
+	if rcode == dnsRcodeSuccess and not header.authoritative and not header.recursionAvailable and probe == AnswerProbe.ended and not hasAdditional then throw DnsError.lameReferral
+	if rcode != dnsRcodeSuccess and rcode != dnsRcodeNameError 'refused'
+		if rcode == dnsRcodeServerFailure then throw DnsError.serverTemporarilyMisbehaving
+		throw DnsError.serverMisbehaving
+	end 'refused'
+end 'dnsCheckHeader'
+
+// dnsSkipToAnswer is Go's skipToAnswer: the parser is left at the first answer of a type; a message with none says the name has
+// no such record, which Go reports as no such host.
+function dnsSkipToAnswer(mutates parser DnsParser, kind Count) throws DnsError
+	while true 'answers'
+		let record = try parser.answerHeader() otherwise (e) 'noRecord'
+			match e 'why'
+				sectionDone then throw DnsError.noSuchHost
+				malformed then throw DnsError.cannotUnmarshal
+			end 'why'
+		end 'noRecord'
+		if record.kind == kind then return
+		try parser.skipAnswer() otherwise throw DnsError.cannotUnmarshal
+	end 'answers'
+end 'dnsSkipToAnswer'
+
+/// What a lookup of one name and type came to: the parser, left at the first answer of the type, or why it failed.
+union NameAnswer
+	answered(parser DnsParser)
+	failed(cause DnsError)
+end 'NameAnswer'
+
+// tryOneName is Go's tryOneName: a name, which must be rooted, put to each server of the configuration in turn, for each
+// attempt, until one answers. A name that does not exist ends the lookup at once, since no other server knows better; any
+// other failure goes on to the next server, and the last of them is the one that the lookup fails with.
+function tryOneName(config ResolverConfig, name ByteArray, kind Count, deadline LookupDeadline) returns NameAnswer
+	if name.count() > 255 then return NameAnswer.failed(DnsError.cannotMarshal)
+	if config.servers.isEmpty() then panic("resolver: a configuration holds a server at least")
+	var serverOffset = 0 as Count
+	if config.rotate then serverOffset = dnsRandomId()
+	let question = DnsQuestion.of(name.clone(), kind: kind, klass: dnsClassInet)
+	var lastFailure = DnsError.noAnswer
+	for _ in 0 upto config.attempts 'attempts'
+		for j in 0 upto config.servers.count() 'servers'
+			let slot = dnsPlus(serverOffset, more: j) mod config.servers.count()
+			let server = try config.servers.get(slot) otherwise panic("resolver: the offset lies in the servers")
+			var parser = try dnsExchange(server, question: question, timeoutMs: config.timeoutMs, useTcp: config.useTcp, ad: config.trustAd, deadline: deadline) otherwise (e) 'exchangeFailed'
+				lastFailure = e
+				continue 'servers'
+			end 'exchangeFailed'
+			try dnsCheckHeader(parser, header: parser.header()) otherwise (e) 'badHeader'
+				if e == DnsError.noSuchHost then return NameAnswer.failed(e)
+				lastFailure = e
+				continue 'servers'
+			end 'badHeader'
+			try dnsSkipToAnswer(parser, kind: kind) otherwise (e) 'noAnswer'
+				if e == DnsError.noSuchHost then return NameAnswer.failed(e)
+				lastFailure = e
+				continue 'servers'
+			end 'noAnswer'
+			return NameAnswer.answered(parser)
+		end 'servers'
+	end 'attempts'
+	return NameAnswer.failed(lastFailure)
+end 'tryOneName'
+
+/// The addresses a lookup has found so far and the failure it would fail with (the locals of Go's goLookupIPCNAMEOrder).
+type LookupOutcome
+	var addresses as ByteArrays
+	var failure as DnsError
+	var failed as bool
+
+	static function empty() returns LookupOutcome
+		return LookupOutcome{addresses: ByteArrays.create(0), failure: DnsError.noSuchHost, failed: false}
+	end 'empty'
+
+	function fail(mutates self, cause DnsError)
+		self.failure = cause
+		self.failed = true
+	end 'fail'
+
+	// Go's loop over the answers of goLookupIPCNAMEOrder: the addresses of one answer, whose CNAME records are checked and not
+	// followed (a recursive server puts the canonical name's records in the same answer); a record that does not unpack fails
+	// the lookup and ends the answer.
+	function collect(mutates self, consumes answer NameAnswer, preferred bool)
+		match consumes answer 'kind'
+			failed(cause) then self.note(cause, preferred: preferred)
+			answered(parser) then self.collectAnswers(parser)
+		end 'kind'
+	end 'collect'
+
+	// Go's "prefer error for original name": a failure is kept where none is yet or the name is the one that was asked.
+	function note(mutates self, cause DnsError, preferred bool)
+		if not self.failed or preferred then self.fail(cause)
+	end 'note'
+
+	function collectAnswers(mutates self, consumes found DnsParser)
+		var parser = found
+		while true 'answers'
+			let record = try parser.answerHeader() otherwise (e) 'ended'
+				match e 'why'
+					sectionDone then return
+					malformed then self.fail(DnsError.cannotUnmarshal)
+				end 'why'
+				return
+			end 'ended'
+			if record.kind == dnsTypeA 'a'
+				let address = try parser.aResource() otherwise (e) 'badA'
+					self.fail(DnsError.cannotUnmarshal)
+					return
+				end 'badA'
+				self.addresses.push(address)
+			end 'a' else if record.kind == dnsTypeAaaa 'aaaa'
+				let address = try parser.aaaaResource() otherwise (e) 'badAaaa'
+					self.fail(DnsError.cannotUnmarshal)
+					return
+				end 'badAaaa'
+				self.addresses.push(address)
+			end 'aaaa' else if record.kind == dnsTypeCname 'cname'
+				try parser.cnameResource() otherwise (e) 'badCname'
+					self.fail(DnsError.cannotUnmarshal)
+					return
+				end 'badCname'
+			end 'cname' else 'other'
+				try parser.skipAnswer() otherwise (e) 'badSkip'
+					self.fail(DnsError.cannotUnmarshal)
+					return
+				end 'badSkip'
+			end 'other'
+		end 'answers'
+	end 'collectAnswers'
+end 'LookupOutcome'
+
+// isDomainName is Go's isDomainName: whether a name is one that DNS can ask, letters, digits, hyphens and underscores in labels
+// of 1 to 63 bytes that start and end with none of the dots and hyphens, and holds a letter or a hyphen at least (or is the
+// root).
+function isDomainName(name ByteArray) returns bool
+	if name == dnsRootName then return true
+	let length = name.count()
+	if length == 0 or length > dnsMostNameBytes then return false
+	if length == dnsMostNameBytes and (try name.last() otherwise zeroByte) != dotByte then return false
+	var last = dotByte
+	var nonNumeric = false
+	var partLength = 0 as Count
+	for c in name 'bytes'
+		if (c >= lowerA and c <= lowerZ) or (c >= upperA and c <= upperZ) or c == underscoreByte 'letter'
+			nonNumeric = true
+			partLength = dnsPlus(partLength, more: 1)
+		end 'letter' else if c >= zeroByte and c <= nineByte 'digit'
+			partLength = dnsPlus(partLength, more: 1)
+		end 'digit' else if c == hyphenByte 'hyphen'
+			if last == dotByte then return false
+			partLength = dnsPlus(partLength, more: 1)
+			nonNumeric = true
+		end 'hyphen' else if c == dotByte 'dot'
+			if last == dotByte or last == hyphenByte then return false
+			if partLength > dnsMostLabelBytes or partLength == 0 then return false
+			partLength = 0
+		end 'dot' else 'other'
+			return false
+		end 'other'
+		last = c
+	end 'bytes'
+	if last == hyphenByte or partLength > dnsMostLabelBytes then return false
+	return nonNumeric
+end 'isDomainName'
+
+// goLookupIPFiles is Go's goLookupIPFiles: the addresses that the hosts file lists for a name, sorted as RFC 6724 sorts.
+function goLookupIPFiles(config ResolverConfig, name ByteArray) returns ByteArrays
+	var addresses = hostsAddresses(config.hostsPath, host: name)
+	sortByRFC6724(addresses)
+	return addresses
+end 'goLookupIPFiles'
+
+// goLookupIP is Go's goLookupIPCNAMEOrder for the network "ip" (the CNAME of its result is left to a lookup of aliases, which a
+// dial does not need): the hosts file and the servers asked in the configuration's order, each name of the name list put to
+// the servers for A and for AAAA together, or one after the other where the configuration says single-request, and the first
+// name that has any address answers. One family's failure beside the other's addresses is no failure. The lookup fails with
+// the failure of the name that was asked where it can, else the last.
+function goLookupIP(config ResolverConfig, name ByteArray, deadline LookupDeadline) returns ByteArrays throws DnsError
+	if config.order == HostLookupOrder.filesDNS or config.order == HostLookupOrder.files 'files'
+		let listed = goLookupIPFiles(config, name: name)
+		if not listed.isEmpty() then return listed
+		if config.order == HostLookupOrder.files then throw DnsError.noSuchHost
+	end 'files'
+	if not isDomainName(name) then throw DnsError.noSuchHost
+	var outcome = LookupOutcome.empty()
+	var asked = name.clone()
+	asked.push(dotByte)
+	for fqdn in dnsNameList(config, name: name) 'names'
+		let preferred = fqdn == asked
+		if config.singleRequest 'sequential'
+			outcome.collect(tryOneName(config, name: fqdn, kind: dnsTypeA, deadline: deadline), preferred: preferred)
+			outcome.collect(tryOneName(config, name: fqdn, kind: dnsTypeAaaa, deadline: deadline), preferred: preferred)
+		end 'sequential' else 'parallel'
+			let forA = async tryOneName(config, name: fqdn, kind: dnsTypeA, deadline: deadline)
+			let forAaaa = async tryOneName(config, name: fqdn, kind: dnsTypeAaaa, deadline: deadline)
+			let answerA = await forA
+			let answerAaaa = await forAaaa
+			outcome.collect(answerA, preferred: preferred)
+			outcome.collect(answerAaaa, preferred: preferred)
+		end 'parallel'
+		if not outcome.addresses.isEmpty() then break 'names'
+	end 'names'
+	sortByRFC6724(outcome.addresses)
+	if outcome.addresses.isEmpty() 'none'
+		if config.order == HostLookupOrder.dnsFiles 'filesLast'
+			let listed = goLookupIPFiles(config, name: name)
+			if not listed.isEmpty() then return listed
+		end 'filesLast'
+		if outcome.failed then throw outcome.failure
+		throw DnsError.noSuchHost
+	end 'none'
+	return outcome.addresses
+end 'goLookupIP'
+
+/// The addresses of a name, IPv4 and IPv6, as Go's resolver finds them on the configuration: the hosts file and the servers in
+/// the order the configuration gives, sorted by RFC 6724. A name that no source lists, a lookup whose servers all fail and one
+/// that leaves nothing fail with a DnsError; the exchanges end `deadlineMs` after `started` (0 for no bound).
+function lookupWith(config ResolverConfig, name ByteArray, started InstantMs, deadlineMs SocketDeadlineMs) returns ByteArrays throws DnsError
+	return try goLookupIP(config, name: name, deadline: LookupDeadline.after(started, milliseconds: deadlineMs as Count))
+end 'lookupWith'

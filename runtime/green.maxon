@@ -76,6 +76,11 @@ function newCell(context Count) returns Count
 	return carvedRecord(context, code: noGreenCode, kind: greenAwaited, numbered: false)
 end 'newCell'
 
+// isCell is whether a record is an awaited cell that newCell made, and so no coroutine.
+function isCell(record Count) returns bool
+	return __Raw.loadWord(record, offset: greenKindOffset) == greenAwaited and __Raw.loadWord(record, offset: greenCodeOffset) == noGreenCode
+end 'isCell'
+
 function carvedRecord(context Count, code Count, kind Count, numbered bool) returns Count
 	let scheduler = schedulerOf(context)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
@@ -197,21 +202,25 @@ function greenWait(g Count)
 	end 'wait'
 end 'greenWait'
 
-// A waiter word may name a selector, the record of an awaitAny that waits on several promises at once (Go's select, whose
-// one sudog every case shares), tagged with selectorTag: a box's address is a multiple of a word, and greenFinished and
-// noGreen are no tagged address.
+// A waiter word may name a selector, the record of an await or an awaitAny that waits (Go's select, whose one sudog every
+// case shares), tagged with selectorTag, and so may the cancel word of the coroutine that waits: a box's address is a
+// multiple of a word, and greenFinished, cancelled and noGreen are no tagged address.
 let selectorTag = 1 as Count
 
 // noneFinished is what completedIn gives when no promise of the array has finished: no index, since an array's length
 // is below it.
 let noneFinished = 0xFFFFFFFFFFFFFFFF as Count
 
+// onePromise is the array an await of one promise names: none, the promise passed apart (awaitPromises).
+let onePromise = 0 as Count
+
 function isSelector(waiter Count) returns bool
 	return waiter != greenFinished and (waiter and selectorTag) != 0
 end 'isSelector'
 
-// wakeWaiter is what a finish does for the waiter it exchanged greenFinished for: a green thread is readied, and a
-// selector's green thread is, by the finish that claims it first; the finish then lets the selector go.
+// wakeWaiter is what a finish does for the waiter it exchanged greenFinished for, and a cancel for the selector it exchanged
+// cancelled for (asyncCancel): a green thread is readied, and a selector's green thread is, by the finish or the cancel that
+// claims it first (Go's selectDone, which a case's wake claims before its goready); each then lets the selector go.
 function wakeWaiter(context Count, waiter Count)
 	if waiter == noGreen then return
 	if isSelector(waiter) 'selector'
@@ -230,66 +239,81 @@ function releaseSelector(selector Count)
 	if __Raw.atomicAdd(selector, offset: selectorRefsOffset, value: stepDown) == 1 then freeUncounted(selector)
 end 'releaseSelector'
 
-// asyncAwaitAny is maxon's awaitAny of an array of promises: it gives the index of the first that has finished, a slot
-// that a take left empty holding none, and when none has it waits, registered as the waiter of each (Go's selectgo): the
-// first finish readies it, and it takes itself off every promise before it looks again, so a later await of any finds no
-// waiter. It consumes no promise. A promise that another waits for is a broken invariant, since only its owner awaits it.
-function asyncAwaitAny(array Count) returns Count
-	let found = completedIn(array)
-	if found != noneFinished then return found
-	let context = __Raw.threadContext()
+// selectPromises is Go's selectgo for an await or an awaitAny that found no promise finished: the running green thread g
+// parks, registered through one selector as the waiter of each promise it waits on, an awaitAny's array's or the one of an
+// await (onePromise), and where cancellable in its own cancel word too, a case that its cancel (asyncCancel) wakes as a
+// finish wakes a promise's, as Go's select on a context's Done channel has it. The first wake claims the selector and readies
+// g; a promise found finished, or the cancel found made, while it registers claims the wake here, unless a finish or the
+// cancel claimed it first. It takes itself off every word before it returns, so a later await of any finds no waiter. A
+// promise that another waits for is a broken invariant, since only its owner awaits it.
+function selectPromises(g Count, array Count, promise Count, cancellable bool)
 	let selector = allocUncounted(selectorBytes)
-	__Raw.storeWord(selector, offset: selectorGreenOffset, value: greenCurrent())
+	__Raw.storeWord(selector, offset: selectorGreenOffset, value: g)
 	__Raw.storeWord(selector, offset: selectorDoneOffset, value: unset)
 	__Raw.storeWord(selector, offset: selectorRefsOffset, value: 1)
 	let tagged = __Raw.wrappingAdd(selector, right: selectorTag)
-	let n = __Raw.loadWord(array, offset: arrayLengthOffset)
-	var finishedEarly = false
+	var early = cancellable and not registerSelector(g, offset: greenCancelOffset, tagged: tagged, ended: cancelled)
+	let n = awaitedCount(array)
 	for i in 0 upto n 'register'
-		let promise = promiseAt(array, index: i)
-		if promise == noGreen then continue 'register'
-		_ = __Raw.atomicAdd(selector, offset: selectorRefsOffset, value: 1)
-		let was = __Raw.compareExchange(promise, offset: greenWaiterOffset, expected: noGreen, desired: tagged)
-		if was == noGreen then continue 'register'
-		_ = __Raw.atomicAdd(selector, offset: selectorRefsOffset, value: stepDown)
-		if was != greenFinished then panic("a promise that awaitAny waits on has another waiter")
-		finishedEarly = true
-		break 'register'
+		if early then break 'register'
+		let p = awaitedAt(array, promise: promise, index: i)
+		if p == noGreen then continue 'register'
+		if __Raw.loadWord(p, offset: greenKindOffset) != greenAwaited then panic("a green thread that is not awaited is awaited")
+		early = not registerSelector(p, offset: greenWaiterOffset, tagged: tagged, ended: greenFinished)
 	end 'register'
-	// A finish that claimed the wake readies this green thread, which the park takes; one found finished while registering
-	// claims it here, unless a finish claimed it first.
-	if not finishedEarly or __Raw.compareExchange(selector, offset: selectorDoneOffset, expected: unset, desired: set) != unset 'wait'
-		schedTraceBlock(traceGoBlockSelect)
-		park(context)
+	if not early or __Raw.compareExchange(selector, offset: selectorDoneOffset, expected: unset, desired: set) != unset 'wait'
+		schedTraceBlock(traceGoBlockRecv if array == onePromise else traceGoBlockSelect)
+		park(__Raw.threadContext())
 	end 'wait'
 	for i in 0 upto n 'deregister'
-		let promise = promiseAt(array, index: i)
-		if promise != noGreen and __Raw.compareExchange(promise, offset: greenWaiterOffset, expected: tagged, desired: noGreen) == tagged 'mine'
-			releaseSelector(selector)
-		end 'mine'
+		let p = awaitedAt(array, promise: promise, index: i)
+		if p != noGreen then deregisterSelector(p, offset: greenWaiterOffset, tagged: tagged)
 	end 'deregister'
+	if cancellable then deregisterSelector(g, offset: greenCancelOffset, tagged: tagged)
 	releaseSelector(selector)
-	let after = completedIn(array)
-	if after == noneFinished then panic("awaitAny was woken with no promise finished")
-	return after
-end 'asyncAwaitAny'
+end 'selectPromises'
 
-// completedIn is the index of the first promise of an array that has finished, or noneFinished.
-function completedIn(array Count) returns Count
-	let n = __Raw.loadWord(array, offset: arrayLengthOffset)
-	for i in 0 upto n 'scan'
-		let promise = promiseAt(array, index: i)
-		if promise != noGreen and __Raw.atomicAdd(promise, offset: greenWaiterOffset, value: 0) == greenFinished 'finished'
-			return i
-		end 'finished'
+// registerSelector makes a tagged selector the waiter in the word at offset of a record, a promise's waiter word or a
+// coroutine's cancel word, holding the selector for it, and says whether it did: not where the word already holds ended, the
+// finish or the cancel it waits for having come.
+function registerSelector(record Count, offset Count, tagged Count, ended Count) returns bool
+	let selector = __Raw.wrappingSub(tagged, right: selectorTag)
+	_ = __Raw.atomicAdd(selector, offset: selectorRefsOffset, value: 1)
+	let was = __Raw.compareExchange(record, offset: offset, expected: noGreen, desired: tagged)
+	if was == noGreen then return true
+	_ = __Raw.atomicAdd(selector, offset: selectorRefsOffset, value: stepDown)
+	if was != ended then panic("an await registers in a word that another waiter holds")
+	return false
+end 'registerSelector'
+
+// deregisterSelector takes a tagged selector off the word at offset of a record where it is still the waiter, and lets go of
+// the hold that word had; where a finish or a cancel took it off first, that wake lets it go.
+function deregisterSelector(record Count, offset Count, tagged Count)
+	if __Raw.compareExchange(record, offset: offset, expected: tagged, desired: noGreen) == tagged 'mine'
+		releaseSelector(__Raw.wrappingSub(tagged, right: selectorTag))
+	end 'mine'
+end 'deregisterSelector'
+
+// completedIn is the index of the first promise that an await or an awaitAny waits on that has finished, or noneFinished.
+function completedIn(array Count, promise Count) returns Count
+	for i in 0 upto awaitedCount(array) 'scan'
+		let p = awaitedAt(array, promise: promise, index: i)
+		if p != noGreen and __Raw.atomicAdd(p, offset: greenWaiterOffset, value: 0) == greenFinished then return i
 	end 'scan'
 	return noneFinished
 end 'completedIn'
 
-// promiseAt is the promise an array of them holds at an index, noGreen where a take left the slot empty.
-function promiseAt(array Count, index Count) returns Count
+// awaitedCount is how many promises an await or an awaitAny waits on.
+function awaitedCount(array Count) returns Count
+	if array == onePromise then return 1
+	return __Raw.loadWord(array, offset: arrayLengthOffset)
+end 'awaitedCount'
+
+// awaitedAt is the promise at an index of those an await or an awaitAny waits on, noGreen where a take left the slot empty.
+function awaitedAt(array Count, promise Count, index Count) returns Count
+	if array == onePromise then return promise
 	return __Raw.loadWord(__Raw.loadWord(array, offset: arrayDataOffset), offset: try index * wordBytes otherwise panic("an array past memory"))
-end 'promiseAt'
+end 'awaitedAt'
 
 // greenTake gives the word a green thread that greenWait waited for gave back, and frees its record.
 function greenTake(g Count) returns Count

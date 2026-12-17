@@ -17,6 +17,11 @@ own code, on the path the early return of the wait leads it down, so a finalizer
 `.cancel()` on a promise that is not tied returns at once and the coroutine finishes on its own, its result discarded.
 On a tied promise it waits for the coroutine to finish.
 
+A cancel reaches the coroutines the cancelled coroutine waits on. When it is parked in an `await` or an `awaitAny`, or
+enters one later, every coroutine it waits on there is cancelled too, and so on down the chain: their waits end early,
+they run to the end of their own code, and the `await` returns, or the `awaitAny` gives the index of one that finished,
+as it would have without the cancel.
+
 ## Tests
 
 <!-- test: a-cancelled-coroutine-parked-in-sleep-consumes-its-linear-value -->
@@ -147,6 +152,199 @@ end 'main'
 sibling
 ticks 3
 done
+```
+```exitcode
+0
+```
+
+<!-- test: a-cancel-reaches-the-coroutine-its-coroutine-awaits -->
+The cancelled `parent` is parked in `await` of `child`, which sleeps for eight seconds. The cancel reaches `child`: its sleep ends, it finishes, and the `await` returns its value, long before the watchdog's sleep would end.
+```maxon
+typealias Tag = int(0 to 99)
+
+function child() returns Tag
+	sleep(8000)
+	print("child woke\n")
+	return 1
+end 'child'
+
+function parent() returns Tag
+	let c = async child()
+	let v = await c
+	print("parent awaited {v}\n")
+	return v
+end 'parent'
+
+function watchdog() returns Tag
+	sleep(2000)
+	print("watchdog\n")
+	return 0
+end 'watchdog'
+
+function main() returns ExitCode
+	let w = async watchdog()
+	let p = async parent()
+	sleep(200)
+	p.cancel()
+	print("cancelled\n")
+	w.cancel()
+	return 0
+end 'main'
+```
+```stdout
+child woke
+parent awaited 1
+cancelled
+watchdog
+```
+```exitcode
+0
+```
+
+<!-- test: a-cancel-reaches-the-coroutines-its-coroutine-awaits-any-of -->
+The cancelled `parent` is parked in `awaitAny` over two sleeping children. The cancel reaches both: the `awaitAny` gives the index of one that finished, and the awaits that follow return at once.
+```maxon
+typealias Tag = int(0 to 99)
+
+typealias Kids = Array with Promise with Tag
+
+function child(tag Tag) returns Tag
+	sleep(8000)
+	return tag
+end 'child'
+
+function parent() returns Tag
+	var kids = Kids.create(0)
+	kids.push(async child(1))
+	kids.push(async child(2))
+	_ = kids.awaitAny()
+	var sum = 0 as Tag
+	for k in kids.drain() 'each'
+		sum = try sum + await k otherwise sum
+	end 'each'
+	print("parent sum {sum}\n")
+	return sum
+end 'parent'
+
+function watchdog() returns Tag
+	sleep(2000)
+	print("watchdog\n")
+	return 0
+end 'watchdog'
+
+function main() returns ExitCode
+	let w = async watchdog()
+	let p = async parent()
+	sleep(200)
+	p.cancel()
+	print("cancelled\n")
+	w.cancel()
+	return 0
+end 'main'
+```
+```stdout
+parent sum 3
+cancelled
+watchdog
+```
+```exitcode
+0
+```
+
+<!-- test: a-cancel-reaches-every-coroutine-down-a-chain-of-awaits -->
+`top` awaits `middle`, which awaits `bottom`, which sleeps. The cancel of `top` reaches `middle`, and through it `bottom`, whose sleep ends; each then finishes in turn.
+```maxon
+typealias Tag = int(0 to 99)
+
+function bottom() returns Tag
+	sleep(8000)
+	print("bottom woke\n")
+	return 1
+end 'bottom'
+
+function middle() returns Tag
+	let b = async bottom()
+	let v = await b
+	print("middle awaited {v}\n")
+	return v
+end 'middle'
+
+function top() returns Tag
+	let m = async middle()
+	let v = await m
+	print("top awaited {v}\n")
+	return v
+end 'top'
+
+function watchdog() returns Tag
+	sleep(2000)
+	print("watchdog\n")
+	return 0
+end 'watchdog'
+
+function main() returns ExitCode
+	let w = async watchdog()
+	let t = async top()
+	sleep(200)
+	t.cancel()
+	print("cancelled\n")
+	w.cancel()
+	return 0
+end 'main'
+```
+```stdout
+bottom woke
+middle awaited 1
+top awaited 1
+cancelled
+watchdog
+```
+```exitcode
+0
+```
+
+<!-- test: a-coroutine-cancelled-before-its-await-cancels-what-it-awaits -->
+`parent` is cancelled while it sleeps, before it awaits `child`. Its sleep ends, and its `await` of `child`, entered after the cancel, cancels `child` before it waits, so the child's sleep ends too.
+```maxon
+typealias Tag = int(0 to 99)
+
+function child() returns Tag
+	sleep(8000)
+	print("child woke\n")
+	return 1
+end 'child'
+
+function parent() returns Tag
+	let c = async child()
+	sleep(8000)
+	print("parent awaits\n")
+	let v = await c
+	print("parent awaited {v}\n")
+	return v
+end 'parent'
+
+function watchdog() returns Tag
+	sleep(2000)
+	print("watchdog\n")
+	return 0
+end 'watchdog'
+
+function main() returns ExitCode
+	let w = async watchdog()
+	let p = async parent()
+	sleep(200)
+	p.cancel()
+	print("cancelled\n")
+	w.cancel()
+	return 0
+end 'main'
+```
+```stdout
+parent awaits
+child woke
+parent awaited 1
+cancelled
+watchdog
 ```
 ```exitcode
 0

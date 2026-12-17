@@ -1,0 +1,186 @@
+// The order in which a Linux program asks its hosts file and its name servers: /etc/nsswitch.conf's `hosts` line (Go's nss.go
+// parseNSSConf) read as conf.go's hostLookupOrder reads it where the cgo resolver is not available, which a program that links
+// no libc is. A source that the Go resolver does not know cannot send a lookup to libc here: it is read as DNS, as Go does where
+// it must keep to the Go resolver.
+
+/// Go's hostLookupOrder without its cgo case.
+enum HostLookupOrder
+	filesDNS
+	dnsFiles
+	files
+	dns
+end 'HostLookupOrder'
+
+let nssConfPath = "/etc/nsswitch.conf"
+
+let openBracketByte = 91 as Byte
+
+let closeBracketByte = 93 as Byte
+
+let bangByte = 33 as Byte
+
+let equalsByte = 61 as Byte
+
+// A criterion `status=action` is at least a one-letter status, the sign and a one-letter action.
+let leastCriterionBytes = 3 as Count
+
+// bytesBetween is the bytes of a text from an index up to another.
+function bytesBetween(text ByteArray, from Count, to Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for (i, b) in text.enumerated() 'copy'
+		if i >= from and i < to then bytes.push(b)
+	end 'copy'
+	return bytes
+end 'bytesBetween'
+
+// nssIsSpace is Go's isSpace.
+function nssIsSpace(b Byte) returns bool
+	return b == spaceByte or b == tabByte or b == newlineByte or b == returnByte
+end 'nssIsSpace'
+
+// nssTrim is Go's trimSpace.
+function nssTrim(text ByteArray) returns ByteArray
+	var first = 0 as Count
+	var last = text.count()
+	for b in text 'leading'
+		if not nssIsSpace(b) then break 'leading'
+		first = dnsPlus(first, more: 1)
+	end 'leading'
+	while last > first 'trailing'
+		if not nssIsSpace(try text.get(last - 1) otherwise break 'trailing') then break 'trailing'
+		last = last - 1
+	end 'trailing'
+	return bytesBetween(text, from: first, to: last)
+end 'nssTrim'
+
+enum TextSearchError implements Error
+	notFound
+end 'TextSearchError'
+
+// nssIndexOf is where a byte first is in a text, as Go's IndexByteString finds it.
+function nssIndexOf(text ByteArray, target Byte) returns Count throws TextSearchError
+	for (i, b) in text.enumerated() 'bytes'
+		if b == target then return i
+	end 'bytes'
+	throw TextSearchError.notFound
+end 'nssIndexOf'
+
+// nssCriteriaHold is Go's parseCriteria for the text of a bracket: each field is `status=action` or `!status=action`.
+function nssCriteriaHold(criteria ByteArray) returns bool
+	for field in dnsFieldsAtSpaces(criteria) 'fields'
+		var body = field.clone()
+		if (try body.first() otherwise zeroByte) == bangByte then body = bytesBetween(body, from: 1, to: body.count())
+		if body.count() < leastCriterionBytes then return false
+		if not body.contains(equalsByte) then return false
+	end 'fields'
+	return true
+end 'nssCriteriaHold'
+
+// dnsFieldsAtSpaces is Go's foreachField: the runs between spaces (a tab does not separate), each trimmed, none empty.
+function dnsFieldsAtSpaces(text ByteArray) returns ByteArrays
+	var fields = ByteArrays.create(0)
+	var rest = nssTrim(text)
+	while not rest.isEmpty() 'fields'
+		let space = try nssIndexOf(rest, target: spaceByte) otherwise (e) 'last'
+			fields.push(rest.clone())
+			break 'fields'
+		end 'last'
+		let field = nssTrim(bytesBetween(rest, from: 0, to: space))
+		if not field.isEmpty() then fields.push(field)
+		rest = nssTrim(bytesBetween(rest, from: dnsPlus(space, more: 1), to: rest.count()))
+	end 'fields'
+	return fields
+end 'dnsFieldsAtSpaces'
+
+// nssHostSources is the sources of the `hosts` database in a nsswitch.conf, in order, as Go's parseNSSConf collects them. A
+// line that has no colon, a bracket that does not close or criteria that do not hold make the whole file unreadable, which
+// is no source at all: Go then falls back to the order it has for a file with none.
+function nssHostSources(content ByteArray) returns ByteArrays
+	var sources = ByteArrays.create(0)
+	for rawLine in dnsLines(content) 'lines'
+		var line = rawLine.clone()
+		if let hash = try nssIndexOf(line, target: hashByte) 'comment'
+			line = bytesBetween(line, from: 0, to: hash)
+		end 'comment'
+		line = nssTrim(line)
+		if line.isEmpty() then continue 'lines'
+		let colon = try nssIndexOf(line, target: colonByte) otherwise return ByteArrays.create(0)
+		let database = nssTrim(bytesBetween(line, from: 0, to: colon))
+		var rest = bytesBetween(line, from: dnsPlus(colon, more: 1), to: line.count())
+		while true 'listed'
+			rest = nssTrim(rest)
+			if rest.isEmpty() then break 'listed'
+			var source = rest.clone()
+			if let space = try nssIndexOf(rest, target: spaceByte) 'split'
+				source = bytesBetween(rest, from: 0, to: space)
+				rest = nssTrim(bytesBetween(rest, from: dnsPlus(space, more: 1), to: rest.count()))
+			end 'split' else 'whole'
+				rest = ByteArray.create(0)
+			end 'whole'
+			if (try rest.first() otherwise zeroByte) == openBracketByte 'criteria'
+				let close = try nssIndexOf(rest, target: closeBracketByte) otherwise return ByteArrays.create(0)
+				if not nssCriteriaHold(bytesBetween(rest, from: 1, to: close)) then return ByteArrays.create(0)
+				rest = bytesBetween(rest, from: dnsPlus(close, more: 1), to: rest.count())
+			end 'criteria'
+			if database == b"hosts" then sources.push(source)
+		end 'listed'
+	end 'lines'
+	return sources
+end 'nssHostSources'
+
+// nssLookupOrder is conf.go's hostLookupOrder, past the case that needs cgo, for the sources of the `hosts` database: none
+// means files, then DNS. `files` and `dns` are themselves; any other source is DNS where no `dns` source is named at all.
+function nssLookupOrder(sources ByteArrays) returns HostLookupOrder
+	var filesSource = false
+	var dnsSource = false
+	var hasDnsSource = false
+	var hasDnsSourceChecked = false
+	var firstIsFiles = false
+	var firstSet = false
+	for (i, source) in sources.enumerated() 'sources'
+		if source == b"files" or source == b"dns" 'known'
+			if source == b"files" 'files'
+				filesSource = true
+			end 'files' else 'dns'
+				hasDnsSource = true
+				hasDnsSourceChecked = true
+				dnsSource = true
+			end 'dns'
+			if not firstSet 'first'
+				firstSet = true
+				firstIsFiles = source == b"files"
+			end 'first'
+			continue 'sources'
+		end 'known'
+		if not hasDnsSourceChecked 'checking'
+			hasDnsSourceChecked = true
+			for (j, later) in sources.enumerated() 'later'
+				if j > i and later == b"dns" then hasDnsSource = true
+			end 'later'
+		end 'checking'
+		if not hasDnsSource 'unknown'
+			dnsSource = true
+			if not firstSet 'unknownFirst'
+				firstSet = true
+				firstIsFiles = false
+			end 'unknownFirst'
+		end 'unknown'
+	end 'sources'
+	if filesSource and dnsSource 'both'
+		if firstIsFiles then return HostLookupOrder.filesDNS
+		return HostLookupOrder.dnsFiles
+	end 'both'
+	if filesSource then return HostLookupOrder.files
+	if dnsSource then return HostLookupOrder.dns
+	return HostLookupOrder.filesDNS
+end 'nssLookupOrder'
+
+// systemHostLookupOrder is the order that this machine's nsswitch.conf gives, files then DNS where the file is missing, holds no
+// `hosts` line or cannot be read (Go's hostLookupOrder, whose fallback for a program of the Go resolver is that order).
+function systemHostLookupOrder() returns HostLookupOrder
+	if let content = try fileBytes(nssConfPath) 'read'
+		return nssLookupOrder(nssHostSources(content))
+	end 'read' else 'unread'
+		return HostLookupOrder.filesDNS
+	end 'unread'
+end 'systemHostLookupOrder'

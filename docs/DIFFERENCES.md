@@ -529,7 +529,10 @@
   after its cancel comes before what the caller prints after it. So does the drop of a promise in a container, which
   cancels it as `p.cancel()` does, where maxon's returns at once; an array's or a record's drop cancels all of its
   promises before it waits for one, so a coroutine there that has not started never starts, but in a container of
-  containers a coroutine that has not started may start while the drop waits for one before it that has. A value
+  containers a coroutine that has not started may start while the drop waits for one before it that has. A cancel
+  reaches the coroutines the cancelled one waits on in an `await` or an `awaitAny`, parked there or entered after the
+  cancel, and on down the chain, as a Go context cancels the contexts derived from it, where maxon's leaves them to run to
+  their natural end. A value
   that holds a promise is not put in an interface value (`E3919`), where maxon walks its conformers at the doors that
   share it.
 - **A value bound to its green thread reaches no other, a coroutine's and a closure's included.** A type the library marks as
@@ -2488,10 +2491,27 @@
   system lacks is a `facility` row of the target table, `maxon-bin/backend/targets.tsv`: a module outside the library that names one of its types in a
   compile for that system is refused at the name (`E3104`, maxon's `targetUnsupportedConstruct`). There is no row now, every system
   having its sockets (Windows's by AFD poll, `runtime/windows_poll.maxon`).
-  A host is an address literal, read by the library (IPv4's dotted quad, IPv6's grammar without zone or brackets), or a name,
-  resolved to an IPv4 address as maxon's are: by `getaddrinfo` on macOS and Windows (`__Builtins.socketResolve`), and on Linux, which links
-  no libc, by the library itself (`stdlib/net/net/resolver.maxon`): `/etc/hosts`, then a query of type A over TCP to each nameserver
-  of `/etc/resolv.conf`. Like maxon's, the Linux resolver is IPv4-only, with no search list and no ndots.
+  **A name resolves to every address it has, IPv4 and IPv6, where maxon's resolves to one IPv4 address, and a connect dials them as
+  Go's `Dialer` does.** A host is an address literal, read by the library (IPv4's dotted quad, IPv6's grammar without zone or
+  brackets), or a name, which `getaddrinfo` on macOS and `GetAddrInfoW` on Windows (`__Builtins.socketResolve`) give for both families,
+  the Windows call made again while it gives `WSATRY_AGAIN`, as Go's `lookupIP` does there. On Linux, which links no libc, the
+  library resolves it (`stdlib/net/net/resolver.maxon` and its `dnsconfig`, `dnsclient`, `hosts`, `nss` and `addrselect`), as Go's own
+  resolver does (`dnsclient_unix.go`, `dnsconfig_unix.go`, `hosts.go`, `nss.go`, `addrselect.go`), where maxon's sent a query of
+  type A over TCP to each nameserver, looked a name up as written, with no search list and no ndots, and was IPv4-only. A lookup
+  here reads `hosts` of `/etc/nsswitch.conf` for the order of `/etc/hosts` and DNS, and `/etc/resolv.conf` for at most 3
+  nameservers of either family (the loopback's two where it names none), the search list (the machine's domain where it names
+  none), `ndots`, `timeout`, `attempts`, `rotate`, `single-request`, `use-vc` and `trust-ad`. A name with fewer than `ndots` dots, a
+  name with none by default, is completed by each search suffix before it is asked as it is, so a dotless name that maxon asked
+  as written is asked first as `name.suffix.` (a name that ends in a dot is asked as written). A and AAAA go out together over UDP
+  with a random ID and an EDNS0 record of 1232 bytes, and again over TCP where the answer is truncated (over TCP alone with
+  `use-vc`); a server that fails passes the name to the next, and a name that does not exist is the answer. The addresses are
+  sorted by RFC 6724 over this machine's routes, and `TcpClient.connect` dials them with `dialParallel` (`stdlib/net/net/dial.maxon`):
+  the first address's family first, the other's 300 ms later or at once when the first has failed, each address given its share of
+  the deadline (at least 2 s, Go's `partialDeadline`), and the first family's first error the dial's. A name with an AAAA record is
+  so reached over IPv6, and `TcpListener.bind` takes a name's first IPv4 address, else its first. The deadline of `connect` bounds
+  the resolution on Linux, where maxon's waited as long as a nameserver took, and not a `getaddrinfo` call, which cannot be interrupted
+  in Go's either. The Linux resolver keeps no cache of the two files (Go's lasts 5 s), leaves out an IPv6 address whose zone names an
+  interface (Linux has no `if_nametoindex` in the runtime), follows no CNAME, and always sends the EDNS0 record.
   **A socket's readiness is a message** (`stdlib/net/net/TcpClient.maxon` and `TcpListener.maxon`, "Readiness as a message" in `runtime/eventqueue.maxon`,
   the concurrency plan's E5): `client.notifyReadable(h.post(Conn.Message.readable()))`, `notifyWritable` and a listener's
   `notifyAcceptable` arm the socket's mode with a posted message (`h.post(m)`, the library's `PostedMessage`, as notifyStopped

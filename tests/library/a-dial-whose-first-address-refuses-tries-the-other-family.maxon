@@ -1,0 +1,55 @@
+// tier: stdlib/net/net
+// Go's dialParallel (stdlib/net/net/dial.maxon) given, in this order, a primary address that refuses, IPv6's loopback at a port
+// where only IPv4's loopback listens, and a fallback of the other family, IPv4's loopback: the primary's failure starts the
+// fallback, and the connection is the fallback's. A host without IPv6 fails the primary at its socket instead, so the program
+// runs on every host.
+// native-only
+//> over the fallback: six
+let ipv6Loopback = 1 as Byte
+
+let wordBytes = 3
+
+function loopback4() returns ByteArray
+	var address = ByteArray.create(0)
+	address.push(127)
+	address.push(0)
+	address.push(0)
+	address.push(1)
+	return address
+end 'loopback4'
+
+function loopback6() returns ByteArray
+	var address = ByteArray.create(0)
+	for _ in 0 upto 15 'zeros'
+		address.push(0)
+	end 'zeros'
+	address.push(ipv6Loopback)
+	return address
+end 'loopback6'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var primaries = ByteArrays.create(0)
+	primaries.push(loopback6())
+	var fallbacks = ByteArrays.create(0)
+	fallbacks.push(loopback4())
+	let port = listener.port()
+	let socket = try dialParallel(primaries, fallbacks: fallbacks, port: port, started: Clock.nowMs(), deadlineMs: NoDeadlineMs, primaryAfterMs: startsAtOnce) otherwise (e) 'undialled'
+		print("the dial failed: {e.name}\n")
+		try listener.close() otherwise ignore
+		return 2
+	end 'undialled'
+	var client = TcpClient.adopt(socket)
+	var server = try listener.accept() otherwise (e) 'unaccepted'
+		try client.close() otherwise ignore
+		try listener.close() otherwise ignore
+		return 3
+	end 'unaccepted'
+	let sent = try client.send("six") otherwise 0
+	let got = try server.readSome(wordBytes) otherwise ByteArray.create(0)
+	print("over the fallback: {String.from(got)}\n")
+	try client.close() otherwise ignore
+	try server.close() otherwise ignore
+	try listener.close() otherwise ignore
+	return 0 if sent == 3 else 4
+end 'main'

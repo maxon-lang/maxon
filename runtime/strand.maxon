@@ -102,13 +102,53 @@ end 'asyncStart'
 // asyncAwait is `await` of a promise whose function throws nothing: it waits for the coroutine to finish, gives the value its
 // function returned, and frees the coroutine.
 function asyncAwait(promise Count) returns Count
-	return greenAwait(promise)
+	asyncWait(promise)
+	return greenTake(promise)
 end 'asyncAwait'
 
-// asyncWait is the wait of `await` of a promise whose function throws, which asyncError and asyncTake then read.
+// asyncWait is the wait of `await` of a promise, which asyncError and asyncTake then read where its function throws.
 function asyncWait(promise Count)
-	greenWait(promise)
+	_ = awaitPromises(onePromise, promise: promise)
 end 'asyncWait'
+
+// asyncAwaitAny is maxon's awaitAny of an array of promises: it gives the index of the first that has finished, a slot that a
+// take left empty holding none, and otherwise waits for one. It consumes no promise.
+function asyncAwaitAny(array Count) returns Count
+	return awaitPromises(array, promise: noGreen)
+end 'asyncAwaitAny'
+
+// awaitPromises waits until a promise that an await or an awaitAny waits on has finished, and gives its index (completedIn).
+// A coroutine whose promise is cancelled, when it enters or while it waits, cancels each coroutine it waits on and then waits
+// for their finish, as Go's propagateCancel has a context's children cancelled with it (cancelCtx.cancel): the cancel wakes
+// its wait (selectPromises), and the cascade runs here, on the waiter's own green thread, never on the canceller's, since only
+// a promise's owner reads it and frees it once it has taken it. Each coroutine so cancelled does the same in its own waits.
+function awaitPromises(array Count, promise Count) returns Count
+	let g = greenCurrent()
+	var cascaded = false
+	var woken = false
+	while true 'wait'
+		let found = completedIn(array, promise: promise)
+		if found != noneFinished then return found
+		let cancelledNow = isCancelled(g)
+		if woken and (cascaded or not cancelledNow) then panic("an await was woken with no promise finished")
+		if cancelledNow and not cascaded 'cascade'
+			cancelAwaited(array, promise: promise)
+			cascaded = true
+		end 'cascade'
+		selectPromises(g, array: array, promise: promise, cancellable: not cascaded)
+		woken = true
+	end 'wait'
+	panic("awaitPromises's loop left without a return")
+end 'awaitPromises'
+
+// cancelAwaited cancels each coroutine among the promises an await or an awaitAny waits on. A reply's cell and a stop watch
+// are no coroutine: a reply's message runs on whatever its cancel, and a watch's cancel would give it at once.
+function cancelAwaited(array Count, promise Count)
+	for i in 0 upto awaitedCount(array) 'each'
+		let p = awaitedAt(array, promise: promise, index: i)
+		if p != noGreen and not isCell(p) then asyncCancel(p)
+	end 'each'
+end 'cancelAwaited'
 
 // asyncError is what the function of a coroutine that asyncWait waited for failed with, 0 when it returned.
 function asyncError(promise Count) returns Count
@@ -125,13 +165,17 @@ let cancelled = 1 as Count
 
 // asyncCancel is the first half of a promise's cancel, which the compiled code follows with an await of it: the coroutine is
 // marked cancelled, so its thunk does not start a function that has not started, and a sleep or a wait on an event
-// entry it is in ends at once, as do the ones it makes after, and so does its wait in quiesce. A reply's cell is marked too,
-// and changes nothing: its message runs on. A watch of a service's stop is taken off the watchers and given at once (unwatch).
+// entry it is in ends at once, as do the ones it makes after, and so does its wait in quiesce, and its wait in an await or an
+// awaitAny, whose selector the exchange takes from the cancel word, wakes for it to cancel what it waits on (awaitPromises).
+// A reply's cell is marked too, and changes nothing: its message runs on. A watch of a service's stop is taken off the
+// watchers and given at once (unwatch). A second cancel of a promise finds the word cancelled and every wait ended already.
 function asyncCancel(promise Count)
-	__Raw.storeRelease(promise, offset: greenCancelOffset, value: cancelled)
-	expireSleep(__Raw.threadContext(), g: promise)
-	cancelEventWait(__Raw.threadContext(), g: promise)
-	cancelQuiesce(__Raw.threadContext(), g: promise)
+	let context = __Raw.threadContext()
+	let waiter = __Raw.atomicExchange(promise, offset: greenCancelOffset, value: cancelled)
+	if isSelector(waiter) then wakeWaiter(context, waiter: waiter)
+	expireSleep(context, g: promise)
+	cancelEventWait(context, g: promise)
+	cancelQuiesce(context, g: promise)
 	if isWatch(promise) then unwatch(promise)
 end 'asyncCancel'
 

@@ -1,0 +1,58 @@
+// tier: stdlib/net/net
+// Go's dialParallel (stdlib/net/net/dial.maxon) with a primary that stalls, as Go's tests stall one with testHookDialTCP: the
+// primaries' racer waits stallMs before its connect, the fallbacks' racer connects once its head start has passed, and the dial
+// cancels the primary in its wait. Both racers dial the one listener, which holds no second connection afterwards, so the
+// primary never connected; the count of live green threads at main's end shows its coroutine ended.
+// native-only
+//> over the fallback: six
+//> the primary connected too: false
+let stallMs = 10000
+
+let wordBytes = 3
+
+function loopback4() returns ByteArray
+	var address = ByteArray.create(0)
+	address.push(127)
+	address.push(0)
+	address.push(0)
+	address.push(1)
+	return address
+end 'loopback4'
+
+// connectedAgain is whether a connection besides the one accepted waits at the listener, which it closes.
+function connectedAgain(mutates listener TcpListener) returns bool
+	let attempt = try listener.tryAccept() otherwise return true
+	match consumes attempt 'attempt'
+		accepted(other) then try other.close() otherwise ignore
+		wouldBlock then return false
+	end 'attempt'
+	return true
+end 'connectedAgain'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	var primaries = ByteArrays.create(0)
+	primaries.push(loopback4())
+	var fallbacks = ByteArrays.create(0)
+	fallbacks.push(loopback4())
+	let port = listener.port()
+	let socket = try dialParallel(primaries, fallbacks: fallbacks, port: port, started: Clock.nowMs(), deadlineMs: NoDeadlineMs, primaryAfterMs: stallMs) otherwise (e) 'undialled'
+		print("the dial failed: {e.name}\n")
+		try listener.close() otherwise ignore
+		return 2
+	end 'undialled'
+	var client = TcpClient.adopt(socket)
+	var server = try listener.accept() otherwise (e) 'unaccepted'
+		try client.close() otherwise ignore
+		try listener.close() otherwise ignore
+		return 3
+	end 'unaccepted'
+	let sent = try client.send("six") otherwise 0
+	let got = try server.readSome(wordBytes) otherwise ByteArray.create(0)
+	print("over the fallback: {String.from(got)}\n")
+	print("the primary connected too: {connectedAgain(listener)}\n")
+	try client.close() otherwise ignore
+	try server.close() otherwise ignore
+	try listener.close() otherwise ignore
+	return 0 if sent == 3 else 4
+end 'main'
