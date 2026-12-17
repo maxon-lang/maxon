@@ -1018,6 +1018,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-17 | f63e39be | A kept value waits for its statement's value before it ends the one kept before, and --sanitize checks for leaks at exit | 280742 | 4240 | 4464 | 4234 | 12645028 | 1145.7 | 1195.9 | desky x64-windows |  | 2411 | 84538 | 3.7 | 7.5 | 1.6 |
 | 2026-12-17 | c5827341 | A wait that takes a child's status reaps it on every target, one verdict settles a run, and the macOS sampler and profile read a dying process as ending | 280770 | 2882 | 2818 | 2885 | 12422956 | 1156.8 | — | joyces-macbook-pro.local arm64-macos |  | 1653 | 84697 | 3.3 | 2.6 | 1.1 |
 | 2026-12-17 | 1f683ff4 | A constant holds the null form's empty case as its own datum part, which the interpreter reads as no value | 280790 | 4391 | 4381 | 4312 | 12647396 | 1157.4 | 1207.5 | desky x64-windows |  | 2420 | 84754 | 3.9 | 5.9 | 1.5 |
+| 2026-12-17 | ec8e054f | A run of fix prepares each target's library once for all its programs, a field of self appends in place, and the fed-child cases hold their survivors' noise past the child's last write | 280794 | 4483 | 4299 | 4446 | 12647460 | 1151.1 | 1201.5 | desky x64-windows |  | 2556 | 84767 | 4.0 | 7.6 | 1.9 |
 
 ## Growth with the size of a program
 
@@ -1193,6 +1194,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-17 | f63e39be | desky x64-windows | 6 | 65706838 | 10404.4 | 8578 | 1120.2 | 1.999 | 1.63 | 1.73 | — | 168658895 | 2.015 |
 | 2026-12-17 | c5827341 | joyces-macbook-pro.local arm64-macos | 6 | 65435220 | 10406.8 | 5513 | 1132.7 | 1.999 | 2.11 | 1.88 | — | 168650766 | 2.015 |
 | 2026-12-17 | 1f683ff4 | desky x64-windows | 6 | 65725734 | 10405.2 | 8578 | 1119.7 | 1.999 | 1.96 | 1.83 | — | 168660173 | 2.015 |
+| 2026-12-17 | ec8e054f | desky x64-windows | 6 | 65727922 | 10406.4 | 9218 | 1123.4 | 1.999 | 3.22 | 1.92 | — | 168660178 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
