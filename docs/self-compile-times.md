@@ -1020,6 +1020,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-17 | 1f683ff4 | A constant holds the null form's empty case as its own datum part, which the interpreter reads as no value | 280790 | 4391 | 4381 | 4312 | 12647396 | 1157.4 | 1207.5 | desky x64-windows |  | 2420 | 84754 | 3.9 | 5.9 | 1.5 |
 | 2026-12-17 | ec8e054f | A run of fix prepares each target's library once for all its programs, a field of self appends in place, and the fed-child cases hold their survivors' noise past the child's last write | 280794 | 4483 | 4299 | 4446 | 12647460 | 1151.1 | 1201.5 | desky x64-windows |  | 2556 | 84767 | 4.0 | 7.6 | 1.9 |
 | 2026-12-17 | b18f47bd | The library's lint counts the tests of the library staged in a module as users of its test helpers, and the focused gate lints the library for a change of it | 280855 | 4353 | 4387 | 4165 | 12650084 | 1153.8 | 1204.7 | desky x64-windows |  | 2549 | 84767 | 2.2 | 7.5 | 2.8 |
+| 2026-12-17 | f9d90e79 | fix and lint check a program for its first target, and for the others only where that check read what another target may answer otherwise | 281202 | 4208 | 4269 | 4251 | 12665316 | 1149.0 | 1198.1 | desky x64-windows |  | 2457 | 84767 | 3.9 | 2.6 | 0.5 |
 
 ## Growth with the size of a program
 
@@ -1197,6 +1198,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-17 | 1f683ff4 | desky x64-windows | 6 | 65725734 | 10405.2 | 8578 | 1119.7 | 1.999 | 1.96 | 1.83 | — | 168660173 | 2.015 |
 | 2026-12-17 | ec8e054f | desky x64-windows | 6 | 65727922 | 10406.4 | 9218 | 1123.4 | 1.999 | 3.22 | 1.92 | — | 168660178 | 2.015 |
 | 2026-12-17 | b18f47bd | desky x64-windows | 6 | 65727930 | 10406.8 | 8437 | 1121.0 | 1.999 | 2.06 | 1.84 | — | 168660207 | 2.015 |
+| 2026-12-17 | f9d90e79 | desky x64-windows | 6 | 65765181 | 10407.4 | 8640 | 1127.3 | 1.999 | 2.28 | 1.86 | — | 168691188 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
