@@ -591,9 +591,11 @@ release's version as its heading when the release is cut.
   of what such a `try` gives lies in either as well: `(try box.holder(k) otherwise g).names` passed beside `mutates g` is
   `E3186`, and returned from a function whose `g` is a local, or a value it makes, is `E3926`.
   A binding to a borrowed result keeps a value its fallback makes only until its block ends or, for a `var`, until the
-  statement gives it another value, so a borrow lent from it that outlives that (`y = firstName(x)`, where `y` is declared
-  outside the loop whose `x = try h.find(i) otherwise (try Holder.make("z").find(1) otherwise panic("z"))` keeps that value)
-  is `E3927`.
+  statement gives it another value (`x = try h.find(i) otherwise (try Holder.make("z").find(1) otherwise panic("z"))` in a
+  loop). A var declared in a block outside the binding's that is given a borrow lent from it (`y = firstName(x)`) is
+  `E3927`; one declared in that block or inside it may hold it, and a use of it after the statement runs again is `E3186`
+  at that statement. The statement's new value may not lie in the value it kept the time before, which it ends:
+  `x = pickAlt(try h.find(i) otherwise (...), other: x)`, where `pickAlt` may return `other`, is `E3927`.
   Fix: end the view, or await, before the call or the change; or copy instead of borrowing (`.clone()`, `toArray()`).
 - An `extension` of a service adds no message (an `export` or `public` instance method with no type parameters of its own), no
   static function that returns the service and no method named `finish`; and an extension of any type says no conformance

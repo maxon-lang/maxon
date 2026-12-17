@@ -824,8 +824,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   statement makes and drops (`check.temporaryIn`). A binding to a borrowed result keeps instead each value its statement
   makes that it lends from through a fallback, and each constant read there that is built where it is read, no datum of
   the executable (`check.keepValue`, `ast.keptValue`): the value lives until the binding's block ends or, for a `var`,
-  until the statement runs again and has made its new value, so a borrow lent from the binding that outlives either is
-  `E3927`. A fallback that is a value made there, such as `"#{i}"`, a call's result or a `try` that lends no
+  until the statement runs again and has made its new value. A var bound to a borrowed result that is declared in that
+  block or inside it may be given a place in the value (`check.keptWithin`), and the statement's next run ends it there
+  (`check.endKept`), so a use after that is `E3186`; one declared outside the block, which outlives the value, is `E3927`,
+  and so is the statement's new value where it may lie in the value the run before kept, through what holds it (the var
+  itself passed to a call that may return it). A fallback that is a value made there, such as `"#{i}"`, a call's result or a `try` that lends no
   place, moves into a local of the enclosing block that the checker declares for it (`check.holdFallback`,
   `ast.fallbackHold`), which is filled only on a failure and dropped where the block ends, or for a try in the condition
   of an `if` or a `while`, a block of its own, where that evaluation of the condition ends; a String literal with no

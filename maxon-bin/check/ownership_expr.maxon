@@ -760,7 +760,7 @@ function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms as
 		if o.projectionAt(i).kind == OwnProjectionKind.projectCapture and path.steps.count() > 0 then continue 'each'
 		let pr = o.projectionAt(i).clone()
 		if pr.lender != ast.noLocal 'lent'
-			if lentChanged(o, p: p, ms: ms, pr: pr, site: site) then return
+			if lentChanged(o, p: p, ms: ms, holder: pr.lender, lender: pathText(o, p: p, ms: ms, path: pr.subject), bound: pr.bound, site: site) then return
 			continue 'each'
 		end 'lent'
 		if byChange and keepsItsPlace(o, pr: pr) then continue 'each'
@@ -783,22 +783,22 @@ function keepsItsPlace(o Ownership, pr OwnProjection) returns bool
 	return pr.subject.steps.get(0).kind == StepKind.stepField
 end 'keepsItsPlace'
 
-// lentChanged is a change at site of the place that the let pr.lender, bound to a borrowed result, holds. Where something
-// holds the let itself, the change is refused at once, and lentChanged says so; otherwise the let, and each let that it
-// lends to in turn, is queued to be stale once the call that makes the change has all its arguments (applyStale).
-function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, pr OwnProjection, site diag.U32) returns bool
-	let lender = pathText(o, p: p, ms: ms, path: pr.subject)
+// lentChanged is a change at site of lender, the place that holder, a let or a var bound to a borrowed result at bound (0
+// where nothing binds it there), holds. Where something holds holder itself, the change is refused at once, and
+// lentChanged says so; otherwise holder, and each let that it lends to in turn, is queued to be stale once the call that
+// makes the change has all its arguments (applyStale).
+function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder ast.LocalID, lender String, bound ast.NodeID, site diag.U32) returns bool
 	var stale = ast.LocalIDList.create(0)
-	stale.push(pr.lender)
+	stale.push(holder)
 	var next = 0 as Count
 	while next < stale.count() 'lets'
 		let local = stale.get(next)
 		let held = heldWhy(o, p: p, ms: ms, local: local)
 		if held.isSome() 'held'
-			failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), why: held.unwrap(), bound: pr.bound)
+			failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), why: held.unwrap(), bound: bound)
 			return true
 		end 'held'
-		o.stale.push(OwnStale.make(local, site: site, place: lender.clone(), bound: pr.bound if local == pr.lender else 0 as ast.NodeID))
+		o.stale.push(OwnStale.make(local, site: site, place: lender.clone(), bound: bound if local == holder else 0 as ast.NodeID))
 		lendsOn(o, p: p, ms: ms, local: local, into: stale)
 		next = next + 1
 	end 'lets'

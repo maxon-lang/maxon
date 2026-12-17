@@ -162,8 +162,9 @@ end 'refuseTemporaryLender'
 // bytes. It owns nothing and holds the places its binding lends from for its scope, so it is given only another result
 // that lends from within those places, or from the var itself, as 'rest = rest.sliceBytes(1, endPos: n)' does: the holds
 // it took at its binding keep the new one as they kept the old. Beyond those it may be given what its block outlives no
-// longer than it does: a value its statement keeps (keepValue), which the statement's next run ends, or a fallback a lent
-// try holds in its block (endsWithBinding); it holds each (OwnState.holds) until it is given another value. Nothing is
+// longer than it does: a value a statement of a binding in its block or an outer one keeps (keepValue, keptWithin), which
+// that statement's next run ends (endKept), but not the one this statement kept before, which it ends; or a fallback a
+// lent try holds in its block (endsWithBinding). It holds each (OwnState.holds) until it is given another value. Nothing is
 // dropped. Any other value, which would need an owner, is E3901, and a result that lends from what the var does not hold
 // is E3927; each is fixed by binding the var to a copy, which owns its value.
 function viewAssignOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, value ast.NodeID, st ast.NodeID, site diag.U32, consumes s OwnState) returns OwnState
@@ -179,45 +180,83 @@ function viewAssignOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let binding = OwnBinding.make(local, at: st)
 	refuseTemporaryLender(o, p: p, ms: ms, name: name, e: value, call: call, t: ty, binding: binding)
 	let made = expr(o, p: p, ms: ms, e: value, s: s)
+	let ended = keptBy(o, binding: binding)
 	let out = endKept(o, p: p, ms: ms, binding: binding, site: site, s: made)
-	let lent = boundPaths(o, p: p, ms: ms, e: value, s: out)
 	var given = ast.LocalIDList.create(0)
-	for i in 0 upto lent.count() 'each'
-		if heldByBinding(o, bound: bound, path: lent.get(i)) then continue 'each'
-		if endsWithBinding(o, ms: ms, binding: local, path: lent.get(i)) or keptFor(o, holder: local, kept: lent.get(i).root) 'given'
-			given.push(lent.get(i).root)
-			continue 'each'
-		end 'given'
-		let lender = pathText(o, p: p, ms: ms, path: lent.get(i))
-		failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, lead: "'{name}' holds only what it was bound to lends from, so it cannot be given what '{projectionName(o, p: p, ms: ms, call: call)}' lends from '{lender}', which it could outlive", e: bound, t: ty, ifCopyable: "bind '{name}' to a copy with '.clone()'", fallback: "lend from what '{name}' holds or from '{name}' itself")
-		break 'each'
-	end 'each'
+	for path in lentPaths(o, p: p, ms: ms, e: value) 'paths'
+		for held in heldThrough(o, ms: ms, path: path, s: out) 'each'
+			if heldByBinding(o, bound: bound, path: held) then continue 'each'
+			// One local stands for what the statement keeps on every run: reached through what lends it, it is what the run
+			// before kept, which this run ends.
+			let retired = held.root != path.root and ended.contains(held.root)
+			if not retired and (endsWithBinding(o, ms: ms, binding: local, path: held) or keptWithin(o, ms: ms, holder: local, kept: held.root)) 'given'
+				given.push(held.root)
+				continue 'each'
+			end 'given'
+			let lender = pathText(o, p: p, ms: ms, path: held)
+			failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, lead: "'{name}' holds only what it was bound to lends from, so it cannot be given what '{projectionName(o, p: p, ms: ms, call: call)}' lends from '{lender}', which it could outlive", e: bound, t: ty, ifCopyable: "bind '{name}' to a copy with '.clone()'", fallback: "lend from what '{name}' holds or from '{name}' itself")
+			break 'paths'
+		end 'each'
+	end 'paths'
 	requireNotProjected(o, p: p, ms: ms, path: AccessPath.at(local), site: site)
 	requireUnlent(o, p: p, ms: ms, root: local, site: site, s: out)
 	return withHolds(without(out, l: local), holder: local, held: given)
 end 'viewAssignOwn'
 
 // endKept ends, where the statement of binding runs again, what it kept the time before (keepValue): lowering drops it
-// once the statement's value is made, so what holds one of those values is stale from there on.
+// once the statement's value is made, so what holds one of those values is stale from there on: a let lent from it, and a
+// var other than binding's own that was given it (OwnState.holds).
 function endKept(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, binding OwnBinding, site diag.U32, consumes s OwnState) returns OwnState
-	var ended = ast.LocalIDList.create(0)
-	for kept in o.keeps 'each'
-		if kept.by.at == binding.at then ended.push(kept.kept)
-	end 'each'
 	let mark = o.stale.count()
-	for local in ended 'ended'
+	for local in keptBy(o, binding: binding) 'ended'
 		requireNotProjected(o, p: p, ms: ms, path: AccessPath.at(local), site: site)
+		for h in s.holds 'holders'
+			if h.held != local or h.holder == binding.holder then continue 'holders'
+			_ = lentChanged(o, p: p, ms: ms, holder: h.holder, lender: pathText(o, p: p, ms: ms, path: AccessPath.at(local)), bound: 0 as ast.NodeID, site: site)
+		end 'holders'
 	end 'ended'
 	return applyStale(o, p: p, ms: ms, mark: mark, args: ast.NodeIDList.create(0), s: s)
 end 'endKept'
 
-// keptFor is whether the local kept stands for a value that a statement of the binding holder keeps.
-function keptFor(o Ownership, holder ast.LocalID, kept ast.LocalID) returns bool
+// keptBy are the locals that stand for what the statement of binding keeps.
+function keptBy(o Ownership, binding OwnBinding) returns ast.LocalIDList
+	var out = ast.LocalIDList.create(0)
 	for k in o.keeps 'each'
-		if k.kept == kept and k.by.holder == holder then return true
+		if k.by.at == binding.at then out.push(k.kept)
+	end 'each'
+	return out
+end 'keptBy'
+
+// keptWithin is whether the local kept stands for a value that a statement of a binding keeps in a block that holder's
+// block lies in: the value lives as long as holder does, until that statement runs again (endKept).
+function keptWithin(o Ownership, ms ast.ModuleState, holder ast.LocalID, kept ast.LocalID) returns bool
+	for k in o.keeps 'each'
+		if k.kept != kept then continue 'each'
+		if k.by.holder == holder then return true
+		let keeper = blockDepth(o, ms: ms, local: k.by.holder)
+		let given = blockDepth(o, ms: ms, local: holder)
+		return keeper.isSome() and given.isSome() and keeper.unwrap() <= given.unwrap()
 	end 'each'
 	return false
-end 'keptFor'
+end 'keptWithin'
+
+// blockDepth is how deep among the blocks being walked the block lies that declares local, or none where no block being
+// walked declares it.
+function blockDepth(o Ownership, ms ast.ModuleState, local ast.LocalID) returns Option with Count
+	let declared = o.c.typing.localAt(local as Count).definedAt
+	for depth in 0 upto o.walking.count() 'blocks'
+		if holdsStatement(ms, body: o.walking.get(depth), st: declared) then return Option.some(depth)
+	end 'blocks'
+	return Option.none
+end 'blockDepth'
+
+// holdsStatement is whether st is a statement of the block body.
+function holdsStatement(ms ast.ModuleState, body diag.U32, st ast.NodeID) returns bool
+	for i in 0 upto ms.tree().listLen(body) 'each'
+		if ms.tree().listAt(body, index: i) as ast.NodeID == st then return true
+	end 'each'
+	return false
+end 'holdsStatement'
 
 // keepValue keeps value, a value made in the statement that a place of the binding being walked (Ownership.keeping) lies
 // in through the fallback of a lent try, or a constant built where it is read, and says whether it does. Lowering keeps it in the binding's block until the
@@ -267,25 +306,31 @@ end 'withHolds'
 // there: what its binding holds, and what it was given beyond that (OwnState.holds). So a view lent from a var that views
 // a String holds the String, and the var may be narrowed while the view lives.
 function boundPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState) returns AccessPaths
-	let lent = lentPaths(o, p: p, ms: ms, e: e)
 	var out = AccessPaths.create(0)
-	for i in 0 upto lent.count() 'each'
-		let bound = lentBinding(o, ms: ms, local: lent.get(i).root)
-		if bound == 0 'owner'
-			out.push(lent.get(i).clone())
-			continue 'each'
-		end 'owner'
-		for j in 0 upto o.projections.count() 'held'
-			if o.projections.get(j).kind == OwnProjectionKind.projectLent and o.projections.get(j).bound == bound 'same'
-				out.push(o.projections.get(j).subject.clone())
-			end 'same'
-		end 'held'
-		for h in s.holds 'given'
-			if h.holder == lent.get(i).root then out.push(AccessPath.at(h.held))
-		end 'given'
+	for path in lentPaths(o, p: p, ms: ms, e: e) 'each'
+		out.append(heldThrough(o, ms: ms, path: path, s: s))
 	end 'each'
 	return out
 end 'boundPaths'
+
+// heldThrough are the places that a binding to a borrowed result lent from path holds, as boundPaths says.
+function heldThrough(o Ownership, ms ast.ModuleState, path AccessPath, s OwnState) returns AccessPaths
+	var out = AccessPaths.create(0)
+	let bound = lentBinding(o, ms: ms, local: path.root)
+	if bound == 0 'owner'
+		out.push(path.clone())
+		return out
+	end 'owner'
+	for j in 0 upto o.projections.count() 'held'
+		if o.projections.get(j).kind == OwnProjectionKind.projectLent and o.projections.get(j).bound == bound 'same'
+			out.push(o.projections.get(j).subject.clone())
+		end 'same'
+	end 'held'
+	for h in s.holds 'given'
+		if h.holder == path.root then out.push(AccessPath.at(h.held))
+	end 'given'
+	return out
+end 'heldThrough'
 
 // lentBinding is the call that a let or a var bound to a borrowed result is bound to, and 0 for any other local.
 function lentBinding(o Ownership, ms ast.ModuleState, local ast.LocalID) returns ast.NodeID
@@ -311,12 +356,7 @@ function endsWithBinding(o Ownership, ms ast.ModuleState, binding ast.LocalID, p
 	let hold = ast.fallbackHold(o.c.typing, e: o.c.typing.localAt(path.root as Count).definedAt)
 	if not hold.isSome() or hold.unwrap() != path.root then return false
 	let body = try o.walking.last() otherwise panic("ownership: an assignment outside every block")
-	let declared = o.c.typing.localAt(binding as Count).definedAt
-	for i in 0 upto ms.tree().listLen(body) 'each'
-		let st = ms.tree().listAt(body, index: i) as ast.NodeID
-		if st == declared then return true
-	end 'each'
-	return false
+	return holdsStatement(ms, body: body, st: o.c.typing.localAt(binding as Count).definedAt)
 end 'endsWithBinding'
 
 // temporaryIn is a value made in the statement and dropped at its end that the place e lies in, or none where all it lies
