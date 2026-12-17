@@ -1,0 +1,396 @@
+// storeDir is a new directory of segments for one test, which it removes at its end.
+function storeDir(name String) returns String
+	let scratch = try TestScratch.outsideCheckout() otherwise panic("segstore test: the test runs under no maxon test")
+	let dir = scratch.join("segstore-{name}")
+	_ = Directory.removeTree(dir.clone())
+	try Directory.createAll(dir.clone()) otherwise panic("segstore test: {dir.path} cannot be made")
+	return dir.path.clone()
+end 'storeDir'
+
+function keyOf(text String) returns table.Digest
+	var h = table.Hasher.new()
+	h.addText(text)
+	return h.digest()
+end 'keyOf'
+
+function contentsOf(text String) returns ByteArray
+	return "contents of {text}".toByteArray()
+end 'contentsOf'
+
+// putText puts the record of text under the key of text, as an entry.
+function putText(mutates writer SegmentWriter, text String) returns StoreLocator
+	return try writer.put(SealedKind.entry, key: keyOf(text), unchecked: project.CountList.create(0), contents: contentsOf(text)) otherwise panic("segstore test: the record of {text} could not be written")
+end 'putText'
+
+// expectHit holds the store at dir to a record of text under its key whose contents are those it was put with.
+function expectHit(index StoreIndex, text String, what String)
+	match consumes storeGet(index, store: Option.none, kind: SealedKind.entry, key: keyOf(text), now: Option.none, check: ContentsCheck.onRead) 'got'
+		some(found) then expectContents(found, text: text, what: what)
+		none then panic("segstore test: {what}: the record of {text} is a miss")
+	end 'got'
+end 'expectHit'
+
+// expectContents holds found to the contents text was put with.
+function expectContents(found SealedFile, text String, what String)
+	let contents = found.text.sliceBytes(found.start, endPos: found.text.byteLength())
+	if contents.toByteArray() != contentsOf(text) then panic("segstore test: {what}: the record of {text} reads other contents")
+end 'expectContents'
+
+function expectMiss(index StoreIndex, text String, what String)
+	if storeGet(index, store: Option.none, kind: SealedKind.entry, key: keyOf(text), now: Option.none, check: ContentsCheck.onRead).isSome() then panic("segstore test: {what}: the record of {text} is a hit")
+end 'expectMiss'
+
+// flipByte changes the byte at place of the file at path.
+function flipByte(path String, place Count)
+	let at = try FilePath.from(path) otherwise panic("segstore test: {path} is not a path")
+	var bytes = try File.readBinary(at.clone()) otherwise panic("segstore test: {path} cannot be read")
+	let before = try bytes.get(place) otherwise panic("segstore test: {path} has no byte {place}")
+	try bytes.set(place, value: 255 - before) otherwise panic("segstore test: {path} has no byte {place}")
+	try File.writeBinary(at, content: bytes) otherwise panic("segstore test: {path} cannot be written")
+end 'flipByte'
+
+// filesEnding counts the files of dir whose names end with extension.
+function filesEnding(dir String, extension String) returns Count
+	let listed = try Directory.list(FilePath.init(dir)) otherwise panic("segstore test: {dir} cannot be listed")
+	var n = 0 as Count
+	for entry in listed 'each'
+		if entry.path.endsWith(extension) then n = try n + 1 otherwise panic("segstore test: {dir} holds more files than memory")
+	end 'each'
+	return n
+end 'filesEnding'
+
+test 'a record whose bytes are torn in its segment, or whose index record is torn, is a miss, and the records beside it hit'
+	let dir = storeDir("torn")
+	var writer = SegmentWriter.own(dir.clone())
+	let first = putText(writer, text: "first")
+	_ = putText(writer, text: "second")
+	let third = putText(writer, text: "third")
+	flipByte(first.segment, place: first.offset + first.length - 1)
+	let indexPath = indexOfSegment(third.segment)
+	flipByte(indexPath, place: 2 * indexRecordBytes() + 9)
+	let index = StoreIndex.load(dir)
+	if index.records.count() != 2 then panic("segstore test: the index holds {index.records.count()} records, not the two whose index records are whole")
+	expectMiss(index, text: "first", what: "a torn record")
+	expectHit(index, text: "second", what: "a record beside torn ones")
+	expectMiss(index, text: "third", what: "a record whose index record is torn")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a record whose bytes are torn in its segment, or whose index record is torn, is a miss, and the records beside it hit'
+
+test 'an index cut inside a record keeps the whole records before the cut'
+	let dir = storeDir("cut")
+	var writer = SegmentWriter.own(dir.clone())
+	_ = putText(writer, text: "kept")
+	let cut = putText(writer, text: "cut")
+	let indexPath = indexOfSegment(cut.segment)
+	let at = try FilePath.from(indexPath) otherwise panic("segstore test: {indexPath} is not a path")
+	let text = try File.readText(at.clone()) otherwise panic("segstore test: {indexPath} cannot be read")
+	let cutAt = try indexRecordBytes() + indexRecordBytes() / 2 otherwise panic("segstore test: an index record past memory")
+	try File.writeText(at, content: text.sliceBytes(0, endPos: cutAt).clone()) otherwise panic("segstore test: {indexPath} cannot be cut")
+	let index = StoreIndex.load(dir)
+	expectHit(index, text: "kept", what: "a record indexed before the cut")
+	expectMiss(index, text: "cut", what: "a record whose index record is cut")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'an index cut inside a record keeps the whole records before the cut'
+
+// endedStem is the stem of the files in dir of a writer of this pid space whose process, pid, has ended.
+function endedStem(dir String, pid Pid) returns String
+	let own = SegmentWriter.own(dir.clone())
+	let pidDigits = 10 as Count
+	let tagBytes = try own.stem.byteLength() - pidDigits otherwise panic("segstore test: the stem {own.stem} holds no id")
+	return "{own.stem.sliceBytes(0, endPos: tagBytes)}{pid:010}"
+end 'endedStem'
+
+// endedChildPid is the id of a child that has ended.
+function endedChildPid() returns Pid
+	var arguments = StringArray.create(0)
+	#if os(Windows)
+		let sleeper = Executable.name("ping")
+		arguments.push("-n")
+		arguments.push("60")
+		arguments.push("127.0.0.1")
+	#else
+		let sleeper = Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is not a path"))
+		arguments.push("60")
+	#endif
+	var child = try StreamingSubprocess.spawn(sleeper, arguments: arguments) otherwise panic("segstore test: the sleeper does not start")
+	return killed(child, what: "the sleeper")
+end 'endedChildPid'
+
+let killedWaitMs = 10000 as Count
+
+// killed kills child, waits for its end and is its id.
+function killed(consumes child StreamingSubprocess, what String) returns Pid
+	var running = child
+	let pid = try running.processId() otherwise panic("segstore test: {what} has no process id")
+	try running.kill() otherwise panic("segstore test: {what}, {pid}, cannot be killed")
+	match try running.waitExit(MxWaitDeadline.within(killedWaitMs as WaitDeadlineMs)) otherwise panic("segstore test: {what} cannot be waited for") 'waited'
+		ended(_) then break
+		stillRunning then panic("segstore test: {what}, {pid}, is still running {killedWaitMs} ms after its kill")
+	end 'waited'
+	running.release()
+	return pid
+end 'killed'
+
+// heldIndexed is how many records a held build's writer indexes before it holds the index records of the rest.
+let heldIndexed = 2 as Count
+
+// spawnedBuild starts the compiler under test on a build of a program in dir, with its cache at cacheRoot and variables set.
+function spawnedBuild(dir String, cacheRoot String, consumes variables EnvMap) returns StreamingSubprocess
+	let source = FilePath.joinedSpelling(dir, name: "held.maxon")
+	let at = try FilePath.from(source) otherwise panic("segstore test: {source} is not a path")
+	try File.writeText(at, content: "function main() returns ExitCode\n\tprint(\"held\\n\")\n\treturn 0\nend 'main'\n") otherwise panic("segstore test: {source} cannot be written")
+	let compiler = try TestCompiler.path() otherwise panic("segstore test: the test runs under no maxon test")
+	var arguments = StringArray.create(0)
+	arguments.push("build")
+	arguments.push(source.clone())
+	arguments.push("--output={FilePath.joinedSpelling(dir, name: "held")}")
+	var set = variables
+	set.upsert(cacheRootVariable, value: cacheRoot.clone())
+	return try StreamingSubprocess.spawnWithEnvironment(Executable.path(compiler), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inheritUpdating(set)) otherwise panic("segstore test: the compiler under test does not start")
+end 'spawnedBuild'
+
+// heldBuild starts a build of a program in dir with the compiler under test and its cache at cacheRoot, held by storeHoldVariable
+// once its writer has indexed heldIndexed records.
+function heldBuild(dir String, cacheRoot String) returns StreamingSubprocess
+	var variables = EnvMap.create()
+	variables.upsert(storeHoldVariable, value: "{heldIndexed}")
+	return spawnedBuild(dir, cacheRoot: cacheRoot, variables: variables)
+end 'heldBuild'
+
+// lastWordSaid is the last word of the first line of errors that holds line, trimmed, where unsaid is what the test says when
+// errors end before it.
+function lastWordSaid(mutates errors ChildOutputReader, line String, unsaid String) returns String
+	while true 'lines'
+		let text = match consumes (try errors.readLine() otherwise panic("segstore test: the compile's errors cannot be read")) 'line'
+			line(said) gives said
+			ended gives panic("segstore test: {unsaid}")
+		end 'line'
+		if not text.contains(line) then continue 'lines'
+		let words = text.trim().split(" ")
+		return (try words.get(words.count() - 1) otherwise panic("segstore test: the line {text} has no word")).clone()
+	end 'lines'
+	panic("segstore test: the compile's errors ended unread")
+end 'lastWordSaid'
+
+// killedHeldBuild holds a build of a program in dir with its cache at cacheRoot, kills it there and is the name (recordName) of the
+// first record it did not index.
+function killedHeldBuild(dir String, cacheRoot String) returns String
+	var child = heldBuild(dir, cacheRoot: cacheRoot)
+	var errors = try child.takeStderr() otherwise panic("segstore test: the compile's errors cannot be taken")
+	let held = lastWordSaid(errors, line: storeHeldLine, unsaid: "the compile ended without holding its writer")
+	_ = killed(child, what: "the held compile")
+	return held
+end 'killedHeldBuild'
+
+// segmentsDirBelow is the directory at or below path that holds a segment.
+function segmentsDirBelow(path String) returns Option with String
+	let listed = try Directory.list(FilePath.init(path)) otherwise return Option.none
+	for entry in listed 'segments'
+		if entry.path.endsWith(segmentExtension) then return Option.some(path.clone())
+	end 'segments'
+	for entry in listed 'below'
+		match consumes segmentsDirBelow(entry.path) 'found'
+			some(dir) then return Option.some(dir)
+			none then continue 'below'
+		end 'found'
+	end 'below'
+	return Option.none
+end 'segmentsDirBelow'
+
+// indexedEnd is where the last record that index names in segment ends.
+function indexedEnd(index StoreIndex, segment String) returns Count
+	var last = 0 as Count
+	for record in index.records 'records'
+		if record.at.segment != segment then continue 'records'
+		let finish = try record.at.offset + record.at.length otherwise panic("segstore test: a record past memory")
+		if finish > last then last = finish
+	end 'records'
+	return last
+end 'indexedEnd'
+
+test 'a writer killed between a record and its index record loses that record alone, and every record it indexed hits'
+	let dir = storeDir("crash")
+	let held = killedHeldBuild(dir, cacheRoot: FilePath.joinedSpelling(dir, name: "cache"))
+	let segments = match consumes segmentsDirBelow(dir) 'dir'
+		some(found) gives found
+		none gives panic("segstore test: the held compile wrote no segment")
+	end 'dir'
+	let index = StoreIndex.load(segments)
+	if index.records.count() != heldIndexed then panic("segstore test: the killed writer's index holds {index.records.count()} records, not the {heldIndexed} it indexed before its hold")
+	for record in index.records 'indexed'
+		if not storeGet(index, store: Option.none, kind: record.kind, key: record.key, now: Option.none, check: ContentsCheck.onRead).isSome() then panic("segstore test: the indexed record {recordName(record.kind, key: record.key)} of the killed writer is a miss")
+	end 'indexed'
+	var slot as Count
+	if index.places.find(held, slot: slot) then panic("segstore test: the record {held}, which the killed writer did not index, is found")
+	let segment = index.records.get(0).at.segment.clone()
+	let bytes = try File.readBinary(try FilePath.from(segment) otherwise panic("segstore test: {segment} is not a path")) otherwise panic("segstore test: {segment} cannot be read")
+	if bytes.count() <= indexedEnd(index, segment: segment) then panic("segstore test: the killed writer's segment holds nothing past its indexed records, where the unindexed record lies")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a writer killed between a record and its index record loses that record alone, and every record it indexed hits'
+
+let builtWaitMs = 120000 as Count
+
+// builtRecords is how many records a build in dir leaves indexed in a fresh cache at cacheRoot.
+function builtRecords(dir String, cacheRoot String) returns Count
+	var child = spawnedBuild(dir, cacheRoot: cacheRoot, variables: EnvMap.create())
+	let exit = match try child.waitExit(MxWaitDeadline.within(builtWaitMs as WaitDeadlineMs)) otherwise panic("segstore test: the build cannot be waited for") 'waited'
+		ended(code) gives code.clone()
+		stillRunning gives panic("segstore test: the build of {cacheRoot} still runs {builtWaitMs} ms after its start")
+	end 'waited'
+	let succeeded = match exit 'exit'
+		value(figure) gives figure == 0
+		unsupported or
+		denied or
+		ended gives false
+	end 'exit'
+	if not succeeded then panic("segstore test: the build of {cacheRoot} does not end with success")
+	child.release()
+	let segments = match consumes segmentsDirBelow(cacheRoot) 'dir'
+		some(found) gives found
+		none gives panic("segstore test: the build of {cacheRoot} wrote no segment")
+	end 'dir'
+	return StoreIndex.load(segments).records.count()
+end 'builtRecords'
+
+// The held build's writer holds the index records of every record after its first few, so its compile reaches its exit with the
+// store's work unfinished: an exit that does not wait for the store ends the process before the store settles.
+test 'a build exits only once its store has taken every record it put, as many as an unheld build indexes'
+	let dir = storeDir("settle")
+	let unheldDir = storeDir("settle-unheld")
+	// The unheld build runs while the held one does, which keeps the test to the time of one build.
+	var child = heldBuild(dir, cacheRoot: FilePath.joinedSpelling(dir, name: "held"))
+	let every = builtRecords(unheldDir, cacheRoot: FilePath.joinedSpelling(unheldDir, name: "every"))
+	var errors = try child.takeStderr() otherwise panic("segstore test: the compile's errors cannot be taken")
+	_ = lastWordSaid(errors, line: storeHeldLine, unsaid: "the compile ended without holding its writer")
+	let settled = lastWordSaid(errors, line: storeSettledLine, unsaid: "the compile exited before its store settled")
+	_ = killed(child, what: "the held compile")
+	let held = match consumes parseCount(settled) 'held'
+		some(n) gives n
+		none gives panic("segstore test: the settled line names {settled}, which is no count of records")
+	end 'held'
+	let put = try heldIndexed + held otherwise panic("segstore test: the held build's records past memory")
+	if put != every then panic("segstore test: the held build put {put} records before its store settled, where an unheld build indexes {every}")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+	_ = Directory.removeTree(try FilePath.from(unheldDir) otherwise panic("segstore test: {unheldDir} is not a path"))
+end 'a build exits only once its store has taken every record it put, as many as an unheld build indexes'
+
+// endedWriters puts one record each through count writers of the ended process pid, and closes them.
+function endedWriters(dir String, pid Pid, count Count) returns StoreLocators
+	var made = StoreLocators.create(0)
+	for n in 0 upto count 'writers'
+		var writer = SegmentWriter.named(dir.clone(), stem: endedStem(dir, pid: pid), seq: n)
+		made.push(putText(writer, text: "ended {n}"))
+	end 'writers'
+	return made
+end 'endedWriters'
+
+test 'the indexes of more than sixteen ended writers fold into one merged index, under which every record still hits'
+	let dir = storeDir("merge")
+	let pid = endedChildPid()
+	let writers = mostEndedIndexes + 1
+	let made = endedWriters(dir, pid: pid, count: writers)
+	if filesEnding(dir, extension: segmentIndexExtension) != writers then panic("segstore test: the ended writers left {filesEnding(dir, extension: segmentIndexExtension)} indexes")
+	if not foldEnded(dir) then panic("segstore test: {writers} indexes of ended writers were not folded")
+	if filesEnding(dir, extension: segmentIndexExtension) != 1 then panic("segstore test: the fold left {filesEnding(dir, extension: segmentIndexExtension)} indexes, not the merged one alone")
+	if filesEnding(dir, extension: segmentExtension) != writers then panic("segstore test: the fold touched a segment")
+	let index = StoreIndex.load(dir)
+	for n in 0 upto writers 'each'
+		expectHit(index, text: "ended {n}", what: "a record under a merged index")
+	end 'each'
+	let goneSegment = (try made.get(0) otherwise panic("segstore test: no ended writer put a record")).segment.clone()
+	let gone = try FilePath.from(goneSegment) otherwise panic("segstore test: {goneSegment} is not a path")
+	try File.delete(gone) otherwise panic("segstore test: {goneSegment} cannot be deleted")
+	let after = StoreIndex.load(dir)
+	expectMiss(after, text: "ended 0", what: "a record of a merged index whose segment is deleted")
+	expectHit(after, text: "ended 1", what: "a record of a merged index whose segment stays")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'the indexes of more than sixteen ended writers fold into one merged index, under which every record still hits'
+
+test 'sixteen indexes of ended writers are not folded, nor is the index of a running writer'
+	let dir = storeDir("unfolded")
+	let pid = endedChildPid()
+	_ = endedWriters(dir, pid: pid, count: mostEndedIndexes)
+	var running = SegmentWriter.own(dir.clone())
+	_ = putText(running, text: "running")
+	if foldEnded(dir) then panic("segstore test: {mostEndedIndexes} indexes of ended writers were folded")
+	if filesEnding(dir, extension: segmentIndexExtension) != mostEndedIndexes + 1 then panic("segstore test: an index went without a fold")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'sixteen indexes of ended writers are not folded, nor is the index of a running writer'
+
+// storeCopiesOf is how many records of the store at dir hold text's key.
+function storeCopiesOf(dir String, text String) returns Count
+	return StoreIndex.load(dir).locatorsOf(SealedKind.entry, key: keyOf(text)).count()
+end 'storeCopiesOf'
+
+// copiesAfterGet gets the entry "used" from a fresh load of the store at dir, with the clock at now, and is how many records of it
+// the store then holds.
+function copiesAfterGet(dir String, store Option with SegmentStore.handle, now Count) returns Count
+	let loaded = StoreIndex.load(dir)
+	_ = storeGet(loaded, store: store, kind: SealedKind.entry, key: keyOf("used"), now: Option.some(now), check: ContentsCheck.onRead)
+	settledStore(store)
+	return storeCopiesOf(dir, text: "used")
+end 'copiesAfterGet'
+
+function writtenAt(segment String) returns Count
+	return match fileTime(segment) 'time'
+		some(t) gives t
+		none gives panic("segstore test: the segment {segment} has no time")
+	end 'time'
+end 'writtenAt'
+
+// EarlierRecord is the entry text, put by a writer of its own into a new store before a test's process starts: the store's
+// directory, the segment that holds the record and when that segment was written.
+type EarlierRecord
+	var dir as String
+	var segment as String
+	var written as Count
+
+	static function put(name String, text String) returns EarlierRecord
+		let dir = storeDir(name)
+		var writer = SegmentWriter.own(dir.clone())
+		let segment = putText(writer, text: text).segment.clone()
+		let written = writtenAt(segment)
+		return EarlierRecord{dir: dir, segment: segment, written: written}
+	end 'put'
+end 'EarlierRecord'
+
+test 'a hit is copied into the reader own segment only where every segment holding it was last written more than an hour before'
+	let earlier = EarlierRecord.put("forward", text: "used")
+	let dir = earlier.dir.clone()
+	var process = TestProcess.start()
+	let store = process.writer()
+	if copiesAfterGet(dir, store: store, now: earlier.written + usedRefreshSeconds) != 1 then panic("segstore test: a hit an hour old at most was copied forward")
+	if copiesAfterGet(dir, store: store, now: earlier.written + usedRefreshSeconds + 1) != 2 then panic("segstore test: a hit more than an hour old was not copied forward")
+	var copied = 0 as Count
+	for at in StoreIndex.load(dir).locatorsOf(SealedKind.entry, key: keyOf("used")) 'copies'
+		if at.segment == earlier.segment then continue 'copies'
+		copied = writtenAt(at.segment)
+	end 'copies'
+	if copiesAfterGet(dir, store: store, now: copied + usedRefreshSeconds) != 2 then panic("segstore test: a hit was copied forward twice within an hour of its copy")
+	process.ended()
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a hit is copied into the reader own segment only where every segment holding it was last written more than an hour before'
+
+// putAgain puts the entry "again" with the contents of contentsText through a fresh load of the store at dir, with the clock at
+// now, and is how many records of it the store then holds.
+function putAgain(dir String, store Option with SegmentStore.handle, contentsText String, now Count) returns Count
+	let loaded = StoreIndex.load(dir)
+	storePut(loaded, store: store, kind: SealedKind.entry, key: keyOf("again"), unchecked: project.CountList.create(0), contents: contentsOf(contentsText), now: Option.some(now))
+	settledStore(store)
+	return storeCopiesOf(dir, text: "again")
+end 'putAgain'
+
+test 'a put of a record that a fresh segment holds with the same bytes adds nothing, and one of other bytes or over an old segment adds a record'
+	let earlier = EarlierRecord.put("reput", text: "again")
+	let dir = earlier.dir.clone()
+	let written = earlier.written
+	var process = TestProcess.start()
+	let store = process.writer()
+	if putAgain(dir, store: store, contentsText: "again", now: written) != 1 then panic("segstore test: a record put again with the bytes a fresh segment holds was appended")
+	if putAgain(dir, store: store, contentsText: "other", now: written) != 2 then panic("segstore test: a record put with other bytes under its key was not appended")
+	if putAgain(dir, store: store, contentsText: "other", now: written) != 2 then panic("segstore test: a record put again with the bytes of the newest copy was appended")
+	let copied = writtenAt(earlier.segment)
+	if putAgain(dir, store: store, contentsText: "again", now: copied + usedRefreshSeconds + 3600) != 3 then panic("segstore test: a record put again over segments written more than an hour before was not appended")
+	process.ended()
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a put of a record that a fresh segment holds with the same bytes adds nothing, and one of other bytes or over an old segment adds a record'

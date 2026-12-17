@@ -9,18 +9,9 @@ function cachedRun(staged harness.TreeCase, seed String, count String) returns h
 	return harness.BuildRun.of("{harness.HashSeedVariable}={seed} {harness.MaxProcsVariable}={count}", workingDir: staged.root, program: "{staged.tree.path}", overrides: overrides)
 end 'cachedRun'
 
-// relativeNames are the paths of the files below dir, relative to it.
-function relativeNames(dir FilePath) returns StringArray
-	var names = StringArray.create(0)
-	for file in harness.filesUnder(dir) 'files'
-		names.push("{(try file.relativeTo(dir) otherwise panic("a file found below a directory is relative to it")).path}")
-	end 'files'
-	return names
-end 'relativeNames'
-
 // expectSameCaches builds the program under the first seed and count of workers and under the second, each time into an empty
-// cache at the same path, which it then moves aside, and holds the two caches to the same files of the same bytes, the stamp of
-// the library's names index apart.
+// cache at the same path, which it then moves aside, and holds the two caches to the same records (harness.recordWhats), which
+// leave out the stamp of the library's names index, and the first to one names index.
 function expectSameCaches(caseDirName String, firstSeed String, firstCount String, secondSeed String, secondCount String) throws TestFailure
 	let staged = harness.TreeCase.staged(caseDirName, files: modulesProgramFiles())
 	let first = cachedRun(staged, seed: firstSeed, count: firstCount)
@@ -39,16 +30,12 @@ function expectSameCaches(caseDirName String, firstSeed String, firstCount Strin
 	end 'runs'
 	let firstCache = try caches.get(0) otherwise panic("two caches were kept")
 	let secondCache = try caches.get(1) otherwise panic("two caches were kept")
-	let names = relativeNames(firstCache)
-	try Expect.equal(harness.joined(relativeNames(secondCache), separator: harness.Space), expected: harness.joined(names, separator: harness.Space), message: "the '{second.label}' build wrote other files to its cache than the '{first.label}' build")
-	try Expect.isTrue(names.count() > 0, message: "the '{first.label}' build wrote nothing to its cache, so there is nothing to compare")
-	var indexes = 0 as Count
-	for name in names 'files'
-		if name.endsWith(harness.NamesIndexSuffix) then indexes = try indexes + 1 otherwise panic("more files than memory")
-		let a = firstCache.join(name)
-		let b = secondCache.join(name)
-		try harness.expectSameBytes(try harness.cacheFileBytes(a), second: try harness.cacheFileBytes(b), firstName: a.path, secondName: b.path, why: "the '{second.label}' build and the '{first.label}' build wrote different cache entries")
-	end 'files'
+	let firstRecords = try harness.cacheRecords(firstCache, what: "the '{first.label}' build's cache")
+	let firstWhats = harness.recordWhats(firstRecords)
+	let secondWhats = harness.recordWhats(try harness.cacheRecords(secondCache, what: "the '{second.label}' build's cache"))
+	try Expect.isTrue(firstWhats.count() > 0, message: "the '{first.label}' build wrote nothing to its cache, so there is nothing to compare")
+	try Expect.equal(harness.terminatedLines(secondWhats), expected: harness.terminatedLines(firstWhats), message: "the '{second.label}' build and the '{first.label}' build wrote different cache records")
+	let indexes = harness.recordWhats(harness.recordsOfKind(firstRecords, kind: harness.NamesIndexKind)).count()
 	try Expect.equal(indexes, expected: 1, message: "the '{first.label}' build wrote {indexes} names indexes of the library to its cache, where a build into an empty cache writes one")
 	try builds.expectSame()
 	staged.discard()

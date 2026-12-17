@@ -169,6 +169,33 @@ extension File
 		return try __Builtins.fileReadBinary(path.path)
 	end 'readBinary'
 
+	/// The `length` bytes of the file from `offset`, or those up to its end where it ends before, read without the bytes before
+	/// `offset`.
+	public static function readRange(path filepath.FilePath, offset Count, length Count) returns ByteArray throws FileAccessError
+		if length == 0 then return ByteArray.init(try ByteMemory.create(0, 1) otherwise panic("File.readRange: an empty block"))
+		var file = try __ManagedFile.openRead(path.path.addressableBytes()) otherwise (e) 'unopened'
+			throw accessFailureOf(e)
+		end 'unopened'
+		var managed = try ByteMemory.create(length as ElementIndex, 1) otherwise 'unmade'
+			try file.close() otherwise ignore
+			throw FileAccessError.failed
+		end 'unmade'
+		var read = 0 as Count
+		while read < length 'reads'
+			let at = try offset + read otherwise panic("File.readRange: an offset past the largest file")
+			let got = try file.readAppendingAt(managed, most: length - read, offset: at) otherwise (e) 'failed'
+				try file.close() otherwise ignore
+				throw accessFailureOf(e)
+			end 'failed'
+			if got == 0 then break 'reads'
+			read = try read + (got as Count) otherwise panic("File.readRange: more bytes read than asked for")
+		end 'reads'
+		try file.close() otherwise (e) 'unclosed'
+			throw accessFailureOf(e)
+		end 'unclosed'
+		return ByteArray.init(managed)
+	end 'readRange'
+
 	/// Create or truncate the file, then write `content`.
 	public static function writeText(path filepath.FilePath, content String, mode FilePermission = FilePermission.normal) throws FileWriteError
 		try __Builtins.fileWriteText(path.path, content, mode)

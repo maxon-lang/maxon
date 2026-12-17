@@ -4,32 +4,59 @@ function checkoutHome() returns ast.Home
 	return project.homeFrom(Directory.currentPath().path)
 end 'checkoutHome'
 
-// TestProcess is the scratch.Registry that a test's compiles run in, as a process's run in the one its entry point creates; the
-// test ends it.
+// TestProcess is the scratch.Registry and the writer of the build cache that a test's compiles run in, as a process's run in
+// those its entry point creates; the test ends it.
 type TestProcess
 	var registry as scratch.Registry.owner
+	var store as SegmentStore.owner
 
 	static function start() returns TestProcess
-		return TestProcess{registry: spawn scratch.Registry.create()}
+		return TestProcess{registry: spawn scratch.Registry.create(), store: spawn SegmentStore.create()}
 	end 'start'
 
 	// options are those of a compile at home in this process.
 	function options(consumes home ast.Home) returns Options
-		return Options.new(home, scratches: registry.handle)
+		var options = Options.new(home, scratches: registry.handle)
+		options.store = self.writer()
+		return options
 	end 'options'
+
+	// writer is the process's writer of the build cache, as Options.store holds it.
+	function writer() returns Option with SegmentStore.handle
+		return Option.some(store.handle.clone())
+	end 'writer'
 
 	// scratches is the registry that holds what the test makes (emptyTemporaryDirectory), until removeMadeTree removes it.
 	function scratches() returns scratch.Registry.handle
 		return registry.handle.clone()
 	end 'scratches'
 
-	// ended ends the process as its entry point does.
+	// ended ends the store and the registry in the order of the process's exit (scratch.Registry.settleThenExit), which a test
+	// cannot take: every record put is written before the holds go.
 	function ended(destructs self)
-		scratch.released(registry.handle, lead: commandline.programName)
+		store.handle.shutdown()
+		store.wait()
+		try registry.handle.release(commandline.programName) otherwise panic("test: the registry ended before the test")
 		registry.handle.shutdown()
 		registry.wait()
 	end 'ended'
 end 'TestProcess'
+
+// settledStore waits until store has written every record put through it, since a compile reads only the records written when
+// it began (StoreIndex.load): a test that compiles again after a compile waits here between them.
+function settledStore(store Option with SegmentStore.handle)
+	match store 'store'
+		some(writer) then _ = await (try writer.settled() otherwise panic("test: the writer of the build cache ended before the test"))
+		none then panic("test: a compile with no writer of the build cache (Options.store) waits for its records")
+	end 'store'
+end 'settledStore'
+
+// settledBuild builds the project at path to output with options, and waits until the records it put are written (settledStore).
+function settledBuild(path String, output String, options Options) returns PathBuild
+	let built = buildPath(path, output: output, options: options, hold: Option.none).unstopped()
+	settledStore(options.store)
+	return built
+end 'settledBuild'
 
 // TestDirectory is a directory that a test made empty for itself (emptyTemporaryDirectory), held in a process of its own until
 // ended removes it. The test works at path: the directory, or the directory of tests in it.

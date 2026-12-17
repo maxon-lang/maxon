@@ -2,19 +2,6 @@ let ChangedCacheCaseDirName = "cli-build-over-a-cache-whose-files-changed-on-dis
 
 let ChangedCacheMetricsName = "metrics.tsv"
 
-// SealedSuffixes end the names of the files of the build cache whose contents a compile loads: an entry, a checked state, a
-// speculated summary and the names index of the library.
-let SealedSuffixes = [".entry", ".checked", ".summary", harness.NamesIndexSuffix]
-
-// changedLastByte changes the last byte of the file at path, which lies in the contents of every file of the build cache.
-function changedLastByte(path FilePath)
-	var bytes = harness.fileBytes(path)
-	let last = try bytes.count() - 1 otherwise panic("the gate could not run — the cache file {path.path} is empty")
-	let held = try bytes.get(last) otherwise panic("the last byte is in the file")
-	try bytes.set(last, value: (held xor 1) as Byte) otherwise panic("the last byte is in the file")
-	try File.writeBinary(path, content: bytes) otherwise panic("the gate could not run — could not write {path.path}")
-end 'changedLastByte'
-
 test 'a build over a cache whose files changed on disk compiles what it cannot trust, writes the cold executable and debug info, and the build after it compiles no runtime'
 	let program = BuildCase.stagedIn(ChangedCacheCaseDirName)
 	let metrics = program.caseDir.join(ChangedCacheMetricsName)
@@ -23,17 +10,13 @@ test 'a build over a cache whose files changed on disk compiles what it cannot t
 	try program.expectReport(cold, prefix: harness.CompiledReportPrefix, what: "the cold build of {program.programDir.path}")
 	let coldImage = harness.fileBytes(program.output)
 	let coldDebug = harness.fileBytes(harness.debugInfoBeside(program.output))
-	let modules = compilersDirIn(program.cacheRoot).join(ModulesDirName)
-	var files = FilePathArray.create(0)
-	for suffix in SealedSuffixes 'suffixes'
-		files.append(harness.filesUnderEndingWith(modules, suffix: suffix))
-	end 'suffixes'
-	try Expect.isTrue(harness.filesUnderEndingWith(modules, suffix: harness.NamesIndexSuffix).count() == 1, message: "the cold build of {program.programDir.path} wrote no names index of the library to {modules.path}")
-	for file in files 'files'
-		changedLastByte(file)
-	end 'files'
+	let records = try harness.cacheRecords(program.cacheRoot, what: "the cold build of {program.programDir.path}")
+	try Expect.equal(harness.recordWhats(harness.recordsOfKind(records, kind: harness.NamesIndexKind)).count(), expected: 1, message: "the cold build of {program.programDir.path} wrote other than one names index of the library to {program.cacheRoot.path}")
+	for record in records 'records'
+		harness.changeRecordContents(record)
+	end 'records'
 	let rebuilt = program.build(extraArguments: [flag.clone()])
-	let changed = "the build of {program.programDir.path} over the {files.count()} files of {modules.path} with a byte changed in each"
+	let changed = "the build of {program.programDir.path} over the {records.count()} records of {program.cacheRoot.path} with a byte of the contents of each changed"
 	try program.expectReport(rebuilt, prefix: harness.CompiledReportPrefix, what: changed)
 	try Expect.equal(rebuilt.stderr, expected: "", message: "{changed} wrote to stderr: {rebuilt.stderr}")
 	try harness.expectSameBytes(coldImage, second: harness.fileBytes(program.output), firstName: "the cold executable", secondName: program.output.path, why: "{changed} wrote another executable than the cold build")

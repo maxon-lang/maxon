@@ -34,8 +34,6 @@ let indexFormat = 7 as Count
 // indexMarginSeconds is the longest that a file system's time of last write may lag a write, which it rounds down by.
 let indexMarginSeconds = 2 as Count
 
-let indexExtension = ".names"
-
 // indexStampPlace is where the stamp is among the counts of the index's head that no digest covers (SealedKind.uncheckedCounts).
 let indexStampPlace = 0 as Count
 
@@ -196,7 +194,7 @@ end 'compiledReach'
 function reachNow(files LibraryFiles, compiler table.Digest, cacheDir String) returns Option with table.Digest
 	let now = fileSystemNow(cacheDir)
 	if now.isSome() 'indexed'
-		let index = readIndex(indexSetupOver(files, compiler: compiler, dir: cacheDir, stamp: now.unwrap()))
+		let index = readIndex(indexSetupOver(files, compiler: compiler, dir: cacheDir, stamp: now.unwrap()), index: StoreIndex.load(cacheDir), store: Option.none)
 		if index.present then return Option.some(indexedReach(index))
 	end 'indexed'
 	var modules = project.Digests.create(0)
@@ -223,25 +221,17 @@ function indexSettled(newest Count, stamp Count) returns bool
 	return stamp > indexMarginSeconds and newest <= stamp - indexMarginSeconds
 end 'indexSettled'
 
-function indexPath(setup IndexSetup) returns String
-	return FilePath.joinedSpelling(setup.dir, name: "{setup.key.hex()}{indexExtension}")
-end 'indexPath'
-
-// readIndex is the index the cache holds under the setup's key, or an absent one, which the compile scans the library for and
-// writes again, where it holds none (readSealed) or one begun too soon after a file of the library was written, which is deleted
-// (indexSettled).
-function readIndex(setup IndexSetup) returns LibraryIndex
+// readIndex is the index that index, the store's, holds under the setup's key, or an absent one, which the compile scans the
+// library for and writes again, where it holds none whole or one begun too soon after a file of the library was written
+// (indexSettled). A hit is copied forward through store, the process's writer, where there is one (storeGet).
+function readIndex(setup IndexSetup, index StoreIndex, store Option with SegmentStore.handle) returns LibraryIndex
 	if not setup.enabled() then return LibraryIndex.absent()
-	let path = indexPath(setup)
 	var file as SealedFile
-	match consumes readSealed(Option.some(setup.stamp), path: path, kind: SealedKind.index, key: setup.key) 'read'
+	match consumes storeGet(index, store: store, kind: SealedKind.index, key: setup.key, now: Option.some(setup.stamp), check: ContentsCheck.onRead) 'read'
 		some(read) then file = read
 		none then return LibraryIndex.absent()
 	end 'read'
-	if not indexSettled(setup.newest, stamp: file.uncheckedAt(indexStampPlace)) 'unsettled'
-		dropMissed(path)
-		return LibraryIndex.absent()
-	end 'unsettled'
+	if not indexSettled(setup.newest, stamp: file.uncheckedAt(indexStampPlace)) then return LibraryIndex.absent()
 	var r = file.contents()
 	var modules = IndexedModules.create(0)
 	let count = r.items()
@@ -260,12 +250,12 @@ function readIndex(setup IndexSetup) returns LibraryIndex
 		end 'named'
 		modules.push(IndexedModule.make(words, named: named))
 	end 'modules'
-	if r.broken or not r.atEnd() then panic("driver: the library's names index {path} holds the bytes it was written with and does not load as an index")
+	if r.broken or not r.atEnd() then panic("driver: the library's names index under {setup.key.hex()} holds the bytes it was written with and does not load as an index")
 	return LibraryIndex.of(modules)
 end 'readIndex'
 
 // writeIndex keeps the index of the library modules in the cache under the setup's key.
-function writeIndex(setup IndexSetup, modules IndexedModules)
+function writeIndex(setup IndexSetup, index StoreIndex, store Option with SegmentStore.handle, modules IndexedModules)
 	var w = table.ByteWriter.new()
 	w.count(modules.count())
 	for module in modules 'modules'
@@ -278,7 +268,7 @@ function writeIndex(setup IndexSetup, modules IndexedModules)
 			w.count(ordinal)
 		end 'named'
 	end 'modules'
-	writeSealed(indexPath(setup), kind: SealedKind.index, key: setup.key, unchecked: project.CountList from [setup.stamp], contents: w.bytes)
+	storePut(index, store: store, kind: SealedKind.index, key: setup.key, unchecked: project.CountList from [setup.stamp], contents: w.bytes, now: Option.some(setup.stamp))
 end 'writeIndex'
 
 // writeIndexWhenMissing writes the library's names index once a compile that has none scanned every module of the library:
@@ -301,7 +291,7 @@ function writeIndexWhenMissing(c Compile, known Known)
 		end 'library'
 		slot = table.successor(slot)
 	end 'slots'
-	writeIndex(c.indexSetup, modules: modules)
+	writeIndex(c.indexSetup, index: c.cache.index, store: c.cache.store, modules: modules)
 end 'writeIndexWhenMissing'
 
 // loadIndexed gives the module's work the words and the names that the index holds of library module m, in place of the scan

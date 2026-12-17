@@ -35,7 +35,7 @@ type ExportedProgram
 	end 'make'
 
 	function build(options Options, what String)
-		let built = buildPath(root.path, output: exe, options: options, hold: Option.none).unstopped()
+		let built = settledBuild(root.path, output: exe, options: options)
 		if built.errors.count() > 0 then panic("the {what} reports {joinErrors(built.errors)}")
 	end 'build'
 
@@ -49,17 +49,6 @@ type ExportedProgram
 		return try File.readBinary(try FilePath.from(exe) otherwise panic("{exe} is not a path")) otherwise panic("{exe} cannot be read")
 	end 'image'
 end 'ExportedProgram'
-
-// checkedBytes is the size of every checked state of the build cache at dir.
-function checkedBytes(dir String) returns Count
-	var total = 0 as Count
-	for name in cachedNames(dir) 'names'
-		if not name.endsWith(checkedExtension) then continue 'names'
-		let bytes = try File.readBinary(try FilePath.from(FilePath.joinedSpelling(dir, name: name)) otherwise panic("{name} is not a path")) otherwise panic("{name} cannot be read")
-		total = try total + bytes.count() otherwise panic("more checked bytes than memory")
-	end 'names'
-	return total
-end 'checkedBytes'
 
 let doorBase = "export function same(consumes x T) uses T returns T\n\treturn x\nend 'same'\n\nexport function plain(x Count) returns Count\n\tif x > 7 then return 0\n\treturn x\nend 'plain'\n"
 
@@ -89,8 +78,8 @@ test 'a checked state is as large whatever the length of a body no other module 
 	let longOptions = cachedOptions(made, name: "long")
 	ExportedProgram.make(made, name: "short", churns: 32).build(shortOptions, what: "build of the short churn")
 	ExportedProgram.make(made, name: "long", churns: 128).build(longOptions, what: "build of the long churn")
-	let short = checkedBytes(shortOptions.cacheDir)
-	let long = checkedBytes(longOptions.cacheDir)
+	let short = StoredRecords.of(shortOptions.cacheDir, kinds: SealedKinds from [SealedKind.checked]).bytesOf(SealedKind.checked)
+	let long = StoredRecords.of(longOptions.cacheDir, kinds: SealedKinds from [SealedKind.checked]).bytesOf(SealedKind.checked)
 	made.ended()
 	if short == 0 then panic("the build kept no checked state")
 	if long != short then panic("the checked states of a program whose private body is four times as long hold {long} bytes, where they held {short}: the checked state keeps a body no other module reads")

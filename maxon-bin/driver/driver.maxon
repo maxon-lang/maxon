@@ -132,7 +132,7 @@ type Options
 	// (hiddenModules). A compile with any is the retry, which is not retried.
 	var reachesAlso as ast.StringList
 	// checkedKeptBefore are the checked states that the compiles of this build before this one wrote, a compile done again or a
-	// retry, whose timings are not reported: this compile's count of them goes on from there (Timings.checkedKept).
+	// retry: this compile's count of them goes on from there (Timings.checkedKept).
 	var checkedKeptBefore as Count
 	// entry is the function the program starts in: main, or the target of a project file that a build runs (maxon-bin/projectfile).
 	var entry as ast.ProgramEntry
@@ -166,6 +166,8 @@ type Options
 	// scratches is the process's one scratch.Registry, which every scratch directory and temporary executable a command makes is
 	// registered with, so that an order's exit removes them (toolchild.exitOnOrder).
 	var scratches as scratch.Registry.handle
+	// store is the process's one writer of the build cache (SegmentStore), which every compile that uses the cache puts through.
+	var store as Option with SegmentStore.handle
 	// ordered is whether the command's standard input carries the order alone (commandline.exitOnStdinEofFlag), which no program
 	// it runs may read: programInput.
 	var ordered as bool
@@ -175,7 +177,7 @@ type Options
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{scratches: scratches.clone(), home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, keepsLowered: false, plant: Option.none, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, log: CompilerLog.new()}
+		return Options{scratches: scratches.clone(), store: Option.none, home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, keepsLowered: false, plant: Option.none, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, log: CompilerLog.new()}
 	end 'new'
 
 	// blank is the options of a compile by the same compiler in the same process: self's home, registry, order, source order and
@@ -202,6 +204,7 @@ type Options
 	// atHome is blank at another home: the options of a compile of a program staged with tiers of its own (StagedTiers).
 	function atHome(other ast.Home) returns Options
 		var options = Options.new(other.clone(), scratches: scratches)
+		options.store = store.clone()
 		options.ordered = ordered
 		options.sourceOrder = sourceOrder
 		options.runtimeSwitches = runtimeSwitches.clone()
@@ -275,8 +278,10 @@ end 'RunImage'
 // first word that names a command is the command and the options may stand anywhere after the program's name; what follows the
 // word execute, or commandline.programArgumentsMark, is a program's. A line with an option that the command does not take, or
 // that no command takes, is refused before anything runs (commandline.refusesCommandLine).
-export function run(args Array with String, scratches scratch.Registry.handle) returns ExitCode
+export function run(args Array with String, scratches scratch.Registry.handle, store SegmentStore.handle) returns ExitCode
+	try scratches.settleBy(store.clone()) otherwise panic("driver: the registry ended before the command")
 	var options = Options.new(project.findHome(), scratches: scratches)
+	options.store = Option.some(store.clone())
 	var command = ""
 	var words = StringArray.create(0)
 	var positionals = StringArray.create(0)

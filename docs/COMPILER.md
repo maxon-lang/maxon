@@ -2451,8 +2451,8 @@ the same words where a file is at the root or a directory above it.
 **Each compiler's entries are a directory of their own, and a superseded compiler's are deleted** (`maxon-bin/driver/lineage.maxon`).
 Every key holds the compiler's identity (its build ID, or the digest of its executable), so a compiler hits only what a compiler of
 its identity wrote, and each edit of `maxon-bin/` and each landing gives new identities (the gate's C1 and C2), each writing a full
-set of modules for each configuration. A compile therefore keeps its entries, checked states, summaries and names indexes in
-`modules/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
+set of modules for each configuration. A compile therefore keeps its entries, checked states, summaries and names indexes, as
+records of the store (below), in `modules/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
 compiler's executable path: `modules/lineages/<digest of the path>.lineage` records the identity the compiler there last ran
 (`maxon compiler lineage 1`, the identity, the writer's clock in nanoseconds and the path, one a line), written again at most once
 an hour while it is used, so the lineages in use are the newest. A compile that starts with an identity its lineage's record does
@@ -2468,8 +2468,8 @@ entries; maxon's compiler is rebuilt hundreds of times a day, so its cache drops
 `discardSupersededLibraryCaches` dropped its library caches past 16 lineages.
 
 **The cache's directories are one table** (`cacheFolderRows`), each with the kinds of file the cache writes there and what a trim does
-to each: `modules` (`trim.txt`, the stamp of the trims, and the files of a layout that kept every compiler's entries there),
-`modules/<identity>` (entries, checked states, summaries and the library's names index), `modules/lineages`, `modules/holders`,
+to each: `modules` (`trim.txt`, the stamp of the trims, and the segments and indexes of a layout that kept every compiler's
+there), `modules/<identity>` (the store's segments, `.seg`, and their indexes, `.idx`), `modules/lineages`, `modules/holders`,
 `projects/v1` (each project's record of the compiler release, `<hex>.mxpv`) and `builds` (the outputs' build records, `<hex>.mxbr`,
 which a build that finds its output up to date marks used), and in each the files beside another that a stopped write left
 (`besideOf`). A trim deletes every file of the root unused for five days, in whatever directory, and every file beside another
@@ -2482,7 +2482,9 @@ names and keeps the directories, and every file the table does not name. No lock
 files and bytes of every kind over all three directories (`counted`), a link one file and none of the bytes of what it names; a
 clear deletes an entry as Go's `os.Remove` does, as a file and then as an empty directory, so a link goes and what it names stays.
 `cache trim` and `cache clear` name each file the system would not delete on standard error and exit 1 (`deleteAll` gives what it
-deleted and each path it kept with the reason), as Go's `clean -cache` does. None of the three makes a directory
+deleted and each path it kept with the reason), as Go's `clean -cache` does. `maxon cache records` lists a line for each record
+the indexes of each compiler's directory name that reads whole (`recordLines`), the door by which a test compares two caches
+or changes a record without naming the store's layout. None of the four makes a directory
 (`foundCacheRoot`): a directory that is not there holds nothing.
 
 - **Digests.** `table.Hasher` makes a 128-bit `table.Digest`: two lanes of 64 bits read the same words, each with xxHash64's
@@ -2529,10 +2531,8 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   physical identity of its directory (its place, `cachePlaceOf`, as a project's record is found by, since one cache serves every project
   of a user and a module's path, as `main`, is not one per project), its source and the summaries and shown texts the summary
   holds of other modules. Both are records whose digests `tools/gen/cache` generates (`digest` rows), so a field added to one is
-  in every key, and `unitNaming` is the one place a name of a module's unit begins. Every key comes with a *slot*: the digest of
-  the inputs of the key that no edit of a source changes, the base, the module's inputs and its directory, and for a checked
-  state the places below; the source and what the module reads of others are in the key alone. One list of inputs makes both
-  (`NameHasher`: each input is the slot's or the content's), so an input added to a key is one or the other. Handles, the
+  in every key, and `unitNaming` is the one place a name of a module's unit begins. One hasher makes every key of one list of its
+  inputs (`NameHasher`). Handles, the
   schedule and the number of workers are in no key. Every compile asks one
   predicate whether it uses the cache (`usesBuildCache`): a compile that keeps what a module taken from the cache does not make
   again (its IR, every error or every finding of the owner analysis) uses none. A module whose key found an entry
@@ -2583,53 +2583,66 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   as it is with the zeros, before Mach-O signs it (`backend.stampBuildId`), so the compiler reads its identity from a constant
   instead of hashing its executable, a tenth of a warm build. It is the same for the same image on every machine, so C2 == C3
   holds. A compiler whose link wrote none, as the seeds', hashes its executable whole.
-- **An entry** (`<slot>.entry`) holds the module's summary, its unit (`backend.writeUnit`: its code, fixups, data, pieces,
+- **An entry** (a record of kind `entry`) holds the module's summary, its unit (`backend.writeUnit`: its code, fixups, data, pieces,
   pointers, symbols and sections, and its rows, their origins and inline sites, its frames, its locals and their types, each
   array written straight) and its lint facts. A unit carries its drop and
   copy routines (`backend.carryRoutines`) and the types of its locals as plain records under their debug keys
   (`backend.closeUnitTypes`), and names the module of each origin of its spans by its path (`backend.UnitModules`), so it holds
-  no handle and nothing is relocated when it is read back (`backend.readUnit`). Every file of the cache is written to a file of its own and renamed to its name,
-  so a reader never meets half of one.
-- **One door** writes and reads every file whose contents a compile loads: entries, checked states, summaries and the library's
-  names index (`writeSealed` and `openSealed`, over `SealedKind`). Such a file is its head (a magic text, the version of its
-  kind's layout and the key), the counts of its kind that no digest covers (the names index's stamp alone), the digest of its
-  contents, and its contents. The reader gives the contents only where the head is of its kind's layout and holds the key, the
-  file is whole and the digest holds; any other file is a miss, deleted where its head holds the key, and the module of a miss is
-  compiled as though the cache held nothing of it, so a file changed on disk costs a compile and never a wrong executable, a false
-  diagnostic or a stopped compile. Contents that hold their digest and do not load are a fault of the compiler, which stops. The
-  order reads the entries it finds on its serial path, so a compile that speculates (below) takes an entry's summary as it reads
-  the file and holds the contents to their digest at their first use, by the module's emit or by the reader of its lint facts:
-  an entry that fails then is deleted and has the compile done again (`doneAgain`), as a summary it took wrongly does, and the
-  compile done again holds every entry to its digest as it reads it. The runtime's entry (`loadedRuntime`) is held to its digest
-  as it is read, and a miss compiles the runtime. An entry and a checked state are named by their slot, and a write replaces the
-  slot's file unless it is a whole file of its kind under the same key whose digest holds (`writeSealed`): a compile after an edit
-  replaces the module's entry and state, so
-  the cache holds one of each per module, directory and set of compile inputs however many edits it has seen, and builds with
-  other targets or options have other slots and never replace each other's files. A file whose head is of another layout or holds
-  another key is a miss and is left for the write to replace. Superseded entries
-  are not kept: a revert of an edit compiles the module once, as the edit did. A summary and the library's names index are
-  named by their key and written only where no whole file of theirs whose digest holds is there yet.
-- **Eviction** is Go's: a file's time on the file system says when a compile last used it. A compile that reads an entry, a
-  checked state, a summary, the library's names index or a build record whose time is more than an hour old writes it again whole (`markUsed`), so a use costs one `File.info` and, at
-  most once an hour, a write; the end of a compile that used the cache, when `trim.txt` is a day old, writes `trim.txt`
-  first and then deletes every file of the cache root unused for five days, entries, checked states, summaries, names indexes,
-  build records and whatever else lies there, and each directory it empties (`trimWhenDue`, which only a compile whose build cache is
-  the `modules` directory of the root does; the periods are named constants of `cache.maxon`), which takes the slots no compile uses any more: a deleted project, options no longer built, a
-  moved or removed module. Every time is the file system's own: a compile reads "now" as the time of a file it writes
-  and deletes, so no clock of the machine is held against a file's. Several compilers at once are safe: every write renames a
-  whole file over the name (`replaceWhole`), every read goes through `readCacheFile`, which reads
-  again for up to two seconds a file that Windows refuses for a moment (busy or denied: a rename replacing it, as robustio
-  does), a delete that meets a file another process holds open, or one that is gone, is left, and a checked state that cannot be
-  read, holds another key or is no whole one of its key, is a miss whose module runs its own stages (`moduleTask`). Two compiles
-  that write one slot at once leave the last rename, and the other's next compile misses and makes it again. `maxon cache` reports, `cache trim`
-  trims now and `cache clear` deletes every file the cache wrote (the table above).
+  no handle and nothing is relocated when it is read back (`backend.readUnit`).
+- **The store** (`maxon-bin/driver/segstore.maxon`) holds every record whose contents a compile loads: entries, checked states,
+  summaries and the library's names index (`SealedKind`). A process appends its records to a segment of its own in its
+  identity's directory, `<space>-<pid>-<seq>.seg`, named through the pid space door (`storeEntryName`), and after each record
+  an index record of fixed size to the index beside it, `<space>-<pid>-<seq>.idx`: the record's kind, key, offset and length,
+  with a check over them, so that an index record a write tore fails its check. The record goes first and its index record
+  after, so a writer killed between the two loses only what it had not indexed; nothing syncs. One writer in each process
+  (`SegmentStore`) takes the appends of all its tasks in turn, so no lock is held across processes; it makes no file before
+  its first record, so a process that writes nothing leaves nothing, and it goes on in the next `<seq>` past 64 MiB or after a
+  write that failed. Every exit of the process waits for that writer to take every record it was sent (the registry's
+  `settleThenExit`, `scratch.Settler`); a panic does not, and the records it leaves unindexed are misses for a later compile.
+  `MAXON_STORE_HOLD` holds a writer between its records and their index records, for the tests of a killed writer and of the
+  exit's wait (CLI_REFERENCE.md, "Environment"). A compile lists its identity's directory once and reads every index whole
+  (`StoreIndex.load`) into a map from kind and key to the places that hold it, newest segment first: a key put more than once
+  (a compile done again, a copy forward, two writers) has several, and a get takes the first that reads whole. A writer whose
+  first record finds more than 16 indexes of writers that have ended folds them into one merged index (`foldEnded`), written
+  whole and renamed into place, named through the door so that it counts as an ended writer's once its maker has ended, and
+  then deletes the indexes it folded; no record is copied, and two folds at once only duplicate places. A place in a segment
+  that is gone, or shorter than its index says, is a miss.
+- **One put and one get** (`storePut`, `storeGet`) write and read every record. A record is its head (a magic text, the version
+  of its kind's layout and the key), the counts of its kind that no digest covers (the names index's stamp alone), the digest
+  of its contents, and its contents. The get gives the contents only where the head is of its kind's layout and holds the key,
+  the record is whole and the digest holds; any other record is a miss, and the module of a miss is compiled as though the cache
+  held nothing of it, so a record changed on disk costs a compile and never a wrong executable, a false diagnostic or a stopped
+  compile. A miss deletes nothing: no single record is ever deleted, and one put again under its key is found first. Contents
+  that hold their digest and do not load are a fault of the compiler, which stops. The order reads the entries it finds on its
+  serial path, so a compile that speculates (below) takes an entry's summary as it reads the record and holds the contents to
+  their digest at their first use, by the module's emit or by the reader of its lint facts: an entry that fails then is a miss
+  and has the compile done again (`doneAgain`), as a summary it took wrongly does, and the compile done again holds every entry
+  to its digest as it reads it. The runtime's entry (`loadedRuntime`) is held to its digest as it is read, and a miss compiles
+  the runtime. A put appends, except of the bytes that a segment written within the hour already holds under the key (a warm
+  build makes the summaries of modules whose entries it does not link again, and adds nothing, so that a rerun neither grows the
+  store nor makes the next compile read more): a compile after an edit puts the module's entry and state under new keys, a revert of the
+  edit finds the earlier ones while their segments last, and builds with other targets or options put under keys of their own.
+- **Eviction** is Go's, of whole segments: a segment's time on the file system says when a compile last wrote it. A get that
+  hits a record whose every copy lies in segments written more than an hour ago copies it into the process's own segment
+  (`staleCopies`), so a use costs no write most of the time and at most one an hour; a build record and a lineage, which lie
+  outside the store, are written again whole instead (`markUsed`). The end of a compile that used the cache, when `trim.txt` is
+  a day old, writes `trim.txt` first and then deletes every file of the cache root unused for five days, segments, indexes,
+  build records and whatever else lies there, and each directory it empties (`trimWhenDue`, which only a compile whose build
+  cache is the `modules` directory of the root does; the periods are named constants of `cache.maxon`), which takes the
+  records no compile uses any more: a deleted project, options no longer built, a moved or removed module. Every time is the
+  file system's own: a compile reads "now" as the time of a file it writes and deletes, so no clock of the machine is held
+  against a file's. Several compilers at once are safe: each appends to segments of its own, every other write renames a whole
+  file over the name (`replaceWhole`), every read of a whole file goes through `readCacheFile`, which reads again for up to two
+  seconds a file that Windows refuses for a moment (busy or denied: a rename replacing it, as robustio does), and a delete that
+  meets a file another process holds open, or one that is gone, is left. `maxon cache` reports, `cache trim` trims now and
+  `cache clear` deletes every file the cache wrote (the table above).
 - **The order decides** (`planModules`), in the modules' order: a module is *settled* when every module it names is and the
   cache holds an entry under its key, whose summary it then has. A module that is not settled, and every module it names,
   directly or not, read what one another's check, lower and inline made, since it may instantiate a generic or inline a leaf of any
   of them: one of those that is settled and whose checked state the cache holds loads it (`Reach.restored`), and the others
   run their check and lower; a settled module that none of them names runs nothing after its constants (`Reach.loaded`: its
   check ends where its constants did, which gives the entry function and the tests), and its emit links the entry's unit.
-- **The checked state** of a module (`<slot'>.checked`) is what its stages after its constants made, as its inline left
+- **The checked state** of a module (a record of kind `checked`) is what its stages after its constants made, as its inline left
   them (`ast.ModuleLater`): the segments of its slots of the type and function tables from the bodies' on, with the shells
   the bodies and later stages left and the instances of generics they made, the parts of its `ModuleTables` from the bodies'
   on, its tree as the bodies desugared it, its `Typing`, its `check.ModuleChecked`, and its leaves with their IR (a function
@@ -2653,9 +2666,9 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   have read: it appends the later segments and parts to them, and replaces the tree. A state whose basis is not the one this
   compile's stages made stops the compile with an internal error naming the module and the checked key, never a miss: the
   state belongs to its key, so its key leaves out something the module's declarations are made from. The order only finds the
-  file and reads its head, so that it restores no state of another key (`findChecked`, which writes again one that `markUsed` would,
-  so that no trim takes it first), and a restored module's bodies read and load it on the module's own core (`restoreChecked`:
-  through the door, a file that fails it being a miss, and each value against its type), its verify gives what its check
+  record's places (`findChecked`, which makes the copy forward a get would, so that no trim takes the state first), and a
+  restored module's bodies read and load it on the module's own core (`restoreChecked`: through the store's get at those
+  places (`CheckedFile`), a record of another key or one that fails it being a miss, and each value against its type), its verify gives what its check
   ended with and its lower its leaves, and none of them, nor its inline, checks or lowers anything. Every module a compile
   lowers keeps it beside its entry (`keepsChecked`), one compiled anew included, a compile with an empty cache keeping every
   module's, so the next compile in which a module that names it changes restores it rather than checking and lowering it again.
@@ -2683,11 +2696,13 @@ deleted and each path it kept with the reason), as Go's `clean -cache` does. Non
   found an error never gets one, and every stage that can report an error, before the bodies, always runs.
 - **Speculation.** A module whose source changed has no entry, so the modules that name it could not know their keys before its
   lower. The order takes for its summary the one it made the last time its shown text and the summaries of the modules it names
-  were what they are (`unitNameOf` of `UnitKeyKind.speculation`, a `<key>.summary` file each lower writes), so they find their entries at once; if its
+  were what they are (`unitNameOf` of `UnitKeyKind.speculation`, a `summary` record each lower puts), so they find their entries at once; if its
   lower then makes another summary (the IR of a leaf or a fact changed), the compile links nothing and is done again without
   speculating (`doneAgain`, which `finishCompile` reads, and `compileFrom` for the compiles of the test and spec runners), as it
   is when an entry fails its digest at its first use (above),
-  and its output is that second compile's.
+  and its output is that second compile's. A summary is taken only where the keys of a module that names it are made of it
+  (`dropUntaken`): the summary of a module that no module of the compile names, as the program's own, is read by none, so its
+  lower making another has nothing done again.
 - **Correctness.** A unit is a function of its key, and the link lays the units out in module order whatever made them, so a
   cached build's executable and diagnostics are byte for byte an uncached build's, at any number of workers and with
   `--reverse-modules`, and the entries a build writes are the same under every hash seed of the compiler and every worker

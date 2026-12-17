@@ -1,0 +1,129 @@
+let RecordsCaseDirName = "cli-cache-records-lists-each-record-a-build-kept"
+
+let RecordsBuiltOutput = "main"
+
+let StoredKinds = ["entry", "checked", "summary", "index"]
+
+// KeptKinds are the kinds every cold build keeps: the entries of its modules, their checked states and the library's names index.
+let KeptKinds = ["entry", "checked", "index"]
+
+let SegmentEnding = ".seg"
+
+let LowerHexDigits = "0123456789abcdef"
+
+// IdentityDigits is the length of a compiler identity's name (IdentityDirName).
+let IdentityDigits = 32 as Count
+
+function isLowerHex(text String) returns bool
+	let digits = LowerHexDigits.toByteArray()
+	if text.isEmpty() then return false
+	for i in 0 upto text.byteLength() 'digits'
+		if not digits.contains(text.byteAt(i)) then return false
+	end 'digits'
+	return true
+end 'isLowerHex'
+
+// placed is a record as its line names it, where its contents are included.
+function placed(record harness.CacheRecord) returns String
+	return "{record.what()} {record.offset} {record.length} {FilePath.toSlash("{record.segment.path}")}"
+end 'placed'
+
+function placedLines(records harness.CacheRecordArray) returns String
+	var lines = StringArray.create(0)
+	for record in records 'records'
+		lines.push(placed(record))
+	end 'records'
+	lines.sort()
+	return harness.joined(lines, separator: harness.LineFeed)
+end 'placedLines'
+
+// expectRecordLine holds record to the form of a line of `maxon cache records`: a store of the cache root root, a kind of the
+// store's, a key and a digest in hex, and contents that lie in a segment of its identity's directory.
+function expectRecordLine(record harness.CacheRecord, root FilePath, what String) throws TestFailure
+	let line = placed(record)
+	try Expect.isTrue(record.identity.byteLength() == IdentityDigits and isLowerHex(record.identity), message: "{what} named no identity: {line}")
+	try Expect.isTrue(StoredKinds.contains(record.kind), message: "{what} named a kind the store does not keep: {line}")
+	try Expect.isTrue(isLowerHex(record.key), message: "{what} named a key that is not hex: {line}")
+	try Expect.isTrue(isLowerHex(record.digest), message: "{what} named a digest that is not hex: {line}")
+	try Expect.isTrue(record.length > 0, message: "{what} named a record with no contents: {line}")
+	let dir = try record.segment.parent() otherwise panic("a segment the door names has a parent")
+	let identityDir = compilersDirIn(root).join(ModulesDirName).join(record.identity)
+	try Expect.equal(FilePath.toSlash("{dir.path}"), expected: FilePath.toSlash("{identityDir.path}"), message: "{what} named a segment outside its identity's directory: {line}")
+	try Expect.isTrue("{record.segment.path}".endsWith(SegmentEnding), message: "{what} named a file that is no segment: {line}")
+	let size = harness.fileBytes(record.segment).count()
+	let reach = try record.offset + record.length otherwise panic("a record the door lists has a place in its segment")
+	try Expect.isTrue(reach <= size, message: "{what} named contents past the end of their segment, {size} bytes: {line}")
+end 'expectRecordLine'
+
+// fullestSegment is the segment that holds the most of records.
+function fullestSegment(records harness.CacheRecordArray) returns FilePath
+	var best = (try records.get(0) otherwise panic("a build kept records")).segment.clone()
+	var bestCount = 0 as Count
+	for record in records 'records'
+		var count = 0 as Count
+		for other in records 'others'
+			if other.segment.equals(record.segment) then count = try count + 1 otherwise panic("a count of records is a count")
+		end 'others'
+		if count > bestCount 'fuller'
+			best = record.segment.clone()
+			bestCount = count
+		end 'fuller'
+	end 'records'
+	return best
+end 'fullestSegment'
+
+// cutShort writes the file at path again without its bytes from at on, as a write stopped part way leaves it.
+function cutShort(path FilePath, at Count)
+	let bytes = harness.fileBytes(path)
+	var kept = ByteArray.create(0)
+	for i in 0 upto at 'kept'
+		kept.push(try bytes.get(i) otherwise panic("the bytes kept are in the file"))
+	end 'kept'
+	try File.writeBinary(path, content: kept) otherwise panic("the gate could not run — could not write {path.path}")
+end 'cutShort'
+
+test 'cache records lists each record a build kept in one sorted line of its identity, kind, key, digest and place, and no record changed or cut short'
+	let staged = harness.CommandCase.stagedProgram(RecordsCaseDirName, program: harness.WellFormedMainSource)
+	let built = "`maxon {harness.BuildCommandName} {harness.StagedProgramFileName}` on an empty cache"
+	try staged.expectBuilt(staged.run([harness.BuildCommandName, harness.StagedProgramFileName]), output: RecordsBuiltOutput, what: built)
+	let what = "`maxon {CacheCommandName} {harness.RecordsVerb}` after {built}"
+	let listed = staged.run([CacheCommandName, harness.RecordsVerb])
+	let said = "It wrote to stdout: {listed.stdout} and to stderr: {listed.stderr}"
+	try Expect.equal(listed.exitCode(), expected: 0, message: "{what} exited {listed.exitCode()}. {said}")
+	try Expect.equal(listed.stderr, expected: "", message: "{what} wrote on standard error. {said}")
+	var lines = StringArray.create(0)
+	for line in harness.outputLines(listed.stdout) 'lines'
+		if not line.isEmpty() then lines.push(line.clone())
+	end 'lines'
+	var sorted = lines.clone()
+	sorted.sort()
+	try Expect.equal(harness.joined(lines, separator: harness.LineFeed), expected: harness.joined(sorted, separator: harness.LineFeed), message: "{what} listed its records out of sorted order. {said}")
+	let records = try harness.cacheRecords(staged.cacheRoot, what: built)
+	try Expect.equal(records.count(), expected: lines.count(), message: "{what} wrote lines that are no records. {said}")
+	for record in records 'records'
+		try expectRecordLine(record, root: staged.cacheRoot, what: what)
+	end 'records'
+	for kind in KeptKinds 'kinds'
+		try Expect.isTrue(harness.recordsOfKind(records, kind: kind).count() > 0, message: "{what} listed no record of kind {kind}. {said}")
+	end 'kinds'
+	let segment = fullestSegment(records)
+	var first = (try records.get(0) otherwise panic("a build kept records")).clone()
+	var last = first.clone()
+	var found = false
+	for record in records 'inSegment'
+		if not record.segment.equals(segment) then continue 'inSegment'
+		if not found or record.offset < first.offset then first = record.clone()
+		if not found or record.offset > last.offset then last = record.clone()
+		found = true
+	end 'inSegment'
+	try Expect.isTrue(first.offset < last.offset, message: "{built} kept one record in {segment.path}, where a cold build puts many in its one segment. {said}")
+	harness.changeRecordContents(first)
+	cutShort(segment, at: try last.offset + last.length - 1 otherwise panic("the last record of a segment has contents"))
+	var whole = harness.CacheRecordArray.create(0)
+	for record in records 'whole'
+		if placed(record) != placed(first) and placed(record) != placed(last) then whole.push(record.clone())
+	end 'whole'
+	let after = try harness.cacheRecords(staged.cacheRoot, what: "a cache with a record changed and a record cut short")
+	try Expect.equal(placedLines(after), expected: placedLines(whole), message: "{what}, once a byte of the contents of {placed(first)} changed and the last byte of {placed(last)} was cut off, did not list every other record and only those")
+	staged.discard()
+end 'cache records lists each record a build kept in one sorted line of its identity, kind, key, digest and place, and no record changed or cut short'

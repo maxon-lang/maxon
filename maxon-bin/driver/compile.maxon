@@ -401,6 +401,8 @@ type SharedRuntime
 	var verifiesIr as bool
 	// scratches is the registry of the process that prepared the runtime (Options.scratches).
 	var scratches as scratch.Registry.handle
+	// store is the writer of the build cache of the process that prepared the runtime (Options.store).
+	var store as Option with SegmentStore.handle
 
 	// prepare is the runtime of the options' target, with the library where options.sharesLibrary asks for it, and with the
 	// library of each module of staging that has files of tests.
@@ -428,13 +430,13 @@ type SharedRuntime
 		end 'shares'
 		reportTimings(timed, own: TimingReports.create(0), errs: errs)
 		let shares = library.compiled
-		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, verifiesIr: options.verifyIr, scratches: options.scratches.clone()}
+		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, verifiesIr: options.verifyIr, scratches: options.scratches.clone(), store: options.store.clone()}
 	end 'prepare'
 
 	// none is the runtime of a run that compiles no executable, in the process whose registry is scratches: nothing is loaded or
 	// checked.
 	static function none(scratches scratch.Registry.handle) returns SharedRuntime
-		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: LibraryBuild.none(ast.Home.none()), staged: LibraryBuilds.create(0), sharesLibrary: false, verifiesIr: false, scratches: scratches.clone()}
+		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: LibraryBuild.none(ast.Home.none()), staged: LibraryBuilds.create(0), sharesLibrary: false, verifiesIr: false, scratches: scratches.clone(), store: Option.none}
 	end 'none'
 
 	// atHome is this runtime for programs whose library is the one at home's and is not shared, as a spec test that stages a
@@ -442,7 +444,7 @@ type SharedRuntime
 	function atHome(home ast.Home) returns SharedRuntime
 		var held = copyOfProject(p)
 		held.home = home.clone()
-		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: LibraryBuild.none(home), staged: LibraryBuilds.create(0), sharesLibrary: false, verifiesIr: verifiesIr, scratches: scratches.clone()}
+		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: LibraryBuild.none(home), staged: LibraryBuilds.create(0), sharesLibrary: false, verifiesIr: verifiesIr, scratches: scratches.clone(), store: store.clone()}
 	end 'atHome'
 
 	// blankOptions are the options of a compile at this runtime's home in the process that prepared it (Options.blank), in the
@@ -450,6 +452,7 @@ type SharedRuntime
 	// bounds tests it was lowered with (projectForProgram), which every key of the compile holds.
 	function blankOptions() returns Options
 		var options = Options.new(p.home.clone(), scratches: scratches)
+		options.store = store.clone()
 		options.sourceOrder = p.sourceOrder
 		options.runtimeSwitches = p.switches.clone()
 		options.coverage = p.coverage
@@ -1051,6 +1054,7 @@ end 'lowerLoaded'
 // registry.
 function stagesOfDiscovered(mutates p ast.Project, memory project.SourceFiles, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Run
 	var own = Options.new(p.home.clone(), scratches: options.scratches)
+	own.store = options.store.clone()
 	own.defines = options.defines.clone()
 	return stagesOfEvery(p, from: Stage.parse, memory: memory, goal: goal, makesProgram: makesProgram, own: own, errs: errs)
 end 'stagesOfDiscovered'

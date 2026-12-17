@@ -1,0 +1,115 @@
+let CacheCommandWord = "cache"
+
+public let RecordsVerb = "records"
+
+let RecordFieldSeparator = " "
+
+// RecordLeadingFields are the fields of a line of `maxon cache records` before the path of its segment, which may hold the
+// separator: the identity, the kind, the key, the digest, the offset and the length.
+let RecordLeadingFields = 6 as Count
+
+let IdentityField = 0 as Count
+
+let KindField = 1 as Count
+
+let KeyField = 2 as Count
+
+let DigestField = 3 as Count
+
+let OffsetField = 4 as Count
+
+let LengthField = 5 as Count
+
+// NamesIndexKind is the kind `maxon cache records` names the library's names index by.
+public let NamesIndexKind = "index"
+
+public let EntryKind = "entry"
+
+// CacheRecord is a line of `maxon cache records`: which compiler's store holds the record, its kind, its key and the digest of
+// its contents, and where those contents are.
+public type CacheRecord
+	public let identity as String
+	public let kind as String
+	public let key as String
+	public let digest as String
+	public let offset as Count
+	public let length as Count
+	public let segment as FilePath
+
+	static function of(fields StringArray, offset Count, length Count, segment FilePath) returns CacheRecord
+		return Self{identity: fieldAt(fields, at: IdentityField), kind: fieldAt(fields, at: KindField), key: fieldAt(fields, at: KeyField), digest: fieldAt(fields, at: DigestField), offset: offset, length: length, segment: segment.clone()}
+	end 'of'
+
+	// what is the record as two caches are compared: not where its contents are, which the order of the writes decides.
+	public function what() returns String
+		return "{self.identity} {self.kind} {self.key} {self.digest}"
+	end 'what'
+end 'CacheRecord'
+
+public typealias CacheRecordArray = Array with CacheRecord
+
+function fieldAt(fields StringArray, at Count) returns String
+	return (try fields.get(at) otherwise panic("a line held to its fields has field {at}")).clone()
+end 'fieldAt'
+
+// cacheRecords are the records of the build cache whose root CacheRootVariable names as root, as `maxon cache records` lists them.
+public function cacheRecords(root FilePath, what String) returns CacheRecordArray throws TestFailure
+	var variables = EnvMap.create()
+	variables.upsert(CacheRootVariable, value: "{root.path}")
+	let command = "`maxon {CacheCommandWord} {RecordsVerb}` of {what}"
+	let ran = spawnCompiler([CacheCommandWord, RecordsVerb], staged: noCheckoutDirectory(), what: command, environment: Environment.inheritUpdating(variables))
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{command} exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	var records = CacheRecordArray.create(0)
+	for line in outputLines(ran.stdout) 'lines'
+		if line.isEmpty() then continue 'lines'
+		records.push(try recordOf(line, command: command))
+	end 'lines'
+	return records
+end 'cacheRecords'
+
+function recordOf(line String, command String) returns CacheRecord throws TestFailure
+	let fields = line.split(RecordFieldSeparator)
+	try Expect.isTrue(fields.count() > RecordLeadingFields, message: "{command} wrote a line of {fields.count()} fields: {line}")
+	var segmentWords = StringArray.create(0)
+	for at in RecordLeadingFields upto fields.count() 'segment'
+		segmentWords.push(fieldAt(fields, at: at))
+	end 'segment'
+	let segment = try FilePath.from(joined(segmentWords, separator: RecordFieldSeparator)) otherwise panic("{command} named a segment that is no path: {line}")
+	return CacheRecord.of(fields, offset: try countField(fields, at: OffsetField, line: line, command: command), length: try countField(fields, at: LengthField, line: line, command: command), segment: segment)
+end 'recordOf'
+
+function countField(fields StringArray, at Count, line String, command String) returns Count throws TestFailure
+	return try Count.fromString(fieldAt(fields, at: at)) otherwise 'unread'
+		try Expect.fail("{command} wrote a line whose field {at} is no whole number: {line}")
+		return 0
+	end 'unread'
+end 'countField'
+
+// recordsOfKind are those of records of kind.
+public function recordsOfKind(records CacheRecordArray, kind String) returns CacheRecordArray
+	var found = CacheRecordArray.create(0)
+	for record in records 'records'
+		if record.kind == kind then found.push(record.clone())
+	end 'records'
+	return found
+end 'recordsOfKind'
+
+// recordWhats are what records are (CacheRecord.what), sorted, each once: a compile done again puts a record anew under its key.
+public function recordWhats(records CacheRecordArray) returns StringArray
+	var whats = StringArray.create(0)
+	for record in records 'records'
+		let what = record.what()
+		if not whats.contains(what) then whats.push(what)
+	end 'records'
+	whats.sort()
+	return whats
+end 'recordWhats'
+
+// changeRecordContents changes the last byte of record's contents in its segment, which the digest of its contents covers.
+public function changeRecordContents(record CacheRecord)
+	let last = try record.offset + record.length - 1 otherwise panic("the gate could not run — the record {record.what()} has no contents to change")
+	var bytes = fileBytes(record.segment)
+	let held = try bytes.get(last) otherwise panic("the gate could not run — the segment {record.segment.path} ends before the record {record.what()}")
+	try bytes.set(last, value: (held xor 1) as Byte) otherwise panic("a byte read is in the segment")
+	try File.writeBinary(record.segment, content: bytes) otherwise panic("the gate could not run — could not write {record.segment.path}")
+end 'changeRecordContents'
