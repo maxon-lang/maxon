@@ -1028,6 +1028,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-17 | f6e0c22c | On Windows a run waits for its tree on each member's handle, not on the job's count | 279490 | 2937 | 2896 | 2884 | 12438828 | 1155.6 | — | joyces-macbook-pro.local arm64-macos |  | 1573 | 84831 | 3.1 | 1.4 | 0.6 |
 | 2026-12-17 | bbb60656 | No drain of the program's end is decided while a green thread holds the exit claim | 279490 | 3139 | 3093 | 3121 | 12438828 | 1154.8 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1625 | 84854 | 2.5 | 3.7 | 1.0 |
 | 2026-12-17 | 3a8d59ca | On Windows a tree's members are held through its job's completion port, so none escapes a wait or an end | 279490 | 3199 | 3177 | 3170 | 12438828 | 1168.2 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1591 | 85101 | 4.7 | 768.4 | 1.2 |
+| 2026-12-17 | 710d30ab | An end gives back unnamed an anchor whose exit begins between its stop and the read of its arguments | 279490 | 3275 | 3361 | 3162 | 12439212 | 1161.8 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1621 | 85123 | 5.4 | 8.4 | 1.0 |
 
 ## Growth with the size of a program
 
@@ -1213,6 +1214,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-17 | f6e0c22c | joyces-macbook-pro.local arm64-macos | 6 | 65418191 | 10409.1 | 5392 | 1127.8 | 1.999 | 2.18 | 1.90 | — | 168700637 | 2.015 |
 | 2026-12-17 | bbb60656 | joyces-macbook-pro.local arm64-macos | 6 | 65431752 | 10415.2 | 5640 | 1140.9 | 1.999 | 2.23 | 1.93 | — | 168706661 | 2.015 |
 | 2026-12-17 | 3a8d59ca | joyces-macbook-pro.local arm64-macos | 6 | 65421484 | 10409.9 | 5665 | 1137.6 | 1.999 | 2.24 | 1.92 | — | 168700637 | 2.015 |
+| 2026-12-17 | 710d30ab | joyces-macbook-pro.local arm64-macos | 6 | 65435824 | 10416.2 | 5647 | 1134.7 | 1.999 | 2.21 | 1.91 | — | 168706661 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
