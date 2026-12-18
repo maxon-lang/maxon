@@ -113,7 +113,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   `tools/scripts/targets/targets.tsv` (docs/RELEASING.md, "Targets are rows of `tools/scripts/targets/targets.tsv`"): no workflow spells a target or a runner. Each row with the role `gate` runs
   `./tools/gate.sh check` from its own seed as `--part=main` and as one job for each item of its `gate-parts` cell (`--part=fuzz`, `--part=cross`, `--part=run` or `--part=fuzz+cross`: a run of several parts joins them with `+`), at once, each with `--cap-minutes=<n>`, the one cap that every gate job has.
   The row with `host-only-gate`, on GitHub's Windows runner, which has no WSL distribution or Mac, runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`). The row with `cross-built-compiler` has no seed: on every push its lanes
-  (`./tools/gate.sh suites <compiler>`) run natively on GitHub's arm64 Linux runner, on a compiler another job cross-built.
+  (`./tools/gate.sh suites <compiler> --part=<part>`, as `main` and one job for each item of its `gate-parts` cell, at once) run natively on GitHub's arm64 Linux runner, on a compiler another job cross-built.
 - **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): the focused gate on the branch, then
   a rebase and, when main gained more than rows of the self compile times, the focused gate again on the rebased tip, then a
   fast-forward push: origin refuses it when main moved (that refusal is what makes agents on several machines land one at a

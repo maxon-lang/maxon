@@ -2,27 +2,16 @@
 # with no seed), kept as the artifact cross-built-compiler: the seed of the services runner builds the compiler of this commit (what
 # `gate check` does first), and that compiler builds itself for the lane's target. The job that takes it finds runtime/ and stdlib/
 # in its own checkout, as the compiler finds them by walking up from its executable. ci.yml and nightly-fuzz.yml call it, so both
-# build it one way, and ci.yml reads the lane's target and runner from its outputs; it has no run of its own, so no job `verdict`
-# and no place in ci-rerun.yml.
+# build it one way; it has no run of its own, so no job `verdict` and no place in ci-rerun.yml.
 name: cross-built-compiler
 
 on:
   workflow_call:
-    outputs:
-      target:
-        description: The target of the lane that runs the cross-built compiler
-        value: ${{ jobs.build.outputs.target }}
-      runner:
-        description: The runner of that lane
-        value: ${{ jobs.build.outputs.runner }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    outputs:
-      target: ${{ steps.lane.outputs.target }}
-      runner: ${{ steps.lane.outputs.runner }}
     env:
       # fetch-seed.sh downloads the pinned seed-* pre-release with gh.
       GH_TOKEN: ${{ github.token }}
@@ -32,13 +21,11 @@ jobs:
         id: lane
         run: |
           target="$(./tools/scripts/targets/matrix.sh list target native roles=cross-built-compiler)"
-          runner="$(./tools/scripts/targets/matrix.sh list runner native roles=cross-built-compiler)"
           if [ "$(printf '%s\n' "$target" | wc -l)" -ne 1 ]; then
             echo "tools/scripts/targets/targets.tsv must give the role cross-built-compiler to exactly one native target, but it gives it to: $target" >&2
             exit 1
           fi
           echo "target=$target" >> "$GITHUB_OUTPUT"
-          echo "runner=$runner" >> "$GITHUB_OUTPUT"
       - name: Build the compiler through C1
         run: ./tools/gate.sh build
       - name: Cross-build the compiler

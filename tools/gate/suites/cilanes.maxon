@@ -1,6 +1,7 @@
 // The jobs of CI's gate (ci.yml, docs/COMPILER.md "Continuous integration"), as the rows of targets.tsv make them: each row with the
 // role gate runs `gate check` as the part main and as one job for each item of its gate-parts cell, --host-only when the row has the
-// role host-only-gate too, and each row with the role cross-built-compiler runs `gate suites` on a compiler another job cross-built.
+// role host-only-gate too, and each row with the role cross-built-compiler runs `gate suites` on a compiler another job cross-built,
+// as the part main and as one job for each item of its gate-parts cell.
 
 let gateSelector = "roles=gate"
 
@@ -13,15 +14,18 @@ let noJobs = "-"
 
 let jobSeparator = ","
 
-// CILane is a row of targets.tsv with the role gate.
+// CILane is a row of targets.tsv that runs a gate: the role gate, which runs `gate check`, or the role cross-built-compiler, which
+// runs `gate suites` alone.
 type CILane
 	export var target as String
 	// gateParts is the row's cell of gate-parts: the parts of its jobs but main, a comma between two jobs.
 	export var gateParts as String
 	export var hostOnly as bool
+	// checks is whether the lane's jobs run `gate check`, with the steps before the suites and the proof of reproduction.
+	export var checks as bool
 
-	static function make(target String, gateParts String, hostOnly bool) returns CILane
-		return CILane{target: target.clone(), gateParts: gateParts.clone(), hostOnly: hostOnly}
+	static function make(target String, gateParts String, hostOnly bool, checks bool) returns CILane
+		return CILane{target: target.clone(), gateParts: gateParts.clone(), hostOnly: hostOnly, checks: checks}
 	end 'make'
 
 	// jobs are the --part= values of the lane's jobs: main, then those of its cell of gate-parts.
@@ -35,19 +39,26 @@ end 'CILane'
 
 typealias CILanes = Array with CILane
 
-// ciLanes are the rows of the targets.tsv of the repository at root with the role gate, in the table's order.
+// ciLanes are the rows of the targets.tsv of the repository at root with the role gate, then those with the role
+// cross-built-compiler, each in the table's order.
 function ciLanes(root String) returns CILanes throws sys.Failure
 	let bash = try hosts.bashProgram(root)
-	let targets = try hosts.tableColumn(root, bash: bash, column: hosts.targetColumn, selectors: words(gateSelector))
-	let cells = try hosts.tableColumn(root, bash: bash, column: gatePartsColumn, selectors: words(gateSelector))
 	let hostOnly = try hosts.tableColumn(root, bash: bash, column: hosts.targetColumn, selectors: words(hostOnlySelector))
-	if cells.count() != targets.count() then throw sys.fail("{targets.count()} rows of targets.tsv have the role gate, and {cells.count()} cells of {gatePartsColumn}")
 	var lanes = CILanes.create(0)
-	for (i, target) in targets.enumerated() 'rows'
-		lanes.push(CILane.make(target, gateParts: try cells.get(i) otherwise panic("gate: as many cells as targets"), hostOnly: hostOnly.contains(target)))
-	end 'rows'
+	try pushLanes(lanes, root: root, bash: bash, selector: gateSelector, hostOnly: hostOnly, checks: true)
+	try pushLanes(lanes, root: root, bash: bash, selector: hosts.crossBuiltSelector, hostOnly: hostOnly, checks: false)
 	return lanes
 end 'ciLanes'
+
+// pushLanes adds the lane of each row of the table that the selector picks, in the table's order.
+function pushLanes(mutates lanes CILanes, root String, bash String, selector String, hostOnly StringArray, checks bool) throws sys.Failure
+	let targets = try hosts.tableColumn(root, bash: bash, column: hosts.targetColumn, selectors: words(selector))
+	let cells = try hosts.tableColumn(root, bash: bash, column: gatePartsColumn, selectors: words(selector))
+	if cells.count() != targets.count() then throw sys.fail("{targets.count()} rows of targets.tsv have {selector}, and {cells.count()} cells of {gatePartsColumn}")
+	for (i, target) in targets.enumerated() 'rows'
+		lanes.push(CILane.make(target, gateParts: try cells.get(i) otherwise panic("gate: as many cells as targets"), hostOnly: hostOnly.contains(target), checks: checks))
+	end 'rows'
+end 'pushLanes'
 
 // CIJob is a job of CI's gate as the host the gate makes of it, and whether it is `gate check`, whose steps before the suites and
 // proof of reproduction it runs, or `gate suites` alone.
@@ -62,17 +73,14 @@ end 'CIJob'
 
 export typealias CIJobs = Array with CIJob
 
-// ciJobs are every job of CI's gate: those of each lane, then those of the targets with a cross-built compiler.
+// ciJobs are every job of CI's gate: those of each lane that runs `gate check`, then those of the targets with a cross-built compiler.
 export function ciJobs(root String, table hosts.Targets) returns CIJobs throws sys.Failure
 	var jobs = CIJobs.create(0)
 	for lane in try ciLanes(root) 'lanes'
 		for part in lane.jobs() 'parts'
 			let checked = try checkedPart(part)
-			jobs.push(CIJob.make(Host.of(lane.target, table: table, hostOnly: lane.hostOnly, part: checked), checks: true))
+			jobs.push(CIJob.make(Host.of(lane.target, table: table, hostOnly: lane.hostOnly, part: checked), checks: lane.checks))
 		end 'parts'
 	end 'lanes'
-	for t in table.crossBuilt 'crossBuilt'
-		jobs.push(CIJob.make(Host.of(t, table: table, hostOnly: false, part: Option.none), checks: false))
-	end 'crossBuilt'
 	return jobs
 end 'ciJobs'

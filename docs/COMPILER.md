@@ -175,13 +175,14 @@ branch a newer push replaces the older run.
 `runs-on:` followed by the runner of the row with the role `services`, the one runner a workflow may spell, since no job can read the table before a runner takes it. The repository-fact test
 `targets-table-no-workflow-or-installer-spells-a-target-or-runner` in `tests/servers/cli` holds the workflows to that, and holds every role a workflow names to a row that has it and every role a row has to a reader.
 The job `lanes` (on the services runner) reads the table through `tools/scripts/targets/matrix.sh` and emits two matrices of the rows with the role `gate`:
-`matrix.sh json --columns target,runner,roles --with part=main native roles=gate`, one entry for each lane, and the same with `--each part=gate-parts` in place of `--with part=main`, one entry for each item of a lane's `gate-parts` cell.
+`matrix.sh json --columns target,runner,roles --with part=main native roles=gate`, one entry for each lane, and the same with `--each part=gate-parts` in place of `--with part=main`, one entry for each item of a lane's `gate-parts` cell;
+and a third, for the row with the role `cross-built-compiler`, of both of those joined in one list (`crossbuilt`).
 A job that is no target's lane (`lanes`, `scripts`, `cross-built-compiler`, `verdict`) runs on the services runner, and a job that is one has `runs-on: ${{ matrix.runner }}`; a step that depends on a role tests it with
 `contains(format(',{0},', matrix.roles), ',<role>,')`, never by a runner's name. A lane's name in a run is its job's key followed by the matrix's values in parentheses.
 `tools/gate` reads the same table through `matrix.sh`, which it runs once for each gate process (`hosts.bashProgram()`): the list of targets, and which target has no seed and runs a cross-built compiler, the row with the role `cross-built-compiler`.
 
-The gate of each `gate` row is split in jobs that run at once, each a part of the gate (`--part=` of `gate check`, `partFlag` in `tools/gate/suites`). A command that runs several parts
-joins them with `+`, as `--part=fuzz+cross`, and a comma is refused. The parts together are the whole gate, each lane in exactly one, and a test of `tools/gate/suites` holds that, for every row with the role `gate`, `main` and the items of its `gate-parts` cell cover every part once.
+The gate of each `gate` row is split in jobs that run at once, each a part of the gate (`--part=` of `gate check` and of `gate suites`, `partFlag` in `tools/gate/suites`). A command that runs several parts
+joins them with `+`, as `--part=fuzz+cross`, and a comma is refused. The parts together are the whole gate, each lane in exactly one, and a test of `tools/gate/suites` holds that, for every row with the role `gate` or `cross-built-compiler`, `main` and the items of its `gate-parts` cell cover every part once.
 The parts, and the lanes of the suites that each holds (`lanePart` in `tools/gate/suites` is the one table that places every lane; a lane it does not name is a panic, never `main` by default, so a lane that is added is placed on purpose):
 
 | part | lanes | what they run |
@@ -194,12 +195,13 @@ The parts, and the lanes of the suites that each holds (`lanePart` in `tools/gat
 The job `gate-main` runs `gate check --part=main` on each lane (`./tools/gate.sh`, or `.\tools\gate.ps1` on Windows). The job `gate-parts` runs `gate check --part=<item>` for each item of each lane's `gate-parts` cell, one job each:
 `x64-linux` (`fuzz,cross,run`) has three, `fuzz`, `cross` and `run`; `arm64-macos` and `x64-windows` (`fuzz+cross,run`) have two, one that runs `fuzz` and `cross` and one that runs `run`. A part other than `main` leaves out the steps before the suites (the generators and the library's
 regeneration), names each step it leaves out, and builds the compiler through C1. In `run` the behaviours begin when the other lanes of the part have ended, as in the whole gate.
+The row with no seed, `arm64-linux` (`fuzz+cross,run`), has the same cell as `arm64-macos` and its jobs `cross-built-lanes` run `gate suites --part=<item>` and `--part=main` on the compiler that another job cross-built, which has no step before the suites and no build (below): its `main` holds `checks`, `servers` and `debug-info`, its `fuzz+cross` the `fuzz` lane and `library`, and its `run` `specs`, `native` and `native-behaviours`.
 
-**One cap for every gate job.** The job `lanes` writes the cap once (`cap=` in its step) into both matrices as `matrix.cap`; each gate job's `timeout-minutes` is `${{ fromJSON(matrix.cap) }}` and its `gate check` gets `--cap-minutes=${{ matrix.cap }}`. The cap is 40 minutes.
+**One cap for every gate job.** The job `lanes` writes the cap once (`cap=` in its step) into every matrix as `matrix.cap`; each gate job's `timeout-minutes` is `${{ fromJSON(matrix.cap) }}` and its `gate check` or `gate suites` gets `--cap-minutes=${{ matrix.cap }}`. The cap is 40 minutes.
 A run that is given `--cap-minutes=<n>` (a positive whole number, or it is refused) prints, after the table's "lanes and phases", one line: the part's wall time against its job's cap and its budget, three quarters of the cap. A run without the flag prints no such line.
 When the wall time passes the budget the run adds `::warning title=gate budget::`, which GitHub shows on the run, naming the part, its wall time and cap, its lanes by wall time, and the fix: give the longest lane a part of its own, by `lanePart`, `allParts` and the `gate-parts` cells of `targets.tsv`.
 It is a warning and no failure, since a wall time belongs to the runner as much as to the change. The escalation, in order: move a lane to a part of its own; when one lane alone passes half the budget, run it in shards by index; run the lanes of a job at once only where the measured bounds of its lanes sum to at most three quarters of the job's wall time.
-The wall time of a part on CI, as the gate prints it, is about: `main` 14 minutes on `x64-linux`, 16 on `x64-windows` and 20 on `arm64-macos`; `run` 12, 19 and 24; `fuzz+cross` 16 on `x64-windows` and 19 on `arm64-macos`; and on `x64-linux` `fuzz` 3 and `cross` 10. A job takes about a minute more for its checkout and its build of the compiler.
+The wall time of a part on CI, as the gate prints it, is about: `main` 14 minutes on `x64-linux`, 16 on `x64-windows` and 20 on `arm64-macos`; `run` 12, 19 and 24; `fuzz+cross` 16 on `x64-windows` and 19 on `arm64-macos`; and on `x64-linux` `fuzz` 3 and `cross` 10; on `arm64-linux`, `main` 10, `fuzz+cross` 5 and `run` 14. A job takes about a minute more for its checkout and its build of the compiler.
 
 A row with the role `host-only-gate` (`x64-windows`) makes its gate jobs pass `--host-only`, since its runner has no WSL distribution or Mac: the gate then runs the lanes of x64 Windows alone. `--host-only` is a flag of the gate, not a second list of steps: the lanes of the other
 targets' executables (`x64-linux`'s corpus and behaviours under WSL, `arm64-macos`'s on the Mac) are left out, and the run
@@ -231,9 +233,9 @@ its platform: each lane with the role `gate` holds its own seed to it (`x64-linu
 the lane with no seed has none to hold.
 
 **The lane with no seed.** The row with the role `cross-built-compiler` (`arm64-linux`) has no seed. The job `cross-built-compiler`, the workflow `.github/workflows/cross-built-compiler.yml` (which `nightly-fuzz.yml` calls too), runs on the
-services runner, builds the compiler through C1 (`./tools/gate.sh build`), has it build itself for that row's target, and keeps that executable as the artifact `cross-built-compiler`, with that row's `target` and `runner` as the workflow's outputs (`matrix.sh list target native roles=cross-built-compiler` and `list runner`, which must name exactly one);
-it does not wait for the gate, since the workflow fails if the gate does. The job `cross-built-lanes` (on the `runner` output, GitHub's native arm64 Linux runner) starts when it has ended, and runs that compiler natively, downloaded as `bin/maxon`, with
-`./tools/gate.sh suites bin/maxon`, which builds `tools/gate/` with that compiler: arm64 Linux has no seed, so `gate check`, `build`, `compiler` and every other command but `suites` refuse there,
+services runner, builds the compiler through C1 (`./tools/gate.sh build`), has it build itself for that row's target, and keeps that executable as the artifact `cross-built-compiler` (`matrix.sh list target native roles=cross-built-compiler` must name exactly one target);
+it does not wait for the gate, since the workflow fails if the gate does. The job `cross-built-lanes` (one for each part of the row, on the row's runner, GitHub's native arm64 Linux runner) starts when it has ended, and runs that compiler natively, downloaded as `bin/maxon`, with
+`./tools/gate.sh suites bin/maxon --part=<part> --cap-minutes=<n>`, which builds `tools/gate/` with that compiler: arm64 Linux has no seed, so `gate check`, `build`, `compiler` and every other command but `suites` refuse there,
 and `suites` runs the lanes in `crossBuiltLanes` (`checks`, `fuzz`, `library` (the steps `stdlib compiles for <target>`: `check stdlib --tests --codegen` for every target), `debug-info`, `specs`, `native` and `native-behaviours`: the compiler's own suites and fuzz, the debug info, every spec test
 (`spec-test specs --require-passed`, held to the unscoped rows of `specs/passed.txt`, as a host that does not record is; see "Tests"), and the corpus and the
 behaviours reruns for `arm64-linux` with `--verify-ir`), each step the same as on every other host, and the `debug-info` lane, the one that runs the fault line of an `arm64-linux` program.
@@ -472,7 +474,7 @@ its name (always, by path, on a generator change, or none: CI's), and a test hol
 and the full gate's steps of which a case step runs a part: the corpus and the behaviours, the benchmarks, the tests of each tree, the
 spec steps, and the corpus of each other target) to a job of CI's gate as the rows of `tools/scripts/targets/targets.tsv` make them
 (`ciJobs` in `tools/gate/suites/cilanes.maxon`: main and each item of `gate-parts` of every `gate` row, `--host-only` where the row says
-so, and `gate suites` of the `cross-built-compiler` row), so a change of the table cannot leave one to no lane; `site pages` and
+so, and the same of the `cross-built-compiler` row, which runs `gate suites`), so a change of the table cannot leave one to no lane; `site pages` and
 `extension types`, which only the focused gate has, CI runs in the site's workflow and the extension's end-to-end suite. Always, on every
 landing and in every round of one: the compiler through C1, `fmt --check .` (every Maxon file and Markdown document of the checkout
 but the directories a `.maxonignore` leaves out), `rewrite --single-line-if --check maxon-bin runtime stdlib`, the case steps and the

@@ -140,7 +140,7 @@ if [ $# -eq 0 ]; then
 	gate_cap="$(sed -n 's/^ *cap=\([0-9][0-9]*\)[ ]*$/\1/p' .github/workflows/ci.yml)"
 	[ -n "$gate_cap" ] && [ "$(printf '%s\n' "$gate_cap" | wc -l)" -eq 1 ] \
 		|| fail "ci.yml gives the cap of its gate jobs on one line, cap=<minutes>, in the job lanes: $gate_cap"
-	for gate_job in gate-main gate-parts; do
+	for gate_job in gate-main gate-parts cross-built-lanes; do
 		grep -qx "$gate_job"$'\t'"$gate_cap" <<<"$ci_lanes" || fail "the lanes of ci.yml have no '$gate_job' with the cap of $gate_cap minutes that the job lanes gives every gate job: $ci_lanes"
 	done
 	grep -q "^cross-built-compiler / build"$'\t'"[0-9][0-9]*$" <<<"$ci_lanes" \

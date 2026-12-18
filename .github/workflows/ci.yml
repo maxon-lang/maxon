@@ -2,7 +2,8 @@
 # the job `lanes` reads: every row with the role `gate` runs `gate check --part=main` in one job and each item of its `gate-parts` cell
 # in another, at once; a row with `host-only-gate` passes `--host-only` (the runner has no WSL distribution or Mac, and the run names
 # each step it leaves out); the row with `cross-built-compiler` has no seed, and runs natively the lanes of a compiler that another job
-# cross-built (docs/COMPILER.md, "Continuous integration"). Every job's tools/gate.ps1 or tools/gate.sh fetches the seed that
+# cross-built, `gate suites --part=main` in one job and each item of its `gate-parts` cell in another (docs/COMPILER.md,
+# "Continuous integration"). Every job's tools/gate.ps1 or tools/gate.sh fetches the seed that
 # tools/scripts/seed-tag pins from its public URL (tools/scripts/fetch-seed.ps1, tools/scripts/fetch-seed.sh) into .bootstrap/ before
 # it builds anything. The job `fresh-clone` is the one flow a developer follows, with nothing but the release that tools/scripts/release-tag names installed.
 #
@@ -40,6 +41,7 @@ jobs:
     outputs:
       main: ${{ steps.matrix.outputs.main }}
       parts: ${{ steps.matrix.outputs.parts }}
+      crossbuilt: ${{ steps.matrix.outputs.crossbuilt }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,9 +56,13 @@ jobs:
           cap=40
           main="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with part=main --with cap=$cap native roles=gate)"
           parts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts --with cap=$cap native roles=gate)"
+          crossmain="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with part=main --with cap=$cap native roles=cross-built-compiler)"
+          crossparts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts --with cap=$cap native roles=cross-built-compiler)"
+          crossbuilt="$(jq -c -n --argjson main "$crossmain" --argjson parts "$crossparts" '{include: ($main.include + $parts.include)}')"
           {
             echo "main=$main"
             echo "parts=$parts"
+            echo "crossbuilt=$crossbuilt"
           } >> "$GITHUB_OUTPUT"
 
   # The tests of the scripts that run once, whatever the lanes.
@@ -275,10 +281,14 @@ jobs:
   cross-built-compiler:
     uses: ./.github/workflows/cross-built-compiler.yml
 
+  # The lanes of the compiler that job cross-built, one job for each part of the gate that the row's `gate-parts` cell and `main` name.
   cross-built-lanes:
-    needs: cross-built-compiler
-    runs-on: ${{ needs.cross-built-compiler.outputs.runner }}
-    timeout-minutes: 30
+    needs: [lanes, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.lanes.outputs.crossbuilt) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ fromJSON(matrix.cap) }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
@@ -293,8 +303,8 @@ jobs:
       - name: SHA-512 instructions
         run: grep -o -m1 -w sha512 /proc/cpuinfo || echo "no sha512"
       # The compiler's own suites, the library through code generation for every target, the debug info (with the fault line of a program of this lane's target), the spec tests, and the corpus and the behaviours reruns for this lane's target run natively (tools/gate/suites, crossBuiltLanes); no gate lane uses an emulator. The compiler of the suites builds tools/gate/, as this host has no seed.
-      - name: Lanes
-        run: ./tools/gate.sh suites bin/maxon
+      - name: Lanes, the part ${{ matrix.part }}
+        run: ./tools/gate.sh suites bin/maxon --part=${{ matrix.part }} --cap-minutes=${{ matrix.cap }}
 
   # The verdict of this attempt, as every workflow's job `verdict` reports it (tools/scripts/ci-verdict.sh; docs/COMPILER.md,
   # "Continuous integration"), and here also the commit status ci/main-verdict of the run's commit, which every reader of CI's
