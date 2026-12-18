@@ -19,17 +19,19 @@ let FeedSleepMs = 90000
 
 let FeedDeadlineText = "timed out: the program ran past its deadline of 10000 ms and its process tree was ended"
 
-// treeMemberStatements are the statements of a case that name `sleeper` the handle of a process of the tree of the case's run, which the deadline is to
-// end: on Linux and Windows a sleeper the case starts, which the run's reaper or job holds, and on macOS the case's program itself.
-// On macOS a run's tree is the group its child leads: each start leads its own group, and a group that the child's own starts lead
-// is the child's to end, not the run's.
-function treeMemberStatements() returns StringArray
+// treeMemberSource is the source of a case's program that names `sleeper` the handle of a process of the tree of the case's run,
+// which the deadline is to end, and then runs `following`: on Linux and Windows a holder the case starts, which the run's reaper or
+// job holds, and on macOS the case's program itself. On macOS a run's tree is the group its child leads: each start leads its own
+// group, and a group that the child's own starts lead is the child's to end, not the run's.
+function treeMemberSource(following StringArray) returns String
 	#if os(macOS)
-		return ["let sleeper = try Process.open(Process.id()) otherwise return 2"]
+		var statements = ["let sleeper = try Process.open(Process.id()) otherwise return 2"]
+		statements.append(following.clone())
+		return harness.functionSource("main", statements: statements)
 	#else
-		return harness.pipeHoldingSleeperStatements()
+		return harness.pipeHoldingSource(following)
 	#endif
-end 'treeMemberStatements'
+end 'treeMemberSource'
 
 function feedCases(cases StringArray) returns harness.TreeFileArray
 	return [harness.specFile(FeedSpecName, cases: cases)]
@@ -65,11 +67,10 @@ test 'a fed case that never reads its feed is judged by its own outcome'
 end 'a fed case that never reads its feed is judged by its own outcome'
 
 test 'a fed case that leaves a process holding its pipes ends the run at its exit with its output, naming nothing, and the process ends with the case'
-	var statements = harness.pipeHoldingSleeperStatements()
-	statements.append(harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper"))
+	var statements = harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper")
 	statements.append(feedReadingStatements())
 	statements.push("return 0")
-	let holder = harness.specCase("fed.holds-the-pipes", directives: [FeedAnchorDirective], source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone")])
+	let holder = harness.specCase("fed.holds-the-pipes", directives: [FeedAnchorDirective], source: harness.pipeHoldingSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone")])
 	let staged = harness.StagedSpecs.stage(FeedCaseDirName, files: feedCases([holder]))
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
 	try feedSurvivorEndsWithCase(staged, ran: ran)
@@ -95,12 +96,11 @@ test 'a fed case that leaves a process that writes without pause ends the run at
 end 'a fed case that leaves a process that writes without pause ends the run at its exit, naming nothing, and the process ends with the case'
 
 test 'a fed case that sleeps past its deadline without reading its feed is ended with its process tree, and the run says so'
-	var statements = treeMemberStatements()
-	statements.append(harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper"))
+	var statements = harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper")
 	statements.push("print(\"{FeedAnchor}\\n\")")
 	statements.push("sleep({FeedSleepMs})")
 	statements.push("return 0")
-	let sleeping = harness.specCase("fed.sleeps", directives: [FeedAnchorDirective], source: harness.functionSource("main", statements: statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock(FeedAnchor)])
+	let sleeping = harness.specCase("fed.sleeps", directives: [FeedAnchorDirective], source: treeMemberSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock(FeedAnchor)])
 	let staged = harness.StagedSpecs.stage(FeedCaseDirName, files: feedCases([sleeping]))
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
 	let survivor = harness.recordedIdentity(staged, fileName: FeedSurvivorPidFile, ran: ran)

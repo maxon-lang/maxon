@@ -420,18 +420,32 @@ public function heldIdentityRecordedStatements(fileName String, handle String) r
 	return ["let recordedIdentity = {handle}.identity()", "{handle}.close()", identityRecordedStatement(fileName, identity: "recordedIdentity")]
 end 'heldIdentityRecordedStatements'
 
-// The statements of a case that start the sleeper as a child that shares the case's output pipes, hold it as `sleeper`, a handle
-// the case closes, and let go of the child without waiting: a process that holds the case's pipes open after the case has ended.
-public function pipeHoldingSleeperStatements() returns StringArray
-	var statements = ["var arguments = StringArray.create(0)"]
-	for argument in LongSleeperArguments 'eachArgument'
-		statements.push("arguments.push(\"{argument}\")")
-	end 'eachArgument'
-	statements.push("var child = try StreamingSubprocess.spawnTraceable(Executable.name(\"{SleeperName}\"), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1")
+// The argument that makes a case's program a pipe holder, the file the holder writes as it begins to sleep, and how long it
+// sleeps: far beyond any run, so only the end of the process tree does.
+public let PipeHolderArgument = "hold"
+
+public let PipeHolderGateFile = "hold.go"
+
+let PipeHolderLifeMs = 3600000
+
+// pipeHoldingSource is the source of a case's program whose `main` first starts a child, the program itself re-run with
+// PipeHolderArgument, that shares the case's output pipes and holds them open after the case has ended; holds it as `sleeper`, a
+// handle the case closes; lets go of the child without waiting; waits for the child's gate file; and then runs `following`. The
+// child only sleeps, so on every host a write it makes at its start would be the case's to see, and the case's output is the
+// same however the holder is scheduled.
+public function pipeHoldingSource(following StringArray) returns String
+	let gatePath = "try FilePath.from(\"../{PipeHolderGateFile}\") otherwise return 3"
+	let hold = functionSource("hold", statements: ["let gate = {gatePath}", "try File.writeText(gate, content: \"asleep\") otherwise return 2", "sleep({PipeHolderLifeMs})", "return 0"])
+	var statements = ["if CommandLine.args().count() > 1 then return hold()", "let me = try Process.executablePath() otherwise return 2", "let gate = {gatePath}"]
+	statements.push("var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: [\"{PipeHolderArgument}\"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1")
 	statements.push("let sleeper = try child.openProcess() otherwise return 2")
 	statements.push("child.release()")
-	return statements
-end 'pipeHoldingSleeperStatements'
+	statements.push("while not File.exists(gate) 'asleep'")
+	statements.push("\tsleep(1)")
+	statements.push("end 'asleep'")
+	statements.append(following.clone())
+	return sourceText([hold, "", functionSource("main", statements: statements)])
+end 'pipeHoldingSource'
 
 // statementText is the statements of a body, one to a line, each with its indent and its line feed; a statement that opens a
 // block carries the tabs of the lines it holds.
