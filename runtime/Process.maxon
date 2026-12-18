@@ -205,7 +205,7 @@ function descendantsAtStart()
 	let scheduler = schedulerOf(__Raw.threadContext())
 	let tracking = decideTracking()
 	#if os(Windows)
-		if not programJobMade() then runtimeFatal("the host refused the job that ends this program's children with it")
+		if not programJobMade() then runtimeFatal(programJobRefused)
 	#endif
 	__Raw.storeRelease(scheduler, offset: schedDescendantsOffset, value: tracking)
 end 'descendantsAtStart'
@@ -342,6 +342,8 @@ function endHold(greenThread bool, hold Count)
 	_ = holdAt(scheduler, hold: hold, mark: testEndHeld, bits: testEndHeld, value: 0, blocking: greenThread)
 end 'endHold'
 
+let trackingRefused = "descendant tracking is unavailable: the host refused to keep this process's descendants findable"
+
 // decideTracking arms the tracking where the program tracks always or a token asks for it, and gives its record, or trackOff.
 function decideTracking() returns Count
 	var tokenLength = 0 as Count
@@ -353,9 +355,7 @@ function decideTracking() returns Count
 		__Raw.storeWord(record, offset: trackTokenLengthOffset, value: tokenLength)
 		__Raw.storeWord(record, offset: trackGateOffset, value: __Raw.codeAddress("descendantsGate"))
 	end 'armed'
-	if not hostTrack(record) 'refused'
-		runtimeFatal("descendant tracking is unavailable: the host refused to keep this process's descendants findable")
-	end 'refused'
+	if not hostTrack(record) then runtimeFatal(trackingRefused)
 	hostSeal(record, armed: token != 0)
 	return record
 end 'decideTracking'
@@ -4708,27 +4708,68 @@ end 'writeFramedLines'
 
 	let imagePathUnits = 2048 as Count
 
-	// hostTrack puts this process in the nested jobs that a run's child is put in (jobsNested), whose outer one nothing this process
+	// hostTrack puts this process in the nested jobs that a run's child is put in (jobsMade), whose outer one nothing this process
 	// starts can leave, a detached child included; the record keeps the outer job's tree (treeMade), of which this process is a member.
 	function hostTrack(tracking Count) returns bool
-		let tree = jobsNested(thisProcessHandle, outerFlags: noJobLimits, holdsSelf: true)
+		var inner = 0 as Count
+		let tree = jobsMade(noJobLimits, innerAddress: __Raw.addressOf(inner), holdsSelf: true)
 		if tree == 0 then return false
+		ownJoinAnswered(jobsJoined(thisProcessHandle, outer: treeJob(tree), inner: inner), refusal: trackingRefused)
 		__Raw.storeWord(tracking, offset: trackHostOffset, value: tree)
 		return true
 	end 'hostTrack'
 
+	let programJobRefused = "the host refused the job that ends this program's children with it"
+
+	// ownJoinAnswered takes the system's answer to a join of this process to a job as it starts, where a refusal ends it with the
+	// fatal error of a reason that names the statuses. A process that another one ends in the middle of its start, a survivor that
+	// the end of its run's tree reaches, comes to beingEnded: no refusal, so it writes nothing to the standard error it inherited,
+	// which the kill would otherwise race, and waits for its end. Go makes no job (programJobMade), and so meets no such answer.
+	function ownJoinAnswered(status Count, refusal String)
+		var queried = statusSuccess
+		match jobJoinOf(status, process: thisProcessHandle, queriedAddress: __Raw.addressOf(queried)) 'answer'
+			joined then return
+			beingEnded then awaitOwnEnd()
+			refused then runtimeFatalNaming(refusal, name: joinRefusalNamed(status, queried: queried))
+		end 'answer'
+	end 'ownJoinAnswered'
+
+	// awaitOwnEnd waits for the end of this process that another process has begun, on the process's own handle, which is signalled
+	// only once every thread of it has ended, this one included.
+	function awaitOwnEnd()
+		_ = __Raw.callImport2("WaitForSingleObject", arg1: thisProcessHandle, arg2: waitForever)
+		panic("the wait for this process's own end returned")
+	end 'awaitOwnEnd'
+
+	let joinRefusalStart = " (NtAssignProcessToJobObject answered "
+
+	let queryRefusalStart = "; NtQueryInformationProcess answered "
+
+	let joinRefusalEnd = ")"
+
+	// joinRefusalNamed is the text after a reason that names the call that refused a join of a job and the status it answered, in hex,
+	// and the query of the process that jobJoinOf asked and its status where that query was refused too.
+	function joinRefusalNamed(status Count, queried Count) returns String
+		let line = __Raw.frameBuffer(dumpLineBytes)
+		var at = dumpHex(line, at: dumpText(line, at: 0, text: joinRefusalStart), n: status)
+		if not ntSuccess(queried) then at = dumpHex(line, at: dumpText(line, at: at, text: queryRefusalStart), n: queried)
+		return stringOfBytes(line, length: dumpText(line, at: at, text: joinRefusalEnd))
+	end 'joinRefusalNamed'
+
 	// programJobMade puts this process in a job of its own, the program's job, made once as the process starts and after hostTrack, so
-	// that it nests inside the tracking's jobs where they are armed, and says whether the system took it. A child that a start creates
-	// suspended is in it until it joins its own jobs, which nest inside it (attachedResumed), so the program's job ends a child that
-	// this process leaves as it ends, however it ends, in that window: its one handle is this process's, never inheritable and never
-	// closed, and the system closes it at the end. It lets a process of it start one that leaves it, which a detach does. Go's
+	// that it nests inside the tracking's jobs where they are armed, and says whether the system made it (ownJoinAnswered takes the
+	// join's answer). A child that a start creates suspended is in it until it joins its own jobs, which nest inside it
+	// (attachedResumed), so the program's job ends a child that this process leaves as it ends, however it ends, in that window: its
+	// one handle is this process's, never inheritable and never closed, and the system closes it at the end. It lets a process of it
+	// start one that leaves it, which a detach does. Go's
 	// syscall/exec_windows.go starts a child with PROC_THREAD_ATTRIBUTE_PARENT_PROCESS and PROC_THREAD_ATTRIBUTE_HANDLE_LIST alone and
 	// its os/exec makes no job, which leaves that window open; PROC_THREAD_ATTRIBUTE_JOB_LIST would close it but CreateProcessW refuses
 	// it for a packaged (MSIX) program, so the runtime closes it with this job.
 	function programJobMade() returns bool
 		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
-		if job == 0 then return false
-		return jobLimitsSet(job, flags: jobKillOnClose or jobBreakawayOk) and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: job, arg2: thisProcessHandle)) != 0
+		if job == 0 or not jobLimitsSet(job, flags: jobKillOnClose or jobBreakawayOk) then return false
+		ownJoinAnswered(jobJoinStatus(job, process: thisProcessHandle), refusal: programJobRefused)
+		return true
 	end 'programJobMade'
 
 	// hostHoldsStarts is false: Windows has no orphans to wait for, and its job holds the descendants.
@@ -4795,7 +4836,8 @@ end 'writeFramedLines'
 
 	// What NtQueryInformationProcess(ProcessBasicInformation) answers in its extended form (PROCESS_EXTENDED_BASIC_INFORMATION, x64),
 	// which a record whose first word is its own size asks for: the flags after the basic record, whose IsProcessDeleting bit the
-	// kernel sets as the process's exit begins.
+	// kernel sets as the process's end begins. A kill by another process sets it before TerminateProcess returns, while the process's
+	// threads still run and its handle is unsignalled.
 	let processBasicInformationClass = 0 as Count
 
 	let processExtendedBasicBytes = 64 as Count
@@ -4804,17 +4846,26 @@ end 'writeFramedLines'
 
 	let processDeletingFlag = 4 as Count
 
-	// processExiting is whether the exit of an open process is under way: its last thread has ended and the system tears it down,
-	// which takes a few milliseconds on a loaded machine before its handle is signalled. Such a process ends with no help and refuses
-	// both the name of its image and TerminateProcess (ACCESS_DENIED); a console host whose last client has gone is the usual one.
-	function processExiting(process Count) returns bool
+	// processDeletingAsked asks the extended basic information of a process, writes at an address whether its IsProcessDeleting bit
+	// is set (1) or not (0), and gives the NTSTATUS of the query.
+	function processDeletingAsked(process Count, deletingAddress Count) returns Count
 		let record = allocUncounted(processExtendedBasicBytes)
 		__Raw.storeWord(record, offset: 0, value: processExtendedBasicBytes)
-		let status = __Raw.callHost5(ntdllFunction("NtQueryInformationProcess"), arg1: process, arg2: processBasicInformationClass, arg3: record, arg4: processExtendedBasicBytes, arg5: 0)
-		let flags = __Raw.loadWord32(record, offset: processExtendedFlagsOffset)
+		let status = dword(__Raw.callHost5(ntdllFunction("NtQueryInformationProcess"), arg1: process, arg2: processBasicInformationClass, arg3: record, arg4: processExtendedBasicBytes, arg5: 0))
+		let deleting = (__Raw.loadWord32(record, offset: processExtendedFlagsOffset) and processDeletingFlag) != 0
 		freeUncounted(record)
-		if not ntSuccess(status) then panic("NtQueryInformationProcess refused the basic information of an open process: status {dword(status)}")
-		return (flags and processDeletingFlag) != 0
+		__Raw.storeWord(deletingAddress, offset: 0, value: 1 if deleting else 0)
+		return status
+	end 'processDeletingAsked'
+
+	// processExiting is whether the end of an open process is under way: it ends with no help and never runs again, however long its
+	// threads take to end and its handle to be signalled. Such a process refuses both the name of its image and TerminateProcess
+	// (ACCESS_DENIED); a console host whose last client has gone is the usual one.
+	function processExiting(process Count) returns bool
+		var deleting = 0 as Count
+		let status = processDeletingAsked(process, deletingAddress: __Raw.addressOf(deleting))
+		if not ntSuccess(status) then panic("NtQueryInformationProcess refused the basic information of an open process: status {status}")
+		return deleting != 0
 	end 'processExiting'
 
 	// processOpened opens the process of an id with the access to ask about it and to wait for it, and to end it where ends is set,

@@ -1,0 +1,208 @@
+// A join of a process to a job comes to joined, beingEnded or refused (jobJoinStatus, jobJoinOf). NT answers the join of a process
+// that TerminateProcess has ended STATUS_ACCESS_DENIED, as it answers a job handle without JOB_OBJECT_ASSIGN_PROCESS, so only the
+// process's IsProcessDeleting bit tells them apart, which the kill sets before the process's threads end: the start-up joins
+// (ownJoinAnswered) wait out such an end instead of writing a fatal error. A child created suspended joins a fresh job; the job
+// handle of query access alone is refused, naming the call and its status in hex; and a child that the kill has ended, created
+// suspended so that its thread never ran or running and parked in awaitOwnEnd once it has said so, alone or already in a job of its
+// own, is being ended as the kill returns and once its handle is signalled.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> live: joined
+//> no access: refused (NtAssignProcessToJobObject answered 0xc0000022)
+//> suspended ending: being ended
+//> suspended ended: being ended
+//> running ending: being ended
+//> running ended: being ended
+//> suspended in a job ending: being ended
+//> suspended in a job ended: being ended
+//> running in a job ending: being ended
+//> running in a job ended: being ended
+
+// joinEventVariable names, in a running child's environment, the event that the child signals once it runs.
+let joinEventVariable = "MAXON_TEST_JOIN_EVENT"
+
+function main() returns ExitCode
+	if joinRunningChild() 'child'
+		awaitOwnEnd()
+		return 0
+	end 'child'
+	joinLive()
+	joinNoAccess()
+	joinKilled("suspended", running: false, homed: false)
+	joinKilled("running", running: true, homed: false)
+	joinKilled("suspended in a job", running: false, homed: true)
+	joinKilled("running in a job", running: true, homed: true)
+	return 0
+end 'main'
+
+#if os(Windows)
+	// jobQueryAccess is JOB_OBJECT_QUERY alone, which leaves out JOB_OBJECT_ASSIGN_PROCESS.
+	let jobQueryAccess = 0x4 as Count
+
+	// eventModifyAccess is EVENT_MODIFY_STATE, which SetEvent needs.
+	let eventModifyAccess = 0x2 as Count
+
+	let manualReset = 1 as Count
+
+	let initiallyUnset = 0 as Count
+
+	let noInheritance = 0 as Count
+
+	let noOptions = 0 as Count
+
+	let noCreationFlags = 0 as Count
+
+	let joinKillCode = 1 as Count
+
+	let joinReadyMillis = 30000 as Count
+
+	// joinRunningChild is whether this is a running child, which then signals the event its variable names.
+	function joinRunningChild() returns bool
+		var unset = 0 as Count
+		let name = osEnvironmentVariable(joinEventVariable, errorAddress: __Raw.addressOf(unset))
+		if unset != 0 then return false
+		let wideName = wideOf(name)
+		let event = __Raw.callImport3("OpenEventW", arg1: eventModifyAccess, arg2: noInheritance, arg3: wideName)
+		freeUncounted(wideName)
+		if event == 0 then panic("the running child could not open its event: {win32Error()}")
+		if dword(__Raw.callImport1("SetEvent", arg1: event)) == 0 then panic("the running child could not signal its event: {win32Error()}")
+		closeHandle(event)
+		return true
+	end 'joinRunningChild'
+
+	function joinLive()
+		let child = joinChild(createSuspended)
+		print("live: {joinFreshJobText(child)}\n")
+		joinChildClosed(child)
+	end 'joinLive'
+
+	function joinNoAccess()
+		let child = joinChild(createSuspended)
+		let job = joinFreshJob()
+		var limited = 0 as Count
+		let duplicated = __Raw.callImport7("DuplicateHandle", arg1: thisProcessHandle, arg2: job, arg3: thisProcessHandle, arg4: __Raw.addressOf(limited), arg5: jobQueryAccess, arg6: noInheritance, arg7: noOptions)
+		if dword(duplicated) == 0 then panic("the job's handle of query access alone was not made: {win32Error()}")
+		print("no access: {joinText(limited, child: child)}\n")
+		closeHandle(limited)
+		closeHandle(job)
+		joinChildClosed(child)
+	end 'joinNoAccess'
+
+	// joinKilled starts a child, suspended or running, puts it in a job of its own where homed is set, kills it, and writes what a
+	// join of it to a fresh job comes to as the kill returns and once its handle is signalled.
+	function joinKilled(name String, running bool, homed bool)
+		let child = joinStarted(running)
+		var home = 0 as Count
+		if homed 'homed'
+			home = joinFreshJob()
+			let status = jobJoinStatus(home, process: child)
+			if not ntSuccess(status) then panic("the child did not join its own job: status {status}")
+		end 'homed'
+		joinKill(child)
+		print("{name} ending: {joinFreshJobText(child)}\n")
+		joinEndWait(child)
+		print("{name} ended: {joinFreshJobText(child)}\n")
+		if home != 0 then closeHandle(home)
+		closeHandle(child)
+	end 'joinKilled'
+
+	// joinStarted starts a child created suspended, or one that runs and has said so through a named event.
+	function joinStarted(running bool) returns Count
+		if not running then return joinChild(createSuspended)
+		let name = "Local\\MaxonJoinTest{dword(__Raw.callImport0("GetCurrentProcessId"))}"
+		let wideName = wideOf(name)
+		let event = __Raw.callImport4("CreateEventW", arg1: noSecurity, arg2: manualReset, arg3: initiallyUnset, arg4: wideName)
+		freeUncounted(wideName)
+		if event == 0 then panic("the running child's event was not made: {win32Error()}")
+		if not osSetEnvironmentVariable(joinEventVariable, value: name) then panic("the running child's variable was not set: {win32Error()}")
+		let child = joinChild(noCreationFlags)
+		if not osRemoveEnvironmentVariable(joinEventVariable) then panic("the running child's variable was not removed: {win32Error()}")
+		enterBlocking()
+		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: event, arg2: joinReadyMillis))
+		exitBlocking()
+		closeHandle(event)
+		if waited != 0 then panic("the running child did not say it runs: wait {waited}")
+		return child
+	end 'joinStarted'
+
+	// joinFreshJobText is what a join of a process to a job that no process is in comes to; the job's handle is closed after it, which
+	// a process that joined keeps alive.
+	function joinFreshJobText(process Count) returns String
+		let job = joinFreshJob()
+		let text = joinText(job, child: process)
+		closeHandle(job)
+		return text
+	end 'joinFreshJobText'
+
+	// joinText is what a join comes to, a refusal with the statuses it names.
+	function joinText(job Count, child Count) returns String
+		let status = jobJoinStatus(job, process: child)
+		var queried = statusSuccess
+		return match jobJoinOf(status, process: child, queriedAddress: __Raw.addressOf(queried)) 'text'
+			joined gives "joined"
+			beingEnded gives "being ended"
+			refused gives "refused{joinRefusalNamed(status, queried: queried)}"
+		end 'text'
+	end 'joinText'
+
+	function joinFreshJob() returns Count
+		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		if job == 0 then panic("no job was made: {win32Error()}")
+		return job
+	end 'joinFreshJob'
+
+	function joinKill(child Count)
+		if dword(__Raw.callImport2("TerminateProcess", arg1: child, arg2: joinKillCode)) == 0 then panic("the kill of the child was refused: {win32Error()}")
+	end 'joinKill'
+
+	// joinChildClosed ends a child, waits for its end and closes its handle.
+	function joinChildClosed(child Count)
+		joinKill(child)
+		joinEndWait(child)
+		closeHandle(child)
+	end 'joinChildClosed'
+
+	// joinEndWait waits until a child's handle is signalled, once every thread of it has ended.
+	function joinEndWait(child Count)
+		enterBlocking()
+		_ = __Raw.callImport2("WaitForSingleObject", arg1: child, arg2: waitForever)
+		exitBlocking()
+	end 'joinEndWait'
+
+	// joinChild creates this program again with the creation flags and gives its process handle.
+	function joinChild(creation Count) returns Count
+		var unset = 0 as Count
+		let executable = osExecutablePath(__Raw.addressOf(unset))
+		if unset != 0 then panic("the program's own path is unknown")
+		let command = wideOf("\"{executable}\"")
+		let startup = alloc(startupBytes)
+		zeroRange(startup, from: 0, count: startupBytes as ZeroedBytes)
+		__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
+		let process = alloc(processBytes)
+		zeroRange(process, from: 0, count: processBytes as ZeroedBytes)
+		let started = dword(__Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: noInheritance, arg6: creation, arg7: noEnvironment, arg8: noCurrentDirectory, arg9: startup, arg10: process))
+		let failure = win32Error()
+		freeUncounted(command)
+		free(startup)
+		if started == 0 then panic("the child was not started: {failure}")
+		let child = __Raw.loadWord(process, offset: processHandleOffset)
+		closeHandle(__Raw.loadWord(process, offset: processThreadOffset))
+		free(process)
+		return child
+	end 'joinChild'
+#else
+	function joinRunningChild() returns bool
+		panic("only on Windows")
+	end 'joinRunningChild'
+
+	function joinLive()
+		panic("only on Windows")
+	end 'joinLive'
+
+	function joinNoAccess()
+		panic("only on Windows")
+	end 'joinNoAccess'
+
+	function joinKilled(name String, running bool, homed bool)
+		panic("only on Windows")
+	end 'joinKilled'
+#endif

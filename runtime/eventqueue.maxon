@@ -1374,26 +1374,45 @@ end 'tookBreak'
 		return tree
 	end 'jobsMade'
 
-	// jobsJoined puts a process in the outer job and then in the inner one, where there is one (not 0), and closes the inner one's
-	// handle, as the job lives while a process is in it, and says whether the system took the process in each.
-	function jobsJoined(process Count, outer Count, inner Count) returns bool
-		var joined = dword(__Raw.callImport2("AssignProcessToJobObject", arg1: outer, arg2: process)) != 0
+	// JobJoin is what a join of a process to a job came to (jobJoinOf): the system took the process, it did not and the process's end
+	// is under way, or it refused.
+	enum JobJoin
+		joined
+		beingEnded
+		refused
+	end 'JobJoin'
+
+	// jobJoinStatus puts a process in a job and gives the NTSTATUS the system answered, the one door of every join of a job. It
+	// calls ntdll's NtAssignProcessToJobObject, whose status, which a refusal's fatal error names, is finer than the Win32 error
+	// that kernel32's AssignProcessToJobObject maps it to.
+	function jobJoinStatus(job Count, process Count) returns Count
+		return dword(__Raw.callHost2(ntdllFunction("NtAssignProcessToJobObject"), arg1: job, arg2: process))
+	end 'jobJoinStatus'
+
+	// jobJoinOf is what a join of a process came to, by the status it answered. NT answers the join of a process whose end is under
+	// way STATUS_ACCESS_DENIED, as it answers a refusal of access, so a join it did not take asks the process (processDeletingAsked),
+	// whose IsProcessDeleting bit a kill sets before any of its threads ends; it writes the status of that query at an address, or
+	// STATUS_SUCCESS where it asked none. A query refused leaves the join a refusal.
+	function jobJoinOf(status Count, process Count, queriedAddress Count) returns JobJoin
+		__Raw.storeWord(queriedAddress, offset: 0, value: statusSuccess)
+		if ntSuccess(status) then return JobJoin.joined
+		var deleting = 0 as Count
+		let queried = processDeletingAsked(process, deletingAddress: __Raw.addressOf(deleting))
+		__Raw.storeWord(queriedAddress, offset: 0, value: queried)
+		if ntSuccess(queried) and deleting != 0 then return JobJoin.beingEnded
+		return JobJoin.refused
+	end 'jobJoinOf'
+
+	// jobsJoined puts a process in the outer job and then, where the system took it, in the inner one, where there is one (not 0),
+	// and closes the inner one's handle, as the job lives while a process is in it, and gives the status of the last join it asked.
+	function jobsJoined(process Count, outer Count, inner Count) returns Count
+		var status = jobJoinStatus(outer, process: process)
 		if inner != 0 'inner'
-			joined = joined and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: inner, arg2: process)) != 0
+			if ntSuccess(status) then status = jobJoinStatus(inner, process: process)
 			closeHandle(inner)
 		end 'inner'
-		return joined
+		return status
 	end 'jobsJoined'
-
-	// jobsNested puts a process in the two jobs of jobsMade and gives the outer one's tree, or 0 with what it made closed.
-	function jobsNested(process Count, outerFlags Count, holdsSelf bool) returns Count
-		var inner = 0 as Count
-		let tree = jobsMade(outerFlags, innerAddress: __Raw.addressOf(inner), holdsSelf: holdsSelf)
-		if tree == 0 then return 0
-		if jobsJoined(process, outer: treeJob(tree), inner: inner) then return tree
-		treeClosed(tree)
-		return 0
-	end 'jobsNested'
 
 	// exitWatchNew makes a wait completion packet that ties a process's handle (opened with SYNCHRONIZE) to the port, keyed by an entry
 	// of its own, which the handle's becoming signalled completes; the entry holds the packet. A packet is tied to one object once, so

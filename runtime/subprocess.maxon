@@ -2262,14 +2262,14 @@ end 'osRunCommandLine'
 	// leadOwnTree puts a detached child, still suspended, in a job of its own named for its id (treeJobName), which marks it the
 	// leader of a tree that no walk of another tree by parent reaches (leadsOwnTree), and says whether the system took it. The job
 	// lets a process of it start one outside it and limits nothing else: it never ends a process. It is inside the start's guard
-	// (guardMade) and the outer job of each run whose tree this process is of (jobsNested), whose end ends it. The child is given a handle of the job, as a name lives
+	// (guardMade) and the outer job of each run whose tree this process is of (jobsMade), whose end ends it. The child is given a handle of the job, as a name lives
 	// only while a handle of its object is open, and the child's handles close only when it ends.
 	function leadOwnTree(child Count, pid Count) returns bool
 		let name = treeJobName(pid)
 		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: name)
 		freeUncounted(name)
 		if job == 0 then return false
-		var held = jobLimitsSet(job, flags: jobBreakawayOk) and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: job, arg2: child)) != 0
+		var held = jobLimitsSet(job, flags: jobBreakawayOk) and ntSuccess(jobJoinStatus(job, process: child))
 		var given = 0 as Count
 		if held then held = dword(__Raw.callImport7("DuplicateHandle", arg1: thisProcessHandle, arg2: job, arg3: child, arg4: __Raw.addressOf(given), arg5: 0, arg6: 0, arg7: duplicateSameAccess)) != 0
 		closeHandle(job)
@@ -2409,7 +2409,7 @@ end 'osRunCommandLine'
 	// (abandonChild). The order is binding: the child runs only once it is in its jobs, so every process it starts is born in them,
 	// and once it is watched, so a failure before it runs undoes a start that ran nothing.
 	function attachedResumed(child Count, thread Count, tree Count, inner Count) returns Count
-		if not jobsJoined(child, outer: treeJob(tree), inner: inner) 'unjoined'
+		if not ntSuccess(jobsJoined(child, outer: treeJob(tree), inner: inner)) 'unjoined'
 			treeClosed(tree)
 			return noEntry
 		end 'unjoined'
@@ -2430,7 +2430,7 @@ end 'osRunCommandLine'
 	// child left this program's job as it was created (CREATE_BREAKAWAY_FROM_JOB), so from its creation until it joins the guard it is
 	// in no job that ends it: suspended, having run nothing.
 	function detachResumed(child Count, thread Count, pid Count, guard Count) returns bool
-		let led = jobsJoined(child, outer: guard, inner: 0) and leadOwnTree(child, pid: pid) and dword(__Raw.callImport1("ResumeThread", arg1: thread)) != resumeFailed and jobLimitsSet(guard, flags: jobBreakawayOk)
+		let led = ntSuccess(jobsJoined(child, outer: guard, inner: 0)) and leadOwnTree(child, pid: pid) and dword(__Raw.callImport1("ResumeThread", arg1: thread)) != resumeFailed and jobLimitsSet(guard, flags: jobBreakawayOk)
 		closeHandle(guard)
 		return led
 	end 'detachResumed'
