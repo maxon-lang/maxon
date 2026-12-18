@@ -1743,13 +1743,16 @@ end 'writeFramedLines'
 	let idsFirstCapacity = 16 as Count
 
 	// The bits of schedTestHoldsOffset that a test of the runtime sets to hold an end before each open of a listed child until the test
-	// has ended it (testHoldListedOpen), after the stop of each member it adopts until the test has ended it (testHoldMemberStopped), or on Linux
+	// has ended it (testHoldListedOpen), after the stop of each member it adopts until the test has ended it (testHoldMemberStopped),
+	// between the read of the name of each member whose stop it confirmed and the read of its arguments (testHoldMemberNamed), or on Linux
 	// between the open of a process's directory of threads and its read, as a walk lists its children, until the test has waited for
 	// it (testHoldChildrenOpened), or on Linux before the stat of each child that a children file named (testHoldChildListed), each held
 	// as endHold holds it. The rounds of an end race every process that forks or exits, which a test cannot time otherwise.
 	let testHoldListedOpen = 256 as Count
 
 	let testHoldMemberStopped = 512 as Count
+
+	let testHoldMemberNamed = 17592186044416 as Count
 
 	let testHoldChildrenOpened = 1024 as Count
 
@@ -2054,8 +2057,9 @@ end 'writeFramedLines'
 	// one rule by which a process is stopped, killed and waited for as a member, in the end of a tree and in that of the descendants. A
 	// member the end passes through (passed) is added unstopped, and another run's reaper is added unreported (roleUnreported); a
 	// reaper is known by its arguments once its stop is confirmed, when it can no longer exec, and a process whose exit is under way
-	// when its stop is confirmed (processExiting) is waited for, at most treeEndBoundMs, and given back unnamed: it is left
-	// running by nothing, and its children are its subreaper's by its end, where the next listing finds them.
+	// when its stop is confirmed (processExiting), or by the look after a read that does not know it as a reaper (exitBegun), is waited
+	// for, at most treeEndBoundMs, and given back unnamed: it is left running by nothing, and its children are its subreaper's by its
+	// end, where the next listing finds them. Go has no counterpart: it ends no process tree.
 	function memberAdopted(list Count, member Count, linked bool, passed bool, name Count, nameLength Count, greenThread bool) returns Count
 		if not linked or (not passed and endStop(member) == processSignalNotFound) 'unlinked'
 			memberRelease(member)
@@ -2069,9 +2073,8 @@ end 'writeFramedLines'
 		if not passed 'stopped'
 			endHold(greenThread, hold: testHoldMemberStopped)
 			if confirmStopped(member, greenThread: greenThread) == lookExiting 'exiting'
-				_ = memberEnded(member, deadline: treeEndDeadline(), greenThread: greenThread)
 				freeUncounted(look)
-				memberRelease(member)
+				memberExitAwaited(member, greenThread: greenThread)
 				return list
 			end 'exiting'
 			// The name is read before the check that the member has not ended, so that the id was its own when it was read. The
@@ -2083,14 +2086,17 @@ end 'writeFramedLines'
 				return list
 			end 'ended'
 			shown = fieldAt(look, offset: start)
-			#if os(Linux)
-				if runReaperOf(pid) then role = roleUnreported
-			#endif
-			#if os(macOS)
-				let args = allocUncounted(procArgsBytes)
-				if anchorOf(pid, buffer: args) then role = roleUnreported
-				freeUncounted(args)
-			#endif
+			endHold(greenThread, hold: testHoldMemberNamed)
+			// A read that finds no reaper's arguments is of a live process only where the process has not begun its exit since its stop
+			// was confirmed: macOS reads a process stopped as the stop is posted, one already inside its exit too, whose exit goes on
+			// and takes its arguments with it, so the look follows the read.
+			if runReaperOf(pid) 'reaper'
+				role = roleUnreported
+			end 'reaper' else if exitBegun(member) 'exiting'
+				freeUncounted(look)
+				memberExitAwaited(member, greenThread: greenThread)
+				return list
+			end 'exiting'
 		end 'stopped'
 		let grown = foundPush(list, pid: pid, name: shown, nameLength: shownLength)
 		if not passed then freeUncounted(look)
@@ -2100,6 +2106,20 @@ end 'writeFramedLines'
 		return grown
 	end 'memberAdopted'
 
+	// memberExitAwaited waits for a member whose exit is under way, at most treeEndBoundMs, and gives it back unnamed.
+	function memberExitAwaited(member Count, greenThread bool)
+		_ = memberEnded(member, deadline: treeEndDeadline(), greenThread: greenThread)
+		memberRelease(member)
+	end 'memberExitAwaited'
+
+	// exitBegun is whether the process of a record that an end stopped reads exiting, ended or gone (stopLook).
+	function exitBegun(record Count) returns bool
+		let look = allocUncounted(stopLookBytes)
+		let begun = not lookLive(stopLook(record, look: look))
+		freeUncounted(look)
+		return begun
+	end 'exitBegun'
+
 	// stopConfirmRounds is how many looks an end takes at a process it stopped before it lists the processes again: a process
 	// marked stopped can still be inside a fork, whose child the list would miss.
 	let stopConfirmRounds = 1000 as Count
@@ -2108,7 +2128,9 @@ end 'writeFramedLines'
 	// ended or unreadable, a bounded number of looks, and gives what it read last, lookEnded where the stop found it gone. It sends the
 	// stop again, by the record's identity, at every look that reads it running: macOS can answer a SIGSTOP as delivered and never
 	// apply it (one sent to a shell that is forking was measured so, and a second stop takes at once), and Linux applies one only as
-	// the process returns to user mode. A process whose exit is under way takes no stop and reads exiting at once. What an end reads
+	// the process returns to user mode. A process whose exit is under way takes no stop: Linux reads it exiting at once, and macOS reads
+	// it stopped until the exit is marked (P_LEXIT, which xnu sets after the exit's first steps), so a read of its arguments after this
+	// can find them gone (memberAdopted). What an end reads
 	// of a member after its stop (its arguments, whether it has ended) holds only once this has returned, and on macOS only until an
 	// exec: a stop that meets a process inside its exec is lost, and the process runs on in its new image until its kill, so the name
 	// read here can be the image it is leaving, and what it starts meanwhile is found by the end's next round. A stop is idempotent,
@@ -4459,9 +4481,7 @@ end 'writeFramedLines'
 		if member == noMember then return list
 		var parent = 0 as Count
 		var now = 0 as Count
-		let args = allocUncounted(procArgsBytes)
-		let linked = groupOf(pid, groupAddress: __Raw.addressOf(now)) and now == group and sameUnique(member, parentAddress: __Raw.addressOf(parent)) and parent == mark and anchorOf(pid, buffer: args)
-		freeUncounted(args)
+		let linked = groupOf(pid, groupAddress: __Raw.addressOf(now)) and now == group and sameUnique(member, parentAddress: __Raw.addressOf(parent)) and parent == mark and runReaperOf(pid)
 		return memberAdopted(list, member: member, linked: linked, passed: false, name: name, nameLength: nameLength, greenThread: greenThread)
 	end 'adoptAnchor'
 
@@ -4475,9 +4495,7 @@ end 'writeFramedLines'
 		let member = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		if member == noMember then return list
 		var parentUnique = 0 as Count
-		let args = allocUncounted(procArgsBytes)
-		let linked = sameUnique(member, parentAddress: __Raw.addressOf(parentUnique)) and parentUnique == wordAt(owner, offset: openIdentityOffset) and anchorOf(pid, buffer: args)
-		freeUncounted(args)
+		let linked = sameUnique(member, parentAddress: __Raw.addressOf(parentUnique)) and parentUnique == wordAt(owner, offset: openIdentityOffset) and runReaperOf(pid)
 		let before = foundCount(list)
 		let grown = memberAdopted(list, member: member, linked: linked, passed: true, name: name, nameLength: nameLength, greenThread: greenThread)
 		if foundCount(grown) != before then __Raw.storeWord(foundEntry(grown, index: before), offset: foundRoleOffset, value: roleAwaited)

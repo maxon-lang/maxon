@@ -1,0 +1,123 @@
+// An end of the descendants answers only the processes it ended: a member whose exit begins after its stop was confirmed is given
+// back, not answered as a process the program left running for want of the arguments that would have known it as a run's anchor. macOS
+// reads a process stopped as the stop is posted, one already inside its exit too, which goes on: an anchor that exits once its run's
+// child has ended was so answered as a process left running. This program starts its idle mode attached, whose anchor holds its group.
+// The test holds the end between the read of each adopted member's name and that of its arguments (testHoldMemberNamed). The anchor is
+// adopted first, an own child of this program, before its group is held: at its hold, the one where it reads stopped, the test ends
+// the idle child and then the anchor, as an anchor exits once its group has no other live member, waits until both exits are over and
+// lets the end go. The end answers nothing. The end runs on a green thread of its own while main answers the holds.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> the end was held at the anchor's stop: true
+//> the exits were over before the anchor's arguments were read: true
+//> the end answered nothing: true
+
+let idleArgument = "idle"
+
+let idleNanos = 60000 * nanosPerMilli
+
+let holdLookNanos = 200000 as Count
+
+let settleNanos = 1000000 as Count
+
+let settleLooks = 5000 as Count
+
+let reportRoom = 4096 as Count
+
+// The record that the end's green thread shares with main: what the end answered, whether it has returned, and its report.
+let endAnswerOffset = 0 as Count
+
+let endDoneOffset = 8 as Count
+
+let endReportOffset = 16 as Count
+
+let recordBytes = 24 as Count
+
+function main() returns ExitCode
+	let argument = osCommandLineArg(1)
+	let idle = collectionLength(argument) > 0
+	dropBytes(argument)
+	if idle 'idle'
+		greenSleep(idleNanos)
+		return 0
+	end 'idle'
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let handle = spawnIdle()
+	let child = subprocessGetPid(handle)
+	var anchor = 0 as Count
+	if not groupOf(child, groupAddress: __Raw.addressOf(anchor)) or anchor == child then panic("the idle child is in no group of an anchor")
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldMemberNamed)
+	let record = alloc(recordBytes)
+	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
+	let report = bytesNew()
+	bytesFill(report, count: reportRoom, value: 0)
+	__Raw.storeWord(record, offset: endReportOffset, value: report)
+	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
+	greenSetArgument(ender, index: 0, value: record)
+	greenReady(ender)
+	var held = false
+	var over = false
+	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
+			greenSleep(holdLookNanos)
+			continue 'holds'
+		end 'running'
+		// The member held is the one stopped last: an anchor that reads stopped before its kill is held at its own hold.
+		if not held and stateOf(anchor) == stateStopped 'anchorHeld'
+			held = true
+			_ = signalProcess(child, signal: macosSigkill)
+			let childOver = awaitExitOver(child)
+			_ = signalProcess(anchor, signal: macosSigkill)
+			over = childOver and awaitExitOver(anchor)
+		end 'anchorHeld'
+		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	end 'holds'
+	_ = greenAwait(ender)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	let needed = __Raw.loadWord(record, offset: endAnswerOffset)
+	print("the end was held at the anchor's stop: {held}\n")
+	print("the exits were over before the anchor's arguments were read: {over}\n")
+	print("the end answered nothing: {descendantsEndComplete(needed) and needed == 0}\n")
+	subprocessReleaseHandle(handle)
+	dropBytes(report)
+	free(record)
+	return 0
+end 'main'
+
+function endRunner(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendants(__Raw.loadWord(record, offset: endReportOffset), capacity: reportRoom))
+	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
+	return 0
+end 'endRunner'
+
+// awaitExitOver waits until the process of an id is a zombie or gone, and says whether it came to.
+function awaitExitOver(pid Count) returns bool
+	for _ in 0 upto settleLooks 'looks'
+		let state = stateOf(pid)
+		if state == stateZombie or state == 0 then return true
+		greenSleep(settleNanos)
+	end 'looks'
+	return false
+end 'awaitExitOver'
+
+// spawnIdle starts this program in its idle mode as an attached child, its streams discarded, and gives the run's handle.
+function spawnIdle() returns Count
+	let argv = osExecutablePathBytes()
+	if collectionLength(argv) == 0 then panic("this program's path is unknown")
+	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(nul, offset: 0, value: 0)
+	let tail = "{idleArgument}\0"
+	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
+	let env = bytesNew()
+	let handle = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if handle == noHandle then panic("the idle child did not start")
+	return handle
+end 'spawnIdle'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'
