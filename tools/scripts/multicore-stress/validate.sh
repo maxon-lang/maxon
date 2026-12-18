@@ -45,10 +45,10 @@ rm -f "$WORK"/*torture"$MAXON_EXE_EXT" "$WORK"/*-ds"$MAXON_EXE_EXT" "$WORK"/*.mx
 
 echo "compiler: $MAXON"
 
-build_or_report "$ALLOC" "$WORK/$ALLOC" "$WORK/build.log" || exit 1
-build_or_report "$ALLOC" "$WORK/$ALLOC-ds" "$WORK/build.log" --debugstream || exit 1
-build_or_report "$SERVICE" "$WORK/$SERVICE" "$WORK/build.log" || exit 1
-build_or_report "$FANIN" "$WORK/$FANIN" "$WORK/build.log" || exit 1
+report_program build "$ALLOC" "$WORK/$ALLOC" "$WORK/build.log" || exit 1
+report_program build "$ALLOC" "$WORK/$ALLOC-ds" "$WORK/build.log" --debugstream || exit 1
+report_program build "$SERVICE" "$WORK/$SERVICE" "$WORK/build.log" || exit 1
+report_program build "$FANIN" "$WORK/$FANIN" "$WORK/build.log" || exit 1
 echo "built:    $ALLOC (plain + --debugstream), $SERVICE, $FANIN"
 
 BIN_ALLOC="$WORK/$ALLOC$MAXON_EXE_EXT"

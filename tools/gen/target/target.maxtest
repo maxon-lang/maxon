@@ -21,17 +21,16 @@ let smallHelperRows = "maxon-bin/target/registers_gen.maxon\ttoyLinuxHostArgNumb
 
 // tableProblem is the refusal of a table's text, which a test expects refused.
 function tableProblem(src String) returns String
-	_ = try generate(src, helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
+	let taken = try generate(src, helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	panic("the table was accepted, where a test expects a refusal")
+	panic("the table was accepted, where a test expects a refusal: it generated {taken.count()} files")
 end 'tableProblem'
 
 test 'a small table generates its target model and its declarations'
-	_ = try generate(smallTable(), helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
+	let outs = try generate(smallTable(), helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
 		panic("the small table: {error.text()}")
 	end 'refused'
-	let outs = try generate(smallTable(), helpers: fixture.helpers(smallHelperRows)) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
 	let shape = fixture.outputCode(outs, path: "maxon-bin/target/registers_gen.maxon")
 	if not shape.contains("typealias RegNum = int(0 to 5)\n") then panic("a register's number: {shape}")
 	if not shape.contains("enum ToyRegister\n\ta\n\tb\n\tc\n\tsp\nend 'ToyRegister'\n") then panic("the general registers: {shape}")
@@ -69,9 +68,10 @@ test 'a row the table cannot read is refused at its line'
 	Expect.contains(tableProblem(smallTable().replace("\t-\tinternal\t", with: "\tlinux\tinternal\t")), needle: ":6: an internal convention runs on no system, but names linux: write -", message: "an internal convention of a system")
 	Expect.contains(tableProblem(smallTable().replace("\tlinux\thost\t", with: "\t-\thost\t")), needle: ":8: a host convention runs on a system: name its os", message: "a host convention of no system")
 	Expect.contains(tableProblem(smallTable().replace("\tyes\t16\t", with: "\tyes\tsixteen\t")), needle: ":2: \"sixteen\" is no number", message: "a bad number")
-	_ = try generate(smallTable().replace("\tyes\t16\t", with: "\tyes\t0x10\t"), helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
+	let hex = try generate(smallTable().replace("\tyes\t16\t", with: "\tyes\t0x10\t"), helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
 		panic("a hex number: {error.text()}")
 	end 'refused'
+	if hex.count() == 0 then panic("a hex number makes no file")
 	Expect.contains(tableProblem(smallTable().replace("\tfsWord\tyes\n", with: "\tfsWord\tsure\n")), needle: ":7: \"sure\" is none of its column's words: write yes or no", message: "a choice of neither word")
 	Expect.contains(tableProblem(smallTable().replace("\tgeneral\t", with: "\tspecial\t")), needle: ":3: \"special\" is none of its column's words: write general or vector", message: "a register file of neither word")
 end 'a row the table cannot read is refused at its line'

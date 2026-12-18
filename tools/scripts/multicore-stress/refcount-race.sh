@@ -50,7 +50,7 @@ echo "compiler: $MAXON"
 echo "reps:     $REPS per processor count"
 echo
 
-build_or_report refcount-torture "$WORK/refcount-torture" "$WORK/build.log" || exit 1
+report_program build refcount-torture "$WORK/refcount-torture" "$WORK/build.log" || exit 1
 
 printf '%6s %8s %9s %9s %7s %14s\n' procs exit42 "leak($LEAK_EXIT)" exit139 other aggregate
 printf '%6s %8s %9s %9s %7s %14s\n' ----- ------ -------- ------- ----- ---------

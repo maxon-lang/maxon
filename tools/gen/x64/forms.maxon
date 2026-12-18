@@ -51,17 +51,36 @@ function isImmediate(k Kind) returns bool
 	return k == Kind.imm8 or k == Kind.imm32 or k == Kind.imm32U or k == Kind.imm64
 end 'isImmediate'
 
-// scaleBits is the SIB byte's scale field for a scale: its power of two.
-function scaleBits(given Option with FullRangeInt, line Count) returns Count throws insn.Problem
-	let scale = match given 'given'
+// scaleField is the SIB byte's scale field for a scale: its power of two, none where it is no scale of an index.
+function scaleField(scale FullRangeInt) returns Option with Count
+	if scale == 1 then return Option.some(0 as Count)
+	if scale == 2 then return Option.some(1 as Count)
+	if scale == 4 then return Option.some(2 as Count)
+	if scale == 8 then return Option.some(3 as Count)
+	return Option.none
+end 'scaleField'
+
+// indexScale is the scale of an indexed operand, which every one has.
+function indexScale(given Option with FullRangeInt, line Count) returns FullRangeInt throws insn.Problem
+	return match given 'given'
 		some(s) gives s
 		none throws insn.Problem.at(arch, line: line, what: "an indexed operand has no scale")
 	end 'given'
-	if scale == 1 then return 0
-	if scale == 2 then return 1
-	if scale == 4 then return 2
-	if scale == 8 then return 3
-	throw insn.Problem.at(arch, line: line, what: "{scale} is no scale of an index")
+end 'indexScale'
+
+// checkScale refuses an indexed operand whose scale the SIB byte cannot hold.
+function checkScale(given Option with FullRangeInt, line Count) throws insn.Problem
+	let scale = try indexScale(given, line: line)
+	if not scaleField(scale).isSome() then throw insn.Problem.at(arch, line: line, what: "{scale} is no scale of an index")
+end 'checkScale'
+
+// scaleBits is the SIB byte's scale field for the scale of an indexed operand that checkScale has accepted.
+function scaleBits(given Option with FullRangeInt, line Count) returns Count throws insn.Problem
+	let scale = try indexScale(given, line: line)
+	return match scaleField(scale) 'field'
+		some(bits) gives bits
+		none gives panic("x64: checkScale let {scale} through, which is no scale of an index")
+	end 'field'
 end 'scaleBits'
 
 // paramsOf are the parameters of operands.

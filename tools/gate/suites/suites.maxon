@@ -101,12 +101,6 @@ function crossBuiltOnlyWhy(t String) returns String
 	return "{t}'s executables run only on a host of {t} (CI's cross-built-lanes job, crossBuiltLanes), and never under an emulator"
 end 'crossBuiltOnlyWhy'
 
-// The programs of the repository that the steps build or check.
-
-let serverTestsSource = "tests/servers"
-
-let coverageTestsSource = "tests/coverage"
-
 // allParts are the parts of the gate, in the order CI's jobs list them.
 function allParts() returns StringArray
 	return [partMain, partFuzz, partCross, partRun]
@@ -151,7 +145,7 @@ end 'partOf'
 
 // partRuns is whether a run of the part runs the steps of the lane: none runs every lane, and parts joined by partJoiner
 // run the lanes of each. Every lane it is asked of has a part.
-export function partRuns(part Option with String, lane String, host Host) returns bool
+function partRuns(part Option with String, lane String, host Host) returns bool
 	let laneIn = partOf(lane, host: host)
 	return match part 'part'
 		none gives true
@@ -257,7 +251,7 @@ end 'ownLanes'
 // only such a host runs), the spec tests (held to the rows of specs/passed.txt that are unscoped, as a host that does not record is),
 // and the corpus and the reruns of the programs that schedule behaviours for its target. What is compiled and not run (the lanes builds and cross) is the building host's. No other
 // host runs its target's executables: the gate uses no emulator.
-export function crossBuiltLanes() returns StringArray
+function crossBuiltLanes() returns StringArray
 	return [checksLane, serversLane, fuzzLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
 end 'crossBuiltLanes'
 
@@ -265,20 +259,14 @@ end 'crossBuiltLanes'
 union Work
 	realGit
 	selftest
-	checkRuntime
-	checkStdlib
-	lintStdlib
+	// compilesTree is the step of a row of the table of trees that compiles the tree.
+	compilesTree(tree Tree)
+	// lintsTree is the step of a row of the table of trees that lints the tree.
+	lintsTree(tree Tree)
 	libraryTests
-	checkSelf
 	driverFiles
+	lintsDriverFiles
 	driverTasks
-	converter
-	nightlyFuzz
-	benchRunner
-	generatorsTests
-	gateTests
-	serverTests
-	coverageTests
 	tmpdirUnset
 	unwritableOutput
 	layout
@@ -292,7 +280,6 @@ union Work
 	fuzzConcurrent
 	benchmarksCompile
 	examples
-	scriptPrograms
 	sitePages
 	extensionTypes
 	selfForArm64
@@ -315,22 +302,14 @@ union Work
 			realGit or
 			selftest or
 			libraryTests or
-			generatorsTests or
-			gateTests or
-			serverTests or
-			coverageTests or
 			cache or
 			cacheRerun or
 			selftestOn gives true
-			checkRuntime or
-			checkStdlib or
-			lintStdlib or
-			checkSelf or
+			compilesTree(tree) gives tree.upkeep.runsTests()
+			lintsTree or
 			driverFiles or
+			lintsDriverFiles or
 			driverTasks or
-			converter or
-			nightlyFuzz or
-			benchRunner or
 			tmpdirUnset or
 			unwritableOutput or
 			layout or
@@ -344,7 +323,6 @@ union Work
 			fuzzConcurrent or
 			benchmarksCompile or
 			examples or
-			scriptPrograms or
 			sitePages or
 			extensionTypes or
 			selfForArm64 or
@@ -412,33 +390,15 @@ export type Suite
 		// The tests of the landing that run git are a manual file of tools/gate/land, which the gate's tests leave out for their time.
 		all.push(Step.make(realGitStep, lane: checksLane, work: Work.realGit))
 		all.push(Step.make(selftestStep, lane: checksLane, work: Work.selftest))
-		// Nothing compiles the runtime's source until a program is built, so this is what holds it to the language and to the
-		// signatures the compiler calls, for each target, whose branches of the source differ.
-		all.push(Step.make("runtime", lane: checksLane, work: Work.checkRuntime))
-		// A program compiles only the library modules it names, so this is what holds the whole standard library to the
-		// language, for each target.
-		all.push(Step.make("stdlib", lane: checksLane, work: Work.checkStdlib))
-		// Nothing else lints the library, which a check and a build leave out: only a spec case with an overlay of the library judges
-		// it whole as its lint does, and that holds the lint only on the spec files a change selects.
-		all.push(Step.make(libraryLintStep, lane: checksLane, work: Work.lintStdlib))
+		for tree in trees() 'trees'
+			all.push(Step.make(tree.step, lane: tree.lane, work: Work.compilesTree(tree.clone())))
+			all.push(Step.make(tree.lintStep(), lane: tree.lane, work: Work.lintsTree(tree.clone())))
+		end 'trees'
 		// A module of the library is the package its files of tests are compiled in, so they run module by module.
 		all.push(Step.make(libraryTestsStep, lane: checksLane, work: Work.libraryTests))
-		// The compiler's own source is a program too: a rule that it breaks would otherwise show only when the seed is renewed.
-		all.push(Step.make("self", lane: checksLane, work: Work.checkSelf))
 		all.push(Step.make(driverFilesStep, lane: checksLane, work: Work.driverFiles))
+		all.push(Step.make(lintDriverFilesStep, lane: checksLane, work: Work.lintsDriverFiles))
 		all.push(Step.make(driverTasksStep, lane: checksLane, work: Work.driverTasks))
-		// The converter (tools/convert/) is a program of its own that nothing else builds: this holds it to the language and the library.
-		all.push(Step.make("converter", lane: checksLane, work: Work.converter))
-		// tools/fuzzshards/ is run only by the nightly fuzz workflow, which builds it: this holds it to the language and the library.
-		all.push(Step.make("nightly fuzz runner", lane: checksLane, work: Work.nightlyFuzz))
-		// tools/benchrun/ is run by hand to compare minimaxon with Go (docs/benchmarks.md): this holds it to the language and the library.
-		all.push(Step.make("bench runner", lane: checksLane, work: Work.benchRunner))
-		// The generators written in Maxon (tools/gen/) run in the step "generators"; their tests run here.
-		all.push(Step.make("generators' tests", lane: checksLane, work: Work.generatorsTests))
-		// The gate written in Maxon (tools/gate/) is built when a command of it runs; its tests run here.
-		all.push(Step.make("gate's tests", lane: checksLane, work: Work.gateTests))
-		all.push(Step.make(serverTestsStep, lane: serversLane, work: Work.serverTests))
-		all.push(Step.make("coverage tests", lane: serversLane, work: Work.coverageTests))
 		all.push(Step.make("TMPDIR unset", lane: checksLane, work: Work.tmpdirUnset))
 		all.push(Step.make("unwritable output", lane: checksLane, work: Work.unwritableOutput))
 		all.push(Step.make("layout", lane: checksLane, work: Work.layout))
@@ -462,7 +422,6 @@ export type Suite
 		all.push(Step.make("fuzz concurrent", lane: fuzzLane, work: Work.fuzzConcurrent))
 		all.push(Step.make("benchmarks compile", lane: buildsLane, work: Work.benchmarksCompile))
 		all.push(Step.make(examplesStep, lane: buildsLane, work: Work.examples))
-		all.push(Step.make(scriptProgramsStep, lane: buildsLane, work: Work.scriptPrograms))
 		all.push(Step.make(sitePagesStep, lane: focusedLane, work: Work.sitePages))
 		all.push(Step.make(extensionTypesStep, lane: focusedLane, work: Work.extensionTypes))
 		all.push(Step.make("self compiles for arm64", lane: buildsLane, work: Work.selfForArm64))
@@ -526,21 +485,12 @@ export type Suite
 		match work 'work'
 			realGit then try self.runTestFiles(words(realGitTests))
 			selftest then try self.compile(words("selftest"))
-			checkRuntime then try self.eachCheckedTarget(runtimeUnit().command())
-			checkStdlib then try self.eachCheckedTarget(words("check stdlib"))
-			// The lint checks the library for every target that fix checks, so one run gives every host's verdict.
-			lintStdlib then try self.compile(words("lint stdlib"))
+			compilesTree(tree) then try self.compileTree(tree)
+			lintsTree(tree) then try self.lintTree(tree)
 			libraryTests then try self.testLibrary()
-			checkSelf then try self.compile(words("check maxon-bin --tests --verify-reads"))
 			driverFiles then try checkDriverFiles(self)
+			lintsDriverFiles then try lintDriverFiles(self)
 			driverTasks then try checkDriverTasks(self)
-			converter then try self.compile(words("check {programs.converterSource} --tests"))
-			nightlyFuzz then _ = try programs.program(root, compiler: compiler, source: programs.fuzzShardsSource)
-			benchRunner then _ = try programs.program(root, compiler: compiler, source: programs.benchRunnerSource)
-			generatorsTests then try self.compile(words("test {programs.generatorsSource}"))
-			gateTests then try timedTests(root, compiler: compiler, env: env, args: words("test {programs.gateSource}"))
-			serverTests then try self.compile(words("test {serverTestsSource}"))
-			coverageTests then try self.compile(words("test {coverageTestsSource}"))
 			tmpdirUnset then try self.compilesWithoutTmpdir()
 			unwritableOutput then try self.refusesUnwritableOutput()
 			layout then try self.compile(words("fmt --check ."))
@@ -554,7 +504,6 @@ export type Suite
 			fuzzConcurrent then try self.compile(words("fuzz --concurrent --native --count={concurrentSeeds}"))
 			benchmarksCompile then try self.benchmarksCompile()
 			examples then try compileExamples(self)
-			scriptPrograms then try compileScriptPrograms(self)
 			sitePages then try checkSitePages(root, website: websiteDirectory, node: nodeProgram)
 			extensionTypes then try checkExtensionTypes(root, directory: extensionDirectory, node: nodeProgram)
 			selfForArm64 then try self.selfCompilesForArm64()
@@ -621,6 +570,30 @@ export type Suite
 			try self.compile(args)
 		end 'runs'
 	end 'runTestFiles'
+
+	// compileTree does the work of the tree's own step.
+	function compileTree(tree Tree) throws sys.Failure
+		match tree.upkeep 'upkeep'
+			checked(flags) then try self.compile(tree.command(checkVerb, flags: flags))
+			checkedForEachTarget(flags) then try self.eachCheckedTarget(tree.command(checkVerb, flags: flags))
+			built then _ = try programs.program(root, compiler: compiler, source: tree.root)
+			tested then try self.compile(tree.command(testVerb, flags: StringArray.create(0)))
+			testedAndTimed then try timedTests(root, compiler: compiler, env: env, args: tree.command(testVerb, flags: StringArray.create(0)))
+			scripted then try compileScriptPrograms(self, verb: buildVerb)
+		end 'upkeep'
+	end 'compileTree'
+
+	// lintTree does the work of the step that lints the tree.
+	function lintTree(tree Tree) throws sys.Failure
+		match tree.upkeep 'upkeep'
+			scripted then try compileScriptPrograms(self, verb: lintVerb)
+			checked or
+			checkedForEachTarget or
+			built or
+			tested or
+			testedAndTimed then try self.compile(tree.lintCommand())
+		end 'upkeep'
+	end 'lintTree'
 
 	// eachCheckedTarget runs the compiler's command for each target whose branches of the runtime and the library differ, but those
 	// whose `compiles for` step compiles every unit of the table.
@@ -993,7 +966,7 @@ export function skip(step String, why String)
 end 'skip'
 
 // secondsText is a span as the gate's lines of times write it: seconds with a tenth, seven wide, then ` s`.
-export function secondsText(d sys.Nanos) returns String
+function secondsText(d sys.Nanos) returns String
 	let tenths = sys.roundedTo(d, unit: sys.tenthOfASecond) / sys.tenthOfASecond
 	return "{gapped("{tenths / 10}.{tenths mod 10}", width: secondsWidth)} s"
 end 'secondsText'
@@ -1071,7 +1044,7 @@ function summed(a quiet.CpuReading, b quiet.CpuReading) returns quiet.CpuReading
 end 'summed'
 
 // useText is the processors that the machine's busy time used on average over the wall time, n/a where either is not known.
-export function useText(busy quiet.CpuReading, wall sys.Nanos) returns String
+function useText(busy quiet.CpuReading, wall sys.Nanos) returns String
 	if not busy.isSome() or wall == 0 then return notAvailable
 	return "{(busy.clone().unwrap() as FullRangeFloat) / (wall as FullRangeFloat):.1}"
 end 'useText'
@@ -1083,7 +1056,7 @@ end 'useCell'
 
 // phaseBound is the least that a concurrent run of a phase takes: the larger of its longest lane's wall time and its busy time over the
 // processors, none where the busy time is not known.
-export function phaseBound(longestLane sys.Nanos, busy quiet.CpuReading, processors Count) returns quiet.CpuReading
+function phaseBound(longestLane sys.Nanos, busy quiet.CpuReading, processors Count) returns quiet.CpuReading
 	if not busy.isSome() then return quiet.CpuReading.none
 	let share = busyShare(busy, processors: processors)
 	return quiet.CpuReading.some(longestLane if longestLane >= share else share)

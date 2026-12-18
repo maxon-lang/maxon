@@ -185,6 +185,11 @@ function testRunnerChange() returns Trigger
 	return Trigger.under("maxon-bin/driver/testrun.maxon maxon-bin/driver/unittests.maxon")
 end 'testRunnerChange'
 
+// lintInputsChange is a change to the compiler, its runtime or its library: the lint rules and what a lint judges every tree against.
+function lintInputsChange() returns Trigger
+	return Trigger.under("maxon-bin/ runtime/ stdlib/")
+end 'lintInputsChange'
+
 // Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, when the run has a generator
 // change (Focused.generatorPaths), or never (no rule: CI runs it).
 union Rule
@@ -241,9 +246,14 @@ function namedRule(name String) returns Rule
 	// The build, the chain and the library's tests compile the library for the host alone, and only what they reach of it: a branch
 	// that only another target compiles meets a change of the library, or of the compiler or runtime that compile it, here.
 	if name.startsWith(suites.stdlibCompilesStep) then return Rule.when(Trigger.under("maxon-bin/ runtime/ stdlib/"))
-	// The library's lint judges it against its uses, the tests of the library staged in its modules among them, so a change of either
-	// can leave a declaration of it unused; the library-tier cases (Selection.addLibraryTierCases) hold it in the spec runner.
-	if name == suites.libraryLintStep then return Rule.when(Trigger.under("stdlib/ tests/library/"))
+	// `check`, `build` and `test` leave the lint tier out, so each tree that a step compiles has a lint step of its own: a change below
+	// the tree or of what it uses calls for it, and one of the compiler, its runtime or its library, which hold the lint rules and
+	// what every tree is judged against, calls for every tree's. The library-tier cases (Selection.addLibraryTierCases) hold the
+	// library's lint in the spec runner.
+	for tree in suites.trees() 'trees'
+		if name == tree.lintStep() then return Rule.when(Trigger.under(tree.lintPrefixes().joined(separator: " ")).plus(lintInputsChange()))
+	end 'trees'
+	if name == suites.lintDriverFilesStep then return Rule.when(Trigger.of("a driver file the repository ships", kind: Match.driverFile).plus(lintInputsChange()))
 	if name == suites.examplesStep then return Rule.when(Trigger.under("examples/ bench/"))
 	if name == suites.scriptProgramsStep then return Rule.when(Trigger.under("tools/scripts/"))
 	// sync-docs checks every backticked repository path in docs/ and messages.tsv against the tracked tree,
@@ -450,7 +460,7 @@ type FocusedOptions
 end 'FocusedOptions'
 
 // runFocused is `gate check --focused`: the note of main's CI, then the steps that the paths that changed call for, each timed.
-export function runFocused(root String, args StringArray, table hosts.Targets) returns ExitCode
+function runFocused(root String, args StringArray, table hosts.Targets) returns ExitCode
 	mainCINote(root)
 	let verdict = try focusedFailure(root, args: args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
@@ -538,7 +548,7 @@ let verdictNone = "none"
 
 // StatusSource is where the verdict of a commit of main is asked: GitHub, through gh run in the repository at root, or, for a test,
 // the lines "<sha>\t<state>\t<url>" that it holds.
-export union StatusSource
+union StatusSource
 	github(root String)
 	listed(lines StringArray)
 end 'StatusSource'
@@ -573,7 +583,7 @@ end 'gitHub'
 
 // mainVerdicts asks the verdict of main's commits, newest first, and stops at the first that decides: it gives the lines read,
 // "<sha>\t<state>\t<url>", the state none for a commit without one.
-export function mainVerdicts(commits StringArray, source StatusSource) returns StringArray throws sys.Failure
+function mainVerdicts(commits StringArray, source StatusSource) returns StringArray throws sys.Failure
 	var read = StringArray.create(0)
 	for sha in commits 'commits'
 		let line = try verdictOf(sha, source: source)
@@ -612,7 +622,7 @@ end 'decided'
 // mainVerdictNote reads main's newest commits, newest first, each "<sha>\t<state>\t<url>": the newest green or red one is main's
 // last decided verdict, and an undecided one newer than it gets a NOTE of its own, as it is neither green nor red and the next
 // decided run covers its commits.
-export function mainVerdictNote(commits StringArray) returns String
+function mainVerdictNote(commits StringArray) returns String
 	var undecided = ""
 	for line in commits 'commits'
 		let fields = line.split("\t")

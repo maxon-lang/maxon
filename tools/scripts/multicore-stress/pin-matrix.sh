@@ -354,7 +354,7 @@ echo
 # measure a stale one it forgot to overwrite.
 # ----------------------------------------------------------------------------
 for prog in $PROGRAMS; do
-	build_or_report "$prog" "$WORK/$prog" "$WORK/$prog.build.log" || exit 1
+	report_program build "$prog" "$WORK/$prog" "$WORK/$prog.build.log" || exit 1
 done
 echo "built: $PROGRAMS"
 echo

@@ -2035,7 +2035,7 @@
   test. `verify-recheck`: it tests the in-process re-check of maxon's language server; here a `check` is a fresh
   process with the build cache as its only memory, and the language server's own re-check (the store of
   `maxon lsp`, see "The language server" in COMPILER.md) is held to `maxon check` by the cases of `tests/servers/lsp`. maxon's lint of
-  its own compiler (`tools/scripts/lint-tree.sh`) waits for `lint` ("`lint`"). `scale-test`: `gate scale` is its counterpart, a command
+  its own compiler is here the gate's step `lint <tree>` of each first-party tree it compiles (`tools/gate/suites/trees.maxon`; "Tests" in COMPILER.md). `scale-test`: `gate scale` is its counterpart, a command
   of the gate and not of the compiler, with no MCP tool: it builds a ladder of generated programs and holds the growth of the
   allocations made to linear (see "Tests" in COMPILER.md), and `gate selftime` times the build of `maxon-bin/`.
 - **A directive stands at the indent of the code around it, and every branch parses.** maxon writes `#if`, `#else` and

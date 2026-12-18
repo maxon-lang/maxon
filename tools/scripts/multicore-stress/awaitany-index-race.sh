@@ -80,7 +80,7 @@ echo "late when: worst select latency > ${LATE_MS} ms"
 echo "gate:      procs $GATED_PROCS (other rows are recorded, not asserted)"
 echo
 
-build_or_report awaitany-index-torture "$WORK/awaitany-index-torture" "$WORK/build.log" || exit 1
+report_program build awaitany-index-torture "$WORK/awaitany-index-torture" "$WORK/build.log" || exit 1
 
 : >"$WORK/runs.log"
 

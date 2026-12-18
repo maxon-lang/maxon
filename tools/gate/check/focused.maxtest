@@ -119,7 +119,7 @@ test 'a change of the compiler, its runtime or its library selects the cases tha
 	expectCases("maxon-bin/AGENTS.md", host: "x64-windows", want: "")
 	expectCases("maxon-bin/AGENTS.md stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: libraryTierLines())
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
-	if got != "compiler through C1, selftest, layout, single-line ifs, duplication ledger, compile grows linearly, site pages, {libraryCompiles().joined(separator: ", ")}, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
+	if got != "compiler through C1, selftest, {lintSteps().joined(separator: ", ")}, layout, single-line ifs, duplication ledger, compile grows linearly, site pages, {libraryCompiles().joined(separator: ", ")}, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
 end 'a change of the compiler, its runtime or its library selects the cases that claim the IR'
 
 // libraryCompiles are the steps that carry the library through code generation, one for each target of the table, in its order.
@@ -180,7 +180,7 @@ end 'a change of an example or a benchmark compiles them'
 
 // The programs of tools/scripts/ are built by their own step, which no other path runs.
 test 'a change of a script or of its programs builds them'
-	expectChosenBy(suites.scriptProgramsStep, choosing: "tools/scripts/multicore-stress/lib.sh tools/scripts/multicore-stress/steal-torture.maxon tools/scripts/build-script-programs.sh", notChoosing: "examples/wc.maxon tools/gate/suites/examples.maxon maxon-bin/check/access.maxon docs/COMPILER.md")
+	expectChosenBy(suites.scriptProgramsStep, choosing: "tools/scripts/multicore-stress/lib.sh tools/scripts/multicore-stress/steal-torture.maxon tools/scripts/script-programs.sh", notChoosing: "examples/wc.maxon tools/gate/suites/examples.maxon maxon-bin/check/access.maxon docs/COMPILER.md")
 end 'a change of a script or of its programs builds them'
 
 // The test runner decides where and how every test process starts, so a change of it runs every step that runs `maxon test`, and no
@@ -322,7 +322,7 @@ test 'a change of the library selects the library-tier cases and lints the libra
 	let claiming = casesOf("maxon-bin/opt/buffers.maxon", host: "x64-windows")
 	expectCases("stdlib/net/net/dial.maxon stdlib/no-such-module/a.maxon stdlib/files.txt", host: "x64-windows", want: "{claiming}; {libraryTierLines()}")
 	expectCases("maxon-bin/AGENTS.md runtime/README.md specs/abs.md tests/library/a-nameserver-is-asked-over-udp-first.maxon", host: "x64-windows", want: "corpus tests/library/a-nameserver-is-asked-over-udp-first.maxon; spec abs.md")
-	expectChosenBy(suites.libraryLintStep, choosing: "stdlib/net/net/LoopbackPorts.maxtest stdlib/net/net/dial.maxon stdlib/README.md tests/library/a-nameserver-is-asked-over-udp-first.maxon", notChoosing: "maxon-bin/check/references.maxon runtime/sched.maxon specs/abs.md tests/run/no-such-program.maxon docs/COMPILER.md")
+	expectChosenBy("lint stdlib", choosing: "stdlib/net/net/LoopbackPorts.maxtest stdlib/net/net/dial.maxon stdlib/README.md tests/library/a-nameserver-is-asked-over-udp-first.maxon", notChoosing: "specs/abs.md tests/run/no-such-program.maxon docs/COMPILER.md")
 end 'a change of the library selects the library-tier cases and lints the library'
 
 // The named set of library-tier spec files is every spec file that holds a case with an overlay of the library, and no other.
@@ -418,6 +418,38 @@ test 'the steps whose output is committed are chosen by the paths'
 	if not chooses("RELEASE_NOTES.md", step: "generators") then panic("the release notes, which the compiler's breaking changes are generated from, did not choose the generators")
 	if not chooses("maxon-bin/diag/codes.tsv", step: "generators") or not chooses("tools/gen/main.maxon", step: "generators' tests") then panic("the generators are misread")
 end 'the steps whose output is committed are chosen by the paths'
+
+// lintSteps are the steps that lint what the gate compiles, in the order of the steps: the trees of the table, then the driver files.
+function lintSteps() returns StringArray
+	var names = StringArray.create(0)
+	for tree in suites.trees() 'trees'
+		names.push(tree.lintStep())
+	end 'trees'
+	names.push(suites.lintDriverFilesStep.clone())
+	return names
+end 'lintSteps'
+
+// Neither `check` nor `build` runs the lint rules, so a tree that a step compiles has a lint step of its own: a change below the tree
+// calls for it, and so does one of the compiler, its runtime or its library, which hold the rules and what every tree is judged
+// against. The library's lint judges it against the tests of the library too, and the scripts' lint reads the programs below them.
+test 'a change of a tree, or of the lint rules, lints that tree'
+	let judgedAgainst = ["maxon-bin", "runtime", "stdlib"]
+	for source in suites.trees() 'sources'
+		let path = "{source.root}/a-file.maxon"
+		let got = chosen(path)
+		for tree in suites.trees() 'trees'
+			let wanted = tree.root == source.root or judgedAgainst.contains(source.root)
+			if got.contains(tree.lintStep()) != wanted then panic("{path} {"chose" if not wanted else "chose no"} {tree.lintStep()}")
+		end 'trees'
+	end 'sources'
+	let document = chosen("docs/COMPILER.md")
+	for tree in suites.trees() 'trees'
+		if document.contains(tree.lintStep()) then panic("a document chose {tree.lintStep()}")
+	end 'trees'
+	expectChosenBy("lint stdlib", choosing: "stdlib/net/net/addrselect.maxon tests/library/a-nameserver-is-asked-over-udp-first.maxon", notChoosing: "tools/gate/check/check.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon docs/COMPILER.md")
+	expectChosenBy("lint tools/scripts", choosing: "tools/scripts/multicore-stress/lib.sh tools/scripts/multicore-stress/steal-torture.maxon tools/scripts/script-programs.sh", notChoosing: "tests/library/a-nameserver-is-asked-over-udp-first.maxon examples/wc.maxon tools/gate/suites/examples.maxon docs/COMPILER.md")
+	expectChosenBy(suites.lintDriverFilesStep, choosing: "maxon.maxtasks tools/gate/gate.maxproj tools/gen/gen.maxproj maxon-bin/check/references.maxon", notChoosing: "tests/modules/a-project/app.maxproj tools/gate.sh docs/COMPILER.md")
+end 'a change of a tree, or of the lint rules, lints that tree'
 
 // What the focused gate leaves to CI is never run by it, whatever changed.
 test 'the whole-tree steps are left to CI'

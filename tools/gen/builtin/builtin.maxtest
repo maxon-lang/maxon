@@ -164,11 +164,11 @@ test 'a parameter cell is read with its convention, label and default'
 	for r in refusals 'refusals'
 		let text = try r.get(0) otherwise panic("a refusal")
 		let want = try r.get(1) otherwise panic("a refusal")
-		_ = try parseParam(text, aliases: aliases) otherwise (error) 'refused'
+		let taken = try parseParam(text, aliases: aliases) otherwise (error) 'refused'
 			if error.text() != want then panic("{text}: {error.text()}, want {want}")
 			continue 'refusals'
 		end 'refused'
-		panic("{text} was not refused")
+		panic("{text} was not refused: it is the parameter {taken.name}")
 	end 'refusals'
 end 'a parameter cell is read with its convention, label and default'
 
@@ -179,17 +179,50 @@ function entriesTypes() returns String
 	return "{smallTable}prim\tVoid\tb.voidTy\n"
 end 'entriesTypes'
 
-// entriesProblem is the refusal of a table of the runtime's entries beside the small table of types, read and checked, which a
-// test expects refused.
-function entriesProblem(src String) returns String
-	let types = try parseTypes(entriesTypes()) otherwise panic("the small table")
+// CheckedEntries is a table of the runtime's entries and the runtime functions that its check found.
+type CheckedEntries
+	var table as RuntimeTable
+	var funcs as RtFuncs
+
+	static function make(consumes table RuntimeTable, consumes funcs RtFuncs) returns CheckedEntries
+		return CheckedEntries{table: table, funcs: funcs}
+	end 'make'
+end 'CheckedEntries'
+
+// EntriesRead is a table of the runtime's entries read and checked against a table of types, or the refusal of it.
+union EntriesRead
+	checked(entries CheckedEntries)
+	refused(text String)
+end 'EntriesRead'
+
+// readCheckedEntries reads src as the runtime's entries and checks them against the table of types typesSource.
+function readCheckedEntries(src String, typesSource String) returns EntriesRead
+	let types = try parseTypes(typesSource) otherwise panic("the small table")
 	let t = try parseEntries(src) otherwise (error) 'table'
-		return error.text()
+		return EntriesRead.refused(error.text())
 	end 'table'
-	_ = try checkEntries(types, t: t) otherwise (error) 'check'
-		return error.text()
+	let funcs = try checkEntries(types, t: t) otherwise (error) 'check'
+		return EntriesRead.refused(error.text())
 	end 'check'
-	panic("the table of the entries was accepted, where a test expects a refusal")
+	return EntriesRead.checked(CheckedEntries.make(t, funcs: funcs))
+end 'readCheckedEntries'
+
+// acceptedEntries is the table src of the runtime's entries beside the small table of types, read and checked, which a test
+// expects accepted: what names the table in the failure.
+function acceptedEntries(src String, what String) returns CheckedEntries
+	return match consumes readCheckedEntries(src, typesSource: entriesTypes()) 'entries'
+		checked(entries) gives entries
+		refused(text) gives panic("{what}: {text}")
+	end 'entries'
+end 'acceptedEntries'
+
+// entriesProblem is the refusal of a table of the runtime's entries beside the table of types typesSource, read and checked,
+// which a test expects refused.
+function entriesProblem(src String, typesSource String = entriesTypes()) returns String
+	return match consumes readCheckedEntries(src, typesSource: typesSource) 'entries'
+		refused(text) gives text
+		checked(entries) gives panic("the table of the entries was accepted, where a test expects a refusal: it holds {entries.funcs.count()} runtime functions")
+	end 'entries'
 end 'entriesProblem'
 
 function expectEntriesProblem(old String, new String, want String)
@@ -199,16 +232,10 @@ function expectEntriesProblem(old String, new String, want String)
 end 'expectEntriesProblem'
 
 test 'the runtime entries are read with their functions in the order of the entries'
-	let types = try parseTypes(entriesTypes()) otherwise panic("the small table")
-	let t = try parseEntries(smallEntries) otherwise (error) 'refused'
-		panic("{error.text()}")
-	end 'refused'
-	let funcs = try checkEntries(types, t: t) otherwise (error) 'check'
-		panic("{error.text()}")
-	end 'check'
-	if t.units.count() != 1 or t.entries.count() != 3 or t.functions.count() != 2 then panic("the rows")
-	if funcs.count() != 2 or funcs.first().name != "alloc" or funcs.first().result.name != "Byte" then panic("the function of Alloc")
-	if funcs.last().entry.name != "Write" or funcs.last().params.count() != 2 or funcs.last().result.name != "Void" or funcs.last().params.last().conv != "consumes" then panic("the function of Write")
+	let read = acceptedEntries(smallEntries, what: "the small entries")
+	if read.table.units.count() != 1 or read.table.entries.count() != 3 or read.table.functions.count() != 2 then panic("the rows")
+	if read.funcs.count() != 2 or read.funcs.first().name != "alloc" or read.funcs.first().result.name != "Byte" then panic("the function of Alloc")
+	if read.funcs.last().entry.name != "Write" or read.funcs.last().params.count() != 2 or read.funcs.last().result.name != "Void" or read.funcs.last().params.last().conv != "consumes" then panic("the function of Write")
 end 'the runtime entries are read with their functions in the order of the entries'
 
 test 'a runtime entry or function the table cannot hold is refused'
@@ -244,14 +271,7 @@ end 'provenOf'
 
 // provenQuery is the query of what a proven call has proved that smallEntries generates with Write's proven column cell.
 function provenQuery(cell String) returns String
-	let types = try parseTypes(entriesTypes()) otherwise panic("the small table")
-	let t = try parseEntries(provenOf(cell)) otherwise (error) 'refused'
-		panic("{cell}: {error.text()}")
-	end 'refused'
-	_ = try checkEntries(types, t: t) otherwise (error) 'check'
-		panic("{cell}: {error.text()}")
-	end 'check'
-	return provenAccessText(t)
+	return provenAccessText(acceptedEntries(provenOf(cell), what: cell).table)
 end 'provenQuery'
 
 test 'a proven column is the query of what a proven call of its entry has proved'
@@ -388,13 +408,8 @@ test 'an interp row, a family of the interpreter and its handler are refused whe
 end 'an interp row, a family of the interpreter and its handler are refused where they do not fit'
 
 test 'a native drop names an internal entry'
-	let types = try parseTypes("{entriesTypes()}nativeDrop\t__ManagedPages\tWrite\n") otherwise panic("the small table with a drop")
-	let t = try parseEntries(smallEntries) otherwise panic("the small entries")
-	_ = try checkEntries(types, t: t) otherwise (error) 'check'
-		if error.text() != "the native drop of __ManagedPages names Write, which is no internal entry" then panic("{error.text()}")
-		return
-	end 'check'
-	panic("a drop of a call entry was not refused")
+	let got = entriesProblem(smallEntries, typesSource: "{entriesTypes()}nativeDrop\t__ManagedPages\tWrite\n")
+	if got != "the native drop of __ManagedPages names Write, which is no internal entry" then panic("{got}")
 end 'a native drop names an internal entry'
 
 // Tables are the tables of the built-ins as the repository holds them, which the tests below change a row of.

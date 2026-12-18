@@ -171,12 +171,24 @@ build_program() {
 	"$MAXON" build "$MAXON_LEAK_CHECK_FLAG" "$@" "$dir" --output="$out"
 }
 
-build_or_report() {
-	local prog="$1" out="$2" log="$3"
-	shift 3
+#   lint_program <program> <output> [extra compiler flags...]: lints the program as build_program builds it, from the
+#   directory of its source and preludes.
+lint_program() {
+	local prog="$1" out="$2" dir
+	shift 2
 
-	if ! build_program "$prog" "$out" "$@" >"$log" 2>&1; then
-		bad "$prog did not build"
+	dir="$(program_source_dir "$prog" "$out")"
+	"$MAXON" lint "$@" "$dir"
+}
+
+#   report_program <build|lint> <program> <output> <log> [extra compiler flags...]: the verb on the program, its output in
+#   the log, which a failure shows.
+report_program() {
+	local verb="$1" prog="$2" out="$3" log="$4"
+	shift 4
+
+	if ! "${verb}_program" "$prog" "$out" "$@" >"$log" 2>&1; then
+		bad "$prog did not $verb"
 		cat "$log"
 		return 1
 	fi

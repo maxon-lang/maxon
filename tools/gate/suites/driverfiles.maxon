@@ -3,6 +3,10 @@
 
 export let driverFilesStep = "driver files"
 
+// lintDriverFilesStep is the step that lints the files that driverFilesStep checks, which `check` leaves out of the lint tier, but
+// maxon.maxtasks: the pinned release judges that file, and it has no `lint`.
+export let lintDriverFilesStep = "lint driver files"
+
 // testsDirectory holds the corpus, where a driver file is its case's subject, refused on purpose by some cases.
 let testsDirectory = "tests"
 
@@ -10,7 +14,7 @@ let taskFileExtension = ".maxtasks"
 
 // driverFilesUnder are the project files and files of tasks below the directory root, each as its path from root with `/`
 // between its parts, sorted: those of every directory a source walk goes into, but root's own testsDirectory.
-export function driverFilesUnder(root String) returns StringArray throws sys.Failure
+function driverFilesUnder(root String) returns StringArray throws sys.Failure
 	var found = StringArray.create(0)
 	try addDriverFiles(root, prefix: "", found: found)
 	found.sort()
@@ -36,11 +40,30 @@ function addDriverFiles(root String, prefix String, mutates found StringArray) t
 	end 'names'
 end 'addDriverFiles'
 
-// releaseNote ends a failure of an entry of a file that the installed release compiles, which is repositoryTasks alone: it keeps to the
-// release's library and process calls, which a change of the tree's does not reach until a release ships it.
+// repositoryTasks is the repository's file of tasks, the bootstrap of a fresh clone, which runs `maxon run build` with only the release installed.
+let repositoryTasks = "maxon.maxtasks"
+
+// DriverFileJudge is who compiles, runs and checks a driver file.
+enum DriverFileJudge
+	pinnedRelease
+	compilerUnderTest
+end 'DriverFileJudge'
+
+// judgeOf is the one place that says who judges the driver file, its path from the repository's root with slashes: repositoryTasks is
+// the pinned release's alone, against that release's library, and the tree's compiler never lints it, since the release has no `lint`
+// verb until one ships it.
+function judgeOf(file String) returns DriverFileJudge
+	if file == repositoryTasks then return DriverFileJudge.pinnedRelease
+	return DriverFileJudge.compilerUnderTest
+end 'judgeOf'
+
+// releaseNote ends a failure of an entry of a file that the installed release judges: it keeps to the release's library and process
+// calls, which a change of the tree's does not reach until a release ships it.
 function releaseNote(file String, step String, release compilers.Release) returns String
-	if file != repositoryTasks then return ""
-	return "\n{step}: {file} is compiled by the installed release {release.tag}, which {compilers.releasePinFile} names, against that release's library, and never by the tree's compiler: write it in what that release has, and when a release ships the new spelling, move the file and the pin together"
+	return match judgeOf(file) 'judge'
+		pinnedRelease gives "\n{step}: {file} is compiled by the installed release {release.tag}, which {compilers.releasePinFile} names, against that release's library, and never by the tree's compiler: write it in what that release has, and when a release ships the new spelling, move the file and the pin together"
+		compilerUnderTest gives ""
+	end 'judge'
 end 'releaseNote'
 
 // noMainLine begins the line of the release's refusal of a file that declares no `main`: its `check` holds every file to one, and
@@ -67,14 +90,31 @@ function checkByRelease(suite Suite, release compilers.Release, file String) thr
 	if not refusedForNoMain then throw refusal
 end 'checkByRelease'
 
+function compileDriverFile(suite Suite, verb String, file String) throws sys.Failure
+	var args = StringArray.create(0)
+	args.push(verb.clone())
+	args.push(file.clone())
+	try suite.compile(args)
+end 'compileDriverFile'
+
+// checkDriverFiles checks each driver file: the pinned release's by that release, which reads its own library where the tree's
+// compiler would read the tree's and refuse the file for it, the rest by the compiler under test.
 function checkDriverFiles(suite Suite) throws sys.Failure
 	let release = try compilers.installedRelease(suite.root)
 	for file in try driverFilesUnder(suite.root) 'files'
-		if file == repositoryTasks then continue 'files'
-		var args = StringArray.create(0)
-		args.push("check")
-		args.push(file.clone())
-		try suite.compile(args)
+		match judgeOf(file) 'judge'
+			pinnedRelease then try checkByRelease(suite, release: release, file: file)
+			compilerUnderTest then try compileDriverFile(suite, verb: checkVerb, file: file)
+		end 'judge'
 	end 'files'
-	try checkByRelease(suite, release: release, file: repositoryTasks)
 end 'checkDriverFiles'
+
+// lintDriverFiles has the compiler under test lint each driver file it judges.
+function lintDriverFiles(suite Suite) throws sys.Failure
+	for file in try driverFilesUnder(suite.root) 'files'
+		match judgeOf(file) 'judge'
+			pinnedRelease then continue 'files'
+			compilerUnderTest then try compileDriverFile(suite, verb: lintVerb, file: file)
+		end 'judge'
+	end 'files'
+end 'lintDriverFiles'
