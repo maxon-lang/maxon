@@ -1036,6 +1036,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-18 | c215181d | The interpreter runs files, directories and sendFile on a machine of its own (#753 T2) | 281079 | 3175 | 3214 | 3239 | 12496556 | 1160.2 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1618 | 85299 | 4.1 | 8.0 | 2.0 |
 | 2026-12-18 | a539a4de | A file the interpreter's Linux machine made reports when it was made | 281075 | 3312 | 3373 | 3195 | 12496556 | 1155.1 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1668 | 85299 | 4.1 | 3.6 | 1.1 |
 | 2026-12-18 | 2e718bf6 | fuzz --waits: generated chains of doors from held bodies, each judged by its truth against E3221 and the held wait oracle | 281927 | 4200 | 4381 | 4469 | 12782500 | 1156.3 | 1205.4 | desky x64-windows | C2 +4.5% | 2488 | 85356 | 2.8 | 2.6 | 1.2 |
+| 2026-12-18 | e2f88a69 | Wait facts are published callee first with exact shortcuts, so their cost follows the program and not the order of its declarations | 282309 | 4400 | 4453 | 4271 | 12788580 | 1155.0 | 1203.7 | desky x64-windows |  | 2355 | 85356 | 2.7 | 7.3 | 1.4 |
 
 ## Growth with the size of a program
 
@@ -1229,6 +1230,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-18 | c215181d | joyces-macbook-pro.local arm64-macos | 6 | 66146407 | 10427.3 | 5433 | 1131.0 | 1.999 | 2.29 | 1.90 | — | 169008256 | 2.015 |
 | 2026-12-18 | a539a4de | joyces-macbook-pro.local arm64-macos | 6 | 66146407 | 10427.3 | 5550 | 1131.0 | 1.999 | 2.20 | 1.90 | — | 169008256 | 2.015 |
 | 2026-12-18 | 2e718bf6 | desky x64-windows | 6 | 66546030 | 10428.4 | 8453 | 1128.1 | 1.999 | 2.19 | 1.85 | — | 169017595 | 2.015 |
+| 2026-12-18 | e2f88a69 | desky x64-windows | 6 | 65795710 | 10410.7 | 9125 | 1119.3 | 1.999 | 2.56 | 2.00 | — | 168622858 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
