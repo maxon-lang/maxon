@@ -28,11 +28,11 @@ function spawnService(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		popPending(l, n: mark)
 		return handle
 	end 'here'
-	let captures = messageArgs(l, p: p, ms: ms, c: c)
+	var captures = messageArgs(l, p: p, ms: ms, c: c)
 	let empty = konst(l, value: 0 as Word)
 	let handle = newService(l, p: p, ms: ms, site: site, state: empty, stateTy: exprType(p, module: l.module, node: call))
 	let record = recordOf(l, p: p, site: site, handle: handle)
-	queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: true, cell: false, pendingSlot: ast.noPendingSlot, shot: shot, record: record, captures: captures)
+	_ = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: true, cell: false, pendingSlot: ast.noPendingSlot, shot: shot, record: record, captures: captures)
 	popPending(l, n: mark)
 	return handle
 end 'spawnService'
@@ -40,16 +40,18 @@ end 'spawnService'
 // newService is a new service of the state, with a pending word for each message kind of its type whose policy is a
 // CoalescingPolicy, and none for a type that has no such kind. A state type that implements Ends gives the service its
 // finish (rt.service.ending), which the record's last drop calls where no stop's behaviour took the state first.
+// The entry is given the name of the state type as a datum, which the names of the service's threads are spelled by (waitName).
 function newService(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, state Reg, stateTy ast.TypeID) returns Reg
 	let applied = applyType(l, p: p, ms: ms, t: stateTy)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: applied).effectiveOrigin()
 	let words = ast.serviceWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: decl)
+	let name = datumReg(l, d: serviceNameDatum(ast.typeName(ms.types, reads: p.types, t: applied)))
 	var handle = noReg
 	if words == 0 'none'
-		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNew, kind: IrKind.kindScalar, args: argsOf1(state))
+		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNew, kind: IrKind.kindScalar, args: argsOf2(state, b: name))
 	end 'none' else 'pending'
 		let count = konst(l, value: try words as Word otherwise panic("ir: more pending words than a word"))
-		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNewPending, kind: IrKind.kindScalar, args: argsOf2(state, b: count))
+		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNewPending, kind: IrKind.kindScalar, args: argsOf3(state, b: count, c: name))
 	end 'pending'
 	let finish = stateFinish(p, ms: ms, stateTy: applied)
 	if finish != ast.noFunc 'ends'
@@ -87,27 +89,27 @@ function sendMessage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let failed = reserveFailed(l, status: status)
 	let stub = stoppedFailure(l, p: p, ms: ms, c: c, status: status, captures: captures, mark: mark)
 	branch(l, cond: failed, ifTrue: stub, ifFalse: ok, next: ok)
-	let reply = keptReply(l, p: p, site: site, c: c, captures: behaviourCaptures)
-	queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info.replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: status, captures: behaviourCaptures)
+	let reply = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info.replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: status, captures: behaviourCaptures)
 	popPending(l, n: mark)
 	if reply == noReg then return konst(l, value: 0 as Word)
 	return reply
 end 'sendMessage'
 
-// keptReply is the new cell of the reply that the sender of the message c keeps, which the behaviour takes as its last
-// capture, and noReg for a message whose reply the sender does not keep.
-function keptReply(mutates l Lowerer, p ast.Project, site diag.Site, c CallSite, mutates captures RegList) returns Reg
-	if not c.info.replyKept then return noReg
-	let reply = entry(l, p: p, site: site, symbol: Rt.rtReplyNew, kind: IrKind.kindManaged, args: RegList.create(0))
-	captures.push(reply)
-	return reply
-end 'keptReply'
-
 // queueBehaviour queues the behaviour that runs a message (lowerServiceBody) on the service whose record is record, with the
-// captures it is given.
-function queueBehaviour(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handleTy ast.TypeID, factory bool, cell bool, pendingSlot Count, shot ast.FuncID, record Reg, captures RegList)
+// captures it is given. Where cell is set it makes the cell of the reply that the sender keeps, which the behaviour takes as
+// its last capture, and gives it, and else noReg. The body is lowered first: the cell holds the service's record and the
+// address of the body, which names the reply in a report of a deadlock (rt.reply.new).
+function queueBehaviour(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handleTy ast.TypeID, factory bool, cell bool, pendingSlot Count, shot ast.FuncID, record Reg, mutates captures RegList) returns Reg
 	let body = lowerServiceBody(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: factory, cell: cell, pendingSlot: pendingSlot, shot: shot)
+	var reply = noReg
+	if cell 'kept'
+		let code = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newBodyAddress(code, body: body))
+		reply = entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtReplyNew, kind: IrKind.kindManaged, args: argsOf2(record, b: code))
+		captures.push(reply)
+	end 'kept'
 	emitWhen(l, behaviour: body, serviceRecord: record, captures: captures)
+	return reply
 end 'queueBehaviour'
 
 // sendRecordFloor is the least word rt.service.reserve gives where it took a place: the service's record, an address of the
@@ -247,9 +249,8 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	l.cur = queued
 	var behaviourCaptures = captures.clone()
 	addMark(l, p: p, ms: ms, handler: c.info.fn, captures: behaviourCaptures)
-	let reply = keptReply(l, p: p, site: site, c: c, captures: behaviourCaptures)
 	let record = recordOf(l, p: p, site: site, handle: handle)
-	queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info.replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: record, captures: behaviourCaptures)
+	let reply = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info.replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: record, captures: behaviourCaptures)
 	l.b.terminate(l.cur, t: newJump(done))
 	if pending != noBlock 'replace'
 		l.cur = pending
@@ -430,7 +431,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	var marked = RegList.create(0)
 	addMark(l, p: p, ms: ms, handler: c.info.fn, captures: marked)
 	let record = recordOf(l, p: p, site: site, handle: handle)
-	queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: false, pendingSlot: slot, shot: ast.noFunc, record: record, captures: marked)
+	_ = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: false, pendingSlot: slot, shot: ast.noFunc, record: record, captures: marked)
 	l.b.terminate(l.cur, t: newJump(done))
 end 'replacePending'
 
@@ -538,7 +539,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	if shot != ast.noFunc 'shot'
 		stopOwn(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: shot, handleTy: handleTy, symbol: Rt.rtServiceStopSelf)
 	end 'shot'
-	return closeBehaviour(l, inner: inner, serviceType: handleTy, strings: strings)
+	return closeBehaviour(l, inner: inner, serviceType: handleTy, strings: strings, start: GreenStart.running(target))
 end 'lowerServiceBody'
 
 // giveReply finishes the cell of a handler's reply with the value in dst and the error in err, noReg for a handler that
@@ -770,7 +771,11 @@ function endState(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	entryVoid(inner, p: p, site: site, symbol: Rt.rtServiceStart, args: argsOf1(state))
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: false)
 	dropStateIfLast(inner, l: l, p: p, ms: ms, site: site, state: state, stateTy: ends)
-	let index = closeBehaviour(l, inner: inner, serviceType: handleTy, strings: 0 as FloatMask)
+	var finish = ast.noFunc
+	if ends != ast.noType then finish = stateFinish(p, ms: ms, stateTy: ends)
+	var start = GreenStart.stateDrop(handleTy)
+	if finish != ast.noFunc then start = GreenStart.running(finish)
+	let index = closeBehaviour(l, inner: inner, serviceType: handleTy, strings: 0 as FloatMask, start: start)
 	let record = recordOf(l, p: p, site: site, handle: handle)
 	emitWhen(l, behaviour: index, serviceRecord: record, captures: captures)
 end 'endState'
@@ -1158,7 +1163,8 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	end 'cases'
 	// A tag past the cases is no value of the union.
 	emitDropReg(inner, src: box, ty: dropType(l, p: p, ms: ms, t: messages))
-	return closeBehaviour(l, inner: inner, serviceType: applyType(l, p: p, ms: ms, t: watcherTy), strings: 0 as FloatMask)
+	let applied = applyType(l, p: p, ms: ms, t: watcherTy)
+	return closeBehaviour(l, inner: inner, serviceType: applied, strings: 0 as FloatMask, start: GreenStart.posted(applied))
 end 'lowerPostedBody'
 
 // postedKind is whether the kind named so of a service's type decl is one a post can name: its handler returns nothing and

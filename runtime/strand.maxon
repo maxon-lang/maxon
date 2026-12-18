@@ -51,7 +51,7 @@ end 'strandAcquire'
 // before the park. A ready of another cause cannot come: a member waits for one thing at a time.
 function waitForStrand(root Count, g Count)
 	schedTraceBlock(traceGoBlockSync)
-	parkGreen(__Raw.threadContext(), g: g)
+	parkGreen(__Raw.threadContext(), g: g, reason: strandWaitReason, subject: root)
 	if __Raw.atomicAdd(root, offset: greenStrandHolderOffset, value: 0) != g 'early'
 		panic("a member of a strand was readied before the strand was handed to it")
 	end 'early'
@@ -109,15 +109,21 @@ end 'asyncAwait'
 
 // asyncWait is the wait of `await` of a promise, which asyncError and asyncTake then read where its function throws.
 function asyncWait(promise Count)
-	_ = awaitPromises(onePromise, promise: promise)
+	_ = awaitPromises(onePromise, promise: promise, reason: awaitsWaitReason)
 end 'asyncWait'
+
+// asyncDropWait is the wait of the drop of a promise, which cancels it and waits for its coroutine to end: asyncWait
+// with the reason dropsWaitReason, which the report of a deadlock words as a drop.
+function asyncDropWait(promise Count)
+	_ = awaitPromises(onePromise, promise: promise, reason: dropsWaitReason)
+end 'asyncDropWait'
 
 // asyncAwaitAny is maxon's awaitAny of an array of promises: it gives the index of the first that has finished, a slot that a
 // take left empty holding none, and otherwise waits for one. It consumes no promise. An array with no promise in any slot has
 // nothing that could ready the wait, and a service or a pending timer would hide the deadlock check, so it panics at once.
 function asyncAwaitAny(array Count) returns Count
 	if not holdsPromise(array) then panicWith(awaitAnyOfNothing)
-	return awaitPromises(array, promise: noGreen)
+	return awaitPromises(array, promise: noGreen, reason: awaitsAnyWaitReason)
 end 'asyncAwaitAny'
 
 // holdsPromise is whether any slot of an array an awaitAny waits on holds a promise, as completedIn and selectPromises read it.
@@ -133,7 +139,7 @@ end 'holdsPromise'
 // for their finish, as Go's propagateCancel has a context's children cancelled with it (cancelCtx.cancel): the cancel wakes
 // its wait (selectPromises), and the cascade runs here, on the waiter's own green thread, never on the canceller's, since only
 // a promise's owner reads it and frees it once it has taken it. Each coroutine so cancelled does the same in its own waits.
-function awaitPromises(array Count, promise Count) returns Count
+function awaitPromises(array Count, promise Count, reason Count) returns Count
 	let g = greenCurrent()
 	var cascaded = false
 	var woken = false
@@ -146,7 +152,7 @@ function awaitPromises(array Count, promise Count) returns Count
 			cancelAwaited(array, promise: promise)
 			cascaded = true
 		end 'cascade'
-		selectPromises(g, array: array, promise: promise, cancellable: not cascaded)
+		selectPromises(g, array: array, promise: promise, cancellable: not cascaded, reason: reason)
 		woken = true
 	end 'wait'
 	panic("awaitPromises's loop left without a return")

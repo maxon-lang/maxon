@@ -1,0 +1,75 @@
+// The names a deadlock report gives a green thread, by the function it starts in (Go's pclntab, narrowed to the code a green
+// thread starts at). A thread's name is a property of the program, so the backend's table of names and the interpreter's read
+// it from here alike.
+
+// mainWaitName is the name of main's green thread.
+export let mainWaitName = "main"
+
+// GreenStart is what names a green thread that starts in the body of a function that was made for the thread.
+export union GreenStart
+	// notStart: the function is no body made for a thread. A coroutine's thread that starts in it is named for the function.
+	notStart
+	// running: the body runs the function on a thread of its own: a behaviour's handler or factory, the finish that ends a
+	// service's state, or the function around a parallel loop, whose chunk the body is.
+	running(target ast.FuncID)
+	// stateDrop: the body drops the state of the service of the handle type, whose type has no finish: its drop.
+	stateDrop(handle ast.TypeID)
+	// posted: the body runs a message posted to a service of the handle type, a watcher, whose handler is any of its kinds.
+	posted(handle ast.TypeID)
+end 'GreenStart'
+
+// waitName is the name of a green thread whose start is start, a function that the thread runs for a coroutine's. A behaviour
+// is named for its handler, never for its body, which every send site makes of its own (the body of a function is named for
+// the function it is in).
+export function waitName(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, start GreenStart) returns String
+	return match start 'start'
+		notStart gives panic("ir: the name of a green thread that starts in no body made for one")
+		running(fid) gives funcSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)
+		stateDrop(handle) gives "{ast.typeName(tt, reads: reads, t: ast.serviceState(tt, reads: reads, t: handle))}.drop"
+		posted(handle) gives "{ast.typeName(tt, reads: reads, t: ast.serviceState(tt, reads: reads, t: handle))}.posted"
+	end 'start'
+end 'waitName'
+
+// startsThread is whether green threads start in the body f, which was made for them.
+export function startsThread(f IrFunction) returns bool
+	return match f.threadStart 'start'
+		notStart gives false
+		running(_) gives true
+		stateDrop(_) gives true
+		posted(_) gives true
+	end 'start'
+end 'startsThread'
+
+// startIn is the start of a thread that starts in the function f: the body's own, and for any other function a thread that
+// runs it, as a coroutine's does.
+export function startIn(f IrFunction) returns GreenStart
+	if startsThread(f) then return f.threadStart.clone()
+	return GreenStart.running(f.decl)
+end 'startIn'
+
+// runtimeStartName is the name of the green threads that start in the runtime's function called name, or none for a function
+// that no green thread starts in: main's thread starts in the runtime's mainBody, and a helper the runtime starts for a child
+// process or an interrupt starts in its own main. The functions that runtime/ gives greenSpawn or startHelper are these; the
+// threads of a parallel loop start in parallelHelper, which is named by the loop's chunk instead.
+export function runtimeStartName(name String) returns Option with String
+	return match name 'name'
+		"mainBody" gives Option.some(mainWaitName)
+		"interruptHubMain" or
+		"exitWaiterMain" or
+		"exitWatchMain" or
+		"notifyMain" or
+		"streamReaderMain" or
+		"inputWriterMain" gives Option.some(name.clone())
+		default gives Option.none
+	end 'name'
+end 'runtimeStartName'
+
+// serviceNameDatum is the datum of the name of a service's type, spelled as the names of its handlers begin: one box that
+// holds one String, which the runtime reads with stringBytesAt and stringLengthAt of the box's address and offset 0.
+export function serviceNameDatum(name String) returns Datum
+	var d = Datum.make("service name {name}")
+	d.texts.push(name.clone())
+	d.words.push(DatumWord.make(DatumPart.text, value: 0 as Word))
+	d.boxes.push(DatumBox.make(DatumShape.words, first: 0, count: 1))
+	return d
+end 'serviceNameDatum'

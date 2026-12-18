@@ -1,0 +1,285 @@
+// The wait-for chain of a run, as the report of a deadlock and the held wait oracle write it: one clause for each parked thread
+// a walk reaches, in the words the runtime's report uses (ir.wait* and the table's park reasons), each name that of the
+// function the thread starts in (ir.waitName) with the instance of its service. The walk goes by what each thread's park
+// recorded, its reason and its subject, as the runtime's does, never by scanning the promises for waiters.
+
+// utf8ContinuationFirst and utf8ContinuationEnd bound the bytes that continue a character of UTF-8, which a cut name never
+// begins with.
+let utf8ContinuationFirst = 128 as Byte
+
+let utf8ContinuationEnd = 192 as Byte
+
+// cutName is name as the report gives it: whole, or its first waitNameBytes bytes, ended at a character, and the cut mark.
+function cutName(name String) returns String
+	if name.byteLength() <= ir.waitNameBytes then return name.clone()
+	var kept = ir.waitNameBytes
+	while kept > 0 and name.byteAt(kept) >= utf8ContinuationFirst and name.byteAt(kept) < utf8ContinuationEnd 'character'
+		kept = kept - 1
+	end 'character'
+	return "{name.sliceBytes(0 as Count, endPos: kept)}{ir.waitCutMark}"
+end 'cutName'
+
+// WaitChain is the wait-for chain as a walk names it: the clause of each parked thread it reached, in the order it reached
+// them, the threads it has seen, those on the path from the thread it started at, a return to which is a cycle, and the
+// services its names mention, in the order they first appear, which tell the instances of one type apart.
+type WaitChain
+	var lines as ast.StringList
+	var seen as project.CountList
+	var path as project.CountList
+	var instances as project.CountList
+
+	static function new() returns WaitChain
+		return WaitChain{lines: ast.StringList.create(0), seen: project.CountList.create(0), path: project.CountList.create(0), instances: project.CountList.create(0)}
+	end 'new'
+
+	// walk names what thread t waits on, and then what each thread it waits on waits on, depth first.
+	function walk(mutates self, vm Vm, t Count)
+		seen.push(t)
+		if not vm.threadAt(t).parked then return
+		path.push(t)
+		var next = project.CountList.create(0)
+		let clause = self.clause(vm, t: t, next: next)
+		lines.push(clause)
+		for u in next 'next'
+			if not seen.contains(u) then self.walk(vm, t: u)
+		end 'next'
+		_ = try path.pop() otherwise panic("interp: a wait-for walk left a thread it never entered")
+	end 'walk'
+
+	// clause is the line of parked thread t: its name, the words of why it parked and, where it waits on promises, what
+	// they are; the threads that hold what it waits for are put in next.
+	function clause(mutates self, vm Vm, t Count, mutates next project.CountList) returns String
+		let reason = vm.threadAt(t).parkedOn
+		let who = self.threadName(vm, t: t)
+		let why = parkKindText(reason)
+		return match reason 'reason'
+			awaits or
+			awaitsAny or
+			drops or
+			joins gives "{who} {why} {self.targetsText(vm, t: t, next: next)}"
+			sleep or
+			quiesce or
+			send or
+			event or
+			interruptWatch or
+			logSink or
+			mutex or
+			strand or
+			processExit gives "{who} {why}"
+		end 'reason'
+	end 'clause'
+
+	// targetsText lists the promises thread t waits on, at most waitMostTargets of them in full, and puts the thread each one
+	// leads on to in next, all of them.
+	function targetsText(mutates self, vm Vm, t Count, mutates next project.CountList) returns String
+		let rows = promiseRows(vm, t: t)
+		var text = ""
+		for i in 0 upto rows.count() 'rows'
+			let row = rows.get(i)
+			let reach = self.reachOf(vm, row: row)
+			pushReach(reach, next: next)
+			if i >= ir.waitMostTargets then continue 'rows'
+			let target = self.targetText(vm, row: row, reach: reach)
+			text = target if text == "" else "{text}{ir.waitTargetSeparator}{target}"
+		end 'rows'
+		if rows.count() > ir.waitMostTargets 'more'
+			let left = rows.count() - ir.waitMostTargets
+			text = "{text}{ir.waitMoreStart}{left}{ir.waitMoreEnd}"
+		end 'more'
+		return text
+	end 'targetsText'
+
+	// reachOf is the thread the promise at row leads the walk on to: the coroutine that finishes it, or the thread that holds
+	// the service whose message or end finishes it, or none where nothing holds that service.
+	function reachOf(vm Vm, row Count) returns Option with Count
+		let t = vm.promises.threadAt(row)
+		if t != 0 then return Option.some(t)
+		let running = vm.h.sharedAt(vm.h.oDataAt(awaitedService(vm, row: row))).running
+		if running == 0 then return Option.none
+		return Option.some(behaviourThread(vm, b: running))
+	end 'reachOf'
+
+	// targetText names the promise at row, a parked thread waits for: the coroutine that finishes it, the stop of a service, or
+	// the reply of a message, with what holds the service.
+	function targetText(mutates self, vm Vm, row Count, reach Option with Count) returns String
+		let t = vm.promises.threadAt(row)
+		if t != 0 'coroutine'
+			let name = self.threadName(vm, t: t)
+			return "{name}{self.cycleMark(reach)}"
+		end 'coroutine'
+		let watched = vm.promises.watchAt(row)
+		if watched != 0 'stop'
+			let stopped = self.serviceName(vm, svc: watched)
+			return "{ir.waitStopTarget}{stopped}{self.holderSuffix(vm, svc: watched, reach: reach, sameBody: false)}"
+		end 'stop'
+		let svc = vm.promises.replyServiceAt(row)
+		let body = vm.promises.replyBodyAt(row)
+		let message = self.nameOf(vm, fn: body, svc: svc)
+		return "{ir.waitReplyTarget}{message}{self.holderSuffix(vm, svc: svc, reach: reach, sameBody: runsBody(vm, svc: svc, body: body))}"
+	end 'targetText'
+
+	// holderSuffix is what holds service svc, which the thread waits for the message of, or the stop of where sameBody is not
+	// the message's own: the behaviour that runs, or the one kept muted, or nothing, which ends the chain there.
+	function holderSuffix(mutates self, vm Vm, svc Count, reach Option with Count, sameBody bool) returns String
+		let at = vm.h.oDataAt(svc)
+		let running = vm.h.sharedAt(at).running
+		if running == 0 'free'
+			if vm.h.sharedAt(at).kept != 0 then return ir.waitMutedHolder
+			return ""
+		end 'free'
+		if sameBody then return self.cycleMark(reach)
+		let holder = self.nameOf(vm, fn: vm.behaviours.bodyAt(running), svc: svc)
+		return "{ir.waitHolderStart}{holder}{ir.waitHolderEnd}{self.cycleMark(reach)}"
+	end 'holderSuffix'
+
+	// cycleMark says where the walk returns to a thread on its path.
+	function cycleMark(reach Option with Count) returns String
+		return match reach 'reach'
+			some(held) gives ir.waitCycleMark if path.contains(held) else ""
+			none gives ""
+		end 'reach'
+	end 'cycleMark'
+
+	// threadName is the name of thread t: the function it starts in, with the instance of the service whose message it runs.
+	function threadName(mutates self, vm Vm, t Count) returns String
+		let b = vm.threadAt(t).behaviour
+		if b == 0 then return self.nameOf(vm, fn: vm.threadAt(t).name, svc: 0)
+		return self.nameOf(vm, fn: vm.threadAt(t).name, svc: vm.behaviours.serviceAt(b))
+	end 'threadName'
+
+	// nameOf is the name a report gives the function fn, which runs on service svc where that is not 0: the name of its handler
+	// (ir.waitName), with the ordinal of the service between its type's name and the handler's, where it is not the first of
+	// its type in the report.
+	function nameOf(mutates self, vm Vm, fn Count, svc Count) returns String
+		let name = vm.prog.fnWaitNameAt(fn)
+		if svc == 0 then return cutName(name)
+		let typeName = typeNameOf(vm, svc: svc)
+		let ordinal = self.ordinalText(vm, svc: svc)
+		if ordinal == "" or not name.startsWith("{typeName}{ir.waitMemberMark}") then return cutName(name)
+		let member = name.sliceBytes(typeName.byteLength(), endPos: name.byteLength())
+		return cutName("{typeName}{ordinal}{member}")
+	end 'nameOf'
+
+	// serviceName is the name of service svc as the stop of it is named: its type's name and its ordinal.
+	function serviceName(mutates self, vm Vm, svc Count) returns String
+		let typeName = typeNameOf(vm, svc: svc)
+		return cutName("{typeName}{self.ordinalText(vm, svc: svc)}")
+	end 'serviceName'
+
+	// ordinalText is the ordinal of service svc among the services of its type that the report names, in the order they first
+	// appear: nothing for the first, and for a service past the room for waitOrdinalServices of them.
+	function ordinalText(mutates self, vm Vm, svc Count) returns String
+		let typeName = typeNameOf(vm, svc: svc)
+		var ordinal = 1 as Count
+		var known = false
+		for other in instances 'instances'
+			if other == svc 'same'
+				known = true
+				break 'instances'
+			end 'same'
+			if typeNameOf(vm, svc: other) == typeName then ordinal = table.successor(ordinal)
+		end 'instances'
+		if not known 'new'
+			if instances.count() >= ir.waitOrdinalServices then return ""
+			instances.push(svc)
+		end 'new'
+		if ordinal == 1 then return ""
+		return "{ir.waitOrdinalMark}{ordinal}"
+	end 'ordinalText'
+end 'WaitChain'
+
+function typeNameOf(vm Vm, svc Count) returns String
+	return vm.h.sharedAt(vm.h.oDataAt(svc)).typeName.clone()
+end 'typeNameOf'
+
+// pushReach puts the thread a target leads on to, if there is one, in next.
+function pushReach(reach Option with Count, mutates next project.CountList)
+	match reach 'reach'
+		some(held) then next.push(held)
+		none then return
+	end 'reach'
+end 'pushReach'
+
+// promiseRows are the promises parked thread t waits on, which its park's subject names: the awaited promise of an await and a
+// drop, the promises of an awaitAny's array in its order, and the workers of a loop that have not finished.
+function promiseRows(vm Vm, t Count) returns project.CountList
+	let reason = vm.threadAt(t).parkedOn
+	let subject = vm.threadAt(t).parkSubject
+	return match reason 'reason'
+		awaits or
+		drops gives oneRow(subject)
+		awaitsAny gives arrayRows(vm, array: subject)
+		joins gives unfinishedWorkers(vm, job: subject)
+		sleep or
+		quiesce or
+		send or
+		event or
+		interruptWatch or
+		logSink or
+		mutex or
+		strand or
+		processExit gives panic("interp: a thread that {parkKindText(reason)} waits on no promise")
+	end 'reason'
+end 'promiseRows'
+
+function oneRow(row Count) returns project.CountList
+	var rows = project.CountList.create(1, zeroed: false)
+	rows.push(row)
+	return rows
+end 'oneRow'
+
+// arrayRows are the promises an awaitAny's array holds, in its order, but for the elements a take left empty.
+function arrayRows(vm Vm, array Count) returns project.CountList
+	let data = vm.h.oDataAt(array)
+	var rows = project.CountList.create(0)
+	for i in 0 upto vm.h.elementAt(data).count() 'elements'
+		let p = elementPromise(vm, data: data, i: i)
+		if p != 0 then rows.push(vm.h.oDataAt(p))
+	end 'elements'
+	return rows
+end 'arrayRows'
+
+// unfinishedWorkers are the promises of the workers of the parallel loop job that a join still waits for.
+function unfinishedWorkers(vm Vm, job Count) returns project.CountList
+	var rows = project.CountList.create(0)
+	for row in vm.parallels.rowAt(job) 'workers'
+		if not vm.promises.finishedAt(row) then rows.push(row)
+	end 'workers'
+	return rows
+end 'unfinishedWorkers'
+
+// awaitedService is the service whose end or message finishes the promise at row, which no coroutine finishes.
+function awaitedService(vm Vm, row Count) returns Count
+	let watched = vm.promises.watchAt(row)
+	if watched != 0 then return watched
+	let svc = vm.promises.replyServiceAt(row)
+	if svc == 0 then panic("interp: a promise that no thread finishes is the watch of no stop and the reply of no message")
+	return svc
+end 'awaitedService'
+
+// runsBody is whether the behaviour that holds service svc runs the body of the message whose reply is waited for.
+function runsBody(vm Vm, svc Count, body Count) returns bool
+	let running = vm.h.sharedAt(vm.h.oDataAt(svc)).running
+	return running != 0 and vm.behaviours.bodyAt(running) == body
+end 'runsBody'
+
+// behaviourThread is the thread of a behaviour that has started and not finished, which holds its service.
+function behaviourThread(vm Vm, b Count) returns Count
+	var t = vm.live.nextAt(0)
+	while t != 0 'threads'
+		if vm.threadAt(t).behaviour == b then return t
+		t = vm.live.nextAt(t)
+	end 'threads'
+	panic("interp: behaviour #{vm.behaviours.seqAt(b)} holds its service and has no thread")
+end 'behaviourThread'
+
+// deadlockChain is the chain of a deadlock: the walk from main's thread, and then from each parked thread it did not reach, in
+// the order of their numbers.
+function deadlockChain(vm Vm) returns WaitChain
+	var chain = WaitChain.new()
+	chain.walk(vm, t: mainThread)
+	for t in 1 upto vm.threads.count() 'threads'
+		if vm.threadAt(t).parked and not chain.seen.contains(t) then chain.walk(vm, t: t)
+	end 'threads'
+	return chain
+end 'deadlockChain'

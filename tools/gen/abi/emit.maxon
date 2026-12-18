@@ -21,6 +21,8 @@ let samplerOutput = "stdlib/system/sampler/layout_gen.maxon"
 
 let targetOutput = "maxon-bin/target/layout_gen.maxon"
 
+let parkOutput = "maxon-bin/interp/park_gen.maxon"
+
 // figureNameSuffix ends the name of the constant that names a row's figure in a sidecar, as mxdbg's ImageTextRvaFigureName does.
 let figureNameSuffix = "FigureName"
 
@@ -47,6 +49,40 @@ end 'layoutFile'
 function headerLine() returns String
 	return "// {header}\n"
 end 'headerLine'
+
+// givesArm is an arm of a generated match that gives the text for its pattern.
+function givesArm(pattern String, text String) returns String
+	return "\t\t{pattern} gives {output.quoted(text)}\n"
+end 'givesArm'
+
+// EnumCaseText is a case of a generated enum that has a text: its doc, the raw value it has where it has one, and the text
+// that the generated function of the enum gives for it.
+type EnumCaseText
+	var name as String
+	var doc as String
+	var value as Option with Count
+	var text as String
+
+	static function make(consumes name String, consumes doc String, consumes value Option with Count, consumes text String) returns EnumCaseText
+		return EnumCaseText{name: name, doc: doc, value: value, text: text}
+	end 'make'
+end 'EnumCaseText'
+
+typealias EnumCaseTexts = Array with EnumCaseText
+
+// enumWithText is an enum of the cases, each after a comment that names it, and a function that matches on it with no default
+// arm and gives each case's text.
+function enumWithText(cases EnumCaseTexts, enumName String, enumDoc String, textName String, textDoc String) returns String
+	var declared = ""
+	var arms = ""
+	for c in cases 'cases'
+		var assigned = ""
+		if c.value.isSome() then assigned = " = {c.value.clone().unwrap()}"
+		declared = "{declared}\t// {c.name} is {c.doc}\n\t{c.name}{assigned}\n"
+		arms = "{arms}{givesArm(c.name, text: c.text)}"
+	end 'cases'
+	return "\n// {enumDoc}\nenum {enumName}\n{declared}end '{enumName}'\n\n// {textDoc}\nfunction {textName}(kind {enumName}) returns String\n\treturn match kind 'kind'\n{arms}\tend 'kind'\nend '{textName}'\n"
+end 'enumWithText'
 
 // withoutHeader is a generated file without its first line.
 function withoutHeader(file String) returns String
@@ -78,7 +114,7 @@ function layoutText(table Table, dest Dest, helpers output.Helpers) returns Stri
 	end 'rows'
 	let w = table.wordBytes
 	return match dest 'dest'
-		runtime gives "{runtimeText(table, rows: rows)}{violationTexts(table)}{violationTails(table)}{detailTexts(table)}{variableTexts(table, dest: Dest.runtime)}{kindTexts(table, dest: Dest.runtime, helpers: helpers)}"
+		runtime gives "{runtimeText(table, rows: rows)}{violationTexts(table)}{violationTails(table)}{detailTexts(table)}{variableTexts(table, dest: Dest.runtime)}{kindTexts(table, dest: Dest.runtime, helpers: helpers)}{waitReasonTexts(table)}"
 		ir gives "{layoutFile(rows, wordBytes: w, count: true)}{violationKinds(table)}{violationTails(table)}{accessKinds(table)}{detailTexts(table)}{variableTexts(table, dest: Dest.ir)}{kindTexts(table, dest: Dest.ir, helpers: helpers)}"
 		ast gives layoutFile(rows, wordBytes: w, count: true)
 		backend gives backendText(table, rows: rows)
@@ -106,7 +142,7 @@ function violationKinds(table Table) returns String
 	var n = 0 as Count
 	for v in table.violations 'kinds'
 		b = "{b}\n// {v.numberName()} is {v.doc}\nlet {v.numberName()} = {n} as Count\n"
-		cases = "{cases}\t\t{n} gives {output.quoted(v.text)}\n"
+		cases = "{cases}{givesArm("{n}", text: v.text)}"
 		n = try n + 1 otherwise panic("abi: more kinds of violation than a word counts")
 	end 'kinds'
 	return "{b}\n// violationName is the name of a kind of violation, as a report gives it.\nfunction violationName(kind Count) returns String\n\treturn match kind 'kind'\n{cases}\t\tdefault gives panic(\"ir: \{kind\} is no kind of violation\")\n\tend 'kind'\nend 'violationName'\n"
@@ -126,13 +162,11 @@ end 'violationTails'
 
 // accessKinds is AccessKind, a case for each access a report of a violation names, and accessName, its text in a report.
 function accessKinds(table Table) returns String
-	var cases = ""
-	var names = ""
+	var cases = EnumCaseTexts.create(0)
 	for a in table.accesses 'accesses'
-		cases = "{cases}\t// {a.name} is {a.doc}\n\t{a.name}\n"
-		names = "{names}\t\t{a.name} gives {output.quoted(a.text)}\n"
+		cases.push(EnumCaseText.make(a.name.clone(), doc: a.doc.clone(), value: Option.none, text: a.text.clone()))
 	end 'accesses'
-	return "\n// AccessKind is an access that a report of a violation names.\nenum AccessKind\n{cases}end 'AccessKind'\n\n// accessName is the access's name, as a report gives it.\nfunction accessName(kind AccessKind) returns String\n\treturn match kind 'kind'\n{names}\tend 'kind'\nend 'accessName'\n"
+	return enumWithText(cases, enumName: "AccessKind", enumDoc: "AccessKind is an access that a report of a violation names.", textName: "accessName", textDoc: "accessName is the access's name, as a report gives it.")
 end 'accessKinds'
 
 // detailTexts is each piece of text that the interpreter and the runtime write alike.
@@ -179,7 +213,7 @@ function kindTexts(table Table, dest Dest, helpers output.Helpers) returns Strin
 		let k = table.kinds.get(i)
 		if not k.text.isSome() then continue 'kinds'
 		if dest == Dest.runtime or helpers.asks(irOutput, name: k.numberName()) then b = "{b}\n// {k.numberName()} is {k.doc}\nlet {k.numberName()} = {i} as Count\n"
-		names = "{names}\t\t{i} gives {output.quoted(k.text.clone().unwrap())}\n"
+		names = "{names}{givesArm("{i}", text: k.text.clone().unwrap())}"
 		if k.count.isSome() 'counted'
 			counted = "{counted}\t\t{i} gives true\n"
 			offsets = "{offsets}\t\t{i} gives {k.count.clone().unwrap()}\n"
@@ -192,6 +226,29 @@ function kindTexts(table Table, dest Dest, helpers output.Helpers) returns Strin
 	b = "{b}\n// boxKindCounted is whether a box of the kind holds a count of its owners.\nfunction boxKindCounted(kind Count) returns bool\n\treturn match kind 'kind'\n{counted}{uncounted}\t\tdefault gives panic(\"{site}: \{kind\} is no kind of box\")\n\tend 'kind'\nend 'boxKindCounted'\n"
 	return "{b}\n// boxKindCountOffset is where a box of the kind holds its count of owners.\nfunction boxKindCountOffset(kind Count) returns Count\n\treturn match kind 'kind'\n{offsets}\t\tdefault gives panic(\"{site}: a box of kind \{kind\} holds no count\")\n\tend 'kind'\nend 'boxKindCountOffset'\n"
 end 'kindTexts'
+
+// waitReasonTexts is the runtime's word of each reason a green thread parks for and waitReasonText, the text of a word, which
+// fails for a word that is no reason's.
+function waitReasonTexts(table Table) returns String
+	var b = ""
+	var names = ""
+	for r in table.waitReasons 'reasons'
+		b = "{b}\n// {r.constName()} is the park reason of a green thread that {r.doc}\nlet {r.constName()} = {r.word} as Count\n"
+		names = "{names}{givesArm("{r.word}", text: r.text)}"
+	end 'reasons'
+	return "{b}\n// waitReasonText is the text of a park reason that follows the green thread's name in a line of the report of a deadlock.\nfunction waitReasonText(reason Count) returns String\n\treturn match reason 'reason'\n{names}\t\tdefault gives panic(\"runtime: \{reason\} is no park reason\")\n\tend 'reason'\nend 'waitReasonText'\n"
+end 'waitReasonTexts'
+
+// parkText is the interpreter's file of park reasons (parkOutput): ParkKind, an enum of the park reasons with their words as raw values, and
+// parkKindText, the text of one that follows the parked thread's name in a line of the report of a deadlock.
+function parkText(table Table) returns String
+	var cases = EnumCaseTexts.create(0)
+	for r in table.waitReasons 'reasons'
+		cases.push(EnumCaseText.make(r.name.clone(), doc: "the park reason of a thread that {r.doc}", value: Option.some(r.word), text: r.text.clone()))
+	end 'reasons'
+	let kind = enumWithText(cases, enumName: "ParkKind", enumDoc: "ParkKind is what a parked thread waits for, one of the table's park reasons.", textName: "parkKindText", textDoc: "parkKindText is the text of a park reason that follows the thread's name in a line of the report of a deadlock.")
+	return "{headerLine()}{kind}"
+end 'parkText'
 
 function runtimeText(table Table, rows Consts) returns String
 	let w = table.wordBytes
@@ -302,7 +359,7 @@ function importsText(imports Imports, systems target.OsReaches) returns String
 	b = "{b}\n// hostImportName is the C name of the function.\n"
 	b = "{b}function hostImportName(host HostImport) returns String\n\treturn match host 'host'\n"
 	for f in imports 'names'
-		b = "{b}\t\t{f.caseName()} gives {output.quoted(f.name)}\n"
+		b = "{b}{givesArm(f.caseName(), text: f.name)}"
 	end 'names'
 	b = "{b}\tend 'host'\nend 'hostImportName'\n"
 	b = "{b}\n// hostImportFixed is the words of a variadic function that go in registers, none for a function that is not variadic.\n"

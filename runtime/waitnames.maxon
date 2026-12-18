@@ -1,0 +1,50 @@
+// The names of the green threads by the code they start in, read from the link's table of wait names (rt.waitNames): Go's
+// pclntab, whose funcname the traceback names a goroutine's function by, narrowed to the code a green thread starts at. A row
+// holds where the code is as how far below the table it is and the name's bytes as how far above, so the table reads the same
+// wherever the image is loaded. A name is a property of the program (maxon-bin/ir/waitnames.maxon), and a row holds it for the
+// start's code alone, not the thread's function: every body of a message that its senders make is named for its handler.
+
+// waitNameRow is the row of the table of the code a green thread starts at. A start that has no row is a defect in the naming
+// of the code a thread can start in, which the compiler's table owes every one of, so it fails where it is read.
+function waitNameRow(code Count) returns Count
+	let rows = __Raw.waitNamesAddress()
+	let below = __Raw.wrappingSub(rows, right: code)
+	var row = __Raw.wrappingAdd(rows, right: wordBytes)
+	for _ in 0 upto __Raw.loadWord(rows, offset: 0) 'rows'
+		if __Raw.loadWord(row, offset: waitNameCodeOffset) == below then return row
+		row = __Raw.wrappingAdd(row, right: waitNameRowBytes)
+	end 'rows'
+	panic("a green thread starts in code that has no wait name")
+end 'waitNameRow'
+
+// greenWaitNameRow is the row of the name of the green thread g, read where it waits. The threads of a parallel loop all
+// start in parallelHelper, which takes the loop's chunk from the part it is given, so it is the chunk's code that names
+// them. A behaviour's green thread runs a turn of behaviours, each handed to it in greenArgOffset (runTurn), and is named
+// for the one it runs: the code its record runs (behaviourRunOffset: the thunk, or the finish of a behaviour that was muted),
+// which the record, alive while the behaviour waits, still holds, and not for the first it started with (greenCodeOffset).
+function greenWaitNameRow(g Count) returns Count
+	var code = __Raw.loadWord(g, offset: greenCodeOffset)
+	if isPart(g) 'part'
+		let part = __Raw.loadWord(g, offset: greenArgOffset)
+		code = __Raw.loadWord(__Raw.loadWord(part, offset: partJobOffset), offset: jobChunkCodeOffset)
+	end 'part' else if __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour 'turn'
+		code = __Raw.loadWord(__Raw.loadWord(g, offset: greenArgOffset), offset: behaviourRunOffset)
+	end 'turn'
+	return waitNameRow(code)
+end 'greenWaitNameRow'
+
+// isPart is whether a green thread runs a part of a parallel loop, which every one of them starts in the same helper, and is a
+// behaviour's thread whose record is the part, so the check comes before the turn's.
+function isPart(g Count) returns bool
+	return __Raw.loadWord(g, offset: greenCodeOffset) == __Raw.codeAddress("parallelHelper")
+end 'isPart'
+
+// waitNameFirstByte is the address of the first byte of the name that a row holds.
+function waitNameFirstByte(row Count) returns Count
+	return __Raw.wrappingAdd(__Raw.waitNamesAddress(), right: __Raw.loadWord(row, offset: waitNameTextOffset))
+end 'waitNameFirstByte'
+
+// waitNameLength is how many bytes the name that a row holds has.
+function waitNameLength(row Count) returns Count
+	return __Raw.loadWord(row, offset: waitNameLengthOffset)
+end 'waitNameLength'

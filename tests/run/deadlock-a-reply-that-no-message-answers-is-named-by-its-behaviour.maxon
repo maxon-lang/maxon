@@ -1,0 +1,29 @@
+// A message that defers its reply with reply.later() and keeps the Reply in its state without ever answering it leaves its
+// sender's await waiting for good. The deadlock's report names the wait: main awaits the reply of the behaviour that was to answer
+// it, `Keeper.later`, the handler's name, and no thread holds the service meanwhile, so the chain ends there.
+// expect-deadlock: main awaits a reply of Keeper.later
+export typealias Held = Array with Reply with Count
+
+service Keeper
+	var held as Held
+
+	static function create() returns Self
+		return Self{held: Held.create(0)}
+	end 'create'
+
+	export function later(mutates self) returns Count throws ReplyStopped
+		let pending = reply.later()
+		self.held.push(pending)
+		return
+	end 'later'
+end 'Keeper'
+
+function main() returns ExitCode
+	let keeper = spawn Keeper.create()
+	let pending = try keeper.later() otherwise panic("a running service takes the send")
+	let answer = try await pending otherwise panic("the reply was never answered")
+	print("unreached {answer}\n")
+	keeper.handle.shutdown()
+	keeper.wait()
+	return 0
+end 'main'

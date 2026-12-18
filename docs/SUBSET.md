@@ -2713,7 +2713,7 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   that starts `f`, the link keeping one), writes the words into it and queues it in the strand. An await is the
   runtime's: `rt.async.await` for a function that throws nothing, and `rt.async.wait`, `rt.async.error` and
   `rt.async.take` with the failure branch of a call for one that throws. A promise's drop routine cancels it as
-  `p.cancel()` does; it meets the empty place an await leaves, and a promise that a coroutine cancelled before it started
+  `p.cancel()` does, and waits for it through `rt.async.dropWait`; it meets the empty place an await leaves, and a promise that a coroutine cancelled before it started
   was given to own.
 - **The interpreter** runs coroutines, sleeps and yields as the runtime does ("The interpreter", `maxon-bin/interp/strands.maxon`):
   a coroutine is a thread that runs only while it holds its strand, and a sleep parks its thread on a timer of the
@@ -3387,7 +3387,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   after the record's words) and, for a factory that cannot throw, a `when` on it whose body calls the factory and stores the state. A send
   reads the handle, lowers the arguments as a `consumes` call's, takes a place in the mailbox (`rt.service.reserve`, which
   fails as a call fails, dropping the arguments in flight), makes the reply's cell where the sender keeps one
-  (`rt.reply.new`) and queues a `when` on the service's record whose body (`<f>$when<n>`, made in `ir/services.maxon`) gives
+  (`rt.reply.new`, given the service's record and the address of the behaviour's body) and queues a `when` on the service's record whose body (`<f>$when<n>`, made in `ir/services.maxon`) gives
   the place back (`rt.service.start`), calls the handler with the state and the arguments, drops what a `let` parameter
   only borrowed, and gives the cell what the handler returned and threw (`rt.reply.give`), or drops it. The cell is a
   green thread's record that never runs, so `rt.async.await` awaits it as a coroutine. A behaviour's thunk ends with

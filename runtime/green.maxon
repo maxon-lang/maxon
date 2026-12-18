@@ -27,6 +27,10 @@ let greenAwaited = 1 as Count
 // greenFinished is a green thread's waiter once it has finished: no record's address.
 let greenFinished = 1 as Count
 
+// noParkSubject is the subject of a park whose reason has none (sleep, quiesce, event, processExit), and of a test of the
+// runtime's wait for a ready.
+let noParkSubject = 0 as Count
+
 // noBehaviour is a green thread's handed behaviour when it has none (greenHandedOffset).
 let noBehaviour = 0 as Count
 
@@ -163,9 +167,9 @@ function greenReady(g Count)
 	ready(__Raw.threadContext(), g: g)
 end 'greenReady'
 
-// greenPark parks the running green thread until a ready, which may have come already.
-function greenPark()
-	park(__Raw.threadContext())
+// greenPark parks the running green thread until a ready, which may have come already, for a reason and a subject (park).
+function greenPark(reason Count, subject Count)
+	park(__Raw.threadContext(), reason: reason, subject: subject)
 end 'greenPark'
 
 // greenYield is Go's Gosched: the running green thread goes to the global run queue, and its thread runs another. A member
@@ -195,7 +199,7 @@ function greenWait(g Count)
 	end 'kind'
 	if __Raw.compareExchange(g, offset: greenWaiterOffset, expected: noGreen, desired: waiter) == noGreen 'wait'
 		schedTraceBlock(traceGoBlockRecv)
-		park(context)
+		park(context, reason: awaitsWaitReason, subject: g)
 		if __Raw.loadWord(g, offset: greenWaiterOffset) != greenFinished 'early'
 			panic("a green thread that awaits another was readied before it finished")
 		end 'early'
@@ -245,12 +249,15 @@ end 'releaseSelector'
 // finish wakes a promise's, as Go's select on a context's Done channel has it. The first wake claims the selector and readies
 // g; a promise found finished, or the cancel found made, while it registers claims the wake here, unless a finish or the
 // cancel claimed it first. It takes itself off every word before it returns, so a later await of any finds no waiter. A
-// promise that another waits for is a broken invariant, since only its owner awaits it.
-function selectPromises(g Count, array Count, promise Count, cancellable bool)
+// promise that another waits for is a broken invariant, since only its owner awaits it. The park's reason says what the
+// wait is (awaitsWaitReason, awaitsAnyWaitReason or dropsWaitReason), and its subject is the promise of an await or a drop
+// and the selector of an awaitAny, whose array lists the promises in the order the report of a deadlock names them.
+function selectPromises(g Count, array Count, promise Count, cancellable bool, reason Count)
 	let selector = allocUncounted(selectorBytes)
 	__Raw.storeWord(selector, offset: selectorGreenOffset, value: g)
 	__Raw.storeWord(selector, offset: selectorDoneOffset, value: unset)
 	__Raw.storeWord(selector, offset: selectorRefsOffset, value: 1)
+	__Raw.storeWord(selector, offset: selectorArrayOffset, value: array)
 	let tagged = __Raw.wrappingAdd(selector, right: selectorTag)
 	var early = cancellable and not registerSelector(g, offset: greenCancelOffset, tagged: tagged, ended: cancelled)
 	let n = awaitedCount(array)
@@ -263,7 +270,8 @@ function selectPromises(g Count, array Count, promise Count, cancellable bool)
 	end 'register'
 	if not early or __Raw.compareExchange(selector, offset: selectorDoneOffset, expected: unset, desired: set) != unset 'wait'
 		schedTraceBlock(traceGoBlockRecv if array == onePromise else traceGoBlockSelect)
-		park(__Raw.threadContext())
+		let subject = promise if array == onePromise else selector
+		park(__Raw.threadContext(), reason: reason, subject: subject)
 	end 'wait'
 	for i in 0 upto n 'deregister'
 		let p = awaitedAt(array, promise: promise, index: i)
@@ -371,25 +379,28 @@ function markReady(g Count) returns bool
 	panic("markReady's loop left without a return")
 end 'markReady'
 
-// park is Go's gopark: the running green thread waits until a ready, unless one came already. A member of a strand gives
-// the strand to the next member that waits to run while it waits, and runs again only once it holds the strand.
-function park(context Count)
+// park is Go's gopark: the running green thread waits until a ready, unless one came already, for a reason (a waitReason
+// word, Go's waitreason) and a subject, the word the reason says what it names (greenParkSubjectOffset). A member of a
+// strand gives the strand to the next member that waits to run while it waits, and runs again only once it holds the strand.
+function park(context Count, reason Count, subject Count)
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	if g == noGreen then panic("a park off a green thread")
 	let root = __Raw.loadWord(g, offset: greenStrandOffset)
 	if root == noGreen 'alone'
-		parkGreen(context, g: g)
+		parkGreen(context, g: g, reason: reason, subject: subject)
 		return
 	end 'alone'
 	strandRelease(context, root: root, g: g)
-	parkGreen(context, g: g)
+	parkGreen(context, g: g, reason: reason, subject: subject)
 	strandAcquire(root, g: g)
 end 'park'
 
 // parkGreen parks the running green thread g of a thread's context until a ready, unless one came already. A behaviour
 // handed on to g (handOn) is made runnable first: the code after a release, a drop that ends a service's state, may wait,
-// and what it waits for may be that behaviour's to do.
-function parkGreen(context Count, g Count)
+// and what it waits for may be that behaviour's to do. It is the one door every wait goes through (Go's gopark records
+// waitreason there): g holds its reason and subject before its status turns to waiting, so the report of a deadlock, which
+// reads them of the green threads that wait and of none else, never reads a stale pair, and a ready clears nothing.
+function parkGreen(context Count, g Count, reason Count, subject Count)
 	if __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenNotified, desired: greenRunning) == greenNotified 'permit'
 		schedTrace(traceGoUnblock, subject: g)
 		schedTrace(traceGoStart, subject: g)
@@ -400,6 +411,8 @@ function parkGreen(context Count, g Count)
 		__Raw.storeWord(g, offset: greenHandedOffset, value: noBehaviour)
 		schedPush(handed)
 	end 'handed'
+	__Raw.storeWord(g, offset: greenParkReasonOffset, value: reason)
+	__Raw.storeWord(g, offset: greenParkSubjectOffset, value: subject)
 	switchToScheduler(context, intent: intentPark)
 end 'parkGreen'
 

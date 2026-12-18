@@ -1,0 +1,49 @@
+// Main awaits any of two replies that no message answers, which an array holds in the order the program pushed them: the line says
+// `awaits any of` and names the targets in that order, whichever service was made first. Each is named by its handler.
+// expect-deadlock: main awaits any of a reply of Second.hold, a reply of First.hold
+typealias Pending = Array with Promise with (Count, ReplyStopped)
+
+export typealias Held = Array with Reply with Count
+
+service First
+	var held as Held
+
+	static function create() returns Self
+		return Self{held: Held.create(0)}
+	end 'create'
+
+	export function hold(mutates self) returns Count throws ReplyStopped
+		let pending = reply.later()
+		self.held.push(pending)
+		return
+	end 'hold'
+end 'First'
+
+service Second
+	var held as Held
+
+	static function create() returns Self
+		return Self{held: Held.create(0)}
+	end 'create'
+
+	export function hold(mutates self) returns Count throws ReplyStopped
+		let pending = reply.later()
+		self.held.push(pending)
+		return
+	end 'hold'
+end 'Second'
+
+function main() returns ExitCode
+	let first = spawn First.create()
+	let second = spawn Second.create()
+	var pending = Pending.create(0)
+	pending.push(try second.hold() otherwise panic("a running service takes the send"))
+	pending.push(try first.hold() otherwise panic("a running service takes the send"))
+	let at = pending.awaitAny() as Count
+	print("unreached {at}\n")
+	first.handle.shutdown()
+	first.wait()
+	second.handle.shutdown()
+	second.wait()
+	return 0
+end 'main'

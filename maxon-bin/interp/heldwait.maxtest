@@ -17,9 +17,7 @@ end 'giver'
 
 // asks sends body to the service of handle with a new reply cell, as a send whose reply is kept does, and gives the cell.
 function asks(mutates b Fn, body ir.IrFunction, handle ir.Reg) returns ir.Reg
-	let reply = b.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
-	b.send(body.clone(), handle: handle, captures: ir.regs1(reply))
-	return reply
+	return b.sendKeeping(body.clone(), handle: handle, captures: ir.RegList.create(0))
 end 'asks'
 
 // asker is a message of a service that is given the handle of another, as a scalar.
@@ -91,11 +89,11 @@ test 'a message that awaits a reply fails held wait'
 	awaitsReply(ask, get: get, handle: t)
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: twoFunctions(askFn, b: get))
-	expectHeldWait("reply", outs: outs, fragments: says("behaviour #0 of service#", b: "waits on another party while it holds its service: behaviour #0 of service#", c: " in sAsk awaits a reply of behaviour #1 of service#", d: ""))
+	expectHeldWait("reply", outs: outs, fragments: says("sAsk waits on another party while it holds its service: sAsk awaits a reply of tGet", b: "", c: "", d: ""))
 end 'a message that awaits a reply fails held wait'
 
 // Two messages that await each other's reply name the cycle: tGet, on its service, awaits sBack, queued behind sAsk, which
-// awaits tGet.
+// awaits tGet. The walk starts at whichever of the two parks last under a seed, so the cycle's mark closes the chain on either.
 test 'two messages that await each other name the cycle'
 	var p = ir.irProject()
 	let back = giver(p, name: "sBack")
@@ -103,7 +101,7 @@ test 'two messages that await each other name the cycle'
 	var ask = selfAsker(p, get: getFn)
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: getFn, c: back))
-	expectHeldWait("cycle", outs: outs, fragments: says(" in tGet awaits a reply of behaviour #2 of service#", b: ", which behaviour #0 holds; behaviour #0 of service#", c: " in sAsk awaits a reply of behaviour #1 of service#", d: " (a cycle)"))
+	expectHeldWait("cycle", outs: outs, fragments: says("sAsk awaits a reply of tGet", b: "tGet awaits a reply of sBack, which sAsk holds", c: " (a cycle)", d: ""))
 end 'two messages that await each other name the cycle'
 
 // awaitingGet is tGet, a message that is given the handle of a service and awaits the reply of back there.
@@ -120,8 +118,7 @@ end 'awaitingGet'
 // awaits the reply.
 function awaitsReplyToSelf(mutates b Fn, get ir.IrFunction, handle ir.Reg)
 	let own = b.runtime(ir.Rt.rtServiceSelfHandle, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
-	let reply = b.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
-	b.send(get.clone(), handle: handle, captures: ir.regs2(own, b: reply))
+	let reply = b.sendKeeping(get.clone(), handle: handle, captures: ir.regs1(own))
 	awaitPromise(b, promise: reply)
 end 'awaitsReplyToSelf'
 
@@ -166,7 +163,7 @@ test 'a readiness message that awaits a reply of a message that awaits its own s
 		net.b.sleep(1)
 		outs.push(runOracles(p, main: net.b.idle(), others: functions3(ready, b: getFn, c: back), seed: seedOfTest(seed)))
 	end 'seeds'
-	expectHeldWait("readiness", outs: outs, fragments: says(" in sReady awaits a reply of behaviour #", b: " in tGet awaits a reply of behaviour #", c: " (a cycle)", d: ""))
+	expectHeldWait("readiness", outs: outs, fragments: says("sReady awaits a reply of tGet", b: "tGet awaits a reply of sAsk, which sReady holds", c: " (a cycle)", d: ""))
 end 'a readiness message that awaits a reply of a message that awaits its own service names the cycle'
 
 // replyAwaiter is a function, given a handle, that asks the message get of its service and awaits the reply, yielding
@@ -192,7 +189,7 @@ test 'a message that awaits a coroutine that awaits a reply fails held wait'
 	awaitPromise(ask, promise: promise)
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: get, c: co))
-	expectHeldWait("coroutine", outs: outs, fragments: says(" in sAsk awaits co (coroutine) in co; co (coroutine) in co awaits a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+	expectHeldWait("coroutine", outs: outs, fragments: says("sAsk awaits co; co awaits a reply of tGet", b: "", c: "", d: ""))
 end 'a message that awaits a coroutine that awaits a reply fails held wait'
 
 // An awaitAny waits on each promise of its array: one edge for each, here two replies of one service, the second queued
@@ -211,7 +208,7 @@ test 'a message whose awaitAny holds a reply fails held wait with an edge for ea
 	_ = ask.runtime(ir.Rt.rtAsyncAwaitAny, kind: ir.IrKind.kindScalar, args: ir.regs1(promises))
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: first, c: second))
-	expectHeldWait("awaitAny", outs: outs, fragments: says(" in sAsk awaits any of a reply of behaviour #1 of service#", b: ", a reply of behaviour #2 of service#", c: "", d: ""))
+	expectHeldWait("awaitAny", outs: outs, fragments: says("sAsk awaits any of a reply of tFirst, a reply of tSecond", b: "", c: "", d: ""))
 end 'a message whose awaitAny holds a reply fails held wait with an edge for each promise'
 
 // The drop of a promise waits for it after its cancel: a message that drops the promise of its coroutine waits for the
@@ -228,7 +225,7 @@ test 'a message whose drop waits for a coroutine that awaits a reply fails held 
 	ask.drop(promise)
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: get, c: co))
-	expectHeldWait("drop", outs: outs, fragments: says(" in sAsk drops and waits for co (coroutine) in co; co (coroutine) in co awaits a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+	expectHeldWait("drop", outs: outs, fragments: says("sAsk drops and waits for co; co awaits a reply of tGet", b: "", c: "", d: ""))
 end 'a message whose drop waits for a coroutine that awaits a reply fails held wait'
 
 // The drop of a reply that has not come waits for it, a wait on its service as an await of it is.
@@ -241,7 +238,7 @@ test 'a message whose drop waits for a reply fails held wait'
 	ask.drop(reply)
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: twoFunctions(askFn, b: get))
-	expectHeldWait("dropped reply", outs: outs, fragments: says(" in sAsk drops and waits for a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+	expectHeldWait("dropped reply", outs: outs, fragments: says("sAsk drops and waits for a reply of tGet", b: "", c: "", d: ""))
 end 'a message whose drop waits for a reply fails held wait'
 
 // A watch of another service's stop is a wait on that service.
@@ -252,7 +249,7 @@ test 'a message that awaits the stop of a service fails held wait'
 	waitForEnd(ask, handle: t)
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: others1(askFn))
-	expectHeldWait("stop", outs: outs, fragments: says(" in sAsk awaits the stop of service#", b: "", c: "", d: ""))
+	expectHeldWait("stop", outs: outs, fragments: says("sAsk awaits the stop of S#2", b: "", c: "", d: ""))
 end 'a message that awaits the stop of a service fails held wait'
 
 // The three doors the checker missed, an iterator's current(), interpolation's toString and `==`'s equals, are calls in the
@@ -267,7 +264,7 @@ test 'a message that reaches a reply through a door the checker missed fails hel
 		ask.call(doorFn.decl, args: ir.regs1(t))
 		let askFn = ask.idle()
 		let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: get, c: doorFn))
-		expectHeldWait(door, outs: outs, fragments: says(" in sAsk > {door} awaits a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+		expectHeldWait(door, outs: outs, fragments: says("sAsk awaits a reply of tGet", b: "", c: "", d: ""))
 	end 'doors'
 end 'a message that reaches a reply through a door the checker missed fails held wait'
 
@@ -282,7 +279,7 @@ test 'a factory that awaits a reply fails held wait'
 	awaitsReply(create, get: get, handle: t)
 	let createFn = create.idle()
 	let outs = behaviourRuns(p, body: createFn, sent: false, others: twoFunctions(createFn, b: get))
-	expectHeldWait("factory", outs: outs, fragments: says(" in sCreate awaits a reply of behaviour #1 of service#", b: "", c: "", d: ""))
+	expectHeldWait("factory", outs: outs, fragments: says("sCreate awaits a reply of tGet", b: "", c: "", d: ""))
 end 'a factory that awaits a reply fails held wait'
 
 // factoryOf is the function name of a new type service declared `service`, static, that returns the type and takes Counts
@@ -366,7 +363,7 @@ test 'a factory that throws and awaits a reply fails held wait'
 		let get = giver(p, name: "tGet")
 		let create = throwingFactory(p, get: get, ends: FactoryEnd.awaits)
 		let outs = spawnRuns(p, create: create, get: get, oneShot: oneShot, awaitsAfter: false)
-		expectHeldWait("factory that throws, one-shot {oneShot}", outs: outs, fragments: says("the factory W.create waits on another party while it holds its service: ", b: " in main > W.create awaits a reply of behaviour #0 of service#", c: "", d: ""))
+		expectHeldWait("factory that throws, one-shot {oneShot}", outs: outs, fragments: says("the factory W.create waits on another party while it holds its service: main awaits a reply of tGet", b: "", c: "", d: ""))
 	end 'forms'
 end 'a factory that throws and awaits a reply fails held wait'
 
@@ -380,7 +377,7 @@ test 'a factory that throws spawned from a message and awaits a reply fails held
 	spawnsHere(ask, create: create, t: t, oneShot: false)
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: functions3(askFn, b: create, c: get))
-	expectHeldWait("factory in a message", outs: outs, fragments: says("the factory W.create, in behaviour #0 of service#", b: ", waits on another party while it holds its service: behaviour #0 of service#", c: " in sAsk > W.create awaits a reply of behaviour #1 of service#", d: ""))
+	expectHeldWait("factory in a message", outs: outs, fragments: says("the factory W.create waits on another party while it holds its service: sAsk awaits a reply of tGet", b: "", c: "", d: ""))
 end 'a factory that throws spawned from a message and awaits a reply fails held wait naming the factory'
 
 // What the factory held ends with its frame, whether it returned or threw: main then awaits a reply holding nothing.
@@ -413,7 +410,7 @@ test 'a message that quiesces fails held wait'
 	_ = ask.runtime(ir.Rt.rtSchedQuiesce, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: others1(askFn))
-	expectHeldWait("quiesce", outs: outs, fragments: says("behaviour #0 of service#", b: "waits on another party while it holds its service: behaviour #0 of service#", c: " in sAsk{quiesceClause}", d: ""))
+	expectHeldWait("quiesce", outs: outs, fragments: says("sAsk waits on another party while it holds its service: sAsk{quiesceClause}", b: "", c: "", d: ""))
 end 'a message that quiesces fails held wait'
 
 test 'a factory that quiesces fails held wait'
@@ -424,7 +421,7 @@ test 'a factory that quiesces fails held wait'
 	_ = create.runtime(ir.Rt.rtSchedQuiesce, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
 	let createFn = create.idle()
 	let outs = behaviourRuns(p, body: createFn, sent: false, others: others1(createFn))
-	expectHeldWait("factory quiesce", outs: outs, fragments: says(" in sCreate{quiesceClause}", b: "", c: "", d: ""))
+	expectHeldWait("factory quiesce", outs: outs, fragments: says("sCreate{quiesceClause}", b: "", c: "", d: ""))
 end 'a factory that quiesces fails held wait'
 
 // A coroutine of a message is of its family: its park in quiesce is the message's, found at the coroutine's own park.
@@ -436,7 +433,7 @@ test 'a message whose coroutine quiesces fails held wait'
 	awaitPromise(ask, promise: promise)
 	let askFn = ask.idle()
 	let outs = heldRuns(p, ask: askFn, others: twoFunctions(askFn, b: co))
-	expectHeldWait("coroutine quiesce", outs: outs, fragments: says(" in sAsk awaits co (coroutine) in co; co (coroutine) in co{quiesceClause}", b: "", c: "", d: ""))
+	expectHeldWait("coroutine quiesce", outs: outs, fragments: says("sAsk awaits co; co{quiesceClause}", b: "", c: "", d: ""))
 end 'a message whose coroutine quiesces fails held wait'
 
 // The doors the checker missed lead to a quiesce as they lead to a reply.
@@ -448,7 +445,7 @@ test 'a message that reaches a quiesce through a door the checker missed fails h
 		ask.call(doorFn.decl, args: ir.RegList.create(0))
 		let askFn = ask.idle()
 		let outs = heldRuns(p, ask: askFn, others: twoFunctions(askFn, b: doorFn))
-		expectHeldWait(door, outs: outs, fragments: says(" in sAsk > {door}{quiesceClause}", b: "", c: "", d: ""))
+		expectHeldWait(door, outs: outs, fragments: says("sAsk{quiesceClause}", b: "", c: "", d: ""))
 	end 'doors'
 end 'a message that reaches a quiesce through a door the checker missed fails held wait'
 
@@ -543,17 +540,55 @@ function expectParkedHeldWait(label String, on ParkedOn, waitsFor String)
 	var p = ir.irProject()
 	let get = parkingGet(p, name: "tGet", on: on)
 	let outs = parkRuns(p, get: get, holdsSink: on == ParkedOn.logSink)
-	expectHeldWait(label, outs: outs, fragments: says(" in sAsk awaits a reply of behaviour #1 of service#", b: " in tGet waits for {waitsFor}", c: "", d: ""))
+	expectHeldWait(label, outs: outs, fragments: says("sAsk awaits a reply of tGet", b: "; tGet waits for {waitsFor}", c: "", d: ""))
 end 'expectParkedHeldWait'
 
 test 'a message that awaits a behaviour parked on a socket fails held wait naming the socket'
-	expectParkedHeldWait("socket", on: ParkedOn.socket, waitsFor: "a socket to be ready")
+	expectParkedHeldWait("socket", on: ParkedOn.socket, waitsFor: "a socket to be ready or a lock of a file that another handle holds")
 end 'a message that awaits a behaviour parked on a socket fails held wait naming the socket'
 
 test 'a message that awaits a behaviour parked on a lock of a file fails held wait naming the lock'
-	expectParkedHeldWait("file lock", on: ParkedOn.fileLock, waitsFor: "a lock of a file that another handle holds")
+	expectParkedHeldWait("file lock", on: ParkedOn.fileLock, waitsFor: "a socket to be ready or a lock of a file that another handle holds")
 end 'a message that awaits a behaviour parked on a lock of a file fails held wait naming the lock'
 
-test 'a message that awaits a behaviour parked on a log sink fails held wait naming the thread that writes it'
-	expectParkedHeldWait("log sink", on: ParkedOn.logSink, waitsFor: "the log sink that thread #1 writes")
-end 'a message that awaits a behaviour parked on a log sink fails held wait naming the thread that writes it'
+test 'a message that awaits a behaviour parked on a log sink fails held wait naming the lock'
+	expectParkedHeldWait("log sink", on: ParkedOn.logSink, waitsFor: "the lock of a log sink")
+end 'a message that awaits a behaviour parked on a log sink fails held wait naming the lock'
+
+// moreReplies is how many replies the awaitAny of the cap's test waits on: two past the clause's most targets.
+let moreReplies = 10 as Count
+
+// The clause of an awaitAny lists the first waitMostTargets promises of its array and counts the rest.
+test 'a clause lists at most eight targets and counts the rest'
+	var p = ir.irProject()
+	let get = giver(p, name: "tGet")
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	let promises = ask.newArray()
+	for i in 0 upto moreReplies 'replies'
+		let reply = asks(ask, body: get, handle: t)
+		ask.insertFront(promises, v: reply)
+	end 'replies'
+	_ = ask.runtime(ir.Rt.rtAsyncAwaitAny, kind: ir.IrKind.kindScalar, args: ir.regs1(promises))
+	let askFn = ask.idle()
+	let outs = heldRuns(p, ask: askFn, others: twoFunctions(askFn, b: get))
+	expectHeldWait("cap", outs: outs, fragments: says("sAsk awaits any of a reply of tGet", b: ", and 2 more", c: "", d: ""))
+	for seed in 0 upto outs.count() 'seeds'
+		for failure in outs.get(seed).oracleFailures 'failures'
+			if table.contains(failure.found, fragment: ", and 2 more") and failure.found.split("a reply of").count() != ir.waitMostTargets + 1 'listed'
+				panic("seed {seed}: the clause lists more or fewer than {ir.waitMostTargets} targets: {failure.found}")
+			end 'listed'
+		end 'failures'
+	end 'seeds'
+end 'a clause lists at most eight targets and counts the rest'
+
+// A name is cut at the last character that ends within waitNameBytes, and ends in the cut mark; a name of that length is whole.
+test 'a name over the most bytes is cut at a character'
+	let whole = "a".repeated(ir.waitNameBytes)
+	if cutName(whole) != whole then panic("a name of {ir.waitNameBytes} bytes is cut: {cutName(whole)}")
+	let long = "{whole}a"
+	if cutName(long) != "{whole}{ir.waitCutMark}" then panic("a name of one byte over is cut as {cutName(long)}")
+	let room = "a".repeated(ir.waitNameBytes - 1)
+	let wide = "{room}é"
+	if cutName(wide) != "{room}{ir.waitCutMark}" then panic("a name that has a character over the end is cut as {cutName(wide)}")
+end 'a name over the most bytes is cut at a character'

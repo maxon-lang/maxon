@@ -1,0 +1,34 @@
+// Main awaits a coroutine that awaits a reply that nothing answers: the report has a line for each of the two, the coroutine named
+// by the function it runs, and the second line ends with the reply's behaviour.
+// expect-deadlock: main awaits fetch
+// expect-deadlock: fetch awaits a reply of Keeper.later
+export typealias Held = Array with Reply with Count
+
+service Keeper
+	var held as Held
+
+	static function create() returns Self
+		return Self{held: Held.create(0)}
+	end 'create'
+
+	export function later(mutates self) returns Count throws ReplyStopped
+		let pending = reply.later()
+		self.held.push(pending)
+		return
+	end 'later'
+end 'Keeper'
+
+function fetch(keeper Keeper.handle) returns Count
+	let pending = try keeper.later() otherwise panic("a running service takes the send")
+	return try await pending otherwise panic("the reply was never answered")
+end 'fetch'
+
+function main() returns ExitCode
+	let keeper = spawn Keeper.create()
+	let fetching = async fetch(keeper.handle)
+	let answer = await fetching
+	print("unreached {answer}\n")
+	keeper.handle.shutdown()
+	keeper.wait()
+	return 0
+end 'main'

@@ -1,0 +1,41 @@
+// Two services of one type that each hold a reply nothing answers: the report names the first it meets bare and the second with
+// an ordinal after the type, `Keeper#2.later`, on the line where it first appears.
+// expect-deadlock: main awaits any of a reply of Keeper.later, second
+// expect-deadlock: second awaits a reply of Keeper#2.later
+typealias Pending = Array with Promise with (Count, ReplyStopped)
+
+export typealias Held = Array with Reply with Count
+
+service Keeper
+	var held as Held
+
+	static function create() returns Self
+		return Self{held: Held.create(0)}
+	end 'create'
+
+	export function later(mutates self) returns Count throws ReplyStopped
+		let pending = reply.later()
+		self.held.push(pending)
+		return
+	end 'later'
+end 'Keeper'
+
+function second(keeper Keeper.handle) returns Count throws ReplyStopped
+	let pending = try keeper.later() otherwise panic("a running service takes the send")
+	return try await pending
+end 'second'
+
+function main() returns ExitCode
+	let one = spawn Keeper.create()
+	let other = spawn Keeper.create()
+	var pending = Pending.create(0)
+	pending.push(try one.later() otherwise panic("a running service takes the send"))
+	pending.push(async second(other.handle))
+	let at = pending.awaitAny() as Count
+	print("unreached {at}\n")
+	one.handle.shutdown()
+	one.wait()
+	other.handle.shutdown()
+	other.wait()
+	return 0
+end 'main'

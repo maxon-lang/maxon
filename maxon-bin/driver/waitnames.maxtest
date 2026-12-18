@@ -1,0 +1,84 @@
+// waitNamesSource has a message, a coroutine and a parallel loop, each in a function of its own, so that the bodies the IR makes
+// for green threads are those of one handler, one callee and one loop.
+let waitNamesSource = "typealias Num = int(0 to 1000000)\n\ntypealias Nums = Array with Num\n\nservice Greeter\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function ask(n Count) returns Count\n\t\treturn n\n\tend 'ask'\nend 'Greeter'\n\nfunction compute(n Count) returns Count\n\tScheduler.yield()\n\treturn n\nend 'compute'\n\nfunction sweep(mutates nums Nums)\n\tparallel n in nums 'double'\n\t\tn = try n * 2 otherwise 0\n\tend 'double'\nend 'sweep'\n\nfunction main() returns ExitCode\n\tlet greeter = spawn Greeter.create()\n\t_ = await try greeter.ask(1) otherwise panic(\"the mailbox has room\")\n\tgreeter.handle.shutdown()\n\tgreeter.wait()\n\t_ = await async compute(3)\n\tvar nums = Nums from [1, 2, 3]\n\tsweep(nums)\n\treturn 0\nend 'main'\n"
+
+// namesOfBodies adds to names the wait name of each body of f, and of the bodies within them, that green threads start in.
+function namesOfBodies(p ast.Project, f ir.IrFunction, mutates names StringArray)
+	for body in f.bodies 'bodies'
+		if ir.startsThread(body) then names.push(ir.waitName(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, start: ir.startIn(body)))
+		namesOfBodies(p, f: body, names: names)
+	end 'bodies'
+end 'namesOfBodies'
+
+// namedBodies is how many of names are name.
+function namedBodies(names StringArray, name String) returns Count
+	var found = 0 as Count
+	for each in names 'names'
+		if each == name then found = table.successor(found)
+	end 'names'
+	return found
+end 'namedBodies'
+
+// A behaviour's body is named for its handler and the body of a parallel loop for the function around the loop, whatever the
+// symbol of the body, which every send site makes of its own; a function that no body was made for names the thread of a
+// coroutine that runs it, and main's thread is main.
+test 'a body made for a green thread is named for its handler or its loop and a coroutine for its callee'
+	var process = TestProcess.start()
+	let options = process.options(checkoutHome())
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: options.home.clone(), target: ast.Target.host())
+	p.sourceOrder = options.sourceOrder
+	project.loadSourceInto(p, path: "waitnames.maxon", text: waitNamesSource, errs: errs)
+	let generated = lowerForInterpreter(p, options: options, errs: errs)
+	if errs.count() > 0 then panic("the program of the wait names is refused: {joinErrors(errs)}")
+	var names = StringArray.create(0)
+	var callee = ""
+	for functions in generated.modules 'modules'
+		for f in functions 'functions'
+			namesOfBodies(p, f: f, names: names)
+			if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl).name == "compute" then callee = ir.waitName(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, start: ir.startIn(f))
+		end 'functions'
+	end 'modules'
+	process.ended()
+	table.assertEqStr(callee, expected: "compute", label: "the name of the thread of a coroutine")
+	table.assertEqStr("{namedBodies(names, name: "Greeter.ask")}", expected: "1", label: "the bodies named for the handler")
+	table.assertEqStr("{namedBodies(names, name: "Greeter.create")}", expected: "1", label: "the bodies named for the factory")
+	table.assertEqStr("{namedBodies(names, name: "sweep")}", expected: "1", label: "the bodies named for the loop's function")
+	for name in names 'bodies'
+		if name.contains("$") then panic("a body is named for itself: {name}")
+	end 'bodies'
+end 'a body made for a green thread is named for its handler or its loop and a coroutine for its callee'
+
+// The names that the runtime's own threads start in are those of its greenSpawn and startHelper calls with a literal code
+// address: each is named by the compiler, so that a thread of the runtime has a row in the table.
+test 'every code the runtime starts a green thread in has a wait name'
+	let names = startedByRuntime()
+	if names.count() == 0 then panic("the runtime's sources start no green thread in a code named by a literal")
+	for name in names 'names'
+		if not ir.runtimeStartName(name).isSome() then panic("the runtime starts a green thread in {name}, which has no wait name (ir.runtimeStartName)")
+	end 'names'
+end 'every code the runtime starts a green thread in has a wait name'
+
+// startedByRuntime are the names of the functions that a file of the runtime gives greenSpawn or startHelper by a literal.
+function startedByRuntime() returns StringArray
+	var names = StringArray.create(0)
+	let dir = match checkoutHome().runtime 'runtime'
+		some(path) gives path.clone()
+		none gives panic("the checkout has no runtime directory")
+	end 'runtime'
+	for entry in (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")) 'entries'
+		if not entry.path.endsWith(".maxon") then continue 'entries'
+		for line in (try File.readText(try FilePath.from(entry.path) otherwise panic("{entry.path} is not a path")) otherwise panic("{entry.path} cannot be read")).split("\n") 'lines'
+			for mark in startMarks 'marks'
+				let parts = line.split(mark)
+				for at in 1 upto parts.count() 'calls'
+					let quoted = parts.get(at).split("\"")
+					names.push((try quoted.first() otherwise panic("a split has a part")).clone())
+				end 'calls'
+			end 'marks'
+		end 'lines'
+	end 'entries'
+	return names
+end 'startedByRuntime'
+
+let startMarks = ["greenSpawn(__Raw.codeAddress(\"", "startHelper(__Raw.codeAddress(\""]

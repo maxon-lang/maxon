@@ -51,6 +51,18 @@ let arrayDataOffset = 16 as Count
 // arrayHeaderBytes is the size of the box of an array and of a byte array.
 let arrayHeaderBytes = 24 as Count
 
+// waitNameCodeOffset is where a row of the link's table of wait names (rt.waitNames) holds its code: as how far below the table the code is, so the table is the same wherever the image is loaded.
+let waitNameCodeOffset = 0 as Count
+
+// waitNameTextOffset is where a row of the table of wait names holds where its name's bytes are: as how far above the table.
+let waitNameTextOffset = 8 as Count
+
+// waitNameLengthOffset is where a row of the table of wait names holds the length of its name in bytes.
+let waitNameLengthOffset = 16 as Count
+
+// waitNameRowBytes is the size of a row of the table of wait names, which follows its count.
+let waitNameRowBytes = 24 as Count
+
 // arrayInlineBytes is the most bytes of elements that a box made for a known count, or a copy, holds after its own words in the one allocation, its buffer the address right after them: a box and its elements up to 256 bytes, the last of the heap's word-sized classes, so the two are never rounded up to the next class.
 let arrayInlineBytes = 232 as Count
 
@@ -138,8 +150,11 @@ let serviceMutedLockOffset = 168 as Count
 // serviceArmedLockOffset is where a service holds the lock of its armed list (serviceArmedOffset), a runtime lock (lock2): only its holder changes the list.
 let serviceArmedLockOffset = 176 as Count
 
+// serviceNameOffset is where a service holds the name of its type, the address of its datum in the executable's read-only data (the text the report of a deadlock names its behaviours by), written once as the service is made, before any message can reach it.
+let serviceNameOffset = 184 as Count
+
 // serviceBytes is the size of a service.
-let serviceBytes = 184 as Count
+let serviceBytes = 192 as Count
 
 // behaviourLinkOffset is where a runnable behaviour's record links to the next entry of the global run queue.
 let behaviourLinkOffset = 0 as Count
@@ -1299,8 +1314,23 @@ let greenHoldOffset = 576 as Count
 // greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
 let greenAllNextOffset = 584 as Count
 
+// greenParkReasonOffset is where a green thread holds why it parked, a waitReason word (Go's g.waitreason), written by park before the park, which the report of a deadlock reads while the green thread waits.
+let greenParkReasonOffset = 592 as Count
+
+// greenParkSubjectOffset is where a green thread holds what its park waits on, a word whose meaning its greenParkReasonOffset says (the awaited record, the selector, the receiver, the strand's root, the mutex, the loop), written by park with the reason.
+let greenParkSubjectOffset = 600 as Count
+
+// greenWalkOffset is where a green thread holds the mark and the parent link of the walk of the report of a deadlock, which runs with the world stopped: 0 while the walk has not reached it, else the green thread it was reached from, or walkRoot for one the walk starts at, with walkFinished added once the walk has left it.
+let greenWalkOffset = 608 as Count
+
+// greenReplyServiceOffset is where the cell of a reply holds the record of the service whose behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock reads to find the holder of the reply. It is a word of its own, since greenServiceOffset is what isWatch reads to tell a stop watch's cell from a reply's.
+let greenReplyServiceOffset = 616 as Count
+
+// greenReplyBodyOffset is where the cell of a reply holds the code address of the body of the behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock names the reply by.
+let greenReplyBodyOffset = 624 as Count
+
 // greenBytes is the size of a green thread's record.
-let greenBytes = 592 as Count
+let greenBytes = 632 as Count
 
 // greenIdle is the status of a green thread that newGreen made and nothing has readied yet.
 let greenIdle = 0 as Count
@@ -1335,6 +1365,12 @@ let greenIdBatch = 16 as Count
 // noGreenCode is the code of an awaited cell, a reply's or a stop watch's (newCell): a record that is awaited and runs nothing.
 let noGreenCode = 0 as Count
 
+// walkRoot is what greenWalkOffset holds for a green thread the walk of the report of a deadlock starts at, which is no record's address.
+let walkRoot = 1 as Count
+
+// walkFinished is the bit greenWalkOffset holds once the walk of the report of a deadlock has left the green thread, with the link it was reached from: a record's address and walkRoot have no such bit, and a green thread reached and not finished is on the walk's path.
+let walkFinished = 2 as Count
+
 // selectorGreenOffset is where a selector holds the green thread that waits.
 let selectorGreenOffset = 0 as Count
 
@@ -1344,8 +1380,11 @@ let selectorDoneOffset = 8 as Count
 // selectorRefsOffset is where a selector holds how many hold it, the green thread and each word it is the waiter in, stepped atomically: the last to let it go frees it.
 let selectorRefsOffset = 16 as Count
 
+// selectorArrayOffset is where a selector holds the array of the promises it waits on, an awaitAny's, so that the report of a deadlock lists them in the array's order: the subject of the park of an awaitAny is the selector, and onePromise stands for the array of an await.
+let selectorArrayOffset = 24 as Count
+
 // selectorBytes is the size of a selector.
-let selectorBytes = 24 as Count
+let selectorBytes = 32 as Count
 
 // pooledStackLowOffset is where a pooled stack holds the lowest address of its reserve.
 let pooledStackLowOffset = 0 as Count
@@ -2979,6 +3018,18 @@ let macosKernInvalidName = 15 as Count
 // macosKernAborted is KERN_ABORTED: a wait that a signal interrupted, which Mach's EINTR asks again.
 let macosKernAborted = 14 as Count
 
+// waitOrdinalServices is how many distinct services of one report get an ordinal; the report names the ones past them with none.
+let waitOrdinalServices = 64 as Count
+
+// waitNameBytes is the most bytes of a name in a clause: a longer one is cut and ends in waitCutMark, which keeps a clause under the bytes of a line of the dump.
+let waitNameBytes = 160 as Count
+
+// waitMostTargets is the most targets a clause lists: the rest are counted after waitMoreStart.
+let waitMostTargets = 8 as Count
+
+// noWaitReason is the park reason of a green thread that has not parked, which no waitReason row has.
+let noWaitReason = 0 as Count
+
 // sanitizerMostFrames is the most return addresses that the stack of an allocation or of a free keeps.
 let sanitizerMostFrames = 16 as Count
 
@@ -3940,6 +3991,42 @@ let awaitAnyOfNothing = "awaitAny of an array that holds no promise to wait for 
 // outOfMemory is the message of the fatal error of a program that asks for a block of more bytes than a run of the page heap holds (largestRunBytes, Go's size+_PageSize < size test of mcache.allocLarge), or whose system gives no more memory (Go's throw of mem_linux.go sysMapOS).
 let outOfMemory = "runtime: out of memory"
 
+// waitReplyTarget is the text before the name of the behaviour whose reply a green thread waits for.
+let waitReplyTarget = "a reply of "
+
+// waitStopTarget is the text before the name of the service whose stop a green thread waits for.
+let waitStopTarget = "the stop of "
+
+// waitHolderStart is the text between a target and the name of the behaviour that holds the service it waits for.
+let waitHolderStart = ", which "
+
+// waitHolderEnd is the text after the name of the behaviour that holds the service a target waits for.
+let waitHolderEnd = " holds"
+
+// waitMutedHolder is the text after a target whose service is held by the behaviour it kept muted, which no thread runs.
+let waitMutedHolder = ", which its muted behaviour holds"
+
+// waitCycleMark is the text after a target whose holder is a thread the walk has on its path.
+let waitCycleMark = " (a cycle)"
+
+// waitTargetSeparator is the text between two targets of a clause.
+let waitTargetSeparator = ", "
+
+// waitMoreStart is the text before how many targets a clause leaves out past waitMostTargets.
+let waitMoreStart = ", and "
+
+// waitMoreEnd is the text after how many targets a clause leaves out past waitMostTargets.
+let waitMoreEnd = " more"
+
+// waitCutMark is the text that ends a name cut to waitNameBytes.
+let waitCutMark = "..."
+
+// waitOrdinalMark is the text before the ordinal of an instance of a type that the listing has already named, which the name of its behaviour holds after the type's name: T#2.get.
+let waitOrdinalMark = "#"
+
+// waitMemberMark is the text between a service's type name and the name of its behaviour, where an ordinal goes before it.
+let waitMemberMark = "."
+
 // maxProcsVariable is the environment variable that sets the number of processors the scheduler runs on.
 let maxProcsVariable = "MAXON_MAX_PROCS"
 
@@ -4142,3 +4229,62 @@ function boxKindCountOffset(kind Count) returns Count
 		default gives panic("runtime: a box of kind {kind} holds no count")
 	end 'kind'
 end 'boxKindCountOffset'
+
+// awaitsWaitReason is the park reason of a green thread that waits for the promise of an async call, a reply or a stop watch, or for the coroutine it awaits; its subject is the awaited record.
+let awaitsWaitReason = 1 as Count
+
+// awaitsAnyWaitReason is the park reason of a green thread that waits for the first of the promises of an awaitAny to finish; its subject is the selector.
+let awaitsAnyWaitReason = 2 as Count
+
+// dropsWaitReason is the park reason of a green thread that waits for the promise whose coroutine it cancelled to end, as the drop of a promise does; its subject is the awaited record.
+let dropsWaitReason = 3 as Count
+
+// joinsWaitReason is the park reason of a green thread that waits for the helpers of a parallel loop to finish its chunks; its subject is the loop.
+let joinsWaitReason = 4 as Count
+
+// sleepWaitReason is the park reason of a green thread that waits for its timer to fall due.
+let sleepWaitReason = 5 as Count
+
+// quiesceWaitReason is the park reason of a green thread that waits in Scheduler.quiesce for every other green thread and behaviour to idle.
+let quiesceWaitReason = 6 as Count
+
+// sendWaitReason is the park reason of a green thread that waits for the receiver of a send to start the messages queued ahead of it; its subject is the receiver.
+let sendWaitReason = 7 as Count
+
+// eventWaitReason is the park reason of a green thread that waits for an event entry: readiness of a socket or a lock of a file that another handle keeps out.
+let eventWaitReason = 8 as Count
+
+// interruptWatchWaitReason is the park reason of a green thread that waits for a signal on an interrupt watch.
+let interruptWatchWaitReason = 9 as Count
+
+// logSinkWaitReason is the park reason of a green thread that waits for the lock of a log sink that another thread holds.
+let logSinkWaitReason = 10 as Count
+
+// mutexWaitReason is the park reason of a green thread that waits for the semaphore of a mutex that another green thread holds; its subject is the mutex.
+let mutexWaitReason = 11 as Count
+
+// strandWaitReason is the park reason of a green thread that waits for its turn in a strand, whose member holds it; its subject is the strand's root.
+let strandWaitReason = 12 as Count
+
+// processExitWaitReason is the park reason of a green thread that waits for the process it started to exit, which a latch holds a start for.
+let processExitWaitReason = 13 as Count
+
+// waitReasonText is the text of a park reason that follows the green thread's name in a line of the report of a deadlock.
+function waitReasonText(reason Count) returns String
+	return match reason 'reason'
+		1 gives "awaits"
+		2 gives "awaits any of"
+		3 gives "drops and waits for"
+		4 gives "joins"
+		5 gives "sleeps"
+		6 gives "waits in quiesce for every other green thread to idle"
+		7 gives "is slowed at a send"
+		8 gives "waits for a socket to be ready or a lock of a file that another handle holds"
+		9 gives "waits for a signal on an interrupt watch"
+		10 gives "waits for the lock of a log sink"
+		11 gives "waits for a mutex"
+		12 gives "waits for the strand's turn"
+		13 gives "waits for a process to exit"
+		default gives panic("runtime: {reason} is no park reason")
+	end 'reason'
+end 'waitReasonText'

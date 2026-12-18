@@ -12562,7 +12562,8 @@ error E3221: specs/services/error.a-message-that-calls-a-waiting-closure-is-refu
 <!-- procs: 4 -->
 ⛔⛔ **THE HALF OF THE DEADLOCK RULE THAT IS A RUNTIME PROPERTY.** No message of a service waits, so the only
 parked green thread a program can end up with is `main` or a coroutine of it, and a wait that nothing can end
-is the scheduler's `checkdead` (Go's, at `mput`): the deadlock's fatal error on stderr and **exit 2**. The answer is a diagnosis rather than a hang: a wedged process tells you nothing and costs a 120 s
+is the scheduler's `checkdead` (Go's, at `mput`): the deadlock's fatal error on stderr, a blank line and the wait-for chain, a line for each green thread
+that waits (`main awaits the stop of Idle`), and **exit 2**. The answer is a diagnosis rather than a hang: a wedged process tells you nothing and costs a 120 s
 harness timeout; a 92 names the condition.
 
 ⭐⭐ **THE DETECTOR DECIDES UNDER `__sched_lock`, SO THE ANSWER IS THE SAME AT EVERY PROCESSOR COUNT.** `main`
@@ -12602,6 +12603,8 @@ end 'main'
 ```
 ```stderr
 fatal error: all green threads are asleep - deadlock!
+
+main awaits the stop of Idle
 ```
 
 <!-- test: deep-chain-of-continuations-runs -->

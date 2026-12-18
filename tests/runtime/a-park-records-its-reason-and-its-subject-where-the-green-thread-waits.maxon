@@ -1,0 +1,172 @@
+// Every wait of a green thread goes through park (Go's gopark), which stores the waitReason and the subject of the wait in the
+// record of the green thread before it waits (greenParkReasonOffset, greenParkSubjectOffset): what the report of a deadlock reads
+// of a green thread that waits. The coordinator reads those words of each green thread it sees parked: a wait for a green thread
+// (awaits, whose subject is the awaited record), an awaitAny (whose subject is the selector, which holds the array of promises), the
+// drop of a promise (drops), a sleep, a mutex (whose subject is the mutex), the wait in quiesce, and a park of the runtime's own API.
+//> a park for a reason of its own: reason 5, subject 77
+//> an await: awaits the green thread it awaits
+//> an awaitAny: awaits any, through a selector of its array, which names the green thread
+//> a drop: drops and waits for the promise it cancelled
+//> a sleep: sleeps, with no subject
+//> a mutex: waits for the mutex
+//> quiesce: waits in quiesce, with no subject
+//> a reply's cell holds the service and the body it was made with: true
+
+let testFarNanos = 600000000000 as Count
+
+// testMutexBytes is the words of a mutex: its state, its count and its queue.
+let testMutexBytes = 40 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
+
+// testParked yields until the green thread g waits, which it does with its reason and subject already stored.
+function testParked(g Count)
+	while __Raw.loadWord(g, offset: greenStatusOffset) != greenWaiting 'yield'
+		greenYield()
+	end 'yield'
+end 'testParked'
+
+function testReason(g Count) returns Count
+	return __Raw.loadWord(g, offset: greenParkReasonOffset)
+end 'testReason'
+
+function testSubject(g Count) returns Count
+	return __Raw.loadWord(g, offset: greenParkSubjectOffset)
+end 'testSubject'
+
+function testCoordinator(g Count) returns Count
+	// A park for a reason of its own stores both words.
+	let parked = greenSpawn(__Raw.codeAddress("testParks"))
+	greenReady(parked)
+	testParked(parked)
+	testWrite("a park for a reason of its own: reason {testReason(parked)}, subject {testSubject(parked)}\n")
+	if testReason(parked) != sleepWaitReason or testSubject(parked) != 77 then panic("a park did not store its reason and subject")
+	// An await of a green thread that waits names it.
+	let awaiter = greenSpawn(__Raw.codeAddress("testAwaits"))
+	greenSetArgument(awaiter, index: 0, value: parked)
+	greenReady(awaiter)
+	testParked(awaiter)
+	if testReason(awaiter) != awaitsWaitReason or testSubject(awaiter) != parked then panic("an await did not store its reason and the awaited record")
+	testWrite("an await: awaits the green thread it awaits\n")
+	greenReady(parked)
+	_ = greenAwait(awaiter)
+	// An awaitAny waits through a selector that holds its array.
+	let first = greenSpawn(__Raw.codeAddress("testParks"))
+	let second = greenSpawn(__Raw.codeAddress("testParks"))
+	greenReady(first)
+	greenReady(second)
+	let array = alloc(arrayHeaderBytes)
+	let slots = alloc(2 * wordBytes)
+	__Raw.storeWord(slots, offset: 0, value: first)
+	__Raw.storeWord(slots, offset: wordBytes, value: second)
+	__Raw.storeWord(array, offset: arrayLengthOffset, value: 2)
+	__Raw.storeWord(array, offset: arrayDataOffset, value: slots)
+	let any = greenSpawn(__Raw.codeAddress("testAwaitsAny"))
+	greenSetArgument(any, index: 0, value: array)
+	greenReady(any)
+	testParked(any)
+	let selector = testSubject(any)
+	if testReason(any) != awaitsAnyWaitReason or __Raw.loadWord(selector, offset: selectorArrayOffset) != array or __Raw.loadWord(selector, offset: selectorGreenOffset) != any 'wrongAny'
+		panic("an awaitAny did not store its reason and a selector that holds its array")
+	end 'wrongAny'
+	testWrite("an awaitAny: awaits any, through a selector of its array, which names the green thread\n")
+	greenReady(first)
+	greenReady(second)
+	_ = greenAwait(any)
+	_ = greenAwait(first)
+	_ = greenAwait(second)
+	// The drop of a promise waits for it as a drop.
+	let dropped = greenSpawn(__Raw.codeAddress("testParks"))
+	greenReady(dropped)
+	let dropper = greenSpawn(__Raw.codeAddress("testDrops"))
+	greenSetArgument(dropper, index: 0, value: dropped)
+	greenReady(dropper)
+	testParked(dropper)
+	if testReason(dropper) != dropsWaitReason or testSubject(dropper) != dropped then panic("a drop did not store its reason and the promise it waits for")
+	testWrite("a drop: drops and waits for the promise it cancelled\n")
+	greenReady(dropped)
+	_ = greenAwait(dropper)
+	// A sleep has no subject, and a cancel ends it.
+	let sleeper = greenSpawn(__Raw.codeAddress("testSleeps"))
+	greenReady(sleeper)
+	testParked(sleeper)
+	if testReason(sleeper) != sleepWaitReason or testSubject(sleeper) != noParkSubject then panic("a sleep did not store its reason")
+	testWrite("a sleep: sleeps, with no subject\n")
+	asyncCancel(sleeper)
+	_ = greenAwait(sleeper)
+	// A mutex that another holds is the subject of the wait for it.
+	let mutex = alloc(testMutexBytes)
+	for i in 0 upto testMutexBytes / wordBytes 'clear'
+		__Raw.storeWord(mutex, offset: i * wordBytes, value: 0)
+	end 'clear'
+	mutexLock(mutex, offset: 0)
+	let locker = greenSpawn(__Raw.codeAddress("testLocks"))
+	greenSetArgument(locker, index: 0, value: mutex)
+	greenReady(locker)
+	testParked(locker)
+	if testReason(locker) != mutexWaitReason or testSubject(locker) != mutex then panic("a mutex wait did not store its reason and the mutex")
+	testWrite("a mutex: waits for the mutex\n")
+	mutexUnlock(mutex, offset: 0)
+	_ = greenAwait(locker)
+	free(mutex)
+	// quiesce waits for every other green thread to idle.
+	let quiescer = greenSpawn(__Raw.codeAddress("testQuiesces"))
+	greenReady(quiescer)
+	testParked(quiescer)
+	if testReason(quiescer) != quiesceWaitReason or testSubject(quiescer) != noParkSubject then panic("a quiesce did not store its reason")
+	testWrite("quiesce: waits in quiesce, with no subject\n")
+	_ = greenAwait(quiescer)
+	// A reply's cell is made with the service's record and the address of its behaviour.
+	let cell = replyNew(1234, body: 5678)
+	let made = __Raw.loadWord(cell, offset: greenReplyServiceOffset) == 1234 and __Raw.loadWord(cell, offset: greenReplyBodyOffset) == 5678
+	_ = greenTake(cell)
+	testWrite("a reply's cell holds the service and the body it was made with: {made}\n")
+	free(array)
+	free(slots)
+	return 0
+end 'testCoordinator'
+
+function testParks(g Count) returns Count
+	greenPark(sleepWaitReason, subject: 77)
+	return 0
+end 'testParks'
+
+function testAwaits(g Count) returns Count
+	return greenAwait(greenArgument(g, index: 0))
+end 'testAwaits'
+
+function testAwaitsAny(g Count) returns Count
+	return asyncAwaitAny(greenArgument(g, index: 0))
+end 'testAwaitsAny'
+
+function testDrops(g Count) returns Count
+	let promise = greenArgument(g, index: 0)
+	asyncCancel(promise)
+	asyncDropWait(promise)
+	return asyncTake(promise)
+end 'testDrops'
+
+function testSleeps(g Count) returns Count
+	greenSleep(testFarNanos)
+	return 0
+end 'testSleeps'
+
+function testLocks(g Count) returns Count
+	let mutex = greenArgument(g, index: 0)
+	mutexLock(mutex, offset: 0)
+	mutexUnlock(mutex, offset: 0)
+	return 0
+end 'testLocks'
+
+function testQuiesces(g Count) returns Count
+	return schedQuiesce()
+end 'testQuiesces'

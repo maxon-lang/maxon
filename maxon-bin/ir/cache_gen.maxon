@@ -534,6 +534,48 @@ extension DebugEntry
 	end 'cacheLoad'
 end 'DebugEntry'
 
+function storeGreenStart(mutates w table.CacheWriter, v GreenStart)
+	match v 'v'
+		notStart then w.word8(0 as Word64)
+		running(p0) then storeGreenStartRunning(w, p0: p0)
+		stateDrop(p0) then storeGreenStartStateDrop(w, p0: p0)
+		posted(p0) then storeGreenStartPosted(w, p0: p0)
+	end 'v'
+end 'storeGreenStart'
+
+function storeGreenStartRunning(mutates w table.CacheWriter, p0 ast.FuncID)
+	w.word8(1 as Word64)
+	w.word64(p0 as Word64)
+end 'storeGreenStartRunning'
+
+function storeGreenStartStateDrop(mutates w table.CacheWriter, p0 ast.TypeID)
+	w.word8(2 as Word64)
+	w.word64(p0 as Word64)
+end 'storeGreenStartStateDrop'
+
+function storeGreenStartPosted(mutates w table.CacheWriter, p0 ast.TypeID)
+	w.word8(3 as Word64)
+	w.word64(p0 as Word64)
+end 'storeGreenStartPosted'
+
+function loadGreenStart(mutates r table.CacheReader) returns GreenStart
+	let tag = r.word8()
+	if tag == 0 then return GreenStart.notStart
+	if tag == 1 'running'
+		let theTarget = try (r.word64() as ast.FuncID) otherwise panic("cache: a stored ast.FuncID is out of its range")
+		return GreenStart.running(theTarget)
+	end 'running'
+	if tag == 2 'stateDrop'
+		let theHandle = try (r.word64() as ast.TypeID) otherwise panic("cache: a stored ast.TypeID is out of its range")
+		return GreenStart.stateDrop(theHandle)
+	end 'stateDrop'
+	if tag == 3 'posted'
+		let theHandle = try (r.word64() as ast.TypeID) otherwise panic("cache: a stored ast.TypeID is out of its range")
+		return GreenStart.posted(theHandle)
+	end 'posted'
+	panic("cache: a stored GreenStart has no case {tag}")
+end 'loadGreenStart'
+
 function storeInstr(mutates w table.CacheWriter, v Instr)
 	w.word8(v.op.ordinal as Word64)
 	w.word64(v.dst as Word64)
@@ -584,6 +626,7 @@ export function storeIrFunction(mutates w table.CacheWriter, v IrFunction)
 	storeArrayOfAstTypeID(w, v: v.captureTypes)
 	storeArrayOfBool(w, v: v.captureOwned)
 	w.word64(v.serviceType as Word64)
+	storeGreenStart(w, v: v.threadStart)
 	w.flag(v.linkReplaced)
 	w.word8(v.level.ordinal as Word64)
 	w.flag(v.lendsResult)
@@ -631,6 +674,7 @@ extension IrFunction
 		let theCaptureTypes = loadArrayOfAstTypeID(r)
 		let theCaptureOwned = loadArrayOfBool(r)
 		let theServiceType = try (r.word64() as ast.TypeID) otherwise panic("cache: a stored ast.TypeID is out of its range")
+		let theThreadStart = loadGreenStart(r)
 		let theLinkReplaced = r.flag()
 		let theLevel = try ast.CpuLevel.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ast.CpuLevel is out of its range")
 		let theLendsResult = r.flag()
@@ -649,7 +693,7 @@ extension IrFunction
 		let theEdgeEntries = loadArrayOfCount(r)
 		let theInlineSites = r.word64() as Count
 		let theLengthened = loadArrayOfBool(r)
-		return IrFunction{decl: theDecl, name: theName, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, floatStarts: theFloatStarts, floatMasks: theFloatMasks, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened}
+		return IrFunction{decl: theDecl, name: theName, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, threadStart: theThreadStart, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, floatStarts: theFloatStarts, floatMasks: theFloatMasks, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened}
 	end 'cacheLoad'
 end 'IrFunction'
 

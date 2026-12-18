@@ -38,6 +38,9 @@ export union CheckError implements Error
 	wordFile(line Count, name String, file String)
 	kindCount(line Count, name String, count String)
 	kindUnusedCount(line Count, name String)
+	noWaitReasonRow
+	waitReasonNone(line Count, name String)
+	waitReasonTwice(line Count, name String, other String, word Count)
 
 	export function text() returns String
 		return match self 'error'
@@ -63,6 +66,9 @@ export union CheckError implements Error
 			wordFile(line, name, file) gives "{at(line)}the word {name} goes to {file}: a word goes to the runtime or the IR"
 			kindCount(line, name, count) gives "{at(line)}the kind {name} has the count offset {count}, which is no row of the runtime"
 			kindUnusedCount(line, name) gives "{at(line)}the kind {name} holds no kind and has a count offset"
+			noWaitReasonRow gives "{tablePath} has no plain const row {noWaitReasonName} for the runtime, the park reason of a green thread that has not parked"
+			waitReasonNone(line, name) gives "{at(line)}the wait reason {name} has the word of {noWaitReasonName}, which is no reason: give it another"
+			waitReasonTwice(line, name, other, word) gives "{at(line)}the wait reasons {name} and {other} have the word {word}: each reason has a word of its own"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -88,7 +94,36 @@ function checkTable(table Table, systems target.OsReaches) throws CheckError
 	try checkImports(table, systems: systems)
 	try checkVariables(table)
 	try checkKinds(table)
+	try checkWaitReasons(table)
 end 'checkTable'
+
+// noWaitReasonName is the const row that holds the word of a green thread that has not parked, which no wait reason has.
+let noWaitReasonName = "noWaitReason"
+
+// checkWaitReasons refuses a table of wait reasons that has no row noWaitReason, a reason whose word is that row's, and two
+// that share a word.
+function checkWaitReasons(table Table) throws CheckError
+	if table.waitReasons.count() == 0 then return
+	let none = noWaitReasonWord(table)
+	if not none.isSome() then throw CheckError.noWaitReasonRow
+	let noWord = none.unwrap()
+	for i in 0 upto table.waitReasons.count() 'reasons'
+		let r = table.waitReasons.get(i)
+		if r.word == noWord then throw CheckError.waitReasonNone(r.line, name: r.name.clone())
+		for j in 0 upto i 'above'
+			let above = table.waitReasons.get(j)
+			if above.word == r.word then throw CheckError.waitReasonTwice(r.line, name: r.name.clone(), other: above.name.clone(), word: r.word)
+		end 'above'
+	end 'reasons'
+end 'checkWaitReasons'
+
+// noWaitReasonWord is the value of the plain const row noWaitReason that the runtime gets, none where the table has no such row.
+function noWaitReasonWord(table Table) returns Option with Count
+	for c in table.consts 'consts'
+		if c.name == noWaitReasonName and c.plain and c.to.runtime then return Option.some(c.value)
+	end 'consts'
+	return Option.none
+end 'noWaitReasonWord'
 
 // checkVariables refuses a variable whose name does not end in variableSuffix, which its refusal prefix is named from, a variable
 // or a word that goes to a file but the runtime's and the IR's, and a word of a variable no row declares.

@@ -172,20 +172,23 @@ let releaseHeld = 1 as Count
 
 // serviceCreate is a service of one owner with no message queued, holding state: the state the factory gave when it ran on
 // the spawner, or 0 until the behaviour that runs the factory on the service stores it. It gives the service's handle.
-function serviceCreate(state Count) returns Count
-	return handleOf(newServiceRecord(state, pending: 0))
+function serviceCreate(state Count, name Count) returns Count
+	return handleOf(newServiceRecord(state, pending: 0, name: name))
 end 'serviceCreate'
 
-// newServiceRecord is a record of the service table for a new service, with the box of its pending words or 0.
-function newServiceRecord(state Count, pending Count) returns Count
+// newServiceRecord is a record of the service table for a new service, with the box of its pending words or 0, and the datum
+// of the name of its type, which the report of a deadlock names its behaviours by.
+function newServiceRecord(state Count, pending Count, name Count) returns Count
 	let svc = tableTake()
-	initServiceRecord(svc, state: state, pending: pending)
+	initServiceRecord(svc, state: state, pending: pending, name: name)
 	return svc
 end 'newServiceRecord'
 
 // initServiceRecord writes every word of a service's record but its handle: one owner, the life hold, no message, and its
-// own end to come.
-function initServiceRecord(svc Count, state Count, pending Count)
+// own end to come. The name is written before the record is reachable by a message, so a report of a deadlock that finds a
+// behaviour on the service reads it.
+function initServiceRecord(svc Count, state Count, pending Count, name Count)
+	__Raw.storeWord(svc, offset: serviceNameOffset, value: name)
 	__Raw.storeWord(svc, offset: serviceCountOffset, value: firstOwner)
 	__Raw.storeWord(svc, offset: serviceTailOffset, value: notQueued)
 	__Raw.storeWord(svc, offset: serviceEndingOffset, value: 0)
@@ -265,8 +268,8 @@ function servicePendingHeld(given Count, slot Count) returns bool
 	return box != 0 and __Raw.loadAcquire(box, offset: pendingOffset(slot)) != 0
 end 'servicePendingHeld'
 
-function serviceCreatePending(state Count, words Count) returns Count
-	return handleOf(newServiceRecord(state, pending: allocUncounted(pendingOffset(words))))
+function serviceCreatePending(state Count, words Count, name Count) returns Count
+	return handleOf(newServiceRecord(state, pending: allocUncounted(pendingOffset(words)), name: name))
 end 'serviceCreatePending'
 
 // pendingOffset is where a pending word is in the box of a service's pending words (servicePendingOffset).
@@ -1317,7 +1320,7 @@ function parkSender(receiver Count, g Count)
 	__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: ringAdd(newest, entry: g))
 	unlock(receiver, offset: serviceMutedLockOffset)
 	schedTraceBlock(traceGoBlockSend)
-	park(__Raw.threadContext())
+	park(__Raw.threadContext(), reason: sendWaitReason, subject: receiver)
 	let rest = __Raw.loadWord(g, offset: greenMuteOffset)
 	if rest != noSender 'rest'
 		__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
@@ -1645,9 +1648,15 @@ function clearGateFlag(svc Count, flag Count)
 end 'clearGateFlag'
 
 // replyNew is the cell of a reply: a green thread's record that is awaited and never runs, so it holds no stack and does
-// not count among the live green threads; the behaviour of the message is the one that counts.
-function replyNew() returns Count
-	return newCell(__Raw.threadContext())
+// not count among the live green threads; the behaviour of the message is the one that counts. It holds the record of the
+// service the message was sent to and the code address of its behaviour (the thunk the scheduler runs its record with),
+// from the moment it is made, which the report of a deadlock names the reply by ("a reply of T.get") and finds its holder
+// through.
+function replyNew(service Count, body Count) returns Count
+	let cell = newCell(__Raw.threadContext())
+	__Raw.storeWord(cell, offset: greenReplyServiceOffset, value: service)
+	__Raw.storeWord(cell, offset: greenReplyBodyOffset, value: body)
+	return cell
 end 'replyNew'
 
 // replyGive finishes a reply as greenMain and finished finish a coroutine: the value and the error first, then the

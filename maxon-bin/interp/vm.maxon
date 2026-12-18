@@ -154,6 +154,8 @@ type Program
 	var fnHolder as Array with ast.HeldRoot
 	// fnHook is whether a function is a policy's admit or shed (ast.isPolicyHook), whose runs a run counts (Vm.hookRuns).
 	var fnHook as BoolList
+	// fnWaitName is what a deadlock report calls a thread that starts in a function (ir.waitName), which main's thread has as ir.mainWaitName.
+	var fnWaitName as ast.StringList
 	var fnByFunc as table.IntMap with Count
 	// tables are the tables of the interface values that the program makes, by their symbols, and tableMethods the
 	// functions of each table's methods, and tableCopies whether the copy of a box of each table copies its value or traps.
@@ -166,7 +168,7 @@ type Program
 	var mainFn as Count
 
 	static function new() returns Program
-		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnHasReceiver: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableTypes: ast.TypeIDList.create(0), tableCopies: BoolList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), mainFn: 0}
+		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnHasReceiver: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnWaitName: ast.StringList.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableTypes: ast.TypeIDList.create(0), tableCopies: BoolList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), mainFn: 0}
 		p.add("", slots: 0, regs: 0, frameBoxes: 0, accesses: ir.ParamAccessList.create(0))
 		return p
 	end 'new'
@@ -185,6 +187,7 @@ type Program
 		fnPlacesResult.push(false)
 		fnHolder.push(ast.HeldRoot.notRoot)
 		fnHook.push(false)
+		fnWaitName.push("")
 		infos.push(Info.new(0))
 		infoBuilt.push(false)
 	end 'add'
@@ -217,6 +220,10 @@ type Program
 	function fnHookAt(at Count) returns borrowed bool
 		return try fnHook.get(at) otherwise panic("Program.fnHook: an index past the end")
 	end 'fnHookAt'
+
+	function fnWaitNameAt(at Count) returns borrowed String
+		return try fnWaitName.get(at) otherwise panic("Program.fnWaitName: an index past the end")
+	end 'fnWaitNameAt'
 
 	function fnPlacesResultAt(at Count) returns borrowed bool
 		return try fnPlacesResult.get(at) otherwise panic("Program.fnPlacesResult: an index past the end")
@@ -411,11 +418,13 @@ type Thread
 	var begun as bool
 	var finished as bool
 	var ticked as bool
-	// parked is whether the thread waits for something another thread or a timer does, and parkedOn what for while it does; woke is whether the wait of a sleep
+	// parked is whether the thread waits for something another thread or a timer does, parkedOn why and parkSubject on what
+	// (parkThread), both meaningful only while it does; woke is whether the wait of a sleep
 	// ended, and yielding whether a yield handed the strand on, so that the entry that waited, run again, goes on. awaits is
 	// whether it is parked in an await or an awaitAny that its cancel ends, for the entry, run again, to cancel what it waits on.
 	var parked as bool
 	var parkedOn as ParkKind
+	var parkSubject as Count
 	var woke as bool
 	var yielding as bool
 	var awaits as bool
@@ -454,7 +463,7 @@ type Thread
 	var hold as Count
 
 	static function new(name Count, behaviour Count) returns Thread
-		return Thread{name: name, behaviour: behaviour, promise: 0, strand: 0, done: false, begun: false, finished: false, ticked: false, parked: false, parkedOn: ParkKind.promise, woke: false, yielding: false, awaits: false, pins: 0, svc: 0, sendTo: 0, wakeAt: noTimer, stackTop: 0, retN: 0, retR: 0, errN: 0, errR: 0, startN: ir.WordList.create(0), startR: ir.WordList.create(0), moved: 0, regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), dropWaits: project.CountList.create(0), job: 0, joining: 0, hold: 0}
+		return Thread{name: name, behaviour: behaviour, promise: 0, strand: 0, done: false, begun: false, finished: false, ticked: false, parked: false, parkedOn: ParkKind.awaits, parkSubject: 0, woke: false, yielding: false, awaits: false, pins: 0, svc: 0, sendTo: 0, wakeAt: noTimer, stackTop: 0, retN: 0, retR: 0, errN: 0, errR: 0, startN: ir.WordList.create(0), startR: ir.WordList.create(0), moved: 0, regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), dropWaits: project.CountList.create(0), job: 0, joining: 0, hold: 0}
 	end 'new'
 
 	function startNAt(at Count) returns borrowed ir.Word
@@ -496,7 +505,9 @@ end 'Strands'
 
 // Promises, by their row from 1: the coroutine that finishes one (0 for a reply, which a message's behaviour gives),
 // whether it has finished, was cancelled, and its function started, what it gave, and the thread that waits for it; watches is,
-// for a watch of a service's stop, which no message gives, that service, and 0 for any other.
+// for a watch of a service's stop, which no message gives, that service, and 0 for any other. A reply's cell holds, from
+// the moment it is made (rt.reply.new), the service its message goes to and the function of its behaviour's body, and
+// every other promise holds 0 of each.
 type Promises
 	var thread as project.CountList
 	var finished as BoolList
@@ -508,9 +519,11 @@ type Promises
 	var errR as ir.WordList
 	var waiter as project.CountList
 	var watches as project.CountList
+	var replyService as project.CountList
+	var replyBody as project.CountList
 
 	static function new() returns Promises
-		var p = Promises{thread: project.CountList.create(0), finished: BoolList.create(0), cancelled: BoolList.create(0), started: BoolList.create(0), valueN: ir.WordList.create(0), valueR: ir.WordList.create(0), errN: ir.WordList.create(0), errR: ir.WordList.create(0), waiter: project.CountList.create(0), watches: project.CountList.create(0)}
+		var p = Promises{thread: project.CountList.create(0), finished: BoolList.create(0), cancelled: BoolList.create(0), started: BoolList.create(0), valueN: ir.WordList.create(0), valueR: ir.WordList.create(0), errN: ir.WordList.create(0), errR: ir.WordList.create(0), waiter: project.CountList.create(0), watches: project.CountList.create(0), replyService: project.CountList.create(0), replyBody: project.CountList.create(0)}
 		_ = p.add(0)
 		return p
 	end 'new'
@@ -527,6 +540,8 @@ type Promises
 		errR.push(0)
 		waiter.push(0)
 		watches.push(0)
+		replyService.push(0)
+		replyBody.push(0)
 		return row
 	end 'add'
 
@@ -545,6 +560,14 @@ type Promises
 	function finishedAt(at Count) returns borrowed bool
 		return try finished.get(at) otherwise panic("Promises.finished: an index past the end")
 	end 'finishedAt'
+
+	function replyBodyAt(at Count) returns borrowed Count
+		return try replyBody.get(at) otherwise panic("Promises.replyBody: an index past the end")
+	end 'replyBodyAt'
+
+	function replyServiceAt(at Count) returns borrowed Count
+		return try replyService.get(at) otherwise panic("Promises.replyService: an index past the end")
+	end 'replyServiceAt'
 
 	function startedAt(at Count) returns borrowed bool
 		return try started.get(at) otherwise panic("Promises.started: an index past the end")

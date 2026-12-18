@@ -88,33 +88,26 @@ function readyThread(mutates vm Vm, t Count)
 	vm.strands.queueAt(s).push(t)
 end 'readyThread'
 
-// ParkKind is what a parked thread waits for, which the held wait oracle names (heldwait.maxon): a promise, a timer, the quiet
-// that quiesce waits for, the turn of a send that backpressure slows, readiness on a socket, a lock of a file that another
-// handle keeps out, a signal on an interrupt watch, and the lock of a log sink.
-enum ParkKind
-	promise
-	sleep
-	quiesce
-	send
-	socket
-	fileLock
-	watch
-	logSink
-end 'ParkKind'
+// noParkSubject is the subject of a park whose reason names none (the runtime's constant of the name).
+let noParkSubject = 0 as Count
 
-// parkThread parks the thread that runs, which gives up its strand and its turn.
-function parkThread(mutates vm Vm, kind ParkKind)
+// parkThread parks the thread that runs, which gives up its strand and its turn, for a reason and the subject the reason says
+// (Go's gopark: the waitreason, and what the thread waits on), which a report of a deadlock reads while the thread is parked.
+// The subject is the promise's row for an await and a drop, the array an awaitAny waits on, the loop's job for a join and the
+// receiver for a send.
+function parkThread(mutates vm Vm, reason ParkKind, subject Count)
 	let t = vm.cur
 	vm.threadAt(t).parked = true
-	vm.threadAt(t).parkedOn = kind
+	vm.threadAt(t).parkedOn = reason
+	vm.threadAt(t).parkSubject = subject
 	releaseStrand(vm, t: t)
 	vm.yielded = true
 	vm.switched = true
 end 'parkThread'
 
 // waitHere parks the thread at the instruction that runs, which runs again, uncounted, once the thread goes on.
-function waitHere(mutates vm Vm, kind ParkKind)
-	parkThread(vm, kind: kind)
+function waitHere(mutates vm Vm, reason ParkKind, subject Count)
+	parkThread(vm, reason: reason, subject: subject)
 	vm.ticked = true
 end 'waitHere'
 
@@ -135,7 +128,7 @@ typealias HeldWaiters = Array with HeldWaiter
 // parkOnHeld parks the thread at the instruction that runs until the lock of the kind and key is given up (readyHeldWaiters).
 function parkOnHeld(mutates vm Vm, kind ParkKind, key Count)
 	vm.heldWaiters.push(HeldWaiter.make(vm.cur, kind: kind, key: key))
-	waitHere(vm, kind: kind)
+	waitHere(vm, reason: kind, subject: noParkSubject)
 end 'parkOnHeld'
 
 // readyHeldWaiters readies every thread parked on the lock of the kind and key. Each runs its instruction again and finds the
@@ -308,9 +301,9 @@ end 'finishThread'
 
 // waitFor parks the thread that runs until a promise finishes. Only its owner waits for a promise, so one that another
 // thread waits for already is a broken invariant.
-function waitFor(mutates vm Vm, row Count)
+function waitFor(mutates vm Vm, row Count, reason ParkKind, subject Count)
 	registerWaiter(vm, row: row)
-	parkThread(vm, kind: ParkKind.promise)
+	parkThread(vm, reason: reason, subject: subject)
 	checkWaitHeld(vm, row: row)
 end 'waitFor'
 
@@ -327,7 +320,7 @@ end 'registerWaiter'
 // that runs, as the runtime's awaitPromises: a coroutine whose promise was cancelled cancels each coroutine among them first,
 // and one whose promise was not is parked so that its cancel readies it (cancelPromise), its entry, run again, cancelling them
 // then. A reply and a stop watch are no coroutine, and are left as they are.
-function parkAwait(mutates vm Vm, rows project.CountList)
+function parkAwait(mutates vm Vm, rows project.CountList, reason ParkKind, subject Count)
 	let own = vm.threadAt(vm.cur).promise
 	if own != 0 and vm.promises.cancelledAt(own) 'cascade'
 		for row in rows 'each'
@@ -336,7 +329,7 @@ function parkAwait(mutates vm Vm, rows project.CountList)
 	end 'cascade' else 'cancellable'
 		vm.threadAt(vm.cur).awaits = true
 	end 'cancellable'
-	waitHere(vm, kind: ParkKind.promise)
+	waitHere(vm, reason: reason, subject: subject)
 	checkAwaitHeld(vm, rows: rows)
 end 'parkAwait'
 
@@ -383,7 +376,7 @@ function settleDrops(mutates vm Vm) returns bool throws Halt
 	while vm.dropWaits.count() > 0 'waits'
 		let row = vm.dropWaits.get(0)
 		if not vm.promises.finishedAt(row) 'running'
-			waitFor(vm, row: row)
+			waitFor(vm, row: row, reason: ParkKind.drops, subject: row)
 			return false
 		end 'running'
 		vm.dropWaits.remove(0)
@@ -445,7 +438,7 @@ function waitUnlessFinished(mutates vm Vm, row Count) returns bool
 	registerWaiter(vm, row: row)
 	var rows = project.CountList.create(1, zeroed: false)
 	rows.push(row)
-	parkAwait(vm, rows: rows)
+	parkAwait(vm, rows: rows, reason: ParkKind.awaits, subject: row)
 	return true
 end 'waitUnlessFinished'
 
@@ -544,7 +537,7 @@ function entryAsyncAwaitAny(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 			rows.push(row)
 		end 'held'
 	end 'register'
-	parkAwait(vm, rows: rows)
+	parkAwait(vm, rows: rows, reason: ParkKind.awaitsAny, subject: arr)
 end 'entryAsyncAwaitAny'
 
 // quiesceWaiterTakenText is the runtime's abort of a second thread that waits in quiesce while one
@@ -571,7 +564,7 @@ function entrySchedQuiesce(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 		throw exitWith(vm, code: fatalExitCode)
 	end 'taken'
 	vm.quiescer = t
-	waitHere(vm, kind: ParkKind.quiesce)
+	waitHere(vm, reason: ParkKind.quiesce, subject: noParkSubject)
 	checkHolds(vm)
 end 'entrySchedQuiesce'
 
@@ -643,7 +636,7 @@ end 'sleepEnded'
 function sleepTill(mutates vm Vm, wake ir.Word)
 	vm.threadAt(vm.cur).wakeAt = wake
 	vm.sleepers.push(vm.cur)
-	waitHere(vm, kind: ParkKind.sleep)
+	waitHere(vm, reason: ParkKind.sleep, subject: noParkSubject)
 end 'sleepTill'
 
 // sleepNanos is how long a sleep or a timer of a number of milliseconds waits, at most longestSleepNanos.
@@ -667,9 +660,26 @@ end 'entryYield'
 // empty mailbox, and gives its handle.
 function entryServiceNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try newShared(vm, f: f, x: x, kind: kindService, what: "the new service")
+	vm.h.sharedAt(vm.h.oDataAt(svc)).typeName = serviceTypeName(vm, f: f, x: x, i: serviceNameArgument)
 	let handle = tableService(vm, svc: svc)
 	giveNum(vm, x: x, n: handle)
 end 'entryServiceNew'
+
+// serviceNameArgument is where the entry of a new service is given the datum of its type's name: after the state.
+let serviceNameArgument = 1 as Count
+
+// pendingNameArgument is where the entry of a new service of kinds with a policy is given it: after the state and the count of
+// pending words.
+let pendingNameArgument = 2 as Count
+
+// serviceTypeName is the name of the type of the service an entry makes: the one String of the datum its argument i holds.
+function serviceTypeName(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns String
+	let datum = argRef(vm, f: f, x: x, i: i)
+	if datum == 0 then panic("interp: a new service is given no datum of its type's name")
+	let name = vm.h.refOf(vm.h.field(datum, i: 0))
+	if name == 0 or vm.h.oKindAt(name) != kindString then panic("interp: the datum of a service's type name holds no string")
+	return vm.h.textAt(vm.h.oDataAt(name)).clone()
+end 'serviceTypeName'
 
 // Handles, as the runtime's (runtime/servicetable.maxon): a handle is a number that holds nothing, the index of its service
 // in the interpreter's table (Vm.services) and the generation it was made with above, a handleGenerationUnit each. An entry
@@ -802,6 +812,7 @@ function entryServiceNewPending(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	for i in 0 upto words 'words'
 		vm.h.sharedAt(at).pending.push(0)
 	end 'words'
+	vm.h.sharedAt(at).typeName = serviceTypeName(vm, f: f, x: x, i: pendingNameArgument)
 	let handle = tableService(vm, svc: svc)
 	giveNum(vm, x: x, n: handle)
 end 'entryServiceNewPending'
@@ -959,7 +970,7 @@ function senderSlowed(mutates vm Vm, receiver Count)
 	listSender(vm.h.sharedAt(at), entry: try t * senderTag + 1 otherwise panic("interp: a thread past a word"), own: 1)
 	// The send has its place, so the task goes on after it once readied, and does not take another.
 	vm.post = true
-	parkThread(vm, kind: ParkKind.send)
+	parkThread(vm, reason: ParkKind.send, subject: receiver)
 end 'senderSlowed'
 
 // countedAhead is what a mark counts ahead of a sender slowed on a service: the places of its gate, less those of the tasks
@@ -1324,10 +1335,13 @@ function entryServiceStopStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 	giveNum(vm, x: x, n: 0)
 end 'entryServiceStopStart'
 
-// entryReplyNew makes the cell a message's reply comes back in, a promise that no coroutine finishes.
+// entryReplyNew makes the cell a message's reply comes back in, a promise that no coroutine finishes, with the service its
+// message goes to and the function of the behaviour's body, as the runtime's cell holds the record and the code address.
 function entryReplyNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = vm.promises.add(0)
 	try vm.promises.started.set(row, value: true) otherwise panic("Promises.started: an index past the end")
+	try vm.promises.replyService.set(row, value: argRef(vm, f: f, x: x, i: 0)) otherwise panic("Promises.replyService: an index past the end")
+	try vm.promises.replyBody.set(row, value: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))) otherwise panic("Promises.replyBody: an index past the end")
 	let site = vm.site()
 	let o = vm.h.newObject(kindPromise, site: site)
 	try vm.h.oData.set(o, value: row) otherwise panic("Heap.oData: an index past the end")
@@ -1468,14 +1482,20 @@ function dropDeferredReply(mutates vm Vm, row Count)
 	finishPromise(vm, row: row)
 end 'dropDeferredReply'
 
-// deadlockText is the runtime's fatal error of a program in which nothing can go on while main has not returned, Go's checkdead's
-// (runtime/deadlock.maxon): no thread can run, no timer is set, and what waits or is queued or muted is left so for good.
-let deadlockText = "fatal error: all green threads are asleep - deadlock!\n"
+// deadlockFatalLine is the first line of the runtime's report of a program in which nothing can go on while main has not
+// returned, Go's checkdead's (runtime/deadlock.maxon): no thread can run, no timer is set, and what waits or is queued or
+// muted is left so for good.
+export let deadlockFatalLine = "fatal error: all green threads are asleep - deadlock!"
 
-// endDeadlocked ends the run as the runtime does: the fatal error's line on standard error and its code, for the program to exit
-// with. The runtime lists each green thread's stack after the line, which the interpreter has no frames of.
+// endDeadlocked ends the run as the runtime does: the fatal line on standard error, a blank line and the wait-for chain, a line
+// for each parked thread (deadlockChain), and the fatal code, for the program to exit with. The runtime lists each green
+// thread's stack after the chain, which the interpreter has no frames of.
 function endDeadlocked(mutates vm Vm)
-	vm.stderr.append(deadlockText.toByteArray())
+	vm.stderr.append("{deadlockFatalLine}\n\n".toByteArray())
+	let chain = deadlockChain(vm)
+	for line in chain.lines 'lines'
+		vm.stderr.append("{line}\n".toByteArray())
+	end 'lines'
 	vm.exitCode = fatalExitCode
 	vm.fatal = fatalDeadlock
 end 'endDeadlocked'

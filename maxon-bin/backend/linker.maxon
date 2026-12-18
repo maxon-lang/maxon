@@ -14,13 +14,14 @@ enum LinkTargetKind
 	linkCode
 	linkData
 	linkPreemptibleCode
+	linkWaitNames
 	linkCodeStart
 	linkCodeEnd
 end 'LinkTargetKind'
 
 // LinkTarget is where a symbol is defined: a section of code or a piece of data of a unit, and its offset in the unit, the
-// table of preemptible code, or the first byte of the code (rt.codeStart) or the byte past its last (rt.codeEnd), whichever
-// sections the layout puts there.
+// table of preemptible code, the table of wait names, or the first byte of the code (rt.codeStart) or the byte past its last
+// (rt.codeEnd), whichever sections the layout puts there.
 type LinkTarget
 	var kind as LinkTargetKind
 	var unit as Count
@@ -393,14 +394,16 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	for i in 0 upto units.count() 'units'
 		links.push(newLinkUnit(units.at(i)))
 	end 'units'
-	// Ids count from 1, so that 0 is no definition, and end with the table of preemptible code and the code's start and end.
+	// Ids count from 1, so that 0 is no definition, and end with the table of preemptible code, the table of wait names and the
+	// code's start and end.
 	var next = 1 as Count
 	for i in 0 upto links.count() 'ids'
 		links.get(i).firstID = next
 		next = try next + units.at(i).codeSymbols.count() + units.at(i).dataSymbols.count() otherwise panic("link: more symbols than memory")
 	end 'ids'
 	let preemptibleCode = next
-	let codeStart = table.successor(preemptibleCode)
+	let waitNames = table.successor(preemptibleCode)
+	let codeStart = table.successor(waitNames)
 	let codeEnd = table.successor(codeStart)
 	var symbols = SymbolIds.new()
 	var defined = LinkTargetList.filled(table.successor(codeEnd), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
@@ -409,6 +412,8 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	end 'define'
 	try defined.set(preemptibleCode, value: LinkTarget.make(LinkTargetKind.linkPreemptibleCode, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
 	_ = defineSymbol(symbols, id: preemptibleCode, symbol: ir.rtSymbol(ir.Rt.rtPreemptibleCode), repeatable: false)
+	try defined.set(waitNames, value: LinkTarget.make(LinkTargetKind.linkWaitNames, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
+	_ = defineSymbol(symbols, id: waitNames, symbol: ir.rtSymbol(ir.Rt.rtWaitNames), repeatable: false)
 	try defined.set(codeStart, value: LinkTarget.make(LinkTargetKind.linkCodeStart, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
 	_ = defineSymbol(symbols, id: codeStart, symbol: ir.rtSymbol(ir.Rt.rtCodeStart), repeatable: false)
 	try defined.set(codeEnd, value: LinkTarget.make(LinkTargetKind.linkCodeEnd, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
@@ -450,20 +455,24 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	end 'choose'
 	let sizes = layOut(links, arch: platform.arch)
 	let preemptible = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
+	let waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
 	let tableAt = target.alignUp(sizes.data, alignment: linkDataAlignment)
 	let dataSize = try tableAt + preemptible.bytes() otherwise panic("link: data past memory")
+	let waitsAt = target.alignUp(sizes.constant, alignment: linkDataAlignment)
+	let constSize = try waitsAt + waits.bytes() otherwise panic("link: data past memory")
 	let pointers = livePointers(links, units: units)
 	let imports = LinkImports.of(platform.system, links: links, units: units)
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
-	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: sizes.constant, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline), imports: imports.names, stamp: stamp)
+	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline), imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)
-	var parts = ImageParts.make(ByteArray.create(sizes.constant), data: ByteArray.create(dataSize))
+	var parts = ImageParts.make(ByteArray.create(constSize), data: ByteArray.create(dataSize))
 	var depths = StackDepths.of(links)
 	requireAsyncPreemptRoom(links, units: units, symbols: symbols, defined: defined, depths: depths)
 	for i in 0 upto links.count() 'copy'
-		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, tableAt: tableAt, codeSize: sizes.code, arch: platform.arch, depths: depths, units: units, symbols: symbols)
+		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, tableAt: tableAt, waitsAt: waitsAt, codeSize: sizes.code, arch: platform.arch, depths: depths, units: units, symbols: symbols)
 	end 'copy'
 	preemptible.write(parts.data, at: tableAt, image: image)
+	waits.write(parts.constants, at: waitsAt, image: image)
 	writePointers(platform.system, image: image, data: parts.data, pointers: pointers)
 	var lines = CodeLines.none()
 	if describesLines then lines = describeLines(links, units: units, code: code, image: image, symbols: symbols, defined: defined, target: platform)
@@ -641,7 +650,7 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 			try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
 		end 'dataTarget' else if target.kind == LinkTargetKind.linkCode 'codeTarget'
 			reachCode(links, work: work, unit: target.unit, part: target.part)
-		end 'codeTarget' else if target.kind != LinkTargetKind.linkPreemptibleCode and target.kind != LinkTargetKind.linkCodeStart and target.kind != LinkTargetKind.linkCodeEnd 'unknown'
+		end 'codeTarget' else if target.kind != LinkTargetKind.linkPreemptibleCode and target.kind != LinkTargetKind.linkWaitNames and target.kind != LinkTargetKind.linkCodeStart and target.kind != LinkTargetKind.linkCodeEnd 'unknown'
 			panic("link: unknown target kind {target.kind.name}")
 		end 'unknown'
 	end 'symbols'
@@ -919,7 +928,7 @@ end 'patchLinkRel32'
 // copyAndPatch puts the live sections and pieces of a unit, u at place unit of the layout, into the code and the data of the
 // image and fills in the addresses they refer to. A section moves as a whole, so a fixup keeps its place in it. The units
 // come in the order of their places, so the code is written in that order, with traps in the gaps that align a section.
-function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links LinkUnitList, unit Count, u CodeUnit, defined LinkTargetList, image Image, imports LinkImports, tableAt Count, codeSize Count, arch ast.TargetArch, mutates depths StackDepths, units LinkUnits, symbols SymbolIds)
+function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links LinkUnitList, unit Count, u CodeUnit, defined LinkTargetList, image Image, imports LinkImports, tableAt Count, waitsAt Count, codeSize Count, arch ast.TargetArch, mutates depths StackDepths, units LinkUnits, symbols SymbolIds)
 	let l = (try links.get(unit) otherwise panic("links: index out of range")).clone()
 	for p in 0 upto l.liveData.count() 'pieces'
 		if not l.liveData.get(p) then continue 'pieces'
@@ -963,7 +972,9 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 			var address = 0 as Count
 			if destination.kind == LinkTargetKind.linkPreemptibleCode 'table'
 				address = try image.dataRva + tableAt otherwise panic("link: an address past the image")
-			end 'table' else if destination.kind == LinkTargetKind.linkData 'dataTarget'
+			end 'table' else if destination.kind == LinkTargetKind.linkWaitNames 'waits'
+				address = try image.constRva + waitsAt otherwise panic("link: an address past the image")
+			end 'waits' else if destination.kind == LinkTargetKind.linkData 'dataTarget'
 				address = pieceRva(try links.get(destination.unit) otherwise panic("links: index out of range"), piece: destination.part, offset: destination.offset, image: image)
 			end 'dataTarget' else if destination.kind == LinkTargetKind.linkCode 'codeTarget'
 				address = try image.textRva + codeOffset(links, t: destination) otherwise panic("link: an address past the image")
@@ -1132,7 +1143,97 @@ type PreemptibleTable
 	end 'write'
 end 'PreemptibleTable'
 
-// belowTable is how far an address of the code is below the table of preemptible code.
+// belowTable is how far an address of the code is below a table that the link puts after it: the table of preemptible code or
+// of wait names.
 function belowTable(address Count, table Count) returns Count
 	return try table - address otherwise panic("link: the image's code is not below its data")
 end 'belowTable'
+
+typealias TextIndexes = table.StringMap with Count
+
+// WaitNameTable is the table of the names of the green threads by the code they start in (rt.waitNames; Go's pclntab, narrowed
+// to the code a green thread starts at): a row for each name that the units give (CodeUnit.waitNames) to code that the link
+// keeps and that the unit defines, in the order of the units. Its words are the count of the rows, then each row's, and then
+// the bytes of each distinct name, once. The link puts it in the read-only data, after the code, and only where live code
+// names it, so a program that runs no green thread has none. An address is how far below the table the code is, as in the
+// table of preemptible code, so the words hold wherever the image is loaded.
+type WaitNameTable
+	var wanted as bool
+	// codes are where the code of each row is in the image's code, and names which of the texts is its name.
+	var codes as project.CountList
+	var names as project.CountList
+	var texts as ast.StringList
+
+	static function of(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, wanted bool) returns WaitNameTable
+		var rows = WaitNameTable{wanted: wanted, codes: project.CountList.create(0), names: project.CountList.create(0), texts: ast.StringList.create(0)}
+		if not wanted then return rows
+		var known = TextIndexes.new()
+		for u in 0 upto units.count() 'units'
+			for row in units.at(u).waitNames 'rows'
+				match consumes keptCodeOffset(links, symbols: symbols, defined: defined, symbol: row.symbol, unit: u) 'kept'
+					some(at) then rows.add(at, name: row.name, known: known)
+					none then continue 'rows'
+				end 'kept'
+			end 'rows'
+		end 'units'
+		return rows
+	end 'of'
+
+	// add puts the row of the code at the offset code in the code, named name, whose bytes the table holds once.
+	function add(mutates self, code Count, name String, mutates known TextIndexes)
+		var slot as Count
+		if known.find(name, slot: slot) 'known'
+			names.push(known.valueAt(slot))
+		end 'known' else 'new'
+			known.insert(name.clone(), value: texts.count())
+			names.push(texts.count())
+			texts.push(name.clone())
+		end 'new'
+		codes.push(code)
+	end 'add'
+
+	// head is the bytes of the table before the names' bytes: the count of the rows and the rows.
+	function head() returns Count
+		return try wordBytes + codes.count() * waitNameRowBytes otherwise panic("link: data past memory")
+	end 'head'
+
+	// bytes is the room the table takes in the read-only data: none when no code names it.
+	function bytes() returns Count
+		if not wanted then return 0
+		var total = self.head()
+		for text in texts 'texts'
+			total = try total + text.byteLength() otherwise panic("link: data past memory")
+		end 'texts'
+		return target.alignUp(total, alignment: wordBytes)
+	end 'bytes'
+
+	// write puts the table at an offset of the image's read-only data.
+	function write(mutates data ByteArray, at Count, image Image)
+		if not wanted then return
+		let tableRva = try image.constRva + at otherwise panic("link: an address past the image")
+		target.writeLittle(data, at: at, width: wordBytes, value: codes.count())
+		var offsets = project.CountList.create(0)
+		var next = self.head()
+		for text in texts 'texts'
+			offsets.push(next)
+			copyRange(data, at: try at + next otherwise panic("link: data past memory"), src: text.toByteArray(), begin: 0, finish: text.byteLength())
+			next = try next + text.byteLength() otherwise panic("link: data past memory")
+		end 'texts'
+		for i in 0 upto codes.count() 'rows'
+			let row = try at + wordBytes + i * waitNameRowBytes otherwise panic("link: data past memory")
+			let name = try names.get(i) otherwise panic("names: index out of range")
+			target.writeLittle(data, at: row + waitNameCodeOffset, width: wordBytes, value: belowTable(try image.textRva + codes.get(i) otherwise panic("link: an address past the image"), table: tableRva))
+			target.writeLittle(data, at: try row + waitNameTextOffset otherwise panic("link: data past memory"), width: wordBytes, value: try offsets.get(name) otherwise panic("offsets: index out of range"))
+			target.writeLittle(data, at: try row + waitNameLengthOffset otherwise panic("link: data past memory"), width: wordBytes, value: (try texts.get(name) otherwise panic("texts: index out of range")).byteLength())
+		end 'rows'
+	end 'write'
+end 'WaitNameTable'
+
+// keptCodeOffset is the offset in the code of the definition of symbol that the unit unit made, none where the link drops it
+// or keeps another unit's, which defines it too.
+function keptCodeOffset(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String, unit Count) returns Option with Count
+	return match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: symbol) 'live'
+		some(t) gives Option.some(codeOffset(links, t: t)) if t.unit == unit else Option.none
+		none gives Option.none
+	end 'live'
+end 'keptCodeOffset'

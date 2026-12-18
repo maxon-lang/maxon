@@ -3,7 +3,7 @@
 # which of them get it, so that none keeps a copy that can drift. tools/gen/abi writes runtime/layout_gen.maxon,
 # maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon, maxon-bin/target/layout_gen.maxon,
 # maxon-bin/toolchild/layout_gen.maxon, stdlib/system/sampler/layout_gen.maxon and maxon-bin/mxdbg/contract_gen.maxon from its
-# const, arm64, entry and signal rows, and maxon-bin/ast/imports_gen.maxon from its
+# const, arm64, entry and signal rows, maxon-bin/interp/park_gen.maxon from its waitReason rows, and maxon-bin/ast/imports_gen.maxon from its
 # import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
 #
 # const	name	value	scale	to	arm64	doc
@@ -62,6 +62,12 @@
 #   a piece of text that the interpreter and the runtime write alike: a piece of a report's detail between the parts a report
 #   gives by value (the access, an index, a count), or the message of a panic that both raise: tools/gen/abi writes it as
 #   `let name = text` to the runtime's file and as `export let name = text` to maxon-bin/ir's, so that none spells it twice.
+# waitReason	name	word	text	doc
+#   a reason a green thread parks for, which the runtime's park records in the green thread's record and the interpreter's park
+#   records on its thread, so that a report of a deadlock names what each waits for alike: its word (not 0, which noWaitReason is,
+#   and no two rows share one) and the text that follows the thread's name in a line of the report. tools/gen/abi writes the
+#   runtime each word as `<name>WaitReason` and waitReasonText, the text of a word, and maxon-bin/interp parkKindText and ParkKind,
+#   an enum of the rows with the words as its raw values, in park_gen.maxon.
 # variable	name	text	to	doc
 #   an environment variable that the runtime reads: its name as a let (it ends in Variable), its text, and the files that get it
 #   (runtime, ir: the compiler's code names it too where it starts a program with it or reads it back). tools/gen/abi writes
@@ -120,6 +126,10 @@ const	arrayLengthOffset	0	words	runtime ir backend	-	where the box of an array, 
 const	arrayCapacityOffset	1	words	runtime ir backend	-	where the box of an array, and of a byte array, holds its capacity, a count of elements.
 const	arrayDataOffset	2	words	runtime ir backend	-	where the box of an array, and of a byte array, holds the address of its buffer, which has a word of 8 bytes to an element of an array and a byte to an element of a byte array.
 const	arrayHeaderBytes	3	words	runtime ir backend	-	the size of the box of an array and of a byte array.
+const	waitNameCodeOffset	0	words	runtime backend	-	where a row of the link's table of wait names (rt.waitNames) holds its code: as how far below the table the code is, so the table is the same wherever the image is loaded.
+const	waitNameTextOffset	1	words	runtime backend	-	where a row of the table of wait names holds where its name's bytes are: as how far above the table.
+const	waitNameLengthOffset	2	words	runtime backend	-	where a row of the table of wait names holds the length of its name in bytes.
+const	waitNameRowBytes	3	words	runtime backend	-	the size of a row of the table of wait names, which follows its count.
 const	arrayInlineBytes	232	plain	runtime	-	the most bytes of elements that a box made for a known count, or a copy, holds after its own words in the one allocation, its buffer the address right after them: a box and its elements up to 256 bytes, the last of the heap's word-sized classes, so the two are never rounded up to the next class.
 const	largestRunBytes	281474976710656	plain	runtime ir	-	the most bytes a run of the page heap holds, 2^48, the largest user address space of the targets (arm64 Linux's), so a block of more bytes ends the process out of memory in the executable and in the interpreter alike, whatever the machine's memory, and no sum of a size and what shares its run (largeBoxPadBytes) or its pages' rounding wraps a word below it.
 const	largeBoxPadBytes	16	plain	runtime ir	-	what a large box's run holds before the box: the header in its last word, and a word before it so that the box keeps the 16-byte alignment a buffer that a loop walks wants; that word holds the length of the run, its pages' bytes, which giving it back takes.
@@ -176,7 +186,8 @@ const	servicePendingOffset	19	words	runtime	-	where a service whose type has kin
 const	serviceParentOffset	20	words	runtime	-	where a service that its owner ended in a message, a factory or a finish of another holds that service's record, whose children count counts it until it has completed (rt.service.adopt), written before serviceParented is set; a free record of the service table holds the next one free here.
 const	serviceMutedLockOffset	21	words	runtime	-	where a service holds the lock of its ring of slowed senders (serviceMutedOffset), a runtime lock (lock2): only its holder changes the ring.
 const	serviceArmedLockOffset	22	words	runtime	-	where a service holds the lock of its armed list (serviceArmedOffset), a runtime lock (lock2): only its holder changes the list.
-const	serviceBytes	23	words	runtime	-	the size of a service.
+const	serviceNameOffset	23	words	runtime	-	where a service holds the name of its type, the address of its datum in the executable's read-only data (the text the report of a deadlock names its behaviours by), written once as the service is made, before any message can reach it.
+const	serviceBytes	24	words	runtime	-	the size of a service.
 
 # A message's behaviour record: its header, its request slot, its service, and its captures.
 const	behaviourLinkOffset	0	words	runtime	-	where a runnable behaviour's record links to the next entry of the global run queue.
@@ -729,7 +740,15 @@ const	greenMutexNextOffset	70	words	runtime	-	where a green thread parked on a m
 const	greenIdOffset	71	words	runtime debugger	-	where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
 const	greenHoldOffset	72	words	runtime debugger	-	where a green thread holds greenHeld while a debugger holds it and greenNotHeld otherwise, written only by a debugger while every thread of the program is stopped: execute reads it before it runs the green thread, when schedHoldsOffset is not 0.
 const	greenAllNextOffset	73	words	runtime debugger	-	where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
-const	greenBytes	74	words	runtime debugger	-	the size of a green thread's record.
+# What the report of a deadlock reads of a parked green thread (Go's checkdead and gopark's waitreason): why it parked and on
+# what, the walk's mark, and, in the cell of a reply, the message it answers. A record that is reused holds the last green
+# thread's words until each is written again.
+const	greenParkReasonOffset	74	words	runtime	-	where a green thread holds why it parked, a waitReason word (Go's g.waitreason), written by park before the park, which the report of a deadlock reads while the green thread waits.
+const	greenParkSubjectOffset	75	words	runtime	-	where a green thread holds what its park waits on, a word whose meaning its greenParkReasonOffset says (the awaited record, the selector, the receiver, the strand's root, the mutex, the loop), written by park with the reason.
+const	greenWalkOffset	76	words	runtime	-	where a green thread holds the mark and the parent link of the walk of the report of a deadlock, which runs with the world stopped: 0 while the walk has not reached it, else the green thread it was reached from, or walkRoot for one the walk starts at, with walkFinished added once the walk has left it.
+const	greenReplyServiceOffset	77	words	runtime	-	where the cell of a reply holds the record of the service whose behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock reads to find the holder of the reply. It is a word of its own, since greenServiceOffset is what isWatch reads to tell a stop watch's cell from a reply's.
+const	greenReplyBodyOffset	78	words	runtime	-	where the cell of a reply holds the code address of the body of the behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock names the reply by.
+const	greenBytes	79	words	runtime debugger	-	the size of a green thread's record.
 
 # A green thread's status (greenStatusOffset), its hold (greenHoldOffset) and its id (greenIdOffset).
 const	greenIdle	0	plain	runtime debugger	-	the status of a green thread that newGreen made and nothing has readied yet.
@@ -743,13 +762,16 @@ const	greenHeld	1	plain	runtime debugger	-	what greenHoldOffset holds while a de
 const	noGreenId	0	plain	runtime debugger	-	the id of a record that holds no green thread: one that never held one, as carve makes it, and an awaited cell (newCell), which runs no code: the first id is the one after it.
 const	greenIdBatch	16	plain	runtime debugger	-	how many ids a processor takes from schedNextGreenIdOffset at a time, with one atomic add (Go's _GoidCacheBatch).
 const	noGreenCode	0	plain	runtime	-	the code of an awaited cell, a reply's or a stop watch's (newCell): a record that is awaited and runs nothing.
+const	walkRoot	1	plain	runtime	-	what greenWalkOffset holds for a green thread the walk of the report of a deadlock starts at, which is no record's address.
+const	walkFinished	2	plain	runtime	-	the bit greenWalkOffset holds once the walk of the report of a deadlock has left the green thread, with the link it was reached from: a record's address and walkRoot have no such bit, and a green thread reached and not finished is on the walk's path.
 
 # A selector: the record of an await or an awaitAny that waits, which every promise it waits on names as its waiter, tagged,
 # and so does the cancel word of the coroutine that waits, as the one sudog of Go's select that every case shares.
 const	selectorGreenOffset	0	words	runtime	-	where a selector holds the green thread that waits.
 const	selectorDoneOffset	1	words	runtime	-	where a selector holds 1 once a finish or a cancel has claimed the wake of its green thread, by a compare-exchange from 0.
 const	selectorRefsOffset	2	words	runtime	-	where a selector holds how many hold it, the green thread and each word it is the waiter in, stepped atomically: the last to let it go frees it.
-const	selectorBytes	3	words	runtime	-	the size of a selector.
+const	selectorArrayOffset	3	words	runtime	-	where a selector holds the array of the promises it waits on, an awaitAny's, so that the report of a deadlock lists them in the array's order: the subject of the park of an awaitAny is the selector, and onePromise stands for the array of an await.
+const	selectorBytes	4	words	runtime	-	the size of a selector.
 
 # A pooled stack: a reserve of stackReserveBytes that the system commits a page at a time, its lowest page the guard,
 # with its record at the top of the reserve, so a stack given back to the system takes its record with it.
@@ -1980,6 +2002,48 @@ detail	reportCountText	, count 	the text between the index of a report and the c
 detail	arraySizeOverflows	array size overflows	the message of the panic of an array whose count of elements, or whose elements' bytes, no word holds.
 detail	awaitAnyOfNothing	awaitAny of an array that holds no promise to wait for (empty, or every promise taken); push a promise or do not wait	the message of the panic of an awaitAny over an array in which no slot holds a promise.
 detail	outOfMemory	runtime: out of memory	the message of the fatal error of a program that asks for a block of more bytes than a run of the page heap holds (largestRunBytes, Go's size+_PageSize < size test of mcache.allocLarge), or whose system gives no more memory (Go's throw of mem_linux.go sysMapOS).
+
+# The pieces of a wait-for line (Go's checkdead and its waitReason strings), written by the runtime's report of a deadlock and by
+# the interpreter's alike: a clause is the thread's name, a space and the reason's text, then its targets where the reason
+# waits on promises; a target is named by its prefix and its name, and followed by the holder of what it waits for.
+
+detail	waitReplyTarget	a reply of 	the text before the name of the behaviour whose reply a green thread waits for.
+detail	waitStopTarget	the stop of 	the text before the name of the service whose stop a green thread waits for.
+detail	waitHolderStart	, which 	the text between a target and the name of the behaviour that holds the service it waits for.
+detail	waitHolderEnd	 holds	the text after the name of the behaviour that holds the service a target waits for.
+detail	waitMutedHolder	, which its muted behaviour holds	the text after a target whose service is held by the behaviour it kept muted, which no thread runs.
+detail	waitCycleMark	 (a cycle)	the text after a target whose holder is a thread the walk has on its path.
+detail	waitTargetSeparator	, 	the text between two targets of a clause.
+detail	waitMoreStart	, and 	the text before how many targets a clause leaves out past waitMostTargets.
+detail	waitMoreEnd	 more	the text after how many targets a clause leaves out past waitMostTargets.
+detail	waitCutMark	...	the text that ends a name cut to waitNameBytes.
+detail	waitOrdinalMark	#	the text before the ordinal of an instance of a type that the listing has already named, which the name of its behaviour holds after the type's name: T#2.get.
+detail	waitMemberMark	.	the text between a service's type name and the name of its behaviour, where an ordinal goes before it.
+
+const	waitOrdinalServices	64	plain	runtime ir	-	how many distinct services of one report get an ordinal; the report names the ones past them with none.
+const	waitNameBytes	160	plain	runtime ir	-	the most bytes of a name in a clause: a longer one is cut and ends in waitCutMark, which keeps a clause under the bytes of a line of the dump.
+const	waitMostTargets	8	plain	runtime ir	-	the most targets a clause lists: the rest are counted after waitMoreStart.
+const	noWaitReason	0	plain	runtime	-	the park reason of a green thread that has not parked, which no waitReason row has.
+
+# The reasons a green thread parks for (Go's waitReason), in one table for the runtime's park and the interpreter's: its word
+# is what a green thread's greenParkReasonOffset holds (never noWaitReason), and its text, after the thread's name, says what it
+# waits for. A reason that waits on promises gives the verb its targets follow. tools/gen/abi writes the runtime each word as
+# `<name>WaitReason` and waitReasonText, the text of a word, and the interpreter's ParkKind, an enum of the rows with the same
+# words, and parkKindText.
+
+waitReason	awaits	1	awaits	waits for the promise of an async call, a reply or a stop watch, or for the coroutine it awaits; its subject is the awaited record.
+waitReason	awaitsAny	2	awaits any of	waits for the first of the promises of an awaitAny to finish; its subject is the selector.
+waitReason	drops	3	drops and waits for	waits for the promise whose coroutine it cancelled to end, as the drop of a promise does; its subject is the awaited record.
+waitReason	joins	4	joins	waits for the helpers of a parallel loop to finish its chunks; its subject is the loop.
+waitReason	sleep	5	sleeps	waits for its timer to fall due.
+waitReason	quiesce	6	waits in quiesce for every other green thread to idle	waits in Scheduler.quiesce for every other green thread and behaviour to idle.
+waitReason	send	7	is slowed at a send	waits for the receiver of a send to start the messages queued ahead of it; its subject is the receiver.
+waitReason	event	8	waits for a socket to be ready or a lock of a file that another handle holds	waits for an event entry: readiness of a socket or a lock of a file that another handle keeps out.
+waitReason	interruptWatch	9	waits for a signal on an interrupt watch	waits for a signal on an interrupt watch.
+waitReason	logSink	10	waits for the lock of a log sink	waits for the lock of a log sink that another thread holds.
+waitReason	mutex	11	waits for a mutex	waits for the semaphore of a mutex that another green thread holds; its subject is the mutex.
+waitReason	strand	12	waits for the strand's turn	waits for its turn in a strand, whose member holds it; its subject is the strand's root.
+waitReason	processExit	13	waits for a process to exit	waits for the process it started to exit, which a latch holds a start for.
 
 # The kinds of box, in the order of their numbers: the interpreter's kinds keep the numbers it gave them, then the kinds only the
 # native code makes. A place no kind holds is written - for its text.

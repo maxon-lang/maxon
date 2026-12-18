@@ -1,0 +1,32 @@
+// A reply that nothing answers is held by whatever its service runs. Main awaits the reply of `second`, which waits in the
+// service's mailbox behind `first`, and `first` waits for main: the line of main says which behaviour holds the service beside the
+// one that was to answer, the walk goes on to the thread that runs it, and its line ends with the mark of the cycle it closes,
+// since main is on the path. A handler that waits for a thread is a program of the runtime: the checker refuses one that waits on
+// another party while it holds its service.
+// expect-deadlock: main awaits a reply of Holder.second, which Holder.first holds
+// expect-deadlock: Holder.first awaits main (a cycle)
+service Holder
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function first(waited Count) returns Count
+		greenWait(waited)
+		return 0
+	end 'first'
+
+	export function second() returns Count
+		return 1
+	end 'second'
+end 'Holder'
+
+function main() returns ExitCode
+	let holder = spawn Holder.create()
+	let held = try holder.first(greenCurrent()) otherwise panic("a running service takes the send")
+	let queued = try holder.second() otherwise panic("a running service takes the send")
+	let answer = await queued
+	print("unreached {answer} {await held}\n")
+	holder.handle.shutdown()
+	holder.wait()
+	return 0
+end 'main'

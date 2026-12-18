@@ -26,6 +26,7 @@ enum RowKind
 	variable = tsv.Shape.of(5)
 	variableWord = tsv.Shape.of(6)
 	kind = tsv.Shape.of(5)
+	waitReason = tsv.Shape.of(5)
 end 'RowKind'
 
 // Dests are the files a row is written to.
@@ -478,6 +479,29 @@ let boxKindSuffix = "BoxKind"
 
 typealias KindRows = Array with KindRow
 
+// WaitReasonRow is a reason a green thread parks for: its word, which no other reason has and which is not noWaitReason's 0, and
+// the text that follows the thread's name in a line of the report of a deadlock.
+type WaitReasonRow
+	var line as Count
+	var name as String
+	var word as Count
+	var text as String
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns WaitReasonRow throws tsv.CellError
+		return WaitReasonRow{line: row.line, name: row.column(1), word: try row.number(2), text: row.column(3), doc: row.column(4)}
+	end 'fromRow'
+
+	// constName is the name of the reason's word in the runtime's file, sleepWaitReason for sleep.
+	function constName() returns String
+		return "{name}{waitReasonSuffix}"
+	end 'constName'
+end 'WaitReasonRow'
+
+let waitReasonSuffix = "WaitReason"
+
+typealias WaitReasonRows = Array with WaitReasonRow
+
 // Table is the whole table, each kind of row in its order.
 type Table
 	var consts as Consts
@@ -491,11 +515,12 @@ type Table
 	var variables as VariableRows
 	var variableWords as VariableWordRows
 	var kinds as KindRows
+	var waitReasons as WaitReasonRows
 	// wordBytes is the size of a word, which parseTable has found.
 	var wordBytes as Count
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), wordBytes: 0}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), waitReasons: WaitReasonRows.create(0), wordBytes: 0}
 	end 'empty'
 
 	// add reads a row of a kind the table has into the rows of its kind.
@@ -512,6 +537,7 @@ type Table
 			variable then variables.push(try VariableRow.fromRow(row))
 			variableWord then variableWords.push(try VariableWordRow.fromRow(row))
 			kind then self.kinds.push(KindRow.fromRow(row))
+			waitReason then waitReasons.push(try WaitReasonRow.fromRow(row))
 		end 'kind'
 	end 'add'
 end 'Table'
@@ -534,7 +560,7 @@ export union TableError implements Error
 end 'TableError'
 
 // parseTable reads the table's text. A name is declared once among the const, arm64, entry, violation, access, detail, variable,
-// variableWord and kind rows, whose names the generated files' constants and cases are made of (a variableWord's is its third
+// variableWord, kind and waitReason rows, whose names the generated files' constants and cases are made of (a variableWord's is its third
 // column, its second naming the variables), and once among the import rows. A signal's name may have two rows, one for each
 // system whose flags differ, which checkTable holds to one number of a system each.
 function parseTable(src String) returns Table throws TableError

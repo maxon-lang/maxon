@@ -168,6 +168,7 @@ entry	InterruptHandler	rt.interruptHandler	Runtime	internal	change	other	-	-	(si
 entry	DumpHandler	rt.dumpHandler	Runtime	internal	change	other	-	-	(signal, siginfo, context) by System V or AAPCS64: the action of SIGQUIT on Linux and macOS, on any thread, the system's own among them: it stores 1 in the scheduler's word of the dump (schedDumpOffset), reaching the scheduler through rt.mainContext, which the monitor answers with the dump of the runtime's state
 entry	Sigreturn	rt.sigreturn	Runtime	internal	change	other	-	-	the code a signal's handler returns through: on Linux the restorer, which calls rt_sigreturn; on macOS the trampoline, named to __sigaction, that the kernel delivers the signal to, which calls the handler and then __sigreturn
 entry	PreemptibleCode	g.preemptibleCode	Linker	global	change	other	-	-	the table of the code that the monitor may stop a green thread in: how many ranges, then each range's start and end as how far below the table they are, in the order of the code (docs/COMPILER.md, "Green threads")
+entry	WaitNames	g.waitNames	Linker	global	change	other	-	-	the table of the names of the green threads by the code they start in (Go's pclntab, narrowed to green entries): how many rows, then each row's code as how far below the table it is, where its name's bytes are as how far above the table, and the name's length, then the bytes of the names (docs/COMPILER.md, "Green threads")
 entry	CodeStart	rt.codeStart	Linker	internal	change	other	-	-	the first byte of the code, whichever function the layout puts there: a fault's panic line gives its runtime address as diag_base, against which `debug --symbolize` maps the line's rip
 entry	CodeEnd	rt.codeEnd	Linker	internal	change	other	-	-	the byte past the code's last: with rt.codeStart it bounds the program's code, Go's [text, etext), in which alone a Windows exception is the program's fault
 entry	AsyncPreempted	rt.asyncPreempted	Source	internal	change	other	-	-	(context): the code rt.asyncPreempt calls through contextPreemptCodeOffset, which parks the green thread it stopped; the link holds rt.asyncPreempt's frame and this code's deepest calls to asyncPreemptStackBytes
@@ -189,6 +190,7 @@ entry	AsyncNew	rt.async.new	Source	internal	change	other	lent	-	(thunk) -> corou
 entry	AsyncStart	rt.async.start	Source	internal	change	other	-	-	(coroutine): what an async call calls once it has written the coroutine's arguments, which queues it to run in its strand
 entry	AsyncAwait	rt.async.await	Source	call	change	other	lent	-	(promise) -> value: await of a promise whose function throws nothing, which waits for the coroutine, gives what its function returned and frees it
 entry	AsyncWait	rt.async.wait	Source	call	change	other	-	-	(promise): the wait of an await of a promise whose function throws
+entry	AsyncDropWait	rt.async.dropWait	Source	internal	change	other	-	-	(promise): the wait of the drop of a promise, rt.async.wait for the report of a deadlock to say the thread drops and waits for the promise's coroutine, which the drop's routine calls after it cancelled it
 entry	AsyncError	rt.async.error	Source	call	change	other	-	-	(promise) -> error: what the function of a coroutine that rt.async.wait waited for failed with, 0 when it returned
 entry	AsyncTake	rt.async.take	Source	call	change	other	lent	-	(promise) -> value: what the function of a coroutine that rt.async.wait waited for returned, which frees the coroutine
 entry	AsyncCancel	rt.async.cancel	Source	call	change	other	-	-	(promise): marks the coroutine of a promise cancelled, which ends the sleep it is in at once, before the cancel awaits it
@@ -257,7 +259,7 @@ entry	ChaCha20XorRangeSpans	rt.chacha.xorRangeSpans	Source	call	write	first	-	-	
 entry	BytesReadWord	rt.bytes.readWord	Source	call	read	pure	-	-	(ByteArray, at, width, bigEndian, error) -> the width bytes from at as a word, the first the most significant where bigEndian; past the end sets the error to indexOutOfBounds
 entry	BytesAppendWord	rt.bytes.appendWord	Source	call	change	first	-	-	(ByteArray, word, width, bigEndian): appends the word's low width bytes, the most significant first where bigEndian
 entry	BytesWriteWord	rt.bytes.writeWord	Source	call	write	first	-	collection=0 index=1 width=3 requires=room access=wordWrite	(ByteArray, at, word, width): writes the word's low width bytes over those from at on, the least significant first, which the caller checked are inside the array
-entry	ServiceNew	rt.service.new	Source	call	change	other	lent	-	(state) -> handle: a service, a cown that holds its state and its mailbox's gate, whose state the factory's behaviour stores when it is 0
+entry	ServiceNew	rt.service.new	Source	call	change	other	lent	-	(state, name) -> handle: a service, a cown that holds its state and its mailbox's gate, whose state the factory's behaviour stores when it is 0. name is a datum of one String, the service type's name as the wait names of its handlers spell it (ir.waitName)
 entry	ServiceReserve	rt.service.reserve	Source	call	change	other	-	-	(handle) -> the service's record, or the SendError case plus 1, below the least record (sendRecordFloor): takes a place in the service's mailbox for a message, unless the service is shut down, and slows the sender when the service is behind
 entry	ServiceStart	rt.service.start	Source	call	change	other	-	-	(state address): what the behaviour of a message calls as it starts, which gives its place in the mailbox back and makes the service the one its green thread runs a message of
 entry	ServiceShutdown	rt.service.shutdown	Source	call	change	other	-	-	(handle) -> bool: closes the service's mailbox, so every later send fails with serviceStopped; the messages queued still run. True where this call closed it, with a place in the gate for the behaviour that ends the state, which the compiled code then queues
@@ -279,7 +281,7 @@ entry	ServiceFreed	rt.service.freed	Source	call	change	other	-	-	(record): what 
 entry	ServiceAdopt	rt.service.adopt	Source	call	change	other	-	-	(handle): what an owner's shutdown and stopNow and a one-shot call first: the service whose message, factory or finish runs, if any, waits for the owner's service to complete before it completes itself
 entry	ServiceStopStart	rt.service.stopStart	Source	call	change	other	-	-	(state address) -> 0 to run the message, 1 where its service was stopped at once: rt.service.start of a message of a type that implements StopsNow
 entry	ServiceMostQueued	rt.service.mostQueued	Source	call	change	other	-	-	(handle) -> count: the most messages a slowed send to the service found queued with its own
-entry	ServiceNewPending	rt.service.newPending	Source	call	change	other	lent	-	(state, words) -> handle: rt.service.new of a service whose type has message kinds of a CoalescingPolicy, with a pending word for each after the service's own
+entry	ServiceNewPending	rt.service.newPending	Source	call	change	other	lent	-	(state, words, name) -> handle: rt.service.new of a service whose type has message kinds of a CoalescingPolicy, with a pending word for each after the service's own
 entry	ServiceTryReserve	rt.service.tryReserve	Source	call	change	other	-	-	(handle) -> 0, the SendError case plus 1, or 3 for behind: the send of a kind with a policy, which takes a place as rt.service.reserve does only while the service is not behind, and else takes none, so the policy is asked
 entry	ServiceQueued	rt.service.queued	Source	call	change	other	-	-	(handle) -> count: the messages the service holds, which a policy's Arrival is given
 entry	ServiceTurn	rt.service.turn	Source	call	change	other	-	-	() -> count: the runtime's turn, a policy's turnSize
@@ -295,7 +297,7 @@ entry	ServiceViewClose	rt.service.viewClose	Source	call	change	other	-	-	(view):
 entry	ServiceViewMessages	rt.service.viewMessages	Source	call	change	other	lent	-	(view) -> array: the messages of a view, each a value of its service's message union lent where it waits in the queue
 entry	ServiceViewMark	rt.service.viewMark	Source	call	change	other	-	-	(view, index, shed bool): marks a message of a view shed, or kept
 entry	ServiceViewMarked	rt.service.viewMarked	Source	call	change	other	-	-	(view, index) -> bool: whether a message of a view is marked shed
-entry	ReplyNew	rt.reply.new	Source	call	change	other	fresh	-	() -> promise: the cell a message's reply comes back in, which an await of a promise waits for as it waits for a coroutine
+entry	ReplyNew	rt.reply.new	Source	call	change	other	fresh	-	(service, body) -> promise: the cell a message's reply comes back in, which an await of a promise waits for as it waits for a coroutine; it holds the record of the service the message goes to and the code address of its behaviour (bodyaddr of its body, which gives a behaviour body's thunk), which a report of a deadlock names the reply by
 entry	ReplyGive	rt.reply.give	Source	call	change	other	-	-	(promise, value, error): what the behaviour of a message calls with what its handler returned and failed with, which readies the green thread that awaits the reply
 entry	ServiceStateHeld	rt.service.stateHeld	Source	call	change	other	-	-	(state address) -> bool: whether a service still holds its state, which the behaviour a stop queues drops where it can hold a Reply
 entry	ServiceCurrent	rt.service.current	Source	call	change	other	-	-	() -> handle: the service whose message runs, on which its stop queues the behaviour that drops its state
@@ -760,6 +762,7 @@ function	AsyncNew	asyncNew(code Count) Count
 function	AsyncStart	asyncStart(g Count)
 function	AsyncAwait	asyncAwait(promise Count) Count
 function	AsyncWait	asyncWait(promise Count)
+function	AsyncDropWait	asyncDropWait(promise Count)
 function	AsyncError	asyncError(promise Count) Count
 function	AsyncTake	asyncTake(promise Count) Count
 function	AsyncCancel	asyncCancel(promise Count)
@@ -828,7 +831,7 @@ function	ChaCha20XorRangeSpans	chacha20XorRangeSpans(buffer Count, from Count, u
 function	BytesReadWord	bytesReadWord(array Count, at Count, width Count, bigEndian Bool, errorAddress Count) Count
 function	BytesAppendWord	bytesAppendWord(array Count, word Count, width Count, bigEndian Bool)
 function	BytesWriteWord	bytesWriteWord(array Count, at Count, word Count, width Count)
-function	ServiceNew	serviceCreate(state Count) Count
+function	ServiceNew	serviceCreate(state Count, name Count) Count
 function	ServiceReserve	serviceReserve(handle Count) Count
 function	ServiceStart	serviceStart(state Count)
 function	ServiceShutdown	shutdownCloses(handle Count) Bool
@@ -850,7 +853,7 @@ function	ServicePostedStart	servicePostedStart(state Count, horizon Count) Count
 function	ServiceFreed	serviceFreed(record Count)
 function	ServiceAdopt	serviceAdopt(handle Count)
 function	ServiceMostQueued	serviceMostQueued(handle Count) Count
-function	ServiceNewPending	serviceCreatePending(state Count, words Count) Count
+function	ServiceNewPending	serviceCreatePending(state Count, words Count, name Count) Count
 function	ServiceTryReserve	serviceTryReserve(handle Count) Count
 function	ServiceQueued	serviceQueuedCount(handle Count) Count
 function	ServiceTurn	serviceTurn() Count
@@ -866,7 +869,7 @@ function	ServiceViewClose	serviceViewClose(view Count)
 function	ServiceViewMessages	serviceViewMessages(view Count) Count
 function	ServiceViewMark	serviceViewMark(view Count, index Count, shed Bool)
 function	ServiceViewMarked	serviceViewMarked(view Count, index Count) Bool
-function	ReplyNew	replyNew() Count
+function	ReplyNew	replyNew(service Count, body Count) Count
 function	ReplyGive	replyGive(promise Count, value Count, error Count)
 function	ServiceStateHeld	serviceStateHeld(state Count) Bool
 function	ServiceCurrent	serviceCurrent() Count

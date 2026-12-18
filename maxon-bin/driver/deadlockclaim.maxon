@@ -1,0 +1,62 @@
+// A program that ends in a deadlock says the wait-for chain both of its runs write: each expect-deadlock line is one line of the
+// chain, in order, held against the native run's standard error and the interpreter's alike.
+
+let expectDeadlockPrefix = "// expect-deadlock:"
+
+// deadlockRunNative and deadlockRunInterpreted name the run whose standard error a failure is about.
+let deadlockRunNative = "native"
+
+let deadlockRunInterpreted = "interpreter"
+
+// lineAt is the line of lines at the number at, or none past the last.
+function lineAt(lines StringArray, at Count) returns Option with String
+	if at >= lines.count() then return Option.none
+	return Option.some(lines.get(at).clone())
+end 'lineAt'
+
+// lineHolds is whether found is a line, and wanted.
+function lineHolds(found Option with String, wanted String) returns bool
+	return match found 'found'
+		some(line) gives line == wanted
+		none gives false
+	end 'found'
+end 'lineHolds'
+
+// deadlockReportFailure is the failure of the run named run whose standard error shown has found where its deadlock report should
+// have expected.
+function deadlockReportFailure(run String, expected String, found Option with String, shown String) returns TestResult
+	let has = match found 'found'
+		some(line) gives "the line `{line}`"
+		none gives "no line"
+	end 'found'
+	return TestResult.failed("the {run} run's standard error has {has} where its deadlock report should have {expected}; standard error:\n{shown}")
+end 'deadlockReportFailure'
+
+// checkDeadlockChain is whether the standard error of a run, which run names, holds the fatal line of a deadlock, a blank line
+// and then each expect-deadlock line of the case as the next line, in order; what follows the chain is not held. A case with no
+// expect-deadlock line is not held to a deadlock. The exit code is held by the exit checks, which the directive sets to 2.
+function checkDeadlockChain(stderr String, expect Expectation, run String) returns TestResult
+	if expect.deadlock.count() == 0 then return TestResult.of(TestOutcome.testPassed)
+	let shown = withoutCarriageReturns(stderr, loneToo: false)
+	// The last line's newline ends it: it does not start another, empty one.
+	var body = shown.clone()
+	if shown.endsWith(newlineText) then body = withoutSuffix(shown, suffix: newlineText).clone()
+	let lines = body.split(newlineText)
+	var at = 0 as Count
+	while at < lines.count() and lines.get(at) != interp.deadlockFatalLine 'fatal'
+		at = at + 1
+	end 'fatal'
+	if at >= lines.count() then return TestResult.failed("the {run} run's standard error has no `{interp.deadlockFatalLine}` line, so the program did not deadlock; standard error:\n{shown}")
+	at = at + 1
+	let blank = lineAt(lines, at: at)
+	if not lineHolds(blank, wanted: "") then return deadlockReportFailure(run, expected: "a blank line after the fatal error", found: blank, shown: shown)
+	for (n, wanted) in expect.deadlock.enumerated() 'chain'
+		at = try at + 1 otherwise panic("test: a standard error with more lines than memory")
+		let found = lineAt(lines, at: at)
+		if not lineHolds(found, wanted: wanted) 'differs'
+			let number = try n + 1 otherwise panic("test: a chain with more lines than memory")
+			return deadlockReportFailure(run, expected: "the expect-deadlock line `{wanted}`, line {number} of the chain", found: found, shown: shown)
+		end 'differs'
+	end 'chain'
+	return TestResult.of(TestOutcome.testPassed)
+end 'checkDeadlockChain'

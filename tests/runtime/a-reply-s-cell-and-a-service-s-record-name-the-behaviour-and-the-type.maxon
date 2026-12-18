@@ -1,0 +1,44 @@
+// The cell of a reply that a send keeps holds, from the moment it is made, the record of the service the message goes to and the
+// address of its behaviour (rt.reply.new), and a service's record holds the name of its type: what the report of a deadlock names
+// the reply and its holder by ("a reply of Greeter.ask"). The sender waits for its reply; the handler, which runs while the sender
+// waits, reads the sender's wait: the reason awaits, the subject the cell, the cell's body named by the table of wait names, the
+// cell's service named by its type, and the name of the green thread that runs the handler, which is its own behaviour's.
+//> main waits: true
+//> its reply is of: Greeter.ask
+//> the service is: Greeter
+//> the handler's thread is named: Greeter.ask
+//> the reply was answered: 41
+service Greeter
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ask(sender Count) returns Count
+		while __Raw.loadWord(sender, offset: greenStatusOffset) != greenWaiting 'parked'
+			Scheduler.yield()
+		end 'parked'
+		let cell = __Raw.loadWord(sender, offset: greenParkSubjectOffset)
+		let record = __Raw.loadWord(cell, offset: greenReplyServiceOffset)
+		let body = __Raw.loadWord(cell, offset: greenReplyBodyOffset)
+		let name = __Raw.loadWord(record, offset: serviceNameOffset)
+		print("main waits: {__Raw.loadWord(sender, offset: greenParkReasonOffset) == awaitsWaitReason}\n")
+		print("its reply is of: {nameOf(waitNameRow(body))}\n")
+		print("the service is: {stringOfBytes(__Raw.stringBytesAt(name, offset: 0), length: __Raw.stringLengthAt(name, offset: 0))}\n")
+		print("the handler's thread is named: {nameOf(greenWaitNameRow(greenCurrent()))}\n")
+		return 41
+	end 'ask'
+end 'Greeter'
+
+// nameOf is the name that a row of the table of wait names holds.
+function nameOf(row Count) returns String
+	return stringOfBytes(waitNameFirstByte(row), length: waitNameLength(row))
+end 'nameOf'
+
+function main() returns ExitCode
+	let greeter = spawn Greeter.create()
+	let answered = await try greeter.ask(greenCurrent()) otherwise panic("the mailbox has room")
+	print("the reply was answered: {answered}\n")
+	greeter.handle.shutdown()
+	greeter.wait()
+	return 0
+end 'main'

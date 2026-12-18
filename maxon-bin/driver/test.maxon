@@ -198,11 +198,14 @@ type Expectation
 	// buildCase is whether the case is a build of its project file, and build what its directives say of it (buildcase.maxon).
 	var buildCase as bool
 	var build as BuildCase
+	// deadlock is the lines of the wait-for chain that both runs of the program write after the fatal error of a deadlock
+	// (expectDeadlockPrefix).
+	var deadlock as ast.StringList
 	// files are the program's files whose directives these are, in the order they were read.
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -388,7 +391,10 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 	end 'free' else if line.startsWith(expectExitPrefix) 'exit'
 		let n = directiveNumber(afterPrefix(line, prefix: expectExitPrefix), file: file, directive: "expect-exit")
 		expect.exit = try n as ExitCode otherwise panic("test: {file}: malformed expect-exit")
-	end 'exit' else if line.startsWith(expectLeftRunningPrefix) 'left'
+	end 'exit' else if line.startsWith(expectDeadlockPrefix) 'deadlock'
+		expect.deadlock.push(trimSpace(afterPrefix(line, prefix: expectDeadlockPrefix)).clone())
+		expect.exit = backend.fatalExitCode
+	end 'deadlock' else if line.startsWith(expectLeftRunningPrefix) 'left'
 		let n = directiveNumber(afterPrefix(line, prefix: expectLeftRunningPrefix), file: file, directive: "expect-left-running")
 		if n < 1 then panic("test: {file}: malformed expect-left-running: write a number of processes from 1")
 		expect.leftRunning = n
@@ -1334,6 +1340,8 @@ function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashP
 		if out.unmodelled 'unmodelled'
 			return TestResult.failed("the interpreter does not model what the program uses{atSeed}: {trimSpace(out.stderr)}")
 		end 'unmodelled'
+		let chain = checkDeadlockChain(out.stderr, expect: expect, run: deadlockRunInterpreted)
+		if chain.outcome != TestOutcome.testPassed then return chain
 		if code != expect.exit 'exit'
 			return TestResult.failed("the interpreter exited {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{atSeed}{streamsNote(out.stdout, stderr: out.stderr)}")
 		end 'exit'
@@ -1591,8 +1599,11 @@ function checkLeftRunning(running ast.StringList, expect Expectation, subject St
 end 'checkLeftRunning'
 
 // checkProgramOutput is whether a program's native run exited as the test expects, wrote its standard output, and wrote
-// the text of each expect-stderr line to its standard error, which the interpreter's run is not held to.
+// the text of each expect-stderr line to its standard error, which the interpreter's run is not held to, and the chain of its
+// expect-deadlock lines, which it is.
 function checkProgramOutput(out ProgramOutput, exe String, expect Expectation) returns TestResult
+	let chain = checkDeadlockChain(out.stderr, expect: expect, run: deadlockRunNative)
+	if chain.outcome != TestOutcome.testPassed then return chain
 	let verdict = checkNativeOutput(out, exe: exe, expect: expect)
 	if verdict.outcome != TestOutcome.testPassed then return verdict
 	return checkStderrHolds(out, expect: expect)

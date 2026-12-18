@@ -142,11 +142,13 @@ test 'a seed decides the interleaving of threads that sleep'
 	end 'few'
 end 'a seed decides the interleaving of threads that sleep'
 
-// expectDeadlock is the end of a run in which nothing can go on while main waits: the runtime's abort, whose line and exit code
-// a compiled program gives, and no violation.
-function expectDeadlock(label String, out Outcome)
-	if out.violations.count() != 0 or not out.deadlocked or out.exitCode != fatalExitCode or out.stderr != deadlockText 'wrong'
-		panic("{label}: exit {out.exitCode}, {out.violations.count()} violations, deadlocked {out.deadlocked}, stderr {out.stderr}")
+// expectDeadlock is the end of a run in which nothing can go on while main waits: the runtime's abort, whose fatal line, blank
+// line, wait-for chain (a line for each clause of chain, which ends in a newline) and exit code a compiled program gives, and no
+// violation.
+function expectDeadlock(label String, out Outcome, chain String)
+	let report = "{deadlockFatalLine}\n\n{chain}"
+	if out.violations.count() != 0 or not out.deadlocked or out.exitCode != fatalExitCode or out.stderr != report 'wrong'
+		panic("{label}: exit {out.exitCode}, {out.violations.count()} violations, deadlocked {out.deadlocked}, stderr {out.stderr}, wanted {report}")
 	end 'wrong'
 end 'expectDeadlock'
 
@@ -154,11 +156,16 @@ end 'expectDeadlock'
 // that no message gives.
 test 'a wait that nothing ends is a deadlock'
 	var p = ir.irProject()
+	var never = serviceMessage(p, name: "tNever", captures: 0, sends: 0)
+	let neverFn = never.idle()
 	var b = Fn.main(p)
-	let reply = b.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	let handle = b.service(1)
+	b.reserve(handle)
+	let record = b.record(handle)
+	let reply = b.scheduleKeeping(neverFn, record: record, captures: ir.RegList.create(0), captured: false)
 	awaitPromise(b, promise: reply)
 	let out = runMain(p, main: b.idle())
-	expectDeadlock("deadlock", out: out)
+	expectDeadlock("deadlock", out: out, chain: "main awaits a reply of tNever\n")
 end 'a wait that nothing ends is a deadlock'
 
 // cancelledRun runs a main that starts each watchdog and then `cancelled` as coroutines, sleeps, cancels `cancelled`, awaits
@@ -244,8 +251,7 @@ test 'a service muted for good is a deadlock'
 	let x = second.param(1, kind: ir.IrKind.kindScalar)
 	let r = second.param(2, kind: ir.IrKind.kindScalar)
 	let xRecord = second.record(x)
-	second.schedule(xFn, record: xRecord, captures: ir.regs1(r))
-	let reply = second.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	let reply = second.scheduleKeeping(xFn, record: xRecord, captures: ir.regs1(r), captured: false)
 	awaitPromise(second, promise: reply)
 	let secondFn = second.idle()
 	var b = Fn.main(p)
@@ -262,6 +268,6 @@ test 'a service muted for good is a deadlock'
 	// main waits for r's end, which never comes, as an owner's wait does: a main that returned would end the process instead.
 	waitForEnd(b, handle: rService)
 	let out = runOracles(p, main: b.idle(), others: ir.IrFunctionList.create(0), seed: 0)
-	expectDeadlock("muted for good", out: out)
-	if not heldWaitSays(out, fragments: says(" in rSecond awaits a reply that no message carries", b: "", c: "", d: "")) then panic("muted for good: {oracleFailuresText(out.oracleFailures)}")
+	expectDeadlock("muted for good", out: out, chain: "main awaits the stop of S, which rSecond holds\nrSecond awaits a reply of xMessage, which its muted behaviour holds\n")
+	if not heldWaitSays(out, fragments: says("rSecond awaits a reply of xMessage", b: "", c: "", d: "")) then panic("muted for good: {oracleFailuresText(out.oracleFailures)}")
 end 'a service muted for good is a deadlock'

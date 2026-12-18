@@ -5,6 +5,9 @@ let holdsItAWhile = 200 as Count
 
 let decimal = 10 as ir.Word
 
+// testServiceType is the name of the type of every service a test makes, which a report of a deadlock names the stop of.
+let testServiceType = "S"
+
 // Fn builds the IR of one function: in one block, with registers and slots made as they are
 // asked for.
 type Fn
@@ -193,10 +196,13 @@ type Fn
 		return self.runtime(ir.Rt.rtShare, kind: ir.IrKind.kindManaged, args: ir.regs1(f))
 	end 'share'
 
-	// service makes a service whose state is a new box of words, and gives its handle.
+	// service makes a service of the type S whose state is a new box of words, and gives its handle.
 	function service(mutates self, words Count) returns ir.Reg
 		let state = self.alloc(words)
-		return self.runtime(ir.Rt.rtServiceNew, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
+		let name = self.reg(ir.IrKind.kindManaged)
+		let datum = b.datum(name, d: ir.serviceNameDatum(testServiceType))
+		self.emit(datum)
+		return self.runtime(ir.Rt.rtServiceNew, kind: ir.IrKind.kindScalar, args: ir.regs2(state, b: name))
 	end 'service'
 
 	function reserve(mutates self, handle ir.Reg)
@@ -206,6 +212,21 @@ type Fn
 	function record(mutates self, handle ir.Reg) returns ir.Reg
 		return self.runtime(ir.Rt.rtServiceRecord, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
 	end 'record'
+
+	// scheduleKeeping queues body as schedule does, and gives the cell of the reply to it, made as a send makes it: it holds the
+	// service's record and the address of the body (rt.reply.new). The cell is the behaviour's last capture where captured says
+	// so, and else no behaviour has it, which a message that never gives its reply stands for.
+	function scheduleKeeping(mutates self, consumes body ir.IrFunction, record ir.Reg, captures ir.RegList, captured bool) returns ir.Reg
+		let at = b.body(body)
+		let code = self.reg(ir.IrKind.kindScalar)
+		self.emit(ir.newBodyAddress(code, body: at))
+		let reply = self.runtime(ir.Rt.rtReplyNew, kind: ir.IrKind.kindManaged, args: ir.regs2(record, b: code))
+		var all = captures.clone()
+		if captured then all.push(reply)
+		let queued = b.whenInstr(ir.noReg, behaviour: at, serviceRecord: record, captures: all)
+		self.emit(queued)
+		return reply
+	end 'scheduleKeeping'
 
 	function sleep(mutates self, ms ir.Word)
 		let delay = self.konst(ms)
@@ -219,6 +240,13 @@ type Fn
 		let record = self.record(handle)
 		self.schedule(body, record: record, captures: captures)
 	end 'send'
+
+	// sendKeeping sends body as send does, with the cell of its reply, which is its last capture, and gives the cell.
+	function sendKeeping(mutates self, consumes body ir.IrFunction, handle ir.Reg, captures ir.RegList) returns ir.Reg
+		self.reserve(handle)
+		let record = self.record(handle)
+		return self.scheduleKeeping(body, record: record, captures: captures, captured: true)
+	end 'sendKeeping'
 
 	// schedule queues body as a behaviour on the service whose record is in record.
 	function schedule(mutates self, consumes body ir.IrFunction, record ir.Reg, captures ir.RegList)

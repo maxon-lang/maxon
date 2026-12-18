@@ -1,0 +1,106 @@
+let chainSample = "fatal error: all green threads are asleep - deadlock!\n\nmain awaits waitForTheService\nwaitForTheService awaits the stop of Idle\n"
+
+// deadlockCase is the expectation of a program whose directives are lines.
+function deadlockCase(lines StringArray) returns Expectation
+	var expect = Expectation.new()
+	var stdout = ByteArray.create(0)
+	var stdin = ByteArray.create(0)
+	for line in lines 'lines'
+		applyDirective(expect, stdout: stdout, stdin: stdin, line: line, file: "p.maxon")
+	end 'lines'
+	expect.stdout = String.from(stdout)
+	return expect
+end 'deadlockCase'
+
+function sampleChainCase() returns Expectation
+	return deadlockCase(["// expect-deadlock: main awaits waitForTheService", "// expect-deadlock:  waitForTheService awaits the stop of Idle "])
+end 'sampleChainCase'
+
+function requireChainPasses(stderr String, run String)
+	let result = checkDeadlockChain(stderr, expect: sampleChainCase(), run: run)
+	if result.outcome != TestOutcome.testPassed then panic("deadlock claim: the {run} run's text is refused: {result.detail}")
+end 'requireChainPasses'
+
+function requireChainFails(stderr String, run String, says StringArray)
+	let result = checkDeadlockChain(stderr, expect: sampleChainCase(), run: run)
+	if result.outcome != TestOutcome.testFailed then panic("deadlock claim: the {run} run's text `{stderr}` is accepted")
+	for text in says 'says'
+		if not result.detail.contains(text) then panic("deadlock claim: the failure of the {run} run does not say `{text}`: {result.detail}")
+	end 'says'
+end 'requireChainFails'
+
+function stoppedWith(code ExitInt, stderr String) returns ProgramOutput
+	return ProgramOutput.make(TerminationStatus.exited(code), stdout: "", stderr: stderr.clone())
+end 'stoppedWith'
+
+test 'an expect-deadlock line is a line of the chain, trimmed, and sets the exit code of both runs to 2'
+	let expect = sampleChainCase()
+	if expect.deadlock.count() != 2 or expect.deadlock.get(0) != "main awaits waitForTheService" or expect.deadlock.get(1) != "waitForTheService awaits the stop of Idle" then panic("deadlock claim: the directive's lines are `{expect.deadlock.joined(separator: "|")}`")
+	if expect.exit != backend.fatalExitCode then panic("deadlock claim: the directive leaves the exit code {expect.exit}")
+	if not deadlockCase(["// expect-stderr: a part"]).deadlock.isEmpty() then panic("deadlock claim: another directive adds a chain line")
+end 'an expect-deadlock line is a line of the chain, trimmed, and sets the exit code of both runs to 2'
+
+test 'a run that holds the fatal line, a blank line and the chain in order passes, whatever follows or precedes it'
+	requireChainPasses(chainSample, run: deadlockRunNative)
+	requireChainPasses(chainSample, run: deadlockRunInterpreted)
+	requireChainPasses("a line of the program\n{chainSample}green thread 1 waiting, id 1:\n", run: deadlockRunNative)
+	requireChainPasses(chainSample.replace("\n", with: "\r\n"), run: deadlockRunNative)
+	let none = checkDeadlockChain("no deadlock here\n", expect: Expectation.new(), run: deadlockRunNative)
+	if none.outcome != TestOutcome.testPassed then panic("deadlock claim: a case with no chain is held to one: {none.detail}")
+end 'a run that holds the fatal line, a blank line and the chain in order passes, whatever follows or precedes it'
+
+test 'a run that lacks a line of the chain fails naming the run and the line, where the other run that holds it passes'
+	let native = chainSample
+	let interpreted = "fatal error: all green threads are asleep - deadlock!\n\nmain awaits waitForTheService\n"
+	requireChainPasses(native, run: deadlockRunNative)
+	requireChainFails(interpreted, run: deadlockRunInterpreted, says: ["interpreter run", "waitForTheService awaits the stop of Idle", "line 2 of the chain", "no line"])
+	let first = "fatal error: all green threads are asleep - deadlock!\n\nwaitForTheService awaits the stop of Idle\n"
+	requireChainFails(first, run: deadlockRunNative, says: ["native run", "main awaits waitForTheService", "line 1 of the chain", "the line `waitForTheService awaits the stop of Idle`"])
+end 'a run that lacks a line of the chain fails naming the run and the line, where the other run that holds it passes'
+
+test 'a chain in another order, a line with more text, or no blank line before it fails'
+	let swapped = "fatal error: all green threads are asleep - deadlock!\n\nwaitForTheService awaits the stop of Idle\nmain awaits waitForTheService\n"
+	requireChainFails(swapped, run: deadlockRunNative, says: ["native run", "line 1 of the chain"])
+	let longer = "fatal error: all green threads are asleep - deadlock!\n\nmain awaits waitForTheService, which T.put holds\nwaitForTheService awaits the stop of Idle\n"
+	requireChainFails(longer, run: deadlockRunInterpreted, says: ["interpreter run", "main awaits waitForTheService`"])
+	let separated = "fatal error: all green threads are asleep - deadlock!\n\nmain awaits waitForTheService\n\nwaitForTheService awaits the stop of Idle\n"
+	requireChainFails(separated, run: deadlockRunNative, says: ["line 2 of the chain"])
+	let glued = "fatal error: all green threads are asleep - deadlock!\nmain awaits waitForTheService\nwaitForTheService awaits the stop of Idle\n"
+	requireChainFails(glued, run: deadlockRunNative, says: ["a blank line after the fatal error", "the line `main awaits waitForTheService`"])
+end 'a chain in another order, a line with more text, or no blank line before it fails'
+
+test 'a run that does not deadlock fails naming the run, and so does one that ends before the blank line'
+	requireChainFails("", run: deadlockRunNative, says: ["native run", "no `fatal error: all green threads are asleep - deadlock!` line"])
+	requireChainFails("panic: x\n", run: deadlockRunInterpreted, says: ["interpreter run", "did not deadlock"])
+	requireChainFails("fatal error: all green threads are asleep - deadlock!", run: deadlockRunNative, says: ["a blank line after the fatal error", "no line"])
+	requireChainFails("fatal error: all green threads are asleep - deadlock!\n", run: deadlockRunNative, says: ["a blank line after the fatal error", "no line"])
+end 'a run that does not deadlock fails naming the run, and so does one that ends before the blank line'
+
+test 'the native run of a case with the directive is held to the chain before its exit code, and to exit 2 after it'
+	let expect = sampleChainCase()
+	let held = checkProgramOutput(stoppedWith(backend.fatalExitCode as ExitInt, stderr: chainSample), exe: "p", expect: expect)
+	if held.outcome != TestOutcome.testPassed then panic("deadlock claim: a deadlock that exits 2 with the chain fails: {held.detail}")
+	let quiet = checkProgramOutput(stoppedWith(0 as ExitInt, stderr: ""), exe: "p", expect: expect)
+	if quiet.outcome != TestOutcome.testFailed or not quiet.detail.contains("native run") or not quiet.detail.contains("did not deadlock") then panic("deadlock claim: a program that does not deadlock is not named so: {quiet.detail}")
+	let crashed = checkProgramOutput(stoppedWith(1 as ExitInt, stderr: chainSample), exe: "p", expect: expect)
+	if crashed.outcome != TestOutcome.testFailed or not crashed.detail.contains("expected 2") then panic("deadlock claim: a deadlock that exits 1 passes or is not held to exit 2: {crashed.detail}")
+end 'the native run of a case with the directive is held to the chain before its exit code, and to exit 2 after it'
+
+// deadlockSource is a program in which main waits for a coroutine that waits for the end of a service that nothing shuts down.
+let deadlockSource = "typealias Tally = int(0 to 1000)\n\nservice Idle\n\tvar n as Tally\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function touch(mutates self)\n\t\tself.n = 1\n\tend 'touch'\nend 'Idle'\n\nfunction waitForTheService() returns Count\n\tlet idle = spawn Idle.create()\n\ttry idle.touch() otherwise panic(\"an open mailbox with room takes the send\")\n\tidle.wait()\n\treturn 0\nend 'waitForTheService'\n\nfunction main() returns ExitCode\n\tlet waiting = async waitForTheService()\n\tprint(\"waiting\\n\")\n\tlet index = await waiting\n\tprint(\"unreached \{index\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let deadlockPinnedSeed = "0123456789abcdef"
+
+test 'the interpreter run of a case with the directive is held to the chain, and a chain no run writes fails it naming the interpreter'
+	let pins = HashPins.pinned(deadlockPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName)
+	var made = TestDirectory.make("deadlock-claim", of: "interpreted")
+	let file = FilePath.joinedSpelling(made.path, name: "deadlock.maxon")
+	let compiled = loweredForInterpreter(made, file: file, source: deadlockSource, what: "deadlock claim")
+	made.ended()
+	let expect = deadlockCase(["// expect-deadlock: a line of a chain that no run writes", "//> waiting"])
+	let result = interpretedAfter(TestResult.of(TestOutcome.testPassed), compiled: compiled, expect: expect, pins: pins)
+	if result.outcome != TestOutcome.testFailed or result.failedRun != FailedRun.interpreted then panic("deadlock claim: the interpreted run holds a chain line that no run writes: {result.detail}")
+	if not result.detail.contains("interpreter run") then panic("deadlock claim: the failure does not name the run: {result.detail}")
+	let plain = interpretedAfter(TestResult.of(TestOutcome.testPassed), compiled: compiled, expect: deadlockCase(["// expect-exit: 2", "//> waiting"]), pins: pins)
+	if plain.outcome != TestOutcome.testPassed then panic("deadlock claim: the same program without the directive is not held to a chain: {plain.detail}")
+end 'the interpreter run of a case with the directive is held to the chain, and a chain no run writes fails it naming the interpreter'

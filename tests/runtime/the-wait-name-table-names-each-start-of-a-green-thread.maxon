@@ -1,0 +1,116 @@
+// The link's table of wait names (runtime/waitnames.maxon) holds a row for the code each kind of green thread starts in, named
+// for the function a reader of a deadlock report knows, never for the body that a send site makes: a message's behaviour by its
+// handler, a coroutine by the function it runs, a parallel loop's workers by the function around the loop, and main's thread
+// by main. A message sent from two places has two bodies, and a row for the start of each and for the start of its finish, which
+// a muted behaviour runs later: all four name its handler. The running threads find their own rows: a handler's, a coroutine's
+// and a loop's bodies, whose thread starts in the runtime's helper and is named through the loop's chunk. A service's thread runs the
+// messages of its turn one after another, and is named for the one it runs, whichever started the turn.
+//> main: 1
+//> Greeter.ask: 4
+//> compute: 1
+//> sweep: 1
+//> a body's own name: 0
+//> in the handler: true
+//> in the coroutine: true
+//> in main: true
+//> the loop's bodies named for the loop or main: 3 of 3
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+service Greeter
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ask(n Count) returns bool
+		return isNamed("Greeter.ask")
+	end 'ask'
+end 'Greeter'
+
+function compute(n Count) returns bool
+	Scheduler.yield()
+	return isNamed("compute")
+end 'compute'
+
+// sweep gives how many of the bodies of its loop ran on a thread named for the loop, or for main, which runs a chunk itself.
+// Where the scheduler has a processor for a helper, main's bodies wait until a helper has run one, so a helper's thread is named too.
+function sweep(mutates nums Nums) returns Count
+	var named = 0 as Count
+	let helped = allocUncounted(wordBytes)
+	__Raw.storeWord(helped, offset: 0, value: 0)
+	let caller = greenCurrent()
+	let helpers = procCount(schedulerOfThread()) > 1
+	parallel n in nums 'double'
+		let name = currentName()
+		if greenCurrent() != caller then __Raw.storeRelease(helped, offset: 0, value: 1)
+		while helpers and __Raw.loadAcquire(helped, offset: 0) == 0 'helper'
+			Scheduler.yield()
+		end 'helper'
+		n = 1 if name == "sweep" or name == "main" else 0
+	end 'double'
+	freeUncounted(helped)
+	for n in nums 'count'
+		named = try named + (n as Count) otherwise 0
+	end 'count'
+	return named
+end 'sweep'
+
+// isNamed is whether the table names the green thread that runs it as name.
+function isNamed(name String) returns bool
+	return currentName() == name
+end 'isNamed'
+
+// currentName is the name that the table gives the green thread that runs it.
+function currentName() returns String
+	let row = greenWaitNameRow(greenCurrent())
+	return stringOfBytes(waitNameFirstByte(row), length: waitNameLength(row))
+end 'currentName'
+
+// rowsNamed is how many rows of the table are named name.
+function rowsNamed(name String) returns Count
+	let table = __Raw.waitNamesAddress()
+	var row = __Raw.wrappingAdd(table, right: wordBytes)
+	var found = 0 as Count
+	for _ in 0 upto __Raw.loadWord(table, offset: 0) 'rows'
+		if stringOfBytes(waitNameFirstByte(row), length: waitNameLength(row)) == name then found = __Raw.wrappingAdd(found, right: 1)
+		row = __Raw.wrappingAdd(row, right: waitNameRowBytes)
+	end 'rows'
+	return found
+end 'rowsNamed'
+
+// rowsOfBodies is how many rows are named for a body that a send site made, whose names hold a dollar sign.
+function rowsOfBodies() returns Count
+	let table = __Raw.waitNamesAddress()
+	var row = __Raw.wrappingAdd(table, right: wordBytes)
+	var found = 0 as Count
+	for _ in 0 upto __Raw.loadWord(table, offset: 0) 'rows'
+		let bytes = waitNameFirstByte(row)
+		for at in 0 upto waitNameLength(row) 'bytes'
+			if byteAt(bytes, offset: at) == 0x24 then found = __Raw.wrappingAdd(found, right: 1)
+		end 'bytes'
+		row = __Raw.wrappingAdd(row, right: waitNameRowBytes)
+	end 'rows'
+	return found
+end 'rowsOfBodies'
+
+function main() returns ExitCode
+	let greeter = spawn Greeter.create()
+	let handled = await try greeter.ask(1) otherwise panic("the mailbox has room")
+	_ = await try greeter.ask(2) otherwise panic("the mailbox has room")
+	greeter.handle.shutdown()
+	greeter.wait()
+	let coroutine = await async compute(3)
+	var nums = Nums from [1, 2, 3]
+	let looped = sweep(nums)
+	print("main: {rowsNamed("main")}\n")
+	print("Greeter.ask: {rowsNamed("Greeter.ask")}\n")
+	print("compute: {rowsNamed("compute")}\n")
+	print("sweep: {rowsNamed("sweep")}\n")
+	print("a body's own name: {rowsOfBodies()}\n")
+	print("in the handler: {handled}\n")
+	print("in the coroutine: {coroutine}\n")
+	print("in main: {isNamed("main")}\n")
+	print("the loop's bodies named for the loop or main: {looped} of 3\n")
+	return 0
+end 'main'

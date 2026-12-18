@@ -1811,9 +1811,13 @@ function emitFuncValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 end 'emitFuncValue'
 
 // emitBodyAddress gives the address of the code of a body of the function, which the runtime calls by the internal
-// convention: a parallel loop's chunk and the drop of its errors.
+// convention: a parallel loop's chunk and the drop of its errors. Of a behaviour's body it gives the thunk the scheduler
+// runs the behaviour's record with, the address its record holds (emitWhen), which the table of wait names is keyed by.
 function emitBodyAddress(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let code = sel.address(bodySymbol(sel.fnSymbol, index: ir.bodyAddressBody(fn, x: ins)))
+	let index = ir.bodyAddressBody(fn, x: ins)
+	var symbol = bodySymbol(sel.fnSymbol, index: index)
+	if isBehaviourBody(fn.bodyAt(index)) then symbol = thunkSymbol(symbol)
+	let code = sel.address(symbol)
 	sel.copy(vregOf(ins.dst), src: code)
 end 'emitBodyAddress'
 
@@ -2400,8 +2404,21 @@ function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.
 		end 'behaviour' else if ownsCaptures(f.bodies.get(i)) 'owns'
 			emitCaptureDrop(sel.u, p: p, ms: ms, symbol: captureDropSymbol(body), body: f.bodies.get(i), instance: instance)
 		end 'owns'
+		if not isBehaviourBody(f.bodies.get(i)) and ir.startsThread(f.bodies.get(i)) 'chunk'
+			nameStart(sel.u, p: p, ms: ms, symbol: body, start: f.bodies.get(i).threadStart)
+		end 'chunk'
 	end 'bodies'
 end 'selectFunctionTree'
+
+// nameRuntimeStart names the green threads that start in the code of symbol, a function of the runtime, where there are any
+// (ir.runtimeStartName).
+function nameRuntimeStart(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, symbol String, fid ast.FuncID)
+	if ms.module < 0 or not ast.isRuntimeModule(p, modID: ms.module) then return
+	match consumes ir.runtimeStartName(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name) 'start'
+		some(name) then u.addWaitName(symbol, name: name)
+		none then return
+	end 'start'
+end 'nameRuntimeStart'
 
 // functionStartOf is the boundary the functions of a module start on: runtimeAlignment in the runtime, and functionAlignment
 // in any other module, or in code of none, as a test's.
@@ -2427,6 +2444,7 @@ export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrF
 		let symbol = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fns.get(i).decl)
 		let instance = ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fns.get(i).decl))
 		sel.u.preemptible = ast.preemptibleFunction(p, ms: ms, fid: fns.get(i).decl)
+		nameRuntimeStart(sel.u, p: p, ms: ms, symbol: symbol, fid: fns.get(i).decl)
 		source.forget()
 		selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: i, f: fns.get(i), path: path, source: source, forms: forms, symbol: symbol, instance: instance, closure: false, errs: errs)
 	end 'each'

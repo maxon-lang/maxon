@@ -521,12 +521,12 @@ function dropPromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutate
 	let errTy = ast.promiseError(ms.types, reads: p.types, t: ty)
 	let managed = ast.holdsManaged(ms.types, reads: p.types, t: result)
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
+	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncDropWait)
+	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
 	if errTy == ast.noType 'plain'
-		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncAwait)
+		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncTake)
 		if managed then dropResult(u, a: a, p: p, ms: ms, ty: result)
 	end 'plain' else 'throws'
-		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncWait)
-		rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
 		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncError)
 		rStore(u, a: a, base: rFrame, disp: routineLocal0, src: rWork)
 		rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineArg)
@@ -1433,6 +1433,8 @@ function emitBehaviourThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	let a = p.targetReadBy(unrecorded).arch
 	let start = behaviourWordsOffset()
 	emitBehaviourFinish(u, p: p, ms: ms, symbol: finishSymbol(symbol), body: body, instance: instance, posted: posted)
+	nameStart(u, p: p, ms: ms, symbol: finishSymbol(symbol), start: body.threadStart)
+	nameStart(u, p: p, ms: ms, symbol: symbol, start: body.threadStart)
 	u.beginSection()
 	u.defineFunction(symbol, instance: instance)
 	routinePrologue(u, a: a, locals: holdLocals(p, locals: 1 as Count if posted else 0 as Count))
@@ -1521,6 +1523,12 @@ function postedRecordBytes(body ir.IrFunction) returns Count
 	return try behaviourWordsOffset() + parameterWords(body.paramCount, strings: body.stringParams) * wordBytes otherwise panic("routines: a behaviour past memory")
 end 'postedRecordBytes'
 
+// nameStart says that the green threads that start in the code of symbol are named by start (ir.waitName), in the unit's rows of
+// the link's table of wait names.
+function nameStart(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, symbol String, start ir.GreenStart)
+	u.addWaitName(symbol, name: ir.waitName(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, start: start))
+end 'nameStart'
+
 // finishSymbol is the link name of the finish of the thunk of a link name.
 function finishSymbol(thunk String) returns String
 	return "finish {thunk}"
@@ -1563,6 +1571,7 @@ function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.Module
 	let args = CoroutineArgs.of(words)
 	var places = project.CountList.create(0)
 	let stacked = placeArgs(a, floats: floats, places: places)
+	nameStart(u, p: p, ms: ms, symbol: symbol, start: ir.GreenStart.running(callee))
 	u.beginSection()
 	u.defineFunction(symbol, instance: true)
 	routinePrologue(u, a: a, locals: 3)

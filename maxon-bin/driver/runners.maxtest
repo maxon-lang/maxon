@@ -255,16 +255,22 @@ function rerunAssignments(note String) returns StringArray
 	return assignments
 end 'rerunAssignments'
 
+// loweredForInterpreter is source written to the file in made and lowered as the runners lower a program for the interpreter; a
+// program that does not compile is a panic of the test that what names.
+function loweredForInterpreter(made TestDirectory, file String, source String, what String) returns CompiledProgram
+	try File.writeText(FilePath.init(file), content: source) otherwise panic("{what}: {file} cannot be written")
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: project.findHome(), target: ast.Target.host())
+	project.loadSourceInto(p, path: file, text: source, errs: errs)
+	let generated = lowerForInterpreter(p, options: made.process.options(project.findHome()), errs: errs)
+	if errs.count() > 0 then panic("{what}: the program does not compile: {joinErrors(errs)}")
+	return CompiledProgram.make(p, generated: generated)
+end 'loweredForInterpreter'
+
 test 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
 	var made = TestDirectory.make("interpreted-pins", of: "map-order")
 	let file = FilePath.joinedSpelling(made.path, name: "order.maxon")
-	try File.writeText(FilePath.init(file), content: mapOrderSource) otherwise panic("runners: {file} cannot be written")
-	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new("", home: project.findHome(), target: ast.Target.host())
-	project.loadSourceInto(p, path: file, text: mapOrderSource, errs: errs)
-	let generated = lowerForInterpreter(p, options: made.process.options(project.findHome()), errs: errs)
-	if errs.count() > 0 then panic("runners: the program of a map's keys does not compile: {joinErrors(errs)}")
-	let compiled = CompiledProgram.make(p, generated: generated)
+	let compiled = loweredForInterpreter(made, file: file, source: mapOrderSource, what: "runners")
 	let failed = interpretedFailure(compiled, seed: firstPinnedSeed)
 	let printed = printedOf(failed)
 	let pins = HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName)
