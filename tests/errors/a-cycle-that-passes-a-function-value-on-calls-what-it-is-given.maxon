@@ -1,0 +1,57 @@
+// Two functions that pass the function value they are given to each other: a recursion is taken to call what it passes
+// on, so a message that gives them a closure that awaits a reply waits on another party, and one that gives them a named
+// function that waits for nothing does not.
+typealias Amount = int(0 to 1000000)
+
+typealias Step = function(Amount) returns Amount
+
+function hand(n Amount, step Step) returns Amount
+	if n == 0 then return 0
+	return over(n - 1, step: step)
+end 'hand'
+
+function over(n Amount, step Step) returns Amount
+	if n == 0 then return 0
+	return hand(n - 1, step: step)
+end 'over'
+
+function same(n Amount) returns Amount
+	return n
+end 'same'
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		return 7
+	end 'value'
+end 'Peer'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function named(mutates self) returns Amount
+		self.n = hand(3, step: same)
+		return self.n
+	end 'named'
+
+	export function asks(mutates self, peer Peer.handle) returns Amount
+		self.n = over(3, step: function(x Amount) gives try await peer.value() otherwise x)
+		return self.n
+	end 'asks'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let a = try await h.named() otherwise 0
+	print("{a}\n")
+	return 0
+end 'main'
+
+// expect-error: E3221 at 44:2

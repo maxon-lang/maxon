@@ -35,3 +35,6 @@ Work here is compiler work.
   column 4, so `ps -W | awk '$1==<pid>'` never matches and reads as "dead". Use `$4`, or `Get-Process -Id <pid>`.
 - `awk -v` runs escape processing over the value, so a backslash in it is lost with only a warning on stderr.
   Pass text through `ENVIRON` or `printf '%s\n'`.
+- Windows `jq` ends every output line with CRLF, so a value read from it keeps a trailing CR that breaks `$(( ))` and every
+  comparison. Every script runs it as `jq -b` (`--binary`: no newline translation, ignored on Linux and macOS) and strips nothing.
+  `gh --jq` is gh's own and needs no flag.

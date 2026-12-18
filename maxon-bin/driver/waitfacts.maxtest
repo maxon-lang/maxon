@@ -1,0 +1,62 @@
+// publishedWaits is what the check of the program in the file at path published of each function named in names: what it may
+// wait for, whether a call it cannot see is why, how many bound calls it left, the parameters it calls and the kind with no
+// policy it sends, a line each.
+function publishedWaits(path String, names ast.StringList) returns String
+	let file = try FilePath.from(path) otherwise panic("{path} is not a path")
+	let text = try File.readText(file) otherwise panic("{path} cannot be read")
+	var errs = diag.ErrorList.create(0)
+	var process = TestProcess.start()
+	var p = compiledFixture(fixtureProgramFiles(text), options: process.options(checkoutHome()), addsFixtureLibrary: false, errs: errs)
+	process.ended()
+	if errs.count() > 0 'failed'
+		ast.locateAllErrors(p, errs: errs)
+		panic("{path} reports {joinErrors(errs)}")
+	end 'failed'
+	let reader = ast.lendProject(p)
+	let place = modulePlace(p, path: "")
+	let module = p.moduleAt(place).id
+	var lines = ""
+	for name in names 'names'
+		let f = ast.functionNamed(p, ms: reader, module: module, name: name)
+		if f == ast.noFunc then panic("{path} declares no function {name}")
+		let key = f as Count
+		var slot as Count
+		if not p.typingAt(place).facts.waiting.find(key, slot: slot) then panic("{path}: nothing is published of what {name} may wait for")
+		let waits = waitingWord(p.typingAt(place).facts.waiting.valueAt(slot))
+		let unseen = p.typingAt(place).facts.unseen.has(key)
+		let bounds = p.typingAt(place).facts.boundCalls.getOr(key, fallback: ast.BoundCallList.create(0)).count()
+		let params = p.typingAt(place).facts.paramCalls.getOr(key, fallback: ast.ParamIndexList.create(0)).count()
+		let sends = p.typingAt(place).facts.unpoliced.has(key)
+		lines = "{lines}{name}: {waits}, unseen {unseen}, {bounds} bound calls, {params} parameters called, sends {sends}\n"
+	end 'names'
+	return lines
+end 'publishedWaits'
+
+function waitingWord(w ast.Waiting) returns String
+	return match w 'waiting'
+		waitsNever gives "never"
+		waitsParked gives "parked"
+		waitsOnParty gives "party"
+	end 'waiting'
+end 'waitingWord'
+
+// expectSameWaits fails unless the programs in the files at first and second, which declare the same functions in other
+// orders, publish expected of each function named in names.
+function expectSameWaits(first String, second String, names ast.StringList, expected String)
+	let one = publishedWaits(first, names: names)
+	let other = publishedWaits(second, names: names)
+	if one != other then panic("the facts published depend on the order of the declarations:\n{first}:\n{one}{second}:\n{other}")
+	if one != expected then panic("{first} publishes\n{one}not\n{expected}")
+end 'expectSameWaits'
+
+test 'a generic reached at type arguments nested too deep publishes the same facts declared before or after its callee'
+	expectSameWaits("../../tests/check/a-generic-reached-too-deep-declared-before-its-callee.maxon", second: "../../tests/check/a-generic-reached-too-deep-declared-after-its-callee.maxon", names: ast.StringList from ["entry", "settle", "park"], expected: "entry: never, unseen false, 0 bound calls, 0 parameters called, sends false\nsettle: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
+end 'a generic reached at type arguments nested too deep publishes the same facts declared before or after its callee'
+
+test 'a deep chain of generics publishes the same facts declared caller first or callee first'
+	expectSameWaits("../../tests/check/a-deep-chain-of-generics-declared-caller-first.maxon", second: "../../tests/check/a-deep-chain-of-generics-declared-callee-first.maxon", names: ast.StringList from ["entry", "d0", "d1", "d14", "settle", "park"], expected: "entry: never, unseen false, 0 bound calls, 0 parameters called, sends false\nd0: never, unseen false, 0 bound calls, 0 parameters called, sends false\nd1: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nd14: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nsettle: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
+end 'a deep chain of generics publishes the same facts declared caller first or callee first'
+
+test 'a cycle of generics one of which reaches the other too deep publishes the same facts whichever is declared first'
+	expectSameWaits("../../tests/check/a-cycle-of-generics-one-of-which-reaches-the-other-too-deep-declared-caller-first.maxon", second: "../../tests/check/a-cycle-of-generics-one-of-which-reaches-the-other-too-deep-declared-callee-first.maxon", names: ast.StringList from ["first", "second", "park"], expected: "first: never, unseen false, 0 bound calls, 0 parameters called, sends false\nsecond: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
+end 'a cycle of generics one of which reaches the other too deep publishes the same facts whichever is declared first'

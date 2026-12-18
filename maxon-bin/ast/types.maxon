@@ -21,7 +21,12 @@ export typealias SlotIndex = int(-1 to 2147483647)
 
 export let noSlot = -1 as SlotIndex
 
-let maxTypeDepth = 16 as Count
+let maxTypeDepth = 16 as TypeNesting
+
+// TypeNesting is how many levels deep instances nest in a type, counted up to nestingStops, one past maxTypeDepth.
+export typealias TypeNesting = int(0 to 17)
+
+let nestingStops = 17 as TypeNesting
 
 export enum TypeKind
 	invalid
@@ -2574,25 +2579,51 @@ export function holdsGrowingInstance(tt TypeSlot, reads TypeTable, t TypeID, ori
 	return false
 end 'holdsGrowingInstance'
 
-export function hasTypeDepthOverflow(tt TypeSlot, reads TypeTable, t TypeID, depth Count) returns bool
-	if depth > maxTypeDepth then return true
-	let n = typeEntry(tt, reads: reads, t: t).typeArgs.count()
-	if n == 0 then return false
-	let nextDepth = depth + 1
-	for i in 0 upto n 'each'
-		let child = typeEntry(tt, reads: reads, t: t).typeArgAt(i)
-		if hasTypeDepthOverflow(tt, reads: reads, t: child, depth: nextDepth) then return true
-	end 'each'
-	return false
-end 'hasTypeDepthOverflow'
+// typeNesting is how many levels deep instances nest in t: 0 for a type with no type argument (TypeNesting).
+export function typeNesting(tt TypeSlot, reads TypeTable, t TypeID) returns TypeNesting
+	return nestingBelow(tt, reads: reads, t: t, depth: 0 as TypeNesting)
+end 'typeNesting'
 
-// argsNestTooDeep is whether instances nest in one of args more than maxTypeDepth levels deep: a generic that builds its own
-// type argument from itself never runs out of instances, and this bound is where every walk over instances stops.
-export function argsNestTooDeep(tt TypeSlot, reads TypeTable, args TypeIDList) returns bool
-	for arg in args 'each'
-		if hasTypeDepthOverflow(tt, reads: reads, t: arg, depth: 0 as Count) then return true
+// nestingBelow is the deepest level that instances nest to in t, which stands depth levels deep.
+function nestingBelow(tt TypeSlot, reads TypeTable, t TypeID, depth TypeNesting) returns TypeNesting
+	if nestsTooDeep(depth) then return depth
+	let next = try (depth + 1) as TypeNesting otherwise panic("ast: a nesting counted past where it stops")
+	var most = depth
+	for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
+		let below = nestingBelow(tt, reads: reads, t: arg, depth: next)
+		if below > most then most = below
+		if nestsTooDeep(most) then return most
 	end 'each'
-	return false
+	return most
+end 'nestingBelow'
+
+// argsNesting is the deepest that instances nest in one of args (typeNesting).
+export function argsNesting(tt TypeSlot, reads TypeTable, args TypeIDList) returns TypeNesting
+	var most = 0 as TypeNesting
+	for arg in args 'each'
+		let nesting = typeNesting(tt, reads: reads, t: arg)
+		if nesting > most then most = nesting
+		if nestsTooDeep(most) then return most
+	end 'each'
+	return most
+end 'argsNesting'
+
+// nestsTooDeep is whether instances that nest levels deep nest more than maxTypeDepth: a generic that builds its own type
+// argument from itself never runs out of instances, and this bound is where every walk over instances stops.
+export function nestsTooDeep(levels TypeNesting) returns bool
+	return levels > maxTypeDepth
+end 'nestsTooDeep'
+
+// nestedDeeper is how deep instances nest that nest deeper levels below ones that nest levels deep (TypeNesting).
+export function nestedDeeper(levels TypeNesting, deeper TypeNesting) returns TypeNesting
+	let sum = (levels as Count) + (deeper as Count)
+	if sum >= (nestingStops as Count) then return nestingStops
+	return try sum as TypeNesting otherwise panic("ast: a nesting below where the count stops that no TypeNesting holds")
+end 'nestedDeeper'
+
+// argsNestTooDeep is whether instances nest in one of args more than maxTypeDepth levels deep (nestsTooDeep).
+export function argsNestTooDeep(tt TypeSlot, reads TypeTable, args TypeIDList) returns bool
+	return nestsTooDeep(argsNesting(tt, reads: reads, args: args))
 end 'argsNestTooDeep'
 
 // refuseTooDeep refuses the instance of origin that the call at site of module asks for, whose type arguments nest too deep

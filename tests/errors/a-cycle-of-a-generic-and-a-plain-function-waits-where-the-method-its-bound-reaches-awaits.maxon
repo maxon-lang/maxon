@@ -1,0 +1,81 @@
+// A cycle of a generic function and a plain one: the generic calls through the bound of its type parameter, so each
+// instance is judged at its type argument; a message whose instance reaches a method that awaits a reply waits on it.
+typealias Amount = int(0 to 1000000)
+
+interface Pinger
+	function ping(n Amount) returns Amount
+end 'Pinger'
+
+function back(n Amount) returns Amount
+	if n == 0 then return 0
+	var less = 0 as Amount
+	less = n - 1
+	return around(less, x: Calm.make())
+end 'back'
+
+function around(n Amount, x T) uses T returns Amount where T implements Pinger
+	if n == 0 then return x.ping(n)
+	var less = 0 as Amount
+	less = n - 1
+	return back(less)
+end 'around'
+
+type Calm implements Pinger
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function ping(n Amount) returns Amount
+		return n
+	end 'ping'
+end 'Calm'
+
+type Asker implements Pinger
+	var peer as Peer.handle
+
+	static function make(peer Peer.handle) returns Self
+		return Self{peer: peer.clone()}
+	end 'make'
+
+	function ping(n Amount) returns Amount
+		return try await self.peer.value() otherwise n
+	end 'ping'
+end 'Asker'
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		return 7
+	end 'value'
+end 'Peer'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function calm(mutates self) returns Amount
+		self.n = back(3)
+		return self.n
+	end 'calm'
+
+	export function asks(mutates self, peer Peer.handle) returns Amount
+		self.n = around(3, x: Asker.make(peer))
+		return self.n
+	end 'asks'
+end 'Holder'
+
+function main() returns ExitCode
+	let peer = spawn Peer.create()
+	let h = spawn Holder.create()
+	let a = try await h.calm() otherwise 0
+	print("{a}\n")
+	return 0
+end 'main'
+
+// expect-error: E3221 at 67:2

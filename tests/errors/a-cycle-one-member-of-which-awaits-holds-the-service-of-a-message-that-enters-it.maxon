@@ -1,0 +1,46 @@
+// A cycle of two functions, only the second of which awaits a reply: a message that calls the first holds its service
+// while it waits.
+typealias Amount = int(0 to 1000000)
+
+function ping(peer Peer.handle, n Amount) returns Amount
+	if n == 0 then return 0
+	return pong(peer, n: try n - 1 otherwise 0)
+end 'ping'
+
+function pong(peer Peer.handle, n Amount) returns Amount
+	if n == 1 then return try await peer.value() otherwise 0
+	return ping(peer, n: try n - 1 otherwise 0)
+end 'pong'
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		return 7
+	end 'value'
+end 'Peer'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function ask(mutates self, peer Peer.handle) returns Amount
+		self.n = ping(peer, n: 3)
+		return self.n
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let peer = spawn Peer.create()
+	let h = spawn Holder.create()
+	let n = try await h.ask(peer.handle) otherwise 0
+	print("{n}\n")
+	return 0
+end 'main'
+
+// expect-error: E3221 at 32:2

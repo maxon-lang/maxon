@@ -1,0 +1,56 @@
+// Two generics that call each other at a type argument each wraps once more: a message that enters the cycle at a
+// concrete type reaches an instance nested too deep (E3906), whichever of the two is declared first.
+typealias Score = int(0 to 1000000)
+
+type Plain
+	var n as Score
+
+	static function make(n Score) returns Plain
+		return Plain{n: n}
+	end 'make'
+end 'Plain'
+
+type Wrap uses T
+	var inner as T
+
+	static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+function down(consumes x T, depth Score) uses T returns Score where T implements Droppable
+	if depth == 0 then return 0
+	var less = 0 as Score
+	less = depth - 1
+	return up(Wrap.make(x), depth: less)
+end 'down'
+
+function up(consumes x T, depth Score) uses T returns Score where T implements Droppable
+	if depth == 0 then return 0
+	var less = 0 as Score
+	less = depth - 1
+	return down(x, depth: less)
+end 'up'
+
+service Holder
+	var n as Score
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function ask(mutates self) returns Score
+		self.n = down(Plain.make(1), depth: 3)
+		return self.n
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.ask() otherwise 0
+	print("{n}\n")
+	h.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3906 at 25:11

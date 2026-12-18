@@ -1,0 +1,88 @@
+// Stored code reached from inside a cycle: a parameter's default, a field's default and a constant, each of which awaits a
+// reply, run in the frame of the cycle's member that reaches them, so each message that enters the cycle waits on it.
+typealias Amount = int(0 to 1000000)
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall() returns Amount
+	let peer = spawn Peer.create()
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	return v
+end 'stall'
+
+function plus(a Amount, b Amount = stall()) returns Amount
+	return (a + b) mod 1000
+end 'plus'
+
+type Inner
+	var got = stall() as Amount
+	var x as Amount
+
+	static function make(x Amount) returns Self
+		return Self{x: x}
+	end 'make'
+end 'Inner'
+
+let seed = Inner.make(1)
+
+function viaDefault(n Amount) returns Amount
+	if n == 0 then return plus(1)
+	return viaField(n - 1)
+end 'viaDefault'
+
+function viaField(n Amount) returns Amount
+	if n == 0 then return Inner.make(n).got
+	return viaConstant(n - 1)
+end 'viaField'
+
+function viaConstant(n Amount) returns Amount
+	if n == 0 then return seed.got
+	return viaDefault(n - 1)
+end 'viaConstant'
+
+function plain(n Amount) returns Amount
+	if n == 0 then return 0
+	return plain(n - 1)
+end 'plain'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function fromDefault(mutates self) returns Amount
+		self.n = viaDefault(3)
+		return self.n
+	end 'fromDefault'
+
+	export function fromConstant(mutates self) returns Amount
+		self.n = viaConstant(3)
+		return self.n
+	end 'fromConstant'
+
+	export function quiet(mutates self) returns Amount
+		self.n = plain(3)
+		return self.n
+	end 'quiet'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let a = try await h.quiet() otherwise 0
+	print("{a}\n")
+	return 0
+end 'main'
+
+// expect-error: E3221 at 64:2
+// expect-error: E3221 at 69:2

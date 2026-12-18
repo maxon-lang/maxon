@@ -1,0 +1,92 @@
+// A generic cycle whose only send is the method a bound of its type parameter reaches: a posted kind's handler whose
+// instance's type argument sends reaches the send on its first hop; one at a type argument that sends nothing does not.
+export typealias Amount = int(0 to 1000000)
+
+interface Emitter
+	function emit(n Amount)
+end 'Emitter'
+
+service Child
+	var id as Amount
+
+	static function create(id Amount) returns Self
+		return Self{id: id}
+	end 'create'
+end 'Child'
+
+service Log
+	var last as Amount
+
+	static function create() returns Self
+		return Self{last: 0}
+	end 'create'
+
+	export function record(mutates self, id Amount)
+		self.last = id
+	end 'record'
+end 'Log'
+
+type Loud implements Emitter
+	var log as Log.handle
+
+	static function make(log Log.handle) returns Self
+		return Self{log: log.clone()}
+	end 'make'
+
+	function emit(n Amount)
+		try self.log.record(n) otherwise ignore
+	end 'emit'
+end 'Loud'
+
+type Hush implements Emitter
+	static function make() returns Self
+		return Self{}
+	end 'make'
+	function emit(n Amount)
+	end 'emit'
+end 'Hush'
+
+function first(x T, n Amount) uses T where T implements Emitter
+	if n == 0 'emit'
+		x.emit(n)
+		return
+	end 'emit'
+	var less = 0 as Amount
+	less = n - 1
+	second(x, n: less)
+end 'first'
+
+function second(x T, n Amount) uses T where T implements Emitter
+	first(x, n: n)
+end 'second'
+
+service Sup
+	var log as Log.handle
+
+	static function create(consumes log Log.handle) returns Self
+		return Self{log: log}
+	end 'create'
+
+	export function watch(mutates self, child Child.handle)
+		child.notifyStopped(self.handle.post(Sup.Message.loud(1)))
+		child.notifyStopped(self.handle.post(Sup.Message.hushed(1)))
+	end 'watch'
+
+	export function loud(mutates self, id Amount)
+		first(Loud.make(self.log), n: id)
+	end 'loud'
+
+	export function hushed(mutates self, id Amount)
+		second(Hush.make(), n: id)
+	end 'hushed'
+end 'Sup'
+
+function main() returns ExitCode
+	let log = spawn Log.create()
+	let sup = spawn Sup.create(log.handle)
+	let child = spawn Child.create(1)
+	try sup.watch(child.handle) otherwise ignore
+	return 0
+end 'main'
+
+// expect-error: E3957 at 37:16

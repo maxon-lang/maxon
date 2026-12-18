@@ -66,7 +66,7 @@ need_number() {
 # it while it waited, or it was cancelled by hand. It is unstarted; any other attempt with no lane is refused.
 classify_jobs() {
 	local conclusion="$1"
-	jq -r --arg verdict "$VerdictJob" --arg conclusion "$conclusion" "$JobDefinitions"'
+	jq -b -r --arg verdict "$VerdictJob" --arg conclusion "$conclusion" "$JobDefinitions"'
 		def never_acquired: .conclusion == "cancelled" and runnerless;
 		[.jobs[] | select(.name != $verdict or .status == "completed")] as $lanes
 		| ($lanes | map(select(.status != "completed")) | map(.name)) as $open
@@ -195,7 +195,7 @@ margins() {
 		return
 	fi
 
-	weighed="$(jq -r "$JobDefinitions"'
+	weighed="$(jq -b -r "$JobDefinitions"'
 		.jobs[] | select(.status == "completed" and (runnerless | not))
 		| [.name, ((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601))] | @tsv' <<<"$jobs")"
 	table="## Time against the limit"$'\n\n'"| Lane | Time | Limit | Share |"$'\n'"| --- | --- | --- | --- |"

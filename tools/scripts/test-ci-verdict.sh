@@ -155,7 +155,7 @@ if (rerun_eligible maybe) >/dev/null 2>&1; then
 fi
 
 # GitHub, from fixtures, first on PATH so that ci-green.sh's calls reach it too: a GET and an issue list answer with their
-# fixture through the caller's jq, a POST is recorded. gh's own jq ends a line with a bare newline, which jq on Windows does not.
+# fixture through the caller's jq, a POST is recorded. The stub runs jq with -b, as every script does.
 mkdir -p "$work/bin"
 # shellcheck disable=SC2016
 printf '%s\n' '#!/usr/bin/env bash
@@ -193,7 +193,7 @@ case "$endpoint" in
 	*) echo "no fixture for GET $endpoint" >&2; exit 3 ;;
 esac
 if [ -n "$expression" ]; then
-	jq -r "$expression" "$fixture" | tr -d "\r"
+	jq -b -r "$expression" "$fixture"
 else
 	cat "$fixture"
 fi' >"$work/bin/gh"

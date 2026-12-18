@@ -35,7 +35,7 @@ extension_manifest_field() {
 	fi
 
 	extension_manifest="$(git show "$1:$ExtensionManifest")" || return 1
-	printf '%s' "$extension_manifest" | jq -r --arg field "$2" '.[$field] // empty'
+	printf '%s' "$extension_manifest" | jq -b -r --arg field "$2" '.[$field] // empty'
 }
 
 check_passes=0

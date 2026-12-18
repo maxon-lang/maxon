@@ -283,12 +283,12 @@ else
 				registry_status="$(http_status_into "$registry_url" "$answer" -X POST \
 					-H "Content-Type: application/json" -H "Accept: $MarketplaceQueryAccept" \
 					--data "{\"filters\":[{\"criteria\":[{\"filterType\":$MarketplaceFilterByName,\"value\":\"$extension_id\"}]}],\"flags\":$MarketplaceLatestVersionFlags}")"
-				served="$(jq -r '.results[0].extensions[0].versions[0].version // empty' "$answer" 2>/dev/null || true)"
+				served="$(jq -b -r '.results[0].extensions[0].versions[0].version // empty' "$answer" 2>/dev/null || true)"
 				;;
 			openvsx)
 				registry_url="$OpenVsxApiUrl/$(printf '%s' "$extension_id" | tr '.' '/')"
 				registry_status="$(http_status_into "$registry_url" "$answer")"
-				served="$(jq -r '.version // empty' "$answer" 2>/dev/null || true)"
+				served="$(jq -b -r '.version // empty' "$answer" 2>/dev/null || true)"
 				;;
 			*)
 				echo "release-postflight.sh: no query for the registry '$registry'" >&2
