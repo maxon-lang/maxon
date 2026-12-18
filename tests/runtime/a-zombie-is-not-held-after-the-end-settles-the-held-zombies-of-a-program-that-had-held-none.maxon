@@ -1,0 +1,64 @@
+// Once the program's end has settled its held zombies (heldZombiesAtExit), the reap of a child whose zombie would hold its group's id
+// defers nothing (heldZombieDeferred), also where the program had held no zombie and started no anchor, so had made no record of its
+// trees, before the settle: a deferral after it would make the record and a list that nothing settles or frees. This program
+// starts a sleeper that leads a group of its own and a second into that group, settles the held zombies as its end does, then asks
+// for the reap of the leader as a take does once the leader is ending, and ends both sleepers.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> the member entered the leader's group: true
+//> the leader's zombie would hold its group: true
+//> the reap after the settle held the leader's zombie: false
+
+let sleeperPath = "/bin/sleep"
+
+let sleeperSeconds = 60 as Count
+
+let ownGroup = 0 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let leader = sleeperSpawn(ownGroup)
+	if failed(leader) then panic("the leader did not start")
+	let member = sleeperSpawn(leader)
+	if failed(member) then panic("the member did not start")
+	let entered = groupOfPid(member) == leader
+	let holds = leaderHoldsGroup(leader)
+	heldZombiesAtExit(scheduler)
+	let deferred = heldZombieDeferred(leader, ending: true)
+	_ = signalProcess(member, signal: macosSigkill)
+	_ = signalProcess(leader, signal: macosSigkill)
+	reaped(member)
+	reaped(leader)
+	print("the member entered the leader's group: {entered}\n")
+	print("the leader's zombie would hold its group: {holds}\n")
+	print("the reap after the settle held the leader's zombie: {deferred}\n")
+	return 0
+end 'main'
+
+// sleeperSpawn starts a sleeper into a group, which nothing but this program waits for, and gives its id or -errno.
+function sleeperSpawn(group Count) returns Count
+	var at = 0 as Count
+	let words = 3 as Count
+	let vector = imageBlock(words, textBytes: __Raw.wrappingAdd(__Raw.stringLength(sleeperPath), right: 24), image: sleeperPath, atAddress: __Raw.addressOf(at))
+	__Raw.storeWord(vector, offset: wordsBytes(1), value: at)
+	_ = storedDecimal(at, value: sleeperSeconds)
+	__Raw.storeWord(vector, offset: wordsBytes(2), value: 0)
+	let input = openNullDevice()
+	if failed(input) then panic("the null device did not open")
+	let pid = groupSpawn(vector, input: input, start: input, group: group)
+	closeFd(input)
+	freeUncounted(vector)
+	return pid
+end 'sleeperSpawn'
+
+// groupOfPid is the group of the process of an id.
+function groupOfPid(pid Count) returns Count
+	var group = 0 as Count
+	if not groupOf(pid, groupAddress: __Raw.addressOf(group)) then panic("the group of {pid} did not read")
+	return group
+end 'groupOfPid'
+
+// reaped waits for a child of this program that has ended or is ending.
+function reaped(pid Count)
+	var status = 0 as Count
+	_ = waitChild(pid, status: __Raw.addressOf(status), options: 0)
+end 'reaped'

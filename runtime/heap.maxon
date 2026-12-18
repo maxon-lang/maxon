@@ -455,21 +455,33 @@ function heapMade(heap Count) returns Count
 end 'heapMade'
 
 // liveBoxes is the number of boxes allocated and not yet freed, summed over the heaps that hold the program's boxes
-// (firstHeapThread): read once quiesceForCount has parked every thread that runs green threads for good, its lock a full
+// (firstHeapOwner): read once quiesceForCount has parked every thread that runs green threads for good, its lock a full
 // barrier after each one's last change, and with no thread in a blocking call for the monitor to take a processor from, so
 // no heap changes meanwhile.
 function liveBoxes() returns Count
 	let context = __Raw.threadContext()
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return heapLive(__Raw.loadWord(context, offset: contextHeapOffset))
 	var live = 0 as Count
-	var thread = firstHeapThread(scheduler)
-	while thread != noThread 'threads'
-		live = __Raw.wrappingAdd(live, right: heapLive(__Raw.loadWord(thread, offset: contextHeapOffset)))
-		thread = nextHeapThread(scheduler, thread: thread)
-	end 'threads'
+	var owner = firstHeapOwner(context)
+	while owner != noThread 'owners'
+		live = __Raw.wrappingAdd(live, right: heapLive(__Raw.loadWord(owner, offset: contextHeapOffset)))
+		owner = nextHeapOwner(context, owner: owner)
+	end 'owners'
 	return live
 end 'liveBoxes'
+
+// firstHeapOwner and nextHeapOwner walk the contexts whose heaps a sum of the process's boxes reads, or the leak report
+// reads the box records of, from the running thread's context: an executable with no scheduler has only its own, otherwise they are the threads of firstHeapThread.
+function firstHeapOwner(context Count) returns Count
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return context
+	return firstHeapThread(scheduler)
+end 'firstHeapOwner'
+
+function nextHeapOwner(context Count, owner Count) returns Count
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return noThread
+	return nextHeapThread(scheduler, thread: owner)
+end 'nextHeapOwner'
 
 // firstHeapThread and nextHeapThread walk the threads whose heaps a sum of the process's boxes reads: every thread that runs
 // green threads, then the monitor (monitorThread). The monitor allocates and frees no heap box (only keep() runs on it,
@@ -496,23 +508,42 @@ end 'monitorThread'
 
 // heapLive is what a heap holds out: the slots it carved and the large boxes it holds, less those it freed, the slots on
 // its stacks and those on its list. A heap's count can be below 0, a wrapping word, when its thread freed large boxes
-// that another allocated; the sum is right.
+// that another allocated; the sum is right. The leak report writes each figure it subtracts from the same functions.
 function heapLive(heap Count) returns Count
 	if heap == noHeap then return 0
 	var live = __Raw.loadWord(heap, offset: heapOutOffset)
-	var key = 0 as Count
-	while key <= lastKey 'classes'
-		let stacked = stackHeld(heap, key: key)
-		live = __Raw.wrappingSub(live, right: stacked shr classStepShift)
-		key = __Raw.wrappingAdd(key, right: classStepBytes)
-	end 'classes'
-	var box = __Raw.loadWord(heap, offset: heapRemoteOffset)
-	while box != noBox 'remote'
-		live = __Raw.wrappingSub(live, right: 1)
-		box = __Raw.loadWord(box, offset: remoteLinkOffset)
-	end 'remote'
+	live = __Raw.wrappingSub(live, right: heapStackedSlots(heap))
+	live = __Raw.wrappingSub(live, right: heapRemoteSlots(heap))
 	return __Raw.wrappingSub(live, right: __Raw.loadWord(heap, offset: heapBatchCountOffset))
 end 'heapLive'
+
+// heapStackedSlots is the slots on the stacks of a heap, which it carved and holds free.
+function heapStackedSlots(heap Count) returns Count
+	var stacked = 0 as Count
+	var key = 0 as Count
+	while key <= lastKey 'classes'
+		stacked = __Raw.wrappingAdd(stacked, right: stackHeld(heap, key: key) shr classStepShift)
+		key = __Raw.wrappingAdd(key, right: classStepBytes)
+	end 'classes'
+	return stacked
+end 'heapStackedSlots'
+
+// heapRemoteSlots is the slots on a heap's list, which other threads freed to it.
+function heapRemoteSlots(heap Count) returns Count
+	return linkedCount(__Raw.loadWord(heap, offset: heapRemoteOffset), linkOffset: remoteLinkOffset, except: noBox)
+end 'heapRemoteSlots'
+
+// linkedCount is the records on the list from head (0 for none), each linking to the next by the word at linkOffset, and
+// 0 at the last, less the one that is except (0 for none left out).
+function linkedCount(head Count, linkOffset Count, except Count) returns Count
+	var count = 0 as Count
+	var record = head
+	while record != 0 'records'
+		if record != except then count = __Raw.wrappingAdd(count, right: 1)
+		record = __Raw.loadWord(record, offset: linkOffset)
+	end 'records'
+	return count
+end 'linkedCount'
 
 // The counters that HeapStats reads: each heap counts the boxes its thread allocates and frees and the bytes the
 // allocations ask for, a plain add to words of its own record that no other thread writes, and a reading sums the

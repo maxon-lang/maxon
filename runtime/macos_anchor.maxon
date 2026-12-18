@@ -340,11 +340,12 @@
 
 	// heldZombiesAtExit settles the held zombies once main has returned: no zombie is held from then on, the reap timer of a list it
 	// takes is taken off the kqueue, each zombie whose group has no other member that has not ended is reaped, and the list is freed.
-	// A zombie whose group still has one is left to the system, whose reap of it follows this process's exit.
+	// A zombie whose group still has one is left to the system, whose reap of it follows this process's exit. It makes the program's
+	// record where there is none, since a take that runs after it would make the record and the first list unsettled: in an
+	// executable that does not count its allocations other threads take events while the program ends. Go has no counterpart: its
+	// runtime holds no child's zombie, and leaves a child that nothing waits for to the system at its exit.
 	function heldZombiesAtExit(scheduler Count)
-		let record = __Raw.loadAcquire(scheduler, offset: schedTreesOffset)
-		if record == 0 then return
-		let list = heldZombiesTaken(record, after: heldZombiesSettled)
+		let list = heldZombiesTaken(treesRecord(), after: heldZombiesSettled)
 		if list == noHeldZombies or list == heldZombiesSettled then return
 		disarmReapTimer(scheduler)
 		for i in 0 upto idsCount(list) 'zombies'
@@ -375,8 +376,9 @@
 	end 'treesRecord'
 
 	// treesMade is the program's record of its trees where it has made one (treesRecord), and else noTreesRecord: a program that has
-	// no scheduler, or has started no anchor and held no zombie, has none. A reader that finds none makes none, since the making
-	// (schedulerOf) links the scheduler into every program that reaches the reader, an end of a tree among them.
+	// no scheduler, or has started no anchor, held no zombie and not settled its held zombies (heldZombiesAtExit), has none. A reader
+	// that finds none makes none, since the making (schedulerOf) links the scheduler into every program that reaches the reader, an end
+	// of a tree among them.
 	function treesMade() returns Count
 		let scheduler = schedulerOfThread()
 		if scheduler == noScheduler then return noTreesRecord

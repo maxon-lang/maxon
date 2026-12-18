@@ -1071,20 +1071,6 @@ let noLeakTable = 0 as Count
 
 let noLeakEntry = 0 as Count
 
-// firstRecordsThread and nextRecordsThread walk, from the running thread's context, the threads whose heaps hold box records: that
-// thread alone in a process with no scheduler, else those that firstHeapThread walks.
-function firstRecordsThread(context Count) returns Count
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return context
-	return firstHeapThread(scheduler)
-end 'firstRecordsThread'
-
-function nextRecordsThread(context Count, thread Count) returns Count
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return noThread
-	return nextHeapThread(scheduler, thread: thread)
-end 'nextRecordsThread'
-
 // sanitizeLeaks is checkLeaks' hook once nothing else runs, before it counts the live boxes: nothing, settled as
 // sanitizeLeakReport.
 function sanitizeLeaks()
@@ -1094,10 +1080,10 @@ end 'sanitizeLeaks'
 // boxes as leaks by group: the largest groups by bytes, then count, then label, then stack, so every run writes one report.
 function sanitizeLeakReport()
 	let context = __Raw.threadContext()
-	var thread = firstRecordsThread(context)
+	var thread = firstHeapOwner(context)
 	while thread != noThread 'drain'
 		drainQuarantine(__Raw.loadWord(thread, offset: contextHeapOffset), site: leakSite)
-		thread = nextRecordsThread(context, thread: thread)
+		thread = nextHeapOwner(context, owner: thread)
 	end 'drain'
 	var ungrouped as Count
 	let live = walkLiveRecords(context, table: noLeakTable, mask: 0, groups: ungrouped)
@@ -1136,7 +1122,7 @@ end 'sanitizeLeakReport'
 function walkLiveRecords(context Count, table Count, mask Count, sets groups Count) returns Count
 	groups = 0
 	var live = 0 as Count
-	var thread = firstRecordsThread(context)
+	var thread = firstHeapOwner(context)
 	while thread != noThread 'threads'
 		let heap = __Raw.loadWord(thread, offset: contextHeapOffset)
 		var block = noBoxRecord
@@ -1153,7 +1139,7 @@ function walkLiveRecords(context Count, table Count, mask Count, sets groups Cou
 			end 'records'
 			block = __Raw.loadWord(block, offset: 0)
 		end 'blocks'
-		thread = nextRecordsThread(context, thread: thread)
+		thread = nextHeapOwner(context, owner: thread)
 	end 'threads'
 	return live
 end 'walkLiveRecords'

@@ -134,8 +134,8 @@ maxon's slab and census figures (`slab()`, `census(mode)`) have no counterpart.
 
 A value has one owner and is dropped with it, so ordinary code does not leak. A program built with
 `--count-allocations` (for development; `maxon test` and the corpus use it) checks when `main` returns that no heap box
-is still live; if one is, it writes `leaked allocations: N` to standard error and exits with **99** in place of `main`'s
-exit code. Such a program also exits with 99 when `main` returns leaving a green thread or a service's work live. A
+is still live; if one is, it writes `leaked allocations: N` to standard error, then a line for each heap with the figures its count is made of,
+and exits with **99** in place of `main`'s exit code. Such a program also exits with 99 when `main` returns leaving a green thread or a service's work live. A
 panic or a trap exits at once and skips the check.
 
 ## Code Generation

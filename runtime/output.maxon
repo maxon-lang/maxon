@@ -21,6 +21,25 @@ let emptySlotSuffix = " of the array was never filled"
 
 let leakMessage = "leaked allocations: "
 
+// The lines that follow leakMessage, each figure after its label: a line of every heap that holds boxes and one of the threads.
+let leakHeapLabel = "heap "
+
+let leakOutLabel = ": out "
+
+let leakStackedLabel = " stacked "
+
+let leakRemoteLabel = " remote "
+
+let leakBatchedLabel = " batched "
+
+let leakLiveLabel = " live "
+
+let leakThreadsLabel = "threads: others "
+
+let leakParkedLabel = " parked "
+
+let leakSumLabel = " sum "
+
 let boundsTestsMessage = "bounds tests: "
 
 let lineEnd = "\n"
@@ -600,9 +619,10 @@ end 'panicArraySize'
 // checkLeaks is the end of an executable that counts its allocations, after main, when nothing it started is live: a box still live is a drop that the
 // program lacks, so it says how many on standard error and exits with leakExitCode. Otherwise it gives back main's exit
 // code. A panic and a trap exit without it, since they end the program with values still held. It counts once every other
-// thread that runs green threads has parked for good (quiesceForCount).
+// thread that runs green threads has parked for good (quiesceForCount). The first line is the count, which tests match;
+// the lines after it say where the boxes are (writeLeakDetail).
 function checkLeaks(code Count) returns Count
-	quiesceForCount(__Raw.threadContext())
+	let parked = quiesceForCount(__Raw.threadContext())
 	sweepServiceTable(__Raw.threadContext())
 	sweepScratch(__Raw.threadContext())
 	sanitizeLeaks()
@@ -612,8 +632,48 @@ function checkLeaks(code Count) returns Count
 	writeText(slot, text: leakMessage)
 	writeText(slot, text: itoa(live, unsigned: true))
 	writeText(slot, text: lineEnd)
+	writeLeakDetail(slot, live: live, parked: parked)
 	exitProgram(leakExitCode, ending: ProgramEnd.returned)
 end 'checkLeaks'
+
+// writeLeakDetail writes what liveBoxes summed to live, from the functions it sums with: each heap's figures, in the order
+// liveBoxes reads them, and the sum read as signed, where a heap that freed more than it allocated, or a sum below 0, shows
+// as a negative figure where the first line has a word near 2^64.
+function writeLeakDetail(slot Count, live Count, parked Count)
+	let context = __Raw.threadContext()
+	var index = 0 as Count
+	var owner = firstHeapOwner(context)
+	while owner != noThread 'owners'
+		let heap = __Raw.loadWord(owner, offset: contextHeapOffset)
+		if heap != noHeap 'held'
+			writeText(slot, text: leakHeapLabel)
+			writeText(slot, text: itoa(index, unsigned: true))
+			writeLeakFigure(slot, label: leakOutLabel, figure: __Raw.loadWord(heap, offset: heapOutOffset))
+			writeLeakFigure(slot, label: leakStackedLabel, figure: heapStackedSlots(heap))
+			writeLeakFigure(slot, label: leakRemoteLabel, figure: heapRemoteSlots(heap))
+			writeLeakFigure(slot, label: leakBatchedLabel, figure: __Raw.loadWord(heap, offset: heapBatchCountOffset))
+			writeLeakFigure(slot, label: leakLiveLabel, figure: heapLive(heap))
+			writeText(slot, text: lineEnd)
+			index = __Raw.wrappingAdd(index, right: 1)
+		end 'held'
+		owner = nextHeapOwner(context, owner: owner)
+	end 'owners'
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	var others = 0 as Count
+	if scheduler != noScheduler then others = otherThreadCount(scheduler, context: context)
+	writeText(slot, text: leakThreadsLabel)
+	writeText(slot, text: itoa(others, unsigned: true))
+	writeText(slot, text: leakParkedLabel)
+	writeText(slot, text: itoa(parked, unsigned: true))
+	writeLeakFigure(slot, label: leakSumLabel, figure: live)
+	writeText(slot, text: lineEnd)
+end 'writeLeakDetail'
+
+// writeLeakFigure writes a label and a figure read as signed.
+function writeLeakFigure(slot Count, label String, figure Count)
+	writeText(slot, text: label)
+	writeText(slot, text: itoa(figure, unsigned: false))
+end 'writeLeakFigure'
 
 // reportBoundsTests is the end of main's green thread in a build given --count-bounds-tests: it writes count, how many bounds
 // tests the program ran, which the stub read from the word they were counted in, on standard error, and gives back main's

@@ -4596,8 +4596,9 @@ nothing.
   does: `mainRunCounted`).
   `--count-allocations` changes the entry stub, which then passes `main`'s exit code to the runtime's `checkLeaks`, and the drop
   and the copy of a String, which check its ASCII bit (see "The ASCII bit"): when
-  the count is not 0 the executable writes `leaked allocations: N` to standard error and exits with 99, in place of `main`'s
-  own exit code. `maxon corpus` and the program generator always use it, so every native run of the corpus ends with no box
+  the count is not 0 the executable writes `leaked allocations: N` to standard error, then a line for each heap with the
+  figures its count is made of (`out`, `stacked`, `remote`, `batched`, `live`) and a line of the threads the count waited for
+  (`others`, `parked`) and the sum read as signed, and exits with 99, in place of `main`'s own exit code. `maxon corpus` and the program generator always use it, so every native run of the corpus ends with no box
   live, a literal not being one. A panic and a trap exit at once and skip the check, because they end the program with values
   still held; a run test that traps still shows no double free or crash, but not that it freed everything.
 - **Depth.** A routine calls itself, or the routine of a part, once for each level of nesting, so dropping or copying a value

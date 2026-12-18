@@ -1311,10 +1311,12 @@ type Launch
 		return Launch{how: 0, exitCode: exitCode, stderr: stderr, problem: "", leftovers: ast.StringList.create(0), exitLeft: exitLeft}
 	end 'exited'
 
-	// leaked is whether the process ran and reported a memory leak by its exit code, maxon's isLeakDetectedExit.
-	function leaked() returns bool
-		return how == 0 and testVerdictOf(exitCode) == TestVerdict.leaked
-	end 'leaked'
+	// leakFault is the fault of a process that ran and reported a memory leak by its exit code, maxon's isLeakDetectedExit, with
+	// what it wrote outside any test, where it says why it leaked, or none.
+	function leakFault() returns Option with ProcessFault
+		if how != 0 or testVerdictOf(exitCode) != TestVerdict.leaked then return Option.none
+		return Option.some(ProcessFault.leaked(walkStream(self).stray.joined(separator: "\n")))
+	end 'leakFault'
 end 'Launch'
 
 // LaunchPlan is what every launch of a run's executable of tests shares, maxon's TestLaunchPlan: the executable, the deadline of
@@ -1639,7 +1641,8 @@ function executeShard(plan LaunchPlan, group TestGroup, indices Indices) returns
 			end 'observed'
 			if not seen then unobserved.push(index)
 		end 'expected'
-		if launch.leaked() then settled = withProcessFaultAttribution(plan, group: group, results: settled, fault: ProcessFault.leaked)
+		let leak = launch.leakFault()
+		if leak.isSome() then settled = withProcessFaultAttribution(plan, group: group, results: settled, fault: leak.unwrap())
 		if launch.leftovers.count() > 0 and unobserved.count() == 0 and everyResultPassed(settled) 'leftEntries'
 			settled = withProcessFaultAttribution(plan, group: group, results: settled, fault: ProcessFault.leftEntries(launch.leftovers.clone()))
 		end 'leftEntries'
@@ -1704,10 +1707,10 @@ function everyResultPassed(results UnitResults) returns bool
 	return true
 end 'everyResultPassed'
 
-// ProcessFault is what a process showed at its end that names no test, maxon's: a memory leak, or processes it left running
-// once its last test had ended.
+// ProcessFault is what a process showed at its end that names no test, maxon's: a memory leak, with what the process wrote outside
+// any test, which says why it leaked, or processes it left running once its last test had ended.
 union ProcessFault
-	leaked
+	leaked(report String)
 	leftEntries(leftovers ast.StringList)
 	leftProcesses(running ast.StringList)
 end 'ProcessFault'
@@ -1768,7 +1771,7 @@ end 'togetherOutcome'
 // the tests of the process, and what was left, a line each.
 function togetherReport(fault ProcessFault, tests String) returns String
 	return match fault 'which'
-		leaked gives "{leakedTogetherText}\n{tests}"
+		leaked(report) gives joinedBy("{leakedTogetherText}\n{tests}", separator: "\n", second: report)
 		leftEntries(leftovers) gives scratchLeftoverReport("{leftTogetherText}\n{tests}", leftovers: leftovers)
 		leftProcesses(running) gives "{runningTogetherText}\n{tests}\n{running.joined(separator: "\n")}"
 	end 'which'
@@ -1778,7 +1781,7 @@ function withFault(result UnitResult, fault ProcessFault) returns UnitResult
 	var faulted = result.clone()
 	faulted.outcome = togetherOutcome(fault)
 	match fault 'which'
-		leaked then break
+		leaked(report) then faulted.output = report.clone()
 		leftEntries(leftovers) then faulted.output = scratchLeftoverReport(leftAloneText, leftovers: leftovers)
 		leftProcesses(running) then faulted.output = leftRunningReport(testReportSubject, entries: running)
 	end 'which'
@@ -1793,7 +1796,7 @@ function faultWhenRunAlone(plan LaunchPlan, group TestGroup, index Count, fault 
 	let launch = launchTests(plan, group: group, indices: one)
 	if launch.how != 0 then return Option.none
 	return match fault 'which'
-		leaked gives Option.some(ProcessFault.leaked) if launch.leaked() else Option.none
+		leaked gives launch.leakFault()
 		leftEntries gives entriesLeftAlone(launch)
 		leftProcesses gives leftWhenRunAlone(launch)
 	end 'which'

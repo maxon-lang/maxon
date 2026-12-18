@@ -2413,10 +2413,11 @@ end 'requestedWorkers'
 // None holds a processor it took after the drain. None is in a blocking call: a green thread in one is live until it finishes (finished's
 // stepLive), so nothing would have been left; and none is stopped for its pinned green thread (stopPinned), which would be
 // live too, and a green thread that finishes pinned is unpinned first (finished's unpinGreen). A thread started meanwhile
-// is on the list before it runs (initThread) and stops like the rest.
-function quiesceForCount(context Count)
+// is on the list before it runs (initThread) and stops like the rest. It gives back how many threads it took off the idle
+// list, which the leak report writes beside otherThreadCount.
+function quiesceForCount(context Count) returns Count
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if scheduler == noScheduler then return
+	if scheduler == noScheduler then return 0
 	sweepTimers(scheduler)
 	var parked = 0 as Count
 	while true 'quiesce'
@@ -2428,15 +2429,10 @@ function quiesceForCount(context Count)
 		end 'take'
 		__Raw.storeWord(scheduler, offset: schedIdleThreadsOffset, value: noThread)
 		__Raw.storeWord(scheduler, offset: schedIdleThreadCountOffset, value: 0)
-		var others = 0 as Count
-		thread = __Raw.loadWord(scheduler, offset: schedAllThreadsOffset)
-		while thread != noThread 'count'
-			if thread != context then others = __Raw.wrappingAdd(others, right: 1)
-			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
-		end 'count'
+		let others = otherThreadCount(scheduler, context: context)
 		if parked >= others 'all'
 			unlock(scheduler, offset: schedLockOffset)
-			return
+			return parked
 		end 'all'
 		__Raw.storeWord(scheduler, offset: schedStopWaitOffset, value: __Raw.wrappingSub(others, right: parked))
 		noteclear(scheduler, offset: schedStopNoteOffset)
@@ -2445,3 +2441,8 @@ function quiesceForCount(context Count)
 		notesleep(scheduler, offset: schedStopNoteOffset)
 	end 'quiesce'
 end 'quiesceForCount'
+
+// otherThreadCount is the threads that run green threads besides context's, the ones quiesceForCount waits for.
+function otherThreadCount(scheduler Count, context Count) returns Count
+	return linkedCount(__Raw.loadWord(scheduler, offset: schedAllThreadsOffset), linkOffset: contextAllNextOffset, except: context)
+end 'otherThreadCount'

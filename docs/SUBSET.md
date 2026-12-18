@@ -3799,8 +3799,8 @@ again in a new process, and reports a test the remaining runs never reached as D
 TIMED OUT. The executable of tests counts its allocations (`--count-allocations`), so a process that ends with a box live
 exits with the runtime's leak code, 99 (maxon's runtime has 101); a leak names no test, so as maxon's `TestExecutor` does, the
 only test of such a process is LEAKED, and with more each test that passed is run again alone and is LEAKED when it leaks
-alone; a test that failed keeps its verdict, and when no test leaks alone and every one passed, every one is LEAKED, with
-maxon's report that names the tests of the process. Each launch is given a token (`--descendant-token=`, the runner's process id,
+alone, and its report is what the process wrote outside any test, which says what leaked; a test that failed keeps its verdict, and when no test leaks alone and every one passed, every one is LEAKED, with
+maxon's report that names the tests of the process, then that text. Each launch is given a token (`--descendant-token=`, the runner's process id,
 a dash and the time), and on macOS `MAXON_TRACK_DESCENDANTS=A<token>`, which arms the runtime's end of the process groups the
 process holds once it ends (`runtime/Process.maxon`); after each test the dispatcher ends what the test left running
 (`Process.endDescendants`) and writes a frame of each, `@@maxon-spec@@!<pid> <name>`, a tab and the token, and the count in the
