@@ -16,9 +16,12 @@ export type InstanceSet
 	// slot of the first local it declares (ast.DiscardSite.firstLocal).
 	export var discarding as table.IntMap with Count
 	export var calls as CallRecord
+	// stored is where the search reads the stored code of the sites it visits (ast.storedCodeAt): each visit appends after what
+	// the visits around it hold, and takes its own off when it ends.
+	export var stored as ast.StoredCodeList
 
 	export static function new() returns InstanceSet
-		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new()}
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredCodeList.create(0)}
 	end 'new'
 
 	// hasExpanded is whether the module found the expanded function f.
@@ -61,28 +64,6 @@ export type InstanceSet
 	end 'rollBack'
 end 'InstanceSet'
 
-// typeDepth is how deeply instances nest in t: a parameter or a plain type is 0, and Box with (Box with Count) is 2. A body
-// that calls itself with a growing type argument has no end, which a limit on the depth finds.
-function typeDepth(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
-	let n = ast.typeEntry(tt, reads: reads, t: t).typeArgs.count()
-	if n == 0 then return 0
-	var deepest = 0 as Count
-	for i in 0 upto n 'args'
-		let d = typeDepth(tt, reads: reads, t: ast.typeEntry(tt, reads: reads, t: t).typeArgAt(i))
-		if d > deepest then deepest = d
-	end 'args'
-	return table.successor(deepest)
-end 'typeDepth'
-
-// applyAll is the list with every type replaced by its argument, where the parameters are bound.
-function applyAll(mutates tt ast.TypeSlot, reads ast.TypeTable, ts ast.TypeIDList, params ast.TypeIDList, args ast.TypeIDList) returns ast.TypeIDList
-	var out = ast.TypeIDList.create(0)
-	for i in 0 upto ts.count() 'each'
-		out.push(ast.substituteType(tt, reads: reads, t: ts.get(i), params: params, args: args))
-	end 'each'
-	return out
-end 'applyAll'
-
 // resolveCall is the function a call runs once the type parameters of the code it is in are bound: the target itself, or
 // the instance of a generic one, or for a call through a bound the method of the type that stands in for the parameter.
 // bindWitnesses are the conformances that the code around the call was given. It is none after it refused an instance
@@ -98,7 +79,7 @@ function resolveTarget(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 			return Option.some(info.fn)
 		end 'plain'
 		if not requireErasable(p, ms: ms, module: module, site: site, info: info, errs: errs) then return Option.none
-		let args = applyAll(ms.types, reads: p.types, ts: info.typeArgs, params: bindParams, args: bindArgs)
+		let args = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: bindParams, args: bindArgs)
 		return instantiateWith(p, ms: ms, module: module, site: site, origin: info.fn, written: info.typeArgs, args: args, enclosing: bindWitnesses, errs: errs)
 	end 'direct'
 	if info.kind == ast.CallKind.callBound 'bound'
@@ -330,16 +311,12 @@ function visitUses(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	return visitSites(p, ms: ms, module: module, recorded: recorded, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
 end 'visitUses'
 
-// visitSites finds the instances that the uses recorded at the sites of a module need. A site that reads a constant of
-// another module stands for the calls of the constant's value, which is built where it is read: they are nodes of that
-// module, and their instances are found there, as lowering makes them there (exprIn), with no type parameter bound, since
-// a constant's value names none.
+// visitSites finds the instances that the uses recorded at the sites of a module need, those of the stored code each site
+// runs among them (visitStored).
 function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, recorded ast.NodeIDList, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
 	for i in 0 upto recorded.count() 'each'
 		let site = recorded.get(i)
-		if not visitConstant(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepConstant'
-			return false
-		end 'deepConstant'
+		if not visitStored(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
 		if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.forStmt 'loop'
 			let calls = iterationInfoAt(p, module: module, node: site).calls()
 			for j in 0 upto calls.count() 'calls'
@@ -375,9 +352,6 @@ function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 		if not noteCastTables(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
 		if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then continue 'each'
 		let info = callInfoAt(p, module: module, node: site)
-		if not visitDefaults(p, ms: ms, module: module, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepDefault'
-			return false
-		end 'deepDefault'
 		if info.intrinsic == ast.Intrinsic.intrFreeze 'shared'
 			requireShareable(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
 			continue 'each'
@@ -440,61 +414,25 @@ function requireSpawnCrossing(p ast.Project, mutates ms ast.ModuleState, module 
 	return errs.count() == mark
 end 'requireSpawnCrossing'
 
-// constantParams are the type parameters of the generic type whose instances each have the constant ref, which the constant's
-// value is read with bound; constantArgs are what they are bound to at the instance read, as the reader's bindings give them.
-// The finder of the instances a constant's value needs and the lowering of its read must agree on both.
-function constantParams(p ast.Project, mutates ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeIDList
-	let origin = ast.declConst(p, ms: ms, ref: ref).unwrap().instanceOf
-	return ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams)
-end 'constantParams'
-
-function constantArgs(p ast.Project, mutates ms ast.ModuleState, instance ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns ast.TypeIDList
-	let written = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: instance).typeArgs)
-	return applyAll(ms.types, reads: p.types, ts: written, params: bindParams, args: bindArgs)
-end 'constantArgs'
-
-// visitConstant follows a site that reads a constant of another module, or one that is one for each instance of its generic
-// type read through an instance, to the uses of the constant's value, and says whether the instances they need are
-// finite: an instance's read binds the type's parameters to its arguments, as the reader's bindings give them. Any other
-// site has none of its own here.
-function visitConstant(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	if not p.typingAt(ast.modIndex(module)).names.has(site as Count) then return true
-	let info = (try p.typingAt(ast.modIndex(module)).names.get(site as Count) otherwise panic("table: no value was recorded for the key"))
-	if info.kind != ast.NameKind.nameConst or info.decl.module == diag.stdlibID then return true
-	let instance = p.typingAt(ast.modIndex(module)).staticInstances.copied(site as Count)
-	if info.decl.module == module and not instance.isSome() then return true
-	let ref = info.decl.clone()
-	let owner = ref.module
-	ast.enterExpr(p, module: owner, node: ast.constValueNode(p, ref: ref))
-	let calls = try p.typingAt(ast.modIndex(owner)).fieldUses.get(ast.constValueNode(p, ref: ref) as Count) otherwise return true
-	if instance.isSome() 'perInstance'
-		let params = constantParams(p, ms: ms, ref: ref)
-		let args = constantArgs(p, ms: ms, instance: instance.unwrap(), bindParams: bindParams, bindArgs: bindArgs)
-		return visitSites(p, ms: ms, module: owner, recorded: calls, bindParams: params, bindArgs: args, bindWitnesses: bindWitnesses, found: found, errs: errs)
-	end 'perInstance'
-	let unbound = ast.TypeIDList.create(0)
-	return visitSites(p, ms: ms, module: owner, recorded: calls, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs)
-end 'visitConstant'
-
-// visitDefaults follows the defaults of the parameters that a call leaves out to the uses of each, in the module that
-// declares the function, with its type parameters bound to the call's type arguments, as lowerDefault lowers them there.
-function visitDefaults(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	for i in 0 upto info.ordered.count() 'each'
-		if info.ordered.get(i) != 0 or info.paramSpecAt(i).defaultExpr == 0 then continue 'each'
-		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
-		if owner == diag.stdlibID then continue 'each'
-		ast.enterExpr(p, module: owner, node: info.paramSpecAt(i).defaultExpr)
-		var calls = ast.NodeIDList.create(0)
-		let list = try p.typingAt(ast.modIndex(owner)).fieldUses.get(info.paramSpecAt(i).defaultExpr as Count) otherwise continue 'each'
-		calls = list.clone()
-		let params = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics)
-		let args = applyAll(ms.types, reads: p.types, ts: info.typeArgs, params: bindParams, args: bindArgs)
-		if not visitSites(p, ms: ms, module: owner, recorded: calls, bindParams: params, bindArgs: args, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deep'
-			return false
+// visitStored follows the stored code that site runs (ast.storedCodeAt) to the uses of each, in the module that holds it, with
+// its type parameters bound to what the site binds them to as the reader's bindings give them: lowering lowers it there so.
+function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let from = found.stored.count()
+	ast.storedCodeAt(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), site: site, out: found.stored)
+	var finite = true
+	for k in from upto found.stored.count() 'each'
+		let code = (try found.stored.get(k) otherwise panic("stored code past what the search read")).clone()
+		ast.enterExpr(p, module: code.module, node: code.node)
+		let recorded = try p.typingAt(ast.modIndex(code.module)).fieldUses.get(code.node as Count) otherwise continue 'each'
+		let args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: bindParams, args: bindArgs)
+		if not visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: args, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deep'
+			finite = false
+			break 'each'
 		end 'deep'
 	end 'each'
-	return true
-end 'visitDefaults'
+	found.stored.truncate(from)
+	return finite
+end 'visitStored'
 
 // requireShareable refuses, in an instance of generic code, the value that a freeze at site is given when it
 // cannot cross between threads at the instance's type arguments: the check judged every other such value where it was
@@ -705,7 +643,7 @@ end 'noteExpanded'
 export function findInstances(p ast.Project, mutates ms ast.ModuleState, callers ast.FuncIDList, mutates errs diag.ErrorList) returns InstanceSet
 	var found = InstanceSet.new()
 	for fn in callers 'callers'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics.count() == 0 and not visitPlain(p, ms: ms, fn: fn, found: found, errs: errs) then return found
+		if ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) and not visitPlain(p, ms: ms, fn: fn, found: found, errs: errs) then return found
 	end 'callers'
 	_ = followInstances(p, ms: ms, found: found, from: 0, errs: errs)
 	return found
@@ -720,7 +658,7 @@ function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions
 	found.soundOnly = true
 	var left = ast.FuncFlagMap.new()
 	for fn in callers 'callers'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics.count() > 0 or not hasSoundBody(p, ms: ms, f: fn) then continue 'callers'
+		if not ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) or not hasSoundBody(p, ms: ms, f: fn, stored: found.stored) then continue 'callers'
 		let listed = found.list.count()
 		let expanded = found.expanded.count()
 		var errs = diag.ErrorList.create(0)
@@ -730,7 +668,7 @@ function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions
 	end 'callers'
 	lowers = ast.FuncIDList.create(0)
 	for f in functions 'functions'
-		if hasSoundBody(p, ms: ms, f: f) and not left.has(f as Count) then lowers.push(f)
+		if hasSoundBody(p, ms: ms, f: f, stored: found.stored) and not left.has(f as Count) then lowers.push(f)
 	end 'functions'
 	return found
 end 'findSoundInstances'
@@ -746,11 +684,11 @@ end 'visitPlain'
 // it, of its own or of what it reaches (ast.Typing.unsoundBodies), and it reaches no declaration an error refused
 // (reachesRefused). It is the one place that keeps a lint past a failure from lowering code that depends on a refusal, so no
 // rule files a consequence at a use only to keep its body from being lowered. A built-in has no body that the check read.
-function hasSoundBody(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+function hasSoundBody(p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates stored ast.StoredCodeList) returns bool
 	let body = checkedBody(p, ms: ms, f: f)
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: body).module
 	if owner == diag.stdlibID then return true
-	return not holdsError(p, ms: ms, body: body) and not reachesRefused(p, ms: ms, module: owner, f: body)
+	return not holdsError(p, ms: ms, body: body) and not reachesRefused(p, ms: ms, module: owner, f: body, stored: stored)
 end 'hasSoundBody'
 
 // checkedBody is the function whose text the check read for f: the generic f is an instance of, or f.
@@ -769,8 +707,9 @@ end 'holdsError'
 
 // reachesRefused is whether the body of f, of module, reaches a declaration whose entry may lack what its lowering needs, as an
 // error refused it: a type of its signature, or what a node it holds reaches (nodeReachesRefused). The check of every module
-// the body reaches ended before its module's lower, so the marks are final.
-function reachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, f ast.FuncID) returns bool
+// the body reaches ended before its module's lower, so the marks are final. stored is where the stored code of the nodes is
+// read (storedReachesRefused).
+function reachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, f ast.FuncID, mutates stored ast.StoredCodeList) returns bool
 	if typeReachesRefused(p, ms: ms, module: module, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).retTy) then return true
 	for t in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramTypes 'params'
 		if typeReachesRefused(p, ms: ms, module: module, t: t) then return true
@@ -779,30 +718,30 @@ function reachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID,
 	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).endNode
 	if last == 0 then return false
 	for n in (first as Count) upto (last as Count) + 1 'nodes'
-		if nodeReachesRefused(p, ms: ms, module: module, node: n as ast.NodeID) then return true
+		if nodeReachesRefused(p, ms: ms, module: module, node: n as ast.NodeID, stored: stored) then return true
 	end 'nodes'
 	return false
 end 'reachesRefused'
 
 // nodeReachesRefused is whether the node of module has a type that reaches a refused declaration (typeReachesRefused), makes a
-// call that does (nodeCallsRefused), or is a record literal that leaves a field to a default that does (literalReachesRefused).
-function nodeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns bool
+// call that does (nodeCallsRefused), or runs stored code that does (storedReachesRefused).
+function nodeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates stored ast.StoredCodeList) returns bool
 	if typeReachesRefused(p, ms: ms, module: module, t: ast.nodeType(p.typingAt(ast.modIndex(module)), node: node)) then return true
-	return nodeCallsRefused(p, ms: ms, module: module, node: node) or literalReachesRefused(p, ms: ms, module: module, node: node)
+	return nodeCallsRefused(p, ms: ms, module: module, node: node) or storedReachesRefused(p, ms: ms, module: module, node: node, stored: stored)
 end 'nodeReachesRefused'
 
 // exprReachesRefused is whether a node of the expression e of module, e or one inside it, reaches a refused declaration
-// (nodeReachesRefused): a default, which its caller lowers, lies outside the caller's nodes.
-function exprReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID) returns bool
+// (nodeReachesRefused): stored code, which its reader lowers, lies outside the reader's nodes.
+function exprReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, e ast.NodeID, mutates stored ast.StoredCodeList) returns bool
 	ast.enterExpr(p, module: module, node: e)
-	if nodeReachesRefused(p, ms: ms, module: module, node: e) then return true
+	if nodeReachesRefused(p, ms: ms, module: module, node: e, stored: stored) then return true
 	var children = ast.ChildList.create(0)
 	ast.childrenOf(p.moduleAt(ast.modIndex(module)).tree, id: e, out: children)
 	for child in children 'children'
 		let reaches = match child 'child'
-			node(n) gives exprReachesRefused(p, ms: ms, module: module, e: n)
-			statements(block) gives listReachesRefused(p, ms: ms, module: module, ref: block)
-			nodes(list) gives listReachesRefused(p, ms: ms, module: module, ref: list)
+			node(n) gives exprReachesRefused(p, ms: ms, module: module, e: n, stored: stored)
+			statements(block) gives listReachesRefused(p, ms: ms, module: module, ref: block, stored: stored)
+			nodes(list) gives listReachesRefused(p, ms: ms, module: module, ref: list, stored: stored)
 		end 'child'
 		if reaches then return true
 	end 'children'
@@ -810,28 +749,34 @@ function exprReachesRefused(p ast.Project, ms ast.ModuleState, module diag.Modul
 end 'exprReachesRefused'
 
 // listReachesRefused is exprReachesRefused for each node of the tree's list ref, of module.
-function listReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, ref diag.U32) returns bool
+function listReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, ref diag.U32, mutates stored ast.StoredCodeList) returns bool
 	for i in 0 upto p.moduleAt(ast.modIndex(module)).tree.listLen(ref) 'each'
-		if exprReachesRefused(p, ms: ms, module: module, e: p.moduleAt(ast.modIndex(module)).tree.listAt(ref, index: i) as ast.NodeID) then return true
+		if exprReachesRefused(p, ms: ms, module: module, e: p.moduleAt(ast.modIndex(module)).tree.listAt(ref, index: i) as ast.NodeID, stored: stored) then return true
 	end 'each'
 	return false
 end 'listReachesRefused'
 
-// literalReachesRefused is whether the node of module is a record literal that leaves a field to its default, which the literal
-// lowers in the module that declares the type (literalValues), where the default reaches a refused declaration. An error in the
-// default's text stands in the type's declaration, which refuses the type the literal makes.
-function literalReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns bool
-	if not p.typingAt(ast.modIndex(module)).structLits.has(node as Count) or p.typingAt(ast.modIndex(module)).castLiterals.has(node as Count) then return false
-	let lit = structLitInfoAt(p, module: module, node: node)
-	if ast.typeKind(ms.types, reads: p.types, t: lit.ty) == ast.TypeKind.builtinArray then return false
-	let origin = ast.typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
-	let declaring = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
-	if declaring == diag.stdlibID then return false
-	for i in 0 upto lit.ordered.count() 'fields'
-		if lit.ordered.get(i) == 0 and ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).hasDefault and exprReachesRefused(p, ms: ms, module: declaring, e: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr) then return true
-	end 'fields'
-	return false
-end 'literalReachesRefused'
+// storedReachesRefused is whether stored code that the node of module runs (ast.storedCodeAt), which the reader lowers where the
+// code is, holds an error or reaches a refused declaration (exprReachesRefused). The check records an error in a parameter's
+// default with the function whose text holds it (holdsError); one in a field's default or a constant's value stands in the
+// declaration, which refuses the type the literal makes or the constant the read names.
+function storedReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates stored ast.StoredCodeList) returns bool
+	let from = stored.count()
+	ast.storedCodeAt(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), site: node, out: stored)
+	var reaches = false
+	for k in from upto stored.count() 'each'
+		let code = try stored.get(k) otherwise panic("stored code past what the check read")
+		let declaredBy = code.declaredBy
+		let codeModule = code.module
+		let codeNode = code.node
+		if (declaredBy != ast.noFunc and holdsError(p, ms: ms, body: checkedBody(p, ms: ms, f: declaredBy))) or exprReachesRefused(p, ms: ms, module: codeModule, e: codeNode, stored: stored) 'refused'
+			reaches = true
+			break 'each'
+		end 'refused'
+	end 'each'
+	stored.truncate(from)
+	return reaches
+end 'storedReachesRefused'
 
 // nodeCallsRefused is whether a call that node makes, as a call, a part of an interpolation or a loop, reaches a refused
 // declaration (callReachesRefused).
@@ -846,28 +791,12 @@ function nodeCallsRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleI
 end 'nodeCallsRefused'
 
 // callReachesRefused is whether the function a call runs, a message, a factory or any other, is one whose declaration an error
-// refused (ast.FuncEntry.refused), or names an overload policy of a refused type, whose methods its send runs, or whether a
-// default the call takes does (defaultsReachRefused).
+// refused (ast.FuncEntry.refused) or names an overload policy of a refused type, whose methods its send runs.
 function callReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, info ast.CallInfo) returns bool
 	let fn = info.signature()
 	if fn == ast.noFunc then return false
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).refused or typeReachesRefused(p, ms: ms, module: module, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).policy) then return true
-	return defaultsReachRefused(p, ms: ms, info: info)
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).refused or typeReachesRefused(p, ms: ms, module: module, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).policy)
 end 'callReachesRefused'
-
-// defaultsReachRefused is whether the default of a parameter that the call leaves out, which the caller lowers in the module that
-// declares the function (lowerDefault), holds an error or reaches a refused declaration (exprReachesRefused). The check records
-// an error in a default with the function whose text holds it (holdsError).
-function defaultsReachRefused(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
-	if info.fn == ast.noFunc then return false
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
-	if owner == diag.stdlibID then return false
-	for i in 0 upto info.ordered.count() 'params'
-		if info.ordered.get(i) != 0 or info.paramSpecAt(i).defaultExpr == 0 or info.paramSpecAt(i).callerLocation != ast.CallerLocation.none then continue 'params'
-		if holdsError(p, ms: ms, body: checkedBody(p, ms: ms, f: info.fn)) or exprReachesRefused(p, ms: ms, module: owner, e: info.paramSpecAt(i).defaultExpr) then return true
-	end 'params'
-	return false
-end 'defaultsReachRefused'
 
 // typeReachesRefused is whether the type t, in code of module, is, or has among its type arguments at any depth, a type whose
 // declaration an error stands in outside its methods (refusedFrom): a service's handle and owner reach the state they are of.
@@ -899,7 +828,9 @@ end 'refusedIn'
 
 // readsSound is whether the search may read the body of target: any, but where it refuses one the check did not find clean.
 function readsSound(p ast.Project, ms ast.ModuleState, found InstanceSet, target ast.FuncID) returns bool
-	return not found.soundOnly or hasSoundBody(p, ms: ms, f: target)
+	if not found.soundOnly then return true
+	var stored = ast.StoredCodeList.create(0)
+	return hasSoundBody(p, ms: ms, f: target, stored: stored)
 end 'readsSound'
 
 // followInstances finds the instances that the instances of found from the one at from on need, and those that those need in
@@ -943,36 +874,9 @@ end 'instancesOf'
 // larger type each time would otherwise never run out of instances. Every module that reaches such an instance refuses it
 // at the call that asks for the too deep one, so which module found it first does not matter.
 function requireFinite(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, instance ast.FuncID, mutates errs diag.ErrorList) returns bool
-	let args = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs.clone()
-	for i in 0 upto args.count() 'each'
-		if typeDepth(ms.types, reads: p.types, t: args.get(i)) > ast.maxTypeDepth 'deep'
-			let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
-			if ownedByGenericType(p, ms: ms, fn: origin) 'ofType'
-				refuseGrowingType(p, ms: ms, module: module, site: site, origin: origin, errs: errs)
-				return false
-			end 'ofType'
-			let message = "'{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: origin)}' needs a type that nests more than {ast.maxTypeDepth} levels deep, so the generic grows its own type argument without end; pass the same type argument on, or end the recursion"
-			diag.pushSiteError(errs, code: diag.errInstantiationTooDeep, message: message, module: module, offset: p.moduleAt(ast.modIndex(module)).tree.startOf(site))
-			return false
-		end 'deep'
-	end 'each'
-	return true
+	if not ast.argsNestTooDeep(ms.types, reads: p.types, args: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs) then return true
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
+	let symbol = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: origin)
+	ast.refuseTooDeep(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, module: module, tree: p.moduleAt(ast.modIndex(module)).tree, site: site, origin: origin, symbol: symbol, errs: errs)
+	return false
 end 'requireFinite'
-
-// ownedByGenericType is whether fn is a method, static or not, of a generic type.
-function ownedByGenericType(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns bool
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
-	if owner == ast.noType then return false
-	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams.count() > 0
-end 'ownedByGenericType'
-
-// refuseGrowingType is maxon's E2015 for a generic type whose methods reach an instance of itself through a type argument
-// that grows without end, which has no finite set of instances: at the start of the call at site that asks for the too deep
-// instance of origin, a method of the type.
-function refuseGrowingType(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, origin ast.FuncID, mutates errs diag.ErrorList)
-	let owner = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).ownerTy)).name.clone()
-	let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).name.clone()
-	let message = "Unsupported: '{owner}.{method}' is called on an instance of '{owner}' whose type arguments build on the type parameters of '{owner}', and whose methods reach '{owner}' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own"
-	let at = try ast.exprStart(p.moduleAt(ast.modIndex(module)).tree, e: site) as diag.U32 otherwise p.moduleAt(ast.modIndex(module)).tree.startOf(site)
-	diag.pushSiteError(errs, code: diag.errUnsupportedFeature, message: message, module: module, offset: at)
-end 'refuseGrowingType'

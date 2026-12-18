@@ -4,7 +4,7 @@
 /// service, `Api.Message`, a case for each of its message kinds, whose payload is the message's arguments: `admit` is lent
 /// the message that arrives, which its sender still owns, and may read it but never keep it.
 /// @category Services
-public interface OverloadPolicy uses Message
+public interface OverloadPolicy uses Message requires service
 	static function admit(arrival Arrival, message Message) returns Admission
 end 'OverloadPolicy'
 
@@ -17,7 +17,7 @@ end 'CoalescingPolicy'
 /// is behind, once for the messages queued since it last ran, single-threaded as a handler is, and marks which of the queued
 /// messages of its kinds are not handled. A policy with state of its own is a field of the service, set by its factory, and
 /// named by `@policy self.field`; its `shed` changes that field and nothing else of the service.
-public interface SheddingPolicy uses Message extends OverloadPolicy
+public interface SheddingPolicy uses Message extends OverloadPolicy requires service
 	function shed(mutates self, pending PendingView with Message)
 end 'SheddingPolicy'
 
@@ -124,14 +124,20 @@ public type Latest uses Message implements CoalescingPolicy with Message
 	end 'admit'
 end 'Latest'
 
+/// What names the client of a message for `PerClientFair`: `clientOf` reads it from the message's arguments and waits on
+/// no other party, as a policy's hooks do.
+public interface ClientKey uses Message requires service
+	function clientOf(message Message) returns Count
+end 'ClientKey'
+
 /// PerClientFair keeps a service that is behind fair to its clients: it queues every message, and while the service is
 /// behind sheds the oldest messages of each client that holds more than its share of a turn, so that a client that floods
 /// the service cannot crowd the others out. The share is the most messages a client may keep for all of them to fit in a
-/// turn, and at least one; a client under it keeps every message. The key function its factory is given names the client of
+/// turn, and at least one; a client under it keeps every message. The `ClientKey` its factory is given names the client of
 /// a message, read from its arguments. A policy with state is a field of its service, set by the service's factory, `var fair
-/// as PerClientFair with Api.Message` and `Self{fair: PerClientFair.create(clientOf)}`, and named by `@policy self.fair`.
-public type PerClientFair uses Message implements SheddingPolicy with Message
-	public typealias Key = function(Message) returns Count
+/// as PerClientFair with (Api.Message, ByClient)` and `Self{fair: PerClientFair.create(ByClient.make())}`, for a `ByClient`
+/// that implements `ClientKey with Api.Message`, and named by `@policy self.fair`.
+public type PerClientFair uses Message, Key implements SheddingPolicy with Message where Key implements ClientKey with Message
 	typealias Counts = Array with Count
 	let key as Key
 
@@ -145,12 +151,11 @@ public type PerClientFair uses Message implements SheddingPolicy with Message
 
 	public function shed(mutates self, pending PendingView with Message)
 		if pending.count <= pending.turnSize then return
-		let keyOf = self.key
 		var clients = Counts.create(0)
 		var held = Counts.create(0)
 		var clientOf = Counts.create(0)
 		for i in 0 upto pending.count 'messages'
-			let client = keyOf(try pending.message(i) otherwise return)
+			let client = self.key.clientOf(try pending.message(i) otherwise return)
 			var at = clients.count()
 			for c in 0 upto clients.count() 'find'
 				if clients.get(c) == client 'hit'

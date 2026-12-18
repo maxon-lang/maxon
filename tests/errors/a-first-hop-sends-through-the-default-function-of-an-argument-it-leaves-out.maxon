@@ -1,0 +1,66 @@
+// A default that names a function is one the code that leaves the argument out calls, so a message the runtime posts that
+// leaves out an argument whose default names a function that sends a kind reaches that kind on its first hop, which then
+// names what happens to work it cannot slow.
+export typealias Amount = int(0 to 1000000)
+
+typealias Step = function(Amount) returns Amount
+
+service Child
+	var id as Amount
+
+	static function create(id Amount) returns Self
+		return Self{id: id}
+	end 'create'
+end 'Child'
+
+service Log
+	var last as Amount
+
+	static function create() returns Self
+		return Self{last: 0}
+	end 'create'
+
+	export function record(mutates self, id Amount)
+		self.last = id
+	end 'record'
+end 'Log'
+
+function poke(k Amount) returns Amount
+	let log = spawn Log.create()
+	try log.record(k) otherwise ignore
+	log.shutdown()
+	return k
+end 'poke'
+
+function note(id Amount, mark Step = poke)
+	print("{id} {mark(id)}\n")
+end 'note'
+
+service Sup
+	var seen as Amount
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function watch(mutates self, child Child.handle)
+		child.notifyStopped(self.handle.post(Sup.Message.childStopped(1)))
+	end 'watch'
+
+	export function childStopped(mutates self, id Amount)
+		note(id)
+	end 'childStopped'
+end 'Sup'
+
+function main() returns ExitCode
+	let sup = spawn Sup.create()
+	let child = spawn Child.create(1)
+	try sup.watch(child.handle) otherwise ignore
+	child.handle.shutdown()
+	child.wait()
+	sup.handle.shutdown()
+	sup.wait()
+	return 0
+end 'main'
+
+// expect-error: E3957 at 30:10

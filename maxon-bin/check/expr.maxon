@@ -404,10 +404,8 @@ function checkDeclaredName(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	return functionValue(c, p: p, ms: ms, e: e, ref: ref, name: name, errs: errs)
 end 'checkDeclaredName'
 
-// typeOfConstant types a read of the constant ref. A constant is built where it is read, so the calls of its value that need
-// an instance of a generic (a map literal's) are the reader's. A reader in the constant's module takes them on as its own;
-// one in another module records the read itself, since the calls are nodes of the constant's module, whose check may not
-// have ended yet: finding the instances follows the read to them (ir.visitSites).
+// typeOfConstant types a read of the constant ref. A constant whose value runs code is built where it is read, so the read
+// runs it (noteStoredReads).
 function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, consumes value ast.ConstValue, mutates errs diag.ErrorList) returns ast.TypeID
 	if value.instanceOf != ast.noType 'perInstance'
 		var instanceSlot as Count
@@ -422,27 +420,16 @@ function typeOfConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		// A static let whose value reads one that is one for each instance is one for each instance too.
 		if c.constName != "" then c.constNamesParams = true
 	end 'perInstance'
-	if c.hasUses 'reader'
-		if ref.module == c.modID 'here'
-			var usesSlot as Count
-			if c.typing.fieldUses.find(ast.constValueNode(p, ref: ref) as Count, slot: usesSlot) 'foundUses'
-				let calls = c.typing.fieldUses.valueAt(usesSlot).clone()
-				recordAll(c, calls: calls)
-			end 'foundUses'
-		end 'here' else if ref.module != diag.stdlibID 'elsewhere'
-			recordUse(c, call: e)
-		end 'elsewhere'
-	end 'reader'
 	c.typing.names.insert(e as Count, value: ast.NameInfo.constName(ref))
+	noteStoredReads(c, p: p, ms: ms, site: e)
 	return value.ty
 end 'typeOfConstant'
 
 // typeOfInstanceConstant types a read of a static let that is one for each instance of its generic type, read through the
-// instance: its type with the type's parameters bound to the instance's arguments. Its value is built at the read with them
-// bound, so the read itself is recorded for the instances its calls need (ir.visitSites), wherever the constant is.
+// instance: its type with the type's parameters bound to the instance's arguments, as its value is built at the read.
 function typeOfInstanceConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes ref ast.DeclRef, consumes value ast.ConstValue, instance ast.TypeID) returns ast.TypeID
-	if c.hasUses then recordUse(c, call: e)
 	c.typing.names.insert(e as Count, value: ast.NameInfo.constName(ref))
+	noteStoredReads(c, p: p, ms: ms, site: e)
 	let params = ast.typeEntry(ms.types, reads: p.types, t: value.instanceOf).typeParams.clone()
 	let args = ast.typeEntry(ms.types, reads: p.types, t: instance).typeArgs.clone()
 	return ast.substituteType(ms.types, reads: p.types, t: value.ty, params: params, args: args)

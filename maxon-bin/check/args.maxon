@@ -250,10 +250,10 @@ function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return not failedSince(errs, mark: mark)
 end 'bindArgs'
 
-// orderWithDefaults is orderArgs for a call whose arguments are then typed, which records the defaults the call runs.
+// orderWithDefaults is orderArgs for a call whose arguments are then typed, which records the call where it is expanded.
 function orderWithDefaults(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: names, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
-	if c.hasUses then recordFollowedCall(c, p: p, ms: ms, call: call, fn: fn, specs: specs)
+	if c.hasUses then recordExpandedCall(c, p: p, ms: ms, call: call, fn: fn)
 	return true
 end 'orderWithDefaults'
 
@@ -312,22 +312,11 @@ function coerceArgGoesOn(mutates c Checker, p ast.Project, mutates ms ast.Module
 	return refusesByValueOnly(p, ms: ms, src: ast.nodeType(c.typing, node: value), target: spec.ty)
 end 'coerceArgGoesOn'
 
-// recordFollowedCall records a call of fn, whose parameters are specs, as a use where it runs code that finding the instances
-// must follow: a call that leaves out an argument with a default runs the default, which is code of the function's module,
-// so finding the instances follows the call to the calls of the default (ir.visitDefaults), as lowering lowers it there;
-// and a call of an expanded function is a copy of its body, which the module makes (ir.noteExpanded).
-function recordFollowedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, fn ast.FuncID, specs ast.ParamSpecList)
-	if expansionAt(p, ms: ms, fid: fn) != ast.Expansion.notExpanded 'expanded'
-		recordUse(c, call: call)
-		return
-	end 'expanded'
-	for i in 0 upto specs.count() 'each'
-		if specs.get(i).defaultExpr != 0 'defaulted'
-			recordUse(c, call: call)
-			return
-		end 'defaulted'
-	end 'each'
-end 'recordFollowedCall'
+// recordExpandedCall records a call of fn as a use where fn is expanded: the call is a copy of its body, which the module makes
+// (ir.noteExpanded). A default the call leaves out is recorded with the call once its arguments are bound (noteStoredReads).
+function recordExpandedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, fn ast.FuncID)
+	if expansionAt(p, ms: ms, fid: fn) != ast.Expansion.notExpanded then recordUse(c, call: call)
+end 'recordExpandedCall'
 
 // takesElement is whether the parameter spec of the call is one that takes an element of the collection a built-in is
 // called on: a built-in's parameter declared with the collection's type parameter.
@@ -772,13 +761,15 @@ end 'requireVisible'
 // queuePending leaves a call of a function that another module declares to the verify phase, which binds its arguments to
 // the function's parameters once that module's signatures are known.
 function queuePending(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList)
-	if c.hasUses then recordFollowedCall(c, p: p, ms: ms, call: call, fn: fn, specs: specs)
+	if c.hasUses then recordExpandedCall(c, p: p, ms: ms, call: call, fn: fn)
 	var pending = PendingCall.make(c.modID, callNode: call, calleeName: callee.clone(), fnID: fn, params: specs.clone())
 	pending.hasUses = c.hasUses
 	pending.usesNode = c.usesNode
 	pending.usesField = c.usesField
 	pending.dead = c.dead
 	pending.boundedFn = c.boundedFn
+	pending.readerFn = c.rootFn
+	pending.readerStored = storedNode(c)
 	c.pendingCalls.push(pending)
 end 'queuePending'
 
@@ -792,9 +783,12 @@ end 'verifyCalls'
 
 function verifyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pending PendingCall, mutates errs diag.ErrorList)
 	// The arguments are bound in the function or the field default the call was checked in, as a call of the module's own is:
-	// a value boxed into an interface parameter is recorded there, and is no constant's.
+	// a value boxed into an interface parameter is recorded there, and is no constant's, and the function is among those
+	// whose bodies need an instance (noteCaller).
 	let wasDead = c.dead
 	let wasBounded = c.boundedFn
+	let wasRoot = c.rootFn
+	c.rootFn = pending.readerFn
 	c.hasUses = pending.hasUses
 	c.usesNode = pending.usesNode
 	c.usesField = pending.usesField
@@ -804,10 +798,14 @@ function verifyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let mark = errs.count()
 	var ordered as ast.NodeIDList
 	let bound = bindArgs(c, p: p, ms: ms, call: pending.callNode, callee: pending.calleeName, fn: pending.fnID, names: ParamNames.declared(pending.fnID), specs: pending.params, receivers: 0, argsChecked: true, arguments: Arguments.parameters, ordered: ordered, errs: errs)
+	if settleBoundCall(c, p: p, ms: ms, call: pending.callNode, target: pending.fnID, mark: mark, bound: bound, ordered: ordered, errs: errs) 'stands'
+		setCallOrdered(c, call: pending.callNode, ordered: ordered)
+		noteStoredReadsOf(c, p: p, ms: ms, site: pending.callNode, readerFn: pending.readerFn, readerStored: pending.readerStored)
+	end 'stands'
 	keepVerifiedUses(c)
 	c.dead = wasDead
 	c.boundedFn = wasBounded
-	if settleBoundCall(c, p: p, ms: ms, call: pending.callNode, target: pending.fnID, mark: mark, bound: bound, ordered: ordered, errs: errs) then setCallOrdered(c, call: pending.callNode, ordered: ordered)
+	c.rootFn = wasRoot
 end 'verifyCall'
 
 // settleBoundCall finishes a call of target whose arguments were bound since mark, and is whether it stands: where binding

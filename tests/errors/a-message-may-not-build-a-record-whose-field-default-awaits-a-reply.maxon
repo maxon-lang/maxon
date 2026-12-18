@@ -1,0 +1,55 @@
+// A field's default runs where a record literal leaves the field out, in the frame of the function that builds the
+// record: a message whose literal runs a default that awaits a reply would hold its service while it waits.
+typealias Amount = int(0 to 1000000)
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		sleep(300)
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall() returns Amount
+	let peer = spawn Peer.create()
+	print("default: awaiting a reply of Peer\n")
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	print("default: got {v}\n")
+	return v
+end 'stall'
+
+type Inner
+	var got = stall() as Amount
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Inner'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function ask(mutates self) returns Amount
+		let inner = Inner.make()
+		self.n = inner.got
+		return self.n
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.ask() otherwise 0
+	print("main: {n}\n")
+	h.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 40:2

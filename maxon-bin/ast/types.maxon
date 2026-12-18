@@ -21,7 +21,7 @@ export typealias SlotIndex = int(-1 to 2147483647)
 
 export let noSlot = -1 as SlotIndex
 
-export let maxTypeDepth = 16 as Count
+let maxTypeDepth = 16 as Count
 
 export enum TypeKind
 	invalid
@@ -2288,6 +2288,15 @@ export function substituteType(mutates tt TypeSlot, reads TypeTable, t TypeID, p
 	return instantiateType(tt, reads: reads, origin: orig, args: nextArgs)
 end 'substituteType'
 
+// substituteTypes is the list with every type replaced by its argument, where the parameters are bound.
+export function substituteTypes(mutates tt TypeSlot, reads TypeTable, ts TypeIDList, params TypeIDList, args TypeIDList) returns TypeIDList
+	var out = TypeIDList.create(0)
+	for t in ts 'each'
+		out.push(substituteType(tt, reads: reads, t: t, params: params, args: args))
+	end 'each'
+	return out
+end 'substituteTypes'
+
 // substituteSpecs is the parameters with the type parameters replaced by the arguments.
 export function substituteSpecs(mutates tt TypeSlot, reads TypeTable, specs ParamSpecList, params TypeIDList, args TypeIDList) returns ParamSpecList
 	var out = ParamSpecList.create(0)
@@ -2576,6 +2585,33 @@ export function hasTypeDepthOverflow(tt TypeSlot, reads TypeTable, t TypeID, dep
 	end 'each'
 	return false
 end 'hasTypeDepthOverflow'
+
+// argsNestTooDeep is whether instances nest in one of args more than maxTypeDepth levels deep: a generic that builds its own
+// type argument from itself never runs out of instances, and this bound is where every walk over instances stops.
+export function argsNestTooDeep(tt TypeSlot, reads TypeTable, args TypeIDList) returns bool
+	for arg in args 'each'
+		if hasTypeDepthOverflow(tt, reads: reads, t: arg, depth: 0 as Count) then return true
+	end 'each'
+	return false
+end 'argsNestTooDeep'
+
+// refuseTooDeep refuses the instance of origin that the call at site of module asks for, whose type arguments nest too deep
+// (argsNestTooDeep), whichever walk over instances finds it: the check's walk of what a function may wait for, or the
+// instance finder. A method of a generic type is maxon's E2015, since its type's layouts have no end either; symbol is how
+// the finder names origin.
+export function refuseTooDeep(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, module diag.ModuleID, tree Tree, site NodeID, origin FuncID, symbol String, mutates errs diag.ErrorList)
+	let owner = funcEntry(ft, funcReads: funcReads, f: origin).ownerTy
+	if owner != noType and typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).typeParams.count() > 0 'ofType'
+		let name = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).name.clone()
+		let method = funcEntry(ft, funcReads: funcReads, f: origin).name.clone()
+		let message = "Unsupported: '{name}.{method}' is called on an instance of '{name}' whose type arguments build on the type parameters of '{name}', and whose methods reach '{name}' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own"
+		let at = try exprStart(tree, e: site) as diag.U32 otherwise tree.startOf(site)
+		diag.pushSiteError(errs, code: diag.errUnsupportedFeature, message: message, module: module, offset: at)
+		return
+	end 'ofType'
+	let message = "'{symbol}' needs a type that nests more than {maxTypeDepth} levels deep, so the generic grows its own type argument without end; pass the same type argument on, or end the recursion"
+	diag.pushSiteError(errs, code: diag.errInstantiationTooDeep, message: message, module: module, offset: tree.startOf(site))
+end 'refuseTooDeep'
 
 // familyOfSelf is the primitive family that the type t is the `Self` of in a static function of an extension of it, or none
 // for any other type.
@@ -3074,6 +3110,16 @@ export function funcOrigin(ft FuncSlot, funcReads FuncTable, f FuncID) returns F
 	let origin = funcEntry(ft, funcReads: funcReads, f: f).genericOrigin
 	return origin if origin != noFunc else f
 end 'funcOrigin'
+
+// isConcrete is whether f has no type parameter left to bind: none of its own or its owner's, and no type argument that names
+// one. The instance finder builds only such a function, and builds one only from such a function.
+export function isConcrete(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID) returns bool
+	if funcEntry(ft, funcReads: funcReads, f: f).generics.count() > 0 then return false
+	for typeArg in funcEntry(ft, funcReads: funcReads, f: f).typeArgs 'args'
+		if mentionsTypeParam(tt, reads: reads, t: typeArg) then return false
+	end 'args'
+	return true
+end 'isConcrete'
 
 // FuncMark is one fact that a task writes on the entry of a function of a slot it holds (FuncEntry.mark): a built-in's row,
 // or what the check infers (check.inferDiverging, check.inferFlags).

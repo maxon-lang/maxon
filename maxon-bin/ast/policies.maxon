@@ -332,11 +332,59 @@ export function endingOf(p Project, tt TypeSlot, reads TypeTable, ft FuncSlot, f
 end 'endingOf'
 
 // isServiceFinish is whether the function f is the finish of a service whose type implements Ends.
-export function isServiceFinish(p Project, tt TypeSlot, reads TypeTable, f FuncEntry) returns bool
+function isServiceFinish(p Project, tt TypeSlot, reads TypeTable, f FuncEntry) returns bool
 	if f.isStatic or f.ownerTy == noType or f.name != finishName then return false
 	let owner = typeEntry(tt, reads: reads, t: f.ownerTy).effectiveOrigin()
 	return typeEntry(tt, reads: reads, t: owner).isService and ends(p, tt: tt, reads: reads, nt: owner)
 end 'isServiceFinish'
+
+// HeldRoot is how a function of a service holds it while it runs: a message, a factory, or the finish of a state that
+// implements Ends. A root is judged to never wait on another party (E3221).
+export enum HeldRoot
+	notRoot
+	message
+	factory
+	finish
+end 'HeldRoot'
+
+// heldRootOf is the HeldRoot of the function f. An export or public finish is a message, which its consumed receiver makes
+// E3217.
+export function heldRootOf(p Project, tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID) returns HeldRoot
+	let entry = funcEntry(ft, funcReads: funcReads, f: f)
+	if isServiceMessage(tt, reads: reads, f: entry) then return HeldRoot.message
+	if isServiceFactory(tt, reads: reads, f: entry) then return HeldRoot.factory
+	if isServiceFinish(p, tt: tt, reads: reads, f: entry) then return HeldRoot.finish
+	return HeldRoot.notRoot
+end 'heldRootOf'
+
+// HeldMethod is a function of a service that is a root, and which kind.
+export type HeldMethod
+	export var fn as FuncID
+	export var root as HeldRoot
+
+	export static function make(fn FuncID, root HeldRoot) returns HeldMethod
+		return HeldMethod{fn: fn, root: root}
+	end 'make'
+end 'HeldMethod'
+
+export typealias HeldMethods = Array with HeldMethod
+
+// heldMethodsOf are the roots of the service state, in the order of its declaration, and the kind of each.
+export function heldMethodsOf(p Project, tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, state TypeID) returns HeldMethods
+	var out = HeldMethods.create(0)
+	let orig = originOf(tt, reads: reads, t: state)
+	for i in 0 upto typeEntry(tt, reads: reads, t: orig).methods.count() 'methods'
+		let fn = typeEntry(tt, reads: reads, t: orig).methodAt(i).func
+		let root = heldRootOf(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: fn)
+		match root 'root'
+			message or
+			factory or
+			finish then out.push(HeldMethod.make(fn, root: root))
+			notRoot then continue 'methods'
+		end 'root'
+	end 'methods'
+	return out
+end 'heldMethodsOf'
 
 // endsAtStop is whether a stop of a service of the state type nt queues the behaviour that ends its state once the messages
 // queued before it have run: the state can hold a Reply, which then fails its sender's await, or its type implements Ends,

@@ -58,21 +58,6 @@ function holdsService(vm Vm, t Count) returns bool
 	return b != 0 and vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))).running == b
 end 'holdsService'
 
-// HolderBody is what a function is of a service: its factory or its finish, each of which holds the service wherever it runs,
-// a behaviour of the service or the frame of the spawn of a factory that throws or of the last drop of a service that ends;
-// or neither, whose frame runs in the hold of the frame that calls it.
-enum HolderBody
-	neither
-	factory
-	finish
-end 'HolderBody'
-
-function holderBodyOf(p ast.Project, f ast.FuncEntry) returns HolderBody
-	if ast.isServiceFactory(ast.TypeSlot.none(), reads: p.types, f: f) then return HolderBody.factory
-	if ast.isServiceFinish(p, tt: ast.TypeSlot.none(), reads: p.types, f: f) then return HolderBody.finish
-	return HolderBody.neither
-end 'holderBodyOf'
-
 // HeldBodies are the holds of the run, from 1, each a frame that ran a factory or a finish: its function, and whether the
 // oracle failed it.
 type HeldBodies
@@ -105,13 +90,15 @@ type HeldBodies
 	end 'firstFailure'
 end 'HeldBodies'
 
-// holdOfCall is the hold a new frame of the function fn runs in: one of its own where fn is a factory or a finish, and else
-// that of the frame that runs.
+// holdOfCall is the hold a new frame of the function fn runs in: one of its own where fn is a factory or a finish, which hold
+// the service wherever they run (the frame of the spawn of a factory that throws, or of the last drop of a service that ends),
+// and else that of the frame that runs, a message's being the behaviour that runs it.
 function holdOfCall(mutates vm Vm, fn Count) returns Count
 	return match vm.prog.fnHolderAt(fn) 'holder'
 		factory or
 		finish gives vm.heldBodies.add(fn)
-		neither gives holdOfRunning(vm)
+		message or
+		notRoot gives holdOfRunning(vm)
 	end 'holder'
 end 'holdOfCall'
 
@@ -138,7 +125,8 @@ function holdText(vm Vm, hold Count, b Count) returns String
 	let body = match vm.prog.fnHolderAt(fn) 'holder'
 		factory gives "the factory"
 		finish gives "the finish"
-		neither gives panic("interp: a hold of a function that is neither a factory nor a finish")
+		message or
+		notRoot gives panic("interp: a hold of a function that is neither a factory nor a finish")
 	end 'holder'
 	if b == 0 then return "{body} {vm.prog.symbolAt(fn)}"
 	return "{body} {vm.prog.symbolAt(fn)}, in {behaviourText(vm, b: b)},"

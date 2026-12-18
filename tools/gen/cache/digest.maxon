@@ -225,15 +225,28 @@ extension Gen
 		end 'kind'
 	end 'digestBody'
 
-	// keyedDigest writes a map whose keys are functions, in the order of their link names, which no two of them share.
+	// keyedDigest writes a map by its keys' names, in their order, which no two keys share (MapKeys): the link names of functions,
+	// or the names of the module's stored code.
 	function keyedDigest(mutates self, elem Count, keys Option with Count, home String, head String, name String) returns String
 		let k = match keys 'keys'
 			some(k) gives k
 			none panic("cache: a digest of a map with no keys, which digestible refuses")
 		end 'keys'
+		let scalar = match ty(k).scalarOf() 'scalar'
+			some(s) gives s.clone()
+			none panic("cache: keys that are no scalar, which a keys row refuses")
+		end 'scalar'
+		let kind = match mapKeysOf(scalar) 'kind'
+			some(kind) gives kind
+			none panic("cache: keys a keys row refuses")
+		end 'kind'
+		let writers = qual(linkModule, home: home)
 		var b = "{head}\th.addCount(v.count())\n"
-		b = "{b}\tfor key in names.inLinkOrder(p, ms: ms, fids: {qual(linkModule, home: home)}heldFuncs(v)) 'keys'\n"
-		b = "{b}\t\t{digestStmt(k, e: "key", home: home)}\n\t\t{digestStmt(elem, e: heldValue, home: home)}\n"
+		b = match kind 'order'
+			functions gives "{b}\tfor key in names.inLinkOrder(p, ms: ms, fids: {writers}heldFuncs(v)) 'keys'\n\t\t{digestStmt(k, e: "key", home: home)}\n"
+			storedCode gives "{b}\tfor key in names.inStoredOrder(p, ms: ms, nodes: {writers}heldNodes(v)) 'keys'\n\t\t{writers}addStoredLinkName(h, p: p, ms: ms, names: names, node: key)\n"
+		end 'order'
+		b = "{b}\t\t{digestStmt(elem, e: heldValue, home: home)}\n"
 		return "{b}\tend 'keys'\nend '{name}'\n"
 	end 'keyedDigest'
 

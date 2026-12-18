@@ -1292,6 +1292,11 @@ end 'wrap'
   reaches such a function finds the runaway for itself, and the program gets one error: the one of the first module in module
   order that has it, at the first call in its walk that asks for the too deep instance. That is
   the recursive call inside the generic whenever the growth is in one call, the case that one error covers however many modules use it.
+  The check's walk of what a message, a factory or a finish runs, at each call's type arguments (the bullet "Holders never
+  wait"), stops at the same call and raises the same error there. Its walk from such a root that has a type parameter (a
+  message of a generic service, a method of a generic type that meets a requirement), and its walk of every function of the
+  module, for what the module publishes, stop there silently: such a root runs only as an instance, which the finder builds
+  and refuses there, so a generic that grows its type argument and that nothing calls or instantiates is accepted.
 
 ### Interface values
 
@@ -3018,7 +3023,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `E3994`, "Extensions"), whose `static function admit(arrival Arrival, message Api.Message) returns Admission`
   runs at the send, only while the service is behind, sees `arrival.count` (the messages the service holds),
   `arrival.turnSize` (the runtime's turn) and the message, and keeps no state, so a program writes its own and tests it as a
-  plain function, making a message as `Api.Message.handle(request)`. Its answer is `queue` (the message
+  plain function, making a message as `Api.Message.handle(request)`. `OverloadPolicy` and `SheddingPolicy` require service
+  ("An interface that requires service", below), so `admit` and `shed` wait on no other party (`E3210`), call only what the
+  check sees (`E3221`) and send only kinds that name a policy (`E3957`). Its answer is `queue` (the message
   is queued and its sender slowed), `refuse` or `discard` (it is not handled and its sender is not slowed: a message with
   a reply fails its send with `busy`, any other is dropped with what it holds), or `replacePending`. The library's menu
   is `Keep`, `Refuse`, `DropNewest`, `DropOldest` (see "Shedding") and `Latest`. `Latest` implements `CoalescingPolicy`, whose kind has a pending word
@@ -3049,7 +3056,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `OverloadPolicy with Api.Message`, and a library policy is generic, `type DropOldest uses Message implements
   SheddingPolicy with Message`: `@policy T` that names a generic policy bare is the instance at the message union of the
   type it is written in, `@policy DropOldest` is `DropOldest with Api.Message`, and a field that holds one names it,
-  `var fair as PerClientFair with Api.Message`. `CoalescingPolicy uses Message extends OverloadPolicy with Message`
+  `var fair as PerClientFair with (Api.Message, ByClient)`. `CoalescingPolicy uses Message extends OverloadPolicy with Message`
   passes its parameter on, so a coalescing policy writes `implements CoalescingPolicy with Message` alone. A policy is lent messages and never owns one: admit's `message` is a `let`
   parameter of what its sender still holds, and `pending.message(i)` `returns borrowed`, a place in the queue, so keeping
   either, in the policy's state, in a collection or by passing it on to own, is `E3900`, and `.clone()` makes a copy that
@@ -3062,10 +3069,11 @@ maxon's surface, on the records of the service table, behaviours and green threa
   case it makes or a member it reads (`check.requestUnionOf`, `requestTypeOf`), as a structure keyed by the service
   (`ast.nestedShape`), so every module that names it has the one type, the text of a string makes none, and a service whose body
   declares a member `request` has none, and so has one that has type parameters ("the request union of a generic service" in "Where it differs from Maxon" in DIFFERENCES.md); its payloads are the parameters alone,
-  where maxon's add a `__reply` slot to a kind with a reply. The library's `PerClientFair` (`PerClientFair.create(clientOf)`,
+  where maxon's add a `__reply` slot to a kind with a reply. The library's `PerClientFair` (`PerClientFair.create(ByClient.make())`,
   a field of the service) is fair to the clients of a service that is behind: it sheds the oldest messages of each client
-  that holds more than its share of a turn, the client named by the key function it is given, which reads the message's
-  arguments.
+  that holds more than its share of a turn, the client named by the key it is given, a type that implements `ClientKey`, an
+  interface that requires service whose `clientOf(message Message) returns Count` reads the message's arguments, as `ByClient`
+  does for `Api.Message`; `PerClientFair uses Message, Key ... where Key implements ClientKey with Message`.
 - **Shedding** (`SheddingPolicy`, `PendingView` and `DropOldest` in `stdlib/services/Overload.maxon`, `startShedding` in
   `maxon-bin/ir/services.maxon`, "Shedding" in `runtime/service.maxon`): a policy that also implements `SheddingPolicy` has
   `function shed(mutates self, pending PendingView with Api.Message)`, which runs on the receiver, single-threaded as a handler, at
@@ -3095,7 +3103,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `h.post(Conn.Message.readable())` or `h.post(Sup.Message.childStopped(id))`, is fed by a source that cannot be slowed, the
   event queue or the end of a child, so the work its handler passes on must say what becomes of it while its receiver is
   behind. A send made in the handler of a posted kind, or in a function of the module the handler calls, walked as the
-  wait inference walks, is a first hop, and the kind it sends must name a policy: any `@policy T` or `@policy self.field`,
+  wait inference walks (each call at its type arguments, so a call through a bound of a type parameter reaches the method
+  of the type argument the instance gives), is a first hop, and the kind it sends must name a policy: any `@policy T` or `@policy self.field`,
   `Keep` included when written (`E3957`, at the send, with the menu of the library's policies, one line each). A function
   of another module is judged by what its module's check published (`ast.CallFacts.unpoliced`, beside `waiting`: a kind
   with no policy it sends, by its body or its calls), and refused at the call of it; the receiver's policy is read from
@@ -3353,7 +3362,26 @@ maxon's surface, on the records of the service table, behaviours and green threa
   named there is one the caller calls, a parameter of the caller is one the caller calls in turn, and a function value of
   any other origin (a field, a variable, a call's result) is one the check cannot see, which may wait on another party. So
   `sort`, `sortBy`, `map` and `filter` with a closure are a message's to call, and `sortBy(self.order)` is `E3221`. A
-  function judged on its own, as a message is, that calls a function value it is given calls what the check cannot see.
+  call through a bound of a type parameter passes its arguments as any call does: which of them it calls is the type
+  argument's method's to say, judged at each instance, and a parameter passed where the type argument is not known is taken
+  to be called. A function judged on its own, as a message is, that calls a function value it is given calls what the
+  check cannot see.
+  **A call of a generic is judged at the type arguments it gives**, each instance apart: a call through a bound of a type
+  parameter (`key.hash()`) is a call of the type argument's method, so a message that calls `pick with Calm` and
+  `pick with Busy` is refused for the second where `Busy`'s method waits on another party, and one that stays a type
+  parameter is a call the check cannot see. One walk of what each function runs gives both this verdict, which stops at
+  the first wait on another party, and the sends of kinds with no policy that it reaches, in full ("Fed from outside");
+  a send of a kind that names a policy may wait for the policy's admit, on no other party, and adds nothing to the walk.
+  **Stored code runs at its reader**: the default of a parameter that a call, a send or a spawn leaves out, the default of a
+  field that a record literal leaves out, and the value of a constant, which is built where it is read, run in the frame of
+  the code that reads them, so the walk follows each from its reader as it follows a call (`ast.storedCodeAt` says which
+  each site runs). Each is judged once where it is declared, with its type parameters bound at the reader; that of
+  another module by what its module published (`ast.CallFacts.storedWaiting`). A parameter's default that is a function
+  value is also the argument a call that leaves it out passes, judged as one written there, once where it is declared: a
+  function it names is one the reader calls, a closure is code of the reader, and any other value (a call's result, a
+  constant) is one the check cannot see, given to the parameter of the function whose default it is, which may call it. A
+  message that leaves out an argument whose default awaits a reply, or names a function that does, or reads a constant whose
+  value calls what does, is `E3221`, and a first hop that reaches that way a send of a kind with no policy is `E3957`.
 - **In the IR** a spawn is `rt.service.new` (a record of the service table that holds the state, with the mailbox's gate
   after the record's words) and, for a factory that cannot throw, a `when` on it whose body calls the factory and stores the state. A send
   reads the handle, lowers the arguments as a `consumes` call's, takes a place in the mailbox (`rt.service.reserve`, which
@@ -3469,7 +3497,8 @@ closure (`E2015`). The default is an expression of the module that declares the 
 parameters, and a call that leaves the argument out evaluates it, in that module, as an argument of its own (a default naming a
 constant, an enum case or a `static let` reads it there). It is typed against the parameter's type where the function is checked
 (ownership and ranges too, as the argument of a call), and the call keeps `0` in `CallInfo.ordered` for it, which lowering fills
-from `ParamSpec.defaultExpr`. A call may leave out any parameter that has a default; the first argument may be named when the
+from `ParamSpec.defaultExpr`. What it may wait for and send is the reader's, and a default that is a function value is the
+argument the call passes (see "Services", stored code). A call may leave out any parameter that has a default; the first argument may be named when the
 first parameter has a default (`connect(retries: 5)`), a later argument is always named, and a missing parameter with no default
 is `E3036` as before.
 

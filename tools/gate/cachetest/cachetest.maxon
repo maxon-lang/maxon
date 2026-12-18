@@ -5,8 +5,8 @@
 // edited and built again, each build after an edit held to the uncached build of the same source: the same exit status, the same
 // diagnostics, the same executable, and where the build fails the previous executable left as it was. Their edits change a
 // body another module cannot copy, so no summary changes, while what the check infers from that body (a call that never comes
-// back or always throws, a table kept, a key stored, a place lent in self, what a function waits for or sends) does change what
-// a calling module's check or code must be; and the restored cases edit a module whose node positions a generic of the module
+// back or always throws, a table kept, a key stored, a place lent in self, what a function, a default or a constant waits for
+// or sends) does change what a calling module's check or code must be; and the restored cases edit a module whose node positions a generic of the module
 // above it reaches, around edits of main that make that module's checked state kept and then loaded, once in builds that
 // verify the IR, which must not verify the functions whose code a loaded state does not hold. Then a project and a copy
 // of it with a module that sorts before the others are built on one cache, the copy with --verify-cache, so that the modules
@@ -178,10 +178,15 @@ type Run
 
 	// heldToUncached builds the project with the cache, over the executable of its previous cached build, and holds it to the
 	// uncached build of the same source: a failed build must leave that executable untouched, its time included, since a
-	// caller of the compiler takes the file that is there for what the source compiles to.
-	function heldToUncached(what String) throws sys.Failure
+	// caller of the compiler takes the file that is there for what the source compiles to. The uncached build must also be
+	// refused with each of the diagnostics of refusals, so that a step whose builds agree in refusing shows a cache that keeps
+	// what the refusal reads.
+	function heldToUncached(what String, refusals StringArray) throws sys.Failure
 		let noFlags = StringArray.create(0)
 		let uncached = try self.attempt(uncachedEnv, name: uncachedName, flags: noFlags)
+		for code in refusals 'refusals'
+			if uncached.succeeded or not uncached.output.contains(code) then throw sys.fail("after {what} the uncached build does not refuse with {code}, so that the cached build's equal ending shows nothing: it ended with {uncached.ending}, writing \"{uncached.output}\"")
+		end 'refusals'
 		let exe = exeOf(cachedName)
 		let previous = try sys.readBytes(exe)
 		let previousTime = try modifiedTime(exe)
@@ -348,10 +353,17 @@ typealias Edits = Array with Edit
 type Step
 	var what as String
 	var edits as Edits
+	var refusals as StringArray
 
 	static function make(what String, consumes edits Edits) returns Step
-		return Step{what: what.clone(), edits: edits}
+		return Step{what: what.clone(), edits: edits, refusals: StringArray.create(0)}
 	end 'make'
+
+	static function refused(what String, consumes edits Edits, code String) returns Step
+		var step = Step.make(what, edits: edits)
+		step.refusals.push(code.clone())
+		return step
+	end 'refused'
 
 	static function of(what String, consumes edit Edit) returns Step
 		var edits = Edits.create(0)
@@ -403,6 +415,38 @@ function factCase(label String, project String, line String, copies Count, befor
 	return EditCase.make(label, project: project, grown: grownLine(moduleFile(libModule), line: line, copies: copies), steps: steps)
 end 'factCase'
 
+// storedCodeCase is a project whose lib, grown by a body that no other module copies, holds stored code that waits or sends
+// (a parameter's default, a field's default, a constant's value), built before main is edited to read it where the code is
+// refused with code: the edit changes main alone, so what lib published of its stored code, from the cache, is all main's check
+// has to refuse by.
+function storedCodeCase(label String, project String, consumes edits Edits, code String) returns EditCase
+	var steps = Steps.create(0)
+	steps.push(Step.refused("the edit of main to read stored code of lib", edits: edits, code: code))
+	return EditCase.make(label, project: project, grown: grownLine(moduleFile(libModule), line: noteLine, copies: uncopiedBodyLines), steps: steps)
+end 'storedCodeCase'
+
+let storedWaitProject = "a-stored-code-of-another-module-that-awaits-is-seen-by-a-cached-reader"
+
+let storedSendProject = "a-stored-send-of-another-module-with-no-policy-is-seen-by-a-cached-reader"
+
+let heldBodyRefusal = "E3221"
+
+let firstHopRefusal = "E3957"
+
+function storedWaitCase() returns EditCase
+	var edits = Edits.create(0)
+	edits.push(Edit.make(mainFile, before: "lib.plus(1, b: 2)", after: "lib.plus(1)"))
+	edits.push(Edit.make(mainFile, before: "lib.Inner.given(1, got: 3).got", after: "lib.Inner.make(1).got"))
+	edits.push(Edit.make(mainFile, before: "lib.plain.got", after: "lib.seed.got"))
+	return storedCodeCase("storedWaiting", project: storedWaitProject, edits: edits, code: heldBodyRefusal)
+end 'storedWaitCase'
+
+function storedSendCase() returns EditCase
+	var edits = Edits.create(0)
+	edits.push(Edit.make(mainFile, before: "lib.tell(id, mark: 2)", after: "lib.tell(id)"))
+	return storedCodeCase("storedUnpoliced", project: storedSendProject, edits: edits, code: firstHopRefusal)
+end 'storedSendCase'
+
 let divergesProject = "a-callee-that-stops-diverging-is-seen-by-a-cached-caller"
 
 let restoredProject = "a-restored-generic-calls-a-default-of-a-module-whose-nodes-moved"
@@ -447,6 +491,8 @@ function editCases() returns EditCases
 	cases.push(factCase("paramCalls", project: "a-callee-that-calls-its-function-parameter-is-seen-by-a-cached-caller", line: noteLine, copies: uncopiedBodyLines, before: "\treturn n\nend 'apply'", after: "\treturn step(n)\nend 'apply'"))
 	cases.push(factCase("unseen", project: "a-callee-that-passes-an-unseen-function-is-seen-by-a-cached-caller", line: noteLine, copies: uncopiedBodyLines, before: "\treturn n\nend 'run'", after: "\treturn apply(b.step, n: n)\nend 'run'"))
 	cases.push(factCase("unpoliced", project: "a-callee-that-sends-a-kind-with-no-policy-is-seen-by-a-cached-caller", line: noteLine, copies: uncopiedBodyLines, before: "\tnote()\nend 'tell'", after: "\tnote()\n\ttry log.record(id) otherwise ignore\nend 'tell'"))
+	cases.push(storedWaitCase())
+	cases.push(storedSendCase())
 	var together = Steps.create(0)
 	together.push(firstEditOfMain())
 	var both = Edits.create(0)
@@ -673,7 +719,7 @@ function runEditCase(repository String, c EditCase, root String, compiler String
 		for e in step.edits 'edits'
 			try e.apply(project)
 		end 'edits'
-		try r.heldToUncached(step.what)
+		try r.heldToUncached(step.what, refusals: step.refusals)
 	end 'steps'
 end 'runEditCase'
 

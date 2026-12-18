@@ -1,0 +1,80 @@
+// A function named as the argument of a call through a bound of a type parameter is one the caller calls: a message the
+// runtime posts that passes one that sends a kind with no policy reaches that send on its first hop.
+export typealias Amount = int(0 to 1000000)
+
+typealias Step = function(Amount) returns Amount
+
+service Child
+	var id as Amount
+
+	static function create(id Amount) returns Self
+		return Self{id: id}
+	end 'create'
+end 'Child'
+
+service Log
+	var last as Amount
+
+	static function create() returns Self
+		return Self{last: 0}
+	end 'create'
+
+	export function record(mutates self, id Amount)
+		print("record {id}\n")
+		self.last = id
+	end 'record'
+end 'Log'
+
+function shout(id Amount) returns Amount
+	let log = spawn Log.create()
+	try log.record(id) otherwise ignore
+	log.shutdown()
+	return id
+end 'shout'
+
+interface Applier
+	function apply(f Step, id Amount) returns Amount
+end 'Applier'
+
+type Concrete implements Applier
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function apply(f Step, id Amount) returns Amount
+		return f(id)
+	end 'apply'
+end 'Concrete'
+
+function run(x T, id Amount) uses T returns Amount where T implements Applier
+	return x.apply(shout, id: id)
+end 'run'
+
+service Sup
+	var seen as Amount
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function watch(mutates self, child Child.handle)
+		child.notifyStopped(self.handle.post(Sup.Message.childStopped(1)))
+	end 'watch'
+
+	export function childStopped(mutates self, id Amount)
+		self.seen = run(Concrete.make(), id: id)
+	end 'childStopped'
+end 'Sup'
+
+function main() returns ExitCode
+	let sup = spawn Sup.create()
+	let child = spawn Child.create(1)
+	try sup.watch(child.handle) otherwise ignore
+	child.handle.shutdown()
+	child.wait()
+	sup.handle.shutdown()
+	sup.wait()
+	return 0
+end 'main'
+
+// expect-error: E3957 at 30:10

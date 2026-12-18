@@ -1,4 +1,4 @@
-// The library's PerClientFair is a reusable policy that reads messages: generic over the message union, it takes a key function
+// The library's PerClientFair is a reusable policy that reads messages: generic over the message union and over a ClientKey
 // from the factory that names the client of a message, and while its service is behind sheds the oldest messages of each
 // client that holds more than its share of a turn. A client that floods the service is shed, one that sends a little never is.
 // schedules: 6
@@ -9,13 +9,26 @@ let loud = 1 as Count
 
 let quiet = 2 as Count
 
+type ByClient implements ClientKey with Api.Message
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function clientOf(message Api.Message) returns Count
+		return match message 'm'
+			handle(client, _) gives client
+			total gives 0
+		end 'm'
+	end 'clientOf'
+end 'ByClient'
+
 service Api
-	var fair as PerClientFair with Api.Message
+	var fair as PerClientFair with (Api.Message, ByClient)
 	var handled as Amount
 	var quietHandled as Amount
 
 	static function create() returns Self
-		return Self{fair: PerClientFair.create(clientOf), handled: 0, quietHandled: 0}
+		return Self{fair: PerClientFair.create(ByClient.make()), handled: 0, quietHandled: 0}
 	end 'create'
 
 	@policy self.fair
@@ -28,13 +41,6 @@ service Api
 		return (self.handled, self.quietHandled)
 	end 'total'
 end 'Api'
-
-function clientOf(message Api.Message) returns Count
-	return match message 'm'
-		handle(client, _) gives client
-		total gives 0
-	end 'm'
-end 'clientOf'
 
 function main() returns ExitCode
 	let api = spawn Api.create()

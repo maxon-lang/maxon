@@ -1,0 +1,70 @@
+// A generic function that passes its function-valued parameter through a bound of a type parameter calls it where the
+// type argument's method does: a message that gives it a field's function value would call what the check cannot see.
+typealias Amount = int(0 to 1000000)
+
+typealias Step = function(Amount) returns Amount
+
+service Peer
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 7}
+	end 'create'
+
+	export function report() returns Amount
+		return self.n
+	end 'report'
+end 'Peer'
+
+function stall(n Amount) returns Amount
+	print("stall: awaiting a peer while held\n")
+	let peer = spawn Peer.create()
+	let got = try await peer.report() otherwise 0
+	peer.shutdown()
+	return got
+end 'stall'
+
+interface Applier
+	function apply(f Step) returns Amount
+end 'Applier'
+
+type Concrete implements Applier
+	var k as Amount
+
+	static function make() returns Self
+		return Self{k: 1}
+	end 'make'
+
+	function apply(f Step) returns Amount
+		return f(self.k)
+	end 'apply'
+end 'Concrete'
+
+function run(x T, f Step) uses T returns Amount where T implements Applier
+	return x.apply(f)
+end 'run'
+
+service Holder
+	var n as Amount
+	var step as Step
+
+	static function create() returns Self
+		return Self{n: 3, step: stall}
+	end 'create'
+
+	export function ask(mutates self) returns Amount
+		self.n = run(Concrete.make(), f: self.step)
+		return self.n
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.ask() otherwise 0
+	print("main: {n}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 55:2

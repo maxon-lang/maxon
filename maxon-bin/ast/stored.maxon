@@ -1,0 +1,96 @@
+// Stored code is an expression stored at a declaration that runs where it is read, in the reader's frame: the default of a
+// parameter that a call leaves out (a send's and a spawn's among them), the default of a field that a record literal leaves
+// out, and the value of a constant, which is built where it is read. storedCodeAt is the one place that says which stored
+// code a site runs: the instance finder follows each to the instances it needs, a lint past a failure to the refused
+// declarations it reaches, and the wait inference to what it may wait for and send.
+
+// StoredCode is one piece of stored code a site runs: the module whose tree holds it, its node there, the type parameters it
+// may name (its function's, or its type's) and what the site binds them to, in the site's own terms, and for a parameter's
+// default the function whose text holds it (noFunc for a field's default and a constant's value).
+export type StoredCode
+	export var module as diag.ModuleID
+	export var node as NodeID
+	export var params as TypeIDList
+	export var args as TypeIDList
+	export var declaredBy as FuncID
+
+	export static function make(module diag.ModuleID, node NodeID, consumes params TypeIDList, consumes args TypeIDList, declaredBy FuncID) returns StoredCode
+		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: declaredBy}
+	end 'make'
+end 'StoredCode'
+
+export typealias StoredCodeList = Array with StoredCode
+
+// storedCodeAt appends to out the stored code that the node site runs, by typing, the typing of the module whose tree holds
+// site: the defaults of the parameters a call leaves out (a call, an interpolation's hook, a for's calls of the iteration
+// protocol), the defaults of the fields a record literal leaves out, and the value of a constant it reads where that value
+// runs code (ConstValue.runsCode). The built-ins' defaults and constants are values with no code of their own.
+export function storedCodeAt(p Project, ms ModuleState, typing Typing, site NodeID, mutates out StoredCodeList)
+	var call as Count
+	if typing.calls.find(site as Count, slot: call) then omittedDefaults(p, ms: ms, info: typing.calls.valueAt(call), out: out)
+	var hook as Count
+	if typing.hooks.find(site as Count, slot: hook) then omittedDefaults(p, ms: ms, info: typing.hooks.valueAt(hook), out: out)
+	var loop as Count
+	if typing.iterations.find(site as Count, slot: loop) 'loop'
+		if typing.iterations.valueAt(loop).hasFactory then omittedDefaults(p, ms: ms, info: typing.iterations.valueAt(loop).factory, out: out)
+		omittedDefaults(p, ms: ms, info: typing.iterations.valueAt(loop).current, out: out)
+		omittedDefaults(p, ms: ms, info: typing.iterations.valueAt(loop).advance, out: out)
+	end 'loop'
+	var literal as Count
+	if typing.structLits.find(site as Count, slot: literal) and not typing.castLiterals.has(site as Count) then leftFields(p, ms: ms, lit: typing.structLits.valueAt(literal), out: out)
+	var name as Count
+	if typing.names.find(site as Count, slot: name) and typing.names.valueAt(name).kind == NameKind.nameConst then constantRead(p, ms: ms, typing: typing, site: site, ref: typing.names.valueAt(name).decl, out: out)
+end 'storedCodeAt'
+
+// omittedDefaults are the defaults of the parameters that the call info leaves out, each with the function's type parameters
+// bound to the call's type arguments, as lowering binds them (ir.lowerDefault). A default that is `__line__` or `__file__` is
+// the call's own position.
+function omittedDefaults(p Project, ms ModuleState, info CallInfo, mutates out StoredCodeList)
+	if info.fn == noFunc then return
+	let owner = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
+	if owner == diag.stdlibID then return
+	for i in 0 upto info.ordered.count() 'params'
+		if info.ordered.get(i) != 0 or info.paramSpecAt(i).defaultExpr == 0 or info.paramSpecAt(i).callerLocation != CallerLocation.none then continue 'params'
+		out.push(StoredCode.make(owner, node: info.paramSpecAt(i).defaultExpr, params: cloneTypeArgs(funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics), args: cloneTypeArgs(info.typeArgs), declaredBy: info.fn))
+	end 'params'
+end 'omittedDefaults'
+
+// leftFields are the defaults of the fields that the record literal lit leaves out, each with its type's parameters bound to
+// the literal's type arguments. An array's literal and a tuple's have no fields.
+function leftFields(p Project, ms ModuleState, lit StructLitInfo, mutates out StoredCodeList)
+	if typeKind(ms.types, reads: p.types, t: lit.ty) == TypeKind.builtinArray then return
+	let origin = typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
+	let declaring = typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	if declaring == diag.stdlibID then return
+	for i in 0 upto lit.ordered.count() 'fields'
+		if lit.ordered.get(i) != 0 or not typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).hasDefault then continue 'fields'
+		let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: origin).typeParams)
+		out.push(StoredCode.make(declaring, node: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr, params: params, args: cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: lit.ty).typeArgs), declaredBy: noFunc))
+	end 'fields'
+end 'leftFields'
+
+// constantRead is the value of the constant ref that site reads, where it runs code. A constant that is one for each instance
+// of its generic type is read with the type's parameters bound: to the instance's arguments where the site reads it through
+// an instance, and to themselves where the type's own code reads it bare.
+function constantRead(p Project, ms ModuleState, typing Typing, site NodeID, ref DeclRef, mutates out StoredCodeList)
+	if ref.module == diag.stdlibID or not tablesOf(p, ms: ms, module: ref.module).constRunsCode(ref.ordinal) then return
+	let node = constValueNode(p, ref: ref)
+	let params = storedConstantParams(p, ms: ms, ref: ref)
+	var slot as Count
+	if typing.staticInstances.find(site as Count, slot: slot) 'instance'
+		out.push(StoredCode.make(ref.module, node: node, params: params, args: cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: typing.staticInstances.valueAt(slot)).typeArgs), declaredBy: noFunc))
+		return
+	end 'instance'
+	let args = params.clone()
+	out.push(StoredCode.make(ref.module, node: node, params: params, args: args, declaredBy: noFunc))
+end 'constantRead'
+
+// storedConstantParams are the type parameters of the generic type whose instances each have the constant ref, which its value
+// is read with bound, and none for any other constant. The finder of the instances a constant's value needs and the lowering of
+// its read must agree on them.
+export function storedConstantParams(p Project, ms ModuleState, ref DeclRef) returns TypeIDList
+	return match consumes declConst(p, ms: ms, ref: ref) 'value'
+		some(value) gives cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: value.instanceOf).typeParams) if value.instanceOf != noType else TypeIDList.create(0)
+		none gives TypeIDList.create(0)
+	end 'value'
+end 'storedConstantParams'

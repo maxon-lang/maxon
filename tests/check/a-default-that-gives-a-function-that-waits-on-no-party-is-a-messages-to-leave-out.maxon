@@ -1,0 +1,123 @@
+// A parameter's default that is a function value is the argument a call that leaves it out passes: a message may leave out
+// one that names a function waiting on no other party, a closure that calls only such code, or a value the check cannot see
+// that the callee never calls. Stored code that runs code (defaults of fields and parameters, constants) joins the walk too.
+typealias Amount = int(0 to 1000000)
+
+typealias Step = function(Amount) returns Amount
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall(k Amount) returns Amount
+	let peer = spawn Peer.create()
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	return v
+end 'stall'
+
+function calm(k Amount) returns Amount
+	return k
+end 'calm'
+
+function pickStep() returns Step
+	return stall
+end 'pickStep'
+
+type Inner
+	var got = calm(5) as Amount
+	var x as Amount
+
+	static function make(x Amount) returns Self
+		return Self{x: x}
+	end 'make'
+end 'Inner'
+
+let SEED = Inner.make(1)
+
+type Outer
+	var y = SEED.got as Amount
+	var i = Inner.make(2) as Inner
+	var x as Amount
+
+	static function make(x Amount) returns Self
+		return Self{x: x}
+	end 'make'
+end 'Outer'
+
+let OUT = Outer.make(2)
+
+function apply(k Amount, f Step = calm, w Amount = calm(SEED.x)) returns Amount
+	return try f(k) + w otherwise 0
+end 'apply'
+
+function applyClosure(k Amount, f Step = function(j Amount) gives calm(j)) returns Amount
+	return f(k)
+end 'applyClosure'
+
+function keep(k Amount, f Step = pickStep()) returns Amount
+	return k
+end 'keep'
+
+function hold(k Amount, f Step) returns Amount
+	return k
+end 'hold'
+
+function relay(k Amount, f Step = pickStep()) returns Amount
+	return hold(k, f: f)
+end 'relay'
+
+interface Pinger
+	function ping(k Amount) returns Amount
+end 'Pinger'
+
+type Calm implements Pinger
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function ping(k Amount) returns Amount
+		return apply(k)
+	end 'ping'
+
+	function bump(k Amount, extra Amount = apply(1)) returns Amount
+		return try k + extra otherwise 0
+	end 'bump'
+end 'Calm'
+
+function run(x T, n Amount = apply(2)) uses T returns Amount where T implements Pinger
+	return try x.ping(n) + Calm.make().bump(1) otherwise 0
+end 'run'
+
+function body() returns Amount
+	let o = Outer.make(3)
+	return try run(Calm.make()) + OUT.y + o.i.got + apply(4) + applyClosure(5) + keep(6) + relay(7) otherwise 0
+end 'body'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function ask(mutates self) returns Amount
+		self.n = body()
+		return self.n
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.ask() otherwise 0
+	print("main: {n}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'

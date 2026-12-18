@@ -422,10 +422,17 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.constName = cd.name.clone()
 	c.constNamesParams = false
 	startUses(c, node: cd.value, inField: true)
+	startStoredWaits(c, code: ast.StoredCode.make(c.modID, node: cd.value, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: ast.noFunc))
 	var t = checkExpr(c, p: p, ms: ms, e: cd.value, errs: errs)
 	noteConstantType(c, p: p, ms: ms, t: t)
-	// The calls the value makes are made where it is read (typeOfConstant).
+	// The calls the value makes are made where it is read (typeOfConstant), with the type's parameters bound there when it is
+	// one for each instance (ast.storedConstantParams).
 	finishUses(c)
+	if c.constNamesParams 'perInstance'
+		let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams)
+		c.storedNow = Option.some(ast.StoredCode.make(c.modID, node: cd.value, params: params.clone(), args: params, declaredBy: ast.noFunc))
+	end 'perInstance'
+	let runsCode = finishStoredWaits(c) or c.typing.fieldUses.has(cd.value as Count)
 	if t == ast.noType then return
 	var s = noSpan()
 	var ranged = false
@@ -447,6 +454,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		refuseHiddenConstantType(c, p: p, ms: ms, cd: cd, t: t, errs: errs)
 		var value = constantValue(p, ms: ms, t: t)
 		if c.constNamesParams then value.instanceOf = ast.originOf(ms.types, reads: p.types, t: owner)
+		value.runsCode = runsCode
 		laidOutValue(c, p: p, ms: ms, e: cd.value, value: value)
 		if not ranged then s = rangeConstant(c, p: p, ms: ms, value: cd.value, errs: errs)
 		if ast.isIntType(ms.types, reads: p.types, t: t) 'int'

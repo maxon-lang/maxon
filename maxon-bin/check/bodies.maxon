@@ -1,7 +1,5 @@
 // checkBodies types the type declarations and the functions of the module, whose signatures declareModule gave. A
-// declaration or a function that has an error is refused at its first, and the others are typed all the same. Type
-// declarations come first: the calls that a field's default makes are reused by every record literal that leaves the
-// field to it.
+// declaration or a function that has an error is refused at its first, and the others are typed all the same.
 function checkBodies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, mutates errs diag.ErrorList)
 	var isDeclared = BoolIntMap.new()
 	for i in 0 upto declared.count() 'mark'
@@ -113,12 +111,11 @@ function checkFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		let fieldTy = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).ty
 		if fieldTy == ast.noType then continue 'each'
 		enterContext(c, p: p, ms: ms, code: fieldDefault(p, ms: ms, tid: tid, field: i), owner: selfTy, calls: true)
-		startUses(c, node: defaultExpr, inField: true)
 		c.defaultNode = defaultExpr
 		c.defaultAt = fieldNameOffset(c, p: p, ms: ms, defaultExpr: defaultExpr, name: ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name)
 		c.defaultOwner = tid
 		c.defaultField = i
-		checkDefaultAs(c, p: p, ms: ms, defaultExpr: defaultExpr, ty: fieldTy, errs: errs)
+		checkDefaultAs(c, p: p, ms: ms, defaultExpr: defaultExpr, params: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tid).typeParams), of: DefaultOf.field, ty: fieldTy, errs: errs)
 		c.defaultNode = 0 as ast.NodeID
 	end 'each'
 end 'checkFieldDefaults'
@@ -127,11 +124,33 @@ function fieldDefault(p ast.Project, ms ast.ModuleState, tid ast.TypeID, field C
 	return CheckedCode.value("{ast.typeEntry(ms.types, reads: p.types, t: tid).name}.{ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(field).name}")
 end 'fieldDefault'
 
-// checkDefaultAs types the default of a field or a parameter as a value of the type ty, and keeps the calls it records.
-function checkDefaultAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, defaultExpr ast.NodeID, ty ast.TypeID, mutates errs diag.ErrorList)
+// DefaultOf is what a default stands for: a field of a record, or the parameter at place of the function fn.
+union DefaultOf
+	field
+	param(fn ast.FuncID, place Count)
+end 'DefaultOf'
+
+// checkDefaultAs types the default defaultExpr of what of names as a value of the type ty, and keeps the calls it records and
+// what it may wait for and send, as stored code that may name the type parameters params of its type or its function. A
+// parameter's default is also the value its function is passed where a call leaves the argument out, judged as an argument
+// written there is (notePassedValue).
+function checkDefaultAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, defaultExpr ast.NodeID, consumes params ast.TypeIDList, of DefaultOf, ty ast.TypeID, mutates errs diag.ErrorList)
+	let declaredBy = match of 'of'
+		field gives ast.noFunc
+		param(fn, _) gives fn
+	end 'of'
+	startUses(c, node: defaultExpr, inField: true)
+	startStoredWaits(c, code: ast.StoredCode.make(c.modID, node: defaultExpr, params: params.clone(), args: params, declaredBy: declaredBy))
 	let t = checkExpecting(c, p: p, ms: ms, e: defaultExpr, want: ty, errs: errs)
 	if t != ast.noType then _ = coerceExpected(c, p: p, ms: ms, node: defaultExpr, src: t, target: ty, errs: errs)
 	finishUses(c)
+	if passesFunction(c, p: p, ms: ms, value: defaultExpr) 'function'
+		match of 'passed'
+			field then break
+			param(fn, place) then notePassedValue(c, p: p, ms: ms, at: PassedAt.omitted(place), callee: fn, value: defaultExpr)
+		end 'passed'
+	end 'function'
+	_ = finishStoredWaits(c)
 end 'checkDefaultAs'
 
 // takePendingDefault reports the refusal of the default of field of owner at the record literal that leaves the field to it, the
@@ -169,8 +188,7 @@ function checkParamDefaults(mutates c Checker, p ast.Project, mutates ms ast.Mod
 			checkCallerLocationDefault(c, p: p, ms: ms, e: defaultExpr, location: location, paramTy: paramTy, errs: errs)
 			continue 'each'
 		end 'callerLocation'
-		startUses(c, node: defaultExpr, inField: true)
-		checkDefaultAs(c, p: p, ms: ms, defaultExpr: defaultExpr, ty: paramTy, errs: errs)
+		checkDefaultAs(c, p: p, ms: ms, defaultExpr: defaultExpr, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).generics), of: DefaultOf.param(fid, place: i), ty: paramTy, errs: errs)
 	end 'each'
 end 'checkParamDefaults'
 
@@ -217,26 +235,6 @@ function recordUse(mutates c Checker, call ast.NodeID)
 	noteCaller(c)
 	c.recorded.push(call)
 end 'recordUse'
-
-// recordFieldUses records the calls that the default of a field made, for a record literal that leaves the field to it.
-function recordFieldUses(mutates c Checker, defaultExpr ast.NodeID)
-	if not c.hasUses and c.constName != "" 'constant'
-		// A constant is built where it is read, so the default runs there, as the rest of the constant's literal does.
-		return
-	end 'constant'
-	if not c.hasUses then panic("a call is checked outside a function or a field default")
-	if c.dead then return
-	var defaultUsesSlot as Count
-	if c.typing.fieldUses.find(defaultExpr as Count, slot: defaultUsesSlot) 'foundDefaultUses'
-		let calls = c.typing.fieldUses.valueAt(defaultUsesSlot).clone()
-		recordAll(c, calls: calls)
-	end 'foundDefaultUses'
-end 'recordFieldUses'
-
-function recordAll(mutates c Checker, calls ast.NodeIDList)
-	noteCaller(c)
-	c.recorded.append(calls.clone())
-end 'recordAll'
 
 // noteCaller lists the function being checked among those whose bodies need an instance of a generic, the first time one
 // of its calls does.

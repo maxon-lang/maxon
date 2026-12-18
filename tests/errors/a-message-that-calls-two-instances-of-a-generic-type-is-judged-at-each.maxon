@@ -1,0 +1,71 @@
+typealias Amount = int(0 to 1000000)
+
+interface Pinger
+	function ping() returns Amount
+end 'Pinger'
+
+type Calm implements Pinger
+	var v as Amount
+
+	static function make() returns Self
+		return Self{v: 1}
+	end 'make'
+
+	function ping() returns Amount
+		return self.v
+	end 'ping'
+end 'Calm'
+
+type Asker implements Pinger
+	var h as Holder.handle
+
+	static function make(h Holder.handle) returns Self
+		return Self{h: h.clone()}
+	end 'make'
+
+	function ping() returns Amount
+		print("ping: awaiting my own service while it is held\n")
+		return try await self.h.peek() otherwise 0
+	end 'ping'
+end 'Asker'
+
+type Box uses T where T implements Pinger
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function go() returns Amount
+		return self.item.ping()
+	end 'go'
+end 'Box'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function peek() returns Amount
+		return self.n
+	end 'peek'
+
+	export function ask(mutates self) returns Amount
+		let a = Box.make(Calm.make())
+		let b = Box.make(Asker.make(self.handle))
+		self.n = try a.go() + b.go() otherwise 0
+		return self.n
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.ask() otherwise 0
+	print("main: {n}\n")
+	h.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 55:2

@@ -1,0 +1,59 @@
+// A message's parameter default runs at the send that leaves its argument out, on the sender, as the send's arguments
+// do: a message whose send runs a default that awaits a reply would hold its service while it waits.
+typealias Amount = int(0 to 1000000)
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		sleep(300)
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall() returns Amount
+	let peer = spawn Peer.create()
+	print("default: awaiting a reply of Peer\n")
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	return v
+end 'stall'
+
+service Target
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function take(mutates self, a Amount = stall())
+		self.n = a
+	end 'take'
+end 'Target'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function go(mutates self, t Target.handle)
+		try t.take() otherwise ignore
+	end 'go'
+end 'Holder'
+
+function main() returns ExitCode
+	let t = spawn Target.create()
+	let h = spawn Holder.create()
+	try h.go(t.handle) otherwise ignore
+	sleep(2000)
+	print("main: done\n")
+	h.shutdown()
+	t.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 43:2

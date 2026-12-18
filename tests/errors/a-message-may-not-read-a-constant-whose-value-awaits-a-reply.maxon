@@ -1,0 +1,55 @@
+// A constant is built where it is read, so its value runs in the reader's frame: a message that reads one whose value
+// calls what awaits a reply would hold its service while it waits.
+typealias Amount = int(0 to 1000000)
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		sleep(300)
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall() returns Amount
+	let peer = spawn Peer.create()
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	return v
+end 'stall'
+
+type Inner
+	var got = stall() as Amount
+	var x as Amount
+
+	static function make(x Amount) returns Self
+		return Self{x: x}
+	end 'make'
+end 'Inner'
+
+let seed = Inner.make(1)
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function ask(mutates self) returns Amount
+		self.n = seed.got
+		return self.n
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.ask() otherwise 0
+	print("main: {n}\n")
+	h.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 41:2

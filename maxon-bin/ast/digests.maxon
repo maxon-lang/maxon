@@ -34,14 +34,23 @@ function addTypeLinkName(mutates h table.Hasher, p Project, ms ModuleState, t Ty
 	h.addText(typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t))
 end 'addTypeLinkName'
 
-typealias FuncsByName = table.StringMap with FuncID
+// addStoredLinkName is how a digest names the expression of stored code of the module (LinkNames.storedName).
+function addStoredLinkName(mutates h table.Hasher, p Project, ms ModuleState, mutates names LinkNames, node NodeID)
+	h.addText(names.storedName(p, ms: ms, node: node))
+end 'addStoredLinkName'
 
-// LinkNames are the link names of the functions a digest named, each made once.
+typealias PlacesByName = table.StringMap with Count
+
+typealias NamePlaces = Array with Count
+
+// LinkNames are the link names of the functions a digest named, each made once, and the names of the module's stored code.
 type LinkNames
 	var made as table.IntMap with String
+	var stored as table.IntMap with String
+	var storedNamed as bool
 
 	static function new() returns LinkNames
-		return LinkNames{made: table.IntMap.new()}
+		return LinkNames{made: table.IntMap.new(), stored: table.IntMap.new(), storedNamed: false}
 	end 'new'
 
 	function of(mutates self, p Project, ms ModuleState, fid FuncID) returns String
@@ -51,27 +60,98 @@ type LinkNames
 
 	// inLinkOrder is fids in the byte order of their link names, which no two of them share.
 	function inLinkOrder(mutates self, p Project, ms ModuleState, fids FuncIDList) returns FuncIDList
-		var byName = FuncsByName.new()
-		var sorted = StringList.create(0)
+		var names = StringList.create(0)
 		for fid in fids 'named'
-			let name = self.of(p, ms: ms, fid: fid)
-			match byName.copied(name) 'held'
-				some(other) then panic("functions {other as Count} and {fid as Count} share the link name {name}, by which a digest names each")
-				none then byName.insert(name.clone(), value: fid)
-			end 'held'
-			sorted.push(name)
+			names.push(self.of(p, ms: ms, fid: fid))
 		end 'named'
-		sorted.sort()
 		var ordered = FuncIDList.create(0)
-		for name in sorted 'ordered'
-			match byName.copied(name) 'found'
-				some(fid) then ordered.push(fid)
-				none then panic("a sorted link name that no function has")
-			end 'found'
+		for at in nameOrder(names, what: "functions") 'ordered'
+			ordered.push(try fids.get(at) otherwise panic("a place past the functions named"))
 		end 'ordered'
 		return ordered
 	end 'inLinkOrder'
+
+	// storedName is the name of the expression node of stored code of the module of ms: the declaration that holds it, by its
+	// place among the module's declarations, and the place of the expression in it, which an edit of a body moves no more than
+	// it moves a link name.
+	function storedName(mutates self, p Project, ms ModuleState, node NodeID) returns String
+		if not self.storedNamed 'name'
+			nameStoredCode(p, module: ms.module, out: self.stored)
+			self.storedNamed = true
+		end 'name'
+		return self.stored.expect(node as Count, what: "the name of stored code").clone()
+	end 'storedName'
+
+	// inStoredOrder is nodes, expressions of stored code of the module of ms, in the byte order of their names (storedName).
+	function inStoredOrder(mutates self, p Project, ms ModuleState, nodes NodeIDList) returns NodeIDList
+		var names = StringList.create(0)
+		for node in nodes 'named'
+			names.push(self.storedName(p, ms: ms, node: node))
+		end 'named'
+		var ordered = NodeIDList.create(0)
+		for at in nameOrder(names, what: "stored code at nodes") 'ordered'
+			ordered.push(try nodes.get(at) otherwise panic("a place past the nodes named"))
+		end 'ordered'
+		return ordered
+	end 'inStoredOrder'
 end 'LinkNames'
+
+// nameOrder is the places of names in the byte order of the names, which no two of them share: what says what they name.
+function nameOrder(names StringList, what String) returns NamePlaces
+	var byName = PlacesByName.new()
+	for (at, name) in names.enumerated() 'named'
+		match byName.copied(name) 'held'
+			some(other) then panic("{what} {other} and {at} share the name {name}, by which a digest names each")
+			none then byName.insert(name.clone(), value: at as Count)
+		end 'held'
+	end 'named'
+	var sorted = names.clone()
+	sorted.sort()
+	var ordered = NamePlaces.create(0)
+	for name in sorted 'ordered'
+		match byName.copied(name) 'found'
+			some(at) then ordered.push(at)
+			none then panic("a sorted name that no place has")
+		end 'found'
+	end 'ordered'
+	return ordered
+end 'nameOrder'
+
+// nameStoredCode names into out, by its node, each expression of stored code of the module (StoredCode): the default of a
+// parameter of a function or a method, the default of a field, and the value of a constant.
+function nameStoredCode(p Project, module diag.ModuleID, mutates out table.IntMap with String)
+	for (i, decl) in p.moduleAt(modIndex(module)).decls.enumerated() 'decls'
+		match decl 'decl'
+			funcDecl(f) then nameParamDefaults(f, prefix: "{i}", out: out)
+			typeDecl(td) then nameRecordDefaults(td, prefix: "{i}", out: out)
+			unionDecl(ud) then nameMethodDefaults(ud.methods, prefix: "{i}", out: out)
+			enumDecl(ed) then nameMethodDefaults(ed.methods, prefix: "{i}", out: out)
+			extensionDecl(xd) then nameMethodDefaults(xd.methods, prefix: "{i}", out: out)
+			constDecl(cd) then out.insert(cd.value as Count, value: "{i}")
+			aliasDecl(_) then continue 'decls'
+			interfaceDecl(_) then continue 'decls'
+		end 'decl'
+	end 'decls'
+end 'nameStoredCode'
+
+function nameRecordDefaults(td TypeDecl, prefix String, mutates out table.IntMap with String)
+	for field in td.fields 'fields'
+		if field.defaultRef != 0 then out.insert(field.defaultRef as Count, value: "{prefix}.{field.name}")
+	end 'fields'
+	nameMethodDefaults(td.methods, prefix: prefix, out: out)
+end 'nameRecordDefaults'
+
+function nameMethodDefaults(methods FuncDeclList, prefix String, mutates out table.IntMap with String)
+	for (k, method) in methods.enumerated() 'methods'
+		nameParamDefaults(method, prefix: "{prefix}.{k}", out: out)
+	end 'methods'
+end 'nameMethodDefaults'
+
+function nameParamDefaults(f FuncDecl, prefix String, mutates out table.IntMap with String)
+	for (j, param) in f.params.enumerated() 'params'
+		if param.defaultRef != 0 then out.insert(param.defaultRef as Count, value: "{prefix}({j})")
+	end 'params'
+end 'nameParamDefaults'
 
 // heldFuncs are the keys of a map keyed by function, which a generated digest of the map orders by link name.
 function heldFuncs(map table.IntMap with V) uses V returns FuncIDList
@@ -81,3 +161,12 @@ function heldFuncs(map table.IntMap with V) uses V returns FuncIDList
 	end 'slots'
 	return held
 end 'heldFuncs'
+
+// heldNodes are the keys of a map keyed by the expression of stored code, which a generated digest of the map orders by name.
+function heldNodes(map table.IntMap with V) uses V returns NodeIDList
+	var held = NodeIDList.create(0)
+	for i in 0 upto map.capacity() 'slots'
+		if table.mapSlotOccupied(map.stateAt(i)) then held.push(try map.keyAt(i) as NodeID otherwise panic("a map keyed by node holds a key past a node's bits"))
+	end 'slots'
+	return held
+end 'heldNodes'

@@ -1,0 +1,38 @@
+// The walk from a message of a generic service stops silently at a call whose type argument nests too deep, since the
+// message runs only as an instance: a spawn of one makes the instance finder build it, and the finder refuses the call there.
+typealias Amount = int(0 to 1000000)
+
+type Box uses T
+	var v as T
+
+	static function make(consumes v T) returns Self
+		return Self{v: v}
+	end 'make'
+end 'Box'
+
+function grow(consumes v T, n Amount) uses T returns Amount where T implements Droppable
+	if n == 0 then return 0
+	return grow(Box.make(v), n: (n - 1) as Amount)
+end 'grow'
+
+service Holder uses T
+	var seed as T
+
+	static function create(consumes seed T) returns Self
+		return Self{seed: seed}
+	end 'create'
+
+	export function ask(mutates self, k Amount) returns Amount
+		return grow(k, n: 2)
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let holder = spawn Holder.create(1 as Amount)
+	let n = try await holder.ask(2 as Amount) otherwise 0
+	print("{n}\n")
+	holder.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3906 at 15:13

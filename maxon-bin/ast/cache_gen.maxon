@@ -751,6 +751,10 @@ function storeCallFacts(mutates w table.CacheWriter, v CallFacts)
 	storeIntMapOfArrayOfCount(w, v: v.paramCalls)
 	storeIntMapOfBool(w, v: v.unseen)
 	storeIntMapOfFuncID(w, v: v.unpoliced)
+	storeIntMapOfWaiting(w, v: v.storedWaiting)
+	storeIntMapOfArrayOfBoundCall(w, v: v.storedBoundCalls)
+	storeIntMapOfBool(w, v: v.storedUnseen)
+	storeIntMapOfFuncID(w, v: v.storedUnpoliced)
 end 'storeCallFacts'
 
 extension CallFacts
@@ -761,7 +765,11 @@ extension CallFacts
 		let theParamCalls = loadIntMapOfArrayOfCount(r)
 		let theUnseen = loadIntMapOfBool(r)
 		let theUnpoliced = loadIntMapOfFuncID(r)
-		return CallFacts{lendsPlace: theLendsPlace, waiting: theWaiting, boundCalls: theBoundCalls, paramCalls: theParamCalls, unseen: theUnseen, unpoliced: theUnpoliced}
+		let theStoredWaiting = loadIntMapOfWaiting(r)
+		let theStoredBoundCalls = loadIntMapOfArrayOfBoundCall(r)
+		let theStoredUnseen = loadIntMapOfBool(r)
+		let theStoredUnpoliced = loadIntMapOfFuncID(r)
+		return CallFacts{lendsPlace: theLendsPlace, waiting: theWaiting, boundCalls: theBoundCalls, paramCalls: theParamCalls, unseen: theUnseen, unpoliced: theUnpoliced, storedWaiting: theStoredWaiting, storedBoundCalls: theStoredBoundCalls, storedUnseen: theStoredUnseen, storedUnpoliced: theStoredUnpoliced}
 	end 'cacheLoad'
 end 'CallFacts'
 
@@ -900,6 +908,7 @@ function storeConstValue(mutates w table.CacheWriter, v ConstValue)
 	storeI128(w, v: v.high)
 	w.word64(v.instanceOf as Word64)
 	w.word8(v.form.ordinal as Word64)
+	w.flag(v.runsCode)
 end 'storeConstValue'
 
 extension ConstValue
@@ -915,7 +924,8 @@ extension ConstValue
 		let theHigh = I128.cacheLoad(r)
 		let theInstanceOf = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theForm = try ConstForm.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ConstForm is out of its range")
-		return ConstValue{ty: theTy, hasValue: theHasValue, isBool: theIsBool, boolVal: theBoolVal, isStr: theIsStr, strVal: theStrVal, intVal: theIntVal, low: theLow, high: theHigh, instanceOf: theInstanceOf, form: theForm}
+		let theRunsCode = r.flag()
+		return ConstValue{ty: theTy, hasValue: theHasValue, isBool: theIsBool, boolVal: theBoolVal, isStr: theIsStr, strVal: theStrVal, intVal: theIntVal, low: theLow, high: theHigh, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode}
 	end 'cacheLoad'
 end 'ConstValue'
 
@@ -3357,6 +3367,10 @@ function digestCallFacts(mutates h table.Hasher, mutates names LinkNames, p Proj
 	digestIntMapByFuncIDOfArrayOfCount(h, names: names, p: p, ms: ms, v: v.paramCalls)
 	digestIntMapByFuncIDOfBool(h, names: names, p: p, ms: ms, v: v.unseen)
 	digestIntMapByFuncIDOfFuncID(h, names: names, p: p, ms: ms, v: v.unpoliced)
+	digestIntMapByNodeIDOfWaiting(h, names: names, p: p, ms: ms, v: v.storedWaiting)
+	digestIntMapByNodeIDOfArrayOfBoundCall(h, names: names, p: p, ms: ms, v: v.storedBoundCalls)
+	digestIntMapByNodeIDOfBool(h, names: names, p: p, ms: ms, v: v.storedUnseen)
+	digestIntMapByNodeIDOfFuncID(h, names: names, p: p, ms: ms, v: v.storedUnpoliced)
 end 'digestCallFacts'
 
 function digestFuncFacts(mutates h table.Hasher, v FuncFacts)
@@ -3408,6 +3422,38 @@ function digestIntMapByFuncIDOfWaiting(mutates h table.Hasher, mutates names Lin
 		h.addCount(v.expect(key as Count, what: "a key the map holds").ordinal)
 	end 'keys'
 end 'digestIntMapByFuncIDOfWaiting'
+
+function digestIntMapByNodeIDOfArrayOfBoundCall(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with (Array with BoundCall))
+	h.addCount(v.count())
+	for key in names.inStoredOrder(p, ms: ms, nodes: heldNodes(v)) 'keys'
+		addStoredLinkName(h, p: p, ms: ms, names: names, node: key)
+		digestArrayOfBoundCall(h, names: names, p: p, ms: ms, v: v.expect(key as Count, what: "a key the map holds"))
+	end 'keys'
+end 'digestIntMapByNodeIDOfArrayOfBoundCall'
+
+function digestIntMapByNodeIDOfBool(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with bool)
+	h.addCount(v.count())
+	for key in names.inStoredOrder(p, ms: ms, nodes: heldNodes(v)) 'keys'
+		addStoredLinkName(h, p: p, ms: ms, names: names, node: key)
+		h.addBool(v.expect(key as Count, what: "a key the map holds"))
+	end 'keys'
+end 'digestIntMapByNodeIDOfBool'
+
+function digestIntMapByNodeIDOfFuncID(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with FuncID)
+	h.addCount(v.count())
+	for key in names.inStoredOrder(p, ms: ms, nodes: heldNodes(v)) 'keys'
+		addStoredLinkName(h, p: p, ms: ms, names: names, node: key)
+		addFuncLinkName(h, p: p, ms: ms, names: names, fid: v.expect(key as Count, what: "a key the map holds"))
+	end 'keys'
+end 'digestIntMapByNodeIDOfFuncID'
+
+function digestIntMapByNodeIDOfWaiting(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with Waiting)
+	h.addCount(v.count())
+	for key in names.inStoredOrder(p, ms: ms, nodes: heldNodes(v)) 'keys'
+		addStoredLinkName(h, p: p, ms: ms, names: names, node: key)
+		h.addCount(v.expect(key as Count, what: "a key the map holds").ordinal)
+	end 'keys'
+end 'digestIntMapByNodeIDOfWaiting'
 
 export function digestModuleTier(mutates h table.Hasher, v ModuleTier)
 	h.addBool(v.isRuntime)

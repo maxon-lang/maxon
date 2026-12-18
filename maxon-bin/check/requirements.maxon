@@ -34,7 +34,7 @@ end 'noteRequirementMet'
 
 // verifyRequirements refuses each method that meets a requirement of an interface that requires service and is not one a
 // message may call, once however many conformances name it.
-function verifyRequirements(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+function verifyRequirements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	let pending = c.pendingRequirements.clone()
 	var checked = BoolIntMap.new()
 	var sent = BoolIntMap.new()
@@ -48,7 +48,7 @@ end 'verifyRequirements'
 
 // verifyRequirement refuses the method of a requirement for each rule it breaks: at the method where the module declares it,
 // at the conformance where another module does, and a send that names no policy at the send.
-function verifyRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState, requirement PendingRequirement, method ast.FuncID, mutates sent BoolIntMap, mutates errs diag.ErrorList)
+function verifyRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, requirement PendingRequirement, method ast.FuncID, mutates sent BoolIntMap, mutates errs diag.ErrorList)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
 	let own = entry.module == c.modID
 	let site = ms.tree().startOf(entry.nodeID) if own else offsetOf(c, p: p, ms: ms, node: requirement.site)
@@ -60,8 +60,7 @@ function verifyRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState,
 		return
 	end 'intrinsic'
 	c.partyWhy = PartyWhy.none()
-	var visited = BoolIntMap.new()
-	if mayWaitOnParty(c, p: p, ms: ms, f: method, visited: visited) 'party'
+	if mayWaitOnParty(c, p: p, ms: ms, f: method) 'party'
 		let why = c.partyWhy.clone()
 		if why.cause == PartyCause.callUnseen 'unseen'
 			checkFail(c.modID, off: site, code: diag.errHolderMayWait, msg: "{held}, but it calls what the check cannot see{inFunction(p, ms: ms, method: method, at: why.at)}: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; call a function by name, or through an interface that requires service", errs: errs)
@@ -70,10 +69,7 @@ function verifyRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState,
 		end 'waits'
 	end 'party'
 	if own 'sends'
-		var unpoliced = UnpolicedSends.create(0)
-		var seen = BoolIntMap.new()
-		unpolicedSendsOf(c, p: p, ms: ms, f: method, visited: seen, found: unpoliced)
-		for send in unpoliced 'unpoliced'
+		for send in walkSends(c, p: p, ms: ms, functions: ast.FuncIDList from [method], stored: ast.StoredCodeList.create(0), from: heldRootWalk(p, ms: ms, f: method)) 'unpoliced'
 			if sent.has(send.node as Count) then continue 'unpoliced'
 			sent.insert(send.node as Count, value: true)
 			checkFail(c.modID, off: ms.tree().reportStartOf(send.node), code: diag.errPolicyFedFromOutside, msg: "{held} from a source that cannot be slowed, and {sendWithoutPolicyText(p, ms: ms, kind: send.kind, via: send.via)}", errs: errs)
@@ -100,7 +96,7 @@ function partyWaitText(p ast.Project, ms ast.ModuleState, method ast.FuncID, why
 	if why.cause == PartyCause.otherModule and why.at == method 'published'
 		return "its module published that it may wait on another party or call what the check cannot see"
 	end 'published'
-	if why.cause == PartyCause.otherModule 'module'
+	if why.cause == PartyCause.otherModule and why.at != ast.noFunc 'module'
 		return "it calls '{funcTitle(p, ms: ms, f: why.at)}', which may wait on another party or call what the check cannot see"
 	end 'module'
 	return "it calls what may wait on another party"

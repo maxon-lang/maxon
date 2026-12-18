@@ -37,6 +37,8 @@ function checkSpawn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		movesEveryArgument(info)
 		info.body = serviceBody(c, p: p, ms: ms, node: e)
 		c.typing.calls.insert(call as Count, value: info)
+		// The factory runs on the service, but the defaults of the arguments the spawn leaves out run here, as its arguments do.
+		noteStoredReads(c, p: p, ms: ms, site: call)
 	end 'onService'
 	return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.serviceOwnerOrigin, arg: result, errs: errs)
 end 'checkSpawn'
@@ -707,21 +709,33 @@ end 'requireUnreservedNames'
 // be dropped as a let, at the parameter: what is sent to a service, and what its factory is given, moves into it, and it ends
 // the value, which a let that only lends it could not let it do. The fix writes consumes before the parameter.
 function requireLinearsConsumed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
-	for decl in td.methods 'methods'
-		match consumes ast.nodeFunc(p, ms: ms, module: c.modID, node: decl.id) 'declared'
-			some(fid) then requireLinearsConsumedOf(c, p: p, ms: ms, decl: decl, fid: fid, state: state, errs: errs)
-			none then break
-		end 'declared'
-	end 'methods'
+	let roots = ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state)
+	for held in roots 'roots'
+		var isFactory as bool
+		match held.root 'root'
+			message then isFactory = false
+			factory then isFactory = true
+			finish then continue 'roots'
+			notRoot then panic("check: ast.heldMethodsOf gave a function that is no root")
+		end 'root'
+		let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.fn).nodeID
+		requireLinearsConsumedOf(c, p: p, ms: ms, decl: declOfMethod(td, node: node), fid: held.fn, isFactory: isFactory, errs: errs)
+	end 'roots'
 end 'requireLinearsConsumed'
 
-// requireLinearsConsumedOf is requireLinearsConsumed for the function fid, declared as decl, where it is a message or a factory.
-function requireLinearsConsumedOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, decl ast.FuncDecl, fid ast.FuncID, state ast.TypeID, mutates errs diag.ErrorList)
+// declOfMethod is the declaration in td of the function whose node is node.
+function declOfMethod(td ast.TypeDecl, node ast.NodeID) returns borrowed ast.FuncDecl
+	for i in 0 upto td.methods.count() 'methods'
+		if td.methodAt(i).id == node then return td.methodAt(i)
+	end 'methods'
+	panic("check: a method of a service is not declared in it")
+end 'declOfMethod'
+
+// requireLinearsConsumedOf is requireLinearsConsumed for the message or factory fid, declared as decl.
+function requireLinearsConsumedOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, decl ast.FuncDecl, fid ast.FuncID, isFactory bool, mutates errs diag.ErrorList)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).clone()
-	let factory = isServiceFactory(p, ms: ms, f: fid)
-	if not isMessage(p, ms: ms, method: fid) and not factory then return
-	let what = "the factory '{entry.name}'" if factory else "the message '{entry.name}'"
-	let moves = "a factory's arguments" if factory else "a message's arguments"
+	let what = "the factory '{entry.name}'" if isFactory else "the message '{entry.name}'"
+	let moves = "a factory's arguments" if isFactory else "a message's arguments"
 	if decl.params.count() > entry.params.count() 'refused'
 		refusedBefore(c, what: "check: the declaration of '{entry.name}' has a parameter its entry lacks")
 		return
@@ -744,16 +758,22 @@ end 'requireLinearsConsumedOf'
 // ends its value, where an ordinary end, shutdown() or self.stop(), runs them all.
 function requireNoStopNowOfLinears(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
 	if not ast.stopsNow(p, tt: ms.types, reads: p.types, nt: state) then return
-	let orig = ast.originOf(ms.types, reads: p.types, t: state)
-	for method in ast.typeEntry(ms.types, reads: p.types, t: orig).methods.clone() 'methods'
-		if not isMessage(p, ms: ms, method: method.func) then continue 'methods'
-		let linear = linearParam(c, p: p, ms: ms, f: method.func)
+	let roots = ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state)
+	for held in roots 'roots'
+		var linear as Option with ast.ParamSpec
+		match held.root 'root'
+			message then linear = linearParam(c, p: p, ms: ms, f: held.fn)
+			factory or
+			finish then continue 'roots'
+			notRoot then panic("check: ast.heldMethodsOf gave a function that is no root")
+		end 'root'
 		if linear.isSome() 'linear'
 			let stateName = nameOfType(p, ms: ms, t: state)
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errLinearStopsNow, msg: "'{stateName}' implements StopsNow, so stopNow() drops the messages queued on it unhandled, and its message '{method.name}' takes {linearText(p, ms: ms, param: linear.unwrap())}, which cannot be dropped: a message that never runs never ends it. An ordinary end, shutdown() or self.stop(), runs every message queued, so end the service with one of them, and remove 'implements StopsNow'", errs: errs)
+			let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.fn).name.clone()
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errLinearStopsNow, msg: "'{stateName}' implements StopsNow, so stopNow() drops the messages queued on it unhandled, and its message '{name}' takes {linearText(p, ms: ms, param: linear.unwrap())}, which cannot be dropped: a message that never runs never ends it. An ordinary end, shutdown() or self.stop(), runs every message queued, so end the service with one of them, and remove 'implements StopsNow'", errs: errs)
 			return
 		end 'linear'
-	end 'methods'
+	end 'roots'
 end 'requireNoStopNowOfLinears'
 
 // requireServiceState refuses a service whose state holds a promise (E3216), or cannot be dropped and does not implement Ends
@@ -767,14 +787,16 @@ end 'requireServiceState'
 
 // requireMessages checks each message of the service state, at its own declaration.
 function requireMessages(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, mutates errs diag.ErrorList)
-	let orig = ast.originOf(ms.types, reads: p.types, t: state)
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).methods.count() 'methods'
-		let method = ast.typeEntry(ms.types, reads: p.types, t: orig).methodAt(i).func
-		if isMessage(p, ms: ms, method: method) 'message'
-			let site = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).nodeID
-			requireMessage(c, p: p, ms: ms, e: site, method: method, errs: errs)
-		end 'message'
-	end 'methods'
+	let roots = ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state)
+	for held in roots 'roots'
+		let site = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.fn).nodeID
+		match held.root 'root'
+			message then requireMessage(c, p: p, ms: ms, e: site, method: held.fn, errs: errs)
+			factory or
+			finish then continue 'roots'
+			notRoot then panic("check: ast.heldMethodsOf gave a function that is no root")
+		end 'root'
+	end 'roots'
 end 'requireMessages'
 
 // requireEnds refuses a service whose state holds a value that cannot be dropped, an open file or a socket, where its type
@@ -960,25 +982,20 @@ end 'verifyHolders'
 // verifyHoldersOf is E3221 for the messages, the factories and the finish of the service state, each at its own
 // declaration: a finish runs on the service as its last behaviour.
 function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, mutates errs diag.ErrorList)
-	let orig = ast.originOf(ms.types, reads: p.types, t: state)
-	var finish = ast.noFunc
-	match ast.endingOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: state) 'ending'
-		finished(f) then finish = f
-		dropped then break
-		lacksFinish then break
-	end 'ending'
-	for j in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).methods.count() 'methods'
-		let method = ast.typeEntry(ms.types, reads: p.types, t: orig).methodAt(j).func
+	let roots = ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state)
+	for root in roots 'methods'
+		let method = root.fn
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
-		let factory = isServiceFactory(p, ms: ms, f: method)
-		if not isMessage(p, ms: ms, method: method) and not factory and method != finish then continue 'methods'
-		var visited = BoolIntMap.new()
+		let kind = match root.root 'root'
+			message gives "message"
+			factory gives "factory"
+			finish gives "finish"
+			notRoot gives panic("check: ast.heldMethodsOf gave a function that is no root")
+		end 'root'
 		c.partyWhy = PartyWhy.none()
-		if not mayWaitOnParty(c, p: p, ms: ms, f: method, visited: visited) or c.crossingsRefused.has(method as Count) 'never'
+		if not mayWaitOnParty(c, p: p, ms: ms, f: method) or c.crossingsRefused.has(method as Count) 'never'
 			continue 'methods'
 		end 'never'
-		var kind = "factory" if factory and not isMessage(p, ms: ms, method: method) else "message"
-		if method == finish then kind = "finish"
 		let held = "the {kind} '{entry.name}' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service"
 		let via = c.partyWhy.via
 		if c.partyWhy.cause == PartyCause.callUnseen and via != ast.noType 'interface'

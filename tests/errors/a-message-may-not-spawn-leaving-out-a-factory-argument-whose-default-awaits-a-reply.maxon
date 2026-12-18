@@ -1,0 +1,58 @@
+// A factory's parameter default runs at the spawn that leaves its argument out, on the spawner, as the spawn's arguments
+// do, though the factory runs on the service: a message that runs one that awaits a reply would hold its service.
+typealias Amount = int(0 to 1000000)
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		sleep(300)
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall() returns Amount
+	let peer = spawn Peer.create()
+	print("default: awaiting a reply of Peer\n")
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	return v
+end 'stall'
+
+service Target
+	var n as Amount
+
+	static function create(a Amount = stall()) returns Self
+		return Self{n: a}
+	end 'create'
+
+	export function get() returns Amount
+		return self.n
+	end 'get'
+end 'Target'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function go(mutates self)
+		let t = spawn Target.create()
+		t.shutdown()
+	end 'go'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	try h.go() otherwise ignore
+	sleep(2000)
+	print("main: done\n")
+	h.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 43:2

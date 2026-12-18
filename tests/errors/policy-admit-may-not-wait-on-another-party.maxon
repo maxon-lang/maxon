@@ -1,0 +1,65 @@
+// A policy's `admit` runs in the frame of the sender of a message while the receiving service is behind, so it is held as a
+// message is: it may not await a reply of the sending service (E3210), here through the function it calls.
+export typealias Amount = int(0 to 1000000)
+
+function stallOn(h Sender.handle) returns Admission
+	let n = try await h.report() otherwise 0
+	print("admit: got {n}\n")
+	return Admission.queue
+end 'stallOn'
+
+type Stall implements OverloadPolicy with Sink.Message
+	static function admit(arrival Arrival, message Sink.Message) returns Admission
+		return match message 'm'
+			take(n, back) gives stallOn(back)
+		end 'm'
+	end 'admit'
+end 'Stall'
+
+service Sink
+	var handled as Amount
+
+	static function create() returns Self
+		return Self{handled: 0}
+	end 'create'
+
+	@policy Stall
+	export function take(mutates self, n Amount, back Sender.handle)
+		self.handled = try self.handled + 1 otherwise 0
+	end 'take'
+end 'Sink'
+
+service Sender
+	var sent as Amount
+
+	static function create() returns Self
+		return Self{sent: 0}
+	end 'create'
+
+	export function flood(mutates self, sink Sink.handle)
+		for i in 1 to 1000 'send'
+			try sink.take(i, back: self.handle) otherwise ignore
+			self.sent = try self.sent + 1 otherwise 0
+		end 'send'
+	end 'flood'
+
+	@policy Keep
+	export function report() returns Amount
+		return self.sent
+	end 'report'
+end 'Sender'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let sender = spawn Sender.create()
+	try sender.flood(sink.handle) otherwise ignore
+	let n = try await sender.report() otherwise 0
+	print("sent: {n}\n")
+	sender.handle.shutdown()
+	sender.wait()
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'
+
+// expect-error: E3210 at 12:2

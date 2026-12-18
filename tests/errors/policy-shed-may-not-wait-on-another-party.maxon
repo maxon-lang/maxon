@@ -1,0 +1,65 @@
+// A policy's `shed` runs at the start of a message of its service, which holds the service, so the policy's `shed` is held
+// as a message is: it may not await a reply, here through the function it calls (E3210).
+export typealias Amount = int(0 to 1000000)
+
+function stallOn(h Sampler.handle)
+	let n = try await h.report() otherwise 0
+	print("shed: got {n}\n")
+end 'stallOn'
+
+type Stall implements SheddingPolicy with Sampler.Message
+	var me as Option with Sampler.handle
+
+	static function create() returns Self
+		return Self{me: Option.none}
+	end 'create'
+
+	static function admit(arrival Arrival, message Sampler.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Sampler.Message)
+		match self.me 'me'
+			some(h) then stallOn(h)
+			none then return
+		end 'me'
+	end 'shed'
+end 'Stall'
+
+service Sampler
+	var sampler as Stall
+	var handled as Amount
+
+	static function create(consumes sampler Stall) returns Self
+		return Self{sampler: sampler, handled: 0}
+	end 'create'
+
+	export function arm(mutates self)
+		self.sampler.me = Option.some(self.handle)
+	end 'arm'
+
+	@policy self.sampler
+	export function sample(mutates self, n Amount)
+		self.handled = try self.handled + 1 otherwise 0
+	end 'sample'
+
+	@policy Keep
+	export function report() returns Amount
+		return self.handled
+	end 'report'
+end 'Sampler'
+
+function main() returns ExitCode
+	let s = spawn Sampler.create(Stall.create())
+	try s.arm() otherwise ignore
+	for i in 1 to 1000 'send'
+		try s.sample(i) otherwise ignore
+	end 'send'
+	let n = try await s.report() otherwise 0
+	print("handled: {n}\n")
+	s.handle.shutdown()
+	s.wait()
+	return 0
+end 'main'
+
+// expect-error: E3210 at 21:2

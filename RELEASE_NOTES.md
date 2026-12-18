@@ -585,6 +585,38 @@ release's version as its heading when the release is cut.
   Fix: send the request with the service's handle and handle the reply in another message, or make the wait from `main`,
   a test body or a coroutine, which hold no service; or take the wait out of the method the loop, the interpolation or the
   comparison calls.
+- A generic function, or a method of a generic type, is judged at each set of type arguments a call gives it, each
+  instance apart, where 0.6.0 judged it once, at the first instance the check met, and took that verdict for every other.
+  A message, a finish or a `spawn` factory that calls `relay(Quiet.make())` and then `relay(Loud.make(...))`, where
+  `Loud`'s method that `relay` calls through its bound waits on another party, is E3221 at the message; and the handler of
+  a posted kind that reaches that way a send of a kind that names no policy is E3957 at the send.
+  Fix: take the reply in another message, or name a policy on the kind the type argument's method sends (`@policy Keep`
+  among them); or leave the wait or the send out of that method.
+- Stored code runs at its reader: the default of a parameter that a call, a send or a `spawn` leaves out, the default of a
+  field that a record literal leaves out, and the value of a constant, which is built where it is read, wait and send in the
+  frame of the code that reads them, in its module or another. A message, a finish or a `spawn` factory that runs such a
+  default or reads such a constant whose code awaits a reply is E3221 at the message, and the handler of a posted kind that
+  reaches that way a send of a kind that names no policy is E3957 at the send. 0.6.0 judged the default and the constant
+  where they were declared, which is no message, so it compiled these, and the message held its service while it waited.
+  Fix: pass the argument, or write the field, where the message calls, sends or builds; read the constant outside the
+  message; or take the wait or the send out of the default or the value.
+- A function value passed to a call through a bound of a type parameter (`x.apply(stall)` in a generic whose `T` implements
+  `Applier`) is judged as one passed to any call: a function named there is one the caller calls, and a value of a field, a
+  variable or a parameter is given to the type argument's method, which may call it. A message, a finish or a `spawn` factory
+  that passes, that way, a function that awaits a reply, or a field's function value to a method that calls it, is E3221, and
+  the handler of a posted kind that passes a function that sends a kind that names no policy is E3957 at the send. 0.6.0 never
+  judged the values a call through a bound passes, so it compiled these, and the message held its service while it waited.
+  Fix: take the wait or the send out of the function passed, or call it outside the message; pass a closure that does the
+  message's own work, or a value the method does not call.
+- A parameter's default that is a function value is the argument a call that leaves it out passes, judged as one written
+  there: a function named as the default (`f Step = stall`) is one the caller calls, a closure is code of the caller, and any
+  other value (a call's result, a constant) is one the check cannot see, which the function may call. A message, a finish or
+  a `spawn` factory that leaves out such an argument whose function awaits a reply, or whose unseen value the function
+  calls, is E3221 at the message, as is a policy's `admit` or `shed` that does (E3210); and the handler of a posted kind that
+  leaves out one whose function sends a kind that names no policy is E3957 at the send. 0.6.0 judged only the code the
+  default runs, not the function it gives, so it compiled these, and the message held its service while it waited.
+  Fix: pass the argument where the message calls, naming a function that does not wait or send; or take the wait or the
+  send out of the function the default names.
 - `awaitAny` of an array that holds no promise to wait for, one that is empty or whose every slot a take has emptied,
   panics at once. Under 0.6.0 it parked for good, ending only in the scheduler's deadlock (exit 2), which a service or a
   pending timer hid, so the program hung.
@@ -625,6 +657,16 @@ release's version as its heading when the release is cut.
   and an extension's `SheddingPolicy` never shed.
   Fix: declare the message, the factory, the `finish`, the `admit` or the `shed` in the type itself (for an extension of an
   interface, in each type that implements it), and write its `implements` there.
+- `OverloadPolicy` and `SheddingPolicy` (and so `CoalescingPolicy`) require `service`, so a policy's `admit` and `shed` are
+  held as a message of a service is: one that awaits a reply, keeps a reply, or calls a function that may wait on another
+  party is `E3210` at the hook, where 0.6.0 accepted it and the hook stalled the sender (`admit`) or the receiver (`shed`)
+  on another party's reply; one that calls what the check cannot see is `E3221`, and one that sends a kind that
+  names no policy is `E3957`. `PerClientFair` takes a key that implements the new `ClientKey` interface (`clientOf(message
+  Message) returns Count`, which requires `service`), a second type parameter `PerClientFair with (Api.Message, ByClient)`, in
+  place of a function, and `PerClientFair.Key` is gone: a function value is a call the check cannot see.
+  Fix: take the wait out of the hook, answer from the message and the arrival alone, and put the reply in another message;
+  declare a type that implements `ClientKey with Api.Message` whose `clientOf` has the body of the key function, write
+  `var fair as PerClientFair with (Api.Message, ByClient)` and `PerClientFair.create(ByClient.make())`.
 
 ### Fixed
 

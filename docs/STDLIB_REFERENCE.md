@@ -7901,9 +7901,10 @@ to a service that keeps up costs what it does without one. In each policy type `
 
 | Type | Kind | Description |
 |------|------|-------------|
-| `OverloadPolicy` | interface | What a policy implements: `admit` is lent the message that arrives, which its sender still owns, and may read it but never keep it. |
+| `OverloadPolicy` | interface, requires `service` | What a policy implements: `admit` is lent the message that arrives, which its sender still owns, and may read it but never keep it. |
 | `CoalescingPolicy` | interface, extends `OverloadPolicy` | A policy that may answer `Admission.replacePending`: its message kind has a word of the service's own, which holds the one message of the kind that was sent while the service was behind and has not run. It has no requirements of its own. |
-| `SheddingPolicy` | interface, extends `OverloadPolicy` | A policy that also sheds, on the receiver. |
+| `SheddingPolicy` | interface, extends `OverloadPolicy`, requires `service` | A policy that also sheds, on the receiver. |
+| `ClientKey` | interface, requires `service` | What names the client of a message for `PerClientFair`. |
 | `Keep` | `OverloadPolicy` | Handles every message: the senders of a service that is behind are slowed until it catches up. It is what a message kind with no policy does. |
 | `Refuse` | `OverloadPolicy` | Handles no message sent while the service is behind: a message with a reply fails its send with `busy` at once, and the sender is not slowed. |
 | `DropNewest` | `OverloadPolicy` | Throws away a message sent while the service is behind, for telemetry, whose sender expects nothing back. |
@@ -7926,8 +7927,7 @@ to a service that keeps up costs what it does without one. In each policy type `
 | `DropOldest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
 | `DropOldest.shed(mutates self, pending PendingView with Message)` | — | Marks the oldest of the pending messages as shed until `turnSize` of them are left; it marks nothing when `count` is no more than `turnSize`. |
 | `Latest.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.replacePending`. |
-| `PerClientFair.Key` | `function(Message) returns Count` | The type of the function that names the client of a message from its arguments. |
-| `PerClientFair.create(consumes key Key)` | `PerClientFair` | A policy whose clients `key` names. It has state, so it is a field of its service, set by the service's factory (`var fair as PerClientFair with Api.Message`, `Self{fair: PerClientFair.create(clientOf)}`) and named by `@policy self.fair`. |
+| `PerClientFair.create(consumes key Key)` | `PerClientFair` | A policy whose clients `key`, a `ClientKey with Message`, names. It has state, so it is a field of its service, set by the service's factory (`var fair as PerClientFair with (Api.Message, ByClient)`, `Self{fair: PerClientFair.create(ByClient.make())}`) and named by `@policy self.fair`. |
 | `PerClientFair.admit(arrival Arrival, message Message)` | `Admission` | Always `Admission.queue`. |
 | `PerClientFair.shed(mutates self, pending PendingView with Message)` | — | Walks the pending messages from the newest, keeps at most a client's share of them for each client and sheds the rest; it sheds nothing when `count` is no more than `turnSize`. |
 
@@ -7940,6 +7940,15 @@ queued messages of its kinds are not handled; it changes its own field and nothi
 | Requirement | Returns | Description |
 |-------------|---------|-------------|
 | `shed(mutates self, pending PendingView with Message)` | — | Marks messages of `pending` that are not handled. |
+
+#### ClientKey
+
+`PerClientFair` calls the key's `clientOf` from its `shed`, while the service is held, so `ClientKey` requires `service`: a
+`clientOf` waits on no other party.
+
+| Requirement | Returns | Description |
+|-------------|---------|-------------|
+| `clientOf(message Message)` | `Count` | The client of `message`, read from its arguments. |
 
 #### PendingView
 

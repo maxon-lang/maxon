@@ -1,0 +1,81 @@
+export typealias Amount = int(0 to 1000000)
+
+service Child
+	var id as Amount
+
+	static function create(id Amount) returns Self
+		return Self{id: id}
+	end 'create'
+end 'Child'
+
+service Log
+	var last as Amount
+
+	static function create() returns Self
+		return Self{last: 0}
+	end 'create'
+
+	export function record(mutates self, id Amount)
+		self.last = id
+	end 'record'
+end 'Log'
+
+interface Teller
+	function tell(id Amount)
+end 'Teller'
+
+type Quiet implements Teller
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function tell(id Amount)
+		print("{id}\n")
+	end 'tell'
+end 'Quiet'
+
+type Loud implements Teller
+	var log as Log.handle
+
+	static function make(consumes log Log.handle) returns Self
+		return Self{log: log}
+	end 'make'
+
+	function tell(id Amount)
+		try self.log.record(id) otherwise ignore
+	end 'tell'
+end 'Loud'
+
+function relay(x T, id Amount) uses T where T implements Teller
+	x.tell(id)
+end 'relay'
+
+service Sup
+	var log as Log.handle
+
+	static function create(consumes log Log.handle) returns Self
+		return Self{log: log}
+	end 'create'
+
+	export function watch(mutates self, child Child.handle)
+		child.notifyStopped(self.handle.post(Sup.Message.childStopped(1)))
+	end 'watch'
+
+	export function childStopped(mutates self, id Amount)
+		relay(Quiet.make(), id: id)
+		relay(Loud.make(self.log.clone()), id: id)
+	end 'childStopped'
+end 'Sup'
+
+function main() returns ExitCode
+	let log = spawn Log.create()
+	let sup = spawn Sup.create(log.handle.clone())
+	let child = spawn Child.create(1)
+	try sup.watch(child.handle) otherwise ignore
+	sup.shutdown()
+	child.shutdown()
+	log.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3957 at 45:16

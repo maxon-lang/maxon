@@ -1,0 +1,79 @@
+// A parameter's default that gives a function value the check cannot see (a call's result, a constant) is the argument a
+// call that leaves it out passes, as such a value written there is: where the callee calls it, a message that leaves it out
+// calls what may wait on another party.
+typealias Amount = int(0 to 1000000)
+
+typealias Step = function(Amount) returns Amount
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall(k Amount) returns Amount
+	let peer = spawn Peer.create()
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	return v
+end 'stall'
+
+function pickStep() returns Step
+	return stall
+end 'pickStep'
+
+let PICK = stall
+
+function apply(k Amount, f Step = pickStep()) returns Amount
+	return f(k)
+end 'apply'
+
+function applyKept(k Amount, f Step = PICK) returns Amount
+	return f(k)
+end 'applyKept'
+
+// keep never calls the function it is given, so leaving it out is a message's to do.
+function keep(k Amount, f Step = pickStep()) returns Amount
+	return k
+end 'keep'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function byCall(mutates self) returns Amount
+		self.n = apply(1)
+		return self.n
+	end 'byCall'
+
+	export function byConstant(mutates self) returns Amount
+		self.n = applyKept(1)
+		return self.n
+	end 'byConstant'
+
+	export function uncalled(mutates self) returns Amount
+		self.n = keep(1)
+		return self.n
+	end 'uncalled'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.byCall() otherwise 0
+	let m = try await h.byConstant() otherwise 0
+	let k = try await h.uncalled() otherwise 0
+	print("main: {n} {m} {k}\n")
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 51:2
+// expect-error: E3221 at 56:2
