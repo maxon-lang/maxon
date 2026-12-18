@@ -1032,6 +1032,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-17 | 08b4d098 | A program being ended while it joins its start-up job waits for its end instead of reporting a refusal | 279486 | 2920 | 2926 | 2937 | 12439212 | 1160.2 | — | joyces-macbook-pro.local arm64-macos | unsettled | 1598 | 85177 | 4.8 | 6.2 | 1.6 |
 | 2026-12-17 | ffaa0aac | An end of the descendants says why it did not finish, and finds an anchor's members after the anchor is gone | 279502 | 2960 | 2908 | 2914 | 12439980 | 1150.2 | — | joyces-macbook-pro.local arm64-macos |  | 1577 | 85262 | 4.0 | 0.9 | 1.5 |
 | 2026-12-17 | fb67bc27 | A leaked test process says what leaked, and the held-zombie settle at exit always settles | 279505 | 2930 | 2901 | 2900 | 12440620 | 1157.7 | — | joyces-macbook-pro.local arm64-macos |  | 1575 | 85327 | 4.2 | 0.9 | 1.1 |
+| 2026-12-18 | c8c6a87a | E3221 judges every body run while a service is held: policy hooks as roots, stored code at its reader, verdicts per instance | 280082 | 4293 | 4464 | 4386 | 12691620 | 1152.2 | 1199.4 | desky x64-windows | busy machine | 2554 | 85388 | 4.8 | 12.9 | 1.1 |
 
 ## Growth with the size of a program
 
@@ -1221,6 +1222,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-17 | 08b4d098 | joyces-macbook-pro.local arm64-macos | 6 | 65436326 | 10416.3 | 5419 | 1133.2 | 1.999 | 2.15 | 1.88 | — | 168706661 | 2.015 |
 | 2026-12-17 | ffaa0aac | joyces-macbook-pro.local arm64-macos | 6 | 65448944 | 10416.4 | 5405 | 1142.8 | 1.999 | 2.17 | 1.89 | — | 168706877 | 2.015 |
 | 2026-12-17 | fb67bc27 | joyces-macbook-pro.local arm64-macos | 6 | 65456104 | 10411.7 | 5359 | 1132.9 | 1.999 | 2.17 | 1.89 | — | 168700853 | 2.015 |
+| 2026-12-18 | c8c6a87a | desky x64-windows | 6 | 66531470 | 10422.8 | 8562 | 1124.0 | 1.999 | 2.15 | 1.85 | — | 169009982 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
