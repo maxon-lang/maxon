@@ -5,6 +5,16 @@ let testRow = "a test's row"
 
 let listedFiles = 6 as Count
 
+// What the program of the fileStat test prints: the write's error word, the stat's, and then the seven words the stat stored, in
+// the order of its arguments.
+let fileStatStoredWords = 7 as Count
+
+let fileStatCreatedSeconds = 3 as Count
+
+let fileStatCreatedNanos = 4 as Count
+
+let fileStatAttributes = 8 as Count
+
 // hostFiles is the image of the machine of the host's system, which ir.irProject's programs run on.
 function hostFiles() returns MachineFiles
 	return MachineFiles.starting(ast.Target.host().system)
@@ -178,6 +188,39 @@ test 'a file s times are readings of the interpreter s calendar'
 	if vm.fileSystem.nodeAt(n).accessed.nanos != accessed.nanos then panic("a look at the file moved its time read")
 	if vm.fileSystem.nodeAt(vm.fileSystem.root).modified.seconds != interpretedEpochSeconds then panic("the image is not of the calendar's first second")
 end 'a file s times are readings of the interpreter s calendar'
+
+// The machine records when every node was made, as a Linux tmpfs or ext4 does and the native row reads with statx, so a Linux
+// machine's rt.os.fileStat reports the created time: the not-reported flag is absent from its attributes.
+test 'a file made on a Linux machine reports when it was made'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	var net = Net.over(Fn.main(p))
+	writeText(net, path: "stamped", content: "one")
+	let at = net.b.text("stamped")
+	var args = ir.regs1(at)
+	var stored = project.CountList.create(0)
+	for _ in 0 upto fileStatStoredWords 'stored'
+		let slot = net.b.slot(ir.IrKind.kindScalar)
+		stored.push(slot)
+		args.push(net.b.addr(slot))
+	end 'stored'
+	_ = net.entry(ir.Rt.rtOsFileStat, args: args, kind: ir.IrKind.kindScalar)
+	net.reportError()
+	for slot in stored 'each'
+		let word = net.b.load(slot)
+		net.b.writeNumber(word)
+		net.b.write(" ")
+	end 'each'
+	let out = runMain(p, main: net.b.idle())
+	if out.violations.count() != 0 or out.exitCode != 0 then panic("{out.violations.count()} violations, exit {out.exitCode}, stderr {out.stderr}")
+	let numbers = numbersOf(out.stdout)
+	if numbers.count() != 2 + fileStatStoredWords then panic("fileStat reported {out.stdout}")
+	if numbers.get(0) != 0 or numbers.get(1) != 0 then panic("a write or a stat failed: {out.stdout}")
+	if numbers.get(fileStatAttributes) != 0 then panic("a regular file's attributes were {numbers.get(fileStatAttributes)}: {out.stdout}")
+	let created = numbers.get(fileStatCreatedSeconds)
+	let createdSeconds = try created as ir.Word otherwise panic("a created second past a word")
+	if createdSeconds != interpretedEpochSeconds or numbers.get(fileStatCreatedNanos) == 0 then panic("made at {numbers.get(fileStatCreatedSeconds)}.{numbers.get(fileStatCreatedNanos)}")
+end 'a file made on a Linux machine reports when it was made'
 
 // Logger.file's sinks are shared by the file a path names, not by the path: two spellings of one file give one sink, whose
 // writes go to the end of the file in turn.
