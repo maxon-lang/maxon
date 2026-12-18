@@ -3,7 +3,6 @@
 // park until the peer has read them, with the reader a coroutine of the same green thread. A slice of the file is a fraction of
 // what the library asks for, so each call moves fewer bytes than were asked and the next continues it, and the stream arrives
 // whole and in order.
-// native-only
 //> 18874632 bytes of the 6 pairs, as sent
 //> 2621447 bytes of the file, as sent
 //> the stream: whole and in order
@@ -30,18 +29,20 @@ function path(text String) returns FilePath
 	return try FilePath.from(text) otherwise panic("not a path")
 end 'path'
 
-// letterAt is the byte at a place of a segment of the stream: a letter that runs through the alphabet from the segment's start.
-function letterAt(i Count) returns Byte
-	return (97 + i mod 26) as Byte
-end 'letterAt'
+let Alphabet = "abcdefghijklmnopqrstuvwxyz"
 
-function bodyOf(length Count) returns String
+// lettersOf is a segment of the stream: length letters that run through the alphabet from the segment's start.
+function lettersOf(length Count) returns ByteArray
+	let alphabet = Alphabet.toByteArray()
+	let letters = alphabet.count()
 	var bytes = ByteArray.create(0)
-	for i in 0 upto length 'fill'
-		bytes.push(letterAt(i))
-	end 'fill'
-	return String.from(bytes)
-end 'bodyOf'
+	while bytes.count() + letters <= length 'blocks'
+		bytes.append(alphabet.clone())
+	end 'blocks'
+	let rest = try length - bytes.count() otherwise panic("the blocks outgrew the length")
+	bytes.append(try alphabet.slice(0, endIndex: rest).toArray() otherwise panic("the alphabet is shorter than the rest"))
+	return bytes
+end 'lettersOf'
 
 function sendAll(mutates listener TcpListener, name String, body String) returns BytePos
 	var conn = try listener.accept() otherwise return 0
@@ -72,14 +73,11 @@ function readAll(mutates client TcpClient) returns ByteArray
 	return all
 end 'readAll'
 
-// segmentIs is whether the bytes of the stream from a place, as many as the segment has, run through the alphabet from the
-// segment's start, as a body's and the file's letters do.
-function segmentIs(got ByteArray, from Count, length Count) returns bool
-	for i in 0 upto length 'each'
-		let at = try from + i otherwise return false
-		if (try got.get(at as ElementIndex) otherwise return false) != letterAt(i) then return false
-	end 'each'
-	return true
+// segmentIs is whether the bytes of the stream from a place, as many as the segment has, are the segment's letters, which run
+// through the alphabet from the segment's start, as a body's and the file's do.
+function segmentIs(got ByteArray, from Count, letters String) returns bool
+	let stop = try from + letters.byteLength() otherwise return false
+	return String.from(try got.slice(from, endIndex: stop).toArray() otherwise return false) == letters
 end 'segmentIs'
 
 function headIs(got ByteArray, from Count) returns bool
@@ -91,14 +89,11 @@ function main() returns ExitCode
 	let root = tempRoot()
 	try Directory.createAll(path(root)) otherwise panic("cannot make the directory")
 	let name = "{root}{separator}file.bin"
-	var content = ByteArray.create(0)
-	for i in 0 upto FileBytes 'fill'
-		content.push(letterAt(i))
-	end 'fill'
-	try File.writeBinary(path(name), content: content) otherwise panic("cannot write")
+	let fileLetters = String.from(lettersOf(FileBytes))
+	try File.writeBinary(path(name), content: fileLetters.toByteArray()) otherwise panic("cannot write")
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
 	let port = listener.port()
-	let body = bodyOf(BodyBytes)
+	let body = String.from(lettersOf(BodyBytes))
 	let sending = async sendAll(listener, name: name, body: body)
 	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the listener")
 	try client.setReadDeadline(10000) otherwise ignore
@@ -110,10 +105,10 @@ function main() returns ExitCode
 	var at = 0 as Count
 	var pairsOk = true
 	for i in 0 upto PairCount 'pairs'
-		pairsOk = pairsOk and headIs(got, from: at) and segmentIs(got, from: try at + headBytes otherwise 0, length: BodyBytes)
+		pairsOk = pairsOk and headIs(got, from: at) and segmentIs(got, from: try at + headBytes otherwise 0, letters: body)
 		at = try (try at + headBytes otherwise 0) + BodyBytes otherwise 0
 	end 'pairs'
-	let fileOk = segmentIs(got, from: at, length: FileBytes)
+	let fileOk = segmentIs(got, from: at, letters: fileLetters)
 	let wanted = try at + FileBytes otherwise 0
 	let whole = got.count() == wanted and sent == (wanted as BytePos)
 	print("{at} bytes of the {PairCount} pairs, {"as sent" if pairsOk else "not as sent"}\n")

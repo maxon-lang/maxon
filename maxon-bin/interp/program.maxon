@@ -153,6 +153,9 @@ export type Outcome
 	export var frees as ast.StringList
 	// behaviours is how many behaviours the program scheduled, so a caller knows whether the schedule mattered.
 	export var behaviours as Count
+	// choices is how many draws of the run had more than one answer to give (the count of a partial transfer, the order of a
+	// listing): the seed picked among them, so a run that scheduled no behaviour may still give another result under another seed.
+	export var choices as Count
 	export var steps as Count
 	// turns are the scheduler's turns, and visits the threads and queued behaviours its walks for the next step looked at.
 	export var turns as Count
@@ -166,8 +169,14 @@ export type Outcome
 	export var oracleFailures as ast.StringList
 
 	export static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, uncheckedAccess: false, leaksAlone: false, violations: ast.StringList.create(0), frees: ast.StringList.create(0), behaviours: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: ast.StringList.create(0)}
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, uncheckedAccess: false, leaksAlone: false, violations: ast.StringList.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: ast.StringList.create(0)}
 	end 'new'
+
+	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours or drew among answers, so a
+	// caller that checks a program holds it to every seed, not to one.
+	export function seedMatters() returns bool
+		return behaviours > 0 or choices > 0
+	end 'seedMatters'
 
 	function freeAt(at Count) returns borrowed String
 		return try frees.get(at) otherwise panic("Outcome.frees: an index past the end")
@@ -267,6 +276,12 @@ function violationText(p ast.Project, modules backend.FunctionLists, paths Count
 	return "memory-model violation: {ir.violationName(v.kind)} in {place}{code}: {message}"
 end 'violationText'
 
+// targetSystem is the system of the project's target, whose machine the run models.
+export function targetSystem(p ast.Project) returns ast.TargetSystem
+	var unrecorded = ast.TargetReads.none()
+	return p.targetReadBy(unrecorded).system
+end 'targetSystem'
+
 // programArgv is the command line of a program the interpreter runs: the project's root, the source a native run would have built
 // its executable from, and no arguments, since no runner passes the program any.
 function programArgv(p ast.Project) returns ast.StringList
@@ -278,8 +293,8 @@ end 'programArgv'
 // run is runChecked's outcome, which an oracle of backpressure, the held wait oracle or the race oracle (races) that failed
 // makes an internal error: a fault of the model, of the design or of the checker, which the seed reproduces. Every failure
 // is named, one a line: a held wait that closes a cycle is the second of its run.
-export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
-	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, workingDirectory: workingDirectory, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash)
+export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
+	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash)
 	if out.oracleFailures.count() > 0 'failed'
 		var input = ""
 		if stdin != "" then input = " with the standard input {Strconv.quote(stdin)}"
@@ -298,11 +313,11 @@ end 'run'
 // trap or a violation ends it sooner; what main started and left to run is then a violation (liveAtMainEnd). The program's standard input is stdin, which then ends. races
 // runs the race oracle, which costs a run that forks about a tenth of its time, so only the test lanes and fuzz ask for it.
 // hash is where its hash comes from: drawn, or pinned as a program built with --hash-env is by MAXON_HASH_SEED and MAXON_HASH_TIER.
-function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
+function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
 	var prog = Program.new()
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
-	var vm = Vm.new(prog, limit: stepLimit, workingDirectory: workingDirectory, argv: programArgv(p), seed: seed, stdin: stdin.toByteArray())
+	var vm = Vm.new(prog, limit: stepLimit, argv: programArgv(p), seed: seed, stdin: stdin.toByteArray(), system: targetSystem(p))
 	vm.race.enabled = races
 	vm.hash.pinning = hash.clone()
 	// A pinned run makes the hash state before main where the program hashes at all, as a
@@ -320,6 +335,7 @@ function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.Func
 	out.hookNames = job.m.vm.hookNames.clone()
 	out.hookRuns = job.m.vm.hookRuns.clone()
 	out.behaviours = job.m.vm.scheduled
+	out.choices = job.m.vm.choices
 	if job.m.vm.fatal == fatalNone 'finished'
 		out.exitCode = job.m.vm.mainExit
 		if job.m.vm.setExit then out.exitCode = job.m.vm.setExitValue

@@ -1,0 +1,40 @@
+// The run's own streams of draws (vm.maxon): the counts of partial transfers and the order of a listing each have one, seeded apart
+// from the schedule's and from each other's, and every draw that had a choice is counted.
+
+let listedNames = 6 as Count
+
+function vmOfSeed(seed Count) returns Vm
+	return Vm.new(Program.new(), limit: defaultStepLimit, argv: ast.StringList.create(0), seed: seedOfTest(seed), stdin: ByteArray.create(0), system: ast.Target.host().system)
+end 'vmOfSeed'
+
+// A listing's order is a permutation of its places that some seed gives another order of, each of its draws having had a choice;
+// a listing of one name has none, and no draw of the transfers' stream moves what the listing's gives.
+test 'a listing order is a permutation that differs across seeds, counts its draws and is apart from the transfers'
+	var seen = ast.StringList.create(0)
+	for seed in 0 upto seedsToTry 'seeds'
+		var vm = vmOfSeed(seed)
+		let order = vm.listingOrder(listedNames)
+		var present = project.CountList.create(0)
+		for _ in 0 upto listedNames 'slots'
+			present.push(0)
+		end 'slots'
+		for place in order 'places'
+			if place >= listedNames then panic("seed {seed}: the place {place} is past the listing")
+			let held = try present.get(place) otherwise panic("seed {seed}: the place {place} is past the listing")
+			try present.set(place, value: table.successor(held)) otherwise panic("seed {seed}: the place {place} is past the listing")
+		end 'places'
+		for count in present 'once'
+			if count != 1 then panic("seed {seed}: {order.joined(separator: ",")} is no permutation")
+		end 'once'
+		if order.count() != listedNames or vm.choices != table.predecessor(listedNames) then panic("seed {seed}: {order.count()} places, {vm.choices} choices")
+		var other = vmOfSeed(seed)
+		_ = other.drawn(payloadBytes)
+		_ = other.drawn(payloadBytes)
+		if other.listingOrder(listedNames).joined(separator: ",") != order.joined(separator: ",") then panic("seed {seed}: the transfers' draws moved the listing's order")
+		let text = order.joined(separator: ",")
+		if not seen.contains(text) then seen.push(text)
+	end 'seeds'
+	if seen.count() < 2 then panic("every seed listed the names in one order")
+	var single = vmOfSeed(0)
+	if single.listingOrder(1).count() != 1 or single.listingOrder(0).count() != 0 or single.choices != 0 then panic("a listing of fewer than two names drew a choice")
+end 'a listing order is a permutation that differs across seeds, counts its draws and is apart from the transfers'

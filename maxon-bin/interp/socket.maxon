@@ -1,10 +1,11 @@
 // The interpreter's network: an in-process loopback, never a socket of the host's (maxon-lang/maxon#753). The host kernel's
 // readiness would make a seed stop reproducing a report, and the interpreter's clock would run deadlines ahead of real I/O, as
-// Go's testing/synctest refuses real network I/O for. Every row of runtime/socket.maxon but sendFile runs here with that file's
+// Go's testing/synctest refuses real network I/O for. Every row of runtime/socket.maxon runs here with that file's
 // semantics, on the addresses of the loopback, 127.0.0.0/8 and ::1, and a listener's any address (:: takes IPv4 too); any
 // other address or name halts the run at its row, since the program reaches outside the machine the interpreter models.
 //
-// A socket is a row of one table (Loopback), whose word is its row. Its state is its kind, its addresses, what is queued to
+// A socket is a row of one table (Loopback); the word a program holds is its descriptor's (descriptors.maxon), shared with the
+// program's open files, and every entry takes the row that word names (socketArg). Its state is its kind, its addresses, what is queued to
 // it and the connections a listener holds, and what each mode is ready for follows from that state alone (isReady). Each mode
 // has the runtime's edge-triggered event entry (Readiness), which holds a kept edge, an armed record or a parked thread. Bytes
 // are queued at the send; a change that may make a mode ready is an edge of it (edge), which readies the parked thread, else
@@ -194,11 +195,20 @@ union Attempt
 			failed(_) gives false
 		end 'attempt'
 	end 'blocks'
+
+	// taken is the count a call moved: 0 for one that failed or would wait.
+	function taken() returns Count
+		return match self 'attempt'
+			done(count) gives count
+			wouldBlock gives 0
+			failed(_) gives 0
+		end 'attempt'
+	end 'taken'
 end 'Attempt'
 
-// Loopback is the interpreter's network: the sockets by their word from 1 (row 0 is no socket), each mode's readiness at
-// modesPerSocket times the word plus the mode, by thread the socket and the mode it waits in and where its wait is, the next
-// port to hand out, and transfers, which draws the counts of short transfers.
+// Loopback is the interpreter's network: the sockets by their row from 1 (row 0 is no socket), each mode's readiness at
+// modesPerSocket times the row plus the mode, by thread the socket and the mode it waits in and where its wait is, and the next
+// port to hand out.
 type Loopback
 	var sockets as LoopSockets
 	var modes as Readinesses
@@ -206,10 +216,9 @@ type Loopback
 	var waitModes as project.CountList
 	var waitEnds as WaitEnds
 	var nextPort as Count
-	var transfers as Rng
 
-	static function new(seed ir.Word) returns Loopback
-		var net = Loopback{sockets: LoopSockets.create(0), modes: Readinesses.create(0), waitSockets: project.CountList.create(0), waitModes: project.CountList.create(0), waitEnds: WaitEnds.create(0), nextPort: firstEphemeralPort, transfers: Rng.stream(seed, lo: transferStream)}
+	static function new() returns Loopback
+		var net = Loopback{sockets: LoopSockets.create(0), modes: Readinesses.create(0), waitSockets: project.CountList.create(0), waitModes: project.CountList.create(0), waitEnds: WaitEnds.create(0), nextPort: firstEphemeralPort}
 		_ = net.add(LoopSocket.make(SocketKind.closed, local: ByteArray.create(0), localPort: 0))
 		return net
 	end 'new'
@@ -222,7 +231,7 @@ type Loopback
 		return try modes.get(modeIndex(s, mode: mode)) otherwise panic("interp: no mode {mode} of socket {s}")
 	end 'modeAt'
 
-	// add makes a socket a row of the table and gives its word.
+	// add makes a socket a row of the table and gives its row.
 	function add(mutates self, consumes socket LoopSocket) returns Count
 		let s = sockets.count()
 		sockets.push(socket)
@@ -236,12 +245,12 @@ type Loopback
 		try modes.set(modeIndex(s, mode: mode), value: Readiness.idle()) otherwise panic("interp: no mode {mode} of socket {s}")
 	end 'resetMode'
 
-	// retire leaves a closed socket's row holding nothing: its word is never given again.
+	// retire leaves a closed socket's row holding nothing: no descriptor names it again.
 	function retire(mutates self, s Count)
 		try sockets.set(s, value: LoopSocket.make(SocketKind.closed, local: ByteArray.create(0), localPort: 0)) otherwise panic("interp: no socket {s}")
 	end 'retire'
 
-	// isOpen is whether a word names a socket that has not been closed.
+	// isOpen is whether a row is a socket that has not been closed.
 	function isOpen(s Count) returns bool
 		return s != 0 and s < sockets.count() and self.socketAt(s).kind != SocketKind.closed
 	end 'isOpen'
@@ -270,11 +279,6 @@ type Loopback
 		try waitModes.set(t, value: mode) otherwise panic("interp: no wait of thread {t}")
 		waitEnds.set(t, value: ending)
 	end 'setWait'
-
-	// drawn is the count a short transfer moves, from 1 up to most, which is at least 1.
-	function drawn(mutates self, most Count) returns Count
-		return table.successor(transfers.intN(most))
-	end 'drawn'
 
 	// freePort is the next port of the ephemeral range that no open socket holds.
 	function freePort(mutates self) returns Count
@@ -448,18 +452,17 @@ function peerArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, at Count, refused b
 	let address = try addressArg(vm, f: f, x: x, i: at)
 	let port = countArg(vm, f: f, x: x, i: table.successor(at))
 	if port > highestPort or refused 'refused'
-		try failSocket(vm, f: f, x: x, errorCase: errorCase)
+		try giveFailed(vm, f: f, x: x, errorCase: errorCase)
 		return Option.none
 	end 'refused'
 	if not isLoopback(address) then throw outsideLoopback(vm, row: row, address: address)
 	return Option.some(Peer.make(address, port: port))
 end 'peerArg'
 
-// socketArg is the open socket an entry is given as argument i: the library's socket is linear, so a word it passes names one.
+// socketArg is the row of the open socket an entry is given the descriptor of as argument i: the library's socket is linear, so
+// a word it passes names one.
 function socketArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
-	let s = countArg(vm, f: f, x: x, i: i)
-	if not vm.loopback.isOpen(s) then panic("interp: {s} is no open socket")
-	return s
+	return descriptorOf(vm, word: countArg(vm, f: f, x: x, i: i), kind: DescriptorKind.socket)
 end 'socketArg'
 
 // waitingSocketArg is the socket of an entry that can wait on it, whose timedOut answer starts again from false.
@@ -489,18 +492,24 @@ function giveDone(mutates vm Vm, f ir.IrFunction, x ir.Instr, n Count) throws Ha
 	giveCount(vm, x: x, n: n)
 end 'giveDone'
 
-// failSocket ends an entry that gives a socket or a count with none, and the error word set.
-function failSocket(mutates vm Vm, f ir.IrFunction, x ir.Instr, errorCase Count) throws Halt
+// giveSocket ends an entry that gives the program a socket, the row s of the loopback, as the word of a descriptor of its own.
+function giveSocket(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count) throws Halt
+	let word = vm.descriptors.open(DescriptorKind.socket, row: s)
+	try giveDone(vm, f: f, x: x, n: word)
+end 'giveSocket'
+
+// giveFailed ends an entry that gives a socket or a count with none, and the error word set.
+function giveFailed(mutates vm Vm, f ir.IrFunction, x ir.Instr, errorCase Count) throws Halt
 	try failWith(vm, f: f, x: x, errorCase: errorCase)
 	giveCount(vm, x: x, n: 0)
-end 'failSocket'
+end 'giveFailed'
 
 // finish ends an entry with a call that did not wait: its count or its socket, or its failure.
 function finish(mutates vm Vm, f ir.IrFunction, x ir.Instr, got Attempt) throws Halt
 	match got 'got'
 		done(count) then try giveDone(vm, f: f, x: x, n: count)
 		wouldBlock then panic("interp: a socket's entry ends with a call that would wait")
-		failed(errorCase) then try failSocket(vm, f: f, x: x, errorCase: errorCase)
+		failed(errorCase) then try giveFailed(vm, f: f, x: x, errorCase: errorCase)
 	end 'got'
 end 'finish'
 
@@ -513,7 +522,7 @@ function endedWait(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, step Ste
 		expired then vm.loopback.socketAt(s).timedOut = true
 		cancelled then break 'step'
 	end 'step'
-	try failSocket(vm, f: f, x: x, errorCase: expiredCase if step == Step.expired else cancelledCase)
+	try giveFailed(vm, f: f, x: x, errorCase: expiredCase if step == Step.expired else cancelledCase)
 end 'endedWait'
 
 // appendToBuffer appends bytes to the byte array of an entry's argument i.
@@ -689,7 +698,7 @@ function sendStream(mutates vm Vm, s Count, bytes ByteArray) returns Attempt
 	if vm.loopback.socketAt(s).sendEnded then return Attempt.failed(ast.errorSocketSendFailed)
 	let room = peerRoom(vm.loopback, s: s)
 	if room == 0 then return Attempt.wouldBlock
-	let count = vm.loopback.drawn(bytes.count() if bytes.count() < room else room)
+	let count = vm.drawn(bytes.count() if bytes.count() < room else room)
 	let peer = vm.loopback.socketAt(s).peer
 	vm.loopback.socketAt(peer).inbound.append(copiedBytes(bytes, start: 0, stop: count))
 	edge(vm, s: peer, mode: readingMode)
@@ -743,7 +752,7 @@ function readStream(mutates vm Vm, s Count, most Count) returns (Attempt, ByteAr
 		if vm.loopback.socketAt(s).readEnded then return (Attempt.done(0), ByteArray.create(0))
 		return (Attempt.wouldBlock, ByteArray.create(0))
 	end 'nothing'
-	let count = vm.loopback.drawn(queued if queued < most else most)
+	let count = vm.drawn(queued if queued < most else most)
 	let inbound = vm.loopback.socketAt(s).inbound.clone()
 	vm.loopback.socketAt(s).inbound = copiedBytes(inbound, start: count, stop: queued)
 	let peer = vm.loopback.socketAt(s).peer
@@ -789,8 +798,8 @@ function connectPair(mutates vm Vm, client Count, listener Count)
 	edge(vm, s: listener, mode: readingMode)
 end 'connectPair'
 
-// takeAccepted takes the next connection of a listener's backlog, whose room lets the connect that waits first in, which an
-// edge of its sending tells.
+// takeAccepted takes the next connection of a listener's backlog and gives the word of its descriptor, whose room lets the
+// connect that waits first in, which an edge of its sending tells.
 function takeAccepted(mutates vm Vm, listener Count) returns Attempt
 	if vm.loopback.socketAt(listener).kind != SocketKind.listening then return Attempt.failed(ast.errorListenerAcceptFailed)
 	if vm.loopback.socketAt(listener).backlog.isEmpty() then return Attempt.wouldBlock
@@ -801,7 +810,7 @@ function takeAccepted(mutates vm Vm, listener Count) returns Attempt
 		connectPair(vm, client: c, listener: listener)
 		edge(vm, s: c, mode: sendingMode)
 	end 'waiting'
-	return Attempt.done(a)
+	return Attempt.done(vm.descriptors.open(DescriptorKind.socket, row: a))
 end 'takeAccepted'
 
 // endConnection is the close of one end of a connection: its peer reads the end once it has read what came, and can send no
@@ -868,13 +877,13 @@ function entrySocketListen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	let kind = SocketKind.datagram if argNum(vm, f: f, x: x, i: 2) != 0 else SocketKind.listening
 	if not isLoopback(address) and not isWildcard(address) then throw outsideLoopback(vm, row: "rt.socket.listen", address: address)
 	if port > highestPort or port != 0 and vm.loopback.bindTaken(address, port: port, kind: kind) 'taken'
-		try failSocket(vm, f: f, x: x, errorCase: ast.errorListenerBindFailed)
+		try giveFailed(vm, f: f, x: x, errorCase: ast.errorListenerBindFailed)
 		return
 	end 'taken'
 	let bound = vm.loopback.freePort() if port == 0 else port
 	let s = vm.loopback.add(LoopSocket.make(kind, local: address, localPort: bound))
 	registered(vm, s: s)
-	try giveDone(vm, f: f, x: x, n: s)
+	try giveSocket(vm, f: f, x: x, s: s)
 end 'entrySocketListen'
 
 function entrySocketBoundPort(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -899,19 +908,19 @@ function entrySocketConnect(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 		if vm.loopback.socketAt(s).kind == SocketKind.connected 'made'
 			vm.loopback.socketAt(s).writeDeadline = noTimer
 			registered(vm, s: s)
-			try giveDone(vm, f: f, x: x, n: s)
+			try giveSocket(vm, f: f, x: x, s: s)
 			return
 		end 'made'
 		if vm.loopback.socketAt(s).refused 'refused'
 			closeSocket(vm, s: s)
-			try failSocket(vm, f: f, x: x, errorCase: ast.errorSocketConnectFailed)
+			try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketConnectFailed)
 			return
 		end 'refused'
 		step = awaitMode(vm, s: s, mode: sendingMode)
 	end 'attempt'
 	if step == Step.parked then return
 	closeSocket(vm, s: s)
-	try failSocket(vm, f: f, x: x, errorCase: ast.errorSocketTimedOut if step == Step.expired else ast.errorSocketConnectFailed)
+	try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketTimedOut if step == Step.expired else ast.errorSocketConnectFailed)
 end 'entrySocketConnect'
 
 // connectStarted makes the socket of a connect: a datagram one, which the entry gives at once, or a stream one connected to the
@@ -928,12 +937,12 @@ function connectStarted(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Opti
 	if datagram 'datagram'
 		let d = vm.loopback.add(made)
 		registered(vm, s: d)
-		try giveDone(vm, f: f, x: x, n: d)
+		try giveSocket(vm, f: f, x: x, s: d)
 		return Option.none
 	end 'datagram'
 	let listener = vm.loopback.bound(to.address, port: to.port, kind: SocketKind.listening)
 	if not listener.isSome() 'nobody'
-		try failSocket(vm, f: f, x: x, errorCase: ast.errorSocketConnectFailed)
+		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketConnectFailed)
 		return Option.none
 	end 'nobody'
 	let l = listener.unwrap()
@@ -1010,23 +1019,26 @@ function entrySocketTryRead(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 end 'entrySocketTryRead'
 
 // sendSpan is a send of bytes, parking while the peer takes none until the write deadline where it waits: the count taken,
-// or 0 for a send that does not wait and found no room. Nothing to send is 0 at once.
-function sendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, bytes ByteArray, waits bool) throws Halt
+// or 0 for a send that does not wait and found no room. Nothing to send is 0 at once. It gives the count taken, which is 0 where
+// the entry parked or failed.
+function sendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, bytes ByteArray, waits bool) returns Count throws Halt
 	if bytes.isEmpty() 'nothing'
 		try giveDone(vm, f: f, x: x, n: 0)
-		return
+		return 0
 	end 'nothing'
 	var step = resumed(vm)
 	while step == Step.attempt 'attempt'
 		let got = sendBytes(vm, s: s, bytes: bytes)
 		if not got.blocks() or not waits 'ends'
-			try finish(vm, f: f, x: x, got: Attempt.done(0) if got.blocks() else got)
-			return
+			let ended = Attempt.done(0) if got.blocks() else got
+			try finish(vm, f: f, x: x, got: ended)
+			return ended.taken()
 		end 'ends'
 		step = awaitMode(vm, s: s, mode: sendingMode)
 	end 'attempt'
-	if step == Step.parked then return
+	if step == Step.parked then return 0
 	try endedWait(vm, f: f, x: x, s: s, step: step, expiredCase: ast.errorSocketTimedOut, cancelledCase: ast.errorSocketSendFailed)
+	return 0
 end 'sendSpan'
 
 // spanOf is the bytes of the buffer of argument 1 from argument 2 for argument 3's count, or none where they run past the
@@ -1036,7 +1048,7 @@ function spanOf(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Option with 
 	let at = countArg(vm, f: f, x: x, i: 2)
 	let count = countArg(vm, f: f, x: x, i: 3)
 	if at > buffer.count() or count > buffer.count() - at 'past'
-		try failSocket(vm, f: f, x: x, errorCase: ast.errorSocketBufferOutOfBounds)
+		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketBufferOutOfBounds)
 		return Option.none
 	end 'past'
 	return Option.some(copiedBytes(buffer, start: at, stop: try at + count otherwise panic("interp: a span past memory")))
@@ -1045,7 +1057,7 @@ end 'spanOf'
 // sendFromBuffer is a send of the span of the buffer of arguments 1 to 3 on s, as sendSpan makes it.
 function sendFromBuffer(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, waits bool) throws Halt
 	let bytes = try spanOf(vm, f: f, x: x)
-	if bytes.isSome() then try sendSpan(vm, f: f, x: x, s: s, bytes: bytes.unwrap(), waits: waits)
+	if bytes.isSome() then _ = try sendSpan(vm, f: f, x: x, s: s, bytes: bytes.unwrap(), waits: waits)
 end 'sendFromBuffer'
 
 function entrySocketSendFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -1063,13 +1075,35 @@ function entrySocketSendPair(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	let first = try bytesOf(vm, f: f, x: x, index: 1, what: "a socket's send")
 	let at = countArg(vm, f: f, x: x, i: 2)
 	if at > first.count() 'past'
-		try failSocket(vm, f: f, x: x, errorCase: ast.errorSocketBufferOutOfBounds)
+		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketBufferOutOfBounds)
 		return
 	end 'past'
 	var bytes = copiedBytes(first, start: at, stop: first.count())
 	bytes.append(try bytesOf(vm, f: f, x: x, index: 3, what: "a socket's send"))
-	try sendSpan(vm, f: f, x: x, s: s, bytes: bytes, waits: true)
+	_ = try sendSpan(vm, f: f, x: x, s: s, bytes: bytes, waits: true)
 end 'entrySocketSendPair'
+
+// The places of rt.socket.sendFile's file and count.
+let sendFileFileArg = 1 as Count
+
+let sendFileCountArg = 2 as Count
+
+// entrySocketSendFile sends up to count bytes of an open file from its handle's position as sendSpan sends a span, taking a
+// count drawn from 1 up to the peer's room, and moves the position past what was taken: 0 at the end of the file, and sendFailed
+// for a handle not open to read or one of a directory, which the system's sendfile refuses (runtime/socket.maxon's
+// socketSendFile). A wait that parked runs the entry again, which finds the position as it was.
+function entrySocketSendFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let s = waitingSocketArg(vm, f: f, x: x)
+	let row = descriptorOf(vm, word: countArg(vm, f: f, x: x, i: sendFileFileArg), kind: DescriptorKind.file)
+	let position = vm.files.rowAt(row).position
+	let held = readableBytes(vm, row: row, at: position, most: countArg(vm, f: f, x: x, i: sendFileCountArg))
+	if not held.isSome() 'unreadable'
+		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketSendFailed)
+		return
+	end 'unreadable'
+	let sent = try sendSpan(vm, f: f, x: x, s: s, bytes: held.unwrap(), waits: true)
+	vm.files.rowAt(row).position = try position + sent otherwise panic("interp: a position past memory")
+end 'entrySocketSendFile'
 
 // entrySocketSendTo sends a span of the buffer as one datagram to an address of the loopback and a port, whole.
 function entrySocketSendTo(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -1090,7 +1124,7 @@ function entrySocketReadFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	let s = waitingSocketArg(vm, f: f, x: x)
 	let most = countArg(vm, f: f, x: x, i: 2)
 	if vm.loopback.socketAt(s).kind != SocketKind.datagram 'stream'
-		try failSocket(vm, f: f, x: x, errorCase: ast.errorSocketRecvFailed)
+		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketRecvFailed)
 		return
 	end 'stream'
 	var step = resumed(vm)
@@ -1179,7 +1213,9 @@ function entrySocketShutdownWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) th
 end 'entrySocketShutdownWrite'
 
 function entrySocketClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	closeSocket(vm, s: socketArg(vm, f: f, x: x, i: 0))
+	let word = countArg(vm, f: f, x: x, i: 0)
+	closeSocket(vm, s: descriptorOf(vm, word: word, kind: DescriptorKind.socket))
+	vm.descriptors.retire(word)
 	try succeed(vm, f: f, x: x)
 end 'entrySocketClose'
 
@@ -1245,12 +1281,6 @@ function entrySocketResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	let given = newBytes(vm, buf: addresses)
 	giveRef(vm, x: x, o: given)
 end 'entrySocketResolve'
-
-// haltSendFileRow is the halt at a send of an open file, whose descriptor the interpreter's file layer does not hold
-// (maxon-lang/maxon#753, T2).
-function haltSendFileRow(mutates vm Vm, row String) returns Halt
-	return unmodelled(vm, what: "{row} sends from an open file, which the interpreter's file layer does not hold: mark the program native-only")
-end 'haltSendFileRow'
 
 // entryOsHostname is the machine's name, the one the interpreter gives on every host.
 function entryOsHostname(mutates vm Vm, f ir.IrFunction, x ir.Instr)

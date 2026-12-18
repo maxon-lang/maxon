@@ -291,7 +291,7 @@ end 'modulesOf'
 
 // runWith executes main with the other functions available, under the schedule of a seed.
 function runWith(p ast.Project, main ir.IrFunction, others ir.IrFunctionList, seed ir.Word, wantFrees bool) returns Outcome
-	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, workingDirectory: "", seed: seed, wantFrees: wantFrees, races: true, stdin: "", hash: HashPinning.drawn)
+	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: seed, wantFrees: wantFrees, races: true, stdin: "", hash: HashPinning.drawn)
 end 'runWith'
 
 function runMain(p ast.Project, main ir.IrFunction) returns Outcome
@@ -621,11 +621,16 @@ function expectUnmodelledCall(entry ir.Rt, fragment String)
 	var b = Fn.main(p)
 	let a = b.newArray()
 	_ = b.runtime(entry, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
-	let out = runMain(p, main: b.idle())
+	expectUnmodelled(runMain(p, main: b.idle()), fragment: fragment)
+end 'expectUnmodelledCall'
+
+// expectUnmodelled fails unless a run ended as unmodelled with no violation and with the fragment in what it wrote to standard
+// error.
+function expectUnmodelled(out Outcome, fragment String)
 	if not out.unmodelled or out.violations.count() != 0 or not table.contains(out.stderr, fragment: fragment) 'wrong'
 		panic("unmodelled: {out.unmodelled}, {out.violations.count()} violations, stderr {out.stderr}")
 	end 'wrong'
-end 'expectUnmodelledCall'
+end 'expectUnmodelled'
 
 test 'a use of what the interpreter does not model ends the run as unmodelled'
 	expectUnmodelledCall(ir.Rt.rtArrayCapacity, fragment: "capacity")
@@ -1310,7 +1315,7 @@ test 'a run past its step limit is a timeout'
 		_ = b.konst(i as ir.Word)
 	end 'instructions'
 	let main = b.idle()
-	let late = run(p, modules: modulesOf(main, others: ir.IrFunctionList.create(0)), entry: main.decl, stepLimit: limit, workingDirectory: "", seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn)
+	let late = run(p, modules: modulesOf(main, others: ir.IrFunctionList.create(0)), entry: main.decl, stepLimit: limit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn)
 	if not late.timedOut or late.steps != limit + 1 then panic("a run past its step limit of {limit} ended after {late.steps} steps, timed out {late.timedOut}")
 	let free = runMain(p, main: main)
 	if free.timedOut or free.violations.count() != 0 then panic("a run under the default step limit did not end clean")

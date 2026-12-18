@@ -1,0 +1,239 @@
+// The interpreter's file system (files.maxon): the machine of the host's system, its image, its rows and what they refuse, as
+// programs built as IR and as calls of its own functions.
+
+let testRow = "a test's row"
+
+let listedFiles = 6 as Count
+
+// hostFiles is the image of the machine of the host's system, which ir.irProject's programs run on.
+function hostFiles() returns MachineFiles
+	return MachineFiles.starting(ast.Target.host().system)
+end 'hostFiles'
+
+function writeText(mutates net Net, path String, content String)
+	let at = net.b.text(path)
+	let text = net.b.text(content)
+	var args = ir.regs2(at, b: text)
+	args.push(net.b.konst(0))
+	_ = net.entry(ir.Rt.rtOsWriteTextMode, args: args, kind: ir.IrKind.kindScalar)
+	net.reportError()
+end 'writeText'
+
+// expectReadHalts runs a read of a path on the machine of a target, which must halt the run with the fragment on standard error.
+function expectReadHalts(target ast.Target, path String, fragment String)
+	var p = ir.irProject(target: target)
+	var net = Net.over(Fn.main(p))
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: path, given: false)
+	expectUnmodelled(runMain(p, main: net.b.idle()), fragment: fragment)
+end 'expectReadHalts'
+
+// opened opens a file in a way and reports the error word the open set; writeOpened writes text through the handle.
+function opened(mutates net Net, path String, how ir.Word) returns ir.Reg
+	let bytes = textBytes(net.b, text: path)
+	let way = net.b.konst(how)
+	let handle = net.entry(ir.Rt.rtFileOpen, args: ir.regs2(bytes, b: way), kind: ir.IrKind.kindScalar)
+	net.b.drop(bytes)
+	net.reportError()
+	return handle
+end 'opened'
+
+function writeOpened(mutates net Net, handle ir.Reg, text String)
+	let bytes = textBytes(net.b, text: text)
+	_ = net.entry(ir.Rt.rtFileWrite, args: ir.regs2(handle, b: bytes), kind: ir.IrKind.kindScalar)
+	net.b.drop(bytes)
+	net.reportError()
+end 'writeOpened'
+
+// writeEntryText calls an entry of no argument that gives a text, and writes the text and a space.
+function writeEntryText(mutates net Net, symbol ir.Rt)
+	let text = net.entry(symbol, args: ir.RegList.create(0), kind: ir.IrKind.kindManaged)
+	writeSpelled(net.b, text: text)
+end 'writeEntryText'
+
+// logged writes text to the sink that a Logger's open gave.
+function logged(mutates b Fn, sink ir.Reg, text String)
+	let bytes = textBytes(b, text: text)
+	_ = b.runtime(ir.Rt.rtLogWrite, kind: ir.IrKind.kindScalar, args: ir.regs2(sink, b: bytes))
+	b.drop(bytes)
+end 'logged'
+
+function written(mutates vm Vm, path String, content String)
+	let refused = try writeFile(vm, row: testRow, text: path, content: content.toByteArray(), executable: false) otherwise panic("a write in the working directory halted")
+	if refused.isSome() then panic("a write of {path} in the working directory was refused")
+end 'written'
+
+function nodeOf(mutates vm Vm, path String) returns Count
+	match consumes try reached(vm, row: testRow, text: path) otherwise panic("a read in the working directory halted") 'reached'
+		node(n) then return n
+		refused(_) then panic("{path} is not there")
+	end 'reached'
+end 'nodeOf'
+
+// A file in the working directory is read whole, up to its end, an empty one as nothing; a name an open directory does not hold
+// is notFound, and a write into a closed directory, the root, is accessDenied, as the system refuses a user's process.
+test 'a missing path in an open directory is notFound and a write into a closed one accessDenied'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	writeText(net, path: "note", content: "hello")
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "note", given: true)
+	writeText(net, path: "empty", content: "")
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "empty", given: true)
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "missing", given: false)
+	writeText(net, path: "missing{FilePath.separator()}note", content: "x")
+	writeText(net, path: "{hostFiles().rootText}made", content: "x")
+	let notFound = ast.errorAccessNotFound + 1
+	let writeNotFound = ast.errorWriteNotFound + 1
+	let denied = ast.errorWriteAccessDenied + 1
+	expectOutput("files", out: runMain(p, main: net.b.idle()), wanted: "0 0 hello 0 0  {notFound} {writeNotFound} {denied} ")
+end 'a missing path in an open directory is notFound and a write into a closed one accessDenied'
+
+// A handle made by the exclusive open writes from the start of the file and on from where it stopped, an append handle at the
+// file's end whatever wrote last, over which the first handle writes on, and a second exclusive open of the path is alreadyExists.
+test 'a handle writes on from its position and an append handle at the end of the file'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let made = opened(net, path: "log", how: ir.fileOpenToCreateNew)
+	writeOpened(net, handle: made, text: "ab")
+	writeOpened(net, handle: made, text: "cd")
+	let appended = opened(net, path: "log", how: ir.fileOpenToAppend)
+	writeOpened(net, handle: appended, text: "ef")
+	writeOpened(net, handle: made, text: "gh")
+	_ = opened(net, path: "log", how: ir.fileOpenToCreateNew)
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "log", given: true)
+	let exists = ast.errorFileAlreadyExists + 1
+	expectOutput("handles", out: runMain(p, main: net.b.idle()), wanted: "0 0 0 0 0 0 {exists} 0 abcdgh ")
+end 'a handle writes on from its position and an append handle at the end of the file'
+
+// A path the image does not hold in a closed directory, as /proc is to a POSIX machine, is outside the machine: the run halts,
+// naming the row and the path, and gives no answer.
+test 'a read outside the machine halts the run naming the row and the path'
+	let outside = "{hostFiles().rootText}proc{FilePath.separator()}version"
+	let wanted = "rt.os.readText reaches {outside}, outside the machine the interpreter models: mark the program native-only"
+	expectReadHalts(ast.Target.host(), path: outside, fragment: wanted)
+end 'a read outside the machine halts the run naming the row and the path'
+
+// The working and the temporary directories, the process id and the executable's path are the image's, on every run.
+test 'the working and temporary directories, the process id and the executable are fixed'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let working = net.b.runtime(ir.Rt.rtOsCurrentPath, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	writeSpelled(net.b, text: working)
+	writeEntryText(net, symbol: ir.Rt.rtOsTemporaryPath)
+	let id = net.b.runtime(ir.Rt.rtOsProcessId, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	net.b.writeNumber(id)
+	net.b.write(" ")
+	writeEntryText(net, symbol: ir.Rt.rtOsExecutablePath)
+	let files = hostFiles()
+	let wanted = "{files.workingText} {files.temporaryText} {interpretedProcessId} {files.executableText} "
+	expectOutput("first run", out: runMain(p, main: net.b.idle()), wanted: wanted)
+end 'the working and temporary directories, the process id and the executable are fixed'
+
+// A listing's order is no system's promise: the seed draws it, so it differs across seeds and is the same under one seed, and
+// it holds each name once.
+test 'a listing order is a permutation of the names that the seed draws'
+	var seen = ast.StringList.create(0)
+	for seed in 0 upto seedsToTry 'seeds'
+		var order = ""
+		for run in 0 upto 2 'runs'
+			var vm = vmOfSeed(seed)
+			for i in 0 upto listedFiles 'files'
+				written(vm, path: "n{i}", content: "")
+			end 'files'
+			var text = ""
+			var names = ast.StringList.create(0)
+			match consumes try listed(vm, row: testRow, text: ".", suffix: "") otherwise panic("a listing of the working directory halted") 'listing'
+				paths(entries) then names = entries
+				refused(_) then panic("the working directory was not listed")
+			end 'listing'
+			for i in 0 upto listedFiles 'each'
+				if not names.contains(listedPath(".", name: "n{i}")) then panic("seed {seed}: the listing lacks n{i}")
+			end 'each'
+			if names.count() != listedFiles then panic("seed {seed}: {names.count()} names listed")
+			for name in names 'names'
+				text = "{text}{name},"
+			end 'names'
+			if run == 1 and text != order then panic("seed {seed} listed {order} and then {text}")
+			order = text
+		end 'runs'
+		if not seen.contains(order) then seen.push(order)
+	end 'seeds'
+	if seen.count() < 2 then panic("every seed listed the names in one order")
+end 'a listing order is a permutation of the names that the seed draws'
+
+// A file's times are readings of the interpreter's calendar: the write that makes it and each later write read it anew, a read
+// moves none of them, and the directory a name is added to is written when it is.
+test 'a file s times are readings of the interpreter s calendar'
+	var vm = vmOfSeed(0)
+	written(vm, path: "stamped", content: "one")
+	let n = nodeOf(vm, path: "stamped")
+	let first = vm.fileSystem.nodeAt(n).modified.clone()
+	if first.seconds != interpretedEpochSeconds or first.nanos == 0 then panic("made at {first.seconds}.{first.nanos}")
+	let directory = vm.fileSystem.nodeAt(vm.fileSystem.working).modified.clone()
+	if directory.seconds != first.seconds or directory.nanos != first.nanos then panic("the working directory was written at {directory.nanos}")
+	written(vm, path: "stamped", content: "two")
+	let second = vm.fileSystem.nodeAt(n).modified.clone()
+	if second.seconds != first.seconds or second.nanos <= first.nanos then panic("written again at {second.nanos}, after {first.nanos}")
+	let accessed = vm.fileSystem.nodeAt(n).accessed.clone()
+	_ = nodeOf(vm, path: "stamped")
+	if vm.fileSystem.nodeAt(n).accessed.nanos != accessed.nanos then panic("a look at the file moved its time read")
+	if vm.fileSystem.nodeAt(vm.fileSystem.root).modified.seconds != interpretedEpochSeconds then panic("the image is not of the calendar's first second")
+end 'a file s times are readings of the interpreter s calendar'
+
+// Logger.file's sinks are shared by the file a path names, not by the path: two spellings of one file give one sink, whose
+// writes go to the end of the file in turn.
+test 'two Logger file paths to one file are one sink'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let plain = textBytes(net.b, text: "log")
+	let first = net.entry(ir.Rt.rtLogOpenFile, args: ir.regs1(plain), kind: ir.IrKind.kindScalar)
+	net.b.drop(plain)
+	net.report(first)
+	let spelled = textBytes(net.b, text: ".{FilePath.separator()}log")
+	let second = net.entry(ir.Rt.rtLogOpenFile, args: ir.regs1(spelled), kind: ir.IrKind.kindScalar)
+	net.b.drop(spelled)
+	net.report(second)
+	logged(net.b, sink: first, text: "a")
+	logged(net.b, sink: second, text: "b")
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "log", given: true)
+	let out = runMain(p, main: net.b.idle())
+	let numbers = numbersOf(out.stdout)
+	if numbers.count() != 5 or numbers.get(0) != numbers.get(2) or numbers.get(1) != 0 or numbers.get(3) != 0 or not out.stdout.endsWith(" ab ") then panic("{out.stdout} {out.stderr}")
+end 'two Logger file paths to one file are one sink'
+
+// The temporary directory is what the native row names over the run's own environment: TMPDIR on POSIX, or the image's /tmp
+// where it is unset or empty, and on Windows TMP, then TEMP and USERPROFILE, or the Windows directory where none is set.
+test 'the temporary directory follows the run s environment'
+	var vm = vmOfSeed(0)
+	let windows = vm.fileSystem.windowsMachine()
+	let variable = windowsTemporaryVariable if windows else posixTemporaryVariable
+	let fallback = windowsDirectory if windows else vm.fileSystem.temporaryText.clone()
+	let named = "{vm.fileSystem.workingText}{FilePath.separator()}elsewhere"
+	_ = vm.environment.set(variable, value: named)
+	if (try temporaryPath(vm) otherwise panic("the temporary path halted")) != named then panic("{variable} was not followed")
+	_ = vm.environment.set(variable, value: "")
+	if (try temporaryPath(vm) otherwise panic("the temporary path halted")) != fallback then panic("an empty {variable} was followed")
+end 'the temporary directory follows the run s environment'
+
+// A Linux machine holds the files its library's resolver reads, in a closed /etc: localhost on the loopback's two addresses, no
+// name server and the hosts file asked first; any other file there is outside the machine. A host of the other family runs no
+// Linux machine (the next test).
+test 'a Linux machine holds the resolver s files and nothing else in etc'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	var net = Net.over(Fn.main(p))
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "/etc/hosts", given: true)
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "/etc/resolv.conf", given: true)
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "/etc/nsswitch.conf", given: true)
+	expectOutput("etc", out: runMain(p, main: net.b.idle()), wanted: "0 {linuxHosts} 0  0 {linuxSwitch} ")
+	expectReadHalts(ast.Target.linuxX64(), path: "/etc/passwd", fragment: "reaches /etc/passwd, outside the machine")
+end 'a Linux machine holds the resolver s files and nothing else in etc'
+
+// The machine's paths follow the host's FilePath rules, so a run whose target's system is of the other family halts at its first
+// path, naming both systems, and gives no answer.
+test 'a run of the other family s paths halts at its first path naming both systems'
+	let windowsHost = ast.Target.host().system == ast.TargetSystem.windows
+	let target = ast.Target.linuxX64() if windowsHost else ast.Target.windowsX64()
+	let system = ast.TargetSystem.linux if windowsHost else ast.TargetSystem.windows
+	let wanted = "rt.os.readText takes a path of a {ast.systemName(system)} machine, whose rules the interpreter running on {ast.systemName(ast.Target.host().system)} does not hold: mark the program native-only"
+	expectReadHalts(target, path: "note", fragment: wanted)
+end 'a run of the other family s paths halts at its first path naming both systems'

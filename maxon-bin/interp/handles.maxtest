@@ -1,0 +1,279 @@
+// The rows of an open file (handles.maxon): reads that move drawn counts, each handle's own position, a file deleted while it is
+// open, the close of a handle, locks that park, and the resolve of a path, as programs built as IR.
+
+let tenBytes = "abcdefghij"
+
+let lockedName = "locked"
+
+// fileRead reads up to most bytes of a handle's file into a buffer from its position, and reports the count and the error word.
+function fileRead(mutates net Net, handle ir.Reg, buffer ir.Reg, most Count)
+	let length = net.b.konst(wordOf(most))
+	let got = net.onBuffer(ir.Rt.rtFileReadAppending, socket: handle, buffer: buffer, rest: ir.regs1(length))
+	net.report(got)
+end 'fileRead'
+
+// fileReadAt reads up to most bytes of a handle's file into a buffer from an offset, and reports the count and the error word.
+function fileReadAt(mutates net Net, handle ir.Reg, buffer ir.Reg, most Count, offset Count)
+	let length = net.b.konst(wordOf(most))
+	let at = net.b.konst(wordOf(offset))
+	let got = net.onBuffer(ir.Rt.rtFileReadAt, socket: handle, buffer: buffer, rest: ir.regs2(length, b: at))
+	net.report(got)
+end 'fileReadAt'
+
+// reportedOn calls an entry of a handle that gives a word, and reports it and the error word.
+function reportedOn(mutates net Net, symbol ir.Rt, handle ir.Reg)
+	let given = net.entry(symbol, args: ir.regs1(handle), kind: ir.IrKind.kindScalar)
+	net.report(given)
+end 'reportedOn'
+
+// doneOn calls an entry of a handle that gives nothing, and reports the error word.
+function doneOn(mutates net Net, symbol ir.Rt, handle ir.Reg)
+	_ = net.entry(symbol, args: ir.regs1(handle), kind: ir.IrKind.kindScalar)
+	net.reportError()
+end 'doneOn'
+
+// locked asks for the lock of a handle's file, exclusive or shared, waiting where asked, and reports what it gave.
+function locked(mutates net Net, handle ir.Reg, exclusive bool, wait bool)
+	let kind = net.b.konst(1 if exclusive else 0)
+	let waits = net.b.konst(1 if wait else 0)
+	let taken = net.entry(ir.Rt.rtFileLock, args: regs3(handle, b: kind, c: waits), kind: ir.IrKind.kindScalar)
+	net.report(taken)
+end 'locked'
+
+// writeBuffer writes the bytes of a buffer as text, and a space.
+function writeBuffer(mutates b Fn, buffer ir.Reg)
+	writeByteText(b, bytes: buffer)
+	b.write(" ")
+end 'writeBuffer'
+
+// readerOf writes a file of the content and opens it to read.
+function readerOf(mutates net Net, path String, content String) returns ir.Reg
+	writeText(net, path: path, content: content)
+	return opened(net, path: path, how: ir.fileOpenToRead)
+end 'readerOf'
+
+// closedShowing closes a handle, writes what a buffer holds, and drops it.
+function closedShowing(mutates net Net, handle ir.Reg, buffer ir.Reg)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: handle)
+	writeBuffer(net.b, buffer: buffer)
+	net.b.drop(buffer)
+end 'closedShowing'
+
+// lockedOpen opens the locked file to lock and asks for its lock.
+function lockedOpen(mutates net Net, exclusive bool, wait bool) returns ir.Reg
+	let handle = opened(net, path: lockedName, how: ir.fileOpenToLock)
+	locked(net, handle: handle, exclusive: exclusive, wait: wait)
+	return handle
+end 'lockedOpen'
+
+// A read moves a count drawn from 1 up to what the file holds past where it reads, so under some seed readAppending and readAt
+// each give fewer bytes than they could, and none more; readAppending moves the position by its count and readAt leaves it. The
+// draws make the seed matter to a program that schedules nothing.
+test 'a read of a file moves fewer bytes than it could under some seed'
+	var shortRead = false
+	var shortReadAt = false
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject()
+		var net = Net.over(Fn.main(p))
+		let handle = readerOf(net, path: "ten", content: tenBytes)
+		let buffer = zeroedBytes(net.b, count: 0)
+		fileRead(net, handle: handle, buffer: buffer, most: tenBytes.byteLength())
+		reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: handle)
+		fileReadAt(net, handle: handle, buffer: buffer, most: tenBytes.byteLength(), offset: 3)
+		reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: handle)
+		doneOn(net, symbol: ir.Rt.rtFileClose, handle: handle)
+		net.b.drop(buffer)
+		let out = runCleanAt(p, main: net.b.idle(), seed: seed)
+		let numbers = numbersOf(out.stdout)
+		if numbers.count() != 11 or numbers.get(0) != 0 or numbers.get(1) != 0 or numbers.get(10) != 0 then panic("seed {seed}: {out.stdout} {out.stderr}")
+		let read = numbers.get(2)
+		let readAt = numbers.get(6)
+		if read == 0 or read > tenBytes.byteLength() or numbers.get(4) != read or numbers.get(8) != read then panic("seed {seed}: {out.stdout}")
+		if readAt == 0 or readAt > tenBytes.byteLength() - 3 then panic("seed {seed}: {out.stdout}")
+		if out.choices == 0 or not out.seedMatters() then panic("seed {seed}: reads that could move {tenBytes.byteLength()} bytes drew no choice")
+		if read < tenBytes.byteLength() then shortRead = true
+		if readAt < tenBytes.byteLength() - 3 then shortReadAt = true
+	end 'seeds'
+	if not shortRead or not shortReadAt then panic("no seed read fewer bytes than it could: readAppending {shortRead}, readAt {shortReadAt}")
+end 'a read of a file moves fewer bytes than it could under some seed'
+
+// At the end of the file a read gives 0, from the position or from an offset at or past the end, and the size and the position
+// are the file's and the handle's.
+test 'a read at the end of a file gives 0'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let handle = readerOf(net, path: "one", content: "x")
+	let buffer = zeroedBytes(net.b, count: 0)
+	fileRead(net, handle: handle, buffer: buffer, most: 4)
+	fileRead(net, handle: handle, buffer: buffer, most: 4)
+	fileReadAt(net, handle: handle, buffer: buffer, most: 4, offset: 1)
+	fileReadAt(net, handle: handle, buffer: buffer, most: 4, offset: 5)
+	reportedOn(net, symbol: ir.Rt.rtFileSize, handle: handle)
+	reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: handle)
+	closedShowing(net, handle: handle, buffer: buffer)
+	expectOutput("end of file", out: runMain(p, main: net.b.idle()), wanted: "0 0 1/0 0/0 0/0 0/0 1/0 1/0 0 x ")
+end 'a read at the end of a file gives 0'
+
+// Two handles of one file each read on from their own position, and readAt reads where it is told without moving the handle's.
+// A handle reads and writes only as it was opened: a write through a handle open to read and a read through one open to write
+// fail, writeFailed and readFailed.
+test 'each handle of a file keeps its own position'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let first = readerOf(net, path: "six", content: "abcdef")
+	let second = opened(net, path: "six", how: ir.fileOpenToRead)
+	let one = zeroedBytes(net.b, count: 0)
+	fileRead(net, handle: first, buffer: one, most: 1)
+	fileRead(net, handle: first, buffer: one, most: 1)
+	let two = zeroedBytes(net.b, count: 0)
+	fileRead(net, handle: second, buffer: two, most: 1)
+	fileReadAt(net, handle: first, buffer: one, most: 1, offset: 4)
+	reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: first)
+	reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: second)
+	writeOpened(net, handle: first, text: "z")
+	let writer = opened(net, path: "six", how: ir.fileOpenToAppend)
+	fileRead(net, handle: writer, buffer: two, most: 1)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: writer)
+	closedShowing(net, handle: first, buffer: one)
+	closedShowing(net, handle: second, buffer: two)
+	let readFailed = ast.errorFileReadFailed + 1
+	let writeFailed = ast.errorFileWriteFailed + 1
+	let wanted = "0 0 0 1/0 1/0 1/0 1/0 2/0 1/0 {writeFailed} 0 0/{readFailed} 0 0 abe 0 a "
+	expectOutput("positions", out: runMain(p, main: net.b.idle()), wanted: wanted)
+end 'each handle of a file keeps its own position'
+
+// A file deleted while handles hold it open is the handles' still, as POSIX unlink keeps an open file: its name is gone, a write
+// through one handle grows it, and another reads what was written.
+test 'a file deleted while it is open stays its handles'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let reader = readerOf(net, path: "kept", content: "keep")
+	let writer = opened(net, path: "kept", how: ir.fileOpenToAppend)
+	let path = net.b.text("kept")
+	_ = net.entry(ir.Rt.rtOsDelete, args: ir.regs1(path), kind: ir.IrKind.kindScalar)
+	net.reportError()
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "kept", given: false)
+	writeOpened(net, handle: writer, text: "s")
+	reportedOn(net, symbol: ir.Rt.rtFileSize, handle: reader)
+	let buffer = zeroedBytes(net.b, count: 0)
+	fileReadAt(net, handle: reader, buffer: buffer, most: 1, offset: 4)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: writer)
+	closedShowing(net, handle: reader, buffer: buffer)
+	let notFound = ast.errorAccessNotFound + 1
+	expectOutput("deleted", out: runMain(p, main: net.b.idle()), wanted: "0 0 0 0 {notFound} 0 5/0 1/0 0 0 s ")
+end 'a file deleted while it is open stays its handles'
+
+// A close ends its handle and retires its word: the next open is given a word of its own, never the one closed.
+test 'a close retires the word of its handle'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let first = net.openCreated("closed")
+	net.report(first)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: first)
+	let second = opened(net, path: "closed", how: ir.fileOpenToRead)
+	net.b.writeNumber(second)
+	net.b.write(" ")
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: second)
+	let out = runMain(p, main: net.b.idle())
+	let numbers = numbersOf(out.stdout)
+	if numbers.count() != 6 or numbers.get(1) != 0 or numbers.get(2) != 0 or numbers.get(3) != 0 or numbers.get(5) != 0 then panic("{out.stdout} {out.stderr}")
+	if numbers.get(4) == numbers.get(0) then panic("the open after a close was given the closed word {numbers.get(0)}")
+end 'a close retires the word of its handle'
+
+// Shared locks of one file share it and keep an exclusive one out, which an exclusive one does to every other; a lock that is
+// kept out gives 0 at once where it does not wait.
+test 'a shared lock keeps only an exclusive one out'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let a = opened(net, path: lockedName, how: ir.fileOpenToLock)
+	let b = opened(net, path: lockedName, how: ir.fileOpenToLock)
+	let c = opened(net, path: lockedName, how: ir.fileOpenToLock)
+	locked(net, handle: a, exclusive: false, wait: false)
+	locked(net, handle: b, exclusive: false, wait: false)
+	locked(net, handle: c, exclusive: true, wait: false)
+	doneOn(net, symbol: ir.Rt.rtFileUnlock, handle: a)
+	doneOn(net, symbol: ir.Rt.rtFileUnlock, handle: b)
+	locked(net, handle: c, exclusive: true, wait: false)
+	locked(net, handle: a, exclusive: false, wait: false)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: c)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: b)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: a)
+	expectOutput("shared", out: runMain(p, main: net.b.idle()), wanted: "0 0 0 1/0 1/0 0/0 0 0 1/0 0/0 0 0 0 ")
+end 'a shared lock keeps only an exclusive one out'
+
+// lockWaiter is a function that opens the locked file, finds its lock held without waiting, waits for it, and gives it up.
+function lockWaiter(mutates p ast.Project) returns ir.IrFunction
+	var net = Net.over(Fn.new(p, name: "waiter", convs: ir.ConvList.create(0)))
+	let handle = lockedOpen(net, exclusive: true, wait: false)
+	locked(net, handle: handle, exclusive: true, wait: true)
+	net.b.write("taken ")
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: handle)
+	return net.b.idle()
+end 'lockWaiter'
+
+// waitedRun is main holding the locked file's exclusive lock while a coroutine waits for it, and giving it up by an unlock, or by
+// the close of its handle where closes, after a sleep that lets the coroutine park.
+function waitedRun(closes bool, seed Count) returns Outcome
+	var p = ir.irProject()
+	let waiterFn = lockWaiter(p)
+	var net = Net.over(Fn.main(p))
+	let handle = lockedOpen(net, exclusive: true, wait: false)
+	let promise = startAsync(net.b, target: waiterFn.decl, args: ir.RegList.create(0))
+	net.b.sleep(1)
+	net.b.write("freed ")
+	if not closes then _ = net.entry(ir.Rt.rtFileUnlock, args: ir.regs1(handle), kind: ir.IrKind.kindScalar)
+	_ = net.entry(ir.Rt.rtFileClose, args: ir.regs1(handle), kind: ir.IrKind.kindScalar)
+	awaitPromise(net.b, promise: promise)
+	return runWith(p, main: net.b.idle(), others: others1(waiterFn), seed: seedOfTest(seed), wantFrees: false)
+end 'waitedRun'
+
+// A lock another handle holds parks the thread that waits for it, until that handle unlocks or closes: under every seed the
+// coroutine finds the lock held and parks before main, asleep, frees it, and takes it only after. Main says nothing after it
+// frees the lock, so the output is one.
+test 'a lock wait parks until the holder unlocks or closes'
+	let wanted = "0 1/0 0 0/0 freed 1/0 taken 0 "
+	for seed in 0 upto seedsToTry 'seeds'
+		expectOutput("seed {seed}, unlocked", out: waitedRun(false, seed: seed), wanted: wanted)
+		expectOutput("seed {seed}, closed", out: waitedRun(true, seed: seed), wanted: wanted)
+	end 'seeds'
+end 'a lock wait parks until the holder unlocks or closes'
+
+// A wait for a lock that the waiting thread's own other handle holds is one nothing can end: the run ends in the runtime's
+// deadlock.
+test 'a lock wait that nothing ends is a deadlock'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let holder = lockedOpen(net, exclusive: true, wait: false)
+	let waiter = lockedOpen(net, exclusive: false, wait: true)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: waiter)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: holder)
+	expectDeadlock("a lock its own thread holds", out: runMain(p, main: net.b.idle()))
+end 'a lock wait that nothing ends is a deadlock'
+
+// The resolve of a path is its one path from the root, `.` and `..` walked, in the extended spelling on Windows; a name an open
+// directory lacks is notFound.
+test 'a path resolves to its one path from the root'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let separator = FilePath.separator()
+	let directory = net.b.text("made")
+	let made = net.b.runtime(ir.Rt.rtOsCreateDirectory, kind: ir.IrKind.kindScalar, args: ir.regs1(directory))
+	net.b.writeNumber(made)
+	net.b.write(" ")
+	writeText(net, path: "made{separator}file", content: "")
+	let spelled = textBytes(net.b, text: "made{separator}..{separator}.{separator}made{separator}file")
+	let resolved = net.entry(ir.Rt.rtDirectoryResolve, args: ir.regs1(spelled), kind: ir.IrKind.kindManaged)
+	net.reportError()
+	writeBuffer(net.b, buffer: resolved)
+	net.b.drop(resolved)
+	net.b.drop(spelled)
+	let missing = textBytes(net.b, text: "missing")
+	_ = net.entry(ir.Rt.rtDirectoryResolve, args: ir.regs1(missing), kind: ir.IrKind.kindManaged)
+	net.reportError()
+	net.b.drop(missing)
+	let files = hostFiles()
+	let prefix = extendedPrefix if files.windowsMachine() else ""
+	let notFound = ast.errorDirectoryNotFound + 1
+	let wanted = "1 0 0 {prefix}{files.workingText}{separator}made{separator}file {notFound} "
+	expectOutput("resolve", out: runMain(p, main: net.b.idle()), wanted: wanted)
+end 'a path resolves to its one path from the root'

@@ -81,6 +81,15 @@ type Net
 		return self.entry(ir.Rt.rtSocketListen, args: args, kind: ir.IrKind.kindScalar)
 	end 'listen'
 
+	// openCreated makes the file at a path, which must not be there, and gives its handle.
+	function openCreated(mutates self, path String) returns ir.Reg
+		let bytes = textBytes(b, text: path)
+		let how = b.konst(ir.fileOpenToCreateNew)
+		let handle = self.entry(ir.Rt.rtFileOpen, args: ir.regs2(bytes, b: how), kind: ir.IrKind.kindScalar)
+		b.drop(bytes)
+		return handle
+	end 'openCreated'
+
 	function boundPort(mutates self, socket ir.Reg) returns ir.Reg
 		return self.entry(ir.Rt.rtSocketBoundPort, args: ir.regs1(socket), kind: ir.IrKind.kindScalar)
 	end 'boundPort'
@@ -172,9 +181,21 @@ type Net
 		self.report(got)
 	end 'readReported'
 
+	// sendFileReported sends up to count bytes of an open file's handle on a socket, and reports the count and the error.
+	function sendFileReported(mutates self, socket ir.Reg, file ir.Reg, count ir.Word)
+		let asked = b.konst(count)
+		let sent = self.entry(ir.Rt.rtSocketSendFile, args: regs3(socket, b: file, c: asked), kind: ir.IrKind.kindScalar)
+		self.report(sent)
+	end 'sendFileReported'
+
 	function close(mutates self, socket ir.Reg)
 		_ = self.entry(ir.Rt.rtSocketClose, args: ir.regs1(socket), kind: ir.IrKind.kindScalar)
 	end 'close'
+
+	function setWriteDeadline(mutates self, socket ir.Reg, ms ir.Word)
+		let deadline = b.konst(ms)
+		_ = b.runtime(ir.Rt.rtSocketSetWriteDeadline, kind: ir.IrKind.kindScalar, args: ir.regs2(socket, b: deadline))
+	end 'setWriteDeadline'
 
 	function setReadDeadline(mutates self, socket ir.Reg, ms ir.Word)
 		let deadline = b.konst(ms)
@@ -271,6 +292,69 @@ test 'a send and a read on the loopback move fewer bytes than they could under s
 	end 'seeds'
 	if not shortSend or not shortRead then panic("no seed moved fewer bytes than it could: a short send {shortSend}, a short read {shortRead}")
 end 'a send and a read on the loopback move fewer bytes than they could under some seed'
+
+// A program that schedules no behaviour is still run under every seed when its transfers draw among counts: the outcome says so
+// (seedMatters), as the runner and the fuzzer read it. A transfer of one byte has one count to draw, which draws nothing that a
+// seed could change.
+test 'a run whose transfers draw among counts is one the seed matters to, with no behaviour scheduled'
+	var drew = false
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject()
+		var net = Net.over(Fn.main(p))
+		let link = net.connected()
+		net.exchange(link, count: payloadBytes)
+		let out = runCleanAt(p, main: net.b.idle(), seed: seed)
+		if out.behaviours != 0 then panic("seed {seed}: {out.behaviours} behaviours")
+		if out.choices == 0 or not out.seedMatters() then panic("seed {seed}: a send that could move {payloadBytes} bytes drew no choice")
+		drew = true
+	end 'seeds'
+	if not drew then panic("no seed ran")
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let link = net.connected()
+	net.exchange(link, count: 1)
+	let single = runCleanAt(p, main: net.b.idle(), seed: 0)
+	if single.choices != 0 or single.seedMatters() then panic("a transfer of one byte drew among {single.choices} choices")
+	var nothing = ir.irProject()
+	var bare = Fn.main(nothing)
+	let quiet = runCleanAt(nothing, main: bare.idle(), seed: 0)
+	if quiet.choices != 0 or quiet.seedMatters() then panic("a program with no transfer drew among {quiet.choices} choices")
+end 'a run whose transfers draw among counts is one the seed matters to, with no behaviour scheduled'
+
+// A file and a socket are descriptors of one table: no two words are alike while both are held, and a word that was given is
+// never given again once its socket is closed.
+test 'a file and a socket never share a descriptor word'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let one = net.openCreated("first")
+	net.report(one)
+	let site = net.listening()
+	net.report(site.listener)
+	let (client, server) = net.pair(site)
+	net.report(client)
+	net.report(server)
+	let two = net.openCreated("second")
+	net.report(two)
+	net.close(server)
+	net.close(client)
+	net.endListening(site)
+	let again = net.listening()
+	net.report(again.listener)
+	net.endListening(again)
+	let out = runCleanAt(p, main: net.b.idle(), seed: 0)
+	let numbers = numbersOf(out.stdout)
+	if numbers.count() != 12 then panic("{out.stdout}")
+	var words = project.CountList.create(0)
+	for i in 0 upto 6 'words'
+		if numbers.get(2 * i + 1) != 0 then panic("a descriptor was refused: {out.stdout}")
+		let word = numbers.get(2 * i)
+		if word == 0 then panic("a descriptor is no word: {out.stdout}")
+		for held in words 'held'
+			if held == word then panic("two descriptors share the word {word}: {out.stdout}")
+		end 'held'
+		words.push(word)
+	end 'words'
+end 'a file and a socket never share a descriptor word'
 
 // A connect to a port that nothing listens on fails connectFailed at once, and one to a listener whose backlog is full waits
 // for room until its deadline, which fails it timedOut.
@@ -527,3 +611,108 @@ test 'the machine name and the Date field are the same on every host'
 	let out = runMain(p, main: short.idle())
 	if out.stderr != "panic: httpDateInto: the Date field's 29 bytes run past the end of the buffer\n" then panic("a short Date field: {out.stderr}")
 end 'the machine name and the Date field are the same on every host'
+
+// The sends that cover a file of tenBytes, one more than it takes at a byte each; and the bytes of the file that outgrows a
+// receive queue, with the sends that fill it.
+let fileSendsTried = 11 as Count
+
+let largeFileBytes = 140000 as ir.Word
+
+let largeFileSends = 60 as Count
+
+// sendFile moves a count drawn from 1 up to the peer's room, from the handle's position, which moves past it: the ten bytes of a
+// file arrive whole and in order under every seed, a send at the end of the file gives 0, and under some seed a send takes fewer
+// bytes than the file holds.
+test 'a file is sent on a connection in counts a seed draws, moving the handle on, and its end gives 0'
+	var shortSend = false
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject()
+		var net = Net.over(Fn.main(p))
+		let file = readerOf(net, path: "ten", content: tenBytes)
+		let link = net.connected()
+		for _ in 0 upto fileSendsTried 'sends'
+			net.sendFileReported(link.client, file: file, count: wordOf(tenBytes.byteLength()))
+		end 'sends'
+		reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: file)
+		_ = net.entry(ir.Rt.rtSocketShutdownWrite, args: ir.regs1(link.client), kind: ir.IrKind.kindScalar)
+		let received = zeroedBytes(net.b, count: 0)
+		for _ in 0 upto tenBytes.byteLength() 'reads'
+			_ = net.read(link.server, buffer: received, most: tenBytes.byteLength())
+		end 'reads'
+		net.hangUp(link)
+		doneOn(net, symbol: ir.Rt.rtFileClose, handle: file)
+		writeBuffer(net.b, buffer: received)
+		net.b.drop(received)
+		let out = runCleanAt(p, main: net.b.idle(), seed: seed)
+		let numbers = numbersOf(out.stdout)
+		if numbers.count() != 2 + 2 * fileSendsTried + 2 + 1 or not out.stdout.endsWith(" {tenBytes} ") then panic("seed {seed}: {out.stdout} {out.stderr}")
+		var total = 0 as Count
+		for i in 0 upto fileSendsTried 'counts'
+			if numbers.get(3 + 2 * i) != 0 or numbers.get(2 + 2 * i) > tenBytes.byteLength() then panic("seed {seed}: {out.stdout}")
+			total = total + numbers.get(2 + 2 * i)
+		end 'counts'
+		let last = 2 + 2 * table.predecessor(fileSendsTried)
+		if total != tenBytes.byteLength() or numbers.get(last) != 0 or numbers.get(last + 2) != tenBytes.byteLength() then panic("seed {seed}: {out.stdout}")
+		if out.choices == 0 or not out.seedMatters() then panic("seed {seed}: sends that could move {tenBytes.byteLength()} bytes drew no choice")
+		if numbers.get(2) < tenBytes.byteLength() then shortSend = true
+	end 'seeds'
+	if not shortSend then panic("no seed sent fewer bytes than the file holds")
+end 'a file is sent on a connection in counts a seed draws, moving the handle on, and its end gives 0'
+
+// A file longer than what the peer holds room for is sent until the peer's queue is full, which is exactly its size, and then a
+// send parks until the write deadline and fails timedOut, whose handle has not moved past what it did not send.
+test 'a file sent to a peer that never reads ends at the write deadline'
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject()
+		var net = Net.over(Fn.main(p))
+		let writer = net.openCreated("large")
+		let content = zeroedBytes(net.b, count: largeFileBytes)
+		_ = net.entry(ir.Rt.rtFileWrite, args: ir.regs2(writer, b: content), kind: ir.IrKind.kindScalar)
+		net.b.drop(content)
+		doneOn(net, symbol: ir.Rt.rtFileClose, handle: writer)
+		let file = opened(net, path: "large", how: ir.fileOpenToRead)
+		let link = net.connected()
+		net.setWriteDeadline(link.client, ms: waitMs)
+		for _ in 0 upto largeFileSends 'sends'
+			net.sendFileReported(link.client, file: file, count: largeFileBytes)
+		end 'sends'
+		reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: file)
+		net.hangUp(link)
+		doneOn(net, symbol: ir.Rt.rtFileClose, handle: file)
+		let out = runCleanAt(p, main: net.b.idle(), seed: seed)
+		let numbers = numbersOf(out.stdout)
+		if numbers.count() != 1 + 1 + 2 * largeFileSends + 2 + 1 then panic("seed {seed}: {out.stdout} {out.stderr}")
+		var total = 0 as Count
+		var expired = false
+		for i in 0 upto largeFileSends 'counts'
+			let sent = numbers.get(2 + 2 * i)
+			let error = numbers.get(3 + 2 * i)
+			if error == errorTimedOut and sent == 0 then expired = true
+			if (error != 0 and error != errorTimedOut) or (expired and error != errorTimedOut) or (not expired and sent == 0) then panic("seed {seed}: send {i} gave {sent}/{error}: {out.stdout}")
+			total = total + sent
+		end 'counts'
+		let position = 2 + 2 * largeFileSends
+		if not expired or total != receiveQueueBytes or numbers.get(position) != receiveQueueBytes or numbers.get(position + 1) != 0 then panic("seed {seed}: {total} sent, expired {expired}: {out.stdout}")
+	end 'seeds'
+end 'a file sent to a peer that never reads ends at the write deadline'
+
+// A handle that is not open to read, and a peer that has closed, fail sendFailed and send nothing; a count of 0 sends nothing and
+// succeeds. None of them moves the handle.
+test 'a file that cannot be sent, or a peer that is gone, fails sendFailed and moves nothing'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let reader = readerOf(net, path: "ten", content: tenBytes)
+	let writer = net.openCreated("written")
+	let link = net.connected()
+	net.sendFileReported(link.client, file: writer, count: wordOf(tenBytes.byteLength()))
+	net.sendFileReported(link.client, file: reader, count: 0)
+	reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: reader)
+	net.close(link.server)
+	net.sendFileReported(link.client, file: reader, count: wordOf(tenBytes.byteLength()))
+	reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: reader)
+	net.close(link.client)
+	net.endListening(link.site)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: writer)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: reader)
+	expectOutput("sends that fail", out: runCleanAt(p, main: net.b.idle(), seed: 0), wanted: "0 0 0/{errorSendFailed} 0/0 0/0 0/{errorSendFailed} 0/0 0 0 ")
+end 'a file that cannot be sent, or a peer that is gone, fails sendFailed and moves nothing'

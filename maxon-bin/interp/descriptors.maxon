@@ -1,0 +1,71 @@
+// The program's descriptors: one table for everything it holds open, its files and its sockets, as a process's descriptors are one
+// table of the system's whichever call made them. A word is a row from 1 and is never given again, so a word of another kind or
+// of a closed descriptor is a program of the interpreter's own mistake (the library's handles are linear, so none passes one), never
+// a descriptor that is another thing now. A row says what its descriptor is and the row of that thing's own table that holds its
+// state; no program reads the number, which the library keeps in a handle it does not show.
+
+enum DescriptorKind
+	file
+	socket
+
+	function noun() returns String
+		return match self 'kind'
+			file gives "open file"
+			socket gives "open socket"
+		end 'kind'
+	end 'noun'
+end 'DescriptorKind'
+
+type Descriptor
+	var kind as DescriptorKind
+	var row as Count
+	var held as bool
+
+	static function make(kind DescriptorKind, row Count) returns Descriptor
+		return Descriptor{kind: kind, row: row, held: true}
+	end 'make'
+
+	static function none() returns Descriptor
+		return Descriptor{kind: DescriptorKind.file, row: 0, held: false}
+	end 'none'
+end 'Descriptor'
+
+typealias DescriptorRows = Array with Descriptor
+
+// Descriptors are the rows of the table, row 0 being no descriptor.
+type Descriptors
+	var rows as DescriptorRows
+
+	static function new() returns Descriptors
+		var made = Descriptors{rows: DescriptorRows.create(0)}
+		made.rows.push(Descriptor.none())
+		return made
+	end 'new'
+
+	// open gives the word of a new descriptor for the row of a file or a socket.
+	function open(mutates self, kind DescriptorKind, row Count) returns Count
+		let word = rows.count()
+		rows.push(Descriptor.make(kind, row: row))
+		return word
+	end 'open'
+
+	// retire closes a descriptor: its word stays a row that names nothing.
+	function retire(mutates self, word Count)
+		try rows.set(word, value: Descriptor.none()) otherwise panic("interp: no descriptor {word}")
+	end 'retire'
+
+	// find is the row of a descriptor of a kind that is held, or none for any other word.
+	function find(word Count, kind DescriptorKind) returns Option with Count
+		if word >= rows.count() then return Option.none
+		let d = rows.get(word)
+		if not d.held or d.kind != kind then return Option.none
+		return Option.some(d.row)
+	end 'find'
+end 'Descriptors'
+
+// descriptorOf is the row of the open descriptor of a kind that a word names: the one check of every word a call gives back.
+function descriptorOf(vm Vm, word Count, kind DescriptorKind) returns Count
+	let row = vm.descriptors.find(word, kind: kind)
+	if not row.isSome() then panic("interp: {word} is no {kind.noun()}")
+	return row.unwrap()
+end 'descriptorOf'

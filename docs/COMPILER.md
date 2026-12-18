@@ -933,7 +933,7 @@ Directives in comments say what the program must do:
 | `// expect-free: label` | the program is built with `--sanitize` on every run and run with `MAXON_SANITIZE=frees=1`; the lines of its free log (`sanitizer free: <label>`, standard error) must be these lines, in order, one free each: a String freed by its drop is named by its text as `Strconv.quote` writes it (`String "a1-held-on-the-heap"`), any other box by its type or kind (`array buffer`, `Item`); a String of 15 bytes or fewer owns no box and is never in the log, though a room the runtime wrote such a text into before it held it in the String's words (an argument of `CommandLine.args`) is freed as a `string` |
 | `// memory-limit: N` | the native run may use at most N megabytes; the runner does not enforce it yet |
 | `// deadline-ms: N` | the native run may last N milliseconds before the runner ends its process tree and fails the test, naming it with the deadline, the machine's processors and the worker count it hung under (default 10000, `testRunDeadlineMs`, the deadline every runner of programs gives: the corpus, its behaviours, the spec tests and a command case); for a test of that deadline, whose program never ends |
-| `// native-only` | do not run the program under the interpreter; for a program whose point is what the executable does with memory, which the interpreter runs far too slowly, one that does I/O the interpreter does not model (files, the environment, children, a debuggee, a socket that reaches outside the machine), and one that checks a run-time abort of the executable that the interpreter reports as a violation (a second take of an emptied promise slot). A program on the loopback needs none: the interpreter runs a loopback network of its own, a calendar that starts at 2027-01-01T00:00:00Z, the one machine name `maxon-interpreted` and the target's name resolution (see "The interpreter") |
+| `// native-only` | do not run the program under the interpreter; for a program whose point is what the executable does with memory, which the interpreter runs far too slowly, one that does I/O the interpreter does not model (a file outside the machine it models, children, a debuggee, a socket that reaches outside the machine), and one that checks a run-time abort of the executable that the interpreter reports as a violation (a second take of an emptied promise slot). A program of files or on the loopback needs none: the interpreter runs a file system of its own, a loopback network of its own, a calendar that starts at 2027-01-01T00:00:00Z, the one machine name `maxon-interpreted` and the target's name resolution (see "The interpreter") |
 | `// runs: alone` | the program's executable runs with the machine to itself, as a spec test of maxon's with `runs: alone` does: the runner starts it once every other test has ended (no executable and no compile of another test goes on beside it), and each program that says so after the one before it, so that the run drains once for all of them and not once for each. For a program that holds every processor, as the preemption tests of `tests/runtime/` do: beside it a program whose run is a chain of short waits on the system, such as `green-events-children.maxon`, which starts a hundred children one after another, waits a scheduling slice at each and outlives its deadline |
 | `// runs: manual` | a test that is run by hand: it runs for longer than the gate may spend on one test (over 2 seconds a run on a quiet machine, on any target, which `--slowest=N` finds: it ends a run of the corpus or of the spec tests with the N tests that passed and took longest, the milliseconds of a run of each one's executable, the runs it had, and, for a program of the corpus, the interpreter's milliseconds, so that each machine finds its own list by measuring), so no run of a directory runs it unless it is given `--manual`, and the gate gives none. The run names what it left out in its summary, `1477 passed, 0 failed, 16 unsupported on this target, 4 manual, left out: runtime/a.maxon, ...`, so that a test that is never run is never one that nobody knows is not. A run of its own path (`maxon corpus tests/runtime/a.maxon`) runs it, in the corpus that holds it, and so does `corpus --compile-only`, which runs nothing. Run them when a change touches what they test (the subprocess rows, the process tree, the runtime's timers) |
 | `// stdin: <text>` | a line of the program's standard input, which ends after the last: each directive is one more line, its text after the one space as `//>`'s is. A program without one reads the end of its input at once. The runner gives each executable its input as maxon's `Configuration` with an `InputSource.bytes` does (the library's `MxSubprocess`), and the interpreter reads the same text |
@@ -1565,9 +1565,9 @@ code: an entry that the interpreter runs by one call of a shared handler, with a
 and no `entry<Entry>`. It names its family (`run=`) and a word of each parameter, and `runtimeEntry` calls the family's
 handler, a function of `maxon-bin/interp` whose header the generator reads, passing `vm`, `f` and `x` as the dispatch has them,
 the entry's symbol as `row` and each parameter's expression: an answer (`giveNum`), a flag (`giveFlag`), a text (`giveText`), a
-removal of a cell (`removeCell`), nothing, a reserve, a read of a file, an appended text, a child's run, a parallel loop, a
-close with no error, the halt at a row the interpreter does not run (`haltRow`, or the reason of a sampler's, a file send's, a
-shared section's, a file's or a priority's row), a refused call of the processor's instructions, and a drop routine's call that
+removal of a cell (`removeCell`), nothing, a reserve, a read of a file, an appended text, a child's run, a parallel loop, the
+halt at a row the interpreter does not run (`haltRow`, or the reason of a sampler's, a shared section's or a
+priority's row), a refused call of the processor's instructions, and a drop routine's call that
 the IR never makes. A family says what its entries give (a Bool, a value, nothing, or anything for a handler that never
 returns), and each entry's runtime function is held to it. `same=` runs an entry as another call entry of the same result
 that a function of the interpreter runs. The generator refuses an entry with both an `interp` row and an `entry<Entry>`, and a
@@ -4756,7 +4756,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **Traps** behave as the executable does: `rt.panic`, an index out of range, a stale slot key, a collection ended with `dropEmpty`
   while it holds an element write to standard error and exit with 1; the same
   standard output and the same exit code. A program that uses what the native runtime does and the interpreter does not model
-  (an array's capacity, deleting a directory, a child's input) ends the run as `unmodelled`, which `interp` exits with 6 and
+  (an array's capacity, a directory's size, a child's input) ends the run as `unmodelled`, which `interp` exits with 6 and
   the corpus fails, and the spec run leaves as it is. A trap is not a violation (an index that a check rejects is a trap; one that no
   check guards is a violation, above). A violation, a trap and a timeout end the run through a
   `Halt` that every function of the run throws.
@@ -4764,23 +4764,49 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   Its command line (`CommandLine.args()`, `commandLineArg`) is its own: the path of the program as the interpreter was given it
   (the source `interp` runs, the case the corpus, `spec-test` or `test` runs, the program `fuzz` generated), the source its native
   run is built from, and nothing after it, since no runner passes an interpreted program arguments (`programArgv`,
-  `maxon-bin/interp/program.maxon`). What it reads from outside itself is data: a file's contents, and the times `File.info` gives,
-  which are the host file system's. Those are not on the interpreter's clock, so a modified time compared with
-  `WallClock.nowUnixSeconds()` compares the host's calendar with the model's, which starts at a fixed second.
+  `maxon-bin/interp/program.maxon`). Its files are the run's own (`maxon-bin/interp/files.maxon`), a file system that starts as a
+  fixed image of the target's system and that no other run and not the host shares. A POSIX machine's `/` holds `tmp` and `work`,
+  which a program may write, and `bin`, which holds its executable, `/bin/program`; a Linux one's also holds `etc`, with `hosts`
+  (`localhost` at 127.0.0.1 and ::1), an empty `resolv.conf` and `nsswitch.conf` (`hosts: files dns`). A Windows machine's `C:\`
+  holds `Temp`, `work` and `bin\program.exe`. The working directory is `work`, the temporary directory `tmp` (`Temp`) unless the
+  environment names another as the system's row reads it, the process id 1000 and the executable's path the image's. Every other
+  directory of the image is closed: a program reads what it holds, a write into it is refused `accessDenied`, as a user's process
+  is refused, and a path through it to a name it does not hold (`/proc/self`, `/etc/passwd`) is outside the machine, which stops
+  the run naming the row and the path; a name that an open directory does not hold is `notFound`. The executable answers whether
+  it is there, its kind and its mode, and stops the run at a read of its bytes, its size or its times, since the interpreter builds
+  no file of it. A file is made with the mode 0644, 0755 when it is executable, and a directory with 0755; on Windows a directory
+  has the attribute 16. Each time a file is given is a reading of the run's calendar, so a modified time compared with
+  `WallClock.nowUnixSeconds()` compares two readings of one clock. A listing gives a directory's names in an order drawn from the
+  run's seed (`Vm.listings`), as no system promises one, so a program that takes the order for a sorted one fails under some seed.
+  The machine's paths follow the host's `FilePath` rules, so a run whose target's system is of the other family (a Linux target
+  interpreted on Windows) stops at its first path, naming both systems, and the corpus runs such a program natively alone.
+  What it holds open is one table of descriptors (`maxon-bin/interp/descriptors.maxon`), shared by its files and its loopback
+  sockets: a word is a row from 1 that is never given again, `descriptorOf(vm, word, kind)` is the one check of every word an entry is
+  handed, and a word of the other kind or of a closed socket is an interpreter panic. Its environment is the run's own table
+  (`maxon-bin/interp/environment.maxon`), which every environment row reads and writes and no process shares: a POSIX machine starts
+  with no variable, a Windows one (by the project's target) with `TMP=C:\Temp` and names that compare without case, and a variable
+  set again keeps its place; one run's change is not seen by the next run in the same process, nor by the interpreter's own process.
+  A Windows machine refuses a value of more than 32,767 UTF-16 units, as `SetEnvironmentVariableW` does, and keeps the variable as it
+  was. A child that a run starts runs on the host, in the interpreter process's working directory and environment, not the run's:
+  a child at a path of the machine's files or in a directory of them stops the run, since the host holds no file of them, and one
+  whose path or directory the machine refuses fails to start as the system's refusal would make it fail.
+- **Open files** (`maxon-bin/interp/handles.maxon`) run every row of an open file that the library's `__ManagedFile` is written over,
+  so `FileWriter`, `File.openRead`, `FileLock` and `Logger.file` run. A handle holds its file, not its path: a file deleted or
+  renamed while it is open stays the handles', as POSIX keeps it, and as Windows does, where every open shares deleting. Each handle
+  has its own position, which `fileReadAt` leaves where it is, and reads and writes only as it was opened; an append handle writes
+  at the end of the file. The exclusive open makes the file where none is there in one step, as the interpreter runs one function
+  at a time and no process outside the run sees its files. A read moves a count drawn
+  from 1 up to what it asked for and the file holds (`Vm.drawn`), so a program that takes a read for a full one fails under some
+  seed, and gives 0 at the end of the file; a write moves all of its bytes. An open to read of a directory succeeds on POSIX, whose
+  reads of it fail, and is refused on Windows. A close retires the handle's word. A lock is its handle's, as `flock`'s is: shared
+  locks keep only an exclusive one out, a lock asked for without waiting gives 0 where it is kept out, and one that waits parks its
+  thread until the holder unlocks or closes, so a wait that nothing can end is the run's deadlock. `__Builtins.directoryResolve`
+  gives the path from the root, `.` and `..` walked (the machine holds no link), `\\?\` before it on Windows.
 - **What it does not run.** An operation the interpreter has no model of stops the run with a message that names it and says to
-  mark the program `// native-only`, and never gives a result: `__Builtins.runWithInput`, the process's
-  environment entries, a change of the process's priority, the debug port, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the subprocess rows of the raw surface, and **file
-  streams** other than the one that a program makes and writes: the rows of an open file that the library's `__ManagedFile` is written over (`__Builtins.fileOpenRead`,
-  `fileOpenWrite`, `fileOpenWriteExecutable`, `fileReadAppending` and `fileSync`, `maxon-bin/interp/handles.maxon`), and so the library's
-  `FileWriter.open` and `File.openRead`, since its file layer reads and writes whole files and holds no descriptor. It runs the
-  rows of a file that a program makes or appends to and writes, `fileOpenCreateNew`, `fileOpenAppend`, `fileWrite` and `fileClose`, so that
-  `FileWriter.openNew`, `FileWriter.openAppend`, `writeAllText` and `File.createText` run: the exclusive open makes the file where none is
-  there (the check and the write are one step, as the interpreter runs one function at a time; a process outside the program that makes
-  the file between them is not excluded, as it is by the compiled open), the append open makes it where none is and keeps what one holds,
-  and a write adds to what the file holds; `__Builtins.writeStandard` adds its bytes to the captured output or error, as `print` does; a
-  socket's send of an open file (`rt.socket.sendFile`), whose descriptor that file layer does not hold; and a socket that reaches
-  outside the machine. It stops at the operation and not before the run, since a module is lowered whole and a program that never opens
-  a file may hold code that does.
+  mark the program `// native-only`, and never gives a result: `__Builtins.runWithInput`, a change of the
+  process's priority, the debug port, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the subprocess rows of the raw surface, and a socket that reaches
+  outside the machine. It stops at the operation and not before the run, since a module is lowered whole and a program that never
+  reaches one may hold code that does. `__Builtins.writeStandard` runs, adding its bytes to the captured output or error, as `print` does.
 - **Sockets run on a loopback inside the run** (`maxon-bin/interp/socket.maxon`), never on the host's: the rows of the sockets
   that the library's `__ManagedSocket` and its datagram socket are written over behave as `runtime/socket.maxon`'s do on the
   loopback, 127.0.0.0/8 and ::1. A wildcard listener takes a connection to any of them, `::`'s to IPv4's as well; a listener
@@ -4791,18 +4817,23 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   go on parks its thread, which counts as live for the deadlock; its deadline is a timer on the simulated clock, and a cancel
   ends it. A socket's readiness is posted as a timer's fire is: the arm's record is queued when its edge comes, a close or the
   end of its service takes back a record whose edge has not come, and a record queued already finds its socket closed as it
-  starts, each dropped once. A connection's read, `sendFrom`, `sendPair` and the try rows move a count drawn from 1 to all
-  of what they could, from a stream of the run's seed of its own, so a program that takes a read for a whole send fails under
-  some seed as it may natively. Name resolution follows the target, as the library's does: on macOS and Windows the
+  starts, each dropped once. A connection's read, `sendFrom`, `sendPair`, `sendFile` and the try rows move a count drawn from 1 to all
+  of what they could, from a stream of the run's seed of its own (`Vm.transfers`, beside `Vm.listings`, the stream of a listing's order),
+  so a program that takes a read for a whole send fails under some seed as it may natively. `sendFile` sends the bytes of an open
+  file's handle from its position, which moves past what the peer took, as a send of a buffer does: it parks while the peer has no
+  room until the socket's write deadline (`timedOut`), gives 0 at the end of the file, and fails `sendFailed` for a handle not open to
+  read, one of a directory, and a peer that has gone. A draw that had more than one count to
+  give is counted in the outcome (`Outcome.choices`), so a program that schedules no behaviour but draws among counts is
+  one the seed matters to (`Outcome.seedMatters`), which the corpus and `fuzz` run under every schedule. Name resolution follows the target, as the library's does: on macOS and Windows the
   system's resolver, `rt.socket.resolve`, gives `localhost` as 127.0.0.1 and then ::1 and stops the run at any other name; on
   Linux the library's own resolver runs as it does natively, its reads of `/etc/hosts` and `/etc/resolv.conf` reading the
-  host's files as data, its probe of an address (a datagram socket connected to it) answered on the loopback, and a query to
+  machine's own (above), its probe of an address (a datagram socket connected to it) answered on the loopback, and a query to
   a name server outside the loopback stopping the run. An address outside the loopback stops the run as an operation it has
   no model of does. The machine's name (`Process.hostname()`) is `maxon-interpreted` on every host, and the calendar is the
   simulated clock's, from 2027-01-01T00:00:00Z, so a run reads neither the host's name nor its date.
   `fuzz` generates none of these: its programs are drawn from `maxon-bin/fuzz/library.txt`, which names none.
 - **How the tests use it.** `maxon corpus` runs every program under it, under 20 schedules when the program schedules
-  behaviours, and requires the same stdout and exit code as the directives and no violation, or leaks alone where the
+  behaviours or the seed otherwise matters to it (`Outcome.seedMatters`), and requires the same stdout and exit code as the directives and no violation, or leaks alone where the
   directives expect the leak exit, which the executable gives in their place. `maxon-bin/interp/interp.maxtest` tests it on
   IR that is written to break each rule (and to schedule behaviours: their order, their interleaving, the counts). `maxon fuzz` (`maxon-bin/fuzz`) writes random well-formed programs over records, unions,
   strings, the four conventions, calls with overlapping and disjoint arguments, match bindings, loops, generics with bounds,
@@ -5911,8 +5942,7 @@ whose parameter is no record is refused where it is made): a requirement by name
 enter and the leave have no row of their own, so only that lowering calls them; a write by the writer to its own sink is the
 lock's holder writing again, dropped and counted, and a panic inside a writer ends the process with the lock held. Generic code
 names the sink by a typealias of its type (`typealias Sink = __LogSink with W`), since a call cannot write the instance itself. The interpreter models the sinks as rows of a table
-(`maxon-bin/interp/logsinks.maxon`), its standard streams captures, and shares `Logger.file`'s sinks by path, since its file layer asks no
-file its identity.
+(`maxon-bin/interp/logsinks.maxon`), its standard streams captures, and shares a sink of `Logger.file` among the paths that name one file.
 
 **Scratch bytes.** A log record is formatted into the running OS thread's scratch bytes (`runtime/scratch.maxon`, the library-tier
 rows `__Builtins.scratchBytes` and `returnScratchBytes`), so writing one allocates nothing: a byte array with room for

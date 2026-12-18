@@ -1,0 +1,80 @@
+// The program's environment, which is the run's own table and never the host's: a program that sets a variable changes what the
+// run reads and nothing of the process that interprets it, so one run does not leak into the next. A POSIX machine starts with
+// none; a Windows one with the temporary directory its system names.
+
+let windowsTemporaryVariable = "TMP"
+
+let entrySeparator = "="
+
+// windowsValueUnits is the most UTF-16 units SetEnvironmentVariableW takes in a value: a longer one is refused.
+let windowsValueUnits = 32767 as Count
+
+// MachineEnvironment holds the variables in the order they were set, a variable set again keeping its place. Windows names are
+// the same name in any case, as the library's Process.envNameKey reads them; the others compare byte for byte.
+type MachineEnvironment
+	var names as ast.StringList
+	var values as ast.StringList
+	var windows as bool
+
+	static function starting(windows bool, temporaryDirectory String) returns MachineEnvironment
+		var made = MachineEnvironment{names: ast.StringList.create(0), values: ast.StringList.create(0), windows: windows}
+		if windows then _ = made.set(windowsTemporaryVariable, value: temporaryDirectory)
+		return made
+	end 'starting'
+
+	function keyOf(name String) returns String
+		if windows then return name.toLower()
+		return name.clone()
+	end 'keyOf'
+
+	function indexOf(name String) returns Option with Count
+		let key = self.keyOf(name)
+		for i in 0 upto names.count() 'names'
+			if self.keyOf(names.get(i)) == key then return Option.some(i)
+		end 'names'
+		return Option.none
+	end 'indexOf'
+
+	function valueOf(name String) returns Option with String
+		let found = self.indexOf(name)
+		if not found.isSome() then return Option.none
+		let at = found.unwrap()
+		return Option.some((try values.get(at) otherwise panic("interp: no variable {at}")).clone())
+	end 'valueOf'
+
+	// set sets a variable and says whether the system took the change, as the runtime's osSetEnvironmentVariable does.
+	function set(mutates self, name String, value String) returns bool
+		if windows and stringUtf16Count(value) > windowsValueUnits then return false
+		let found = self.indexOf(name)
+		if found.isSome() 'replace'
+			let at = found.unwrap()
+			try values.set(at, value: value.clone()) otherwise panic("interp: no variable {at}")
+			return true
+		end 'replace'
+		names.push(name.clone())
+		values.push(value.clone())
+		return true
+	end 'set'
+
+	function remove(mutates self, name String)
+		let found = self.indexOf(name)
+		if not found.isSome() then return
+		let at = found.unwrap()
+		_ = try names.remove(at) otherwise panic("interp: no variable {at}")
+		_ = try values.remove(at) otherwise panic("interp: no variable {at}")
+	end 'remove'
+
+	// entryAt is the entry NAME=VALUE of a variable, or none past the last.
+	function entryAt(index Count) returns Option with String
+		let name = try names.get(index) otherwise return Option.none
+		let value = try values.get(index) otherwise panic("interp: variable {index} has no value")
+		return Option.some("{name}{entrySeparator}{value}")
+	end 'entryAt'
+
+	// setValue is the value of a variable that is set and not empty.
+	function setValue(name String) returns Option with String
+		let value = self.valueOf(name)
+		if value.isSome() and value.clone().unwrap() != "" then return value
+		return Option.none
+	end 'setValue'
+end 'MachineEnvironment'

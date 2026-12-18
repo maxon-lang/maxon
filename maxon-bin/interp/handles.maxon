@@ -1,142 +1,328 @@
-// The rows of an open file run on a descriptor or a HANDLE of the system's, which the interpreter's file layer has none of: it
-// reads and writes whole files. It models the rows of a file that a program makes or appends to and writes, which the library's
-// FileWriter.openNew, openAppend, writeAllText and close, and so File.createText, are written over. The exclusive open makes the
-// file at once (createEmpty), so that a path that is there fails alreadyExists and one in a directory that is not there fails
-// notFound, and the append open makes it so where it is not there; each keeps its path in a table of the open files; a write adds
-// its bytes to what the file holds, which is what was there and what the handle has written since; and the close has nothing left
-// to do. Every other row of an open file stops at the operation with its name,
-// never giving a result, and a program that opens a file through the library's __ManagedFile in another way says `// native-only`.
-// The interpreter stops at the operation and not before the program runs, since a module is lowered whole and a program that
-// never opens a file may hold code that does.
+// The rows of an open file (runtime/file.maxon) over the interpreter's file system (files.maxon). A handle holds a node of the
+// machine's files, not a path, so a file deleted or renamed while it is open stays the handle's, as POSIX unlink keeps an open
+// file's inode; on Windows every open of the runtime shares deleting (fileShareAll), and DeleteFileW removes the name at once
+// with the open handle keeping its file, so both families are one model. Each handle keeps its own position, which readAt leaves
+// as it was. A read moves a count drawn from the run's transfer stream (Vm.drawn), from 1 up to what the file holds past where it
+// reads, so a program that takes one read for the whole file is found under some seed; a write moves whole, as natively. A lock
+// is a handle's, as flock's is the open file description's: a wait for one another handle holds parks the thread until that
+// handle unlocks or closes, and a wait nothing can end is the runtime's deadlock.
 
-// OpenFiles are the files that the program has open, by their row from 1, which is the word of the handle that its
-// __ManagedFile holds: the path each was made at. Row 0 is no file.
+// HandleWay is what a handle may do, by the way it was opened: read; write, at its position or with appends at the end of the
+// file; or, opened to lock, read and write.
+enum HandleWay
+	reads
+	writes
+	appends
+	locks
+
+	function mayRead() returns bool
+		return match self 'way'
+			reads or
+			locks gives true
+			writes or
+			appends gives false
+		end 'way'
+	end 'mayRead'
+
+	function mayWrite() returns bool
+		return match self 'way'
+			reads gives false
+			writes or
+			appends or
+			locks gives true
+		end 'way'
+	end 'mayWrite'
+end 'HandleWay'
+
+// LockHold is the lock a handle holds of its file.
+enum LockHold
+	none
+	shared
+	exclusive
+end 'LockHold'
+
+// An OpenFile is the node of the machine's files that a handle holds, where its next read or write goes, the way it was opened
+// and the lock it holds.
+type OpenFile
+	var node as Count
+	var position as Count
+	var way as HandleWay
+	var lock as LockHold
+
+	static function make(node Count, way HandleWay) returns OpenFile
+		return OpenFile{node: node, position: 0, way: way, lock: LockHold.none}
+	end 'make'
+end 'OpenFile'
+
+typealias OpenFileRows = Array with OpenFile
+
+// A LockWaiter is a thread parked in a lock of a node's that another handle keeps out.
+type LockWaiter
+	var thread as Count
+	var node as Count
+
+	static function make(thread Count, node Count) returns LockWaiter
+		return LockWaiter{thread: thread, node: node}
+	end 'make'
+end 'LockWaiter'
+
+typealias LockWaiters = Array with LockWaiter
+
+// OpenFiles are the files that the program has open, by their row from 1, and the threads parked in a lock. Row 0 is no file. The
+// word of the handle that its __ManagedFile holds is a descriptor's (descriptors.maxon), which names the row.
 type OpenFiles
-	var paths as ast.StringList
+	var rows as OpenFileRows
+	var waiters as LockWaiters
 
 	static function new() returns OpenFiles
-		var files = OpenFiles{paths: ast.StringList.create(0)}
-		files.paths.push("")
+		var files = OpenFiles{rows: OpenFileRows.create(0), waiters: LockWaiters.create(0)}
+		files.rows.push(OpenFile.make(0, way: HandleWay.reads))
 		return files
 	end 'new'
 
-	// open gives the row of a file that was made at the path.
-	function open(mutates self, path String) returns Count
-		let row = paths.count()
-		paths.push(path.clone())
+	// open gives the row of a handle of a node.
+	function open(mutates self, node Count, way HandleWay) returns Count
+		let row = rows.count()
+		rows.push(OpenFile.make(node, way: way))
 		return row
 	end 'open'
+
+	function rowAt(row Count) returns borrowed OpenFile
+		return try rows.get(row) otherwise panic("interp: a row of an open file that no open gave")
+	end 'rowAt'
+
+	// keptOut is whether a lock that a handle asks for is kept out by one another handle of its file holds: an exclusive lock by
+	// any, a shared one by an exclusive one.
+	function keptOut(row Count, exclusive bool) returns bool
+		let node = self.rowAt(row).node
+		for (other, held) in rows.enumerated() 'rows'
+			if other == row or held.node != node or held.lock == LockHold.none then continue 'rows'
+			if exclusive or held.lock == LockHold.exclusive then return true
+		end 'rows'
+		return false
+	end 'keptOut'
 end 'OpenFiles'
 
-// haltHandleRow is the halt of the interpreter at a row of an open file: what it does not model, which a run of the spec tests
-// under the interpreter meets in a test that passes natively.
-function haltHandleRow(mutates vm Vm, row String) returns Halt
-	return unmodelled(vm, what: "{row} is not run by the interpreter, which holds no file open to read or to replace: mark the program native-only")
-end 'haltHandleRow'
+// wayOf is the way of a handle that the entry FileOpen opens, given ir's word of how it opens.
+function wayOf(how ir.Word) returns HandleWay
+	if how == ir.fileOpenToRead then return HandleWay.reads
+	if how == ir.fileOpenToWrite or how == ir.fileOpenToWriteExecutable or how == ir.fileOpenToCreateNew then return HandleWay.writes
+	if how == ir.fileOpenToAppend then return HandleWay.appends
+	if how == ir.fileOpenToLock then return HandleWay.locks
+	panic("interp: the entry FileOpen given the way {how}, which no open says")
+end 'wayOf'
 
-// entryFileOpen is the one entry of every open, given the way after the path: the exclusive open and the append open are
-// modelled, and every other way stops at the row of its open.
-function entryFileOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let how = argNum(vm, f: f, x: x, i: openHowIndex)
-	if how == ir.fileOpenToCreateNew 'create'
-		try openCreateNew(vm, f: f, x: x)
-		return
-	end 'create'
-	if how == ir.fileOpenToAppend 'append'
-		let opened = try openAppend(vm, f: f, x: x)
-		if opened.isSome() then giveOpened(vm, x: x, path: opened.unwrap())
-		return
-	end 'append'
-	throw haltHandleRow(vm, row: unmodelledOpenRow(how))
-end 'entryFileOpen'
+// openedReach is the node of the file at a path that an open in a way finds or makes, or the refusal (runtime/file.maxon's
+// fileOpen, each way as openFileBytes maps it to the system's flags).
+function openedReach(mutates vm Vm, row String, text String, how ir.Word) returns Reach throws Halt
+	return match wayOf(how) 'way'
+		reads gives try readableFile(vm, row: row, text: text)
+		writes gives try madeFile(vm, row: row, text: text, existing: writtenExisting(how), executable: how == ir.fileOpenToWriteExecutable)
+		appends or
+		locks gives try madeFile(vm, row: row, text: text, existing: ExistingFile.kept, executable: false)
+	end 'way'
+end 'openedReach'
+
+// writtenExisting is what an open to write does to a file already at its path: an exclusive one (O_EXCL, CREATE_NEW) refuses it,
+// and the others (O_TRUNC, CREATE_ALWAYS) empty it.
+function writtenExisting(how ir.Word) returns ExistingFile
+	if how == ir.fileOpenToCreateNew then return ExistingFile.refused
+	return ExistingFile.emptied
+end 'writtenExisting'
+
+// openedAt is the node of the file at the path of the call's first argument, opened in a way, or none, with the error word set to
+// an open's case.
+function openedAt(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, how ir.Word) returns Option with Count throws Halt
+	let path = try bytesPathArg(vm, f: f, x: x, index: 0)
+	let reach = try openedReach(vm, row: row, text: path, how: how)
+	return try reachedNode(vm, f: f, x: x, reach: reach, cases: openCases())
+end 'openedAt'
 
 // openHowIndex is the argument of the entry FileOpen that says the way it opens, after the path.
 let openHowIndex = 1 as Count
 
-// unmodelledOpenRow is the row of an open whose way the interpreter does not model.
-function unmodelledOpenRow(how ir.Word) returns String
-	if how == ir.fileOpenToRead then return "__Builtins.fileOpenRead"
-	if how == ir.fileOpenToWrite then return "__Builtins.fileOpenWrite"
-	if how == ir.fileOpenToWriteExecutable then return "__Builtins.fileOpenWriteExecutable"
-	if how == ir.fileOpenToLock then return "__Builtins.fileOpenLock"
-	panic("interp: the entry FileOpen given the way {how}, which no row of an unmodelled open says")
-end 'unmodelledOpenRow'
+// entryFileOpen is the one entry of every open, given the way after the path (runtime/file.maxon's fileOpen).
+function entryFileOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let how = argNum(vm, f: f, x: x, i: openHowIndex)
+	let opened = try openedAt(vm, f: f, x: x, row: "rt.file.open", how: how)
+	if not opened.isSome() then return
+	let word = vm.descriptors.open(DescriptorKind.file, row: vm.files.open(opened.unwrap(), way: wayOf(how)))
+	giveCount(vm, x: x, n: word)
+end 'entryFileOpen'
 
-// createEmpty makes an empty file at a path where none is, in the interpreter's own file layer, as one step: the interpreter
-// runs one function of the program at a time, so nothing of the program runs between the check that no file is at the path and
-// the write, and the program cannot tell it from the exclusive open that the compiled entry makes. (A process outside the
-// program that makes the file between the two is not excluded, as it is by the compiled entry.) It gives the error word, or 0.
-function createEmpty(path String) returns ir.Word
-	if __Builtins.fileExists(path) then return caseWord(ast.errorFileAlreadyExists)
-	try 'create'
-		__Builtins.fileWriteText(path, "", FilePermission.normal)
-	end 'create' otherwise (e) 'failed'
-		match e 'kind'
-			notFound then return caseWord(ast.errorFileNotFound)
-			accessDenied then return caseWord(ast.errorFileAccessDenied)
-			alreadyExists then return caseWord(ast.errorFileAlreadyExists)
-			busy then return caseWord(ast.errorFileBusy)
-			failed or
-			partialFileLeft then return caseWord(ast.errorFileOpenFailed)
-		end 'kind'
-	end 'failed'
-	return 0
-end 'createEmpty'
+// handleArg is the row of the open file whose word is the call's first argument.
+function handleArg(vm Vm, f ir.IrFunction, x ir.Instr) returns Count
+	return descriptorOf(vm, word: countArg(vm, f: f, x: x, i: 0), kind: DescriptorKind.file)
+end 'handleArg'
 
-// openCreateNew makes the file at the path that the call names, which must not be there, empty, and gives the word of the
-// handle that holds it open.
-function openCreateNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let path = try bytesPath(vm, f: f, x: x, index: 0)
-	let word = createEmpty(path)
-	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 then giveOpened(vm, x: x, path: path)
-end 'openCreateNew'
+// The places of the arguments of the reads: the most bytes, and readAt's offset.
+let readMostArg = 2 as Count
 
-// giveOpened keeps the path in a new row of the open files and gives the word of the handle that holds it open.
-function giveOpened(mutates vm Vm, x ir.Instr, path String)
-	let row = vm.files.open(path)
-	giveCount(vm, x: x, n: row)
-end 'giveOpened'
+let readOffsetArg = 3 as Count
 
-// openAppend opens the file at the path that the call names to append, made empty where it is not there, and gives its program
-// path, or sets the error word and gives none.
-function openAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Option with String throws Halt
-	let path = try bytesPath(vm, f: f, x: x, index: 0)
-	var word = 0 as ir.Word
-	if not __Builtins.fileExists(path) then word = createEmpty(path)
-	try errorWord(vm, f: f, x: x, word: word)
-	if word != 0 then return Option.none
-	return Option.some(path)
-end 'openAppend'
+// entryFileReadAppending reads from the handle's position, which moves past what it read (runtime/file.maxon's
+// fileReadAppending).
+function entryFileReadAppending(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let row = handleArg(vm, f: f, x: x)
+	let position = vm.files.rowAt(row).position
+	let got = try readOpened(vm, f: f, x: x, row: row, at: position, most: countArg(vm, f: f, x: x, i: readMostArg))
+	vm.files.rowAt(row).position = try position + got otherwise panic("interp: a position past memory")
+end 'entryFileReadAppending'
 
-// entryDirectoryResolve is the resolve of a path to its physical spelling, which asks an open handle of the system for the path
-// it names: the interpreter's file layer has no handle and no way to follow a link, so it stops at the operation.
-function entryDirectoryResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw unmodelled(vm, what: "__Builtins.directoryResolve is not run by the interpreter, which follows no link to the path it names: mark the program native-only")
-end 'entryDirectoryResolve'
+// entryFileReadAt reads from an offset, the handle's position as it was (runtime/file.maxon's fileReadAt).
+function entryFileReadAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let row = handleArg(vm, f: f, x: x)
+	_ = try readOpened(vm, f: f, x: x, row: row, at: countArg(vm, f: f, x: x, i: readOffsetArg), most: countArg(vm, f: f, x: x, i: readMostArg))
+end 'entryFileReadAt'
 
-// openFilePath is the path of the open file whose handle's word is the call's argument at index.
-function openFilePath(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns String
-	let row = ir.bitsOfWord(argNum(vm, f: f, x: x, i: index))
-	let text = try vm.files.paths.get(row) otherwise panic("interp: a row of an open file that no open gave")
-	return programPath(vm, text: text)
-end 'openFilePath'
+// readableBytes is the bytes of a handle's file from a place, at most most of them and none past its end, which a read or a send
+// takes a count of; none for a handle not open to read and for one of a directory (EISDIR, and sendfile's refusal).
+function readableBytes(vm Vm, row Count, at Count, most Count) returns Option with ByteArray
+	let node = vm.files.rowAt(row).node
+	if not vm.files.rowAt(row).way.mayRead() or vm.fileSystem.isDirectory(node) then return Option.none
+	let size = vm.fileSystem.nodeAt(node).bytes.count()
+	let from = at if at < size else size
+	let left = size - from
+	return Option.some(copiedBytes(vm.fileSystem.nodeAt(node).bytes, start: from, stop: from + (most if most < left else left)))
+end 'readableBytes'
 
-// entryFileWrite writes the whole of the buffer after what the file holds, and gives its length: what the file holds is what the
-// handle wrote, as nothing else has the file open to write. A file that cannot be read or written again is writeFailed.
+// readOpened reads up to most bytes of a handle's file from a place into the byte array of the call's argument 1, after its
+// length, and gives the count: drawn from 1 up to what the file holds past the place, and 0 at its end. A handle not open to read,
+// and one of a directory (EISDIR), fail readFailed. The interpreter models no buffer's capacity, so a most past it is never
+// readFailed here.
+function readOpened(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count, at Count, most Count) returns Count throws Halt
+	let held = readableBytes(vm, row: row, at: at, most: most)
+	if not held.isSome() 'refused'
+		try giveFailed(vm, f: f, x: x, errorCase: ast.errorFileReadFailed)
+		return 0
+	end 'refused'
+	let bytes = held.unwrap()
+	var count = 0 as Count
+	if not bytes.isEmpty() 'some'
+		count = vm.drawn(bytes.count())
+		try appendToBuffer(vm, f: f, x: x, i: 1, bytes: copiedBytes(bytes, start: 0, stop: count))
+	end 'some'
+	try giveDone(vm, f: f, x: x, n: count)
+	return count
+end 'readOpened'
+
+// entryFileWrite writes the whole of the buffer at the handle's position, the end of the file for an append handle, moves the
+// position past it, and gives its length (runtime/file.maxon's fileWrite); a handle not open to write fails writeFailed (EBADF).
 function entryFileWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let path = openFilePath(vm, f: f, x: x, index: 0)
+	let row = handleArg(vm, f: f, x: x)
+	if not vm.files.rowAt(row).way.mayWrite() 'refused'
+		try giveFailed(vm, f: f, x: x, errorCase: ast.errorFileWriteFailed)
+		return
+	end 'refused'
 	let added = try bytesOf(vm, f: f, x: x, index: 1, what: "a file's content")
-	var word = 0 as ir.Word
-	try 'read'
-		var content = __Builtins.fileReadBinary(path)
-		content.append(added.clone())
-		if writeBytes(path, content: content, mode: FilePermission.normal) != 0 'refused'
-			word = caseWord(ast.errorFileWriteFailed)
-		end 'refused'
-	end 'read' otherwise 'unread'
-		word = caseWord(ast.errorFileWriteFailed)
-	end 'unread'
-	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 then giveNum(vm, x: x, n: added.count() as ir.Word)
+	let node = vm.files.rowAt(row).node
+	if vm.files.rowAt(row).way == HandleWay.appends then vm.files.rowAt(row).position = vm.fileSystem.nodeAt(node).bytes.count()
+	let position = vm.files.rowAt(row).position
+	let at = calendarReading(vm)
+	vm.fileSystem.writeAt(node, position: position, bytes: added, at: at)
+	vm.files.rowAt(row).position = try position + added.count() otherwise panic("interp: a file past memory")
+	try giveDone(vm, f: f, x: x, n: added.count())
 end 'entryFileWrite'
+
+// entryFileSync forces nothing, the machine's files being their device (runtime/file.maxon's fileSync): it succeeds, but on Windows,
+// whose FlushFileBuffers refuses a handle without the right to write, for a handle open only to read.
+function entryFileSync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let row = handleArg(vm, f: f, x: x)
+	try failedUnless(vm, f: f, x: x, done: vm.files.rowAt(row).way.mayWrite() or not vm.fileSystem.windowsMachine())
+end 'entryFileSync'
+
+// failedUnless sets the error word of an entry to none where it is done, and else to writeFailed.
+function failedUnless(mutates vm Vm, f ir.IrFunction, x ir.Instr, done bool) throws Halt
+	if not done 'failed'
+		try failWith(vm, f: f, x: x, errorCase: ast.errorFileWriteFailed)
+		return
+	end 'failed'
+	try succeed(vm, f: f, x: x)
+end 'failedUnless'
+
+// entryFileSize is the size of the handle's file (runtime/file.maxon's fileSize). A directory's size is its file system's own,
+// which the machine does not model.
+function entryFileSize(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let node = vm.files.rowAt(handleArg(vm, f: f, x: x)).node
+	if vm.fileSystem.isDirectory(node) then throw unmodelled(vm, what: "rt.file.size of a directory is its file system's own, which the interpreter does not model: mark the program native-only")
+	try giveDone(vm, f: f, x: x, n: vm.fileSystem.nodeAt(node).bytes.count())
+end 'entryFileSize'
+
+// entryFilePosition is the handle's position, where its next read starts (runtime/file.maxon's filePosition).
+function entryFilePosition(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let position = vm.files.rowAt(handleArg(vm, f: f, x: x)).position
+	try giveDone(vm, f: f, x: x, n: position)
+end 'entryFilePosition'
+
+// The places of rt.file.lock's arguments that say whether the lock is exclusive and whether it waits.
+let lockExclusiveArg = 1 as Count
+
+let lockWaitArg = 2 as Count
+
+// entryFileLock takes the lock of the whole of the handle's file, exclusive or shared, and gives 1 (runtime/file.maxon's fileLock).
+// A lock another handle keeps out gives 0 at once without wait, and with it parks the thread at the call, which runs again once
+// a handle of the file gives its lock up (releaseLock). The library's FileLock takes one lock a handle, so a second is a broken
+// invariant, whose answer flock and LockFileEx would give apart.
+function entryFileLock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let row = handleArg(vm, f: f, x: x)
+	if vm.files.rowAt(row).lock != LockHold.none then panic("interp: a handle that holds a lock of its file takes another")
+	let exclusive = argNum(vm, f: f, x: x, i: lockExclusiveArg) != 0
+	if not vm.files.keptOut(row, exclusive: exclusive) 'taken'
+		vm.files.rowAt(row).lock = LockHold.exclusive if exclusive else LockHold.shared
+		try giveDone(vm, f: f, x: x, n: 1)
+		return
+	end 'taken'
+	if argNum(vm, f: f, x: x, i: lockWaitArg) == 0 'held'
+		try giveDone(vm, f: f, x: x, n: 0)
+		return
+	end 'held'
+	let node = vm.files.rowAt(row).node
+	vm.files.waiters.push(LockWaiter.make(vm.cur, node: node))
+	waitHere(vm)
+end 'entryFileLock'
+
+// entryFileUnlock gives the handle's lock up (runtime/file.maxon's fileUnlock): a handle that holds none succeeds as flock's
+// LOCK_UN does, and on Windows fails writeFailed, as UnlockFileEx refuses it (ERROR_NOT_LOCKED).
+function entryFileUnlock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let row = handleArg(vm, f: f, x: x)
+	let held = vm.files.rowAt(row).lock != LockHold.none
+	releaseLock(vm, row: row)
+	try failedUnless(vm, f: f, x: x, done: held or not vm.fileSystem.windowsMachine())
+end 'entryFileUnlock'
+
+// entryFileClose ends the handle: its lock is given up and its word retired, never given again (runtime/file.maxon's fileClose).
+function entryFileClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let word = countArg(vm, f: f, x: x, i: 0)
+	releaseLock(vm, row: descriptorOf(vm, word: word, kind: DescriptorKind.file))
+	vm.descriptors.retire(word)
+	try succeed(vm, f: f, x: x)
+end 'entryFileClose'
+
+// releaseLock gives up the lock a handle holds, and readies every thread parked in a lock of its file, whose call runs again.
+function releaseLock(mutates vm Vm, row Count)
+	if vm.files.rowAt(row).lock == LockHold.none then return
+	vm.files.rowAt(row).lock = LockHold.none
+	let node = vm.files.rowAt(row).node
+	var i = 0 as Count
+	while i < vm.files.waiters.count() 'waiters'
+		let waiter = vm.files.waiters.get(i)
+		let thread = waiter.thread
+		if waiter.node != node 'other'
+			i = table.successor(i)
+			continue 'waiters'
+		end 'other'
+		_ = vm.files.waiters.remove(i)
+		readyThread(vm, t: thread)
+	end 'waiters'
+end 'releaseLock'
+
+// entryDirectoryResolve is the physical path of the file or directory at a path (the runtime's directoryResolve): with no link on
+// the machine, its one path from the root, `.` and `..` taken as the walk takes them.
+function entryDirectoryResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let path = try bytesPathArg(vm, f: f, x: x, index: 0)
+	let reach = try reached(vm, row: "rt.directory.resolve", text: path)
+	let found = try reachedNode(vm, f: f, x: x, reach: reach, cases: resolveCases())
+	if not found.isSome() then return
+	let made = newBytes(vm, buf: vm.fileSystem.physicalPath(found.unwrap()).toByteArray())
+	giveRef(vm, x: x, o: made)
+end 'entryDirectoryResolve'

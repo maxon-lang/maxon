@@ -1,9 +1,9 @@
 // The runtime's log sinks (runtime/logsinks.maxon), which the interpreter models as rows of a table: a sink's id is its row, rows
 // 1 and 2 are standard output and standard error, and an ended row stays, so that a write to it is dropped and counted as the
 // native runtime counts it. The interpreter runs one green thread at a time, so a sink's lock has nothing to exclude, and its
-// standard streams are captures, which a write appends to as print does. A file sink appends to the file at its path, as the
-// interpreter's open files do (handles.maxon); Logger.file's sinks of one path share a row, where the native runtime shares one
-// file whatever path names it, which the interpreter, whose file layer asks no file its identity, does not model.
+// standard streams are captures, which a write appends to as print does. A file sink appends to its node of the machine's files
+// (files.maxon), and Logger.file's sinks of one node share a row, whatever paths name it, as the native runtime shares one record
+// per file identity.
 
 // The kinds of a sink.
 let logKindOutput = 0 as Count
@@ -21,30 +21,30 @@ let logFirstStreamRow = 1 as Count
 
 let logStreamCount = 2 as Count
 
-// LogSinks are the program's log sinks by their row from 1: each one's kind, the path of a file sink, whether it has ended and
+// LogSinks are the program's log sinks by their row from 1: each one's kind, the node of a file sink, whether it has ended and
 // how many writes it dropped, and of a custom writer's the writer's object, which the table keeps from open to take, and the
 // thread that holds its lock, 0 for none. Row 0 is no sink.
 type LogSinks
 	var kinds as project.CountList
-	var paths as ast.StringList
+	var nodes as project.CountList
 	var ended as project.CountList
 	var dropped as project.CountList
 	var writers as project.CountList
 	var holders as project.CountList
 
 	static function new() returns LogSinks
-		var sinks = LogSinks{kinds: project.CountList.create(0), paths: ast.StringList.create(0), ended: project.CountList.create(0), dropped: project.CountList.create(0), writers: project.CountList.create(0), holders: project.CountList.create(0)}
-		_ = sinks.add(logKindOutput, path: "")
-		_ = sinks.add(logKindOutput, path: "")
-		_ = sinks.add(logKindError, path: "")
+		var sinks = LogSinks{kinds: project.CountList.create(0), nodes: project.CountList.create(0), ended: project.CountList.create(0), dropped: project.CountList.create(0), writers: project.CountList.create(0), holders: project.CountList.create(0)}
+		_ = sinks.add(logKindOutput, node: 0)
+		_ = sinks.add(logKindOutput, node: 0)
+		_ = sinks.add(logKindError, node: 0)
 		return sinks
 	end 'new'
 
 	// add gives the row of a new sink of the kind.
-	function add(mutates self, kind Count, path String) returns Count
+	function add(mutates self, kind Count, node Count) returns Count
 		let row = kinds.count()
 		kinds.push(kind)
-		paths.push(path.clone())
+		nodes.push(node)
 		ended.push(0)
 		dropped.push(0)
 		writers.push(0)
@@ -52,11 +52,11 @@ type LogSinks
 		return row
 	end 'add'
 
-	// sharedFile is the row of Logger.file's sink of the path, or 0 for none.
-	function sharedFile(path String) returns Count
+	// sharedFile is the row of Logger.file's sink of the node, or 0 for none.
+	function sharedFile(node Count) returns Count
 		var row = 0 as Count
 		for kind in kinds 'rows'
-			if kind == logKindSharedFile and pathAt(row) == path then return row
+			if kind == logKindSharedFile and nodeAt(row) == node then return row
 			row = table.successor(row)
 		end 'rows'
 		return 0
@@ -71,9 +71,9 @@ type LogSinks
 		return try kinds.get(row) otherwise panic("interp: a log sink's row past the table")
 	end 'kindAt'
 
-	function pathAt(row Count) returns String
-		return (try paths.get(row) otherwise panic("interp: a log sink's row past the table")).clone()
-	end 'pathAt'
+	function nodeAt(row Count) returns Count
+		return try nodes.get(row) otherwise panic("interp: a log sink's row past the table")
+	end 'nodeAt'
 
 	function hasEnded(row Count) returns bool
 		return (try ended.get(row) otherwise panic("interp: a log sink's row past the table")) != 0
@@ -123,29 +123,33 @@ function entryLogStream(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveCount(vm, x: x, n: stream + logFirstStreamRow)
 end 'entryLogStream'
 
-// sharedFileRow is the row of Logger.file's sink of the path, made where there is none.
-function sharedFileRow(mutates vm Vm, path String) returns Count
-	let row = vm.logSinks.sharedFile(path)
+// sharedFileRow is the row of Logger.file's sink of the node, made where there is none.
+function sharedFileRow(mutates vm Vm, node Count) returns Count
+	let row = vm.logSinks.sharedFile(node)
 	if row != 0 then return row
-	return vm.logSinks.add(logKindSharedFile, path: path)
+	return vm.logSinks.add(logKindSharedFile, node: node)
 end 'sharedFileRow'
 
+// The rows that open a log sink's file, which the halts of a path they open name.
+let logOpenFileRow = "rt.log.openFile"
+
+let logOpenRootFileRow = "rt.log.openRootFile"
+
 function entryLogOpenFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let opened = try openAppend(vm, f: f, x: x)
+	let opened = try openedAt(vm, f: f, x: x, row: logOpenFileRow, how: ir.fileOpenToAppend)
 	if not opened.isSome() then return
-	let row = sharedFileRow(vm, path: opened.unwrap())
+	let row = sharedFileRow(vm, node: opened.unwrap())
 	giveCount(vm, x: x, n: row)
 end 'entryLogOpenFile'
 
 function entryLogOpenRootFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let opened = try openAppend(vm, f: f, x: x)
+	let opened = try openedAt(vm, f: f, x: x, row: logOpenRootFileRow, how: ir.fileOpenToAppend)
 	if not opened.isSome() then return
-	let row = vm.logSinks.add(logKindRootFile, path: opened.unwrap())
+	let row = vm.logSinks.add(logKindRootFile, node: opened.unwrap())
 	giveCount(vm, x: x, n: row)
 end 'entryLogOpenRootFile'
 
-// entryLogWrite adds the bytes to the sink's stream or file, or drops and counts them where the sink has ended or its file cannot
-// be written.
+// entryLogWrite adds the bytes to the sink's stream or file, or drops and counts them where the sink has ended.
 function entryLogWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = logSinkRow(vm, f: f, x: x, index: 0)
 	let bytes = try bytesOf(vm, f: f, x: x, index: 1, what: "the bytes to log")
@@ -159,14 +163,10 @@ function entryLogWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'output' else if kind == logKindError 'error'
 		vm.stderr.append(bytes)
 	end 'error' else 'file'
-		let path = programPath(vm, text: vm.logSinks.pathAt(row))
-		try 'read'
-			var content = __Builtins.fileReadBinary(path)
-			content.append(bytes)
-			if writeBytes(path, content: content, mode: FilePermission.normal) != 0 then vm.logSinks.drop(row)
-		end 'read' otherwise 'unread'
-			vm.logSinks.drop(row)
-		end 'unread'
+		let node = vm.logSinks.nodeAt(row)
+		let length = vm.fileSystem.nodeAt(node).bytes.count()
+		let at = calendarReading(vm)
+		vm.fileSystem.writeAt(node, position: length, bytes: bytes, at: at)
 	end 'file'
 end 'entryLogWrite'
 
@@ -188,7 +188,7 @@ end 'entryLogEnd'
 // entryLogOpen keeps the writer's object, which the call gives up, in a new sink of a custom writer, and gives its id.
 function entryLogOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let o = argRef(vm, f: f, x: x, i: 0)
-	let row = vm.logSinks.add(logKindCustom, path: "")
+	let row = vm.logSinks.add(logKindCustom, node: 0)
 	vm.logSinks.setWriter(row, o: o)
 	giveCount(vm, x: x, n: row)
 end 'entryLogOpen'

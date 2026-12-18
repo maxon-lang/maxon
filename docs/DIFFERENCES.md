@@ -924,7 +924,7 @@
   the library-tier row `__Builtins.directorySystemTemporaryPath()` (`rt.os.temporaryPath`): on Windows what `GetTempPathW` gives (TMP,
   TEMP, USERPROFILE, then the Windows directory), without the separator at its end unless it is a drive's root, throwing
   `TemporaryDirectoryError.unnamed` where the system names none; elsewhere TMPDIR, or `/tmp` where it is unset or empty; the
-  interpreter asks the host's (`tests/library/the-system-s-temporary-directory-is-what-its-variables-name.maxon`); and the UTF-8 decoder
+  interpreter reads the run's own environment the same way (`tests/library/the-system-s-temporary-directory-is-what-its-variables-name.maxon`); and the UTF-8 decoder
   of `stdlib/text/json/utf8.maxon` made public and strict, the one decoder the library and its users read with:
   `utf8SequenceWidth(s, pos:)` is the width of the well-formed sequence (RFC 3629) at a byte position, or 0 where none starts
   there, and `utf8ByteLengthAt` and `utf8DecodeAt` step by it and decode it, a byte that starts no well-formed sequence
@@ -2227,13 +2227,13 @@
   the one that a `ProcessIdentity` opens. An identity is an id and the host's raw start key, text `<pid>@<start>`, read only from
   what holds the process (`ProcessHandle.identity()`, `ProcessEntry.identity()`); its `open()` is `notFound` exactly for an ended
   process, and its `hasEnded()` and `waitExit` ask for it.
-- `Process.currentEnvironmentEntries()` and the rest of the environment functions are maxon's, but the interpreter has no way to
-  walk its own environment that the compiler's seed compiles, so a program that calls one is `// native-only` and halts under
-  the interpreter, as one that sets or reads its priority does, and as one that asks `Process.namespace` or
-  `Process.endDescendants`, which the seed cannot ask of its own process, or which would end the interpreter's descendants.
+- `Process.currentEnvironmentEntries()` and the rest of the environment functions are maxon's, and the interpreter runs them over
+  the run's own table of variables. A program that sets or reads its priority is `// native-only` and halts under the
+  interpreter, as one that asks `Process.namespace` or `Process.endDescendants` does, which the seed cannot ask of its own
+  process, or which would end the interpreter's descendants.
 - `Process.hostname()` is minimaxon's, an addition beyond maxon, which has no function for the machine's name: it gives the
   name as Go's `os.Hostname` finds it, and throws `HostnameError.unavailable` where the host gives none (see "The OS" in SUBSET.md). The
-  interpreter halts on it, as on `Process.namespace`, so a program that calls it is `// native-only`.
+  interpreter gives `maxon-interpreted` on every host.
 - `SlotMap with T` and `SlotKey with T` are minimaxon's (`stdlib/collections/slotmap`), where maxon has no slot map: minimaxon's
   replacement for pointers, a SlotMap of nodes that name each other by generational key.
 - **`__ManagedList` and `__ManagedListNode` are not provided, for good.** maxon builds its `List` on them, a node that
@@ -2574,7 +2574,9 @@
   without resetting the connection), and the file's position is read and moved on by the runtime, which the call does not
   do; the call's wait ends at the socket's write deadline (`sendFileUntil`, which the socket's transfer gives the deadline, where
   the other systems' `sendFileCall` waits in the transfer), which cancels the call (`CancelIoEx`, which resets the connection),
-  waits for its cancelled completion, and sets the socket's timed-out flag as any send's deadline does. No green thread is tied to an idle socket: the arm is the record in the entry's state
+  waits for its cancelled completion, and sets the socket's timed-out flag as any send's deadline does. The interpreter sends
+  the file's bytes from the handle's position on its loopback as `sendFrom` sends a buffer's, a count drawn from 1 up to what the peer has
+  room for, and moves the position past it (`maxon-bin/interp/socket.maxon`). No green thread is tied to an idle socket: the arm is the record in the entry's state
   word (the record plus 1, beside a green thread's address), set by one compare-exchange and no system call, since the
   registration stays edge-triggered; an event delivers it without a green thread or a processor, onto the take's list where
   its service is idle and behind the behaviour ahead where it is not. An edge that came before the arm posts the message at
@@ -2963,10 +2965,10 @@
   however the process ends, so a killed holder leaves no stale lock, which is why it is a lock of a file and not a named mutex.
   It holds a `__ManagedFileLock` (`managedFileLock.maxon` beside it, of the library tiers), over the rows
   `__Builtins.fileOpenLock`, `fileLock` and `fileUnlock` (`rt.file.open`, `rt.file.lock`, `rt.file.unlock`), a module of its
-  own so that a program that locks nothing compiles none of it; the interpreter stops at the rows, so a program that locks a
-  file is native-only.
+  own so that a program that locks nothing compiles none of it; the interpreter runs the rows on its own model of a lock of a
+  file ("The interpreter" in COMPILER.md), whose wait parks the green thread until the holder unlocks or closes.
   A program that must know its bytes are on the device asks for it, as it asks for the bytes to reach the file by its close. The
-  interpreter stops at the sync as at every row of an open file but those of a file that a program makes and writes ("The interpreter").
+  interpreter's sync succeeds, as its files have no device, and on Windows fails for a handle not opened to write.
 - **There is no `SharedValue`.** maxon's `SharedValue with T` is a cell that every thread reads and writes, and no atomic
   stands in for it: Hylo has no shared mutable cell, and neither has minimaxon. A setting that changes lives in one service,
   and changing it is a message. A reader that needs it on a hot path keeps its own copy, refreshed by a message (the

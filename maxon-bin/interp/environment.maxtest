@@ -1,0 +1,101 @@
+// The program's environment is the run's own (environment.maxon): programs built as IR that read and change it, run in one process.
+
+let probeName = "MX_INTERP_ENVIRONMENT_PROBE"
+
+let probeValue = "set by the program"
+
+let windowsTemporaryEntry = "TMP=C:\\Temp"
+
+// reportGiven calls an entry that takes one text and gives one, reports the error word that the call set, and then the text it
+// gave where it gives one.
+function reportGiven(mutates net Net, entry ir.Rt, argument String, given bool)
+	let key = net.b.text(argument)
+	let found = net.entry(entry, args: ir.regs1(key), kind: ir.IrKind.kindManaged)
+	net.reportError()
+	if not given then return
+	writeSpelled(net.b, text: found)
+end 'reportGiven'
+
+function writeString(mutates b Fn, text ir.Reg)
+	let handle = b.konst(ir.standardOutputStream as ir.Word)
+	_ = b.runtime(ir.Rt.rtWrite, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: text))
+end 'writeString'
+
+// writeSpelled writes a text that an entry gave, and a space, and drops it.
+function writeSpelled(mutates b Fn, text ir.Reg)
+	writeString(b, text: text)
+	b.write(" ")
+	b.drop(text)
+end 'writeSpelled'
+
+function setVariable(mutates b Fn, name String, value String)
+	let key = b.text(name)
+	let text = b.text(value)
+	_ = b.runtime(ir.Rt.rtOsSetEnvironmentVariable, kind: ir.IrKind.kindScalar, args: ir.regs2(key, b: text))
+end 'setVariable'
+
+// reportEntry writes the entry of an index, as text, and a space.
+function reportEntry(mutates b Fn, index ir.Word)
+	let at = b.konst(index)
+	let entry = b.runtime(ir.Rt.rtOsEnvironmentEntry, kind: ir.IrKind.kindManaged, args: ir.regs1(at))
+	writeByteText(b, bytes: entry)
+	b.write(" ")
+	b.drop(entry)
+end 'reportEntry'
+
+// A variable that a program sets is the run's: the next run of the same program, in the same process, finds it unset, and so does
+// the process that interprets them.
+test 'a variable that one run sets is not seen by the next run or by the process'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	reportGiven(net, entry: ir.Rt.rtOsEnvironmentVariable, argument: probeName, given: false)
+	setVariable(net.b, name: probeName, value: probeValue)
+	reportGiven(net, entry: ir.Rt.rtOsEnvironmentVariable, argument: probeName, given: true)
+	let main = net.b.idle()
+	let unset = ast.errorVariableUnset + 1
+	let wanted = "{unset} 0 {probeValue} "
+	expectOutput("first run", out: runMain(p, main: main), wanted: wanted)
+	expectOutput("second run", out: runMain(p, main: main), wanted: wanted)
+	let host = try Process.environmentVariable(probeName) otherwise "unset in the process"
+	if host != "unset in the process" then panic("the interpreter changed its own process's environment: {host}")
+end 'a variable that one run sets is not seen by the next run or by the process'
+
+// A POSIX machine starts with no variable, and its names compare byte for byte; a Windows one starts with TMP, which names the
+// temporary directory, and its names are the same in any case, a variable set again keeping its place.
+test 'a POSIX machine starts with no variable and a Windows one with TMP, whose names fold case'
+	var posix = ir.irProject(target: ast.Target.linuxX64())
+	var net = Net.over(Fn.main(posix))
+	reportEntry(net.b, index: 0)
+	setVariable(net.b, name: "tmp", value: "1")
+	setVariable(net.b, name: "TMP", value: "2")
+	reportEntry(net.b, index: 0)
+	reportEntry(net.b, index: 1)
+	reportEntry(net.b, index: 2)
+	expectOutput("posix", out: runMain(posix, main: net.b.idle()), wanted: " tmp=1 TMP=2  ")
+	var windows = ir.irProject(target: ast.Target.windowsX64())
+	var machine = Net.over(Fn.main(windows))
+	reportEntry(machine.b, index: 0)
+	reportGiven(machine, entry: ir.Rt.rtOsEnvironmentVariable, argument: "tmp", given: true)
+	setVariable(machine.b, name: "Tmp", value: "X:\\Elsewhere")
+	reportEntry(machine.b, index: 0)
+	reportEntry(machine.b, index: 1)
+	removeVariable(machine.b, name: "TMP")
+	reportEntry(machine.b, index: 0)
+	expectOutput("windows", out: runMain(windows, main: machine.b.idle()), wanted: "{windowsTemporaryEntry} 0 C:\\Temp TMP=X:\\Elsewhere   ")
+end 'a POSIX machine starts with no variable and a Windows one with TMP, whose names fold case'
+
+function removeVariable(mutates b Fn, name String)
+	let key = b.text(name)
+	_ = b.runtime(ir.Rt.rtOsRemoveEnvironmentVariable, kind: ir.IrKind.kindScalar, args: ir.regs1(key))
+end 'removeVariable'
+
+// Windows refuses a value past the 32,767 UTF-16 units SetEnvironmentVariableW takes, which leaves the variable as it was; a POSIX
+// machine takes it.
+test 'a Windows machine refuses a value past its limit and a POSIX one takes it'
+	var windows = MachineEnvironment.starting(true, temporaryDirectory: "C:\\Temp")
+	if not windows.set(probeName, value: "a".repeated(windowsValueUnits)) then panic("a value at the limit was refused")
+	if windows.set(probeName, value: "b".repeated(windowsValueUnits + 1)) then panic("a value past the limit was taken")
+	if windows.valueOf(probeName).unwrap() != "a".repeated(windowsValueUnits) then panic("a refused value changed the variable")
+	var posix = MachineEnvironment.starting(false, temporaryDirectory: "/tmp")
+	if not posix.set(probeName, value: "b".repeated(windowsValueUnits + 1)) then panic("a POSIX machine refused a long value")
+end 'a Windows machine refuses a value past its limit and a POSIX one takes it'
