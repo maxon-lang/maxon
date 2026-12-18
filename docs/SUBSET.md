@@ -3012,7 +3012,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   turn and its tasks, plus one per task; a relay of one task to one service, the turn and 2; that relay's lone consumer,
   two turns and 4, the bound the header proves. The interpreter lets a slowed sender
   go by its mark as the runtime does. An oracle that fails is an internal
-  error that names it, the seed of the schedule and the standard input, never a report of the program. `fuzz --services`
+  error that names it, the seed of the schedule and the standard input, never a report of the program; the fuzz lanes take
+  the failures as data, each with its oracle, and fail the run with them. `fuzz --services`
   runs the brute force of them (see "Tests" in COMPILER.md).
 - **Overload policies** (`stdlib/services/Overload.maxon`, `maxon-bin/check/policies.maxon`, `lowerPolicySend` in
   `maxon-bin/ir/services.maxon`): a message kind says what becomes of its work while its service is behind by naming a policy

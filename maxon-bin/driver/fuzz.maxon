@@ -22,7 +22,7 @@ let workerMarker = "@"
 // then the rejected codes.
 let workerTally = "tally "
 
-let tallyWords = 12 as Count
+let tallyWords = 15 as Count
 
 let defaultGeneratedPrograms = 300 as Count
 
@@ -66,6 +66,9 @@ let servicesProgramFileName = "services.txt"
 // concurrentLibraryFileName is the library of the concurrency generator's programs.
 let concurrentLibraryFileName = "concurrent.txt"
 
+// waitsLibraryFileName is the library of the waits generator's programs.
+let waitsLibraryFileName = "waits.txt"
+
 // proofsKeepDirName is where --proofs keeps the programs that fail when --keep names no directory, under the system's temporary
 // directory.
 let proofsKeepDirName = "minimaxon-fuzz-proofs"
@@ -106,6 +109,7 @@ function libraryFileOf(options FuzzOptions) returns String
 	if options.proofs then return proofsLibraryFileName.clone()
 	if options.services then return servicesProgramFileName.clone()
 	if options.concurrent then return concurrentLibraryFileName.clone()
+	if options.waits then return waitsLibraryFileName.clone()
 	return libraryFileName.clone()
 end 'libraryFileOf'
 
@@ -113,6 +117,10 @@ end 'libraryFileOf'
 function generatedProgram(options FuzzOptions, seed Count, library String) returns fuzz.GeneratedProgram
 	if options.proofs then return fuzz.generateProof(seed, library: library)
 	if options.concurrent then return fuzz.generateConcurrent(seed, library: library)
+	if options.waits 'waits'
+		var program = fuzz.generateWaits(seed, library: library, calmed: project.CountList.create(0))
+		return fuzz.GeneratedProgram.unplanted(exchange(program.source, value: ""))
+	end 'waits'
 	return fuzz.generate(seed, library: library)
 end 'generatedProgram'
 
@@ -135,6 +143,9 @@ type FuzzOptions
 	// concurrent says that the programs are the concurrency generator's, each written to be accepted and to give one output
 	// under every schedule, so each runs under every schedule and the outputs are compared.
 	var concurrent as bool
+	// waits says that the programs are the waits generator's, whose chains are judged against E3221 and the held wait oracle by
+	// their truth (fuzzwaits.maxon).
+	var waits as bool
 	// pins are the hash pins of the run, which the interpreter and the executables of its programs run under alike.
 	var pins as HashPins
 	// base is the options of the run's compiles, with none of their own: where the compiler's runtime, library and own source
@@ -142,7 +153,7 @@ type FuzzOptions
 	var base as Options
 
 	static function new(consumes base Options) returns FuzzOptions
-		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, keep: "", dump: false, native: false, proofs: false, worker: false, services: false, concurrent: false, pins: HashPins.forRun()}
+		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, keep: "", dump: false, native: false, proofs: false, worker: false, services: false, concurrent: false, waits: false, pins: HashPins.forRun()}
 	end 'new'
 end 'FuzzOptions'
 
@@ -184,11 +195,17 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 			options.services = true
 		end 'services' else if args.get(i) == commandline.fuzzConcurrentFlag 'concurrent'
 			options.concurrent = true
-		end 'concurrent' else 'unknown'
+		end 'concurrent' else if args.get(i) == commandline.fuzzWaitsFlag 'waits'
+			options.waits = true
+		end 'waits' else 'unknown'
 			printError("fuzz: unknown argument {args.get(i)}\n")
 			return Option.none
 		end 'unknown'
 	end 'args'
+	if options.waits and options.native 'native'
+		printError("fuzz: {commandline.fuzzNativeFlag} does not apply to {commandline.fuzzWaitsFlag}, whose verdicts are the checker's and the interpreter's held wait oracle, which no executable has\n")
+		return Option.none
+	end 'native'
 	if options.services and not counted then options.count = everyGraph
 	if options.concurrent and not scheduled then options.schedules = concurrentScheduleSeeds
 	if options.services and not scheduled then options.schedules = laneScheduleSeeds
@@ -196,7 +213,7 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 	return Option.some(options)
 end 'readFuzzOptions'
 
-// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--proofs] [--concurrent] [--services] [--dump]`: it runs
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--proofs] [--concurrent] [--services] [--waits] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
 function fuzzCommand(args StringArray, given Options) returns ExitCode throws ast.OutputRefusal
@@ -236,7 +253,11 @@ type GeneratedRun
 	var rejectedCode as String
 	var rejectedText as String
 	var rejectedCodes as ast.StringList
+	// rejectedLines are the lines of the errors of rejectedCodes, in their order, counted from 1.
+	var rejectedLines as project.CountList
 	var violations as ast.StringList
+	// oracleFailures are what the interpreter's oracles found in the run that gave the result.
+	var oracleFailures as interp.OracleFailures
 	// deadlocked says that the run ended in the runtime's deadlock abort, which the generator writes no program to meet.
 	var deadlocked as bool
 	var timedOut as bool
@@ -251,7 +272,7 @@ type GeneratedRun
 	var scheduleMismatch as String
 
 	static function new() returns GeneratedRun
-		return GeneratedRun{rejected: false, syntaxFail: false, rejectedCode: "", rejectedText: "", rejectedCodes: ast.StringList.create(0), violations: ast.StringList.create(0), deadlocked: false, timedOut: false, exitCode: 0, stdout: "", behaviours: 0, scheduleSeed: 0, everySchedule: false, scheduleMismatch: ""}
+		return GeneratedRun{rejected: false, syntaxFail: false, rejectedCode: "", rejectedText: "", rejectedCodes: ast.StringList.create(0), rejectedLines: project.CountList.create(0), violations: ast.StringList.create(0), oracleFailures: interp.OracleFailures.create(0), deadlocked: false, timedOut: false, exitCode: 0, stdout: "", behaviours: 0, scheduleSeed: 0, everySchedule: false, scheduleMismatch: ""}
 	end 'new'
 end 'GeneratedRun'
 
@@ -290,6 +311,7 @@ function runLoaded(mutates p ast.Project, schedules Count, runs bool, options Op
 		outcome.rejectedText = joinErrors(errs)
 		for i in 0 upto errs.count() 'each'
 			outcome.rejectedCodes.push(errs.get(i).code.clone())
+			outcome.rejectedLines.push(errs.get(i).line)
 			if isSyntaxCode(errs.get(i).code) then outcome.syntaxFail = true
 		end 'each'
 		return
@@ -300,9 +322,9 @@ function runLoaded(mutates p ast.Project, schedules Count, runs bool, options Op
 		// The schedule of behaviours is random, so a program that has some runs under several, and a rule that only some of them
 		// break is still broken.
 		var schedule = 1 as Count
-		while schedule < schedules and out.violations.count() == 0 and not out.deadlocked 'schedules'
+		while schedule < schedules and not brokenRun(out) 'schedules'
 			let again = interpretGenerated(p, generated: generated, stepLimit: generatedStepLimit, seed: schedule, stdin: "", pins: pins)
-			if again.violations.count() > 0 or again.deadlocked 'broken'
+			if brokenRun(again) 'broken'
 				out = again
 				outcome.scheduleSeed = schedule
 			end 'broken' else if outcome.everySchedule and outcome.scheduleMismatch == "" and (again.stdout != out.stdout or again.exitCode != out.exitCode or again.timedOut != out.timedOut) 'differs'
@@ -312,6 +334,7 @@ function runLoaded(mutates p ast.Project, schedules Count, runs bool, options Op
 		end 'schedules'
 	end 'scheduled'
 	outcome.violations = out.violations.clone()
+	outcome.oracleFailures = out.oracleFailures.clone()
 	outcome.deadlocked = out.deadlocked
 	outcome.timedOut = out.timedOut
 	outcome.exitCode = interp.exitStatus(out.exitCode)
@@ -319,10 +342,16 @@ function runLoaded(mutates p ast.Project, schedules Count, runs bool, options Op
 	outcome.behaviours = out.behaviours
 end 'runLoaded'
 
+// brokenRun is whether a run broke a rule: of the memory model, of an oracle, or the scheduler's, by its deadlock.
+function brokenRun(out interp.Outcome) returns bool
+	return out.violations.count() > 0 or out.oracleFailures.count() > 0 or out.deadlocked
+end 'brokenRun'
+
 // interpretGenerated is the interpreter's run of a generated program under the schedule of seed, with stdin as its input: with
-// no deadline but the step limit and with the oracles of races on.
+// no deadline but the step limit and with the oracles of races on. The oracles that failed are the outcome's, which each lane
+// judges as it needs.
 function interpretGenerated(p ast.Project, generated Generated, stepLimit Count, seed Count, stdin String, pins HashPins) returns interp.Outcome
-	return interp.run(p, modules: generated.modules, entry: generated.entry, stepLimit: stepLimit, seed: interp.seedOf(seed), wantFrees: false, races: true, stdin: stdin, hash: pins.forInterpreter())
+	return interp.runChecked(p, modules: generated.modules, entry: generated.entry, stepLimit: stepLimit, seed: interp.seedOf(seed), wantFrees: false, races: true, stdin: stdin, hash: pins.forInterpreter())
 end 'interpretGenerated'
 
 // NativeCheck is how an executable of a program compares with the interpreter's outcome of it: the difference, and whether it ran.
@@ -453,11 +482,16 @@ type FuzzTally
 	var proven as Count
 	// planted is how many accepted programs had a shape planted that the checker refused as it must.
 	var planted as Count
+	// waitsChains is how many chains the waits lane judged, waitsRefused how many of those that wait E3221 refused, and
+	// waitsConservative how many that do not wait it refused through a door it does not claim to see through.
+	var waitsChains as Count
+	var waitsRefused as Count
+	var waitsConservative as Count
 	var rejectedCodes as ast.StringList
 	var rejectedCounts as table.StringMap with Count
 
 	static function new() returns FuzzTally
-		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, planted: 0, rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new()}
+		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, planted: 0, waitsChains: 0, waitsRefused: 0, waitsConservative: 0, rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new()}
 	end 'new'
 
 	// reject counts programs that the checker refused, by the code of the first diagnostic of each.
@@ -479,7 +513,7 @@ type FuzzTally
 
 	// the counts of the worker's line, which ends a worker's output: its numbers in order, then the rejected codes with their counts.
 	function line() returns String
-		var text = "{workerTally}{accepted} {trapped} {timedOut} {failures} {compared} {comparedConcurrent} {concurrent} {behaviours} {accesses} {proven} {planted}"
+		var text = "{workerTally}{accepted} {trapped} {timedOut} {failures} {compared} {comparedConcurrent} {concurrent} {behaviours} {accesses} {proven} {planted} {waitsChains} {waitsRefused} {waitsConservative}"
 		for i in 0 upto rejectedCodes.count() 'codes'
 			let count = (try rejectedCounts.get(rejectedCodes.get(i)) otherwise panic("table: no value was recorded for the key"))
 			text = "{text} {rejectedCodes.get(i)}:{count}"
@@ -497,19 +531,20 @@ type FuzzTally
 			if not n.isSome() then return false
 			numbers.push(n.unwrap())
 		end 'numbers'
-		// The count of planted shapes is the last number.
-		let plantedNumber = try numbers.pop() otherwise panic("fuzz: a tally line of no numbers")
-		planted = try planted + plantedNumber otherwise panic("fuzz: more programs than memory")
-		accepted = try accepted + (try numbers.get(0) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
-		trapped = try trapped + (try numbers.get(1) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
-		timedOut = try timedOut + (try numbers.get(2) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
-		failures = try failures + (try numbers.get(3) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
-		compared = try compared + (try numbers.get(4) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
-		comparedConcurrent = try comparedConcurrent + (try numbers.get(5) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
-		concurrent = try concurrent + (try numbers.get(6) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
-		behaviours = try behaviours + (try numbers.get(7) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more programs than memory")
-		accesses = try accesses + (try numbers.get(8) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more accesses than memory")
-		proven = try proven + (try numbers.get(9) otherwise panic("numbers: index out of range")) otherwise panic("fuzz: more accesses than memory")
+		accepted = tallied(accepted, numbers: numbers, at: 0)
+		trapped = tallied(trapped, numbers: numbers, at: 1)
+		timedOut = tallied(timedOut, numbers: numbers, at: 2)
+		failures = tallied(failures, numbers: numbers, at: 3)
+		compared = tallied(compared, numbers: numbers, at: 4)
+		comparedConcurrent = tallied(comparedConcurrent, numbers: numbers, at: 5)
+		concurrent = tallied(concurrent, numbers: numbers, at: 6)
+		behaviours = tallied(behaviours, numbers: numbers, at: 7)
+		accesses = tallied(accesses, numbers: numbers, at: 8)
+		proven = tallied(proven, numbers: numbers, at: 9)
+		planted = tallied(planted, numbers: numbers, at: 10)
+		waitsChains = tallied(waitsChains, numbers: numbers, at: 11)
+		waitsRefused = tallied(waitsRefused, numbers: numbers, at: 12)
+		waitsConservative = tallied(waitsConservative, numbers: numbers, at: 13)
 		for i in tallyWords upto words.count() 'codes'
 			let split = findText(words.get(i), needle: ":")
 			if split.isSome() 'pair'
@@ -522,6 +557,11 @@ type FuzzTally
 		return true
 	end 'add'
 end 'FuzzTally'
+
+// tallied is sum with the number at at of a worker's line added.
+function tallied(sum Count, numbers project.CountList, at Count) returns Count
+	return try sum + (try numbers.get(at) otherwise panic("fuzz: a tally line of too few numbers")) otherwise panic("fuzz: more than memory")
+end 'tallied'
 
 // fail reports a program that is a failure: it is kept, and the first few are printed whole.
 function fail(mutates tally FuzzTally, options FuzzOptions, seed Count, source String, message String)
@@ -622,6 +662,23 @@ function refusalFault(outcome GeneratedRun, options FuzzOptions) returns Option 
 	return Option.none
 end 'refusalFault'
 
+// runFault is why a run of a program the checker accepted fails the fuzz run, or none: a rule of the memory model broken, a
+// failure among judged, the oracle failures the lane judges, the scheduler's deadlock, or another output under a schedule where
+// every schedule must give one.
+function runFault(outcome GeneratedRun, judged interp.OracleFailures) returns Option with String
+	if outcome.violations.count() > 0 'violated'
+		var report = ""
+		for violation in outcome.violations 'each'
+			report = "{report}{violation}\n"
+		end 'each'
+		return Option.some("a program the checker accepted breaks the memory model (schedule of seed {outcome.scheduleSeed}):\n{report}")
+	end 'violated'
+	if judged.count() > 0 then return Option.some("an oracle of the interpreter failed in a program the checker accepted (schedule of seed {outcome.scheduleSeed}):{interp.oracleFailuresText(judged)}")
+	if outcome.deadlocked then return Option.some("a program the checker accepted ends in the scheduler's deadlock (schedule of seed {outcome.scheduleSeed})")
+	if outcome.scheduleMismatch != "" then return Option.some("a program written to give one output under every schedule gives another: {outcome.scheduleMismatch}")
+	return Option.none
+end 'runFault'
+
 // aimedRefusals are the codes a main generator's program may be refused for: the rules of ownership, moves,
 // initialization, frozen values, closures' borrows and lazy parameters, which it writes toward the edges of.
 function aimedRefusals() returns ast.StringList
@@ -642,7 +699,7 @@ end 'aimedRefusals'
 // fuzzWorker runs the programs of the seeds in this process, and says how they went as a line of counts. A program refused by
 // a rule its generator aims at is no failure, since most of what the generator writes is written to reach the edges of those
 // rules; a program that is accepted and then breaks a rule is a hole in the checker, and one refused otherwise is a bug in the
-// generator.
+// generator. The waits generator's programs are judged chain by chain (judgeWaits).
 function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws ast.OutputRefusal
 	var tally = FuzzTally.new()
 	var shared = nativeRuntime(options)
@@ -651,26 +708,24 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 	var seed = options.first
 	while seed < last 'seeds'
 		print("{workerMarker}{seed}\n")
+		if options.waits 'waits'
+			judgeWaits(options, seed: seed, library: library, tally: tally)
+			seed = seed + 1
+			continue 'seeds'
+		end 'waits'
 		let judged = judgedProgram(options, seed: seed, library: library, libraries: libraries, runs: true)
 		let generated = judged.generated
 		let source = judged.source
 		let outcome = judged.outcome
 		let fault = refusalFault(outcome, options: options)
+		let broken = runFault(outcome, judged: outcome.oracleFailures)
 		if fault.isSome() 'refused'
 			fail(tally, options: options, seed: seed, source: source, message: fault.unwrap())
 		end 'refused' else if outcome.rejected 'rejected'
 			tally.reject(outcome.rejectedCode, programs: 1)
-		end 'rejected' else if outcome.violations.count() > 0 'violated'
-			var report = ""
-			for i in 0 upto outcome.violations.count() 'each'
-				report = "{report}{outcome.violations.get(i)}\n"
-			end 'each'
-			fail(tally, options: options, seed: seed, source: source, message: "a program the checker accepted breaks the memory model (schedule of seed {outcome.scheduleSeed}):\n{report}")
-		end 'violated' else if outcome.deadlocked 'deadlocked'
-			fail(tally, options: options, seed: seed, source: source, message: "a program the checker accepted ends in the scheduler's deadlock (schedule of seed {outcome.scheduleSeed})")
-		end 'deadlocked' else if outcome.scheduleMismatch != "" 'mismatch'
-			fail(tally, options: options, seed: seed, source: source, message: "a program written to give one output under every schedule gives another: {outcome.scheduleMismatch}")
-		end 'mismatch' else if outcome.timedOut 'timedOut'
+		end 'rejected' else if broken.isSome() 'broken'
+			fail(tally, options: options, seed: seed, source: source, message: broken.unwrap())
+		end 'broken' else if outcome.timedOut 'timedOut'
 			tally.timedOut = table.successor(tally.timedOut)
 			keepSource(options.keep, name: "timeout{seed}.maxon", source: source)
 		end 'timedOut' else 'accepted'
@@ -748,6 +803,7 @@ function workerArguments(options FuzzOptions, first Count, count Count) returns 
 	if options.native then args.push(commandline.fuzzNativeFlag)
 	if options.proofs then args.push(commandline.fuzzProofsFlag)
 	if options.concurrent then args.push(commandline.fuzzConcurrentFlag)
+	if options.waits then args.push(commandline.fuzzWaitsFlag)
 	return args
 end 'workerArguments'
 
@@ -823,7 +879,10 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		print("{tally.accesses} accesses in the accepted programs, {tally.proven} of them proven by the analysis\n")
 	end 'proofs' else if options.concurrent 'concurrent'
 		print("{tally.accepted} accepted programs ran under {options.schedules} schedules each with one output, under the race oracle and the oracles of backpressure\n")
-	end 'concurrent' else 'schedules'
+	end 'concurrent' else if options.waits 'waits'
+		print("{tally.waitsChains} chains from held bodies: {tally.waitsRefused} that wait on another party refused with {diag.errHolderMayWait} as they must, {tally.waitsConservative} that do not refused through a door the check does not claim to see through, the rest accepted and run under {options.schedules} schedules under the held wait oracle\n")
+		if tally.failures > 0 then print("a failed seed N runs alone with {commandline.fuzzWaitsFlag} {commandline.fuzzSeedFlag}N {commandline.fuzzCountFlag}1, and {commandline.fuzzDumpFlag} prints its program\n")
+	end 'waits' else 'schedules'
 		print("{tally.planted} of the accepted programs refused, as they must, the shape planted in them\n")
 		print("{tally.concurrent} of the accepted programs scheduled behaviours ({tally.behaviours} in all), each under {options.schedules} schedules\n")
 	end 'schedules'

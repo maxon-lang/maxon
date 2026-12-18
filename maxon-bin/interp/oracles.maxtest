@@ -7,13 +7,13 @@ function runOracles(p ast.Project, main ir.IrFunction, others ir.IrFunctionList,
 	return runChecked(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: seed, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn)
 end 'runOracles'
 
-function expectOracle(label String, out Outcome, oracle String, fragment String)
+function expectOracle(label String, out Outcome, oracle Oracle, fragment String)
 	if out.oracleFailures.count() == 0 'none'
-		panic("{label}: no oracle failed; wanted {oracle}; exit {out.exitCode}, {out.violations.count()} violations, {out.stderr}")
+		panic("{label}: no oracle failed; wanted {oracleName(oracle)}; exit {out.exitCode}, {out.violations.count()} violations, {out.stderr}")
 	end 'none'
-	let text = out.oracleFailures.get(0).clone()
-	if not table.contains(text, fragment: "the {oracle} oracle failed") or not table.contains(text, fragment: fragment) 'other'
-		panic("{label}: wanted {oracle} saying '{fragment}':\n{text}")
+	let failure = out.oracleFailures.get(0)
+	if failure.oracle != oracle or not table.contains(failure.found, fragment: fragment) 'other'
+		panic("{label}: wanted {oracleName(oracle)} saying '{fragment}':\n{failure.text()}")
 	end 'other'
 end 'expectOracle'
 
@@ -52,14 +52,14 @@ test 'a message whose handler starts twice fails exactly once'
 	_ = m.runtime(ir.Rt.rtServiceStart, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
 	_ = m.runtime(ir.Rt.rtServiceStart, kind: ir.IrKind.kindScalar, args: ir.regs1(state))
 	let out = sendingRun(p, body: m.idle(), places: 2)
-	expectOracle("twice", out: out, oracle: oracleOnce, fragment: "is handled after it was handled or dropped")
+	expectOracle("twice", out: out, oracle: Oracle.exactlyOnce, fragment: "is handled after it was handled or dropped")
 end 'a message whose handler starts twice fails exactly once'
 
 test 'a message whose handler never starts fails exactly once'
 	var p = ir.irProject()
 	let body = idleFunction(p, name: "never", convs: convs1(ast.Convention.convMutates))
 	let out = sendingRun(p, body: body, places: 1)
-	expectOracle("never", out: out, oracle: oracleOnce, fragment: "was never handled")
+	expectOracle("never", out: out, oracle: Oracle.exactlyOnce, fragment: "was never handled")
 end 'a message whose handler never starts fails exactly once'
 
 // Under seed 0 a turn is one message: main's second place finds one queued and parks main, and no message is ever queued
@@ -71,7 +71,7 @@ test 'a run that backpressure alone holds fails progress'
 	b.reserve(svc)
 	b.reserve(svc)
 	let out = runOracles(p, main: b.idle(), others: ir.IrFunctionList.create(0), seed: 0)
-	expectOracle("held", out: out, oracle: oracleProgress, fragment: "every task parked at a send")
+	expectOracle("held", out: out, oracle: Oracle.progress, fragment: "every task parked at a send")
 end 'a run that backpressure alone holds fails progress'
 
 test 'a message handled before the one sent before it fails sender order'

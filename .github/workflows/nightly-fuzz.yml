@@ -1,11 +1,10 @@
-# The nightly fuzz: `fuzz --native` over 20,000 new seeds a night on each lane whose row of tools/scripts/targets/targets.tsv has the role
-# `nightly-fuzz`, sharded over the runner's cores by tools/fuzzshards/, built by the job's compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since 2026-01-01 times 20,000, so
-# each night runs seeds no night ran before; a manual run may name its own range. A job fails when a shard finds a failure, names
-# the lowest failing seed and the command that reproduces it in its summary, and keeps the failing programs as an artifact. It
-# writes nothing to the repository and opens no issue.
-#
-# When the proven-access branch merges into main, each fuzz job also runs `fuzz --proofs` over a rotating range in the same way:
-# a second step of fuzzshards with --proofs, its first seed rotated from the night's like the one below.
+# The nightly fuzz: `fuzz --native` and `fuzz --waits`, each over 20,000 new seeds a night, as a job of its own on each lane whose row of
+# tools/scripts/targets/targets.tsv has the role `nightly-fuzz`, sharded over the runner's cores by tools/fuzzshards/, built by the job's compiler
+# (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since 2026-01-01 times 20,000, so each night runs seeds no night
+# ran before, in both modes; a manual run may name its own range. A job fails when a shard finds a failure; it names the lowest failing seed and
+# the command that reproduces it in its summary, and keeps the failing programs as an artifact of its own. The two modes are jobs of their own
+# because a night of the native mode alone takes most of a job's bound, and the waits mode needs one of its own. It writes nothing to the
+# repository and opens no issue.
 name: nightly-fuzz
 
 on:
@@ -40,7 +39,8 @@ env:
   EPOCH_DAY: "20454"
 
 jobs:
-  # The range, decided once so that every lane runs the same seeds, and the lanes, read from the table.
+  # The range, decided once so that every lane runs the same seeds in each mode, and the lanes, read from the table and crossed with
+  # the modes: a mode is the flag of the fuzz command the job runs.
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -58,7 +58,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Read the fuzz lanes from the table
         id: lanes
-        run: echo "lanes=$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles native roles=nightly-fuzz)" >> "$GITHUB_OUTPUT"
+        run: echo "lanes=$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with mode=native,waits native roles=nightly-fuzz)" >> "$GITHUB_OUTPUT"
       # The night is the day the run was created, not the clock's, so that a re-run after midnight UTC fuzzes the seeds its first
       # attempt did.
       - name: Range
@@ -84,13 +84,19 @@ jobs:
   cross-built-compiler:
     uses: ./.github/workflows/cross-built-compiler.yml
 
+  # One job for each lane and mode, each over the night's seeds, bounded by its mode: the native mode has taken up to 105 minutes of
+  # its 120 on arm64-macos, whose three cores run three shards. The waits mode costs about 0.4 s of one core a seed on a desktop, so its
+  # 20,000 seeds are 8,000 core-seconds there: 45 minutes on three cores and 33 on four, and 180 minutes bound a runner four times as
+  # slow as the desktop, with 15 left for the build of the compiler. A fuzz step has its own bound under the job's, so that a night
+  # that runs long ends the step as a failure that keeps its summary and its artifact, where the job's bound would cancel them.
   fuzz:
+    name: fuzz ${{ matrix.mode }} (${{ matrix.target }})
     needs: [prepare, cross-built-compiler]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.mode == 'waits' && 180 || 120 }}
     steps:
       - uses: actions/checkout@v5
       - name: Build the compiler through C1
@@ -109,18 +115,21 @@ jobs:
           mkdir -p maxon-bin/.maxon
           mv bin/maxon maxon-bin/.maxon/maxon
           chmod +x maxon-bin/.maxon/maxon
+      - name: Build the fuzz runner
+        run: ./maxon-bin/.maxon/maxon build tools/fuzzshards --no-debug-info --output=bin/fuzzshards
+      # The mode is the fuzz flag of the same name; the waits mode is interpreter-only and takes no --native.
       - name: Fuzz
+        timeout-minutes: ${{ matrix.mode == 'waits' && 165 || 110 }}
         env:
           START: ${{ needs.prepare.outputs.start }}
           COUNT: ${{ needs.prepare.outputs.count }}
+          MODE: ${{ matrix.mode }}
           FUZZ_OUT: ${{ runner.temp }}/fuzz
-        run: |
-          ./maxon-bin/.maxon/maxon build tools/fuzzshards --no-debug-info --output=bin/fuzzshards
-          ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --native
+        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" "--$MODE"
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
-          name: fuzz-failures-${{ matrix.target }}
+          name: fuzz-${{ matrix.mode }}-failures-${{ matrix.target }}
           path: ${{ runner.temp }}/fuzz/failures
           if-no-files-found: ignore
           retention-days: 30

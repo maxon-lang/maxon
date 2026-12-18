@@ -26,6 +26,17 @@ let concurrentSampleFirst = 1 as Count
 
 let concurrentSampleCount = 8 as Count
 
+let waitsSampleFirst = 1 as Count
+
+let waitsSampleCount = 6 as Count
+
+// checkoutLibrary is the checkout's library of the options' generator.
+function checkoutLibrary(options FuzzOptions) returns String
+	let found = libraryText(options.base.home, name: libraryFileOf(options))
+	if not found.isSome() then panic("fuzz: no {libraryFileOf(options)} in the checkout")
+	return found.unwrap()
+end 'checkoutLibrary'
+
 // requireSampleChecks checks the programs of the seeds as a run of the generator of proofs and concurrent judges them, without
 // running them, and panics at the first refusal the run fails for.
 function requireSampleChecks(proofs bool, concurrent bool, generator String, seeds project.CountList)
@@ -33,9 +44,7 @@ function requireSampleChecks(proofs bool, concurrent bool, generator String, see
 	var options = FuzzOptions.new(process.options(checkoutHome()))
 	options.proofs = proofs
 	options.concurrent = concurrent
-	let found = libraryText(options.base.home, name: libraryFileOf(options))
-	if not found.isSome() then panic("fuzz: no {libraryFileOf(options)} in the checkout")
-	let library = found.unwrap()
+	let library = checkoutLibrary(options)
 	let libraries = prepareFixLibraries(knownTargetFlags(), programs: seeds.count(), given: options.base)
 	for seed in seeds 'seeds'
 		let judged = judgedProgram(options, seed: seed, library: library, libraries: libraries, runs: false)
@@ -138,3 +147,120 @@ end 'a sample of the proof generator programs passes the checker after the fix'
 test 'a sample of the concurrency generator programs passes the checker'
 	requireSampleChecks(false, concurrent: true, generator: "concurrency generator", seeds: seedsFrom(concurrentSampleFirst, count: concurrentSampleCount))
 end 'a sample of the concurrency generator programs passes the checker'
+
+// waitsChain is a chain of the waits generator through doors to leaf, numbered number, whose held body is declared at rootLine.
+function waitsChain(number Count, doors fuzz.WaitsDoors, leaf fuzz.WaitsLeaf, rootLine Count) returns fuzz.WaitsChain
+	var chain = fuzz.WaitsChain.make(fuzz.WaitsRoot.message, holder: 1, number: number, doors: doors.clone(), leaf: leaf)
+	chain.rootLine = rootLine
+	return chain
+end 'waitsChain'
+
+// waitsRefusedAt is the check of a program refused with code at each of lines.
+function waitsRefusedAt(code String, lines project.CountList) returns GeneratedRun
+	var checked = GeneratedRun.new()
+	checked.rejected = true
+	for line in lines 'lines'
+		checked.rejectedCodes.push(code.clone())
+		checked.rejectedLines.push(line)
+	end 'lines'
+	return checked
+end 'waitsRefusedAt'
+
+// waitsVerdictRefused is the chains the verdict on checked says the checker refused, which must be a verdict on the chains.
+function waitsVerdictRefused(checked GeneratedRun, chains fuzz.WaitsChains) returns project.CountList
+	return match consumes chainRefusals(checked, chains: chains) 'refusals'
+		refused(numbers) gives numbers
+		unexplained(why) gives panic("fuzz: the refusals of chains are judged the generator's: {why}")
+	end 'refusals'
+end 'waitsVerdictRefused'
+
+function unexplainedRefusals(refusals ChainRefusals) returns bool
+	return match refusals 'refusals'
+		refused gives false
+		unexplained gives true
+	end 'refusals'
+end 'unexplainedRefusals'
+
+// waitsFaultSays panics unless fault is some and has fragment.
+function waitsFaultSays(label String, fault Option with String, fragment String)
+	if not fault.isSome() then panic("fuzz: {label}: no fault")
+	let text = fault.clone().unwrap()
+	if not table.contains(text, fragment: fragment) then panic("fuzz: {label}: the fault does not say {fragment}: {text}")
+end 'waitsFaultSays'
+
+test 'the waits lane fails a chain that waits and is accepted, with what the held wait oracle found'
+	let hole = waitsChain(1, doors: [fuzz.WaitsDoor.directCall, fuzz.WaitsDoor.destructor], leaf: fuzz.WaitsLeaf.reply, rootLine: 40)
+	let calm = waitsChain(2, doors: [fuzz.WaitsDoor.directCall], leaf: fuzz.WaitsLeaf.pure, rootLine: 44)
+	let chains = [hole.clone(), calm.clone()]
+	let refused = waitsVerdictRefused(GeneratedRun.new(), chains: chains)
+	if refused.count() != 0 then panic("fuzz: an accepted program's chains are judged refused")
+	let holes = holesOf(chains, refused: refused)
+	if holes.count() != 1 or holes.get(0).number != 1 then panic("fuzz: the hole is not the chain that waits")
+	var fired = interp.OracleFailures.create(0)
+	fired.push(interp.OracleFailure.make(interp.Oracle.heldWait, found: "S1 is held while it waits"))
+	waitsFaultSays("a hole the oracle names", fault: heldWaitFault(holes, fired: fired), fragment: "S1 is held while it waits")
+	waitsFaultSays("a hole's doors", fault: heldWaitFault(holes, fired: fired), fragment: "then a destructor")
+	waitsFaultSays("a hole the oracle misses", fault: heldWaitFault(holes, fired: interp.OracleFailures.create(0)), fragment: "named 0 of their 1 holds")
+	let second = waitsChain(3, doors: [fuzz.WaitsDoor.awaitAny], leaf: fuzz.WaitsLeaf.reply, rootLine: 48)
+	waitsFaultSays("one of two holes the oracle misses", fault: heldWaitFault([hole.clone(), second.clone()], fired: fired), fragment: "named 1 of their 2 holds")
+	waitsFaultSays("a firing with no hole", fault: heldWaitFault(fuzz.WaitsChains.create(0), fired: fired), fragment: "no accepted chain waits")
+	if heldWaitFault(fuzz.WaitsChains.create(0), fired: interp.OracleFailures.create(0)).isSome() then panic("fuzz: a quiet run with no hole fails")
+end 'the waits lane fails a chain that waits and is accepted, with what the held wait oracle found'
+
+test 'the waits lane counts a refusal through a door the check does not see through, and fails one through doors it sees'
+	let conservative = waitsChain(1, doors: [fuzz.WaitsDoor.directCall, fuzz.WaitsDoor.interfaceCall], leaf: fuzz.WaitsLeaf.pure, rootLine: 40)
+	let waits = waitsChain(2, doors: [fuzz.WaitsDoor.functionValue], leaf: fuzz.WaitsLeaf.reply, rootLine: 44)
+	let seen = waitsChain(3, doors: [fuzz.WaitsDoor.asyncAwait, fuzz.WaitsDoor.equality], leaf: fuzz.WaitsLeaf.coroutine, rootLine: 48)
+	var tally = FuzzTally.new()
+	let chains = [conservative.clone(), waits.clone()]
+	let refused = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [44 as Count, 40 as Count]), chains: chains)
+	if waitsRefusalFault(chains, refused: refused, tally: tally).isSome() then panic("fuzz: a conservative refusal and a right one fail the run")
+	if tally.waitsConservative != 1 or tally.waitsRefused != 1 then panic("fuzz: the tally counts {tally.waitsConservative} conservative and {tally.waitsRefused} right refusals")
+	let all = [conservative.clone(), waits.clone(), seen.clone()]
+	let every = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [40 as Count, 44 as Count, 48 as Count]), chains: all)
+	waitsFaultSays("a false refusal", fault: waitsRefusalFault(all, refused: every, tally: tally), fragment: "an == whose equals calls on")
+end 'the waits lane counts a refusal through a door the check does not see through, and fails one through doors it sees'
+
+test 'the waits lane ends a chain at a door that ignores the function it is given, and counts a refusal of one that calls it'
+	let ended = waitsChain(1, doors: [fuzz.WaitsDoor.boundIgnored, fuzz.WaitsDoor.interfaceCall], leaf: fuzz.WaitsLeaf.reply, rootLine: 40)
+	let called = waitsChain(2, doors: [fuzz.WaitsDoor.boundValue], leaf: fuzz.WaitsLeaf.pure, rootLine: 44)
+	if ended.waits() then panic("fuzz: a chain ended by a door that ignores its function waits")
+	if not ended.seen() then panic("fuzz: a door past the end of a chain is one the check is held to")
+	if called.seen() then panic("fuzz: the check is claimed to see a method's call of a function value of no named origin")
+	let accepted = [ended.clone()]
+	if holesOf(accepted, refused: waitsVerdictRefused(GeneratedRun.new(), chains: accepted)).count() != 0 then panic("fuzz: an accepted chain that ends before its leaf is a hole")
+	var tally = FuzzTally.new()
+	let falsely = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [40 as Count]), chains: accepted)
+	waitsFaultSays("a false refusal of a chain that ends", fault: waitsRefusalFault(accepted, refused: falsely, tally: tally), fragment: "that ignores it")
+	let calling = [called.clone()]
+	let conservatively = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [44 as Count]), chains: calling)
+	if waitsRefusalFault(calling, refused: conservatively, tally: tally).isSome() then panic("fuzz: a refusal through a method's call of a function value fails the run")
+	if tally.waitsConservative != 1 then panic("fuzz: the tally counts {tally.waitsConservative} conservative refusals")
+end 'the waits lane ends a chain at a door that ignores the function it is given, and counts a refusal of one that calls it'
+
+test 'the waits lane judges a refusal that names no chain a fault of the generator'
+	let chains = [waitsChain(1, doors: [fuzz.WaitsDoor.directCall], leaf: fuzz.WaitsLeaf.reply, rootLine: 40)]
+	let elsewhere = chainRefusals(waitsRefusedAt(diag.errHolderMayWait, lines: [41 as Count]), chains: chains)
+	if not unexplainedRefusals(elsewhere) then panic("fuzz: E3221 at a line of no held body is judged a chain's")
+	let other = chainRefusals(waitsRefusedAt(diag.errUseAfterMove, lines: [40 as Count]), chains: chains)
+	if not unexplainedRefusals(other) then panic("fuzz: another code at a held body's line is judged a chain's refusal")
+	var unparsed = waitsRefusedAt(diag.errUnexpectedToken, lines: [3 as Count])
+	unparsed.syntaxFail = true
+	if not unexplainedRefusals(chainRefusals(unparsed, chains: chains)) then panic("fuzz: a program that does not parse is judged by its chains")
+end 'the waits lane judges a refusal that names no chain a fault of the generator'
+
+test 'a sample of the waits generator programs is refused only at the held bodies of its chains and accepted with those calmed'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.waits = true
+	let library = checkoutLibrary(options)
+	for seed in seedsFrom(waitsSampleFirst, count: waitsSampleCount) 'seeds'
+		let program = fuzz.generateWaits(seed, library: library, calmed: project.CountList.create(0))
+		let checked = runGenerated(program.source, schedules: 1, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+		let refused = waitsVerdictRefused(checked, chains: program.chains)
+		let calmed = fuzz.generateWaits(seed, library: library, calmed: refused)
+		let again = runGenerated(calmed.source, schedules: 1, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+		if again.rejected then panic("fuzz: the waits generator's seed {seed} is refused with its refused chains calmed: {again.rejectedText}")
+	end 'seeds'
+	process.ended()
+end 'a sample of the waits generator programs is refused only at the held bodies of its chains and accepted with those calmed'

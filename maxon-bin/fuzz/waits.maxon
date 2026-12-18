@@ -1,0 +1,681 @@
+// The waits generator writes programs over E3221 and the interpreter's held wait oracle: two to four services, whose
+// bodies that run while their service is held (a message, a factory that cannot throw, a finish) each reach a leaf through
+// a chain of one to three doors, a door being a way a held body comes to run code. A leaf awaits a reply of another
+// service, or waits on no other party: it does pure work, or awaits a coroutine of its own that does. Every door's code
+// runs on every run, with no branch the generator cannot predict, but a door that gives a function to a method that ignores
+// it, which ends its chain, so each chain carries its truth by construction (Csmith's design): its held body waits on
+// another party exactly where its leaf awaits a reply and no door ends the chain first. Each seed enables half of the
+// doors (swarm testing), and its chains pass only those.
+//
+// A program is the library of waits.txt, the code of each chain's doors, the services whose held bodies start the chains,
+// and a main that spawns each service, sends each of its messages once and awaits the reply, then shuts each service down
+// and waits for it, so every factory, message and finish runs. The policy hooks that E3221 also judges are no root here:
+// an admit runs only while its service is behind, which no seed can promise, a wait in one is E3210, and it runs on the
+// sender's thread, which holds no service the oracle could name.
+
+let waitsMinHolders = 1 as Count
+
+let waitsExtraHolders = 3 as Count
+
+let waitsMinMessages = 1 as Count
+
+let waitsExtraMessages = 2 as Count
+
+let waitsMinDoors = 1 as Count
+
+let waitsExtraDoors = 3 as Count
+
+// factoryRootPercent is how often a service's factory starts a chain, and finishRootPercent its finish.
+let factoryRootPercent = 50 as Count
+
+let finishRootPercent = 33 as Count
+
+// replyLeafPercent is how often a chain's leaf awaits a reply; the others are pure work or a coroutine's, half each.
+let replyLeafPercent = 50 as Count
+
+// waitsLiteral bounds the numbers a door that runs stored code (a default, a constant) passes on, which reads no parameter.
+let waitsLiteral = 100 as Count
+
+// WaitsDoor is a way a body that holds its service comes to run code. The check claims to see through each but three: a call
+// through an interface value, one through a function value bound to a local and one a bound's method makes of a function value
+// it is given that is not named where it is passed (doorSeen).
+export enum WaitsDoor
+	directCall
+	asyncAwait
+	awaitAny
+	iteratorFactory
+	iteratorCurrent
+	iteratorAdvance
+	interpolation
+	equality
+	ordering
+	interfaceCall
+	genericCall
+	closureCall
+	extensionCall
+	destructor
+	fieldDefault
+	parameterDefault
+	functionDefault
+	moduleConstant
+	boundCall
+	boundFunction
+	boundValue
+	boundIgnored
+	functionValue
+end 'WaitsDoor'
+
+export typealias WaitsDoors = Array with WaitsDoor
+
+// everyDoor is every door, in the order of the enum, which the swarm draws its half of.
+function everyDoor() returns WaitsDoors
+	return [WaitsDoor.directCall, WaitsDoor.asyncAwait, WaitsDoor.awaitAny, WaitsDoor.iteratorFactory, WaitsDoor.iteratorCurrent, WaitsDoor.iteratorAdvance, WaitsDoor.interpolation, WaitsDoor.equality, WaitsDoor.ordering, WaitsDoor.interfaceCall, WaitsDoor.genericCall, WaitsDoor.closureCall, WaitsDoor.extensionCall, WaitsDoor.destructor, WaitsDoor.fieldDefault, WaitsDoor.parameterDefault, WaitsDoor.functionDefault, WaitsDoor.moduleConstant, WaitsDoor.boundCall, WaitsDoor.boundFunction, WaitsDoor.boundValue, WaitsDoor.boundIgnored, WaitsDoor.functionValue]
+end 'everyDoor'
+
+// doorName is how a report names a door.
+function doorName(door WaitsDoor) returns String
+	return match door 'door'
+		directCall gives "a direct call"
+		asyncAwait gives "an async call and its await"
+		awaitAny gives "an awaitAny of an async call"
+		iteratorFactory gives "a for over a collection whose createIterator calls on"
+		iteratorCurrent gives "a for over a cursor whose current calls on"
+		iteratorAdvance gives "a for over a cursor whose advance calls on"
+		interpolation gives "an interpolation whose toString calls on"
+		equality gives "an == whose equals calls on"
+		ordering gives "a < whose compare calls on"
+		interfaceCall gives "a call through an interface value"
+		genericCall gives "a call of a generic function's instance"
+		closureCall gives "a closure written as an argument that the callee calls"
+		extensionCall gives "a method an extension adds"
+		destructor gives "a destructor"
+		fieldDefault gives "a record literal that leaves out a field whose default calls on"
+		parameterDefault gives "a call that leaves out an argument whose default calls on"
+		functionDefault gives "a call that leaves out a function-valued argument whose default the callee calls"
+		moduleConstant gives "a read of a module constant whose value calls on"
+		boundCall gives "a call through a bound of a type parameter"
+		boundFunction gives "a function named as the argument of a call through a bound, which the type argument's method calls"
+		boundValue gives "a function value that is no function named where it is passed, which a call through a bound gives to the type argument's method that calls it"
+		boundIgnored gives "a function value that is no function named where it is passed, which a call through a bound gives to the type argument's method that ignores it"
+		functionValue gives "a call through a function value bound to a local"
+	end 'door'
+end 'doorName'
+
+// doorSeen is whether the check claims to see what the door runs: E3221 refuses a call it cannot see into, an interface
+// value's or a function value's of any origin but a closure or a function written where it is passed, as code that may
+// wait on another party, which is its stated conservatism. A bound's method that calls a function value it is given is
+// such a call, where the value is held in a local, a field or a parameter; one that ignores it calls nothing.
+function doorSeen(door WaitsDoor) returns bool
+	return match door 'door'
+		interfaceCall or
+		boundValue or
+		functionValue gives false
+		directCall or
+		asyncAwait or
+		awaitAny or
+		iteratorFactory or
+		iteratorCurrent or
+		iteratorAdvance or
+		interpolation or
+		equality or
+		ordering or
+		genericCall or
+		closureCall or
+		extensionCall or
+		destructor or
+		fieldDefault or
+		parameterDefault or
+		functionDefault or
+		moduleConstant or
+		boundCall or
+		boundFunction or
+		boundIgnored gives true
+	end 'door'
+end 'doorSeen'
+
+// doorRunsNext is whether the door runs the code below it on every run: a door that gives a function to a method that
+// ignores it ends its chain.
+function doorRunsNext(door WaitsDoor) returns bool
+	return match door 'door'
+		boundIgnored gives false
+		directCall or
+		asyncAwait or
+		awaitAny or
+		iteratorFactory or
+		iteratorCurrent or
+		iteratorAdvance or
+		interpolation or
+		equality or
+		ordering or
+		interfaceCall or
+		genericCall or
+		closureCall or
+		extensionCall or
+		destructor or
+		fieldDefault or
+		parameterDefault or
+		functionDefault or
+		moduleConstant or
+		boundCall or
+		boundFunction or
+		boundValue or
+		functionValue gives true
+	end 'door'
+end 'doorRunsNext'
+
+// WaitsRoot is the body of a service that starts a chain, which runs while the service is held.
+export enum WaitsRoot
+	message
+	factory
+	finish
+end 'WaitsRoot'
+
+// WaitsLeaf is what a chain ends in: a reply of another service it awaits, pure work, or a coroutine of its own that does
+// pure work.
+export enum WaitsLeaf
+	reply
+	pure
+	coroutine
+end 'WaitsLeaf'
+
+// leafFunction is the function of the library a leaf is.
+function leafFunction(leaf WaitsLeaf) returns String
+	return match leaf 'leaf'
+		reply gives "awaitPeer"
+		pure gives "calm"
+		coroutine gives "calmLater"
+	end 'leaf'
+end 'leafFunction'
+
+function leafText(leaf WaitsLeaf) returns String
+	return match leaf 'leaf'
+		reply gives "a leaf that awaits a reply of another service"
+		pure gives "a leaf of pure work"
+		coroutine gives "a leaf that awaits a coroutine of its own"
+	end 'leaf'
+end 'leafText'
+
+// WaitsChain is one held body's chain: the body that starts it, in the service numbered holder, whose declaration is at
+// rootLine, counted from 1; the doors from it, in the order they run; and its leaf.
+export type WaitsChain
+	export var root as WaitsRoot
+	export var holder as Count
+	export var number as Count
+	export var doors as WaitsDoors
+	export var leaf as WaitsLeaf
+	export var rootLine as Count
+
+	export static function make(root WaitsRoot, holder Count, number Count, consumes doors WaitsDoors, leaf WaitsLeaf) returns WaitsChain
+		return WaitsChain{root: root, holder: holder, number: number, doors: doors, leaf: leaf, rootLine: 0}
+	end 'make'
+
+	// waits is the chain's truth: whether its held body waits on another party.
+	export function waits() returns bool
+		for door in doors 'doors'
+			if not doorRunsNext(door) then return false
+		end 'doors'
+		return leaf == WaitsLeaf.reply
+	end 'waits'
+
+	// seen is whether the check claims to see through every door of the chain that its held body reaches.
+	export function seen() returns bool
+		for door in doors 'doors'
+			if not doorSeen(door) then return false
+			if not doorRunsNext(door) then return true
+		end 'doors'
+		return true
+	end 'seen'
+
+	// head is the function the held body calls, the first door's.
+	function head() returns String
+		return doorFunction(number, level: 1)
+	end 'head'
+
+	// text names the chain for a report: its held body and the line of its declaration, its doors and its leaf.
+	export function text() returns String
+		var text = "{rootText(root, holder: holder, number: number)} at line {rootLine}"
+		for door in doors 'doors'
+			text = "{text}, then {doorName(door)}"
+		end 'doors'
+		return "{text}, to {leafText(leaf)}"
+	end 'text'
+end 'WaitsChain'
+
+export typealias WaitsChains = Array with WaitsChain
+
+function rootText(root WaitsRoot, holder Count, number Count) returns String
+	return match root 'root'
+		message gives "the message {messageName(number)} of {serviceName(holder)}"
+		factory gives "the factory of {serviceName(holder)}"
+		finish gives "the finish of {serviceName(holder)}"
+	end 'root'
+end 'rootText'
+
+function serviceName(holder Count) returns String
+	return "S{holder}"
+end 'serviceName'
+
+function messageName(number Count) returns String
+	return "run{number}"
+end 'messageName'
+
+// doorFunction is the function of chain number's door at level, from 1 at the held body.
+function doorFunction(number Count, level Count) returns String
+	return "c{number}d{level}"
+end 'doorFunction'
+
+// doorTypes is the prefix of the types of chain number's door at level.
+function doorTypes(number Count, level Count) returns String
+	return "C{number}d{level}"
+end 'doorTypes'
+
+// WaitsProgram is the program of a seed and its chains, each with its truth.
+export type WaitsProgram
+	export var source as String
+	export var chains as WaitsChains
+
+	static function make(consumes source String, consumes chains WaitsChains) returns WaitsProgram
+		return WaitsProgram{source: source, chains: chains}
+	end 'make'
+end 'WaitsProgram'
+
+typealias Blocks = Array with StringList
+
+// block is a declaration: its header, its body one tab in, and its end.
+function block(header String, label String, body StringList) returns StringList
+	var out = StringList.create(0)
+	out.push(header.clone())
+	out.append(indented(body))
+	out.push("{kwEnd} '{label}'")
+	return out
+end 'block'
+
+// indented is the lines one tab in, as a member of a type's body is.
+function indented(lines StringList) returns StringList
+	var out = StringList.create(0)
+	for line in lines 'lines'
+		out.push("\t{line}")
+	end 'lines'
+	return out
+end 'indented'
+
+// walked is the body of a door's function that walks what made gives with a for, through the iteration protocol.
+function walked(made String) returns StringList
+	return [made.clone(), "{kwVar} got = 0 {kwAs} Tag", "{kwFor} x {kwIn} walked 'each'", "\tgot = x", "{kwEnd} 'each'", "{kwReturn} got"]
+end 'walked'
+
+// ValueOrigin is where the door of a function value that is no function named where it is passed holds it.
+enum ValueOrigin
+	inLocal
+	inField
+	inParameter
+end 'ValueOrigin'
+
+function everyOrigin() returns Array with ValueOrigin
+	return [ValueOrigin.inLocal, ValueOrigin.inField, ValueOrigin.inParameter]
+end 'everyOrigin'
+
+// applied is the line that gives value to the requirement apply through a bound.
+function applied(value String) returns String
+	return "{kwReturn} x.apply(n, step: {value})"
+end 'applied'
+
+// BoundVia is the generic function a bound door calls its requirement through, with the code of the door that calls it: the
+// parameters of the function after n and x and the arguments the door gives them, the lines the door runs before the call,
+// and the body of the function.
+type BoundVia
+	var parameters as String
+	var arguments as String
+	var prelude as StringList
+	var body as StringList
+
+	// through is a function of n and x alone.
+	static function through(consumes body StringList) returns BoundVia
+		return BoundVia{parameters: "", arguments: "", prelude: StringList.create(0), body: body}
+	end 'through'
+
+	// passing is a function that takes the function value held by the local held, which the prelude binds.
+	static function passing(consumes prelude StringList, consumes body StringList) returns BoundVia
+		return BoundVia{parameters: ", f Step", arguments: ", f: held", prelude: prelude, body: body}
+	end 'passing'
+end 'BoundVia'
+
+// HolderPlan is a service the program spawns: which of its bodies start chains, by the number of each chain, 0 for none.
+type HolderPlan
+	var factoryChain as Count
+	var messageChains as project.CountList
+	var finishChain as Count
+
+	static function new() returns HolderPlan
+		return HolderPlan{factoryChain: 0, messageChains: project.CountList.create(0), finishChain: 0}
+	end 'new'
+end 'HolderPlan'
+
+typealias HolderPlans = Array with HolderPlan
+
+type WaitsGen
+	var rng as Rand
+	var enabled as WaitsDoors
+	var chains as WaitsChains
+	var holders as HolderPlans
+	var lines as StringList
+	// calmed are the chains whose held body calls the pure leaf in place of its first door, by number.
+	var calmed as project.CountList
+	// firstLine is the line of the source the generator's first line is.
+	var firstLine as Count
+
+	static function new(seed Count, consumes calmed project.CountList, firstLine Count) returns WaitsGen
+		return WaitsGen{rng: Rand.new(seed), enabled: WaitsDoors.create(0), chains: WaitsChains.create(0), holders: HolderPlans.create(0), lines: StringList.create(0), calmed: calmed, firstLine: firstLine}
+	end 'new'
+
+	// draw chooses the seed's doors, its services and the chains of their held bodies.
+	function draw(mutates self)
+		let doors = everyDoor()
+		let order = rng.shuffled(doors.count())
+		let half = (doors.count() + 1) / 2
+		for i in 0 upto half 'enabled'
+			let at = try order.get(i) otherwise panic("fuzz: a shuffle shorter than its list")
+			enabled.push(try doors.get(at) otherwise panic("fuzz: a shuffle past its list"))
+		end 'enabled'
+		let holderCount = try waitsMinHolders + rng.pick(waitsExtraHolders) otherwise panic("fuzz: a draw past memory")
+		for holder in 1 to holderCount 'holders'
+			var plan = HolderPlan.new()
+			if rng.chance(factoryRootPercent) then plan.factoryChain = self.chain(WaitsRoot.factory, holder: holder)
+			let messages = try waitsMinMessages + rng.pick(waitsExtraMessages) otherwise panic("fuzz: a draw past memory")
+			for _ in 0 upto messages 'messages'
+				plan.messageChains.push(self.chain(WaitsRoot.message, holder: holder))
+			end 'messages'
+			if rng.chance(finishRootPercent) then plan.finishChain = self.chain(WaitsRoot.finish, holder: holder)
+			holders.push(plan)
+		end 'holders'
+	end 'draw'
+
+	// chain draws a chain of the root in the service numbered holder, and is its number.
+	function chain(mutates self, root WaitsRoot, holder Count) returns Count
+		let length = try waitsMinDoors + rng.pick(waitsExtraDoors) otherwise panic("fuzz: a draw past memory")
+		var doors = WaitsDoors.create(0)
+		for _ in 0 upto length 'doors'
+			let at = rng.pick(enabled.count())
+			doors.push(try enabled.get(at) otherwise panic("fuzz: a draw past the enabled doors"))
+		end 'doors'
+		var leaf = WaitsLeaf.reply
+		if not rng.chance(replyLeafPercent) 'calm'
+			leaf = WaitsLeaf.pure
+			if rng.chance(halfTheTime) then leaf = WaitsLeaf.coroutine
+		end 'calm'
+		let number = table.successor(chains.count())
+		chains.push(WaitsChain.make(root, holder: holder, number: number, doors: doors, leaf: leaf))
+		return number
+	end 'chain'
+
+	function declare(mutates self, consumes decl StringList)
+		self.lines.append(decl)
+		self.lines.push("")
+	end 'declare'
+
+	// chainFunction declares a function of a door, which takes and gives a Tag.
+	function chainFunction(mutates self, name String, body StringList)
+		self.declare(block("{kwFunction} {name}(n Tag) {kwReturns} Tag", label: name, body: body))
+	end 'chainFunction'
+
+	// record declares a type with a Tag n, the extra fields and the methods, made by make(n), whose header may name an
+	// interface it implements.
+	function record(mutates self, header String, name String, extraFields StringList, methods Blocks)
+		var body = StringList.create(0)
+		body.push("{kwVar} n {kwAs} Tag")
+		body.append(extraFields.clone())
+		body.append(block("{kwStatic} {kwFunction} make(n Tag) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}n: n{closeBrace}"]))
+		for method in methods 'methods'
+			body.append(method.clone())
+		end 'methods'
+		self.declare(block(header, label: name, body: body))
+	end 'record'
+
+	// cursor declares a cursor of one element, its n, whose current gives what currentValue reads and whose advance runs
+	// before its throw what stepped writes.
+	function cursor(mutates self, name String, currentValue String, stepped StringList)
+		var advance = stepped.clone()
+		advance.push("{kwThrow} IterationError.exhausted")
+		var methods = Blocks.create(0)
+		methods.push(block("{kwFunction} current() {kwReturns} Tag", label: "current", body: ["{kwReturn} {currentValue}"]))
+		methods.push(block("{kwFunction} advance({kwMutates} {kwSelf}) {kwThrows} IterationError", label: "advance", body: advance))
+		self.record("{kwType} {name}", name: name, extraFields: StringList.create(0), methods: methods)
+	end 'cursor'
+
+	// stepper declares an interface of one requirement and a type that meets it with body.
+	function stepper(mutates self, types String, requirement String, label String, body StringList)
+		let iface = "{types}Steps"
+		self.declare(block("{kwInterface} {iface}", label: iface, body: [requirement.clone()]))
+		var methods = Blocks.create(0)
+		methods.push(block(requirement, label: label, body: body))
+		self.record("{kwType} {types}Impl {kwImplements} {iface}", name: "{types}Impl", extraFields: StringList.create(0), methods: methods)
+	end 'stepper'
+
+	// methodDoor declares a type whose one method is method, and gives body, the door's function's.
+	function methodDoor(mutates self, name String, method StringList, consumes body StringList) returns StringList
+		var methods = Blocks.create(0)
+		methods.push(method.clone())
+		self.record("{kwType} {name}", name: name, extraFields: StringList.create(0), methods: methods)
+		return body
+	end 'methodDoor'
+
+	// helperDoor declares the function helper, and gives body, the door's function's, which calls it.
+	function helperDoor(mutates self, consumes helper StringList, consumes body StringList) returns StringList
+		self.declare(helper)
+		return body
+	end 'helperDoor'
+
+	// cursorDoor declares the cursor of an iterator's door and gives the body that walks one.
+	function cursorDoor(mutates self, types String, currentValue String, stepped StringList) returns StringList
+		self.cursor("{types}Cursor", currentValue: currentValue, stepped: stepped)
+		return walked("{kwVar} walked = {types}Cursor.make(n)")
+	end 'cursorDoor'
+
+	// factoryDoor declares a collection whose createIterator runs next and its cursor, and gives the body that walks it.
+	function factoryDoor(mutates self, types String, next String) returns StringList
+		self.cursor("{types}Cursor", currentValue: "{kwSelf}.n", stepped: StringList.create(0))
+		let createIterator = block("{kwFunction} createIterator() {kwReturns} {types}Cursor {kwThrows} IterationError", label: "createIterator", body: ["{kwReturn} {types}Cursor.make({next}({kwSelf}.n))"])
+		return self.methodDoor("{types}Bag", method: createIterator, body: walked("{kwLet} walked = {types}Bag.make(n)"))
+	end 'factoryDoor'
+
+	// stepperDoor declares an interface of one requirement and a type that meets it with methodBody, and gives body.
+	function stepperDoor(mutates self, types String, requirement String, label String, methodBody StringList, consumes body StringList) returns StringList
+		self.stepper(types, requirement: requirement, label: label, body: methodBody)
+		return body
+	end 'stepperDoor'
+
+	// boundDoor declares the stepper and a generic function that calls the requirement through the bound of its type
+	// parameter as the body of via writes it, and gives the body that calls that function at the stepper's type.
+	function boundDoor(mutates self, name String, types String, requirement String, label String, methodBody StringList, via BoundVia) returns StringList
+		self.stepper(types, requirement: requirement, label: label, body: methodBody)
+		let viaName = "{name}Via"
+		self.declare(block("{kwFunction} {viaName}(n Tag, x T{via.parameters}) {kwUses} T {kwReturns} Tag {kwWhere} T {kwImplements} {types}Steps", label: viaName, body: via.body.clone()))
+		var body = via.prelude.clone()
+		body.push("{kwReturn} {viaName}(n, x: {types}Impl.make(n){via.arguments})")
+		return body
+	end 'boundDoor'
+
+	// applyDoor declares a bound door whose requirement takes a function and whose method calls it, or ignores it, the
+	// function being passed as via writes it.
+	function applyDoor(mutates self, name String, types String, calls bool, via BoundVia) returns StringList
+		var methodBody = ["{kwReturn} k"]
+		if calls then methodBody = ["{kwReturn} step(k)"]
+		return self.boundDoor(name, types: types, requirement: "{kwFunction} apply(k Tag, step Step) {kwReturns} Tag", label: "apply", methodBody: methodBody, via: via)
+	end 'applyDoor'
+
+	// valueDoor declares an applyDoor that gives next held in a local, in a field of a record or in a parameter, drawn: none
+	// names next where it is passed.
+	function valueDoor(mutates self, name String, types String, next String, calls bool) returns StringList
+		let origins = everyOrigin()
+		let origin = try origins.get(rng.pick(origins.count())) otherwise panic("fuzz: a draw past the origins")
+		let via = match origin 'origin'
+			inLocal gives BoundVia.through(["{kwLet} held = {next}", applied("held")])
+			inField gives self.fieldVia(types, next: next)
+			inParameter gives BoundVia.passing(["{kwLet} held = {next}"], body: [applied("f")])
+		end 'origin'
+		return self.applyDoor(name, types: types, calls: calls, via: via)
+	end 'valueDoor'
+
+	// fieldVia declares a type whose field holds next, made by its static function, and gives the function that reads the
+	// field.
+	function fieldVia(mutates self, types String, next String) returns BoundVia
+		let holder = "{types}Held"
+		var body = ["{kwVar} step {kwAs} Step"]
+		body.append(block("{kwStatic} {kwFunction} make() {kwReturns} Self", label: "make", body: ["{kwReturn} Self{openBrace}step: {next}{closeBrace}"]))
+		self.declare(block("{kwType} {holder}", label: holder, body: body))
+		return BoundVia.through(["{kwLet} box = {holder}.make()", applied("box.step")])
+	end 'fieldVia'
+
+	// extensionDoor declares a type and an extension of it whose method runs next, and gives the body that calls it.
+	function extensionDoor(mutates self, types String, next String) returns StringList
+		let carrier = "{types}Carrier"
+		self.record("{kwType} {carrier}", name: carrier, extraFields: StringList.create(0), methods: Blocks.create(0))
+		self.declare(block("{kwExtension} {carrier}", label: carrier, body: block("{kwFunction} run() {kwReturns} Tag", label: "run", body: ["{kwReturn} {next}({kwSelf}.n)"])))
+		return ["{kwLet} carrier = {carrier}.make(n)", "{kwReturn} carrier.run()"]
+	end 'extensionDoor'
+
+	// fieldDoor declares a type whose field got has a default that runs next, and gives body.
+	function fieldDoor(mutates self, name String, next String, literal Count, consumes body StringList) returns StringList
+		self.record("{kwType} {name}", name: name, extraFields: ["{kwVar} got = {next}({literal}) {kwAs} Tag"], methods: Blocks.create(0))
+		return body
+	end 'fieldDoor'
+
+	// constantDoor declares a module constant that the literal factory of a fieldDoor's type builds, and gives the body that
+	// reads its field.
+	function constantDoor(mutates self, name String, types String, next String, literal Count) returns StringList
+		let constant = "{name}Value"
+		let body = self.fieldDoor("{types}Const", next: next, literal: literal, body: ["{kwReturn} {constant}.got"])
+		self.declare(["{kwLet} {constant} = {types}Const.make({literal})"])
+		return body
+	end 'constantDoor'
+
+	// writeDoor declares the code of a door, whose function is named name, its types named from types, and runs next.
+	function writeDoor(mutates self, door WaitsDoor, name String, types String, next String)
+		let literal = rng.pick(waitsLiteral)
+		let body = match door 'kind'
+			directCall gives ["{kwReturn} {next}(n)"]
+			asyncAwait gives ["{kwLet} q = {kwAsync} {next}(n)", "{kwReturn} {kwAwait} q"]
+			awaitAny gives ["{kwVar} qs = [{kwAsync} {next}(n)]", "_ = qs.awaitAny()", "{kwLet} q = {kwTry} qs.pop() {kwOtherwise} panic(\"{name}: the promise it started\")", "{kwReturn} {kwAwait} q"]
+			iteratorFactory gives self.factoryDoor(types, next: next)
+			iteratorCurrent gives self.cursorDoor(types, currentValue: "{next}({kwSelf}.n)", stepped: StringList.create(0))
+			iteratorAdvance gives self.cursorDoor(types, currentValue: "{kwSelf}.n", stepped: ["{kwSelf}.n = {next}({kwSelf}.n)"])
+			interpolation gives self.methodDoor("{types}Shown", method: block("{kwFunction} toString() {kwReturns} String", label: "toString", body: ["{kwReturn} {quoted(braced("{next}({kwSelf}.n)"))}"]), body: ["{kwLet} shown = {types}Shown.make(n)", "{kwLet} text = {quoted(braced("shown"))}", "{kwReturn} tagOf(text.byteLength())"])
+			equality gives self.methodDoor("{types}Eq", method: block("{kwFunction} equals(other {types}Eq) {kwReturns} bool", label: "equals", body: ["{kwReturn} {next}({kwSelf}.n) == other.n"]), body: ["{kwLet} a = {types}Eq.make(n)", "{kwLet} b = {types}Eq.make(n)", "{kwReturn} 1 {kwIf} a == b {kwElse} 0"])
+			ordering gives self.methodDoor("{types}Ord", method: block("{kwFunction} compare(other {types}Ord) {kwReturns} Ordering", label: "compare", body: ["{kwLet} v = {next}({kwSelf}.n)", "{kwIf} v < other.n {kwThen} {kwReturn} Ordering.lessThan", "{kwIf} v > other.n {kwThen} {kwReturn} Ordering.greaterThan", "{kwReturn} Ordering.equalTo"]), body: ["{kwLet} a = {types}Ord.make(n)", "{kwLet} b = {types}Ord.make(n)", "{kwReturn} 1 {kwIf} a < b {kwElse} 0"])
+			interfaceCall gives self.stepperDoor(types, requirement: "{kwFunction} step(k Tag) {kwReturns} Tag", label: "step", methodBody: ["{kwReturn} {next}(k)"], body: ["{kwLet} s = {types}Impl.make(n) {kwAs} {types}Steps", "{kwReturn} s.step(n)"])
+			genericCall gives self.helperDoor(block("{kwFunction} {name}Of(n Tag, x T) {kwUses} T {kwReturns} Tag", label: "{name}Of", body: ["{kwReturn} {next}(n)"]), body: ["{kwReturn} {name}Of(n, x: {quoted(name)})"])
+			closureCall gives self.helperDoor(block("{kwFunction} {name}Apply(n Tag, step Step) {kwReturns} Tag", label: "{name}Apply", body: ["{kwReturn} step(n)"]), body: ["{kwReturn} {name}Apply(n, step: {kwFunction}(x Tag) {kwGives} {next}(x))"])
+			extensionCall gives self.extensionDoor(types, next: next)
+			destructor gives self.methodDoor("{types}End", method: block("{kwFunction} close({kwDestructs} {kwSelf}) {kwReturns} Tag", label: "close", body: ["{kwReturn} {next}({kwSelf}.n)"]), body: ["{kwLet} ending = {types}End.make(n)", "{kwReturn} ending.close()"])
+			fieldDefault gives self.fieldDoor("{types}Field", next: next, literal: literal, body: ["{kwLet} made = {types}Field.make(n)", "{kwReturn} made.got"])
+			parameterDefault gives self.helperDoor(block("{kwFunction} {name}Take(n Tag, given Tag = {next}({literal})) {kwReturns} Tag", label: "{name}Take", body: ["{kwReturn} given"]), body: ["{kwReturn} {name}Take(n)"])
+			functionDefault gives self.helperDoor(block("{kwFunction} {name}Take(n Tag, step Step = {next}) {kwReturns} Tag", label: "{name}Take", body: ["{kwReturn} step(n)"]), body: ["{kwReturn} {name}Take(n)"])
+			moduleConstant gives self.constantDoor(name, types: types, next: next, literal: literal)
+			boundCall gives self.boundDoor(name, types: types, requirement: "{kwFunction} step(k Tag) {kwReturns} Tag", label: "step", methodBody: ["{kwReturn} {next}(k)"], via: BoundVia.through(["{kwReturn} x.step(n)"]))
+			boundFunction gives self.applyDoor(name, types: types, calls: true, via: BoundVia.through([applied(next)]))
+			boundValue gives self.valueDoor(name, types: types, next: next, calls: true)
+			boundIgnored gives self.valueDoor(name, types: types, next: next, calls: false)
+			functionValue gives ["{kwLet} step = {next}", "{kwReturn} step(n)"]
+		end 'kind'
+		self.chainFunction(name, body: body)
+	end 'writeDoor'
+
+	// chainCode declares the doors of a chain, from the leaf up, each running the one below it.
+	function chainCode(mutates self, chain WaitsChain)
+		var next = leafFunction(chain.leaf)
+		var level = chain.doors.count()
+		while level > 0 'levels'
+			let name = doorFunction(chain.number, level: level)
+			let door = try chain.doors.get(level - 1) otherwise panic("fuzz: a level past the chain's doors")
+			self.writeDoor(door, name: name, types: doorTypes(chain.number, level: level), next: next)
+			next = name
+			level = level - 1
+		end 'levels'
+	end 'chainCode'
+
+	// heldCall is what the held body of chain number calls with value: its first door, or the pure leaf where it is calmed.
+	function heldCall(number Count, value String) returns String
+		if calmed.contains(number) then return "{leafFunction(WaitsLeaf.pure)}({value})"
+		return "{self.chainOf(number).head()}({value})"
+	end 'heldCall'
+
+	// root notes the line of the next line, which declares the held body of chain number.
+	function root(mutates self, number Count)
+		if number == 0 then return
+		let at = number - 1
+		if at >= chains.count() then panic("fuzz: no chain {number}")
+		chains.get(at).rootLine = try firstLine + lines.count() otherwise panic("fuzz: a line past memory")
+	end 'root'
+
+	// chainOf is the chain numbered number, from 1.
+	function chainOf(number Count) returns borrowed WaitsChain
+		let at = try number - 1 otherwise panic("fuzz: chains are numbered from 1")
+		return try chains.get(at) otherwise panic("fuzz: no chain {number}")
+	end 'chainOf'
+
+	function writeService(mutates self, holder Count, plan HolderPlan)
+		let name = serviceName(holder)
+		var header = "{kwService} {name}"
+		if plan.finishChain != 0 then header = "{header} {kwImplements} Ends"
+		self.lines.push(header)
+		self.lines.push("\t{kwVar} held {kwAs} Tag")
+		var held = "given"
+		if plan.factoryChain != 0 then held = self.heldCall(plan.factoryChain, value: "given")
+		self.root(plan.factoryChain)
+		self.lines.append(indented(block("{kwStatic} {kwFunction} create(given Tag) {kwReturns} Self", label: "create", body: ["{kwReturn} Self{openBrace}held: {held}{closeBrace}"])))
+		for number in plan.messageChains 'messages'
+			let message = messageName(number)
+			self.root(number)
+			let reply = self.heldCall(number, value: "given")
+			self.lines.append(indented(block("{kwExport} {kwFunction} {message}({kwMutates} {kwSelf}, given Tag) {kwReturns} Tag", label: message, body: ["{kwSelf}.held = {reply}", "{kwReturn} {kwSelf}.held"])))
+		end 'messages'
+		if plan.finishChain != 0 'finish'
+			self.root(plan.finishChain)
+			let shown = braced(self.heldCall(plan.finishChain, value: "{kwSelf}.held"))
+			self.lines.append(indented(block("{kwFunction} finish({kwConsumes} {kwSelf})", label: "finish", body: ["{printCall}\"{name} {shown}\\n\"{printClose}"])))
+		end 'finish'
+		self.lines.push("{kwEnd} '{name}'")
+		self.lines.push("")
+	end 'writeService'
+
+	// main spawns each service, sends each message once and prints its reply, then ends each service and waits for it.
+	function main(mutates self)
+		var body = StringList.create(0)
+		for (i, plan) in holders.enumerated() 'spawns'
+			let holder = table.successor(i as Count)
+			body.push("{kwLet} s{holder} = {kwSpawn} {serviceName(holder)}.create({holder})")
+			for number in plan.messageChains 'messages'
+				body.push("{kwLet} r{number} = {kwTry} {kwAwait} s{holder}.{messageName(number)}({number}) {kwOtherwise} 0")
+				body.push(printed("r{number}"))
+			end 'messages'
+		end 'spawns'
+		for i in 0 upto holders.count() 'ends'
+			let holder = table.successor(i)
+			body.push("s{holder}.handle.shutdown()")
+			body.push("s{holder}.wait()")
+		end 'ends'
+		body.push("{kwReturn} 0")
+		self.declare(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: body))
+	end 'main'
+
+	function write(mutates self)
+		for chain in chains.clone() 'chains'
+			self.chainCode(chain)
+		end 'chains'
+		for (i, plan) in holders.clone().enumerated() 'services'
+			self.writeService(table.successor(i as Count), plan: plan)
+		end 'services'
+		self.main()
+	end 'write'
+end 'WaitsGen'
+
+// generateWaits writes the program of a seed with its chains, the chains numbered in calmed calling the pure leaf from
+// their held body: the same program, line for line, but for those calls.
+export function generateWaits(seed Count, library String, calmed project.CountList) returns WaitsProgram
+	// A program of an empty body ends in one line break more than the lines before the body.
+	let firstLine = lineBreaks(programText(library, body: ""))
+	var g = WaitsGen.new(seed, calmed: calmed.clone(), firstLine: firstLine)
+	g.draw()
+	g.write()
+	return WaitsProgram.make(programText(library, body: g.lines.joined(separator: "\n")), chains: g.chains.clone())
+end 'generateWaits'

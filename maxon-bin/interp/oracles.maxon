@@ -12,13 +12,46 @@
 //
 // A sender is a service, for the messages of all its handlers, or a thread that runs no message (a task), as senderTag
 // encodes them.
-let oracleOnce = "exactly once"
 
-let oracleOrder = "sender order"
+// Oracle is an oracle of the interpreter: those of backpressure, the held wait oracle (heldwait.maxon) and the race oracle
+// (race.maxon).
+export enum Oracle
+	exactlyOnce
+	senderOrder
+	progress
+	queueBound
+	heldWait
+	dataRace
+end 'Oracle'
 
-let oracleProgress = "progress"
+// oracleName is how a report names an oracle.
+function oracleName(oracle Oracle) returns String
+	return match oracle 'oracle'
+		exactlyOnce gives "exactly once"
+		senderOrder gives "sender order"
+		progress gives "progress"
+		queueBound gives "queue bound"
+		heldWait gives "held wait"
+		dataRace gives "data race"
+	end 'oracle'
+end 'oracleName'
 
-let oracleBound = "queue bound"
+// OracleFailure is what an oracle that failed found, kept apart from the oracle so that a caller judges a failure by its
+// oracle and never by its text.
+export type OracleFailure
+	export var oracle as Oracle
+	export var found as String
+
+	export static function make(oracle Oracle, consumes found String) returns OracleFailure
+		return OracleFailure{oracle: oracle, found: found}
+	end 'make'
+
+	export function text() returns String
+		return "the {oracleName(oracle)} oracle failed: {found}"
+	end 'text'
+end 'OracleFailure'
+
+export typealias OracleFailures = Array with OracleFailure
 
 // UnsentPair is why a pair of a sender and a receiver has no place: no message of it was sent.
 enum UnsentPair implements Error
@@ -194,8 +227,8 @@ function onlyTasks(senders project.CountList) returns bool
 end 'onlyTasks'
 
 // oracleFails records that an oracle failed, with what it found.
-function oracleFails(mutates vm Vm, oracle String, found String)
-	vm.oracleFailures.push("the {oracle} oracle failed: {found}")
+function oracleFails(mutates vm Vm, oracle Oracle, consumes found String)
+	vm.oracleFailures.push(OracleFailure.make(oracle, found: found))
 end 'oracleFails'
 
 // senderText names a sender for a report.
@@ -246,12 +279,12 @@ function noteDelivered(mutates vm Vm, b Count, verb String)
 	let handledValue = table.successor(vm.behaviours.handledAt(b))
 	try vm.behaviours.handled.set(b, value: handledValue) otherwise panic("Behaviours.handled: an index past the end")
 	if vm.behaviours.handledAt(b) > 1 'again'
-		oracleFails(vm, oracle: oracleOnce, found: "{messageText(vm, b: b, pair: pair)} is {verb} after it was handled or dropped")
+		oracleFails(vm, oracle: Oracle.exactlyOnce, found: "{messageText(vm, b: b, pair: pair)} is {verb} after it was handled or dropped")
 		return
 	end 'again'
 	let last = vm.deliveries.handledAt(pair)
 	if not vm.deliveries.handle(pair, seq: vm.behaviours.pairSeqAt(b)) 'order'
-		oracleFails(vm, oracle: oracleOrder, found: "{messageText(vm, b: b, pair: pair)} is {verb} after message {last} of that sender")
+		oracleFails(vm, oracle: Oracle.senderOrder, found: "{messageText(vm, b: b, pair: pair)} is {verb} after message {last} of that sender")
 	end 'order'
 end 'noteDelivered'
 
@@ -266,13 +299,13 @@ end 'messageText'
 function checkEnded(mutates vm Vm)
 	for row in 1 upto vm.promises.thread.count() 'replies'
 		if vm.promises.threadAt(row) == 0 and vm.promises.watchAt(row) == 0 and not vm.promises.finishedAt(row) 'unanswered'
-			oracleFails(vm, oracle: oracleOnce, found: "a reply (promise row {row}) was never answered")
+			oracleFails(vm, oracle: Oracle.exactlyOnce, found: "a reply (promise row {row}) was never answered")
 		end 'unanswered'
 	end 'replies'
 	for b in 1 upto vm.behaviours.pair.count() 'behaviours'
 		let pair = vm.behaviours.pairAt(b)
 		if pair != 0 and vm.behaviours.handledAt(b) == 0 'lost'
-			oracleFails(vm, oracle: oracleOnce, found: "{messageText(vm, b: b, pair: pair)} was never handled")
+			oracleFails(vm, oracle: Oracle.exactlyOnce, found: "{messageText(vm, b: b, pair: pair)} was never handled")
 		end 'lost'
 	end 'behaviours'
 	var seen = project.CountList.create(0)
@@ -288,7 +321,7 @@ function checkEnded(mutates vm Vm)
 			let most = vm.h.sharedAt(vm.h.oDataAt(svc)).most
 			let limit = try bound.unwrap() + words otherwise panic("interp: a bound past a word")
 			if most > limit 'over'
-				oracleFails(vm, oracle: oracleBound, found: "{objectText(vm, o: svc)} held {most} messages, past the {limit} its senders and receivers allow with a turn of {vm.turnLimit}")
+				oracleFails(vm, oracle: Oracle.queueBound, found: "{objectText(vm, o: svc)} held {most} messages, past the {limit} its senders and receivers allow with a turn of {vm.turnLimit}")
 			end 'over'
 		end 'stated'
 	end 'pairs'
@@ -307,7 +340,7 @@ function checkStalled(mutates vm Vm)
 		t = vm.live.nextAt(t)
 	end 'threads'
 	if held 'stuck'
-		oracleFails(vm, oracle: oracleProgress, found: "the run stops with every service that has messages muted and every task parked at a send")
+		oracleFails(vm, oracle: Oracle.progress, found: "the run stops with every service that has messages muted and every task parked at a send")
 	end 'stuck'
 end 'checkStalled'
 

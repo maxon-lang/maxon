@@ -165,11 +165,11 @@ export type Outcome
 	// policy of a kind is asked and where its shed is due, which a run finds only while a service is behind.
 	export var hookNames as ast.StringList
 	export var hookRuns as project.CountList
-	// oracleFailures are what the oracles of backpressure found (oracles.maxon), which run makes an internal error.
-	export var oracleFailures as ast.StringList
+	// oracleFailures are what the oracles found (oracles.maxon), which run makes an internal error.
+	export var oracleFailures as OracleFailures
 
 	export static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, uncheckedAccess: false, leaksAlone: false, violations: ast.StringList.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: ast.StringList.create(0)}
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, uncheckedAccess: false, leaksAlone: false, violations: ast.StringList.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
 	end 'new'
 
 	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours or drew among answers, so a
@@ -291,21 +291,26 @@ function programArgv(p ast.Project) returns ast.StringList
 end 'programArgv'
 
 // run is runChecked's outcome, which an oracle of backpressure, the held wait oracle or the race oracle (races) that failed
-// makes an internal error: a fault of the model, of the design or of the checker, which the seed reproduces. Every failure
-// is named, one a line: a held wait that closes a cycle is the second of its run.
+// makes an internal error: a fault of the model, of the design or of the checker, which the seed reproduces.
 export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
 	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash)
 	if out.oracleFailures.count() > 0 'failed'
 		var input = ""
 		if stdin != "" then input = " with the standard input {Strconv.quote(stdin)}"
-		var found = ""
-		for failure in out.oracleFailures 'failures'
-			found = "{found}\n{failure}"
-		end 'failures'
-		panic("interp: under the schedule of seed {seed}{input}:{found}")
+		panic("interp: under the schedule of seed {seed}{input}:{oracleFailuresText(out.oracleFailures)}")
 	end 'failed'
 	return out
 end 'run'
+
+// oracleFailuresText names every failure, each on a line of its own after a line break: a held wait that closes a cycle is
+// the second of its run.
+export function oracleFailuresText(failures OracleFailures) returns String
+	var text = ""
+	for failure in failures 'failures'
+		text = "{text}\n{failure.text()}"
+	end 'failures'
+	return text
+end 'oracleFailuresText'
 
 // runChecked executes the program from main under the schedule of a seed. A run that goes on for more than stepLimit instructions
 // is stopped. main is the first thread; a behaviour it schedules is another, which runs once it has its service,
@@ -313,7 +318,8 @@ end 'run'
 // trap or a violation ends it sooner; what main started and left to run is then a violation (liveAtMainEnd). The program's standard input is stdin, which then ends. races
 // runs the race oracle, which costs a run that forks about a tenth of its time, so only the test lanes and fuzz ask for it.
 // hash is where its hash comes from: drawn, or pinned as a program built with --hash-env is by MAXON_HASH_SEED and MAXON_HASH_TIER.
-function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
+// The oracles that failed are the outcome's to judge, for a caller whose verdict depends on which failed (the fuzz lanes).
+export function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
 	var prog = Program.new()
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)

@@ -187,7 +187,7 @@ The parts, and the lanes of the suites that each holds (`lanePart` in `tools/gat
 | part | lanes | what they run |
 |---|---|---|
 | `main` | `checks`, `servers`, `builds`, `debug-info` | the generators, the compiler's own suites and tests, what is compiled and not run, the debug info, and, as on every host with a seed, the proof that the host's seed reproduces itself |
-| `fuzz` | `fuzz` | the four `fuzz` steps |
+| `fuzz` | `fuzz` | the `fuzz` steps, one for each lane of the generator |
 | `cross` | `cross`, `library` | the compiles of the corpus and of every unit of the table of every target ("Tests") for the targets the host does not run, and the library carried through code generation for every target |
 | `run` | `specs`, `native`, `native-behaviours`, and `<t>` and `<t>-behaviours` for each other target `<t>` whose executables the host runs | the spec tests, the corpus and the behaviours reruns on the host, and on the other targets under WSL or on the Mac |
 
@@ -300,17 +300,18 @@ the issue of a red main, which a red verdict on `main` opens and a green one clo
 looks for main's last decided verdict passes over an undecided commit, and the next decided run covers its commits. `ci-green.sh`
 waits on `pending` and fails at once on `error`, which re-running the failed jobs or pushing again settles.
 
-`.github/workflows/nightly-fuzz.yml` runs `fuzz --native` every night, and on demand over a range given as `start` and `count`, on
+`.github/workflows/nightly-fuzz.yml` runs `fuzz --native` and `fuzz --waits` every night, and on demand over a range given as `start` and `count`, on
 every lane whose row of `tools/scripts/targets/targets.tsv` has the role `nightly-fuzz` (`arm64-macos` and `arm64-linux`). By default a night runs 20,000 seeds from the days since 2026-01-01 times 20,000, so no two nights
-run the same seeds. Its `prepare` job (on the services runner) decides the range, which it prints in its log and summary, from the day
-GitHub created the run rather than the clock's, so that a re-run after midnight UTC fuzzes the same seeds, and reads those lanes from the table; its `cross-built-compiler`
-job builds the compiler of the lane with no seed by `cross-built-compiler.yml`, as `ci.yml` does. Then the matrix job `fuzz`, one job for each of those lanes, takes each lane's compiler: the lane
+run the same seeds, and each mode runs the whole range. Its `prepare` job (on the services runner) decides the range, which it prints in its log and summary, from the day
+GitHub created the run rather than the clock's, so that a re-run after midnight UTC fuzzes the same seeds, and reads those lanes from the table, crossed with the two modes; its `cross-built-compiler`
+job builds the compiler of the lane with no seed by `cross-built-compiler.yml`, as `ci.yml` does. Then the matrix job `fuzz`, one job for each of those lanes and each mode (`native`, `waits`: the fuzz flag of the same name), takes each lane's compiler: the lane
 with the role `cross-built-compiler` downloads the cross-built one into the place the others build theirs, and every other lane builds its own from the seed
 (`./tools/gate.sh build`). Each builds `tools/fuzzshards/`
-with it and runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> --native`. The program splits the range into one
+with it and runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> --<mode>` over the same seeds. The modes are jobs of their own, since a night of the native one fills most of a job's bound:
+the native job's is 120 minutes and the waits job's 180, each with a bound on its fuzz step a little under it, so that a night that runs long ends the step as a failure that keeps its summary and artifact. The program splits the range into one
 `fuzz --seed=S --count=M --keep=DIR` process per core (`FUZZ_SHARDS`, `FUZZ_OUT`) and waits for all of them. It fails when one
-does, and names the lowest failing seed and the command that reproduces it in the job's summary. The job keeps the failing
-programs as the artifact `fuzz-failures-<target>`. The workflow reads the repository and writes nothing to it, and it runs the same locally, as in
+does, and names the lowest failing seed and the command that reproduces it in the step's summary, headed by the flags of its run. The job keeps the failing
+programs as an artifact, `fuzz-<mode>-failures-<target>`. The workflow reads the repository and writes nothing to it, and it runs the same locally, as in
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native`.
 
 
@@ -373,7 +374,7 @@ held to their invariants, the same as CI's native job runs; an x64 host only com
 built, and not run, for `arm64-linux` and `arm64-macos` (`build maxon-bin --target=<target> --verify-ir` with `MAXON_RUN_CACHE_ROOT=off`), the corpus and every unit of the table of every target (below) but the library compiled, and none run, for each target whose executables the host does not run (`compiles for <target>`: `arm64-linux` and `arm64-macos` on Windows and x64 Linux, `x64-windows` on x64 Linux and the Mac, `x64-linux` on the Mac and in a `--host-only` run; `corpus --compile-only --target=<target> --verify-ir`: a compiler panic fails it), every function of the standard library and of its files of tests, and every instance of a generic that they make, carried through code generation for every target, whether or not a program calls it, as maxon's `check-stdlib` does (`stdlib compiles for <target>`, `check stdlib --tests --codegen --verify-ir --target=<target>`, under a second a target: a program compiles only what it reaches, and the library's tests run only on their host, so a library function that none reaches, or a branch of the library or of its tests that only another target compiles, would otherwise never meet the back end), and every spec test compiled, and none run, for the one foreign target that `specsCompiledFor` in `tools/gate/suites` names for the host, the one no other lane runs them for (`x64-windows` on the Mac, none on Windows or Linux, since the Mac's gate and CI run `arm64-macos`'s spec tests natively on every push; `spec-test specs --compile-only --target=<target>`: a spec test must compile as its blocks say wherever the host's compile of it does), the build cache (a project whose main inlines a leaf of the module it names, built cold, warm and after
 an edit of the leaf that the order mispredicts, on every worker and on one, each executable held to the uncached build of the same
 source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--no-debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` and `diag_base=` symbolized to its line on x64 Windows, x64 Linux, arm64 macOS and, on CI's native arm64 job, arm64 Linux; see "Debug info"), every spec test (`spec-test specs --sanitize --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
-counts the new passes, and runs each test that passes under the interpreter too, for a proven access out of range alone), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), `fuzz` (300 generated programs, each one the checker accepts run clean under the interpreter), and `fuzz --proofs --native` (180 programs that aim at the range analysis's proofs, run under the interpreter and as executables), `fuzz --services --count=200` (200 send graphs of up to four services under the oracles of backpressure). It stops at the
+counts the new passes, and runs each test that passes under the interpreter too, for a proven access out of range alone), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), `fuzz` (300 generated programs, each one the checker accepts run clean under the interpreter), and `fuzz --proofs --native` (180 programs that aim at the range analysis's proofs, run under the interpreter and as executables), `fuzz --services --count=200` (200 send graphs of up to four services under the oracles of backpressure), `fuzz --waits --count=200` (200 programs of the waits lane, run under the interpreter alone) and `fuzz --concurrent --native --count=40` (40 programs of parallel loops, lends and services, each under six schedules and natively). It stops at the
 first step that fails. A run whose parts include `main` ends with the step `compiler reproduces itself`: the host's seed builds
 C1 of the tree, C1 builds C2 and C2 builds C3, which must be byte-identical to C2 (about 8 seconds on a desktop). It runs on
 every gate rather than only after a renewal, and is how CI proves each platform's seed (`maxon-bin/AGENTS.md`, "Building and testing").
@@ -717,7 +718,7 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   and in the focused gate when a source of `tools/gate/land/` or of what it merges and regenerates is changed, or the file itself (a case of `test files`).
 
 The suites (`tools/gate/suites`) group their steps in lanes that share nothing but the compiler and the checkout: `checks` (`selftest`, `check runtime`,
-`check stdlib`, `lint stdlib`, `stdlib's tests`, `check maxon-bin` and the layout), `servers` (`maxon test tests/servers`, the servers' tests, which start the compiler under test as the server), `fuzz` (the four fuzz steps), `builds` (the benchmarks and `maxon-bin` for arm64, the cache), `cross` (the compiles of the corpus and of the units of the table of every target for the targets the host does not run, and the library's code generation for the others), `debug-info` (the debug info), `specs`, the
+`check stdlib`, `lint stdlib`, `stdlib's tests`, `check maxon-bin` and the layout), `servers` (`maxon test tests/servers`, the servers' tests, which start the compiler under test as the server), `fuzz` (the fuzz steps), `builds` (the benchmarks and `maxon-bin` for arm64, the cache), `cross` (the compiles of the corpus and of the units of the table of every target for the targets the host does not run, and the library's code generation for the others), `debug-info` (the debug info), `specs`, the
 corpus of `native` and `x64-linux` (the `x64-linux` lane first runs `selftest` with the compiler built for
 its target, since the host's `selftest` runs the code of the host's target alone, under WSL on Windows), and the reruns of the programs that schedule behaviours of the first two
 (`*-behaviours`). `arm64-linux` has no lane of its own on an x64 host: its `selftest`, corpus and reruns run where arm64 is
@@ -1464,7 +1465,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | `backend` | the line table of the code it writes and the sidecar of an executable (`lines.maxon`, `sidecar.maxon`; see "Debug info"), the x64 and arm64 encoders (generated), the assembler and code unit (`unit.maxon`: labels, fixups of a kind, sections; x64's instructions in `asm_x64.maxon`, arm64's and the patching of their fields in `asm_arm64.maxon`), instruction selection (`isel.maxon`: the module's functions into machine IR by the rules of each instruction set, `x64.rules` generated into `lower_x64_gen.maxon` and `arm64.rules` into `lower_arm64_gen.maxon`, the helpers every architecture shares, and the primitives of the machine they call, which `isel_x64.maxon` writes for x64 and `isel_arm64.maxon` for arm64, each with its half of the calls and the helpers only its rules name; `rules.maxon`), the machine IR (`mir.maxon`: forms by `FormID`, conditions by `MCond`), what the allocator asks of every architecture and form (`machine.maxon`, over `machine_gen.maxon`), x64's register file and conventions (`regs_x64.maxon`, over the target table's `regs_x64_gen.maxon` and `target`'s register files) and arm64's (`regs_arm64.maxon`, over `regs_arm64_gen.maxon`), liveness, register pressure and spilling with the E5001 test (`liveness.maxon`, `pressure.maxon`, `spill.maxon`), block parameters in memory (`params_memory.maxon`), colouring, SSA destruction and the colouring's checker (`regalloc.maxon`, `ssa_destruction.maxon`, `colour_check.maxon`) and each architecture's encoder of the machine IR (`encode_x64.maxon`, `encode_arm64.maxon`, which writes maxon's arm64 frame), the drop and copy routine of each type (`routines.maxon`, written in the instructions of `routine_asm.maxon`, which each architecture's assembler writes, naming its registers by their roles), the entry stub of each system (`entry.maxon`, `entry_linux.maxon`, and arm64's `entry_arm64.maxon`) with the green threads' code (`green.maxon`, `green_arm64.maxon`) and the two ways it starts main (`start.maxon`), the linker, which decides between them by what the program reaches, and the writers of the executable's formats behind one image (`image.maxon`: the PE writer `pe.maxon`, the ELF writer `elf.maxon`, of either machine, and the Mach-O writer `macho.maxon`, signed by `target`'s ad-hoc code signature) | `ast`, `diag`, `ir`, `mxdbg`, `project`, `table`, `target`; the library's `crypto/sha2` |
 | `cells` | `Words` (`cells.maxon`), the value of every cell of the interpreter's heap (two words and whether the cell lends what it names), in a module of its own so that its one `set` is the only write of a column: another module's write of a field is `E3014` | `ir` |
 | `interp` | the tracking interpreter: runs the IR of a whole program with the primitives written in Maxon and a simulated scheduler of behaviours, and reports a violation of the memory model | `ast`, `cells`, `ir`, `table` |
-| `fuzz` | the random program generator the `fuzz` command runs | `table` |
+| `fuzz` | the random program generators the `fuzz` command runs: the main generator's (`generator.maxon`), `--proofs`'s (`proofs.maxon`), `--concurrent`'s (`concurrent.maxon`) and `--waits`'s (`waits.maxon`) | `project`, `table` |
 | `commandline` | the command line's surface, maxon's (`maxon-bin/Main.maxon`): the roster of the commands, the roster of the options with the commands that take each, their spellings, the refusals of a command line before its command runs and the list of the commands they print; the reference that `help` prints, each command's description and each option's, and `version` (`reference.maxon`) | `ir` |
 | `toolchild` | the compiler's own `maxon <command>` children (`toolchild.maxon`): `ToolChild`, a child started with `--exit-on-stdin-eof` and its standard input held by the parent, ended by closing that input, a wait for its exit bounded by the end bound of `abi.tsv` (`treeEndBoundMs`, its generated `layout_gen.maxon`) and an exit allowance, and the end of what is left of its tree; several children are ended against one shared deadline (`closeInput`, then `settle`); `endOf`, the one mapping of what the wait and the end answered to how the end went (an exit code, a lost exit, or a tree that could not be ended); `exitOnOrder`, the exit an order makes: the close of the process's `scratch.Registry`, the end of the descendants, and the registry's removal of what it holds and exit with the order's code; `OrderWatch` (`watchOrder`), the green thread of its own that reads a command's standard input to its end, which the driver starts for every command given the flag but those that read their input as their own (`debug`, `lsp`, `mcp` and `dap`, which take `exitOnOrder` when they end) | `commandline`, `scratch` |
 | `jsonrpc` | JSON-RPC 2.0 messages and their errors, and the identity of a request's id (`message.maxon`); the registry of methods (`registry.maxon`): one table of each method's name, kind (request or notification), the capability it advertises and its handler, which both builds the `initialize` answer's capabilities and dispatches a call into `Handled` (`reply`, `deferred(id)`, `silent`, or `peerResponse`), so a method cannot be answered without being advertised or advertised without being answered, opened by the handshake every session shares (`initialize` and the notification that follows its answer), plus `take`/`receive` for `lsp`'s stdio loop; and the session's transport (`session.maxon`): the framing (a Content-Length header for `lsp`, one message to a line for `mcp`), the client's messages read from standard input on a thread of their own (`ClientInput`, including `forward` and `forwardEof`), and the generic single-waiter `InboxQueue` behind `ClientInbox` (and `mcp`'s `HttpInbox`), which decouples a waiting session loop from a blocking producer so a signal can fail the wait on shutdown. It names no module of the compiler | — |
@@ -4712,7 +4713,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   is a vector-clock detector (FastTrack's): every read and write of a place by an instruction, and every change and read of
   an array's structure, is attributed to the thread that made it, and two accesses of one place by different threads, one
   of them a write, with no ordering between them, is a failure, which the run makes an internal error naming the place, the
-  two threads, the instruction and the seed. What orders them is a fork (an async call, a loop's worker), after what its
+  two threads, the instruction and the seed (a fuzz lane's run, data, as the held wait oracle's below). What orders them is a fork (an async call, a loop's worker), after what its
   maker did before it, and a join (the await, take or drop of a coroutine's promise, the end of a loop), after which its
   maker has what the joined thread did; the handing over of a strand is none, so a caller that writes a place it lent
   before the await races with the coroutine although the two never run at once. A thread, its coroutines and its workers
@@ -4732,7 +4733,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   coroutine or a worker runs in the hold of the frame that started it. Otherwise it holds one where its family root runs
   a behaviour that holds its service. A coroutine's or a worker's park is its family's, so a wait reached through one is
   failed at that member's own park. The failure is an internal error, as an oracle of backpressure's is (the run names
-  every failure, one a line), and names the holder (`the factory Asker.create`, with the behaviour it runs in where it
+  every failure, one a line), but to the fuzz lanes, which take the failures as data with the oracle of each
+  (`runChecked`, `Outcome.oracleFailures`) and judge them (`fuzz --waits` by the truth of its programs); it names the holder (`the factory Asker.create`, with the behaviour it runs in where it
   runs in one, or the behaviour) and the wait-for chain from it: each parked thread with its behaviour, its
   service and the functions of its frames, what it waits on (`awaits`, `awaits any of` with one edge for each promise,
   `drops and waits for`, `joins`, `waits in quiesce for every other green thread to idle`), and for a reply or a stop
@@ -4860,7 +4862,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
   `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest` checks, without running them, the services lane's program and a
   sample of seeds of each generator as a run judges them, so a rule that refuses a generated shape fails `selftest` before a
-  fuzz step meets it, judged by the one predicate the run uses (`refusalFault`). The command runs its seeds in worker processes, each the run's copy of the compiler (`checkout.compilerOfRun`), loads each program from memory
+  fuzz step meets it, judged by the one predicate the run uses (`refusalFault`; `chainRefusals` for `--waits`, whose
+  verdicts it also tests on chains and outcomes written by hand). The command runs its seeds in worker processes, each the run's copy of the compiler (`checkout.compilerOfRun`), loads each program from memory
   (`project.loadSourceInto`), and with `--native` also builds each accepted program that has an executable, with its
   allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live.
   The programs with no slot map, which are the ones with an executable, freeze and share values in half the seeds.
@@ -4907,6 +4910,32 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the oracles of backpressure, and with `--native` three times as an executable, under the worker count of the fuzzer's
   environment, whose output must be the interpreter's. The gate runs 40 programs (`--count=40`); the wide run,
   `fuzz --concurrent --native --count=2000`, takes about 14 minutes, and is repeated under `MAXON_MAX_PROCS` of 1, 2, 4 and 8.
+- **`fuzz --waits`** writes programs over E3221 and the held wait oracle (`maxon-bin/fuzz/waits.maxon`, over the library
+  `maxon-bin/fuzz/waits.txt`, judged by `maxon-bin/driver/fuzzwaits.maxon`): one to four services, each of whose bodies
+  that run while the service is held (one or two messages, the factory in half the services, the finish in a third) reaches
+  a leaf through a chain of one to three doors: a direct call, an async call and its await, an `awaitAny`, an iterator's
+  factory, `current` or `advance`, interpolation's `toString`, `==`'s `equals`, `<`'s `compare`, a call through an
+  interface value, a generic function's instance, a closure written as an argument, an extension's method, a destructor, a
+  field's default, a parameter's default and a function-valued one, a module constant, a call through a bound of a type
+  parameter and a function named as its argument, a function value held in a local, a field or a parameter (so named
+  nowhere it is passed) that a call through a bound gives to the type argument's method, which calls it or ignores it, and a
+  call through a function value bound to a local. Each seed enables half of the doors (swarm testing). A leaf awaits a reply
+  of another service, or does pure work, or awaits a coroutine of its own that does; every door's code runs on every run but
+  that of a method that ignores the function it is given, which ends its chain, so whether a chain's held body waits on
+  another party, its truth, is known by construction. Main spawns each service, sends each message once, then shuts each service down and waits for
+  it. The policy hooks, which E3221 also judges, start no chain: an `admit` runs only while its service is behind, which no
+  seed can promise. E3221 is reported at the declaration of the held body it refuses, and each chain has a held body of its
+  own, so a refusal's line names its chain; an error of any other code or line is the generator's. A refused chain that
+  waits is right; one that does not is a false refusal, which fails the run where the check claims to see through every
+  door of the chain that its held body reaches, and is counted as its stated conservatism where a door is a call through an
+  interface value or a function value, or a method's call of a function value given it that no function named where it is
+  passed. The program then runs under `--schedules` schedules with each refused chain's held body calling pure
+  work in its place, which the checker must accept whole. An accepted chain that waits is a hole, which fails the run with
+  the held wait oracle's report (or with the truth or the oracle wrong, where the oracle is silent); a firing that no hole
+  explains fails it too, told apart by a run with the holes calmed as well, and so does any other oracle failure or
+  violation. A failure names each chain by its held body, the line of its declaration, its doors and its leaf;
+  `--seed=N --count=1` runs the seed alone and `--dump` prints its program. `--native` does not apply: the verdicts are the
+  checker's and the interpreter's oracle's. 200 seeds take about 75 seconds.
 - **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
   services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
   gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter, which reads the graph from its standard input: main
