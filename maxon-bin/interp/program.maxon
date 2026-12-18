@@ -140,6 +140,8 @@ export type Outcome
 	// deadlocked is whether the run ended in the runtime's fatal error of a deadlock, which a program of the fuzz lanes
 	// is written never to meet.
 	export var deadlocked as bool
+	// signalled is the number of the signal whose default action ended the run, as the system ends a process, which has no exit code of its own.
+	export var signalled as Option with Count
 	// uncheckedAccess is whether a violation is an access that was lowered with no check, because the checker proved its
 	// index in range or because no slot of its array is empty, and that the check would have failed.
 	export var uncheckedAccess as bool
@@ -169,7 +171,7 @@ export type Outcome
 	export var oracleFailures as OracleFailures
 
 	export static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, uncheckedAccess: false, leaksAlone: false, violations: ast.StringList.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ast.StringList.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
 	end 'new'
 
 	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours or drew among answers, so a
@@ -360,7 +362,9 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	end 'unmodelled' else if job.m.vm.fatal == fatalDeadlock 'deadlocked'
 		out.exitCode = job.m.vm.exitCode
 		out.deadlocked = true
-	end 'deadlocked'
+	end 'deadlocked' else if job.m.vm.fatal == fatalSignalled 'signalled'
+		out.signalled = Option.some(ir.bitsOfWord(job.m.vm.exitCode))
+	end 'signalled'
 	out.leaksAlone = job.m.vm.violations.count() > 0
 	for violation in job.m.vm.violations 'violations'
 		out.violations.push(violationText(p, modules: modules, paths: paths, vm: job.m.vm, v: violation))

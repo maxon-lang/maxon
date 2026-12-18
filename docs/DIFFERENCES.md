@@ -989,8 +989,10 @@
   on Linux a pidfd names the process exactly for its signal and its wait but does not keep its id from being taken once the process
   is reaped, and the start time that every read compares, as macOS's reads compare the unique id, makes a taken id read as ended); on
   Windows an ended process whose object the host still holds opens, and reads as ended. Both read the record with one ask
-  of 1 KiB and, where the row says it needs more, one more of the size it said; a record larger yet is `failed`. The interpreter halts
-  on the rows, so a program that opens a process is `// native-only`. Ending a process and signalling it are `kill()`,
+  of 1 KiB and, where the row says it needs more, one more of the size it said; a record larger yet is `failed`. The interpreter runs
+  the machine's one process, which is the program's own: `Process.open(Process.id())` opens it, with the start of the calendar's first
+  second, and its identity and `close()` run; the open of any other id halts at its row, and so does `details()`, so a program
+  that opens another process is `// native-only`. Ending a process and signalling it are `kill()`,
   `signal(Signal)` and `killTree()` (below).
 - **`ProcessHandle.waitExit(deadline)` is minimaxon's, an addition beyond maxon, which cannot wait for a process that is not its own
   child** (`stdlib/system/process/ProcessHandle.maxon`, over `__Builtins.processWait` and `processExitStatus`, below). It parks the
@@ -1096,7 +1098,11 @@
   and `signal(Signal)` are the same over the open process the child holds (`notFound` once it is released), and its `endTree`
   stays on `subprocessEndTree`, whose cores are the ones `processEndTree` shares. `TreeEnd` and `OsErrorCode` moved from the
   subprocess module to the process module for this, which program text does not see (the names are bare). The interpreter halts on
-  the rows, so a program that signals or ends a tree is `// native-only`; `Signal` runs
+  the rows, except for a signal to the machine's own process, so a program that signals or ends the tree of another process is
+  `// native-only`: a signal that an `InterruptWatch` takes is delivered to the watch, and any other has the system's default
+  action, which ends the run as a signal ends a process (the exit code 128 plus the number) or is dropped where the system ignores
+  it, and halts where the runtime keeps the signal's action for itself (`quit`); on Windows the kill ends the run with the exit code 1
+  and any other number is `unsupported`. `Signal` runs
   (`tests/library/a-signal-has-the-number-its-host-gives-it-and-the-number-names-it-back.maxon`,
   `a-process-handle-kills-and-signals-a-process-through-the-library.maxon`,
   `a-process-handle-ends-the-tree-of-a-process-through-the-library.maxon`).
@@ -1201,8 +1207,10 @@
   (`tests/library/an-interrupt-alarm-lets-main-wait-for-a-signal-or-its-work.maxon`, which runs it along both paths, its main named
   `sampleMain` there), and `tools/gate/suites/differences.maxtest` holds this block to it. A simple command-line tool with one piece of work
   may instead keep the watch and call `next` with a deadline in a loop, looking at `promise.isComplete()` between the calls; a program
-  whose only wait is the signal calls `next`. The interpreter halts on the rows, so a program that watches is `// native-only`; the
-  watch runs (`tests/library/an-interrupt-watch-takes-the-signals-it-watches-through-the-library.maxon`,
+  whose only wait is the signal calls `next`. The interpreter runs the watches of signals that the program sends itself:
+  the hub gives the signals that were sent to every watch of them at a turn of the scheduler (the seed draws the turn), or before
+  the scheduler finds nothing to run, so a program that waits for a signal that nothing in it sends is a deadlock; a program whose
+  signal comes from outside it (a child, a console) is `// native-only`. The watch runs (`tests/library/an-interrupt-watch-takes-the-signals-it-watches-through-the-library.maxon`,
   `an-interrupt-watch-refuses-the-signals-it-cannot-watch.maxon`,
   `an-interrupt-watch-posts-a-message-and-is-armed-again-through-the-library.maxon`,
   `a-second-interrupt-ends-a-program-that-cancelled-its-watch.maxon`,
@@ -1244,7 +1252,8 @@
   the most resident memory is. A figure absent for a process of another user is `denied` where the system says it refused it: on
   macOS a process whose `PROC_PIDTBSDINFO` is refused (above) has its owner, its CPU times and its memory `denied`, and its start
   (`kern.proc.pid`) and its path, which `PROC_PIDPATHINFO` gives to every user, read. The
-  interpreter halts on the rows, so a program that opens a process is `// native-only`.
+  interpreter reads the machine's own process alone: any other process halts, so a program that reads the details of a process is
+  `// native-only`.
 - **`__Builtins.processWait` and `processExitStatus` are minimaxon's, additions beyond maxon, which cannot wait for a process that is
   not its own child (the floor of the library's `ProcessHandle.waitExit`).** `processWait(handle, ms)` parks the calling green thread on
   the event queue until the open process has ended, with no thread blocked and no poll or timer (`eventExitNew`; "The event queue"),
@@ -2228,9 +2237,12 @@
   what holds the process (`ProcessHandle.identity()`, `ProcessEntry.identity()`); its `open()` is `notFound` exactly for an ended
   process, and its `hasEnded()` and `waitExit` ask for it.
 - `Process.currentEnvironmentEntries()` and the rest of the environment functions are maxon's, and the interpreter runs them over
-  the run's own table of variables. A program that sets or reads its priority is `// native-only` and halts under the
-  interpreter, as one that asks `Process.namespace` or `Process.endDescendants` does, which the seed cannot ask of its own
-  process, or which would end the interpreter's descendants.
+  the run's own table of variables. A program that sets or reads its priority runs under the
+  interpreter, which keeps one raw level for the machine's process (nice 0 on Linux and macOS, the normal class on Windows)
+  and rules as an unprivileged process is ruled: a level is clamped to the host's range (Linux -20 to 19, macOS -20 to 20) and
+  one below the process's own is refused as `notPermitted`, and on Windows each class `SetPriorityClass` takes is taken, realtime as
+  the high class, and any other value is `refused`. A program that asks `Process.namespace` or `Process.endDescendants` is
+  `// native-only` and halts there, which the seed cannot ask of its own process, or which would end the interpreter's descendants.
 - `Process.hostname()` is minimaxon's, an addition beyond maxon, which has no function for the machine's name: it gives the
   name as Go's `os.Hostname` finds it, and throws `HostnameError.unavailable` where the host gives none (see "The OS" in SUBSET.md). The
   interpreter gives `maxon-interpreted` on every host.

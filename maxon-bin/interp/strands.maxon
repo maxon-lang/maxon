@@ -88,20 +88,71 @@ function readyThread(mutates vm Vm, t Count)
 	vm.strands.queueAt(s).push(t)
 end 'readyThread'
 
+// ParkKind is what a parked thread waits for, which the held wait oracle names (heldwait.maxon): a promise, a timer, the quiet
+// that quiesce waits for, the turn of a send that backpressure slows, readiness on a socket, a lock of a file that another
+// handle keeps out, a signal on an interrupt watch, and the lock of a log sink.
+enum ParkKind
+	promise
+	sleep
+	quiesce
+	send
+	socket
+	fileLock
+	watch
+	logSink
+end 'ParkKind'
+
 // parkThread parks the thread that runs, which gives up its strand and its turn.
-function parkThread(mutates vm Vm)
+function parkThread(mutates vm Vm, kind ParkKind)
 	let t = vm.cur
 	vm.threadAt(t).parked = true
+	vm.threadAt(t).parkedOn = kind
 	releaseStrand(vm, t: t)
 	vm.yielded = true
 	vm.switched = true
 end 'parkThread'
 
 // waitHere parks the thread at the instruction that runs, which runs again, uncounted, once the thread goes on.
-function waitHere(mutates vm Vm)
-	parkThread(vm)
+function waitHere(mutates vm Vm, kind ParkKind)
+	parkThread(vm, kind: kind)
 	vm.ticked = true
 end 'waitHere'
+
+// A HeldWaiter is a thread parked on a lock that another thread or handle holds, of a kind of park and the key of the lock
+// among the locks of its kind: a file's node, a log sink's row.
+type HeldWaiter
+	var thread as Count
+	var kind as ParkKind
+	var key as Count
+
+	static function make(thread Count, kind ParkKind, key Count) returns HeldWaiter
+		return HeldWaiter{thread: thread, kind: kind, key: key}
+	end 'make'
+end 'HeldWaiter'
+
+typealias HeldWaiters = Array with HeldWaiter
+
+// parkOnHeld parks the thread at the instruction that runs until the lock of the kind and key is given up (readyHeldWaiters).
+function parkOnHeld(mutates vm Vm, kind ParkKind, key Count)
+	vm.heldWaiters.push(HeldWaiter.make(vm.cur, kind: kind, key: key))
+	waitHere(vm, kind: kind)
+end 'parkOnHeld'
+
+// readyHeldWaiters readies every thread parked on the lock of the kind and key. Each runs its instruction again and finds the
+// lock held or free, so the seed's schedule picks the one that takes it.
+function readyHeldWaiters(mutates vm Vm, kind ParkKind, key Count)
+	var i = 0 as Count
+	while i < vm.heldWaiters.count() 'waiters'
+		let waiter = vm.heldWaiters.get(i)
+		if waiter.kind != kind or waiter.key != key 'other'
+			i = table.successor(i)
+			continue 'waiters'
+		end 'other'
+		let thread = waiter.thread
+		_ = vm.heldWaiters.remove(i)
+		readyThread(vm, t: thread)
+	end 'waiters'
+end 'readyHeldWaiters'
 
 // yieldStrand gives the strand of the thread that runs to the member that waited first, which the thread waits behind,
 // and gives true; with no member waiting it gives its turn back to the scheduler and gives false, the yield done.
@@ -120,8 +171,22 @@ function yieldStrand(mutates vm Vm) returns bool
 	return true
 end 'yieldStrand'
 
-// wakeDue readies every sleeper whose timer is due, in the order they went to sleep, a sleep woken and a wait on a socket
-// ended at its deadline, and then queues the messages of the timers that are due (fireTimers).
+// readyOffClock readies a parked thread, and takes its deadline's timer, where it has one, off the clock.
+function readyOffClock(mutates vm Vm, t Count)
+	if vm.threadAt(t).wakeAt != noTimer 'deadline'
+		vm.threadAt(t).wakeAt = noTimer
+		for i in 0 upto vm.sleepers.count() 'sleepers'
+			if (try vm.sleepers.get(i) otherwise panic("interp: a sleeper past the list")) == t 'found'
+				try vm.sleepers.remove(i) otherwise panic("interp: a sleeper past the list")
+				break 'sleepers'
+			end 'found'
+		end 'sleepers'
+	end 'deadline'
+	readyThread(vm, t: t)
+end 'readyOffClock'
+
+// wakeDue readies every sleeper whose timer is due, in the order they went to sleep, a sleep woken and a wait on a socket or on
+// an interrupt watch ended at its deadline, and then queues the messages of the timers that are due (fireTimers).
 function wakeDue(mutates vm Vm)
 	var i = 0 as Count
 	while i < vm.sleepers.count() 'sleepers'
@@ -129,7 +194,7 @@ function wakeDue(mutates vm Vm)
 		if vm.threadAt(t).wakeAt <= vm.clockNanos 'due'
 			vm.sleepers.remove(i)
 			vm.threadAt(t).wakeAt = noTimer
-			if not socketDeadlinePassed(vm, t: t) then vm.threadAt(t).woke = true
+			if not (socketDeadlinePassed(vm, t: t) or watchDeadlinePassed(vm, t: t)) then vm.threadAt(t).woke = true
 			readyThread(vm, t: t)
 		end 'due' else 'later'
 			i = i + 1
@@ -245,7 +310,7 @@ end 'finishThread'
 // thread waits for already is a broken invariant.
 function waitFor(mutates vm Vm, row Count)
 	registerWaiter(vm, row: row)
-	parkThread(vm)
+	parkThread(vm, kind: ParkKind.promise)
 	checkWaitHeld(vm, row: row)
 end 'waitFor'
 
@@ -271,19 +336,19 @@ function parkAwait(mutates vm Vm, rows project.CountList)
 	end 'cascade' else 'cancellable'
 		vm.threadAt(vm.cur).awaits = true
 	end 'cancellable'
-	waitHere(vm)
+	waitHere(vm, kind: ParkKind.promise)
 	checkAwaitHeld(vm, rows: rows)
 end 'parkAwait'
 
 // cancelPromise marks a promise cancelled: its coroutine does not start a function that has not started, and the sleep it is
 // in ends now, and so does an await or an awaitAny it is parked in, for it to cancel what it waits on (parkAwait), and a wait
-// on a socket, which fails as the runtime's eventCancelled ends it. A reply is marked too, and its message runs on. A second
-// cancel finds every wait ended already.
+// on a socket or in a next of an interrupt watch, which fail as the runtime's eventCancelled ends them. A reply is marked too,
+// and its message runs on. A second cancel finds every wait ended already.
 function cancelPromise(mutates vm Vm, row Count)
 	try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
 	if vm.promises.watchAt(row) != 0 and not vm.promises.finishedAt(row) then unwatch(vm, row: row)
 	let t = vm.promises.threadAt(row)
-	if t == 0 or socketWaitCancelled(vm, t: t) then return
+	if t == 0 or socketWaitCancelled(vm, t: t) or watchWaitCancelled(vm, t: t) then return
 	if vm.threadAt(t).wakeAt > vm.clockNanos then vm.threadAt(t).wakeAt = vm.clockNanos
 	if t == vm.quiescer then answerQuiescer(vm)
 	if vm.threadAt(t).awaits then readyThread(vm, t: t)
@@ -506,7 +571,7 @@ function entrySchedQuiesce(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 		throw exitWith(vm, code: fatalExitCode)
 	end 'taken'
 	vm.quiescer = t
-	waitHere(vm)
+	waitHere(vm, kind: ParkKind.quiesce)
 	checkHolds(vm)
 end 'entrySchedQuiesce'
 
@@ -578,7 +643,7 @@ end 'sleepEnded'
 function sleepTill(mutates vm Vm, wake ir.Word)
 	vm.threadAt(vm.cur).wakeAt = wake
 	vm.sleepers.push(vm.cur)
-	waitHere(vm)
+	waitHere(vm, kind: ParkKind.sleep)
 end 'sleepTill'
 
 // sleepNanos is how long a sleep or a timer of a number of milliseconds waits, at most longestSleepNanos.
@@ -894,7 +959,7 @@ function senderSlowed(mutates vm Vm, receiver Count)
 	listSender(vm.h.sharedAt(at), entry: try t * senderTag + 1 otherwise panic("interp: a thread past a word"), own: 1)
 	// The send has its place, so the task goes on after it once readied, and does not take another.
 	vm.post = true
-	parkThread(vm)
+	parkThread(vm, kind: ParkKind.send)
 end 'senderSlowed'
 
 // countedAhead is what a mark counts ahead of a sender slowed on a service: the places of its gate, less those of the tasks

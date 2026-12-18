@@ -1,0 +1,105 @@
+// A custom writer's log sink has a lock (logsinks.maxon): a thread that finds it held by another parks until the holder leaves,
+// and a take of it waits too, as programs built as IR whose writes park inside the writer.
+
+let writerNap = 5 as ir.Word
+
+// openSink makes a sink of a custom writer, whose box the call keeps, and gives its id.
+function openSink(mutates b Fn) returns ir.Reg
+	let writer = b.alloc(1)
+	return b.runtime(ir.Rt.rtLogOpen, kind: ir.IrKind.kindScalar, args: ir.regs1(writer))
+end 'openSink'
+
+// enterSink takes the sink's lock as the lowering of the library's write does, and gives what it lends: the writer's box, or 0 for
+// a write the sink drops.
+function enterSink(mutates b Fn, sink ir.Reg) returns ir.Reg
+	return b.runtime(ir.Rt.rtLogEnter, kind: ir.IrKind.kindScalar, args: ir.regs1(sink))
+end 'enterSink'
+
+// takeSink ends the sink and drops the writer's box that it gives back.
+function takeSink(mutates b Fn, sink ir.Reg)
+	let writer = b.runtime(ir.Rt.rtLogTake, kind: ir.IrKind.kindManaged, args: ir.regs1(sink))
+	b.drop(writer)
+end 'takeSink'
+
+function leaveSink(mutates b Fn, sink ir.Reg)
+	_ = b.runtime(ir.Rt.rtLogLeave, kind: ir.IrKind.kindScalar, args: ir.regs1(sink))
+end 'leaveSink'
+
+// sinkWriter is a function given a sink's id that writes through it: it enters the sink, says its name and that it is in, sleeps
+// inside the write, says it is out, and leaves.
+function sinkWriter(mutates p ast.Project, name String) returns ir.IrFunction
+	var b = Fn.new(p, name: name, convs: convs1(ast.Convention.convLet))
+	let sink = b.param(0, kind: ir.IrKind.kindScalar)
+	_ = enterSink(b, sink: sink)
+	b.write("{name}< ")
+	b.sleep(writerNap)
+	b.write("{name}> ")
+	leaveSink(b, sink: sink)
+	return b.idle()
+end 'sinkWriter'
+
+// startWriter starts the function writer, which takes a sink's id, as a coroutine on the sink and gives its promise.
+function startWriter(mutates b Fn, writer ir.IrFunction, sink ir.Reg) returns ir.Reg
+	return startAsync(b, target: writer.decl, args: ir.regs1(sink))
+end 'startWriter'
+
+// Two threads that write through one sink, whose write sleeps inside, do not write at once: the second parks until the first has
+// left and then writes, under every seed whichever comes first.
+test 'a second writer of a custom sink parks until the first has left its write'
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject()
+		let first = sinkWriter(p, name: "A")
+		let second = sinkWriter(p, name: "B")
+		var b = Fn.main(p)
+		let sink = openSink(b)
+		let pa = startWriter(b, writer: first, sink: sink)
+		let pb = startWriter(b, writer: second, sink: sink)
+		awaitPromise(b, promise: pa)
+		awaitPromise(b, promise: pb)
+		takeSink(b, sink: sink)
+		let main = b.idle()
+		let out = runWith(p, main: main, others: twoFunctions(first, b: second), seed: seedOfTest(seed), wantFrees: false)
+		if out.violations.count() != 0 or out.exitCode != 0 or (out.stdout != "A< A> B< B> " and out.stdout != "B< B> A< A> ") then panic("seed {seed}: exit {out.exitCode}, {out.violations.count()} violations, stdout {out.stdout}, stderr {out.stderr}")
+	end 'seeds'
+end 'a second writer of a custom sink parks until the first has left its write'
+
+// A take waits for the write in progress: the sink is ended only once the writer has left, and a write after it is dropped and
+// counted.
+test 'a take of a custom sink parks while another thread writes through it'
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject()
+		let writer = sinkWriter(p, name: "A")
+		var b = Fn.main(p)
+		let sink = openSink(b)
+		let promise = startWriter(b, writer: writer, sink: sink)
+		b.sleep(1)
+		takeSink(b, sink: sink)
+		b.write("taken ")
+		let entered = enterSink(b, sink: sink)
+		b.writeAnswer(entered)
+		let dropped = b.runtime(ir.Rt.rtLogDropped, kind: ir.IrKind.kindScalar, args: ir.regs1(sink))
+		b.writeAnswer(dropped)
+		awaitPromise(b, promise: promise)
+		let main = b.idle()
+		expectOutput("seed {seed}", out: runWith(p, main: main, others: others1(writer), seed: seedOfTest(seed), wantFrees: false), wanted: "A< A> taken 0 1 ")
+	end 'seeds'
+end 'a take of a custom sink parks while another thread writes through it'
+
+// A writer that waits for a thread that waits for the sink it holds is one nothing can end: the run ends in the deadlock.
+test 'a writer that waits for a thread that waits for its sink is a deadlock'
+	var p = ir.irProject()
+	let blocked = sinkWriter(p, name: "B")
+	var holder = Fn.new(p, name: "holder", convs: convs1(ast.Convention.convLet))
+	let held = holder.param(0, kind: ir.IrKind.kindScalar)
+	_ = enterSink(holder, sink: held)
+	let waits = startWriter(holder, writer: blocked, sink: held)
+	awaitPromise(holder, promise: waits)
+	leaveSink(holder, sink: held)
+	let holderFn = holder.idle()
+	var b = Fn.main(p)
+	let sink = openSink(b)
+	let promise = startWriter(b, writer: holderFn, sink: sink)
+	awaitPromise(b, promise: promise)
+	let main = b.idle()
+	expectDeadlock("a writer that parks for good", out: runWith(p, main: main, others: twoFunctions(holderFn, b: blocked), seed: 0, wantFrees: false))
+end 'a writer that waits for a thread that waits for its sink is a deadlock'

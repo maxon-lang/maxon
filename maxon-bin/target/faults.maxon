@@ -72,7 +72,34 @@ export type SystemSignal
 	export function thrown() returns bool
 		return has(signalThrowFlag) and not has(signalPanicFlag)
 	end 'thrown'
+
+	// watchable is whether a watch may take the signal: Go lets a program watch a signal of notify, but for the ones whose notify
+	// the runtime keeps for itself.
+	export function watchable() returns bool
+		return has(signalNotifyFlag) and not has(signalOwnFlag)
+	end 'watchable'
+
+	// defaultAction is what the system does with the signal sent to a process that has no action for it, which the runtime does
+	// not change until a watch takes it: the runtime's own handlers (a throw, a panic, a stack of its own, a notify it keeps) are
+	// theirs, whatever the system's default is.
+	export function defaultAction() returns SignalDefault
+		if has(signalStopFlag) then return SignalDefault.stops
+		if has(signalUncatchableFlag) then return SignalDefault.ends
+		if has(signalThrowFlag) or has(signalPanicFlag) or has(signalSetstackFlag) or has(signalOwnFlag) then return SignalDefault.runtimes
+		if has(signalIgnFlag) then return SignalDefault.ignored
+		if has(signalNotifyFlag) then return SignalDefault.ends
+		panic("target: the signal {name} has no flag that says what its default action is")
+	end 'defaultAction'
 end 'SystemSignal'
+
+// SignalDefault is what the system does with a signal that a process has no action for: ends it, ignores it, stops it, or leaves
+// it to the runtime's own handler.
+export enum SignalDefault
+	ends
+	ignored
+	stops
+	runtimes
+end 'SignalDefault'
 
 export typealias SystemSignals = Array with SystemSignal
 
@@ -84,6 +111,14 @@ export function caughtSignals(linuxSystem bool) returns SystemSignals
 	end 'rows'
 	return out
 end 'caughtSignals'
+
+// signalNumbered is the signal of signalTable that a system names by a number, none for a number that is none's.
+export function signalNumbered(number Count, linuxSystem bool) returns Option with SystemSignal
+	for s in signalTable() 'rows'
+		if s.number(linuxSystem).holds(number) then return Option.some(s.clone())
+	end 'rows'
+	return Option.none
+end 'signalNumbered'
 
 // thrownFault is the fault a signal of a system is when the handler throws it, none for a signal it does not throw.
 export function thrownFault(number Count, linuxSystem bool) returns Option with Fault

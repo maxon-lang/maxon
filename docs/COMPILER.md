@@ -1568,8 +1568,7 @@ and no `entry<Entry>`. It names its family (`run=`) and a word of each parameter
 handler, a function of `maxon-bin/interp` whose header the generator reads, passing `vm`, `f` and `x` as the dispatch has them,
 the entry's symbol as `row` and each parameter's expression: an answer (`giveNum`), a flag (`giveFlag`), a text (`giveText`), a
 removal of a cell (`removeCell`), nothing, a reserve, a read of a file, an appended text, a child's run, a parallel loop, the
-halt at a row the interpreter does not run (`haltRow`, or the reason of a sampler's, a shared section's or a
-priority's row), a refused call of the processor's instructions, and a drop routine's call that
+halt at a row the interpreter does not run (`haltRow`, or the reason of a sampler's or a shared section's row), a refused call of the processor's instructions, and a drop routine's call that
 the IR never makes. A family says what its entries give (a Bool, a value, nothing, or anything for a handler that never
 returns), and each entry's runtime function is held to it. `same=` runs an entry as another call entry of the same result
 that a function of the interpreter runs. The generator refuses an entry with both an `interp` row and an `entry<Entry>`, and a
@@ -4738,7 +4737,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`runChecked`, `Outcome.oracleFailures`) and judge them (`fuzz --waits` by the truth of its programs); it names the holder (`the factory Asker.create`, with the behaviour it runs in where it
   runs in one, or the behaviour) and the wait-for chain from it: each parked thread with its behaviour, its
   service and the functions of its frames, what it waits on (`awaits`, `awaits any of` with one edge for each promise,
-  `drops and waits for`, `joins`, `waits in quiesce for every other green thread to idle`), and for a reply or a stop
+  `drops and waits for`, `joins`, `waits in quiesce for every other green thread to idle`, and for a park that takes no promise one
+  clause of its kind of park, which the thread keeps while it is parked (`ParkKind`): `sleeps`, `is slowed at a send`, `waits for a
+  socket to be ready`, `waits for a lock of a file that another handle holds`, `waits for a signal on an interrupt watch` and
+  `waits for the log sink that thread #n writes`, which follows the chain on to that thread), and for a reply or a stop
   the behaviour that holds that service, followed on to a thread that runs, a service that holds nothing, or `(a cycle)`;
   a quiesce waits on every other green thread, so the chain ends there. Of two services that await each other through
   interpolation, the second park names the cycle: `behaviour #3 of service#1 (made in main b0 #1) in
@@ -4805,9 +4807,23 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   locks keep only an exclusive one out, a lock asked for without waiting gives 0 where it is kept out, and one that waits parks its
   thread until the holder unlocks or closes, so a wait that nothing can end is the run's deadlock. `__Builtins.directoryResolve`
   gives the path from the root, `.` and `..` walked (the machine holds no link), `\\?\` before it on Windows.
+- **The machine has one process, the program's own, and the signals it sends itself run** (the interpreter's `processes.maxon`
+  and `interrupts.maxon`). `rt.os.processOpen` of the process id the machine gives (`Process.id()`) opens a handle in the descriptor
+  table, with a start that is the calendar's first second (a checked start that differs finds no process); its identity and close
+  run. `rt.os.processSignalOpen` to it is the program interrupting itself. A signal whose number a live watch of interrupts
+  takes sets the hub's word and answers 0; the hub's step (`rt.os.interruptWatch`, `next`, `take`, `rearm` and `cancel` are the
+  runtime's watches) runs at a turn of the scheduler that a stream of its own draws, so a seed that sends no signal moves no
+  schedule, and for sure where the scheduler finds nothing runnable, before the clock moves on. It gives each signal that came to
+  every watch of it, the newest watch first: a bit of its pending set (two sends before it are one), the thread parked in `next`
+  readied (its deadline, a timer, answers 0, and the cancel of the coroutine -1), and the posted record it is armed with queued.
+  `next` takes the lowest pending signal. A `next` that nothing can end (no signal sent, no timer) is the run's deadlock. A
+  signal that no watch takes has the default action of the table of signals (`target.signalTable`, `SystemSignal.defaultAction`):
+  a signal that ends a process ends the run as a signal ends a child (`fatalSignalled`, whose status the runners read as 128 plus
+  the number, `interpretedExitCode`); a signal the system ignores is dropped; `0` tests that the process exists; a number of no
+  signal answers -3; the kill ends the run; and a stop, or a signal whose action the runtime keeps for itself (`quit`, a fault),
+  halts at the row naming the signal. On Windows the kill ends the run with the exit code 1 and any other number answers -4.
 - **What it does not run.** An operation the interpreter has no model of stops the run with a message that names it and says to
-  mark the program `// native-only`, and never gives a result: `__Builtins.runWithInput`, a change of the
-  process's priority, the debug port, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the subprocess rows of the raw surface, and a socket that reaches
+  mark the program `// native-only`, and never gives a result: `__Builtins.runWithInput`, the debug port, the rows of a process that is not the program's own (an open of another id, its details, wait, status, notify and the end of its tree, and `processConsoleBreak`: `ProcessReason`), a signal that is the runtime's own to handle, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the subprocess rows of the raw surface, and a socket that reaches
   outside the machine. It stops at the operation and not before the run, since a module is lowered whole and a program that never
   reaches one may hold code that does. `__Builtins.writeStandard` runs, adding its bytes to the captured output or error, as `print` does.
 - **Sockets run on a loopback inside the run** (`maxon-bin/interp/socket.maxon`), never on the host's: the rows of the sockets
@@ -5972,7 +5988,10 @@ whose parameter is no record is refused where it is made): a requirement by name
 enter and the leave have no row of their own, so only that lowering calls them; a write by the writer to its own sink is the
 lock's holder writing again, dropped and counted, and a panic inside a writer ends the process with the lock held. Generic code
 names the sink by a typealias of its type (`typealias Sink = __LogSink with W`), since a call cannot write the instance itself. The interpreter models the sinks as rows of a table
-(`maxon-bin/interp/logsinks.maxon`), its standard streams captures, and shares a sink of `Logger.file` among the paths that name one file.
+(`maxon-bin/interp/logsinks.maxon`), its standard streams captures, and shares a sink of `Logger.file` among the paths that name one file. A custom writer's sink has
+the native sink's lock: a thread that enters it while another holds it (a write that parks inside its writer, or a `take` in progress) parks
+until the holder leaves, then every thread parked on it runs its call again and the seed's schedule picks the one that takes it, and a
+park that nothing can end is the run's deadlock. A `take` of a sink waits for the write in progress too.
 
 **Scratch bytes.** A log record is formatted into the running OS thread's scratch bytes (`runtime/scratch.maxon`, the library-tier
 rows `__Builtins.scratchBytes` and `returnScratchBytes`), so writing one allocates nothing: a byte array with room for

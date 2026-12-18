@@ -1,0 +1,354 @@
+// Interrupts, as the runtime delivers them (runtime/interrupts.maxon): a watch of a set of signals takes each of them for as long
+// as it lives, as a pending bit of its own that next takes the lowest of, take takes all of, and a posted record armed on it is
+// queued by. A signal that the program sends itself and a watch takes (processes.maxon) sets the hub's word of the signal and
+// returns; the hub's step, which the runtime's green thread makes when it wakes, takes every word that is set and gives each signal
+// to every watch of it, the newest watch first, in one step: a bit of the pending set (so a signal that comes twice before it is
+// taken is taken once), the thread parked in next readied, and the record armed queued. A watch that was cancelled before the
+// step has none of it, and a signal that no watch has by then is dropped.
+//
+// The hub's step runs at a turn of the scheduler, which a stream of its own draws (InterruptWatches.draws), so that no schedule
+// of a program that sends no signal moves; and it runs for sure where the scheduler finds nothing that can run, before time moves
+// on. A thread parked in next that nothing is able to deliver to is no thread that a hub keeps alive: the run ends in the
+// deadlock, where the native hub makes it a hang.
+
+// What rt.os.interruptNext answers where the milliseconds passed first, and where the coroutine was cancelled.
+let interruptExpired = 0 as ir.Word
+
+let interruptCancelled = -1 as ir.Word
+
+// A Watch is a watch of a set of signals, bit n for the number n: its pending set, the thread parked in next on it, the posted
+// record it is armed with or whose message is queued and has not started (and which of the two), and whether it was cancelled.
+type Watch
+	var mask as Count
+	var pending as Count
+	var waiter as Count
+	var record as Count
+	var posted as bool
+	var live as bool
+
+	static function make(mask Count) returns Watch
+		return Watch{mask: mask, pending: 0, waiter: 0, record: 0, posted: false, live: true}
+	end 'make'
+end 'Watch'
+
+typealias Watches = Array with Watch
+
+// InterruptWatches are the watches by their word from 1, the signals that were sent and the hub has not taken (a bit each), the
+// draws that say at which turn the hub's step runs, and, by thread, where its wait in a next is, its watch and its deadline.
+type InterruptWatches
+	var rows as Watches
+	var words as Count
+	var draws as Rng
+	var waitEnds as WaitEnds
+	var waitWatches as project.CountList
+	var deadlines as ir.WordList
+
+	static function new(seed ir.Word) returns InterruptWatches
+		var watches = InterruptWatches{rows: Watches.create(0), words: 0, draws: Rng.stream(seed, lo: hubStream), waitEnds: WaitEnds.create(0), waitWatches: project.CountList.create(0), deadlines: ir.WordList.create(0)}
+		watches.rows.push(Watch.make(0))
+		return watches
+	end 'new'
+
+	function at(w Count) returns borrowed Watch
+		return try rows.get(w) otherwise panic("interp: no watch {w}")
+	end 'at'
+
+	// watching is whether a live watch takes the signal that a number names.
+	function watching(number Count) returns bool
+		if number >= ir.interruptSignalLimit then return false
+		let bit = signalBit(number)
+		for w in 1 upto rows.count() 'watches'
+			if self.at(w).live and (self.at(w).mask and bit) != 0 then return true
+		end 'watches'
+		return false
+	end 'watching'
+
+	// send sets the hub's word of a signal.
+	function send(mutates self, number Count)
+		words = words or signalBit(number)
+	end 'send'
+
+	function endOf(t Count) returns WaitEnd
+		if t >= waitEnds.count() then return WaitEnd.none
+		return waitEnds.get(t)
+	end 'endOf'
+
+	function watchOf(t Count) returns Count
+		return try waitWatches.get(t) otherwise panic("interp: no wait of thread {t}")
+	end 'watchOf'
+
+	function deadlineOf(t Count) returns ir.Word
+		return try deadlines.get(t) otherwise panic("interp: no wait of thread {t}")
+	end 'deadlineOf'
+
+	// setWait records where thread t's wait in a next is, and the deadline it ends at.
+	function setWait(mutates self, t Count, w Count, ending WaitEnd)
+		while waitEnds.count() <= t 'grow'
+			waitWatches.push(0)
+			deadlines.push(noTimer)
+			waitEnds.push(WaitEnd.none)
+		end 'grow'
+		try waitWatches.set(t, value: w) otherwise panic("interp: no wait of thread {t}")
+		waitEnds.set(t, value: ending)
+	end 'setWait'
+
+	function setDeadline(mutates self, t Count, at ir.Word)
+		try deadlines.set(t, value: at) otherwise panic("interp: no wait of thread {t}")
+	end 'setDeadline'
+end 'InterruptWatches'
+
+// signalBit is the bit of a signal's number in a set.
+function signalBit(number Count) returns Count
+	return ir.powerOfTwo(ir.wordOfBits(number))
+end 'signalBit'
+
+// lowestSignal is the number of the lowest signal of a set that is not empty.
+function lowestSignal(signals Count) returns Count
+	for number in 1 upto ir.interruptSignalLimit 'lowest'
+		if (signals and signalBit(number)) != 0 then return number
+	end 'lowest'
+	panic("interp: the lowest signal of an empty set")
+end 'lowestSignal'
+
+// requireWatchable panics on a set that names a signal no watch may take, or a number past the hub's, as the runtime's
+// requireWatchable does: on Windows the signals are the two that its console gives, and on Linux and macOS those of the table
+// whose notify the runtime does not keep for itself.
+function requireWatchable(vm Vm, mask Count)
+	if (mask shr ir.interruptSignalLimit) != 0 then panic("a watch of interrupts names a signal past the last the runtime takes")
+	for number in 0 upto ir.interruptSignalLimit 'signals'
+		if (mask and signalBit(number)) == 0 then continue 'signals'
+		if not watchableNumber(vm, number: number) then panic("a watch of interrupts names a signal that is the runtime's own")
+	end 'signals'
+end 'requireWatchable'
+
+function watchableNumber(vm Vm, number Count) returns bool
+	if vm.fileSystem.windowsMachine() then return number == windowsConsoleSignal or number == windowsCloseSignal
+	let found = target.signalNumbered(number, linuxSystem: vm.fileSystem.linuxMachine())
+	return found.isSome() and found.unwrap().watchable()
+end 'watchableNumber'
+
+// The numbers a Windows watch takes the console's events by: Ctrl-C and Ctrl-Break, and the close of the console, a logoff and a
+// shutdown (Go's syscall.SIGINT and SIGTERM).
+let windowsConsoleSignal = 2 as Count
+
+let windowsCloseSignal = 15 as Count
+
+// watchArg is the live watch an entry is given as its argument i.
+function watchArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
+	let w = countArg(vm, f: f, x: x, i: i)
+	if w == 0 or w >= vm.watches.rows.count() or not vm.watches.at(w).live then panic("interp: {w} is no live watch of interrupts")
+	return w
+end 'watchArg'
+
+// entryOsInterruptWatch makes a watch of a set of signals, armed with a posted record or 0, and gives its word. The record of a
+// service that has ended is queued cancelled, and the watch has none.
+function entryOsInterruptWatch(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let mask = countArg(vm, f: f, x: x, i: 0)
+	requireWatchable(vm, mask: mask)
+	let w = vm.watches.rows.count()
+	vm.watches.rows.push(Watch.make(mask))
+	let record = countArg(vm, f: f, x: x, i: 1)
+	if record != 0 'armed'
+		if listArmed(vm, record: record) 'listed'
+			watchNames(vm, w: w, record: record)
+		end 'listed' else 'ended'
+			postedQueue(vm, record: record)
+		end 'ended'
+	end 'armed'
+	giveCount(vm, x: x, n: w)
+end 'entryOsInterruptWatch'
+
+// watchNames arms a watch with a posted record, which is listed on its service's arms (listArmed) and names the watch.
+function watchNames(mutates vm Vm, w Count, record Count)
+	vm.posted.set(record, bit: postedOnWatchBit)
+	vm.posted.setWatch(record, w: w)
+	vm.watches.at(w).record = record
+	vm.watches.at(w).posted = false
+end 'watchNames'
+
+// watchDrops drops the record that a watch has: it is marked cancelled, which its start drops what it holds by, and the record
+// that was armed, and so never queued, is given for the caller to queue; a record that is queued already gives 0.
+function watchDrops(mutates vm Vm, w Count) returns Count
+	let record = vm.watches.at(w).record
+	if record == 0 then return 0
+	vm.watches.at(w).record = 0
+	vm.posted.set(record, bit: postedCancelledBit)
+	if vm.watches.at(w).posted then return 0
+	return record
+end 'watchDrops'
+
+// watchPosts queues the record that a watch is armed with, where it has one.
+function watchPosts(mutates vm Vm, w Count)
+	let record = vm.watches.at(w).record
+	if record == 0 or vm.watches.at(w).posted then return
+	vm.watches.at(w).posted = true
+	postedQueue(vm, record: record)
+end 'watchPosts'
+
+// watchRecordStarts is what the start of a record that a watch was armed with does: the watch names it no more.
+function watchRecordStarts(mutates vm Vm, record Count)
+	let w = vm.posted.watch(record)
+	if vm.watches.at(w).record == record then vm.watches.at(w).record = 0
+end 'watchRecordStarts'
+
+// watchRecordEnded is what the end of its service does to a record that a watch names, and says whether the record was armed and
+// not queued, which the end then queues cancelled (runtime/interrupts.maxon's interruptDisarm).
+function watchRecordEnded(mutates vm Vm, record Count) returns bool
+	let w = vm.posted.watch(record)
+	if vm.watches.at(w).record != record then return false
+	return watchDrops(vm, w: w) == record
+end 'watchRecordEnded'
+
+// entryOsInterruptNext parks the thread until a signal of the watch is pending, takes the lowest and gives its number, or gives 0
+// where the milliseconds (0 for none) passed first and -1 where the coroutine was cancelled. A wait that is ended runs the
+// call again, which finds the signal or the end.
+function entryOsInterruptNext(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let w = watchArg(vm, f: f, x: x, i: 0)
+	let ms = countArg(vm, f: f, x: x, i: 1)
+	let t = vm.cur
+	let step = nextResumed(vm, ms: ms)
+	if step == Step.expired 'expired'
+		giveNum(vm, x: x, n: interruptExpired)
+		return
+	end 'expired'
+	if step == Step.cancelled 'cancelled'
+		giveNum(vm, x: x, n: interruptCancelled)
+		return
+	end 'cancelled'
+	let pending = vm.watches.at(w).pending
+	if pending != 0 'taken'
+		let number = lowestSignal(pending)
+		vm.watches.at(w).pending = pending and not signalBit(number)
+		giveCount(vm, x: x, n: number)
+		return
+	end 'taken'
+	if isCancelled(vm) 'cancelledAlready'
+		giveNum(vm, x: x, n: interruptCancelled)
+		return
+	end 'cancelledAlready'
+	let deadline = vm.watches.deadlineOf(t)
+	if deadline != noTimer and deadline <= vm.clockNanos 'passed'
+		giveNum(vm, x: x, n: interruptExpired)
+		return
+	end 'passed'
+	if vm.watches.at(w).waiter != 0 then panic("interp: a next waits on a watch that a next waits on")
+	vm.watches.at(w).waiter = t
+	vm.watches.setWait(t, w: w, ending: WaitEnd.parked)
+	if deadline != noTimer 'timer'
+		vm.threadAt(t).wakeAt = deadline
+		vm.sleepers.push(t)
+	end 'timer'
+	waitHere(vm, kind: ParkKind.watch)
+end 'entryOsInterruptNext'
+
+// nextResumed is the step a next takes as it runs: its first run takes its deadline from the milliseconds, and a run again takes
+// what ended the wait that parked it, the signal that came, the deadline or the cancel.
+function nextResumed(mutates vm Vm, ms Count) returns Step
+	let t = vm.cur
+	let ending = vm.watches.endOf(t)
+	if ending == WaitEnd.none 'first'
+		vm.watches.setWait(t, w: 0, ending: WaitEnd.none)
+		vm.watches.setDeadline(t, at: deadlineAfter(vm, ms: ms))
+		return Step.attempt
+	end 'first'
+	vm.watches.setWait(t, w: 0, ending: WaitEnd.none)
+	return match ending 'ending'
+		none gives Step.attempt
+		parked gives panic("interp: a thread parked in a next runs")
+		ready gives Step.attempt
+		expired gives Step.expired
+		cancelled gives Step.cancelled
+	end 'ending'
+end 'nextResumed'
+
+// endWatchWait ends the wait of a thread parked in a next: the watch has no waiter, and the thread is readied, its deadline taken
+// off the clock.
+function endWatchWait(mutates vm Vm, t Count, ending WaitEnd)
+	let w = vm.watches.watchOf(t)
+	vm.watches.at(w).waiter = 0
+	vm.watches.setWait(t, w: w, ending: ending)
+	readyOffClock(vm, t: t)
+end 'endWatchWait'
+
+// watchDeadlinePassed is what wakeDue does to a thread whose timer is due, and says whether it was a next's deadline: the wait
+// ends expired, so a signal that comes before the thread runs is kept.
+function watchDeadlinePassed(mutates vm Vm, t Count) returns bool
+	if vm.watches.endOf(t) != WaitEnd.parked then return false
+	let w = vm.watches.watchOf(t)
+	vm.watches.at(w).waiter = 0
+	vm.watches.setWait(t, w: w, ending: WaitEnd.expired)
+	return true
+end 'watchDeadlinePassed'
+
+// watchWaitCancelled is what the cancel of a coroutine's promise does to its thread, and says whether that thread was parked in a
+// next: the wait ends cancelled, as the runtime's eventWait ends with eventCancelled.
+function watchWaitCancelled(mutates vm Vm, t Count) returns bool
+	if vm.watches.endOf(t) != WaitEnd.parked then return false
+	endWatchWait(vm, t: t, ending: WaitEnd.cancelled)
+	return true
+end 'watchWaitCancelled'
+
+// entryOsInterruptTake takes every pending signal of a watch and gives their set, 0 for none.
+function entryOsInterruptTake(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let w = watchArg(vm, f: f, x: x, i: 0)
+	giveCount(vm, x: x, n: vm.watches.at(w).pending)
+	vm.watches.at(w).pending = 0
+end 'entryOsInterruptTake'
+
+// entryOsInterruptRearm arms a watch with a posted record, queued at once where a signal of the watch is pending; the record it
+// was armed with, or whose message is queued and has not started, is dropped (queued cancelled where it was armed), as a timer's
+// arm anew drops its last. The record of a service that has ended is queued cancelled and arms nothing.
+function entryOsInterruptRearm(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let w = watchArg(vm, f: f, x: x, i: 0)
+	let record = countArg(vm, f: f, x: x, i: 1)
+	if not listArmed(vm, record: record) 'ended'
+		postedQueue(vm, record: record)
+		return
+	end 'ended'
+	let dropped = watchDrops(vm, w: w)
+	watchNames(vm, w: w, record: record)
+	if vm.watches.at(w).pending != 0 then watchPosts(vm, w: w)
+	if dropped != 0 then postedQueue(vm, record: dropped)
+end 'entryOsInterruptRearm'
+
+// entryOsInterruptCancel ends a watch: nothing is given to it or posted by it after, and its record is dropped. A cancel of a
+// watch that a next waits on is the program's mistake, as the runtime's.
+function entryOsInterruptCancel(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let w = watchArg(vm, f: f, x: x, i: 0)
+	if vm.watches.at(w).waiter != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
+	vm.watches.at(w).live = false
+	vm.watches.at(w).pending = 0
+	let dropped = watchDrops(vm, w: w)
+	if dropped != 0 then postedQueue(vm, record: dropped)
+end 'entryOsInterruptCancel'
+
+// deliverHub is the hub's step: it takes every word that is set and gives each signal to every live watch of it, the newest watch
+// first, and says whether there was a word to take.
+function deliverHub(mutates vm Vm) returns bool
+	let came = vm.watches.words
+	if came == 0 then return false
+	vm.watches.words = 0
+	var w = vm.watches.rows.count()
+	while w > 1 'watches'
+		w = table.predecessor(w)
+		let given = came and vm.watches.at(w).mask
+		if not vm.watches.at(w).live or given == 0 then continue 'watches'
+		vm.watches.at(w).pending = vm.watches.at(w).pending or given
+		watchPosts(vm, w: w)
+		let parked = vm.watches.at(w).waiter
+		if parked != 0 then endWatchWait(vm, t: parked, ending: WaitEnd.ready)
+	end 'watches'
+	return true
+end 'deliverHub'
+
+// hubTurn is the hub's chance at a turn of the scheduler: where a word is set, a draw of the hub's own stream says whether the step
+// runs at this turn, which the seed decides as it decides the turns of threads.
+function hubTurn(mutates vm Vm)
+	if vm.watches.words == 0 then return
+	let runs = vm.watches.draws.intN(hubTurnChoices) == 0
+	vm.choices = table.successor(vm.choices)
+	if runs then _ = deliverHub(vm)
+end 'hubTurn'
+
+// hubTurnChoices is how many answers a turn's draw has: the step runs, or it waits for a later turn.
+let hubTurnChoices = 2 as Count

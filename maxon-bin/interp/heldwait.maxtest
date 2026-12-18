@@ -471,3 +471,89 @@ test 'a message that awaits a coroutine that waits on no other party passes held
 		if out.oracleFailures.count() != 0 then panic("seed {seed}: {oracleFailuresText(out.oracleFailures)}")
 	end 'seeds'
 end 'a message that awaits a coroutine that waits on no other party passes held wait'
+
+// firstCustomSink is the id of the first sink a program opens: the row after the three the table starts with.
+let firstCustomSink = 3 as ir.Word
+
+// What a message's thread waits for in parkingGet, none of which a promise or a timer ends.
+enum ParkedOn
+	socket
+	fileLock
+	logSink
+end 'ParkedOn'
+
+// parkingGet is a message that parks for good on what `on` names: a read of a connection nothing writes to, a wait for the lock
+// of a file that another handle of its own holds, or the lock of the first sink, which main holds.
+function parkingGet(mutates p ast.Project, name String, on ParkedOn) returns ir.IrFunction
+	var net = Net.over(message(p, name: name, convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet)))
+	match on 'on'
+		socket then parkOnSocket(net)
+		fileLock then parkOnFileLock(net)
+		logSink then parkOnLogSink(net)
+	end 'on'
+	return net.b.idle()
+end 'parkingGet'
+
+function parkOnSocket(mutates net Net)
+	let link = net.connected()
+	let buffer = zeroedBytes(net.b, count: 0)
+	net.readReported(link.server, buffer: buffer, most: 1)
+end 'parkOnSocket'
+
+function parkOnLogSink(mutates net Net)
+	let sink = net.b.konst(firstCustomSink)
+	_ = enterSink(net.b, sink: sink)
+end 'parkOnLogSink'
+
+function parkOnFileLock(mutates net Net)
+	_ = lockedOpen(net, exclusive: true, wait: false)
+	_ = lockedOpen(net, exclusive: false, wait: true)
+end 'parkOnFileLock'
+
+// parkRuns runs a main that, holding the first sink's lock where holdsSink says, sends the message ask to a service given the
+// handle of a second, under each seed of the test: ask sends get there, lets it park, and awaits its reply while it holds its
+// service.
+function parkRuns(mutates p ast.Project, get ir.IrFunction, holdsSink bool) returns OutcomeList
+	var ask = asker(p, name: "sAsk")
+	let t = ask.param(1, kind: ir.IrKind.kindScalar)
+	let reply = asks(ask, body: get, handle: t)
+	ask.sleep(1)
+	awaitPromise(ask, promise: reply)
+	let askFn = ask.idle()
+	var outs = OutcomeList.create(0)
+	for seed in 0 upto seedsToTry 'seeds'
+		var b = Fn.main(p)
+		if holdsSink 'sink'
+			let sink = openSink(b)
+			_ = enterSink(b, sink: sink)
+		end 'sink'
+		let s = b.service(1)
+		let other = b.service(1)
+		b.send(askFn.clone(), handle: s, captures: ir.regs1(other))
+		b.sleep(10)
+		let main = b.idle()
+		outs.push(runOracles(p, main: main, others: twoFunctions(askFn, b: get), seed: seedOfTest(seed)))
+	end 'seeds'
+	return outs
+end 'parkRuns'
+
+// expectParkedHeldWait runs a message that awaits a reply whose behaviour is parked on a socket, a lock of a file or a log sink's
+// lock, and expects held wait whose chain says what that behaviour waits for.
+function expectParkedHeldWait(label String, on ParkedOn, waitsFor String)
+	var p = ir.irProject()
+	let get = parkingGet(p, name: "tGet", on: on)
+	let outs = parkRuns(p, get: get, holdsSink: on == ParkedOn.logSink)
+	expectHeldWait(label, outs: outs, fragments: says(" in sAsk awaits a reply of behaviour #1 of service#", b: " in tGet waits for {waitsFor}", c: "", d: ""))
+end 'expectParkedHeldWait'
+
+test 'a message that awaits a behaviour parked on a socket fails held wait naming the socket'
+	expectParkedHeldWait("socket", on: ParkedOn.socket, waitsFor: "a socket to be ready")
+end 'a message that awaits a behaviour parked on a socket fails held wait naming the socket'
+
+test 'a message that awaits a behaviour parked on a lock of a file fails held wait naming the lock'
+	expectParkedHeldWait("file lock", on: ParkedOn.fileLock, waitsFor: "a lock of a file that another handle holds")
+end 'a message that awaits a behaviour parked on a lock of a file fails held wait naming the lock'
+
+test 'a message that awaits a behaviour parked on a log sink fails held wait naming the thread that writes it'
+	expectParkedHeldWait("log sink", on: ParkedOn.logSink, waitsFor: "the log sink that thread #1 writes")
+end 'a message that awaits a behaviour parked on a log sink fails held wait naming the thread that writes it'

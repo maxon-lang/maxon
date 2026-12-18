@@ -56,26 +56,13 @@ end 'OpenFile'
 
 typealias OpenFileRows = Array with OpenFile
 
-// A LockWaiter is a thread parked in a lock of a node's that another handle keeps out.
-type LockWaiter
-	var thread as Count
-	var node as Count
-
-	static function make(thread Count, node Count) returns LockWaiter
-		return LockWaiter{thread: thread, node: node}
-	end 'make'
-end 'LockWaiter'
-
-typealias LockWaiters = Array with LockWaiter
-
-// OpenFiles are the files that the program has open, by their row from 1, and the threads parked in a lock. Row 0 is no file. The
+// OpenFiles are the files that the program has open, by their row from 1. Row 0 is no file. The
 // word of the handle that its __ManagedFile holds is a descriptor's (descriptors.maxon), which names the row.
 type OpenFiles
 	var rows as OpenFileRows
-	var waiters as LockWaiters
 
 	static function new() returns OpenFiles
-		var files = OpenFiles{rows: OpenFileRows.create(0), waiters: LockWaiters.create(0)}
+		var files = OpenFiles{rows: OpenFileRows.create(0)}
 		files.rows.push(OpenFile.make(0, way: HandleWay.reads))
 		return files
 	end 'new'
@@ -277,8 +264,7 @@ function entryFileLock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		return
 	end 'held'
 	let node = vm.files.rowAt(row).node
-	vm.files.waiters.push(LockWaiter.make(vm.cur, node: node))
-	waitHere(vm)
+	parkOnHeld(vm, kind: ParkKind.fileLock, key: node)
 end 'entryFileLock'
 
 // entryFileUnlock gives the handle's lock up (runtime/file.maxon's fileUnlock): a handle that holds none succeeds as flock's
@@ -303,17 +289,7 @@ function releaseLock(mutates vm Vm, row Count)
 	if vm.files.rowAt(row).lock == LockHold.none then return
 	vm.files.rowAt(row).lock = LockHold.none
 	let node = vm.files.rowAt(row).node
-	var i = 0 as Count
-	while i < vm.files.waiters.count() 'waiters'
-		let waiter = vm.files.waiters.get(i)
-		let thread = waiter.thread
-		if waiter.node != node 'other'
-			i = table.successor(i)
-			continue 'waiters'
-		end 'other'
-		_ = vm.files.waiters.remove(i)
-		readyThread(vm, t: thread)
-	end 'waiters'
+	readyHeldWaiters(vm, kind: ParkKind.fileLock, key: node)
 end 'releaseLock'
 
 // entryDirectoryResolve is the physical path of the file or directory at a path (the runtime's directoryResolve): with no link on

@@ -1322,7 +1322,7 @@ function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashP
 		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
 		var atSeed = ""
 		if out.seedMatters() then atSeed = " under the schedule of seed {schedule}"
-		var code = interp.exitStatus(out.exitCode)
+		var code = interpretedExitCode(out)
 		if out.violations.count() > 0 'violated'
 			// A program that expects the leak exit is held to a report of leaks alone, as its sanitized run is (SanitizedHold).
 			if not out.leaksAlone or expect.exit != backend.leakExitCode 'other'
@@ -1409,9 +1409,23 @@ let signalExitBase = 128 as ExitCode
 function programExitCode(out ProgramOutput) returns ExitCode
 	return match out.status 'status'
 		exited(code) gives ast.exitCodeOf(code as Count)
-		signalled(signal) gives try signalExitBase + (signal as ExitCode) otherwise panic("test: a signal past an exit code's range")
+		signalled(signal) gives signalExitCode(signal as Count)
 	end 'status'
 end 'programExitCode'
+
+// signalExitCode is the exit code of a child that the signal of a number ended.
+function signalExitCode(signal Count) returns ExitCode
+	return try signalExitBase + (signal as ExitCode) otherwise panic("test: a signal past an exit code's range")
+end 'signalExitCode'
+
+// interpretedExitCode is the exit code of a run under the interpreter as the process it models would have, a signal that ended
+// it the code that programExitCode gives a child that one ended.
+function interpretedExitCode(out interp.Outcome) returns ExitCode
+	return match out.signalled 'signalled'
+		some(signal) gives signalExitCode(signal)
+		none gives interp.exitStatus(out.exitCode)
+	end 'signalled'
+end 'interpretedExitCode'
 
 // runSource writes a program's source into the directory dir as name, compiles it on the shared runtime for target, and runs it
 // through runner, in the runner's working directory with no input, for no longer than deadlineMs, as the program the run numbers

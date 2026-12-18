@@ -1,7 +1,8 @@
 // The runtime's log sinks (runtime/logsinks.maxon), which the interpreter models as rows of a table: a sink's id is its row, rows
 // 1 and 2 are standard output and standard error, and an ended row stays, so that a write to it is dropped and counted as the
-// native runtime counts it. The interpreter runs one green thread at a time, so a sink's lock has nothing to exclude, and its
-// standard streams are captures, which a write appends to as print does. A file sink appends to its node of the machine's files
+// native runtime counts it. A custom writer's sink has the lock of the native sink (runtime/mutex.maxon): a thread that finds it
+// held by another parks on it (parkOnHeld), and the holder's leave readies every one, whose call runs again; the sinks of the
+// standard streams are captures, which a write appends to as print does, and take no lock. A file sink appends to its node of the machine's files
 // (files.maxon), and Logger.file's sinks of one node share a row, whatever paths name it, as the native runtime shares one record
 // per file identity.
 
@@ -178,6 +179,10 @@ end 'entryLogDropped'
 // entryLogEnd ends a sink that logOpenRootFile opened, whose file has nothing left to close; an ended one is left as it is.
 function entryLogEnd(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = logSinkRow(vm, f: f, x: x, index: 0)
+	if vm.logSinks.holderAt(row) != 0 'held'
+		parkOnHeld(vm, kind: ParkKind.logSink, key: row)
+		return
+	end 'held'
 	if not vm.logSinks.hasEnded(row) 'live'
 		if vm.logSinks.kindAt(row) != logKindRootFile then throw logFatal(vm, message: "the end of a log sink that no root opened")
 		vm.logSinks.markEnded(row)
@@ -193,9 +198,13 @@ function entryLogOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveCount(vm, x: x, n: row)
 end 'entryLogOpen'
 
-// entryLogTake ends the sink of a custom writer and gives its writer back.
+// entryLogTake ends the sink of a custom writer and gives its writer back, once the thread whose write holds the sink has left.
 function entryLogTake(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = logSinkRow(vm, f: f, x: x, index: 0)
+	if vm.logSinks.holderAt(row) != 0 'held'
+		parkOnHeld(vm, kind: ParkKind.logSink, key: row)
+		return
+	end 'held'
 	if vm.logSinks.hasEnded(row) or vm.logSinks.kindAt(row) != logKindCustom then throw logFatal(vm, message: "a take of a log sink that is no live custom writer's")
 	vm.logSinks.markEnded(row)
 	let o = vm.logSinks.writerAt(row)
@@ -204,24 +213,34 @@ function entryLogTake(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'entryLogTake'
 
 // entryLogEnter lends the writer of a custom writer's sink to the write that the compiled code calls next, its thread the
-// lock's holder, or gives 0 and counts the write dropped where the sink has ended or the holder writes to it again. A sink that
-// another thread holds, whose write parked inside the writer, would wait natively, which the interpreter does not model.
+// lock's holder, or gives 0 and counts the write dropped where the holder writes to it again or the sink has ended. A sink that
+// another thread holds, whose write parked inside the writer, parks this thread, which runs the call again once the holder
+// leaves.
 function entryLogEnter(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = logSinkRow(vm, f: f, x: x, index: 0)
 	if vm.logSinks.kindAt(row) != logKindCustom then throw logFatal(vm, message: "a custom writer's write to a log sink of a stream or a file")
 	let holder = vm.logSinks.holderAt(row)
-	if vm.logSinks.hasEnded(row) or holder == vm.cur 'dropped'
+	if holder == vm.cur 'reentered'
 		vm.logSinks.drop(row)
 		giveRef(vm, x: x, o: 0)
 		return
-	end 'dropped'
-	if holder != 0 then throw unmodelled(vm, what: "a custom log writer that parked inside its write, and another green thread that writes to its sink meanwhile, are not run by the interpreter: mark the program native-only")
+	end 'reentered'
+	if holder != 0 'held'
+		parkOnHeld(vm, kind: ParkKind.logSink, key: row)
+		return
+	end 'held'
+	if vm.logSinks.hasEnded(row) 'ended'
+		vm.logSinks.drop(row)
+		giveRef(vm, x: x, o: 0)
+		return
+	end 'ended'
 	vm.logSinks.setHolder(row, thread: vm.cur)
 	giveRef(vm, x: x, o: vm.logSinks.writerAt(row))
 end 'entryLogEnter'
 
-// entryLogLeave gives back the lock that entryLogEnter took.
+// entryLogLeave gives back the lock that entryLogEnter took, and readies the threads parked on it.
 function entryLogLeave(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let row = logSinkRow(vm, f: f, x: x, index: 0)
 	vm.logSinks.setHolder(row, thread: 0)
+	readyHeldWaiters(vm, kind: ParkKind.logSink, key: row)
 end 'entryLogLeave'

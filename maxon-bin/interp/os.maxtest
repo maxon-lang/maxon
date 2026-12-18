@@ -1,0 +1,75 @@
+// The machine's priority (os.maxon): one raw level a program changes with rt.os.setPriority and reads with rt.os.priority, of the
+// rules of the target's system, as programs built as IR.
+
+function macosTarget() returns ast.Target
+	return ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+end 'macosTarget'
+
+// setsPriority calls rt.os.setPriority with the raw level and writes its answer and a space.
+function setsPriority(mutates b Fn, level ir.Word)
+	let raw = b.konst(level)
+	let answer = b.runtime(ir.Rt.rtOsSetPriority, kind: ir.IrKind.kindScalar, args: ir.regs1(raw))
+	b.writeAnswer(answer)
+end 'setsPriority'
+
+// readsPriority writes the level rt.os.priority gives and a space.
+function readsPriority(mutates b Fn)
+	let level = b.runtime(ir.Rt.rtOsPriority, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	b.writeAnswer(level)
+end 'readsPriority'
+
+// priorityRun runs the steps on a machine of the target and gives its standard output. The level is read first and after each
+// one it sets, whose answer is written before it.
+function priorityRun(target ast.Target, asked ir.WordList) returns String
+	var p = ir.irProject(target: target)
+	var b = Fn.main(p)
+	readsPriority(b)
+	for i in 0 upto asked.count() 'steps'
+		setsPriority(b, level: asked.get(i))
+		readsPriority(b)
+	end 'steps'
+	let out = runMain(p, main: b.idle())
+	if out.violations.count() != 0 or out.exitCode != 0 then panic("exit {out.exitCode}, {out.violations.count()} violations, stderr {out.stderr}")
+	return out.stdout
+end 'priorityRun'
+
+function steps4(a ir.Word, b ir.Word, c ir.Word, d ir.Word) returns ir.WordList
+	var all = ir.WordList.create(0)
+	all.push(a)
+	all.push(b)
+	all.push(c)
+	all.push(d)
+	return all
+end 'steps4'
+
+// A POSIX machine starts at nice 0; a lowering is taken and read back, and a rise, a level below the process's own, is refused
+// for want of privilege and changes nothing, as an unprivileged process is refused it. The same level again is taken.
+test 'a POSIX machine starts at nice 0, takes a lowering and refuses a rise'
+	for target in [ast.Target.linuxX64(), macosTarget()] 'targets'
+		let seen = priorityRun(target, asked: steps4(10, b: 5, c: -10, d: 10))
+		let wanted = "0 0 10 1 10 1 10 0 10 "
+		if seen != wanted then panic("{target.name()}: {seen}")
+	end 'targets'
+end 'a POSIX machine starts at nice 0, takes a lowering and refuses a rise'
+
+// The level is clamped to the host's range before it is compared: Linux's is -20 to 19 and macOS's -20 to 20, so a level past the
+// top is the top, and a level below the bottom is a rise from any level above it.
+test 'a POSIX machine clamps a level to its range before it rules on it'
+	let linux = priorityRun(ast.Target.linuxX64(), asked: steps4(25, b: 20, c: -30, d: 19))
+	if linux != "0 0 19 0 19 1 19 0 19 " then panic("linux: {linux}")
+	let macos = priorityRun(macosTarget(), asked: steps4(25, b: 21, c: -30, d: 19))
+	if macos != "0 0 20 0 20 1 20 1 20 " then panic("macos: {macos}")
+end 'a POSIX machine clamps a level to its range before it rules on it'
+
+// A Windows machine starts at the normal class and takes each class SetPriorityClass takes, a rise included; realtime, which
+// takes a privilege the process has not, is the high class, and a value that is no class, or whose low 32 bits are none, is
+// refused and changes nothing.
+test 'a Windows machine starts at the normal class and takes every class'
+	let target = ast.Target.windowsX64()
+	let lowered = priorityRun(target, asked: steps4(16384, b: 64, c: 32, d: 32768))
+	if lowered != "32 0 16384 0 64 0 32 0 32768 " then panic("lowered: {lowered}")
+	let high = priorityRun(target, asked: steps4(128, b: 256, c: 4660, d: 1048576))
+	if high != "32 0 128 0 128 2 128 2 128 " then panic("high: {high}")
+	let wide = priorityRun(target, asked: steps4(4294967360, b: 0, c: 2097152, d: 4294967296))
+	if wide != "32 0 64 2 64 2 64 2 64 " then panic("wide: {wide}")
+end 'a Windows machine starts at the normal class and takes every class'

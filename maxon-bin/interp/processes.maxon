@@ -1,0 +1,141 @@
+// The processes of the interpreter's machine: one, the program's own, whose id is interpretedProcessId and whose start is the
+// calendar's first second. A program opens it (rt.os.processOpen) as it opens any process of the system's, reads its identity,
+// and signals it, which is how a program interrupts itself: a signal that a watch of interrupts takes is delivered by the hub
+// (interrupts.maxon), and any other has the system's default action, which the table of signals says (target.signalTable).
+// What reaches another process, or reads what only a host has of one, ends the run at its row (haltProcessRow).
+
+// The answers of the process rows (runtime/Process.maxon): an open that finds no such process, the identity of a word that names
+// no open process, and the answers of a signal.
+let processNotFoundWord = -1 as ir.Word
+
+let signalDelivered = 0 as ir.Word
+
+let signalNotFound = -1 as ir.Word
+
+let signalFailed = -3 as ir.Word
+
+let signalUnsupported = -4 as ir.Word
+
+// windowsKillSignal is the one number Windows has a signal for, which ends the process with windowsKillExitCode, as
+// TerminateProcess does.
+let windowsKillSignal = 9 as Count
+
+let windowsKillExitCode = 1 as ir.Word
+
+// processStart is the start of the machine's process as an open of it reads it: the calendar's first second, in nanoseconds.
+function processStart() returns ir.Word
+	return interpretedEpochSeconds * nanosPerSecond
+end 'processStart'
+
+// ProcessReason is why a row of a process is not run: what it asks of the host about a process, or what it needs to reach.
+enum ProcessReason
+	details
+	wait
+	status
+	notify
+	tree
+	consoleBreak
+
+	function text() returns String
+		return match self 'reason'
+			details gives "reads the figures that a host keeps of a process (its times and its memory), which the machine's process has none of"
+			wait gives "waits for the end of a process, and the machine's one process ends only with the run, which nothing in it outlives"
+			status gives "reads the exit status of a process, which the machine's one process has only when the run is over"
+			notify gives "asks to be told of the end of a process, which the machine's one process has only with the run, which nothing in it outlives"
+			tree gives "ends a process and the tree below it, and the machine has no process but the program's own"
+			consoleBreak gives "sends Ctrl-Break to a console's process group, which reaches processes outside the machine the interpreter models"
+		end 'reason'
+	end 'text'
+end 'ProcessReason'
+
+// haltProcessRow is the halt of the interpreter at a row of a process that it does not run, for a reason.
+function haltProcessRow(mutates vm Vm, row String, why ProcessReason) returns Halt
+	return unmodelled(vm, what: "{row} {why.text()}: mark the program native-only")
+end 'haltProcessRow'
+
+// entryOsProcessOpen opens the machine's one process and gives the word of its descriptor: the process of any other id is
+// outside the machine and ends the run, and a start that is asked for and is not the process's is no such process.
+function entryOsProcessOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let pid = argNum(vm, f: f, x: x, i: 0)
+	let start = argNum(vm, f: f, x: x, i: 1)
+	let check = argNum(vm, f: f, x: x, i: 2)
+	if pid != interpretedProcessId 'other'
+		throw unmodelled(vm, what: "rt.os.processOpen opens the process {pid}, which is outside the machine the interpreter models, whose one process is the program's own, {interpretedProcessId}: mark the program native-only")
+	end 'other'
+	if check != 0 and start != processStart() 'other'
+		giveNum(vm, x: x, n: processNotFoundWord)
+		return
+	end 'other'
+	let word = vm.descriptors.open(DescriptorKind.process, row: ir.bitsOfWord(pid))
+	giveCount(vm, x: x, n: word)
+end 'entryOsProcessOpen'
+
+// entryOsProcessClose retires an open process's descriptor; a word that names none is left as it is.
+function entryOsProcessClose(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let word = countArg(vm, f: f, x: x, i: 0)
+	if vm.descriptors.find(word, kind: DescriptorKind.process).isSome() then vm.descriptors.retire(word)
+end 'entryOsProcessClose'
+
+// openProcess is the row of the process that argument 0 of the call names, or none, in which case the call is answered with
+// absent, the word its row gives for a process that is not open.
+function openProcess(mutates vm Vm, f ir.IrFunction, x ir.Instr, absent ir.Word) returns Option with Count
+	let found = vm.descriptors.find(countArg(vm, f: f, x: x, i: 0), kind: DescriptorKind.process)
+	if not found.isSome() then giveNum(vm, x: x, n: absent)
+	return found
+end 'openProcess'
+
+function entryOsProcessIdentityPid(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = openProcess(vm, f: f, x: x, absent: processNotFoundWord)
+	if found.isSome() then giveCount(vm, x: x, n: found.unwrap())
+end 'entryOsProcessIdentityPid'
+
+function entryOsProcessIdentityStart(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	if openProcess(vm, f: f, x: x, absent: processNotFoundWord).isSome() then giveNum(vm, x: x, n: processStart())
+end 'entryOsProcessIdentityStart'
+
+// entryOsProcessSignalOpen sends the machine's process a signal by its host number, which is the program interrupting itself.
+function entryOsProcessSignalOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if not openProcess(vm, f: f, x: x, absent: signalNotFound).isSome() then return
+	let number = countArg(vm, f: f, x: x, i: 1)
+	var answer = signalDelivered
+	if vm.fileSystem.windowsMachine() 'windows'
+		answer = try killedSelf(vm, number: number)
+	end 'windows' else 'posix'
+		answer = try signalledSelf(vm, number: number)
+	end 'posix'
+	giveNum(vm, x: x, n: answer)
+end 'entryOsProcessSignalOpen'
+
+// killedSelf is Windows' signal to a process: the kill, which ends the machine's process at once with windowsKillExitCode, and no
+// other number, which the host has no signal for.
+function killedSelf(mutates vm Vm, number Count) returns ir.Word throws Halt
+	if number != windowsKillSignal then return signalUnsupported
+	throw exitWith(vm, code: windowsKillExitCode)
+end 'killedSelf'
+
+// signalledSelf is a POSIX signal to the machine's process: 0 tests that the process exists, a number that is no signal of the
+// system fails the call, a signal that a watch takes is given to the hub (it is delivered at a turn of the scheduler, as the
+// handler's word is taken by the hub's thread), and any other has its default action.
+function signalledSelf(mutates vm Vm, number Count) returns ir.Word throws Halt
+	if number == 0 then return signalDelivered
+	let found = target.signalNumbered(number, linuxSystem: vm.fileSystem.linuxMachine())
+	if not found.isSome() then return signalFailed
+	let signal = found.unwrap()
+	if vm.watches.watching(number) 'watched'
+		vm.watches.send(number)
+		return signalDelivered
+	end 'watched'
+	match signal.defaultAction() 'action'
+		ignored then return signalDelivered
+		ends then throw endedBySignal(vm, signal: number)
+		stops then throw haltSignal(vm, signal: signal, why: "stops the process, which nothing in the machine resumes")
+		runtimes then throw haltSignal(vm, signal: signal, why: "is the runtime's own to handle, which the interpreter does not")
+	end 'action'
+	panic("interp: a default action of a signal that no arm handles")
+end 'signalledSelf'
+
+// haltSignal is the halt of the interpreter at a signal that the process sends itself and has no watch of, whose default action
+// the interpreter does not run.
+function haltSignal(mutates vm Vm, signal target.SystemSignal, why String) returns Halt
+	return unmodelled(vm, what: "rt.os.processSignalOpen sends the process {signal.name}, which {why}: mark the program native-only")
+end 'haltSignal'

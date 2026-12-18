@@ -1,0 +1,302 @@
+// The machine's process and the signals a program sends it (processes.maxon), and the watches that take them (interrupts.maxon),
+// as programs built as IR. The signals are the host's numbers of a Linux machine.
+
+let quit = 3 as ir.Word
+
+let userOne = 10 as ir.Word
+
+let userTwo = 12 as ir.Word
+
+let windowChange = 28 as ir.Word
+
+let userOneBit = 1024 as ir.Word
+
+let userTwoBit = 4096 as ir.Word
+
+let bothUsers = 5120 as ir.Word
+
+let machineProcess = 1000 as ir.Word
+
+// The answers of a signal that failed, of a process that is not found and of a number the host has no signal for, as writeNumber
+// writes a word: unsigned.
+let notAnswered = 18446744073709551613 as Count
+
+let noProcess = 18446744073709551615 as Count
+
+let unsupportedAnswer = 18446744073709551612 as Count
+
+// openSelf opens the machine's own process and gives its handle word.
+function openSelf(mutates b Fn) returns ir.Reg
+	let pid = b.konst(machineProcess)
+	let none = b.konst(0)
+	return b.runtime(ir.Rt.rtOsProcessOpen, kind: ir.IrKind.kindScalar, args: regs3(pid, b: none, c: none))
+end 'openSelf'
+
+// sendsSelf sends the signal to the process of the handle and writes its answer and a space.
+function sendsSelf(mutates b Fn, handle ir.Reg, number ir.Word)
+	let n = b.konst(number)
+	let answer = b.runtime(ir.Rt.rtOsProcessSignalOpen, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: n))
+	b.writeAnswer(answer)
+end 'sendsSelf'
+
+// watchOf makes a watch of the set of signals (bit n for the number n), armed with the posted record or none, and gives its word.
+function watchOf(mutates b Fn, mask ir.Word, record ir.Reg) returns ir.Reg
+	let signals = b.konst(mask)
+	return b.runtime(ir.Rt.rtOsInterruptWatch, kind: ir.IrKind.kindScalar, args: ir.regs2(signals, b: record))
+end 'watchOf'
+
+// waitsNext calls next on the watch, for the milliseconds (0 for none), and writes its answer and a space.
+function waitsNext(mutates b Fn, watch ir.Reg, ms ir.Word)
+	let wait = b.konst(ms)
+	let answer = b.runtime(ir.Rt.rtOsInterruptNext, kind: ir.IrKind.kindScalar, args: ir.regs2(watch, b: wait))
+	b.writeAnswer(answer)
+end 'waitsNext'
+
+// takesAll calls take on the watch and writes the set it gives and a space.
+function takesAll(mutates b Fn, watch ir.Reg)
+	let set = b.runtime(ir.Rt.rtOsInterruptTake, kind: ir.IrKind.kindScalar, args: ir.regs1(watch))
+	b.writeAnswer(set)
+end 'takesAll'
+
+function cancelsWatch(mutates b Fn, watch ir.Reg)
+	_ = b.runtime(ir.Rt.rtOsInterruptCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(watch))
+end 'cancelsWatch'
+
+function rearmsWatch(mutates b Fn, watch ir.Reg, record ir.Reg)
+	_ = b.runtime(ir.Rt.rtOsInterruptRearm, kind: ir.IrKind.kindScalar, args: ir.regs2(watch, b: record))
+end 'rearmsWatch'
+
+// SignalStep is one thing a program does with the machine's process and a watch: it sends a signal, writes a text, calls next for
+// the milliseconds (0 for none), or takes the signals pending.
+union SignalStep
+	send(number ir.Word)
+	say(text String)
+	next(ms ir.Word)
+	take
+end 'SignalStep'
+
+typealias SignalSteps = Array with SignalStep
+
+// perform does the steps on the process of the handle and the watch, which a step that sends or writes does not read.
+function perform(mutates b Fn, handle ir.Reg, watch ir.Reg, steps SignalSteps)
+	for step in steps 'steps'
+		match step 'step'
+			send(number) then sendsSelf(b, handle: handle, number: number)
+			say(text) then b.write(text)
+			next(ms) then waitsNext(b, watch: watch, ms: ms)
+			take then takesAll(b, watch: watch)
+		end 'step'
+	end 'steps'
+end 'perform'
+
+// senderMain is a main that opens the machine's process and does the steps, with no watch.
+function senderMain(mutates p ast.Project, steps SignalSteps) returns ir.IrFunction
+	var b = Fn.main(p)
+	let handle = openSelf(b)
+	perform(b, handle: handle, watch: ir.noReg, steps: steps)
+	return b.idle()
+end 'senderMain'
+
+// watchedMain is a main that opens the machine's process, makes a watch of the set of signals with no record, does the steps and
+// cancels the watch.
+function watchedMain(mutates p ast.Project, mask ir.Word, steps SignalSteps) returns ir.IrFunction
+	var b = Fn.main(p)
+	let none = b.konst(0)
+	let handle = openSelf(b)
+	let watch = watchOf(b, mask: mask, record: none)
+	perform(b, handle: handle, watch: watch, steps: steps)
+	cancelsWatch(b, watch: watch)
+	return b.idle()
+end 'watchedMain'
+
+function linuxMachine() returns ast.Target
+	return ast.Target.linuxX64()
+end 'linuxMachine'
+
+// signalOf is the number of the signal whose default action ended the run.
+function signalOf(out Outcome) returns Count
+	return match out.signalled 'signalled'
+		some(number) gives number
+		none gives panic("the run was not ended by a signal: exit {out.exitCode}, stderr {out.stderr}")
+	end 'signalled'
+end 'signalOf'
+
+function runLinux(p ast.Project, main ir.IrFunction, seed Count) returns Outcome
+	let out = runSeed(p, main: main, seed: seedOfTest(seed))
+	if out.violations.count() != 0 then panic("seed {seed}: {out.violations.get(0)}")
+	return out
+end 'runLinux'
+
+function expectLinux(p ast.Project, main ir.IrFunction, seed Count, wanted String)
+	expectOutput("seed {seed}", out: runLinux(p, main: main, seed: seed), wanted: wanted)
+end 'expectLinux'
+
+// expectWatched runs the steps on a watch of the set of signals under each seed, and expects what they write.
+function expectWatched(mask ir.Word, steps SignalSteps, wanted String)
+	for seed in 0 upto seedsToTry 'seeds'
+		var p = ir.irProject(target: linuxMachine())
+		let main = watchedMain(p, mask: mask, steps: steps)
+		expectLinux(p, main: main, seed: seed, wanted: wanted)
+	end 'seeds'
+end 'expectWatched'
+
+// expectKilled expects a run that wrote the text and was ended by the signal's default action.
+function expectKilled(out Outcome, stdout String, number Count)
+	if out.violations.count() != 0 or out.stdout != stdout or out.unmodelled then panic("{out.violations.count()} violations, stdout {out.stdout}, stderr {out.stderr}")
+	if signalOf(out) != number then panic("the run was not ended by signal {number}: exit {out.exitCode}")
+end 'expectKilled'
+
+// expectHalted expects a run that wrote the text and halted at a row of the runtime that the interpreter does not model, whose
+// report holds the fragment.
+function expectHalted(out Outcome, stdout String, fragment String)
+	if not out.unmodelled or out.stdout != stdout then panic("stdout {out.stdout}, stderr {out.stderr}")
+	if not table.contains(out.stderr, fragment: fragment) then panic("stderr {out.stderr}")
+end 'expectHalted'
+
+// A signal that the program sends itself and a watch takes is given at the hub's step: the send answers 0, the next that was
+// parked gives the signal's number, and the set it was given is empty after.
+test 'a watched signal that the program sends itself is delivered and taken'
+	expectWatched(userOneBit, steps: SignalSteps from [SignalStep.send(userOne), SignalStep.next(0), SignalStep.take], wanted: "0 10 0 ")
+end 'a watched signal that the program sends itself is delivered and taken'
+
+// Two sends of a signal before the hub's step are one pending signal, and a next after it finds nothing and ends at its
+// deadline.
+test 'two sends of a signal before it is taken are one'
+	expectWatched(userOneBit, steps: SignalSteps from [SignalStep.send(userOne), SignalStep.send(userOne), SignalStep.next(0), SignalStep.next(5)], wanted: "0 0 10 0 ")
+end 'two sends of a signal before it is taken are one'
+
+// A next takes the lowest pending signal first, and the one after it the next lowest, whichever was sent first.
+test 'next takes the lowest signal first'
+	expectWatched(bothUsers, steps: SignalSteps from [SignalStep.send(userTwo), SignalStep.send(userOne), SignalStep.next(0), SignalStep.next(0)], wanted: "0 0 10 12 ")
+end 'next takes the lowest signal first'
+
+// A watch's take gives the set of every signal pending, which empties it.
+test 'take gives every pending signal as a set'
+	expectWatched(bothUsers, steps: SignalSteps from [SignalStep.send(userTwo), SignalStep.send(userOne), SignalStep.next(0), SignalStep.take, SignalStep.take], wanted: "0 0 10 4096 0 ")
+end 'take gives every pending signal as a set'
+
+// A next whose deadline passes with no signal gives 0.
+test 'a next ends at its deadline with 0'
+	expectWatched(userOneBit, steps: SignalSteps from [SignalStep.next(20)], wanted: "0 ")
+end 'a next ends at its deadline with 0'
+
+// A next that nothing is able to send a signal to is a deadlock, as it is a hang natively.
+test 'a next with nothing to send it a signal is a deadlock'
+	var p = ir.irProject(target: linuxMachine())
+	let main = watchedMain(p, mask: userOneBit, steps: SignalSteps from [SignalStep.next(0)])
+	expectDeadlock("next", out: runMain(p, main: main))
+end 'a next with nothing to send it a signal is a deadlock'
+
+// A watch is armed with a posted record, which a signal queues once; a rearm arms the watch with another, and the record it
+// replaces, queued already and not started, is dropped: each runs once, the first dropped and the second run. A message that
+// sleeps holds the service, so the records start after main has done with the watch.
+test 'a signal queues the record its watch is armed with, and a rearm drops the one it replaces'
+	var p = ir.irProject(target: linuxMachine())
+	let body = told(p)
+	let busy = busyMessage(p)
+	for seed in 0 upto seedsToTry 'seeds'
+		var b = Fn.main(p)
+		let svc = busyService(b, busy: busy)
+		let handle = openSelf(b)
+		let first = postedBox(b, body: body, handle: svc)
+		let watch = watchOf(b, mask: userOneBit, record: first)
+		sendsSelf(b, handle: handle, number: userOne)
+		waitsNext(b, watch: watch, ms: 0)
+		let second = postedBox(b, body: body, handle: svc)
+		rearmsWatch(b, watch: watch, record: second)
+		sendsSelf(b, handle: handle, number: userOne)
+		waitsNext(b, watch: watch, ms: 0)
+		shutDown(p, b: b, handle: svc)
+		cancelsWatch(b, watch: watch)
+		expectLinux(p, main: b.idle(), seed: seed, wanted: "0 10 0 10 busy;told 1;told 0;")
+	end 'seeds'
+end 'a signal queues the record its watch is armed with, and a rearm drops the one it replaces'
+
+// A cancel drops the record its watch was armed with, and a watch of the same signal that is not cancelled still takes it; a
+// cancel also drops a record that is queued and has not started. A rearm of a watch with a signal pending queues the new record
+// at once, which runs.
+test 'a cancel drops the armed or queued record, and a rearm with a signal pending posts at once'
+	var p = ir.irProject(target: linuxMachine())
+	let body = told(p)
+	let busy = busyMessage(p)
+	for seed in 0 upto seedsToTry 'seeds'
+		var b = Fn.main(p)
+		let none = b.konst(0)
+		let svc = busyService(b, busy: busy)
+		let handle = openSelf(b)
+		let kept = watchOf(b, mask: userOneBit, record: none)
+		let armed = postedBox(b, body: body, handle: svc)
+		let doomed = watchOf(b, mask: userOneBit, record: armed)
+		cancelsWatch(b, watch: doomed)
+		sendsSelf(b, handle: handle, number: userOne)
+		waitsNext(b, watch: kept, ms: 0)
+		let late = postedBox(b, body: body, handle: svc)
+		let pending = watchOf(b, mask: userTwoBit, record: none)
+		let taker = watchOf(b, mask: userTwoBit, record: none)
+		sendsSelf(b, handle: handle, number: userTwo)
+		waitsNext(b, watch: taker, ms: 0)
+		rearmsWatch(b, watch: pending, record: late)
+		shutDown(p, b: b, handle: svc)
+		cancelsWatch(b, watch: pending)
+		cancelsWatch(b, watch: taker)
+		cancelsWatch(b, watch: kept)
+		expectLinux(p, main: b.idle(), seed: seed, wanted: "0 10 0 12 busy;told 1;told 0;")
+	end 'seeds'
+end 'a cancel drops the armed or queued record, and a rearm with a signal pending posts at once'
+
+// A signal that no watch takes has its default action: this one ends the program, as the system ends a process, and the run's
+// status is the signal's number, which the runner reads as the child that a signal ended.
+test 'a signal that no watch takes ends the run with its number'
+	var p = ir.irProject(target: linuxMachine())
+	let main = senderMain(p, steps: SignalSteps from [SignalStep.send(userOne), SignalStep.say("after")])
+	expectKilled(runMain(p, main: main), stdout: "", number: userOne as Count)
+end 'a signal that no watch takes ends the run with its number'
+
+// A signal that the system ignores unless it is watched is dropped, and the program goes on; the kill, which nothing catches,
+// ends it.
+test 'an ignored signal is dropped and the kill ends the run'
+	var p = ir.irProject(target: linuxMachine())
+	let main = senderMain(p, steps: SignalSteps from [SignalStep.send(windowChange), SignalStep.send(0), SignalStep.say("on "), SignalStep.send(9), SignalStep.say("after")])
+	expectKilled(runMain(p, main: main), stdout: "0 0 on ", number: 9)
+end 'an ignored signal is dropped and the kill ends the run'
+
+// A signal whose default action is the runtime's own to run, and a signal number the system has none of, are not modelled: the
+// first ends the run at its row, naming the signal; the second fails the call.
+test 'a signal with an action of the runtime halts at its row, and a number with no signal fails'
+	var p = ir.irProject(target: linuxMachine())
+	let main = senderMain(p, steps: SignalSteps from [SignalStep.send(99), SignalStep.send(quit)])
+	expectHalted(runMain(p, main: main), stdout: "{notAnswered} ", fragment: "rt.os.processSignalOpen sends the process SIGQUIT")
+end 'a signal with an action of the runtime halts at its row, and a number with no signal fails'
+
+// The machine has one process, which any other id is outside of: an open of it ends the run at its row naming the id, and one
+// of the process's own that checks a start that is not its own finds none.
+test 'an open of another process halts, and one with a wrong start finds none'
+	var p = ir.irProject(target: linuxMachine())
+	var b = Fn.main(p)
+	let pid = b.konst(machineProcess)
+	let wrong = b.konst(7)
+	let check = b.konst(1)
+	let missing = b.runtime(ir.Rt.rtOsProcessOpen, kind: ir.IrKind.kindScalar, args: regs3(pid, b: wrong, c: check))
+	b.writeAnswer(missing)
+	let handle = openSelf(b)
+	let found = b.runtime(ir.Rt.rtOsProcessIdentityPid, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+	b.writeAnswer(found)
+	_ = b.runtime(ir.Rt.rtOsProcessClose, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+	sendsSelf(b, handle: handle, number: 0)
+	let other = b.konst(4242)
+	let none = b.konst(0)
+	_ = b.runtime(ir.Rt.rtOsProcessOpen, kind: ir.IrKind.kindScalar, args: regs3(other, b: none, c: none))
+	expectHalted(runMain(p, main: b.idle()), stdout: "{noProcess} 1000 {noProcess} ", fragment: "opens the process 4242")
+end 'an open of another process halts, and one with a wrong start finds none'
+
+function windowsMachine() returns ast.Target
+	return ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)
+end 'windowsMachine'
+
+// On Windows the kill is the one signal there is: it ends the process with exit code 1, and any other number answers -4.
+test 'on Windows the kill ends the run with 1 and another number is unsupported'
+	var p = ir.irProject(target: windowsMachine())
+	let main = senderMain(p, steps: SignalSteps from [SignalStep.send(userOne), SignalStep.send(9), SignalStep.say("after")])
+	let out = runMain(p, main: main)
+	if out.violations.count() != 0 or out.stdout != "{unsupportedAnswer} " or out.exitCode != 1 then panic("exit {out.exitCode}, stdout {out.stdout}, stderr {out.stderr}")
+end 'on Windows the kill ends the run with 1 and another number is unsupported'

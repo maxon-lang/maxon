@@ -44,6 +44,10 @@ let fatalUnmodelled = 4 as Count
 // which leaves its code in exitCode.
 let fatalDeadlock = 5 as Count
 
+// fatalSignalled is a run that a signal's default action ended, as the system ends a process: no exit code of the program's, and
+// the signal's number in exitCode, which the runner reads as the status of a child that a signal ended.
+let fatalSignalled = 6 as Count
+
 // noFailure is what failTo holds when the last instruction did not fail.
 let noFailure = -1 as ir.Word
 
@@ -407,10 +411,11 @@ type Thread
 	var begun as bool
 	var finished as bool
 	var ticked as bool
-	// parked is whether the thread waits for something another thread or a timer does; woke is whether the wait of a sleep
+	// parked is whether the thread waits for something another thread or a timer does, and parkedOn what for while it does; woke is whether the wait of a sleep
 	// ended, and yielding whether a yield handed the strand on, so that the entry that waited, run again, goes on. awaits is
 	// whether it is parked in an await or an awaitAny that its cancel ends, for the entry, run again, to cancel what it waits on.
 	var parked as bool
+	var parkedOn as ParkKind
 	var woke as bool
 	var yielding as bool
 	var awaits as bool
@@ -449,7 +454,7 @@ type Thread
 	var hold as Count
 
 	static function new(name Count, behaviour Count) returns Thread
-		return Thread{name: name, behaviour: behaviour, promise: 0, strand: 0, done: false, begun: false, finished: false, ticked: false, parked: false, woke: false, yielding: false, awaits: false, pins: 0, svc: 0, sendTo: 0, wakeAt: noTimer, stackTop: 0, retN: 0, retR: 0, errN: 0, errR: 0, startN: ir.WordList.create(0), startR: ir.WordList.create(0), moved: 0, regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), dropWaits: project.CountList.create(0), job: 0, joining: 0, hold: 0}
+		return Thread{name: name, behaviour: behaviour, promise: 0, strand: 0, done: false, begun: false, finished: false, ticked: false, parked: false, parkedOn: ParkKind.promise, woke: false, yielding: false, awaits: false, pins: 0, svc: 0, sendTo: 0, wakeAt: noTimer, stackTop: 0, retN: 0, retR: 0, errN: 0, errR: 0, startN: ir.WordList.create(0), startR: ir.WordList.create(0), moved: 0, regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), dropWaits: project.CountList.create(0), job: 0, joining: 0, hold: 0}
 	end 'new'
 
 	function startNAt(at Count) returns borrowed ir.Word
@@ -856,6 +861,12 @@ type Vm
 	// (environment.maxon).
 	var descriptors as Descriptors
 	var environment as MachineEnvironment
+	// priority is the raw level of the machine's one process (os.maxon): a nice value, or a Windows priority class.
+	var priority as ir.Word
+	// heldWaiters are the threads parked on a lock that another thread holds: a file's and a log sink's (strands.maxon).
+	var heldWaiters as HeldWaiters
+	// watches are the program's watches of interrupts and the signals that it sent itself that the hub has not given (interrupts.maxon).
+	var watches as InterruptWatches
 	// transfers draws the counts of the transfers whose contract allows a partial one, and listings the order of a listing, each
 	// from a stream of its own (words.maxon). choices counts the draws that had more than one answer to give, which is whether
 	// the seed mattered to a run that scheduled no behaviour.
@@ -866,7 +877,8 @@ type Vm
 	static function new(consumes prog Program, limit Count, consumes argv ast.StringList, seed ir.Word, consumes stdin ByteArray, system ast.TargetSystem) returns Vm
 		let files = MachineFiles.starting(system)
 		let environment = MachineEnvironment.starting(files.windowsMachine(), temporaryDirectory: files.temporaryText)
-		var vm = Vm{h: Heap.new(), prog: prog, fr: Frames.new(), calls: 0, slotBlocks: CountLists.create(0), regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), top: 0, curFn: 0, curBlock: 0, curPc: 0, curIdx: 0, paramBase: 0, regBase: 0, slotBase: 0, stackTop: 0, post: false, failTo: noFailure, switched: false, yielded: false, ticked: false, argN: ir.WordList.create(0), argR: ir.WordList.create(0), stdout: ByteArray.create(0), stderr: ByteArray.create(0), stdin: stdin, stdinRead: 0, violations: Violations.create(0), exitCode: 0, fatal: fatalNone, steps: 0, limit: limit, argv: argv, frees: project.CountList.create(0), endingFn: project.CountList.create(0), endingN: ir.WordList.create(0), endingR: ir.WordList.create(0), rng: Rng.new(seed), cur: 0, threads: Threads.create(0), live: LiveThreads.new(), turns: 0, visits: 0, queueMoves: 0, behaviours: Behaviours.new(), pending: 0, queuings: 0, fronts: project.CountList.create(0), scheduled: 0, concurrent: false, tracking: false, mainExit: 0, setExit: false, setExitValue: 0, clockNanos: 0, idleNanos: 0, strands: Strands.new(), promises: Promises.new(), parallels: ParallelJobs.new(), sleepers: project.CountList.create(0), quiescer: 0, quiesced: 0, quiesceAnswer: 0, posted: PostedRecords.new(), timers: Timers.new(), postedWatches: PostedWatches.new(), services: project.CountList.create(0), endedService: 0, dropWaits: project.CountList.create(0), burst: 0, turnLimit: turnLimitOf(seed), hash: HashState.new(seed), seed: seed, deliveries: Deliveries.new(), oracleFailures: OracleFailures.create(0), heldWaits: project.CountList.create(0), heldBodies: HeldBodies.new(), hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), views: CountLists.create(0), viewArrays: project.CountList.create(0), files: OpenFiles.new(), logSinks: LogSinks.new(), race: Race.new(), pages: PageRegions.new(), nativeBoxes: table.IntMap.new(), loopback: Loopback.new(), fileSystem: files, descriptors: Descriptors.new(), environment: environment, transfers: Rng.stream(seed, lo: transferStream), listings: Rng.stream(seed, lo: listingStream), choices: 0}
+		let priority = startingPriority(files.windowsMachine())
+		var vm = Vm{h: Heap.new(), prog: prog, fr: Frames.new(), calls: 0, slotBlocks: CountLists.create(0), regN: ir.WordList.create(0), regR: ir.WordList.create(0), regLent: BoolList.create(0), frames: project.CountList.create(0), windows: Windows.create(0), top: 0, curFn: 0, curBlock: 0, curPc: 0, curIdx: 0, paramBase: 0, regBase: 0, slotBase: 0, stackTop: 0, post: false, failTo: noFailure, switched: false, yielded: false, ticked: false, argN: ir.WordList.create(0), argR: ir.WordList.create(0), stdout: ByteArray.create(0), stderr: ByteArray.create(0), stdin: stdin, stdinRead: 0, violations: Violations.create(0), exitCode: 0, fatal: fatalNone, steps: 0, limit: limit, argv: argv, frees: project.CountList.create(0), endingFn: project.CountList.create(0), endingN: ir.WordList.create(0), endingR: ir.WordList.create(0), rng: Rng.new(seed), cur: 0, threads: Threads.create(0), live: LiveThreads.new(), turns: 0, visits: 0, queueMoves: 0, behaviours: Behaviours.new(), pending: 0, queuings: 0, fronts: project.CountList.create(0), scheduled: 0, concurrent: false, tracking: false, mainExit: 0, setExit: false, setExitValue: 0, clockNanos: 0, idleNanos: 0, strands: Strands.new(), promises: Promises.new(), parallels: ParallelJobs.new(), sleepers: project.CountList.create(0), quiescer: 0, quiesced: 0, quiesceAnswer: 0, posted: PostedRecords.new(), timers: Timers.new(), postedWatches: PostedWatches.new(), services: project.CountList.create(0), endedService: 0, dropWaits: project.CountList.create(0), burst: 0, turnLimit: turnLimitOf(seed), hash: HashState.new(seed), seed: seed, deliveries: Deliveries.new(), oracleFailures: OracleFailures.create(0), heldWaits: project.CountList.create(0), heldBodies: HeldBodies.new(), hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), views: CountLists.create(0), viewArrays: project.CountList.create(0), files: OpenFiles.new(), logSinks: LogSinks.new(), race: Race.new(), pages: PageRegions.new(), nativeBoxes: table.IntMap.new(), loopback: Loopback.new(), fileSystem: files, descriptors: Descriptors.new(), environment: environment, priority: priority, heldWaiters: HeldWaiters.create(0), watches: InterruptWatches.new(seed), transfers: Rng.stream(seed, lo: transferStream), listings: Rng.stream(seed, lo: listingStream), choices: 0}
 		// Thread 0 is no thread.
 		vm.threads.push(Thread.new(0, behaviour: 0))
 		return vm

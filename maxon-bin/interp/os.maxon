@@ -959,13 +959,82 @@ function entrySchedCounter(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveNum(vm, x: x, n: 0)
 end 'entrySchedCounter'
 
-// The interpreter runs inside the process that interprets it, whose priority a program it runs is not to change or to read as
-// its own: a program that asks is marked native-only.
-function entryOsPriority(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw unmodelled(vm, what: "the interpreter does not read the compiler's priority as the program's: mark the program native-only")
+// The machine's priority is one raw level, as the host's runtime takes and gives it: a nice value on a POSIX machine and a
+// priority class on Windows. The program is the machine's only process and it runs with no privilege, so the rules are the ones
+// an unprivileged process meets.
+let posixStartingNice = 0 as ir.Word
+
+let posixLowestNice = -20 as ir.Word
+
+let linuxHighestNice = 19 as ir.Word
+
+let macosHighestNice = 20 as ir.Word
+
+let windowsIdleClass = 0x40 as ir.Word
+
+let windowsBelowNormalClass = 0x4000 as ir.Word
+
+let windowsNormalClass = 0x20 as ir.Word
+
+let windowsAboveNormalClass = 0x8000 as ir.Word
+
+let windowsHighClass = 0x80 as ir.Word
+
+let windowsRealtimeClass = 0x100 as ir.Word
+
+// windowsDwordMask keeps the 32 bits that SetPriorityClass reads of its argument.
+let windowsDwordMask = 0xFFFFFFFF as Count
+
+// The answers of rt.os.setPriority that the interpreter gives: done, refused for want of privilege, and refused otherwise.
+let prioritySet = 0 as ir.Word
+
+let priorityNotPermitted = 1 as ir.Word
+
+let priorityRefused = 2 as ir.Word
+
+// startingPriority is the level a machine of the system starts at: nice 0, or the normal class.
+function startingPriority(windows bool) returns ir.Word
+	if windows then return windowsNormalClass
+	return posixStartingNice
+end 'startingPriority'
+
+function entryOsPriority(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: vm.priority)
 end 'entryOsPriority'
 
-// haltPriorityRow is the halt of the interpreter at a row that would change the priority of the process that runs it.
-function haltPriorityRow(mutates vm Vm, row String) returns Halt
-	return unmodelled(vm, what: "{row} would change the compiler's priority, which the interpreter does not: mark the program native-only")
-end 'haltPriorityRow'
+function entryOsSetPriority(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let asked = argNum(vm, f: f, x: x, i: 0)
+	let answer = match vm.fileSystem.system 'system'
+		windows gives setWindowsClass(vm, asked: asked)
+		linux gives setNice(vm, asked: asked, highest: linuxHighestNice)
+		macos gives setNice(vm, asked: asked, highest: macosHighestNice)
+	end 'system'
+	giveNum(vm, x: x, n: answer)
+end 'entryOsSetPriority'
+
+// setNice clamps the nice value to the range the host's setpriority takes before it compares, and refuses a level below the
+// process's own, as an unprivileged process is refused it; the refusal changes nothing.
+function setNice(mutates vm Vm, asked ir.Word, highest ir.Word) returns ir.Word
+	var nice = asked
+	if nice < posixLowestNice then nice = posixLowestNice
+	if nice > highest then nice = highest
+	if nice < vm.priority then return priorityNotPermitted
+	vm.priority = nice
+	return prioritySet
+end 'setNice'
+
+// setWindowsClass takes any of the classes SetPriorityClass takes, reading the 32 bits of its argument, and refuses every other
+// value. Realtime is given to a process with the privilege for it alone; the process of the machine has none, so Windows
+// gives it the high class.
+function setWindowsClass(mutates vm Vm, asked ir.Word) returns ir.Word
+	let given = (ir.bitsOfWord(asked) and windowsDwordMask) as ir.Word
+	if given == windowsRealtimeClass 'realtime'
+		vm.priority = windowsHighClass
+		return prioritySet
+	end 'realtime'
+	if given == windowsIdleClass or given == windowsBelowNormalClass or given == windowsNormalClass or given == windowsAboveNormalClass or given == windowsHighClass 'class'
+		vm.priority = given
+		return prioritySet
+	end 'class'
+	return priorityRefused
+end 'setWindowsClass'

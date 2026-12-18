@@ -159,7 +159,7 @@ type WaitChain
 	// waitText is what parked thread t waits on, with the threads that hold what it waits for put in next.
 	function waitText(vm Vm, t Count, mutates next project.CountList) returns String
 		let rows = waitedRows(vm, t: t)
-		if rows.count() == 0 then return parkText(vm, t: t)
+		if rows.count() == 0 then return self.parkText(vm, t: t, next: next)
 		var targets = ""
 		for row in rows 'rows'
 			let target = self.rowText(vm, row: row, next: next)
@@ -172,6 +172,31 @@ type WaitChain
 			joins gives "joins {targets}"
 		end 'verb'
 	end 'waitText'
+
+	// parkText is what thread t, parked on no promise that has a waiter, waits for by the kind of its park: the holder of a log
+	// sink it waits for is put in next.
+	function parkText(vm Vm, t Count, mutates next project.CountList) returns String
+		return match vm.threadAt(t).parkedOn 'kind'
+			promise gives "waits for a promise that no thread waits on"
+			sleep gives "sleeps"
+			quiesce gives "waits in quiesce for every other green thread to idle"
+			send gives "is slowed at a send"
+			socket gives "waits for a socket to be ready"
+			fileLock gives "waits for a lock of a file that another handle holds"
+			watch gives "waits for a signal on an interrupt watch"
+			logSink gives self.logSinkText(vm, t: t, next: next)
+		end 'kind'
+	end 'parkText'
+
+	// logSinkText is what thread t waits for in a log sink's lock, which the thread that holds the sink writes to.
+	function logSinkText(vm Vm, t Count, mutates next project.CountList) returns String
+		var holder = 0 as Count
+		for waiter in vm.heldWaiters 'waiters'
+			if waiter.thread == t and waiter.kind == ParkKind.logSink then holder = vm.logSinks.holderAt(waiter.key)
+		end 'waiters'
+		if holder == 0 then panic("interp: {describeThread(vm, t: t)} waits for a log sink that no thread holds")
+		return "waits for the log sink that thread #{holder} writes{self.reached(holder, next: next)}"
+	end 'logSinkText'
 
 	// rowText names the promise at row, a parked thread waits for, and puts the thread that holds it in next.
 	function rowText(vm Vm, row Count, mutates next project.CountList) returns String
@@ -231,15 +256,6 @@ end 'waitVerbOf'
 function dropsFirst(drops project.CountList, row Count) returns bool
 	return drops.count() > 0 and drops.get(0) == row
 end 'dropsFirst'
-
-// parkText is what a thread parked on no promise waits for: a timer, the turn of a send that backpressure slows, or the quiet
-// that quiesce waits for, the only parks that take no promise.
-function parkText(vm Vm, t Count) returns String
-	if vm.threadAt(t).wakeAt != noTimer then return "sleeps"
-	if vm.quiescer == t then return "waits in quiesce for every other green thread to idle"
-	if parkedAtSend(vm, t: t) then return "is slowed at a send"
-	panic("interp: {describeThread(vm, t: t)} is parked on nothing a park makes")
-end 'parkText'
 
 // replyBehaviour is the message whose behaviour holds the cell of the reply at row, which it captured; none carries the
 // reply of a send whose behaviour was never queued.
