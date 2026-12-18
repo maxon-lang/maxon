@@ -1038,6 +1038,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-18 | 2e718bf6 | fuzz --waits: generated chains of doors from held bodies, each judged by its truth against E3221 and the held wait oracle | 281927 | 4200 | 4381 | 4469 | 12782500 | 1156.3 | 1205.4 | desky x64-windows | C2 +4.5% | 2488 | 85356 | 2.8 | 2.6 | 1.2 |
 | 2026-12-18 | e2f88a69 | Wait facts are published callee first with exact shortcuts, so their cost follows the program and not the order of its declarations | 282309 | 4400 | 4453 | 4271 | 12788580 | 1155.0 | 1203.7 | desky x64-windows |  | 2355 | 85356 | 2.7 | 7.3 | 1.4 |
 | 2026-12-18 | ee0d79b0 | The interpreter runs priority, interrupts a program sends itself and a log writer that parks (#753 T4) | 283010 | 3125 | 3047 | 2971 | 12568236 | 1168.2 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1562 | 85299 | 1.4 | 1.9 | 1.6 |
+| 2026-12-18 | bd992956 | The cross-built lanes run as three parts of the targets table, and the output-held run starts its six children at once | 283010 | 4642 | 4577 | 4585 | 12807140 | 1159.9 | 1210.6 | desky x64-windows | C2 +6.4% | 2810 | 85356 | 1.4 | 9.5 | 1.4 |
 
 ## Growth with the size of a program
 
@@ -1233,6 +1234,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-18 | 2e718bf6 | desky x64-windows | 6 | 66546030 | 10428.4 | 8453 | 1128.1 | 1.999 | 2.19 | 1.85 | — | 169017595 | 2.015 |
 | 2026-12-18 | e2f88a69 | desky x64-windows | 6 | 65795710 | 10410.7 | 9125 | 1119.3 | 1.999 | 2.56 | 2.00 | — | 168622858 | 2.015 |
 | 2026-12-18 | ee0d79b0 | joyces-macbook-pro.local arm64-macos | 6 | 65439965 | 10411.3 | 5400 | 1134.6 | 1.999 | 2.15 | 1.89 | — | 168613533 | 2.015 |
+| 2026-12-18 | bd992956 | desky x64-windows | 6 | 65781396 | 10407.5 | 9578 | 1122.5 | 1.999 | 1.77 | 1.78 | — | 168615278 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
