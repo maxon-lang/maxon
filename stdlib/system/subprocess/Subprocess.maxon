@@ -522,7 +522,8 @@ end 'TreeEndCause'
 /// What the end of a run's tree at its child's exit did (`Configuration.endsTreeAtExit`, `StreamingSubprocess.spawnTraceable`'s
 /// `endsTreeAtExit`): `notAsked` where the run did not ask for it, or where the run's deadline or its `RunEnd` ended the tree first;
 /// `ended` with every process of the tree that was still running when the child exited, each ended; or `notEnded` with those it
-/// ended and why it could not end every one (the host could not list the tree, or one still ran five seconds after its kill).
+/// ended and why it could not end every one (the host could not list the tree, its five seconds passed before it was done, or one
+/// still ran five seconds after its kill).
 /// @category System
 public union ExitTreeEnd
 	notAsked
@@ -536,7 +537,7 @@ function exitEndFlag(endsTreeAtExit bool) returns SpawnFlagsValue
 end 'exitEndFlag'
 
 // The room of the report of an end at a child's exit, and what the runtime answers in place of its length (subprocessLeftRunning): no
-// such end was made, and the two failures of an end of the descendants, read as signed words, where the report holds the id of the
+// such end was made, and the three failures of an end of the descendants, read as signed words, where the report holds the id of the
 // process that ran on and the length of the lines before them.
 let LeftReportBytes = 65536
 
@@ -545,6 +546,8 @@ let LeftNotAskedAnswer = -3
 let LeftUnlistedAnswer = -1
 
 let LeftSurvivedAnswer = -2
+
+let LeftUnfinishedAnswer = -5
 
 let LeftUnendedOffset = 0
 
@@ -558,11 +561,12 @@ function exitTreeEndOf(handle FullRangeInt) returns ExitTreeEnd
 	let needed = __Builtins.subprocessLeftRunning(handle, report.managed, LeftReportBytes)
 	if needed == LeftNotAskedAnswer then return ExitTreeEnd.notAsked
 	if needed >= 0 then return ExitTreeEnd.ended(leftIn(report, from: 0, length: needed))
-	if needed != LeftUnlistedAnswer and needed != LeftSurvivedAnswer then panic("exitTreeEndOf: the runtime answered {needed}, which is no answer of its report")
+	if needed != LeftUnlistedAnswer and needed != LeftUnfinishedAnswer and needed != LeftSurvivedAnswer then panic("exitTreeEndOf: the runtime answered {needed}, which is no answer of its report")
 	let unended = try report.readWord64(LeftUnendedOffset) otherwise panic("exitTreeEndOf: the report's buffer holds the id of the process that ran on")
 	let lines = try report.readWord64(LeftLinesLengthOffset) otherwise panic("exitTreeEndOf: the report's buffer holds the length of its lines")
 	let left = leftIn(report, from: LeftLinesOffset, length: lines as FullRangeInt)
 	if needed == LeftUnlistedAnswer then return ExitTreeEnd.notEnded(left, reason: process.DescendantsEndError.unlisted)
+	if needed == LeftUnfinishedAnswer then return ExitTreeEnd.notEnded(left, reason: process.DescendantsEndError.unfinished)
 	return ExitTreeEnd.notEnded(left, reason: process.DescendantsEndError.survived(unended as Pid))
 end 'exitTreeEndOf'
 

@@ -103,9 +103,9 @@
 		var opened = 0 as Count
 		let record = memberOpen(own, answerAddress: __Raw.addressOf(opened))
 		if record == noMember then panic("an anchor could not open itself")
-		var complete = 0 as Count
+		var verdict = leftEnded
 		var unended = 0 as Count
-		foundRelease(endBelow(record, leavers: false, killRoot: false, leads: false, greenThread: false, deadline: treeEndDeadline(), completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended)))
+		foundRelease(endBelow(record, leavers: false, killRoot: false, leads: false, greenThread: false, deadline: treeEndDeadline(), verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended)))
 		memberRelease(record)
 	end 'groupEnded'
 
@@ -168,6 +168,7 @@
 		if not uniqueIdOf(pid, uniqueAddress: __Raw.addressOf(unique), parentAddress: __Raw.addressOf(parent)) then panic("a run's anchor, a child this process has not reaped, could not be read")
 		__Raw.storeWord(run, offset: runAnchorOffset, value: pid)
 		__Raw.storeWord(run, offset: runAnchorUniqueOffset, value: unique)
+		anchorKept(pid, unique: unique)
 		__Raw.storeWord(startAddress, offset: 0, value: startWriter)
 		return true
 	end 'anchorStarted'
@@ -267,14 +268,24 @@
 
 	// The program's record of its trees (schedTreesOffset), kept for the life of the process (keptOnce): a lock, the list of the ids of
 	// the children that the event queue reaps and has left zombies, each the leader of a group that has a member that has not ended, so
-	// that its zombie holds the group's id until the group has none (heldZombieDeferred). The list word is noHeldZombies while none is
-	// held, heldZombiesSettled once the program's end has settled them (heldZombiesAtExit), and else the list, a box of the heap, which
-	// the leak check counts: every path that empties the word frees it.
+	// that its zombie holds the group's id until the group has none (heldZombieDeferred), and the anchors this process started and
+	// has not reaped (anchorKept), with their count and room. The held zombies' word is noHeldZombies while none is held,
+	// heldZombiesSettled once the program's end has settled them (heldZombiesAtExit), and else the list, a box of the heap, which the
+	// leak check counts: every path that empties the word frees it. The anchors are kept (keep), as the tracking's started children are:
+	// an anchor outlives the program it ends.
 	let treesLockOffset = 0 as Count
 
 	let heldZombiesListOffset = 8 as Count
 
-	let treesRecordBytes = 16 as Count
+	let anchorsListOffset = 16 as Count
+
+	let anchorsCountOffset = 24 as Count
+
+	let anchorsCapacityOffset = 32 as Count
+
+	let treesRecordBytes = 40 as Count
+
+	let noTreesRecord = 0 as Count
 
 	let noHeldZombies = 0 as Count
 
@@ -358,8 +369,47 @@
 
 	// treesRecord is the program's record of its trees, which the first that needs it makes.
 	function treesRecord() returns Count
-		let made = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedTreesOffset)
-		if made != 0 then return made
+		let made = treesMade()
+		if made != noTreesRecord then return made
 		return keptOnce(schedTreesOffset, made: keep(treesRecordBytes), bytes: treesRecordBytes)
 	end 'treesRecord'
+
+	// treesMade is the program's record of its trees where it has made one (treesRecord), and else noTreesRecord: a program that has
+	// no scheduler, or has started no anchor and held no zombie, has none. A reader that finds none makes none, since the making
+	// (schedulerOf) links the scheduler into every program that reaches the reader, an end of a tree among them.
+	function treesMade() returns Count
+		let scheduler = schedulerOfThread()
+		if scheduler == noScheduler then return noTreesRecord
+		return __Raw.loadAcquire(scheduler, offset: schedTreesOffset)
+	end 'treesMade'
+
+	// anchorKept adds an anchor this process started, by its id and unique id, to the program's record of its anchors, which keeps it
+	// until a wait reaps it (anchorReaped). It is the one witness of an anchor once another process has ended it: its arguments, which
+	// mark it (anchorOf), go with its exit, and its zombie holds its run's group while a member lives (heldZombieDeferred).
+	function anchorKept(pid Count, unique Count)
+		let record = treesRecord()
+		lock(record, offset: treesLockOffset)
+		let slot = trackedSlot(record, listOffset: anchorsListOffset, countOffset: anchorsCountOffset, capacityOffset: anchorsCapacityOffset, each: holderEntryBytes)
+		__Raw.storeWord(slot, offset: holderGroupOffset, value: pid)
+		__Raw.storeWord(slot, offset: holderUniqueOffset, value: unique)
+		unlock(record, offset: treesLockOffset)
+	end 'anchorKept'
+
+	// anchorReaped takes a child that a wait reaped off the program's record of its anchors: its id is free from then.
+	function anchorReaped(pid Count)
+		let record = treesMade()
+		if record == noTreesRecord then return
+		lock(record, offset: treesLockOffset)
+		entriesRemove(__Raw.loadWord(record, offset: anchorsListOffset), counted: record, countOffset: anchorsCountOffset, each: holderEntryBytes, value: pid)
+		unlock(record, offset: treesLockOffset)
+	end 'anchorReaped'
+
+	// anchorsHeld is a list of heldGroupsOf with an entry added for the group of each anchor in the program's record of its anchors,
+	// each a run's tree, while the anchor holds it (holderHolds), alive or a zombie: every one where every, and else the one that leads
+	// the group of an id. A program that has made no record (treesMade) has kept no anchor.
+	function anchorsHeld(held Count, every bool, group Count) returns Count
+		let record = treesMade()
+		if record == noTreesRecord then return held
+		return entriesHeld(held, owner: record, lockOffset: treesLockOffset, listOffset: anchorsListOffset, countOffset: anchorsCountOffset, run: true, every: every, group: group)
+	end 'anchorsHeld'
 #endif

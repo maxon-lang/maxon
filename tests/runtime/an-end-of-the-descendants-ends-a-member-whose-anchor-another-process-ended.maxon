@@ -1,0 +1,90 @@
+// An end of the descendants ends and names a member of a run's group whose anchor another process ended while the member lived. The
+// anchor's zombie holds the group's id for as long as the group has a live member (heldZombieDeferred), but has no arguments left to
+// know it by (anchorOf), so the end knows the anchor by the program's record of its anchors (anchorsHeld), which holds it
+// while it is unreaped. This program starts its idle mode attached, kills the run's anchor, and once the anchor reads a
+// zombie, which it stays while the idle child lives, ends its descendants: the idle child is named and ended.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> the anchor is a zombie that holds its group: true
+//> the end was complete: true
+//> the end named the member: true
+//> the member has ended: true
+
+let idleArgument = "idle"
+
+let idleNanos = 60000 * nanosPerMilli
+
+let settleNanos = 1000000 as Count
+
+let settleLooks = 5000 as Count
+
+let reportRoom = 4096 as Count
+
+function main() returns ExitCode
+	let argument = osCommandLineArg(1)
+	let idle = collectionLength(argument) > 0
+	dropBytes(argument)
+	if idle 'idle'
+		greenSleep(idleNanos)
+		return 0
+	end 'idle'
+	let handle = spawnIdle()
+	let child = subprocessGetPid(handle)
+	var anchor = 0 as Count
+	if not groupOf(child, groupAddress: __Raw.addressOf(anchor)) or anchor == child then panic("the idle child is in no group of an anchor")
+	_ = signalProcess(anchor, signal: macosSigkill)
+	print("the anchor is a zombie that holds its group: {awaitState(anchor, state: stateZombie)}\n")
+	let report = bytesNew()
+	bytesFill(report, count: reportRoom, value: 0)
+	let needed = osEndDescendants(report, capacity: reportRoom)
+	print("the end was complete: {descendantsEndComplete(needed)}\n")
+	print("the end named the member: {descendantsEndComplete(needed) and named(report, length: needed, pid: child)}\n")
+	print("the member has ended: {awaitState(child, state: stateZombie) or stateOf(child) == 0}\n")
+	dropBytes(report)
+	subprocessReleaseHandle(handle)
+	return 0
+end 'main'
+
+// awaitState waits until the process of an id reads a state, and says whether it came to.
+function awaitState(pid Count, state Byte) returns bool
+	for _ in 0 upto settleLooks 'looks'
+		if stateOf(pid) == state then return true
+		greenSleep(settleNanos)
+	end 'looks'
+	return false
+end 'awaitState'
+
+// named is whether a line of the report of an end, of a length, begins with the id of a process and a space.
+function named(report Count, length Count, pid Count) returns bool
+	let id = "{pid} "
+	var at = 0 as Count
+	while at < length 'lines'
+		if __Raw.wrappingAdd(at, right: __Raw.stringLength(id)) <= length and bytesToStringSpan(report, at: at, count: __Raw.stringLength(id)) == id then return true
+		while at < length and __Raw.loadByte(collectionData(report), offset: at) != lineFeedByte 'line'
+			at = __Raw.wrappingAdd(at, right: 1)
+		end 'line'
+		at = __Raw.wrappingAdd(at, right: 1)
+	end 'lines'
+	return false
+end 'named'
+
+// spawnIdle starts this program in its idle mode as an attached child, its streams discarded, and gives the run's handle.
+function spawnIdle() returns Count
+	let argv = osExecutablePathBytes()
+	if collectionLength(argv) == 0 then panic("this program's path is unknown")
+	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(nul, offset: 0, value: 0)
+	let tail = "{idleArgument}\0"
+	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
+	let env = bytesNew()
+	let handle = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if handle == noHandle then panic("the idle child did not start")
+	return handle
+end 'spawnIdle'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'

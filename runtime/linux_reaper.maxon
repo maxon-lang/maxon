@@ -152,6 +152,8 @@
 	// What the launcher writes on the error stream where the end of its program's tree was not complete, past its frames.
 	let launchUnlistedMessage = "maxon-launch: the processes of the program's tree could not all be listed, and some may still run\n"
 
+	let launchUnfinishedMessage = "maxon-launch: the end of the program's tree did not finish within its bound, and some processes may still run\n"
+
 	let launchSurvivedPrefix = "maxon-launch: process "
 
 	let launchSurvivedSuffix = " of the program's tree still ran after its end\n"
@@ -840,12 +842,12 @@
 		var opened = 0 as Count
 		let own = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		if own == noMember 'unopened'
-			if token != noToken then launchEndIncomplete(errors, unended: 0)
+			if token != noToken then launchEndIncomplete(errors, verdict: leftUnlisted, unended: 0)
 			return false
 		end 'unopened'
-		var complete = 0 as Count
+		var verdict = leftEnded
 		var unended = 0 as Count
-		let found = endBelow(own, leavers: false, killRoot: false, leads: false, greenThread: false, deadline: treeEndDeadline(), completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
+		let found = endBelow(own, leavers: false, killRoot: false, leads: false, greenThread: false, deadline: treeEndDeadline(), verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended))
 		if token != noToken and eachFramed 'framed'
 			let length = foundReport(found, report: 0, capacity: 0)
 			let report = allocUncounted(__Raw.wrappingAdd(length, right: 1))
@@ -855,24 +857,28 @@
 			writeFramedLines(slot, report: report, length: length, token: token, tokenLength: cLength(token))
 			freeUncounted(report)
 		end 'framed'
-		if token != noToken and complete == 0 then launchEndIncomplete(errors, unended: unended)
+		if token != noToken and verdict != leftEnded then launchEndIncomplete(errors, verdict: verdict, unended: unended)
 		foundRelease(found)
 		memberRelease(own)
-		return complete != 0
+		return verdict == leftEnded
 	end 'belowEnded'
 
-	// launchEndIncomplete says on the error stream that the end of the program's tree was not complete: the id of the process that
-	// still ran after it, or that the tree could not be listed.
-	function launchEndIncomplete(errors Count, unended Count)
+	// launchEndIncomplete says on the error stream why the end of the program's tree was not complete, by its verdict (endVerdict): the
+	// id of the process that still ran after it, that the tree could not be listed, or that the end's bound passed before it was done.
+	function launchEndIncomplete(errors Count, verdict Count, unended Count)
 		let slot = __Raw.frameBuffer(slotBytes)
 		initSlot(slot, handle: errors)
-		if unended == 0 'unlisted'
+		if verdict == leftUnlisted 'unlisted'
 			writeText(slot, text: launchUnlistedMessage)
-			return
-		end 'unlisted'
-		writeText(slot, text: launchSurvivedPrefix)
-		writeSlotDecimal(slot, n: unended)
-		writeText(slot, text: launchSurvivedSuffix)
+		end 'unlisted' else if verdict == leftUnfinished 'unfinished'
+			writeText(slot, text: launchUnfinishedMessage)
+		end 'unfinished' else if verdict == leftSurvived 'survived'
+			writeText(slot, text: launchSurvivedPrefix)
+			writeSlotDecimal(slot, n: unended)
+			writeText(slot, text: launchSurvivedSuffix)
+		end 'survived' else 'complete'
+			panic("the launcher reports an end that was complete as one that was not")
+		end 'complete'
 	end 'launchEndIncomplete'
 
 	// writeSlotDecimal writes n in decimal to a slot, allocating nothing, as the launcher must.

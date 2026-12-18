@@ -352,7 +352,8 @@ end 'Signal'
   tree is the root and what descends from it by parent: a grandchild whose parent has exited was re-parented to init and is no part
   of the tree unless it is in a process group the root leads, and a descendant that leads a session of its own (`setsid`, a
   detached start) is exempt. On macOS the tree is the root and the live members of the process group the root leads, while the
-  root holds that group, as a run's tree is the groups the run holds ([MxSubprocessError](/docs/stdlib/io/#mxsubprocesserror)): a descendant in
+  root holds that group, or, for the child of a run of this program, which leads no group, of its run's group, while the run's
+  anchor holds it, a zombie too, as a run's tree is the groups the run holds ([MxSubprocessError](/docs/stdlib/io/#mxsubprocesserror)): a descendant in
   another group (one that leads a group or a session of its own, the child of a Maxon program's run among them) is left. A tree
   whose root has ended can no longer be found (`notFound`). On Windows the orphans of an ended root are still found, and a detached descendant, which leads a job of its own, is
   exempt as on Linux and macOS. The tree of a run's child, which a deadline and `StreamingSubprocess.endTree()` end, is not this

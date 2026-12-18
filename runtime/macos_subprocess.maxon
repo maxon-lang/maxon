@@ -74,9 +74,11 @@
 	end 'childExitSeen'
 
 	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address, and gives its pid,
-	// 0 for a child that has not, or -errno.
+	// 0 for a child that has not, or -errno. A child that it waited for leaves the program's record of its anchors (anchorReaped).
 	function waitChild(pid Count, status Count, options Count) returns Count
-		return checkedInt(__Raw.callImport3("waitpid", arg1: pid, arg2: status, arg3: options))
+		let result = checkedInt(__Raw.callImport3("waitpid", arg1: pid, arg2: status, arg3: options))
+		if result == pid then anchorReaped(pid)
+		return result
 	end 'waitChild'
 
 	// launchChild spawns the child of a run that startChild filled, of the program's path, the vector of the arguments, the
@@ -296,14 +298,14 @@
 		let walk = walkNew(group)
 		var list = foundNew(group, record: anchor)
 		if not isReaped(wait) then list = childListed(list, walk: walk, pid: wordAt(wait, offset: waitPidOffset))
-		var complete = 0 as Count
+		var verdict = leftEnded
 		var unended = 0 as Count
-		list = endWalked(trackOff, walk: walk, found: list, leavers: false, greenThread: greenWalk(), deadline: deadline, root: anchor, leads: anchor != noMember, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
+		list = endWalked(trackOff, walk: walk, found: list, leavers: false, greenThread: greenWalk(), deadline: deadline, root: anchor, leads: anchor != noMember, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended))
 		walkRelease(walk)
-		if names then noteLeft(wait, found: list, complete: complete != 0, unended: unended)
+		if names then noteLeft(wait, found: list, verdict: verdict, unended: unended)
 		foundRelease(list)
 		if anchor != noMember then memberRelease(anchor)
-		return complete != 0
+		return verdict == leftEnded
 	end 'runTreeEnded'
 
 	// runGroup is the id of the group of an attached run's tree, its anchor's.
@@ -347,8 +349,7 @@
 	end 'anchoredGroupRuns'
 
 	// endTree ends the run's tree (runTreeEnded) and gives 0: no signal goes by an id that the tree does not hold. An end that was not
-	// complete, a member still running after treeEndBoundMs or a listing the host could not give, leaves the end not seen
-	// (waitSweptOffset).
+	// complete, whatever its verdict (endVerdict), leaves the end not seen (waitSweptOffset).
 	function endTree(wait Count, names bool) returns Count
 		if not runTreeEnded(wait, names: names) then __Raw.storeWord(wait, offset: waitSweptOffset, value: set)
 		return 0

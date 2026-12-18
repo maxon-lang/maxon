@@ -1,0 +1,78 @@
+// An end of the descendants whose bound passes while a start is on its way answers that it did not finish (descendantsEndUnfinished),
+// never that the host could not list the descendants: every listing it made was given, and nothing it found still runs. The test
+// shortens the end's bound (testShortTreeEnd) and holds a start of the idle child once it is on its way (testHoldStartOnWay), so the
+// end waits for that start until its bound passes and returns while the start is still held. The start is then let go, and a last
+// end ends the child it made.
+//> the end answered unfinished: true
+//> the last end was complete: true
+
+let idleArgument = "idle"
+
+let idleNanos = 60000 * nanosPerMilli
+
+let holdLookNanos = 200000 as Count
+
+let holdLooks = 25000 as Count
+
+let reportRoom = 4096 as Count
+
+function main() returns ExitCode
+	let argument = osCommandLineArg(1)
+	let idle = collectionLength(argument) > 0
+	dropBytes(argument)
+	if idle 'idle'
+		greenSleep(idleNanos)
+		return 0
+	end 'idle'
+	let scheduler = schedulerOf(__Raw.threadContext())
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldStartOnWay or testShortTreeEnd)
+	let starter = greenSpawn(__Raw.codeAddress("startRunner"))
+	greenReady(starter)
+	awaitHeld(scheduler)
+	let report = bytesNew()
+	bytesFill(report, count: reportRoom, value: 0)
+	let answer = osEndDescendants(report, capacity: reportRoom)
+	print("the end answered unfinished: {answer == descendantsEndUnfinished}\n")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = greenAwait(starter)
+	print("the last end was complete: {descendantsEndComplete(osEndDescendants(report, capacity: reportRoom))}\n")
+	dropBytes(report)
+	return 0
+end 'main'
+
+// awaitHeld waits until the held start has set the bit that says it waits.
+function awaitHeld(scheduler Count)
+	for _ in 0 upto holdLooks 'looks'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0 then return
+		greenSleep(holdLookNanos)
+	end 'looks'
+	panic("the start was never held on its way")
+end 'awaitHeld'
+
+// startRunner starts the idle child on its own green thread.
+function startRunner(g Count) returns Count
+	spawnIdle()
+	return 0
+end 'startRunner'
+
+// spawnIdle starts this program in its idle mode as a detached child, its streams discarded.
+function spawnIdle()
+	let argv = osExecutablePathBytes()
+	if collectionLength(argv) == 0 then panic("this program's path is unknown")
+	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(nul, offset: 0, value: 0)
+	let tail = "{idleArgument}\0"
+	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
+	let env = bytesNew()
+	let word = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if word == noHandle then panic("the idle child did not start")
+	osProcessClose(word)
+end 'spawnIdle'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'

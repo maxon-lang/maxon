@@ -2,14 +2,16 @@
 // back, not answered as a process the program left running for want of the arguments that would have known it as a run's anchor. macOS
 // reads a process stopped as the stop is posted, one already inside its exit too, which goes on: an anchor that exits once its run's
 // child has ended was so answered as a process left running. This program starts its idle mode attached, whose anchor holds its group.
-// The test holds the end between the read of each adopted member's name and that of its arguments (testHoldMemberNamed). The anchor is
-// adopted first, an own child of this program, before its group is held: at its hold, the one where it reads stopped, the test ends
-// the idle child and then the anchor, as an anchor exits once its group has no other live member, waits until both exits are over and
-// lets the end go. The end answers nothing. The end runs on a green thread of its own while main answers the holds.
+// The test holds the end between the read of each adopted member's name and that of its arguments (testHoldMemberNamed). The anchor
+// and the idle child are adopted in one round, the anchor's group held by its start: at the anchor's hold, the one where it reads
+// stopped, the test ends the idle child and then the anchor, as an anchor exits once its group has no other live member, waits until
+// both exits are over and lets the end go. The end is complete and answers no anchor; the idle child, which the end may have stopped
+// and named before the anchor's hold, is no part of what it pins. The end runs on a green thread of its own while main answers the
+// holds.
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 //> the end was held at the anchor's stop: true
 //> the exits were over before the anchor's arguments were read: true
-//> the end answered nothing: true
+//> the end answered no anchor: true
 
 let idleArgument = "idle"
 
@@ -76,7 +78,7 @@ function main() returns ExitCode
 	let needed = __Raw.loadWord(record, offset: endAnswerOffset)
 	print("the end was held at the anchor's stop: {held}\n")
 	print("the exits were over before the anchor's arguments were read: {over}\n")
-	print("the end answered nothing: {descendantsEndComplete(needed) and needed == 0}\n")
+	print("the end answered no anchor: {descendantsEndComplete(needed) and not named(report, length: needed, pid: anchor)}\n")
 	subprocessReleaseHandle(handle)
 	dropBytes(report)
 	free(record)
@@ -89,6 +91,20 @@ function endRunner(g Count) returns Count
 	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
 	return 0
 end 'endRunner'
+
+// named is whether a line of the report of an end, of a length, begins with the id of a process and a space.
+function named(report Count, length Count, pid Count) returns bool
+	let id = "{pid} "
+	var at = 0 as Count
+	while at < length 'lines'
+		if __Raw.wrappingAdd(at, right: __Raw.stringLength(id)) <= length and bytesToStringSpan(report, at: at, count: __Raw.stringLength(id)) == id then return true
+		while at < length and __Raw.loadByte(collectionData(report), offset: at) != lineFeedByte 'line'
+			at = __Raw.wrappingAdd(at, right: 1)
+		end 'line'
+		at = __Raw.wrappingAdd(at, right: 1)
+	end 'lines'
+	return false
+end 'named'
 
 // awaitExitOver waits until the process of an id is a zombie or gone, and says whether it came to.
 function awaitExitOver(pid Count) returns bool

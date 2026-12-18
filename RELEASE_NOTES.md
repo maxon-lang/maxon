@@ -194,7 +194,8 @@ release's version as its heading when the release is cut.
   extension's `where` that writes the word is `E3215`.
   Fix: rename the interface, with its `implements` clauses and the bounds that name it.
 - `Process.endDescendants()` throws `DescendantsEndError` where it panicked: `unlisted` when the host could not list every
-  descendant, and `survived(pid)` with the id of the first descendant still running five seconds after its kill.
+  descendant, `unfinished` when its five seconds passed before it was done with none it found still running, and `survived(pid)`
+  with the id of the first descendant still running five seconds after its kill.
   Fix: call it with `try`, as `let left = try Process.endDescendants() otherwise panic("the descendants did not end")`, or
   handle the error.
 - An enum or a union that declares a method or a static let named `fromName`, or an enum that declares one named

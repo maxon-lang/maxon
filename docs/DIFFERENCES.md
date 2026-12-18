@@ -1402,8 +1402,9 @@
   its root is a record of this process's own identity, a listed process is a descendant only once it is opened, and it is stopped,
   killed and waited for by that record (`memberAdopted`). On Linux it is the child of a member the list holds (this process's record
   for its children, which are the orphans the subreaper adopted too), found by `walkRound`, the walk the end of a tree makes. On
-  macOS it is a live member of a process group this process holds (one that a child it started and has not reaped leads, or that an
-  anchor of this process, a child of it, holds), found by `adoptRound`, the one rule of membership that the end of a run's tree uses
+  macOS it is a live member of a process group this process holds (one that a child it started and has not reaped leads, a run's
+  anchor among them, which holds its group's id as a zombie while a member lives, so a member whose anchor another process ended is
+  still found), found by `adoptRound`, the one rule of membership that the end of a run's tree uses
   too, over a listing of every process, and nothing else is: a process that leaves its group (a detach) is found while this process
   is its parent, and not once its parent has ended, and the child of another Maxon program's run, in the group of that run's
   anchor, is never found: the anchor ends it when that program ends (`roleAwaited` below). An

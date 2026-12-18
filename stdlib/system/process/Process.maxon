@@ -86,13 +86,18 @@ let DescendantsEndUnlisted = -1
 
 let DescendantsEndSurvived = -2
 
+let DescendantsEndUnfinished = -5
+
 let DescendantsSurvivorOffset = 0
 
-/// Why `Process.endDescendants` did not end every descendant: the host could not list every one of them (`unlisted`), or the one of
-/// id `pid` still ran five seconds after its kill (`survived`). The end has ended every other descendant it found.
+/// Why `Process.endDescendants` did not end every descendant: the host could not list every one of them (`unlisted`), its five
+/// seconds passed before it was done with none it found still running, a start of this process still on its way or the tree still
+/// changing (`unfinished`), or the one of id `pid` still ran five seconds after its kill (`survived`). The end has ended every other
+/// descendant it found.
 /// @category System
 public union DescendantsEndError implements Error
 	unlisted
+	unfinished
 	survived(pid Pid)
 end 'DescendantsEndError'
 
@@ -187,8 +192,9 @@ extension Process
 	/// until each has ended, and answer them. A descendant that has exited, reaped or not, is not answered, and one whose exit has begun
 	/// is waited for and not answered, nor is a Linux run's reaper: that of a run of this program is left, and any
 	/// other is ended with the rest. On Windows the system's console host (`conhost.exe`) of a descendant's console is
-	/// ended with it and not answered: no process started it. Throws `unlisted` when the host cannot list every descendant, and
-	/// `survived` with the id of the first that does not end within five seconds of its kill. Panics when the answer does not fit 64
+	/// ended with it and not answered: no process started it. Throws `unlisted` when the host cannot list every descendant,
+	/// `unfinished` when its five seconds pass before it is done with none it found still running, and `survived` with the id of the
+	/// first that does not end within five seconds of its kill. Panics when the answer does not fit 64
 	/// KiB, which it reports after ending them all.
 	public static function endDescendants() returns DescendantProcessArray throws DescendantsEndError
 		var report = ByteArray.create(DescendantReportBytes)
@@ -210,6 +216,7 @@ extension Process
 	// report needs, or the answer of its failure.
 	static function descendantsAnswered(report ByteArray, needed FullRangeInt) returns DescendantProcessArray throws DescendantsEndError
 		if needed == DescendantsEndUnlisted then throw DescendantsEndError.unlisted
+		if needed == DescendantsEndUnfinished then throw DescendantsEndError.unfinished
 		if needed == DescendantsEndSurvived 'survived'
 			let word = try report.readWord64(DescendantsSurvivorOffset) otherwise panic("Process.endDescendants: the report's buffer holds the survivor's word")
 			throw DescendantsEndError.survived(word as Pid)

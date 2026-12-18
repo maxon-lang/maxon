@@ -867,8 +867,10 @@ end 'endRun'
 
 // What the end of a run's tree at the child's exit stands at (waitLeftVerdictOffset): not asked, the run's flag (endsTreeAtExit) not
 // given or another end made first; asked and not made yet, as an end at once (armed) or as a wait for the tree to end by itself
-// (awaited, a transport's: transportAwaited); and made, with every member ended, with a listing the host could not give, or with a
-// member still running after the end's bound (its id kept, waitLeftUnendedOffset).
+// (awaited, a transport's: transportAwaited); and made, with a verdict that every end of a tree or of the descendants comes to
+// (endVerdict): every member ended, a listing the host could not give, the end's bound passed with nothing it found still running,
+// a start on its way or a tree still changing (unfinished), or a member still running after the bound (its id kept,
+// waitLeftUnendedOffset).
 let leftNotAsked = 0 as Count
 
 let leftArmed = 1 as Count
@@ -880,6 +882,8 @@ let leftUnlisted = 3 as Count
 let leftSurvived = 4 as Count
 
 let leftAwaited = 5 as Count
+
+let leftUnfinished = 6 as Count
 
 // exitEndAsked is whether a run asks for an end at its child's exit that has not been made yet.
 function exitEndAsked(wait Count) returns bool
@@ -898,7 +902,7 @@ end 'transportAwaited'
 // exitEndMade is whether the end at the child's exit has been made (exitEnd), whatever its verdict.
 function exitEndMade(wait Count) returns bool
 	let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
-	return verdict == leftEnded or verdict == leftUnlisted or verdict == leftSurvived
+	return verdict == leftEnded or verdict == leftUnlisted or verdict == leftUnfinished or verdict == leftSurvived
 end 'exitEndMade'
 
 // forestallExitEnd is what an end that the deadline or the caller makes leaves of the end at the child's exit, which it takes the
@@ -923,7 +927,7 @@ function exitEnd(wait Count)
 	if state == endNotMade and exitEndAsked(wait) 'unmade'
 		if wordAt(wait, offset: waitLeftVerdictOffset) == leftAwaited and treeAwaited(wait) 'ended'
 			let none = foundNew(osProcessId(), record: noMember)
-			noteLeft(wait, found: none, complete: true, unended: 0)
+			noteLeft(wait, found: none, verdict: leftEnded, unended: 0)
 			freeUncounted(none)
 		end 'ended' else 'ending'
 			_ = endTree(wait, names: true)
@@ -935,16 +939,14 @@ function exitEnd(wait Count)
 end 'exitEnd'
 
 // noteLeft keeps in a wait the report of what the end at the child's exit ended (foundReport: a line of the id and the name of each),
-// and its verdict: ended, or where it was not complete unlisted, or survived with the id of the first process that ran on.
-function noteLeft(wait Count, found Count, complete bool, unended Count)
+// and its verdict (endVerdict), with the id of the first process that ran on for leftSurvived.
+function noteLeft(wait Count, found Count, verdict Count, unended Count)
 	let length = foundReport(found, report: 0, capacity: 0)
 	let room = allocUncounted(__Raw.wrappingAdd(length, right: 1))
 	_ = foundReport(found, report: room, capacity: length)
 	__Raw.storeWord(wait, offset: waitLeftOffset, value: room)
 	__Raw.storeWord(wait, offset: waitLeftLengthOffset, value: length)
 	__Raw.storeWord(wait, offset: waitLeftUnendedOffset, value: unended)
-	var verdict = leftEnded
-	if not complete then verdict = leftSurvived if unended != 0 else leftUnlisted
 	__Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: verdict)
 end 'noteLeft'
 
@@ -1862,12 +1864,15 @@ end 'osRunCommandLine'
 	// that names keeps the members its first round held in the wait (noteLeft).
 	function endTree(wait Count, names bool) returns Count
 		var refused = 0 as Count
+		var cause = leftEnded
 		var unended = 0 as Count
 		var found = foundNew(osProcessId(), record: noMember)
 		let foundAddress = __Raw.addressOf(found) if names else noFoundList
-		let survived = jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended))
+		let survived = jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended))
 		__Raw.storeWord(wait, offset: waitSweptOffset, value: survived)
-		if names then noteLeft(wait, found: found, complete: survived == 0 and refused == 0, unended: unended)
+		// A job whose end the system refused may hold a process that no member's handle reached, which the end could not list.
+		if refused != 0 then noteCause(__Raw.addressOf(cause), cause: leftUnlisted)
+		if names then noteLeft(wait, found: found, verdict: endVerdict(cause, unended: unended), unended: unended)
 		freeUncounted(found)
 		return refused
 	end 'endTree'
@@ -1904,8 +1909,6 @@ end 'osRunCommandLine'
 
 	let liveTreesRecordBytes = 56 as Count
 
-	let liveTreesFirstCapacity = 16 as Count
-
 	// runJobHeld puts the tree of a run that is watched in the record of the program's runs' trees, where it stays until the run's
 	// entry closes (processWatchClose).
 	function runJobHeld(tree Count)
@@ -1915,12 +1918,8 @@ end 'osRunCommandLine'
 		unlock(record, offset: liveTreesLockOffset)
 	end 'runJobHeld'
 
-	// jobListed adds a tree to one of the record's lists, which the first tree makes. The caller holds the record's lock.
+	// jobListed adds a tree to one of the record's lists. The caller holds the record's lock.
 	function jobListed(record Count, listOffset Count, countOffset Count, capacityOffset Count, tree Count)
-		if __Raw.loadWord(record, offset: capacityOffset) == 0 'first'
-			__Raw.storeWord(record, offset: listOffset, value: keep(entriesBytes(liveTreesFirstCapacity, each: wordBytes)))
-			__Raw.storeWord(record, offset: capacityOffset, value: liveTreesFirstCapacity)
-		end 'first'
 		__Raw.storeWord(trackedSlot(record, listOffset: listOffset, countOffset: countOffset, capacityOffset: capacityOffset, each: wordBytes), offset: 0, value: tree)
 	end 'jobListed'
 
@@ -1933,7 +1932,7 @@ end 'osRunCommandLine'
 	function processWatchClose(tree Count)
 		let record = liveTreesRecord()
 		lock(record, offset: liveTreesLockOffset)
-		wordsRemove(__Raw.loadWord(record, offset: runJobsListOffset), counted: record, countOffset: runJobsCountOffset, value: tree)
+		entriesRemove(__Raw.loadWord(record, offset: runJobsListOffset), counted: record, countOffset: runJobsCountOffset, each: wordBytes, value: tree)
 		if jobActiveProcesses(treeJob(tree)) == 0 'empty'
 			treeClosed(tree)
 		end 'empty' else 'live'
@@ -2025,8 +2024,9 @@ end 'osRunCommandLine'
 	// no tree.
 	function treeAwaited(wait Count) returns bool
 		endHold(greenWalk(), hold: testHoldTreeAwaited)
+		var cause = leftEnded
 		var unended = 0 as Count
-		return jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, deadline: treeEndDeadline(), greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended)) == 0
+		return jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, deadline: treeEndDeadline(), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended)) == 0
 	end 'treeAwaited'
 
 	// treeEnded waits until every member of the outer job of the child has ended (treeAwaited), and says whether it came to and the
