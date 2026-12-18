@@ -1,0 +1,34 @@
+# The compiler of a nightly-fuzz lane and the fuzz runner built with it, the steps both modes' jobs share. It runs in a checkout of
+# the repository, after it. A composite step takes no timeout-minutes, so the jobs keep the fuzz step, whose bound is its own.
+name: Compiler and fuzz runner of a nightly-fuzz lane
+description: Builds the lane's compiler through C1, or takes the cross-built one, and builds tools/fuzzshards with it
+
+inputs:
+  cross-built:
+    description: "'true' on the lane with no seed, whose compiler the job cross-built-compiler built"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Build the compiler through C1
+      if: ${{ inputs.cross-built != 'true' }}
+      shell: bash
+      run: ./tools/gate.sh build
+    - uses: actions/download-artifact@v7
+      if: ${{ inputs.cross-built == 'true' }}
+      with:
+        name: cross-built-compiler
+        path: bin
+    # An artifact keeps no file mode. The compiler takes the place it has on every other host, so that the reproduction command
+    # is the same; it finds runtime/ and stdlib/ by walking up from it.
+    - name: Make the compiler executable
+      if: ${{ inputs.cross-built == 'true' }}
+      shell: bash
+      run: |
+        mkdir -p maxon-bin/.maxon
+        mv bin/maxon maxon-bin/.maxon/maxon
+        chmod +x maxon-bin/.maxon/maxon
+    - name: Build the fuzz runner
+      shell: bash
+      run: ./maxon-bin/.maxon/maxon build tools/fuzzshards --no-debug-info --output=bin/fuzzshards

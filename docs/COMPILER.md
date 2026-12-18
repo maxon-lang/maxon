@@ -303,15 +303,16 @@ waits on `pending` and fails at once on `error`, which re-running the failed job
 `.github/workflows/nightly-fuzz.yml` runs `fuzz --native` and `fuzz --waits` every night, and on demand over a range given as `start` and `count`, on
 every lane whose row of `tools/scripts/targets/targets.tsv` has the role `nightly-fuzz` (`arm64-macos` and `arm64-linux`). By default a night runs 20,000 seeds from the days since 2026-01-01 times 20,000, so no two nights
 run the same seeds, and each mode runs the whole range. Its `prepare` job (on the services runner) decides the range, which it prints in its log and summary, from the day
-GitHub created the run rather than the clock's, so that a re-run after midnight UTC fuzzes the same seeds, and reads those lanes from the table, crossed with the two modes; its `cross-built-compiler`
-job builds the compiler of the lane with no seed by `cross-built-compiler.yml`, as `ci.yml` does. Then the matrix job `fuzz`, one job for each of those lanes and each mode (`native`, `waits`: the fuzz flag of the same name), takes each lane's compiler: the lane
+GitHub created the run rather than the clock's, so that a re-run after midnight UTC fuzzes the same seeds, and reads those lanes from the table; its `cross-built-compiler`
+job builds the compiler of the lane with no seed by `cross-built-compiler.yml`, as `ci.yml` does. Then the matrix jobs `fuzz` (the native mode) and `fuzz-waits` (the waits mode), each one job for each of those lanes, take each lane's compiler
+through the composite action `.github/actions/nightly-fuzz-compiler`: the lane
 with the role `cross-built-compiler` downloads the cross-built one into the place the others build theirs, and every other lane builds its own from the seed
-(`./tools/gate.sh build`). Each builds `tools/fuzzshards/`
-with it and runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> --<mode>` over the same seeds. The modes are jobs of their own, since a night of the native one fills most of a job's bound:
-the native job's is 120 minutes and the waits job's 180, each with a bound on its fuzz step a little under it, so that a night that runs long ends the step as a failure that keeps its summary and artifact. The program splits the range into one
+(`./tools/gate.sh build`). The action then builds `tools/fuzzshards/`
+with it, and the job runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> --<mode>` over the same seeds. The modes are jobs of their own, since a night of the native one fills most of a job's bound and a job's name and `timeout-minutes` are fixed text
+(`tools/scripts/test-workflows.sh`): the native job's bound is 120 minutes and the waits job's 180, each with a bound on its fuzz step a little under it, so that a night that runs long ends the step as a failure that keeps its summary and artifact. The program splits the range into one
 `fuzz --seed=S --count=M --keep=DIR` process per core (`FUZZ_SHARDS`, `FUZZ_OUT`) and waits for all of them. It fails when one
 does, and names the lowest failing seed and the command that reproduces it in the step's summary, headed by the flags of its run. The job keeps the failing
-programs as an artifact, `fuzz-<mode>-failures-<target>`. The workflow reads the repository and writes nothing to it, and it runs the same locally, as in
+programs as an artifact, `fuzz-native-failures-<target>` or `fuzz-waits-failures-<target>`. The workflow reads the repository and writes nothing to it, and it runs the same locally, as in
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native`.
 
 

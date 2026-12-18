@@ -39,8 +39,7 @@ env:
   EPOCH_DAY: "20454"
 
 jobs:
-  # The range, decided once so that every lane runs the same seeds in each mode, and the lanes, read from the table and crossed with
-  # the modes: a mode is the flag of the fuzz command the job runs.
+  # The range, decided once so that every lane runs the same seeds in each mode, and the lanes, read from the table.
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -58,7 +57,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Read the fuzz lanes from the table
         id: lanes
-        run: echo "lanes=$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with mode=native,waits native roles=nightly-fuzz)" >> "$GITHUB_OUTPUT"
+        run: echo "lanes=$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles native roles=nightly-fuzz)" >> "$GITHUB_OUTPUT"
       # The night is the day the run was created, not the clock's, so that a re-run after midnight UTC fuzzes the seeds its first
       # attempt did.
       - name: Range
@@ -84,52 +83,65 @@ jobs:
   cross-built-compiler:
     uses: ./.github/workflows/cross-built-compiler.yml
 
-  # One job for each lane and mode, each over the night's seeds, bounded by its mode: the native mode has taken up to 105 minutes of
-  # its 120 on arm64-macos, whose three cores run three shards. The waits mode costs about 0.4 s of one core a seed on a desktop, so its
-  # 20,000 seeds are 8,000 core-seconds there: 45 minutes on three cores and 33 on four, and 180 minutes bound a runner four times as
-  # slow as the desktop, with 15 left for the build of the compiler. A fuzz step has its own bound under the job's, so that a night
-  # that runs long ends the step as a failure that keeps its summary and its artifact, where the job's bound would cancel them.
+  # The native mode, one job for each lane over the night's seeds: it has taken up to 105 minutes of its 120 on the slowest lane, whose
+  # three cores run three shards. A fuzz step has its own bound under the job's, so that a night that runs long ends the step as a
+  # failure that keeps its summary and its artifact, where the job's bound would cancel them. The two modes are two jobs, not one
+  # matrix over the modes, because a job's name and timeout-minutes must be fixed text for the verdict to map a lane to its limit
+  # (tools/scripts/test-workflows.sh); what they share is the action nightly-fuzz-compiler.
   fuzz:
-    name: fuzz ${{ matrix.mode }} (${{ matrix.target }})
     needs: [prepare, cross-built-compiler]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.mode == 'waits' && 180 || 120 }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
-      - name: Build the compiler through C1
-        if: ${{ !contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
-        run: ./tools/gate.sh build
-      - uses: actions/download-artifact@v7
-        if: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
+      - uses: ./.github/actions/nightly-fuzz-compiler
         with:
-          name: cross-built-compiler
-          path: bin
-      # An artifact keeps no file mode. The compiler takes the place it has on every other host, so that the reproduction command
-      # is the same; it finds runtime/ and stdlib/ by walking up from it.
-      - name: Make the compiler executable
-        if: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
-        run: |
-          mkdir -p maxon-bin/.maxon
-          mv bin/maxon maxon-bin/.maxon/maxon
-          chmod +x maxon-bin/.maxon/maxon
-      - name: Build the fuzz runner
-        run: ./maxon-bin/.maxon/maxon build tools/fuzzshards --no-debug-info --output=bin/fuzzshards
-      # The mode is the fuzz flag of the same name; the waits mode is interpreter-only and takes no --native.
+          cross-built: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
       - name: Fuzz
-        timeout-minutes: ${{ matrix.mode == 'waits' && 165 || 110 }}
+        timeout-minutes: 110
         env:
           START: ${{ needs.prepare.outputs.start }}
           COUNT: ${{ needs.prepare.outputs.count }}
-          MODE: ${{ matrix.mode }}
           FUZZ_OUT: ${{ runner.temp }}/fuzz
-        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" "--$MODE"
+        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --native
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
-          name: fuzz-${{ matrix.mode }}-failures-${{ matrix.target }}
+          name: fuzz-native-failures-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz/failures
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
+  # The waits mode, interpreter-only. It costs about 0.4 s of one core a seed on a desktop, so its 20,000 seeds are 8,000 core-seconds
+  # there: 45 minutes on three cores and 33 on four, and 180 minutes bound a runner four times as slow as the desktop, with 15 left for
+  # the build of the compiler.
+  fuzz-waits:
+    needs: [prepare, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
+      - name: Fuzz
+        timeout-minutes: 165
+        env:
+          START: ${{ needs.prepare.outputs.start }}
+          COUNT: ${{ needs.prepare.outputs.count }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --waits
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-waits-failures-${{ matrix.target }}
           path: ${{ runner.temp }}/fuzz/failures
           if-no-files-found: ignore
           retention-days: 30
@@ -137,7 +149,7 @@ jobs:
 
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, fuzz]
+    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
