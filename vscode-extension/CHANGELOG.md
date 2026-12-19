@@ -19,12 +19,18 @@ Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independen
 - Every wait on the compiler ends with its cause. A Test Explorer or spec listing still running after 180 s is
   ended, and its folder shows that it did not finish. The new setting `maxon.testExplorer.runDeadlineSeconds`
   bounds a run, which has no bound while it is unset. A listing or run past its bound has its compiler asked for
-  the dump of its runtime's state, then ended with every process it started, and shows the command, its process
+  the dump of its runtime's state, then ended by the close of its standard input (it ends every program it runs and exits; one that has not exited 6 s later is killed), and shows the command, its process
   and the dump. A listing or run whose compiler exited while a process it started still holds its output fails
   5 s later, naming the command and its process, instead of waiting for that process. A language server that
   does not answer `maxon/compiler` within 30 s fails the listing or the run, naming the request, and one that
   does not answer `maxon/listProjects` within 30 s shows the status bar's projects as unavailable, saying so.
-  **Stop** ends a run's compiler with every process it started.
+  **Stop** ends a run's compiler the same way, without asking for a dump.
+
+- Every `maxon` the extension starts (the language server, the debug adapter and each listing and run) is started as
+  `maxon --exit-on-stdin-eof <command>` with its standard input a pipe, so it ends every program it runs and exits when
+  the editor closes its input or goes. A compiler older than that flag (release 0.6.0 and before) ends at once: the
+  language server and the debug adapter then say the compiler is older than the extension works with and to install the
+  current Maxon, and a `maxon test` that exits with 2 says so too.
 
 - Two Test Explorer runs of one root run at once: each `maxon test` stages and builds in a directory of its own.
   Two debug sessions of one root still take turns, since both build its one reported test binary.

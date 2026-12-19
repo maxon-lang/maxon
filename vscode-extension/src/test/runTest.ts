@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { runTests } from '@vscode/test-electron';
 import { fixturesDirectory } from './fixturesDirectory';
-import { listProcesses } from '../processes';
+import { listProcesses, ListingBoundMs } from './processes';
 import { removeWhenReleased } from './processTree';
 
 const PinnedCompilerVariable = 'MAXON_E2E_COMPILER';
@@ -12,7 +12,6 @@ const RunDeadlineSetting = 'maxon.testExplorer.runDeadlineSeconds';
 const RunDeadlineSeconds = 90;
 const VsCodeCacheDirectory = '.vscode-test';
 const WorkspaceFileName = 'maxon-e2e.code-workspace';
-const SurvivorListingBoundMs = 30_000;
 
 async function main() {
     try {
@@ -88,7 +87,7 @@ async function main() {
         await removeWhenReleased(userDataDir, { alsoNamed: [cachePath, compiler] });
 
         // A test editor or compiler still running here was left by the run's shutdown, or by the extension.
-        const left = (await listProcesses(SurvivorListingBoundMs)).filter(entry => entry.pid !== process.pid && [cachePath, compiler].some(name => entry.commandLine.includes(name)));
+        const left = (await listProcesses(ListingBoundMs)).filter(entry => entry.pid !== process.pid && [cachePath, compiler].some(name => entry.commandLine.includes(name)));
         for (const entry of left) {
             console.error(`Still running after the run: ${entry.pid} (parent ${entry.parentPid}): ${entry.commandLine}`);
         }

@@ -3,14 +3,14 @@ import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { listProcesses, parsePsListing, ProcessRecord, runLister } from '../../processes';
+import { ListingBoundMs, listProcesses, parsePsListing, ProcessRecord, runLister } from '../processes';
 import { directoryNames, holdersOf, removeWhenReleased, waitForHoldersToExit } from '../processTree';
 
 const Directory = path.join(os.tmpdir(), 'maxon-e2e-user-data-Abc123');
 const OwnPid = 100;
 const ImmediatePollMs = 1;
 const ShortTimeoutMs = 50;
-const LongTimeoutMs = 30_000;
+const LongTimeoutMs = ListingBoundMs;
 const ListingTestTimeoutMs = 3 * LongTimeoutMs;
 const SurvivorSource = 'setInterval(() => {}, 1000)';
 const noSnapshot = async () => '';

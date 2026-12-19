@@ -8,6 +8,7 @@ import {
 	compilerToRestartOn,
 	isExecutableFile,
 	locateCompiler,
+	NoDebugAdapterMessage,
 	noLanguageServerMessage
 } from '../../compilerLocator';
 
@@ -113,12 +114,19 @@ suite('compilerToRestartOn', () => {
 });
 
 suite('noLanguageServerMessage', () => {
-	test('it names the compiler, says it has no language server, and points at installing', () => {
+	test('it names the compiler, says it is older than the extension works with or has no language server, and points at installing', () => {
 		const message = noLanguageServerMessage(ON_PATH);
 
 		assert.ok(message.includes(ON_PATH), message);
 		assert.ok(message.includes('has no language server'), message);
 		assert.ok(message.includes('Install'), message);
+		assert.ok(message.includes('older than this extension works with'), message);
+	});
+
+	test('the debug adapter\'s message says the same without naming a language server', () => {
+		assert.ok(NoDebugAdapterMessage.includes('debug adapter'), NoDebugAdapterMessage);
+		assert.ok(NoDebugAdapterMessage.includes('older than this extension works with'), NoDebugAdapterMessage);
+		assert.ok(NoDebugAdapterMessage.includes('Install'), NoDebugAdapterMessage);
 	});
 });
 

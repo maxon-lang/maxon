@@ -8,6 +8,9 @@ This directory contains tests for the Maxon VS Code extension.
   two folders, the checkout root and the fixtures directory, and pins the language server to the compiler `MAXON_E2E_COMPILER` names. The
   suite refuses to run when it is unset or names no file.
 - `fixturesDirectory.ts` - where the fixture projects are staged, which `runTest.ts` opens as a folder
+- `processes.ts` - the listing of the running processes, which only this harness needs
+- `heldDeadline.ts`, `fakeCompiler.ts` - a deadline a test passes by hand, and compilers for node that answer or ignore the ask for a dump and the end of their input
+- `suite/run-ends.test.ts` - `maxon test` on a test that sleeps, its deadline passed by hand: the reason holds the compiler's dump and the test's program is gone
 - `processTree.ts` - Lists the running processes and holds `runTest.ts` until none of those using the
   temporary user-data directory is left
 - `suite/index.ts` - Mocha test suite configuration and test file discovery
@@ -57,7 +60,7 @@ a pattern that is not a regular expression, or that selects no case, fails the r
 when the process it launched exits, while the editor's helper processes can still hold files under that
 directory, so
 `processTree.ts` waits for every process that names the directory, and every descendant of one, to exit
-before `runTest.ts` removes it; a process that outlives 60 seconds fails the run and is named, and the
+before `runTest.ts` removes it; a process that outlives 180 seconds (the 120 of one listing, then 60) fails the run and is named, and the
 directory is still removed. The processes waited for are those whose arguments name the directory and
 their descendants. The downloaded VS Code is cached in `vscode-extension/.vscode-test/` whatever the
 working directory.

@@ -18,6 +18,7 @@ import {
 	testKey,
 	TestRunDocument,
 	TestVerdict,
+	undocumentedExit,
 	verdictFor
 } from './unitTestModel';
 import { untrustedRefusal } from './workspaceTrust';
@@ -83,7 +84,7 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 		if (outcome.kind === 'unfinished') return { kind: 'refused', problem: `maxon test could not list ${folder}: ${outcome.reason}${compilerSaid(outcome)}` };
 
 		if (!printedDocument(outcome.code)) {
-			return { kind: 'refused', problem: `maxon test could not list ${folder} (exit code ${outcome.code})${compilerSaid(outcome)}` };
+			return { kind: 'refused', problem: `maxon test could not list ${folder} (${undocumentedExit(outcome.code)})${compilerSaid(outcome)}` };
 		}
 
 		try {
@@ -485,6 +486,7 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 			case 'exited':
 				return outcome;
 			case 'cancelled':
+				if (outcome.unended !== undefined) log(`maxon test was stopped, but ${outcome.unended}`);
 				return undefined;
 			case 'failedToStart':
 				erroredAll(run, rootRun.tests, `Could not run ${compiler}: ${outcome.error}`);
@@ -504,7 +506,7 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 		if (!outcome) return;
 
 		if (!printedDocument(outcome.code)) {
-			erroredAll(run, rootRun.tests, `maxon test could not run the tests (exit code ${outcome.code})${compilerSaid(outcome)}`);
+			erroredAll(run, rootRun.tests, `maxon test could not run the tests (${undocumentedExit(outcome.code)})${compilerSaid(outcome)}`);
 			return;
 		}
 

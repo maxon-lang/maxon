@@ -265,6 +265,7 @@ export function registerSpecTestController(checkout: string, sessionCompiler: Se
 			const outcome = await runCompiler({ compiler: compiler.binary, args, cwd: compiler.cwd, token, deadlineMs, onStdoutLine: output, onStderrLine: output });
 			switch (outcome.kind) {
 				case 'cancelled':
+					if (outcome.unended !== undefined) log(`spec-test was stopped, but ${outcome.unended}`);
 					return;
 				case 'failedToStart':
 					erroredAll(run, requested.items, `Could not run ${compiler.binary}: ${outcome.error}`);

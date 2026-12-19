@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as os from 'os';
+import { ExitOnStdinEofFlag } from './compilerProcess';
 import { installedCompilerPath } from './installerOptions';
 
 const isWindows = os.platform() === 'win32';
@@ -8,9 +9,16 @@ export const compilerBinaryName = isWindows ? 'maxon.exe' : 'maxon';
 
 export const NoCompilerMessage = 'No Maxon compiler was found. Set `maxon.serverPath` or install Maxon, then reload the window.';
 
-export function noLanguageServerMessage(compiler: string): string {
-	return `The Maxon compiler at ${compiler} has no language server: \`maxon lsp\` ended before it answered. Install the current Maxon to get one.`;
+// An end before the first answer is all a compiler older than the extension shows: it does not know the flag it is started with.
+function tooOldHint(served: string): string {
+	return `It is older than this extension works with (it does not know ${ExitOnStdinEofFlag}) or has no ${served}. Install the current Maxon.`;
 }
+
+export function noLanguageServerMessage(compiler: string): string {
+	return `The Maxon compiler at ${compiler} ended before its language server answered. ${tooOldHint('language server')}`;
+}
+
+export const NoDebugAdapterMessage = `The Maxon debug adapter ended before it answered. ${tooOldHint('debug adapter')}`;
 
 export type CompilerSource = 'setting' | 'path' | 'install';
 

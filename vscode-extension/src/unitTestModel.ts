@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { ExitOnStdinEofFlag } from './compilerProcess';
 import { absoluteRoot, isLineNumber, isObject, parseDocumentObject } from './jsonDocument';
 
 // Everything the Test Explorer decides about `maxon test` that does not need VS Code, so it runs under
@@ -18,11 +19,20 @@ export enum TestProjectExitCode {
 	/** Every selected test passed, or `--list` listed one. */
 	AllPassed = 0,
 	/** A test did not pass, or no test was found — the document says which. */
-	TestsFailed = 1
+	TestsFailed = 1,
+	/** A command line refused before the command ran, or a run that could not happen. */
+	Refused = 2
 }
 
 export function printedDocument(code: number | null): boolean {
 	return code === TestProjectExitCode.AllPassed || code === TestProjectExitCode.TestsFailed;
+}
+
+/** The exit that stands for a `maxon test` that printed no document: the extension gives a compiler no command line it refuses, but an older one does. */
+export function undocumentedExit(code: number | null): string {
+	if (code !== TestProjectExitCode.Refused) return `exit code ${code}`;
+
+	return `exit code ${code}: it refused the command line or could not run, and a compiler older than this extension works with refuses ${ExitOnStdinEofFlag}, so install the current Maxon if yours is one`;
 }
 
 // ---------------------------------------------------------------------------------------------------------

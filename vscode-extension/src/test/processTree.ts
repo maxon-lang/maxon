@@ -1,12 +1,14 @@
 import { execFile } from 'child_process';
 import * as fs from 'fs';
-import { listProcesses, messageOf, ProcessLister, ProcessRecord, withDescendants } from '../processes';
+import { messageOf } from '../compilerProcess';
+import { ListingBoundMs, listProcesses, ProcessLister, ProcessRecord, withDescendants } from './processes';
 
 const PathNameCharacter = /[A-Za-z0-9._-]/;
 const TrailingSeparators = /[\\/]+$/;
 const ForwardSlashes = /\//g;
 
-export const DefaultReleaseTimeoutMs = 60_000;
+// The wait leaves its first listing the whole of ListingBoundMs.
+export const DefaultReleaseTimeoutMs = ListingBoundMs + 60_000;
 export const DefaultReleasePollMs = 250;
 
 const SnapshotCommandBoundMs = 30_000;

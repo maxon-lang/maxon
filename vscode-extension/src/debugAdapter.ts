@@ -1,9 +1,9 @@
 import { randomUUID } from 'crypto';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { NoCompilerMessage } from './compilerLocator';
+import { NoCompilerMessage, NoDebugAdapterMessage } from './compilerLocator';
+import { debugAdapterStart } from './compilerProcess';
 import {
-	DapCommand,
 	holdsProjectFile,
 	isProgramSource,
 	MaxonDebugType,
@@ -209,8 +209,9 @@ class MaxonDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
 		}
 
 		const cwd = session.workspaceFolder?.uri.fsPath;
-		log(`Starting ${compiler.path} ${DapCommand} for '${session.name}'${cwd ? ` in ${cwd}` : ''}`);
-		return new vscode.DebugAdapterExecutable(compiler.path, [DapCommand], cwd ? { cwd } : undefined);
+		const start = debugAdapterStart(compiler.path);
+		log(`Starting ${start.command} ${start.args.join(' ')} for '${session.name}'${cwd ? ` in ${cwd}` : ''}`);
+		return new vscode.DebugAdapterExecutable(start.command, start.args, cwd ? { cwd } : undefined);
 	}
 }
 
@@ -226,15 +227,29 @@ export function registerDebugging(sessionCompiler: SessionCompilerSource): vscod
 		vscode.debug.registerDebugAdapterTrackerFactory(MaxonDebugType, {
 			createDebugAdapterTracker(session) {
 				const run = pendingRunOf(session);
-				if (!run) return undefined;
+				let answered = false;
 
 				return {
 					onDidSendMessage: message => {
+						answered = true;
+						if (!run) return;
+
 						if (message.type === 'event' && message.event === MaxonTestVerdictEvent) {
 							const verdict = parseMaxonTestVerdict(message.body);
 							if (verdict !== undefined) run.pending.verdict = verdict;
 						} else if (message.type === 'response' && message.command === LaunchRequest && message.success === false) {
 							run.pending.refusal = `The debug adapter refused to launch '${session.name}': ${message.message}`;
+						}
+					},
+					// An adapter that ends before its first message is a compiler that refused its command line, as a language server does.
+					onExit: () => {
+						if (answered) return;
+
+						log(NoDebugAdapterMessage);
+						if (run) {
+							run.pending.refusal = NoDebugAdapterMessage;
+						} else {
+							void vscode.window.showErrorMessage(NoDebugAdapterMessage);
 						}
 					}
 				};

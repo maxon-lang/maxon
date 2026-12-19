@@ -30,7 +30,7 @@ Visual Studio Code extension that provides syntax highlighting and Language Serv
 - Language configuration: comment support, bracket pairing, and auto-closing pairs
 - **Code formatting**: the language server's formatter, applied on save by default
 - **Compiler Explorer**: View the Target IR the compiler lowers a program to
-- **Test Explorer**: The tests of your `*.maxtest` files, listed and run by `maxon test`, with a **Debug** profile (**Debug Test**) that debugs a selected test through `maxon dap`'s `test` target and reports its compiler verdict. A listing still running after 180 s is ended, and its folder shows why. A run has no bound unless you set `maxon.testExplorer.runDeadlineSeconds` (whole seconds, at least 1): past it, the compiler is asked for the dump of its runtime's state and ended with every process it started, and each test of the run shows the dump
+- **Test Explorer**: The tests of your `*.maxtest` files, listed and run by `maxon test`, with a **Debug** profile (**Debug Test**) that debugs a selected test through `maxon dap`'s `test` target and reports its compiler verdict. A listing still running after 180 s is ended, and its folder shows why. A run has no bound unless you set `maxon.testExplorer.runDeadlineSeconds` (whole seconds, at least 1): past it, the compiler is asked for the dump of its runtime's state, then ended by the close of its standard input, which has it end every program it runs and exit (one that has not exited 6 s later is killed), and each test of the run shows the dump
 - **Debugging**: Launch a `.maxon` file, project directory or debug-info executable through `maxon dap` using the compiler `maxon/compiler` names, with source and conditional breakpoints, function breakpoints, green-thread call stacks, Variables, Watch, hover, Debug Console, stepping and pause. Debugging runs only where `maxon debug` runs (x64 Windows until #408); on other hosts, launch is refused with `maxon debug`'s message.
 
 The language and debugging features come from the Maxon compiler itself, which serves the Language Server
@@ -67,10 +67,10 @@ The language server is the compiler it finds, run as `maxon lsp`. The extension 
 time the server restarts, when the workspace is trusted, and when `maxon.serverPath` changes, and moves
 the server to the compiler that search finds.
 
-A compiler without `maxon lsp` (a release before it) ends before it answers the editor. The extension
-then shows one message naming that compiler, saying it has no language server, and offering
+The extension starts every `maxon` it runs as `maxon --exit-on-stdin-eof <command>`, which ends every program the command runs when its standard input closes. A compiler without `maxon lsp`, or older than that flag (release 0.6.0 and before), ends before it answers the editor. The extension
+then shows one message naming that compiler, saying it is older than the extension works with or has no language server, and offering
 **Install**; the server stays stopped, and no other compiler is started in its place. The status bar
-tooltip says the same.
+tooltip says the same. A debug adapter that ends before its first message and a `maxon test` that exits with 2 say so too.
 
 **In a Maxon source checkout** (a workspace folder holding `stdlib/`, `runtime/` and `maxon-bin/`),
 the compiler the extension starts passes the session to the checkout's own build,

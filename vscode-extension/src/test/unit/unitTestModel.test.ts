@@ -11,6 +11,7 @@ import {
 	TestResult,
 	testFilterFor,
 	testKey,
+	undocumentedExit,
 	verdictFor
 } from '../../unitTestModel';
 
@@ -203,6 +204,17 @@ suite('printedDocument', () => {
 		assert.strictEqual(printedDocument(1), true);
 		assert.strictEqual(printedDocument(2), false);
 		assert.strictEqual(printedDocument(null), false);
+	});
+});
+
+suite('undocumentedExit', () => {
+	test('the code that stands for a refused command line tells an old compiler\'s user to install the current one', () => {
+		assert.match(undocumentedExit(2), /^exit code 2: .*older than this extension works with.*--exit-on-stdin-eof.*install the current Maxon/);
+	});
+
+	test('any other code is only named', () => {
+		assert.strictEqual(undocumentedExit(3), 'exit code 3');
+		assert.strictEqual(undocumentedExit(null), 'exit code null');
 	});
 });
 

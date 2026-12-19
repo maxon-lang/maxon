@@ -20,13 +20,13 @@ runs `maxon lsp` for those file types).
 The VS Code extension, **Maxon** on the
 [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=maxon-lang.maxon-lsp-client) and
 [Open VSX](https://open-vsx.org/extension/maxon-lang/maxon-lsp-client), starts `maxon lsp` from the compiler its
-`maxon.serverPath` setting names, else from `PATH`, else from the install directory (`~/.maxon/bin`), and a compiler that has
-no `maxon lsp` is named in one message offering Install. It hands the server every document whose language is Maxon, an
+`maxon.serverPath` setting names, else from `PATH`, else from the install directory (`~/.maxon/bin`), and a compiler that is older than the extension works with, or has
+no `maxon lsp`, is named in one message offering Install. It hands the server every document whose language is Maxon, an
 unsaved buffer included, which the server checks as a program of its own. It also debugs programs and tests through `maxon dap`
 with the compiler the language server names (`maxon/compiler`), on hosts where `maxon debug` runs (x64 Windows; on other hosts,
 launch is refused with `maxon debug`'s message). Its Test Explorer lists and runs tests through `maxon test` with that compiler: a
 listing has 180 s, and a run is bounded only by its `maxon.testExplorer.runDeadlineSeconds` setting (whole seconds, at least 1),
-past which the compiler is asked for the dump of its runtime's state and ended with every process it started, and the tests show
+past which the compiler is asked for the dump of its runtime's state, then ended by the close of its standard input, which has it end every program it runs and exit (one that has not exited 6 s later is killed), and the tests show
 the dump. Its syntax highlighting does not need the server.
 
 Any other editor needs `maxon` on its `PATH`. When the server is started for a checkout of the compiler (a workspace folder

@@ -7,7 +7,6 @@ import {
 	LanguageClient,
 	LanguageClientOptions,
 	RevealOutputChannelOn,
-	ServerOptions,
 	State
 } from 'vscode-languageclient/node';
 import {
@@ -25,6 +24,7 @@ import { MaxonLanguageClient } from './languageClient';
 import { contributedLanguage, documentSelector, watchedFilesGlob } from './languageManifest';
 import { log, initLogger } from './logger';
 import { RestartCoordinator } from './restartCoordinator';
+import { languageServerStart } from './compilerProcess';
 import { CompilerExplorerViewProvider } from './compilerExplorerPanel';
 import { registerDebugging } from './debugAdapter';
 import { ListProjectsMethod, requestHeldState, requestSessionCompiler, SessionCompiler } from './sessionCompiler';
@@ -65,7 +65,6 @@ const loadingProjectRoots = new Set<string>();
 
 const isWindows = os.platform() === 'win32';
 const CompilerCommand = 'maxon';
-const LanguageServerCommand = 'lsp';
 const ClaudeCommand = 'claude';
 
 export function getClient(): LanguageClient | undefined {
@@ -367,18 +366,11 @@ async function removeServerCopy(storageDir: string): Promise<void> {
 	}
 }
 
-function serverOptionsFor(compilerExecutable: string): ServerOptions {
-	return {
-		command: compilerExecutable,
-		args: [LanguageServerCommand]
-	};
-}
-
 function createClient(compilerExecutable: string, clientOptions: LanguageClientOptions): MaxonLanguageClient {
 	return new MaxonLanguageClient(
 		'maxonLanguageServer',
 		'Maxon Language Server',
-		serverOptionsFor(compilerExecutable),
+		languageServerStart(compilerExecutable),
 		clientOptions
 	);
 }
