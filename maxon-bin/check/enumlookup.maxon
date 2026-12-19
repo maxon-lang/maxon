@@ -75,7 +75,7 @@ end 'fromNameLookup'
 // none (refuseFromRawValue).
 function hasRawLookup(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
-	return ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind != ast.RawKind.value or ast.rawTypeOf(p, ms: ms, t: orig) == p.builtins.characterTy
+	return ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.value
 end 'hasRawLookup'
 
 // requireSuppliedLookup files what the lookup that the compiler gives the type own under the static requirement's name
@@ -104,7 +104,7 @@ function suppliedLookupMeets(p ast.Project, ms ast.ModuleState, own ast.TypeID, 
 	return match member 'm'
 		deepCopy gives panic("an interface requires a static '{cloneMethod}', which its declaration refuses")
 		caseByName gives taken == p.builtins.stringTy
-		caseByRawValue gives hasRawLookup(p, ms: ms, t: own) and rawValueArgumentSuits(p, ms: ms, kind: ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: own)).rawKind, t: taken)
+		caseByRawValue gives hasRawLookup(p, ms: ms, t: own) and rawValueArgumentSuits(p, ms: ms, kind: ast.rawKindOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: own)), t: taken)
 	end 'm'
 end 'suppliedLookupMeets'
 
@@ -129,9 +129,9 @@ end 'callEnumFromRawValue'
 function typeRawValueArgument(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, arg ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeID
 	let given = checkExpecting(c, p: p, ms: ms, e: arg, want: ast.noType, errs: errs)
 	if given == ast.noType then return ast.noType
-	let kind = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).rawKind
+	let kind = ast.rawKindOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: nt))
 	if not rawValueArgumentSuits(p, ms: ms, kind: kind, t: given) 'wrongDomain'
-		let expected = nameOfType(p, ms: ms, t: p.builtins.characterTy) if kind == ast.RawKind.value else kind.noun()
+		let expected = kind.noun()
 		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: arg), code: diag.errTypeMismatch, msg: diag.expectedGot(expected, got: nameOfType(p, ms: ms, t: given)), errs: errs)
 		return ast.noType
 	end 'wrongDomain'
@@ -173,15 +173,15 @@ function makeLookupFunction(mutates c Checker, p ast.Project, mutates ms ast.Mod
 end 'makeLookupFunction'
 
 // rawValueArgumentSuits is whether a value of type t is of the domain of the raw values of the kind: an integer of any range,
-// a float, a String, or a Character, which the characters written as literals have, and the one type of the raw values that are
-// no literals that has the lookup. An integer is no float here, as maxon's lookup takes only the type its raw values are.
+// a float, a String or a Character. An integer is no float here, as maxon's lookup takes only the type its raw values are. The
+// lookup of an enum whose raw values are values has none.
 function rawValueArgumentSuits(p ast.Project, ms ast.ModuleState, kind ast.RawKind, t ast.TypeID) returns bool
 	return match kind 'k'
 		integer gives ast.isIntType(ms.types, reads: p.types, t: t)
 		float gives ast.isFloatType(ms.types, reads: p.types, t: t)
 		string gives t == p.builtins.stringTy
-		character or
-		value gives t == p.builtins.characterTy
+		character gives t == p.builtins.characterTy
+		value gives panic("an enum whose raw values are values has no lookup by raw value")
 	end 'k'
 end 'rawValueArgumentSuits'
 
@@ -191,8 +191,9 @@ function requireConstantNamesCase(mutates c Checker, p ast.Project, ms ast.Modul
 	let givenKind = kindOfType(p, ms: ms, t: given)
 	if givenKind != ast.TypeKind.constInt and givenKind != ast.TypeKind.constFloat then return true
 	let known = heldLo(ms.types, reads: p.types, t: given)
-	for written in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).cases 'eachCase'
-		if written.rawValue.eq(known) then return true
+	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'eachCase'
+		if ast.caseRaw(p, ms: ms, t: orig, index: i).value.eq(known) then return true
 	end 'eachCase'
 	var shown = known.toString()
 	if kind == ast.RawKind.float then shown = ast.floatDiagnosticText(known.lo)
@@ -206,7 +207,7 @@ end 'requireConstantNamesCase'
 function refuseFromRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
 	let isUnion = kindOfType(p, ms: ms, t: nt) == ast.TypeKind.unionTy
-	if not isUnion and ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind == ast.RawKind.value 'valued'
+	if not isUnion and ast.rawKindOf(p, ms: ms, t: orig) == ast.RawKind.value 'valued'
 		let raw = ast.rawTypeOf(p, ms: ms, t: orig)
 		if raw == ast.noType then return failRawUntyped(c, p: p, ms: ms, e: call, t: nt, errs: errs)
 		if typeHasKind(p, ms: ms, t: raw, kind: ast.TypeKind.funcTy) 'functions'

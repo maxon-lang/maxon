@@ -1729,7 +1729,7 @@ end 'lowerCaseList'
 // cases did not write, and otherwise the raw value of each case, chosen by a switch.
 function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg) returns Reg
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
-	let kind = ast.typeEntry(ms.types, reads: p.types, t: origin).rawKind
+	let kind = ast.rawKindOf(p, ms: ms, t: origin)
 	if kind == ast.RawKind.value 'value'
 		if rawInData(p, ms: ms, origin: origin) 'datums'
 			let datums = rawDatums(p, ms: ms, origin: origin, targetReads: l.instances.reads)
@@ -1739,20 +1739,18 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	end 'value'
 	if kind == ast.RawKind.string or kind == ast.RawKind.character 'text'
 		var texts = ast.StringList.create(0)
-		for case in ast.typeEntry(ms.types, reads: p.types, t: origin).cases 'texts'
-			texts.push(case.rawText.clone())
+		for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'texts'
+			texts.push(ast.caseRaw(p, ms: ms, t: origin, index: i).text.clone())
 		end 'texts'
 		if kind == ast.RawKind.character then return characterTexts(l, index: index, texts: texts)
 		return names(l, index: index, names: texts)
 	end 'text'
-	if kind == ast.RawKind.integer and not ast.typeEntry(ms.types, reads: p.types, t: origin).hasExplicitRaw 'ordinal'
-		return index
-	end 'ordinal'
+	if kind == ast.RawKind.integer and not ast.hasExplicitRaw(p, ms: ms, t: origin) then return index
 	let count = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
 	let sel = selectStart(l, kind: IrKind.kindScalar, index: index, count: count)
 	for i in 0 upto count 'each'
 		selectArm(l, s: sel, i: i)
-		let raw = konst(l, value: wordOf(ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawValue))
+		let raw = konst(l, value: wordOf(ast.caseRaw(p, ms: ms, t: origin, index: i).value))
 		selectStore(l, s: sel, v: raw)
 	end 'each'
 	return selectEnd(l, s: sel)
@@ -1944,7 +1942,7 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 	if kind == ast.TypeKind.constFloat or kind == ast.TypeKind.floatRange 'float'
 		return TextPart.make(runtime(l, symbol: Rt.rtFtoa, kind: IrKind.kindManaged, args: argsOf1(v)), owner: TextOwner.textFresh)
 	end 'float'
-	if kind == ast.TypeKind.enumTy and ast.typeEntry(ms.types, reads: p.types, t: t).hasExplicitRaw 'rawEnum'
+	if kind == ast.TypeKind.enumTy and ast.hasExplicitRaw(p, ms: ms, t: t) 'rawEnum'
 		return rawText(l, p: p, ms: ms, t: t, index: v, spec: spec)
 	end 'rawEnum'
 	if kind == ast.TypeKind.enumTy 'enum'
@@ -1973,7 +1971,7 @@ end 'hookTakesText'
 // writes it: the digits of an integer, the shortest spelling of a float, or the string itself.
 function rawText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, spec ast.FormatSpec) returns TextPart
 	let raw = rawValueOf(l, p: p, ms: ms, t: t, index: index)
-	let kind = ast.typeEntry(ms.types, reads: p.types, t: t).rawKind
+	let kind = ast.rawKindOf(p, ms: ms, t: t)
 	if kind == ast.RawKind.string then return TextPart.make(raw, owner: TextOwner.textImmortal)
 	if kind == ast.RawKind.character then return characterText(l, p: p, ms: ms, v: raw, spec: spec)
 	if kind == ast.RawKind.float 'float'

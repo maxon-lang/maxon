@@ -303,7 +303,7 @@ The compiler reports it as:
 
 ### E2045 — `parserNonConstantInitializer`
 
-A constant's initializer is not known at compile time.
+A constant's initializer, or a raw value of an integer, float, string or character backing, is not known at compile time.
 
 The compiler reports it as:
 
@@ -720,7 +720,7 @@ The compiler reports it as:
 
 ### E3031 — `enumDuplicateRawValue`
 
-Two cases of an enum have the same raw value.
+Two cases of an enum or a union have the same raw value, a named constant being judged by the value it holds, as a literal is.
 
 The compiler reports it as:
 

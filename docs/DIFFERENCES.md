@@ -1539,8 +1539,8 @@
   figure 0) where the system keeps it of a process that has ended: Windows' peak pagefile usage. Linux and macOS do not (a reaped
   Linux child has no address space to read `VmPeak` from, `wait4` gives no such figure, and macOS's footprint peak is read from a live
   process), so the figure is absent there.
-- Raw values (see "Raw values" in SUBSET.md): integer, float and string raw values of an enum, and an integer, float or string tag on a
-  union case; a case written with a character has none yet.
+- Raw values (see "Raw values" in SUBSET.md): integer, float, string and character raw values of an enum, and an integer, float, string or character tag on a
+  union case, each a literal or a constant that holds one.
   An enum whose cases write raw values interpolates its raw value, as maxon's does, and one that writes none its name.
   A record or function raw value is a constant, as maxon's is, where a call of a literal factory is the literal filled by its
   arguments (maxon reads `Meta.create(1)` so too, never running `create`); here the factory is declared and its body must be

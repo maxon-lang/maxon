@@ -640,7 +640,7 @@ end 'numberRead'
 function textRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, other ast.TypeID, op String) returns ast.TypeID
 	if not ast.isComparisonOp(op) or ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy then return t
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
-	let kind = ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind
+	let kind = ast.rawKindOf(p, ms: ms, t: orig)
 	if kind == ast.RawKind.integer or kind == ast.RawKind.float then return t
 	let raw = rawValueType(p, ms: ms, t: orig)
 	if raw != other or (raw != p.builtins.stringTy and raw != p.builtins.characterTy) then return t
@@ -668,14 +668,14 @@ end 'readsNumber'
 function numberBehind(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy then return ast.noType
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
-	if ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind == ast.RawKind.float then return p.builtins.anonFloatTy
-	if ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind != ast.RawKind.integer or ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() == 0 'notIntegers'
+	if ast.rawKindOf(p, ms: ms, t: orig) == ast.RawKind.float then return p.builtins.anonFloatTy
+	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.integer or ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() == 0 'notIntegers'
 		return ast.noType
 	end 'notIntegers'
-	var lo = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(0).rawValue.clone()
+	var lo = ast.caseRaw(p, ms: ms, t: orig, index: 0).value.clone()
 	var hi = lo.clone()
 	for i in 1 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'cases'
-		let v = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(i).rawValue.clone()
+		let v = ast.caseRaw(p, ms: ms, t: orig, index: i).value.clone()
 		if v.lt(lo) then lo = v.clone()
 		if hi.lt(v) then hi = v.clone()
 	end 'cases'
@@ -685,7 +685,7 @@ end 'numberBehind'
 // rawValueSpan is the number behind a value of the enum t where it is maxon's constants enum, whose cases write integers: a
 // value of it goes where an integer is expected as the raw value of its case. noType for any other type.
 function rawValueSpan(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy or ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).rawKind != ast.RawKind.integer or not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).hasExplicitRaw 'notConstants'
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy or ast.rawKindOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t)) != ast.RawKind.integer or not ast.hasExplicitRaw(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t)) 'notConstants'
 		return ast.noType
 	end 'notConstants'
 	return numberBehind(p, ms: ms, t: t)
@@ -697,7 +697,7 @@ end 'rawValueSpan'
 // out, whose case is not known before it runs.
 function rawCaseConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
 	let owner = caseOwner(c, e: e, kind: ast.MemberKind.memberEnumCase)
-	if owner == ast.noType or not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).hasExplicitRaw 'unwritten'
+	if owner == ast.noType or not ast.hasExplicitRaw(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: owner)) 'unwritten'
 		return ast.noType
 	end 'unwritten'
 	return caseRawConstant(c, p: p, ms: ms, e: e, kind: ast.MemberKind.memberEnumCase)
@@ -709,9 +709,9 @@ function caseRawConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, e
 	let owner = caseOwner(c, e: e, kind: kind)
 	if owner == ast.noType then return ast.noType
 	let orig = ast.originOf(ms.types, reads: p.types, t: owner)
-	if ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind != ast.RawKind.integer then return ast.noType
+	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.integer then return ast.noType
 	let info = (try c.typing.members.get(e as Count) otherwise panic("table: no value was recorded for the key"))
-	return ast.internConstInt(ms.types, reads: p.types, val: ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(info.enumCase).rawValue.clone())
+	return ast.internConstInt(ms.types, reads: p.types, val: ast.caseRaw(p, ms: ms, t: orig, index: info.enumCase).value.clone())
 end 'caseRawConstant'
 
 // caseOwner is the enum or union that the case e names belongs to, where e names a case of that kind of type, and noType otherwise.

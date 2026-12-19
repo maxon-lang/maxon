@@ -2196,10 +2196,17 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
 A case of an enum, and of a union, may write a raw value after `=`: an integer, a float, a string with no interpolation (`E3940`
 for one with) or a character. The first case settles what they are and every later one agrees (`E3032`: `raw value type
 mismatch: 'expected int, got float'`), where a case that writes none is an integer, the one after the case before it, from 0;
-no two cases have the same value, a character as a string (`E3031`: `duplicate raw value: 'n'`). Whether the raw values are
-literals or values is decided once for the type, over all its cases: where any case writes a raw value that is no literal (a
-constant, a record, a function), every case that writes one writes a value, a literal included, typed as the constant is
-(`north = key` beside `south = "s"` is two Strings), and a case that writes none stays an integer, `E3032` by its type.
+no two cases have the same value, a character as a string (`E3031`: `duplicate raw value: 'n'`). A raw value of one of those
+four types may be a named constant as well as a literal: `north = key` where `key` is a constant of the module (or of another)
+whose value is a literal, or another constant's name, known before the program runs. It has every rule a literal has, judged on
+the constant's value: two cases whose constants hold equal values are `E3031`, a constant `"x"` beside a literal `"x"` included;
+`fromRawValue` finds it, and interpolating the case writes it. The constants stage reads the value (the check of a constant that
+is a float, a String or a Character keeps the literal it holds; an integer constant's value is its span), so a raw value that
+names a constant is a literal of the type in everything after it. A raw value that is neither a literal of one of those types
+nor a constant holding one, such as a cast of a float or a Character (`0.5 as Ratio`) or an integer that the range analysis cannot give a single value, is `E2045`. Only a raw value
+that is no literal type (a record, a function) is a value: where any case writes one, every case that writes a raw value writes
+a value, typed as that one is, and a case that writes none stays an integer, `E3032` by its type, with no duplicate check, since
+two records or functions have no value to compare.
 `.rawValue` has the type of the values: a `Count` or a `FullRangeInt` for integers, a `FullRangeFloat`, a
 `String`, a `Character`; but the `.rawValue` of a case written out (`Flag.first.rawValue`) of an enum or a union whose raw values are
 integers is that integer as a constant with no alias, as maxon types it, so it takes the alias of the operand it meets
@@ -2207,7 +2214,7 @@ integers is that integer as a constant with no alias, as maxon types it, so it t
 `.rawValue` of a value that runs stays a `Count` or a `FullRangeInt`. A float or a string raw value is read when the program
 runs in maxon too, so it stays a `FullRangeFloat` or a `String`. An enum is stored as its case's index, so a raw value is
 found by a switch on it, and a union value's tag is its case's index while its `.rawValue` is the tag the case writes (`add(dest Id) = 5`), and its `.ordinal` the index.
-Interpolating an enum value whose cases write literals writes the raw value (a string, or the character: `{Direction.north}`
+Interpolating an enum value whose cases write literals or constants of those types writes the raw value (a string, or the character: `{Direction.north}`
 is `n` for `north = 'n'`), and an enum with none the name of the case.
 
 **A case named by its raw value.** A string or a character literal standing alone where a case's name goes is a case whose
@@ -2258,7 +2265,7 @@ case for each of the union's, in its order and without a payload, so code names,
 the union's where they are numbers, and otherwise each case's place. The parser declares it beside the union, as it declares
 a type's message union.
 
-**Records and functions.** A raw value that is no literal is a **constant of the program**, checked, ordered and lowered as a
+**Records and functions.** A raw value of a type that is no literal one is a **constant of the program**, checked, ordered and lowered as a
 top-level `let` is (`static let` and module `let` alike): a record literal whose fields are constants (`OpMeta{latency: 1}`,
 records nested in records, a module's constants), a function named without a call (`doubleFn`, `alpha.doubleFn`), a closure
 that captures nothing, or a call of a **literal factory**. A literal factory is a static function of a type that is not

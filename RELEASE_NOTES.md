@@ -692,6 +692,14 @@ release's version as its heading when the release is cut.
   is now the deadline's alone.
   Fix: call `modules(Clock.nowMs(), deadlineMs: <ms>)` with the longest the caller will wait, and take `noSuchProcess` from
   it as the process having ended.
+- A raw value of an enum or a union that is a named constant of an integer, float, String or Character type is a raw value as
+  a literal is, judged on the constant's value, where 0.6.0 took any constant for a value that nothing compared: two cases whose
+  constants hold equal values (`a = x` and `b = y` where `x` and `y` are both `"s"`, or a constant and an equal literal) are
+  now `E3031`, `fromRawValue` finds a case by the constant's value, and an enum value whose cases write such constants
+  interpolates its raw value (`"{Mark.bullet}"` is `*` for `bullet = star`, `let star = '*'`), where 0.6.0 wrote the name of
+  the case. The `.rawValue` of a value that runs, of a type whose integer raw values are constants, is a `Count` or a `FullRangeInt`, not the constant's alias.
+  Fix: give each case its own value; interpolate `.name` where the name of the case is wanted; where `.rawValue` was used as the
+  constant's alias, cast it (`as <alias>`).
 
 ### Fixed
 

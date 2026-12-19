@@ -31,34 +31,41 @@ function unionRawCases(ud ast.UnionDecl) returns RawCases
 	return cases
 end 'unionRawCases'
 
-// checkTypeRawValues types the raw values of an enum or a union where one case writes one that is no literal (RawState.valued). Each is a
-// constant of the program, typed by the constants stage in the order of the constants it reads and checked as the value of a
-// constant is; all the cases of a type write the same type, which is the type of its `.rawValue`.
+// checkTypeRawValues types the raw values of an enum or a union where one case writes one that is no literal (TypeEntry.rawValued)
+// and decides what they are. Each is a constant of the program, typed by the constants stage in the order of the constants it
+// reads and checked as the value of a constant is. A type whose cases write constants of integer, float, String or Character
+// types has the raw values of that literal kind, each case's value folded (foldRawValues); any other type's cases all write the
+// same type, which is the type of its `.rawValue`.
 function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, cases RawCases, mutates errs diag.ErrorList)
-	if ast.typeEntry(ms.types, reads: p.types, t: tid).rawKind != ast.RawKind.value then return
+	if not ast.typeEntry(ms.types, reads: p.types, t: tid).rawValued then return
 	let mark = errs.count()
+	var types = ast.TypeIDList.create(0)
 	var settled = ast.noType
+	var settledKind = ast.RawKind.integer
 	var settledNoun = ""
 	var hasSettled = false
 	var untyped = false
 	for i in 0 upto cases.raws.count() 'each'
-		var noun = ""
+		var kind = ast.RawKind.integer
 		var t = ast.noType
-		if ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).rawExpr == 0 as ast.NodeID 'counted'
-			noun = ast.RawKind.integer.noun()
-		end 'counted' else 'value'
+		if ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).rawExpr != 0 as ast.NodeID 'written'
 			t = checkRawValue(c, p: p, ms: ms, tid: tid, index: i, node: cases.nodeAt(i), raw: cases.raws.get(i), errs: errs)
+			types.push(t)
 			if t == ast.noType 'none'
 				untyped = true
 				continue 'each'
 			end 'none'
-			noun = nameOfType(p, ms: ms, t: t)
-		end 'value'
+			kind = literalKindOf(p, ms: ms, t: t)
+		end 'written' else 'counted'
+			types.push(t)
+		end 'counted'
+		let noun = nameOfType(p, ms: ms, t: t) if kind == ast.RawKind.value else kind.noun()
 		if not hasSettled 'first'
 			settled = t
+			settledKind = kind
 			settledNoun = noun.clone()
 			hasSettled = true
-		end 'first' else if t != settled or noun != settledNoun 'mismatch'
+		end 'first' else if kind != settledKind or (kind == ast.RawKind.value and t != settled) 'mismatch'
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: cases.nodeAt(i)), code: diag.errEnumRawValueTypeMismatch, msg: diag.rawValueTypeMismatch(settledNoun.clone(), got: noun), errs: errs)
 		end 'mismatch'
 	end 'each'
@@ -68,8 +75,120 @@ function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		ast.refuseRaw(ms, t: tid)
 		return
 	end 'refused'
-	ast.setRawType(ms, t: tid, raw: settled)
+	if settledKind == ast.RawKind.value 'values'
+		ast.setRawType(ms, t: tid, raw: settled)
+		return
+	end 'values'
+	foldRawValues(c, p: p, ms: ms, tid: tid, cases: cases, types: types, kind: settledKind, errs: errs)
 end 'checkTypeRawValues'
+
+// literalKindOf is the kind of raw value that a value of the type t is, which every case of a type writes whether it writes a
+// literal or a constant: an integer, a float, a String or a Character, and a value for any other type.
+function literalKindOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.RawKind
+	if ast.isIntType(ms.types, reads: p.types, t: t) then return ast.RawKind.integer
+	if ast.isFloatType(ms.types, reads: p.types, t: t) then return ast.RawKind.float
+	if t == p.builtins.stringTy then return ast.RawKind.string
+	if t == p.builtins.characterTy then return ast.RawKind.character
+	return ast.RawKind.value
+end 'literalKindOf'
+
+// foldRawValues gives the type tid, whose cases write constants that are all of one literal kind, the raw value of each case as
+// it is known before the program runs: the value that a case writes, or the integer after the case before it where it writes
+// none. It refuses a value that is not known, and one that an earlier case has (E3031), as it does a literal; the type is then
+// refused.
+function foldRawValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, cases RawCases, types ast.TypeIDList, kind ast.RawKind, mutates errs diag.ErrorList)
+	var folded = ast.FoldedValueList.create(0)
+	var seen = VisitMap.new()
+	var next = ast.I128.zero()
+	for i in 0 upto cases.raws.count() 'each'
+		var held = ast.FoldedValue.ofInteger(next.clone())
+		if cases.raws.get(i) != 0 as ast.NodeID 'written'
+			let found = foldRawValue(c, p: p, ms: ms, tid: tid, index: i, node: cases.nodeAt(i), raw: cases.raws.get(i), t: try types.get(i) otherwise panic("checkTypeRawValues: a case has no type"), kind: kind, errs: errs)
+			if not found.isSome() 'unknown'
+				ast.refuseRaw(ms, t: tid)
+				return
+			end 'unknown'
+			held = found.unwrap()
+		end 'written'
+		next = held.value.add(ast.I128.one())
+		if not noteRawValue(c, off: offsetOf(c, p: p, ms: ms, node: cases.nodeAt(i)), kind: kind, number: held.value.clone(), text: held.text.clone(), seen: seen, errs: errs) 'repeated'
+			ast.refuseRaw(ms, t: tid)
+			return
+		end 'repeated'
+		folded.push(held)
+	end 'each'
+	ast.setRawFold(ms, t: tid, fold: ast.RawFold.make(kind, cases: folded))
+end 'foldRawValues'
+
+// foldRawValue is the value that the case at index of tid writes as the raw value raw, of the literal kind that its type t has, or
+// none after it reported that it is not known before the program runs.
+function foldRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, index Count, node ast.NodeID, raw ast.NodeID, t ast.TypeID, kind ast.RawKind, mutates errs diag.ErrorList) returns Option with ast.FoldedValue
+	let mark = errs.count()
+	var found as Option with ast.FoldedValue
+	match kind 'k'
+		integer then found = foldedInteger(c, p: p, ms: ms, raw: raw, errs: errs)
+		float or
+		string or
+		character then found = foldedLiteralOf(c, p: p, ms: ms, e: raw, t: t)
+		value then panic("the raw values of a type of values are not folded")
+	end 'k'
+	if found.isSome() or failedSince(errs, mark: mark) then return found
+	let name = "{ast.typeEntry(ms.types, reads: p.types, t: tid).name}.{ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(index).name}"
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errNonConstantInitializer, msg: "the raw value of '{name}' must be a value known before the program runs: write a literal, or a constant whose value is one", errs: errs)
+	return Option.none
+end 'foldRawValue'
+
+// foldedInteger is the integer that the expression raw is, which the range analysis gives as it gives a constant's value; none
+// where it is more than one, or where the analysis reported an error.
+function foldedInteger(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, raw ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.FoldedValue
+	let mark = errs.count()
+	let span = rangeConstant(c, p: p, ms: ms, value: raw, errs: errs)
+	if failedSince(errs, mark: mark) or not isOneValue(span) then return Option.none
+	return Option.some(ast.FoldedValue.ofInteger(span.lo.clone()))
+end 'foldedInteger'
+
+// foldedLiteralOf is the float, String or Character that the expression e, of type t, is before the program runs: a literal, a float
+// whose type holds its value, or the constant that e names where that is one, and none for any other expression.
+function foldedLiteralOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns Option with ast.FoldedValue
+	if isConstFloat(p, ms: ms, t: t) then return Option.some(ast.FoldedValue.ofFloat(ast.floatLowBits(ms.types, reads: p.types, t: t)))
+	let n = ast.through(ms.tree(), e: e)
+	let k = ms.tree().kindOf(n)
+	if k == ast.NodeKind.floatLit then return Option.some(ast.FoldedValue.ofFloat(ast.floatLitBits(ms.tree(), id: n)))
+	if k == ast.NodeKind.strLit or k == ast.NodeKind.charLit 'text'
+		let text = ast.rawLiteralText(ms.tree(), id: n)
+		if not text.isSome() then return Option.none
+		if k == ast.NodeKind.charLit then return Option.some(ast.FoldedValue.ofCharacter(text.unwrap()))
+		return Option.some(ast.FoldedValue.ofString(text.unwrap()))
+	end 'text'
+	if not c.typing.names.has(n as Count) or nameInfoOf(c.typing, node: n).kind != ast.NameKind.nameConst then return Option.none
+	match consumes ast.declConst(p, ms: ms, ref: nameInfoOf(c.typing, node: n).decl) 'constant'
+		some(named) then return foldedOfConstant(named)
+		none then return Option.none
+	end 'constant'
+end 'foldedLiteralOf'
+
+// foldedOfConstant is the value that the constant holds before the program runs, or none where it holds none.
+function foldedOfConstant(constant ast.ConstValue) returns Option with ast.FoldedValue
+	if not constant.hasFolded then return Option.none
+	return Option.some(constant.folded.clone())
+end 'foldedOfConstant'
+
+// foldConstant gives the constant value, whose value is the expression e of the type t, the float, String or Character that e is
+// where it is one known before the program runs, which a raw value that names the constant takes. An integer holds its value in
+// its span, and a value of any other type has none.
+function foldConstant(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates value ast.ConstValue)
+	match literalKindOf(p, ms: ms, t: t) 'k'
+		float or
+		string or
+		character then break
+		integer or
+		value then return
+	end 'k'
+	let found = foldedLiteralOf(c, p: p, ms: ms, e: e, t: t)
+	if not found.isSome() then return
+	value.folded = found.unwrap()
+	value.hasFolded = true
+end 'foldConstant'
 
 // checkRawValue types the value that the case at index writes as the value of a constant, and gives its type, or none after
 // it reported why it has none. Unlike a constant of the module, it may build any record, whatever its constructors say, since
@@ -120,7 +239,7 @@ function rawValuesUntyped(p ast.Project, ms ast.ModuleState, t ast.TypeID) retur
 	let nominal = nominalOrigin(p, ms: ms, t: t)
 	if not nominal.isSome() then return false
 	let orig = nominal.unwrap()
-	return ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind == ast.RawKind.value and ast.rawTypeOf(p, ms: ms, t: orig) == ast.noType
+	return ast.rawKindOf(p, ms: ms, t: orig) == ast.RawKind.value and ast.rawTypeOf(p, ms: ms, t: orig) == ast.noType
 end 'rawValuesUntyped'
 
 // failRawUntyped makes a use of the raw values of t, whose typing failed, a consequence of the error that refused them.
@@ -136,7 +255,7 @@ function rawBackingField(p ast.Project, ms ast.ModuleState, t ast.TypeID, member
 	let nominal = nominalOrigin(p, ms: ms, t: t)
 	if member == "name" or member == "ordinal" or member == "rawValue" or not nominal.isSome() then return Option.none
 	let orig = nominal.unwrap()
-	if ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind != ast.RawKind.value or not typeHasKind(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: orig), kind: ast.TypeKind.record) 'noRecord'
+	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.value or not typeHasKind(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: orig), kind: ast.TypeKind.record) 'noRecord'
 		return Option.none
 	end 'noRecord'
 	return ast.fieldIndexOf(ms.types, reads: p.types, t: ast.rawTypeOf(p, ms: ms, t: orig), name: member)

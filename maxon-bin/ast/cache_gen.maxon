@@ -317,6 +317,24 @@ function loadArrayOfFieldInfo(mutates r table.CacheReader) returns Array with Fi
 	return a
 end 'loadArrayOfFieldInfo'
 
+function storeArrayOfFoldedValue(mutates w table.CacheWriter, v Array with FoldedValue)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeFoldedValue(w, v: item)
+	end 'items'
+end 'storeArrayOfFoldedValue'
+
+function loadArrayOfFoldedValue(mutates r table.CacheReader) returns Array with FoldedValue
+	let n = r.items()
+	var a as Array with FoldedValue
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(FoldedValue.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfFoldedValue'
+
 function storeArrayOfFrozenArrayOfFuncEntry(mutates w table.CacheWriter, v Array with (frozen with (Array with FuncEntry)))
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -942,8 +960,8 @@ function storeConstValue(mutates w table.CacheWriter, v ConstValue)
 	w.flag(v.hasValue)
 	w.flag(v.isBool)
 	w.flag(v.boolVal)
-	w.flag(v.isStr)
-	w.text(v.strVal)
+	w.flag(v.hasFolded)
+	storeFoldedValue(w, v: v.folded)
 	storeI128(w, v: v.intVal)
 	storeI128(w, v: v.low)
 	storeI128(w, v: v.high)
@@ -958,15 +976,15 @@ extension ConstValue
 		let theHasValue = r.flag()
 		let theIsBool = r.flag()
 		let theBoolVal = r.flag()
-		let theIsStr = r.flag()
-		let theStrVal = r.text()
+		let theHasFolded = r.flag()
+		let theFolded = FoldedValue.cacheLoad(r)
 		let theIntVal = I128.cacheLoad(r)
 		let theLow = I128.cacheLoad(r)
 		let theHigh = I128.cacheLoad(r)
 		let theInstanceOf = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theForm = try ConstForm.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ConstForm is out of its range")
 		let theRunsCode = r.flag()
-		return ConstValue{ty: theTy, hasValue: theHasValue, isBool: theIsBool, boolVal: theBoolVal, isStr: theIsStr, strVal: theStrVal, intVal: theIntVal, low: theLow, high: theHigh, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode}
+		return ConstValue{ty: theTy, hasValue: theHasValue, isBool: theIsBool, boolVal: theBoolVal, hasFolded: theHasFolded, folded: theFolded, intVal: theIntVal, low: theLow, high: theHigh, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode}
 	end 'cacheLoad'
 end 'ConstValue'
 
@@ -1106,6 +1124,21 @@ extension FieldInfo
 		return FieldInfo{name: theName, ty: theTy, isVar: theIsVar, exported: theExported, level: theLevel, hasDefault: theHasDefault, defaultExpr: theDefaultExpr, index: theIndex, brand: theBrand}
 	end 'cacheLoad'
 end 'FieldInfo'
+
+function storeFoldedValue(mutates w table.CacheWriter, v FoldedValue)
+	w.word8(v.kind.ordinal as Word64)
+	storeI128(w, v: v.value)
+	w.text(v.text)
+end 'storeFoldedValue'
+
+extension FoldedValue
+	static function cacheLoad(mutates r table.CacheReader) returns FoldedValue
+		let theKind = try RawKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored RawKind is out of its range")
+		let theValue = I128.cacheLoad(r)
+		let theText = r.text()
+		return FoldedValue{kind: theKind, value: theValue, text: theText}
+	end 'cacheLoad'
+end 'FoldedValue'
 
 function storeFuncEntry(mutates w table.CacheWriter, v FuncEntry)
 	w.word64(v.id as Word64)
@@ -1718,6 +1751,44 @@ function storeIntMapOfKeyNames(mutates w table.CacheWriter, v table.IntMap with 
 		end 'occupied'
 	end 'entries'
 end 'storeIntMapOfKeyNames'
+
+function storeIntMapOfRawFold(mutates w table.CacheWriter, v table.IntMap with RawFold)
+	let slots = v.capacity()
+	w.word64(slots as Word64)
+	for i in 0 upto slots 'states'
+		w.word8(v.stateAt(i) as Word64)
+	end 'states'
+	w.word64(v.count() as Word64)
+	w.word64(v.usedSlots() as Word64)
+	for i in 0 upto slots 'entries'
+		if table.mapSlotOccupied(v.stateAt(i)) 'occupied'
+			w.word64(v.keyAt(i) as Word64)
+			storeRawFold(w, v: v.valueAt(i))
+		end 'occupied'
+	end 'entries'
+end 'storeIntMapOfRawFold'
+
+function loadIntMapOfRawFold(mutates r table.CacheReader) returns table.IntMap with RawFold
+	let slots = r.items()
+	let states = r.bytes(slots)
+	let length = r.items()
+	let used = r.word64() as Count
+	var keys as Array with Count
+	keys = Array.create(0)
+	keys.reserve(slots)
+	var values as Array with RawFold
+	values = Array.create(0)
+	values.reserve(length)
+	for state in states 'entries'
+		if table.mapSlotOccupied(state as Count) 'occupied'
+			keys.push(r.word64() as Count)
+			values.push(RawFold.cacheLoad(r))
+		end 'occupied' else 'free'
+			keys.push(0)
+		end 'free'
+	end 'entries'
+	return table.IntMap.restored(states, keys: keys, values: values, length: length, used: used)
+end 'loadIntMapOfRawFold'
 
 function storeIntMapOfString(mutates w table.CacheWriter, v table.IntMap with String)
 	let slots = v.capacity()
@@ -3202,6 +3273,19 @@ extension PatternInfo
 	end 'cacheLoad'
 end 'PatternInfo'
 
+function storeRawFold(mutates w table.CacheWriter, v RawFold)
+	w.word8(v.kind.ordinal as Word64)
+	storeArrayOfFoldedValue(w, v: v.cases)
+end 'storeRawFold'
+
+extension RawFold
+	static function cacheLoad(mutates r table.CacheReader) returns RawFold
+		let theKind = try RawKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored RawKind is out of its range")
+		let theCases = loadArrayOfFoldedValue(r)
+		return RawFold{kind: theKind, cases: theCases}
+	end 'cacheLoad'
+end 'RawFold'
+
 function storeRecord(mutates w table.CacheWriter, v Record)
 	w.word8(v.kind.ordinal as Word64)
 	w.word8(v.flags as Word64)
@@ -3335,6 +3419,7 @@ function storeTablesPart(mutates w table.CacheWriter, v TablesPart)
 	storeIntMapOfFuncID(w, v: v.nodeFuncs)
 	storeIntMapOfConstValue(w, v: v.declConsts)
 	storeIntMapOfTypeID(w, v: v.rawTypes)
+	storeIntMapOfRawFold(w, v: v.rawFolds)
 	storeIntMapOfCount(w, v: v.localsAt)
 	storeArrayOfFuncLocals(w, v: v.funcLocals)
 	storeArrayOfExtMethod(w, v: v.extMethods)
@@ -3358,6 +3443,7 @@ extension TablesPart
 		let theNodeFuncs = loadIntMapOfFuncID(r)
 		let theDeclConsts = loadIntMapOfConstValue(r)
 		let theRawTypes = loadIntMapOfTypeID(r)
+		let theRawFolds = loadIntMapOfRawFold(r)
 		let theLocalsAt = loadIntMapOfCount(r)
 		let theFuncLocals = loadArrayOfFuncLocals(r)
 		let theExtMethods = loadArrayOfExtMethod(r)
@@ -3371,7 +3457,7 @@ extension TablesPart
 		let theRefusedDecls = loadArrayOfDeclOrdinal(r)
 		let theRefusedRaws = loadArrayOfTypeID(r)
 		let theRefusedMembers = loadArrayOfNodeID(r)
-		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, rawTypes: theRawTypes, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, associatedBounds: theAssociatedBounds, heads: theHeads, memberDecls: theMemberDecls, elemBrands: theElemBrands, tupleBrands: theTupleBrands, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers}
+		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, rawTypes: theRawTypes, rawFolds: theRawFolds, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, associatedBounds: theAssociatedBounds, heads: theHeads, memberDecls: theMemberDecls, elemBrands: theElemBrands, tupleBrands: theTupleBrands, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers}
 	end 'cacheLoad'
 end 'TablesPart'
 
@@ -3442,6 +3528,7 @@ function storeTypeEntry(mutates w table.CacheWriter, v TypeEntry)
 	w.word64(v.paramPlace as Word64)
 	storeArrayOfFieldInfo(w, v: v.fields)
 	storeArrayOfCaseInfo(w, v: v.cases)
+	w.flag(v.rawValued)
 	w.flag(v.hasExplicitRaw)
 	w.word8(v.rawKind.ordinal as Word64)
 	storeArrayOfMethodRef(w, v: v.methods)
@@ -3492,6 +3579,7 @@ extension TypeEntry
 		let theParamPlace = r.word64() as Count
 		let theFields = loadArrayOfFieldInfo(r)
 		let theCases = loadArrayOfCaseInfo(r)
+		let theRawValued = r.flag()
 		let theHasExplicitRaw = r.flag()
 		let theRawKind = try RawKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored RawKind is out of its range")
 		let theMethods = loadArrayOfMethodRef(r)
@@ -3513,7 +3601,7 @@ extension TypeEntry
 		let theCaseRoster = MemberRoster.of(theCases)
 		let theMethodRoster = MemberRoster.of(theMethods)
 		let theSigRoster = MemberRoster.of(theSigs)
-		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, everyTargetMin: theEveryTargetMin, everyTargetMax: theEveryTargetMax, someTargetMin: theSomeTargetMin, someTargetMax: theSomeTargetMax, systemBounds: theSystemBounds, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, statesPreconditions: theStatesPreconditions, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, mayBorrow: theMayBorrow, family: theFamily, refused: theRefused, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
+		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, everyTargetMin: theEveryTargetMin, everyTargetMax: theEveryTargetMax, someTargetMin: theSomeTargetMin, someTargetMax: theSomeTargetMax, systemBounds: theSystemBounds, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, statesPreconditions: theStatesPreconditions, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, rawValued: theRawValued, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, mayBorrow: theMayBorrow, family: theFamily, refused: theRefused, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
 	end 'cacheLoad'
 end 'TypeEntry'
 

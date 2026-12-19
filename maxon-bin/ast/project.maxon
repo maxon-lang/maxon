@@ -5,8 +5,10 @@ export type ConstValue
 	export var hasValue as bool
 	export var isBool as bool
 	export var boolVal as bool
-	export var isStr as bool
-	export var strVal as String
+	// folded, where hasFolded, is the value of a float, String or Character constant that the check knows before the program
+	// runs: a literal's, or that of the constant its value names. An integer constant holds its value in low and high.
+	export var hasFolded as bool
+	export var folded as FoldedValue
 	export var intVal as I128
 	// low and high are the span the range analysis gave an integer constant's value, which a name of the constant has
 	// wherever it is used.
@@ -22,20 +24,16 @@ export type ConstValue
 	export var runsCode as bool
 
 	export static function typed(ty TypeID) returns ConstValue
-		return ConstValue{ty: ty, hasValue: false, isBool: false, boolVal: false, isStr: false, strVal: "", intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, form: ConstForm.built, runsCode: false}
+		return ConstValue{ty: ty, hasValue: false, isBool: false, boolVal: false, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, form: ConstForm.built, runsCode: false}
 	end 'typed'
 
 	export static function makeInt(ty TypeID, consumes v I128) returns ConstValue
-		return ConstValue{ty: ty, hasValue: true, isBool: false, boolVal: false, isStr: false, strVal: "", intVal: v.clone(), low: v.clone(), high: v, instanceOf: noType, form: ConstForm.built, runsCode: false}
+		return ConstValue{ty: ty, hasValue: true, isBool: false, boolVal: false, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), intVal: v.clone(), low: v.clone(), high: v, instanceOf: noType, form: ConstForm.built, runsCode: false}
 	end 'makeInt'
 
 	export static function makeBool(ty TypeID, v bool) returns ConstValue
-		return ConstValue{ty: ty, hasValue: true, isBool: true, boolVal: v, isStr: false, strVal: "", intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, form: ConstForm.built, runsCode: false}
+		return ConstValue{ty: ty, hasValue: true, isBool: true, boolVal: v, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, form: ConstForm.built, runsCode: false}
 	end 'makeBool'
-
-	export static function makeString(ty TypeID, consumes v String) returns ConstValue
-		return ConstValue{ty: ty, hasValue: true, isBool: false, boolVal: false, isStr: true, strVal: v, intVal: I128.zero(), low: I128.zero(), high: I128.zero(), instanceOf: noType, form: ConstForm.built, runsCode: false}
-	end 'makeString'
 end 'ConstValue'
 
 export function declKey(ref DeclRef) returns Count
@@ -82,6 +80,8 @@ typealias OrdinalConstMap = table.IntMap with ConstValue
 typealias OrdinalBrandMap = table.IntMap with Brand
 
 typealias TypeRawMap = table.IntMap with TypeID
+
+typealias RawFoldMap = table.IntMap with RawFold
 
 typealias FuncLocalsMap = table.IntMap with Count
 
@@ -357,6 +357,39 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).rawTypes.insert(t as Count, value: raw)
 	end 'setRawType'
 
+	// rawFoldPart is the part that holds the fold of the raw values of t, and sets slot to its place there.
+	function rawFoldPart(t TypeID, sets slot Count) returns Option with Count
+		var k = partCount()
+		while k > 0 'parts'
+			k = k - 1
+			if part(k).rawFolds.isEmpty() then continue 'parts'
+			if part(k).rawFolds.find(t as Count, slot: slot) then return Option.some(k)
+		end 'parts'
+		slot = 0 as Count
+		return Option.none
+	end 'rawFoldPart'
+
+	export function rawFoldKind(t TypeID) returns Option with RawKind
+		var slot as Count
+		match rawFoldPart(t, slot: slot) 'part'
+			some(k) then return Option.some(part(k).rawFolds.valueAt(slot).kind)
+			none then return Option.none
+		end 'part'
+	end 'rawFoldKind'
+
+	export function rawFoldCase(t TypeID, index Count) returns FoldedValue
+		var slot as Count
+		match rawFoldPart(t, slot: slot) 'part'
+			some(k) then return (try part(k).rawFolds.valueAt(slot).cases.get(index) otherwise panic("RawFold.cases: an index past the end")).clone()
+			none then panic("the raw values of a type are read before the constants stage folded them")
+		end 'part'
+	end 'rawFoldCase'
+
+	export function setRawFold(mutates self, t TypeID, consumes fold RawFold)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).rawFolds.insert(t as Count, value: fold)
+	end 'setRawFold'
+
 	// localsPart is the part that holds the locals the bodies stage bound to the function f, where it bound any, and sets at
 	// to their place in it.
 	function localsPart(f FuncID, sets at Count) returns Option with Count
@@ -535,6 +568,9 @@ type TablesPart
 	// rawTypes is the type of the raw values of each enum and union the module declares whose cases write values that are no
 	// literals, by the type's handle, once the constants stage has typed them all.
 	var rawTypes as TypeRawMap
+	// rawFolds are the raw values of each enum and union the module declares whose cases write constants (TypeEntry.rawValued)
+	// of a type that is a literal's: what they are and the value of each case, by the type's handle.
+	var rawFolds as RawFoldMap
 	// localsAt is where in funcLocals the locals of each function the module has checked the body of are, by the function's
 	// handle.
 	var localsAt as FuncLocalsMap
@@ -572,7 +608,7 @@ type TablesPart
 	var refusedMembers as NodeIDList
 
 	static function new() returns Self
-		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), heads: ConformanceHeadList.create(0), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0)}
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), rawFolds: RawFoldMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), heads: ConformanceHeadList.create(0), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0)}
 	end 'new'
 
 	function setDeclType(mutates self, ord DeclOrdinal, t TypeID)
@@ -935,6 +971,43 @@ export function rawTypeOf(p Project, ms ModuleState, t TypeID) returns TypeID
 	let module = typeEntry(ms.types, reads: p.types, t: t).decl.module
 	return tablesOf(p, ms: ms, module: module).rawType(t)
 end 'rawTypeOf'
+
+// rawTablesOf are the tables of the module that declares the enum or union t, an origin whose cases write constants.
+function rawTablesOf(p Project, ms ModuleState, t TypeID) returns borrowed ModuleTables
+	return tablesOf(p, ms: ms, module: typeEntry(ms.types, reads: p.types, t: t).decl.module)
+end 'rawTablesOf'
+
+// rawKindOf is what the raw values of the enum or union t, an origin, are. Those of a type whose cases write literals alone
+// are declared with it; where a case writes a constant they are what the constants stage of the module that declares the type
+// found of the constants' types, and a value before then or where they are no integers, floats, Strings or Characters.
+export function rawKindOf(p Project, ms ModuleState, t TypeID) returns RawKind
+	if not typeEntry(ms.types, reads: p.types, t: t).rawValued then return typeEntry(ms.types, reads: p.types, t: t).rawKind
+	match consumes rawTablesOf(p, ms: ms, t: t).rawFoldKind(t) 'fold'
+		some(kind) then return kind
+		none then return RawKind.value
+	end 'fold'
+end 'rawKindOf'
+
+// hasExplicitRaw is whether a case of the enum or union t, an origin, writes its raw value: a type whose cases write a
+// constant has one that does, and then is no value.
+export function hasExplicitRaw(p Project, ms ModuleState, t TypeID) returns bool
+	if not typeEntry(ms.types, reads: p.types, t: t).rawValued then return typeEntry(ms.types, reads: p.types, t: t).hasExplicitRaw
+	return rawKindOf(p, ms: ms, t: t) != RawKind.value
+end 'hasExplicitRaw'
+
+// caseRaw is the raw value of the case at index of the enum or union t, an origin: the integer, or the bits of the float, in
+// value, and the text of the String or the cluster of the Character in text, where its raw values are such literals.
+export function caseRaw(p Project, ms ModuleState, t TypeID, index Count) returns FoldedValue
+	if typeEntry(ms.types, reads: p.types, t: t).rawValued then return rawTablesOf(p, ms: ms, t: t).rawFoldCase(t, index: index)
+	let entry = typeEntry(ms.types, reads: p.types, t: t)
+	return FoldedValue.make(entry.rawKind, value: entry.caseAt(index).rawValue.clone(), text: entry.caseAt(index).rawText.clone())
+end 'caseRaw'
+
+// setRawFold records the raw values of t, which the module that declares it folded.
+export function setRawFold(mutates ms ModuleState, t TypeID, consumes fold RawFold)
+	requireOwn(ms, module: heldTypeEntry(ms.types, t: t).decl.module)
+	ms.tables.setRawFold(t, fold: fold)
+end 'setRawFold'
 
 // declRefused is whether the stage of the module that declares ref that gives it its type or its value refused that
 // (TablesPart.refusedDecls).

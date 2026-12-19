@@ -2573,6 +2573,19 @@ end 'Escape'
 ```
 
 `.rawValue` has the backing type — `ContentType.json.rawValue` is the `String` `"application/json"`.
+
+A raw value of an integer, float, string or character backing may be a named constant instead of a literal, and has every
+rule a literal has: two cases whose constants hold the same value are a duplicate (**E3031**), a constant `"x"` beside a
+literal `"x"` too; `fromRawValue` finds the case; and interpolating it writes the raw value.
+
+```maxon
+let json = "application/json"
+
+enum ContentType
+	structured = json
+	page = "text/html"
+end 'ContentType'
+```
 [Struct-backed enums](#struct-backed-enums) attach a record per case.
 
 A string or a character written alone where a case's name goes names the case by its raw value: `"North"` is

@@ -197,9 +197,10 @@ end 'CaseFieldInfo'
 export typealias CaseFieldList = Array with CaseFieldInfo
 
 // RawKind is what the raw values of an enum or a union are: the integers that count up from the case before, the floats,
-// the strings and the characters that every case writes, or values: a record, a function, a constant, anything an expression
-// builds, which every case writes as the same type (the type of `rawTypeOf`). Where one case writes a value, every case that
-// writes a raw value does, a literal included.
+// the strings and the characters that every case writes, or values: a record, a function or anything else an expression
+// builds, which every case writes as the same type (the type of `rawTypeOf`). A raw value of an integer, float, String or
+// Character type is a literal kind whether the case writes a literal or a constant: a type whose cases write a constant has
+// its kind from the types the constants stage gives them (`rawKindOf`).
 export enum RawKind
 	integer
 	float
@@ -219,16 +220,59 @@ export enum RawKind
 	end 'noun'
 end 'RawKind'
 
+// FoldedValue is the raw value of a case as the constants stage knows it before the program runs: the integer or the bits of
+// the float in value, the text of the string or the cluster of the character in text.
+export type FoldedValue
+	export var kind as RawKind
+	export var value as I128
+	export var text as String
+
+	export static function make(kind RawKind, consumes value I128, consumes text String) returns FoldedValue
+		return FoldedValue{kind: kind, value: value, text: text}
+	end 'make'
+
+	export static function ofInteger(consumes v I128) returns FoldedValue
+		return FoldedValue{kind: RawKind.integer, value: v, text: ""}
+	end 'ofInteger'
+
+	export static function ofFloat(bits Count) returns FoldedValue
+		return FoldedValue{kind: RawKind.float, value: I128.fromCount(bits), text: ""}
+	end 'ofFloat'
+
+	export static function ofString(consumes text String) returns FoldedValue
+		return FoldedValue{kind: RawKind.string, value: I128.zero(), text: text}
+	end 'ofString'
+
+	export static function ofCharacter(consumes text String) returns FoldedValue
+		return FoldedValue{kind: RawKind.character, value: I128.zero(), text: text}
+	end 'ofCharacter'
+end 'FoldedValue'
+
+export typealias FoldedValueList = Array with FoldedValue
+
+// RawFold is the raw values of the cases of an enum or a union whose cases write constants, which the constants stage folded:
+// what they are (never a value), and the raw value of each case in the order the cases are declared.
+export type RawFold
+	export var kind as RawKind
+	export var cases as FoldedValueList
+
+	export static function make(kind RawKind, consumes cases FoldedValueList) returns RawFold
+		return RawFold{kind: kind, cases: cases}
+	end 'make'
+end 'RawFold'
+
 export type CaseInfo
 	export var name as String
 	export var payload as CaseFieldList
 	export var hasRaw as bool
-	// rawValue is the integer of a case, or the bits of its float.
+	// rawValue is the integer of a case, or the bits of its float, where the declared type's raw values are literals
+	// (TypeEntry.rawValued is false): ast.caseRaw reads it for any type.
 	export var rawValue as I128
-	// rawText is the text of the case whose raw value is a string, or the cluster of one whose raw value is a character.
+	// rawText is the text of the case whose raw value is a string, or the cluster of one whose raw value is a character, under
+	// the same condition: ast.caseRaw reads it.
 	export var rawText as String
-	// rawExpr is the expression of a case that writes a raw value of a type whose raw values are values, in the module that
-	// declares the type, and 0 for any other.
+	// rawExpr is the expression of a case that writes a raw value of a type whose raw values are constants (TypeEntry.rawValued),
+	// in the module that declares the type, and 0 for any other.
 	export var rawExpr as NodeID
 	var payloadNames as MemberRoster
 
@@ -598,6 +642,10 @@ export type TypeEntry
 	export var paramPlace as Count
 	export var fields as FieldInfoList
 	export var cases as CaseInfoList
+	// rawValued is whether a case of the enum or union writes a raw value that is no literal, so that the constants stage decides
+	// what its raw values are (ast.rawKindOf, hasExplicitRaw and caseRaw read them there): rawKind, hasExplicitRaw and the
+	// cases' rawValue and rawText hold the raw values of a type whose cases write literals alone.
+	export var rawValued as bool
 	export var hasExplicitRaw as bool
 	export var rawKind as RawKind
 	export var methods as MethodRefList
@@ -642,7 +690,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), rawValued: false, hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	export function setRange(mutates self, range TargetRange)

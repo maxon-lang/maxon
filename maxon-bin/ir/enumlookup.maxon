@@ -13,18 +13,16 @@ end 'lowerEnumFromRawValue'
 // 64 bits or the integer that the lookup was given. A float is found by its bits, as maxon finds it, so a zero and its negative
 // are two raw values and a NaN is its own.
 function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, raw Reg) returns Reg
-	let kind = ast.typeEntry(ms.types, reads: p.types, t: origin).rawKind
-	if kind == ast.RawKind.integer and rawValuesAreIndexes(ast.typeEntry(ms.types, reads: p.types, t: origin)) 'indexes'
+	let kind = ast.rawKindOf(p, ms: ms, t: origin)
+	if kind == ast.RawKind.integer and rawValuesAreIndexes(p, ms: ms, origin: origin) 'indexes'
 		return checkedIndex(l, p: p, ms: ms, count: ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count(), raw: raw)
 	end 'indexes'
 	let result = l.b.f.newSlot(IrKind.kindScalar)
 	let join = l.b.newBlock()
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'eachCase'
-		// A Character is built from the declaration as the search goes, which changes the module's state.
-		let written = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).clone()
 		let hit = l.b.newBlock()
 		let next = l.b.newBlock()
-		let same = writesRawValue(l, p: p, ms: ms, origin: origin, kind: kind, written: written, raw: raw)
+		let same = writesRawValue(l, p: p, ms: ms, origin: origin, kind: kind, index: i, raw: raw)
 		branch(l, cond: same, ifTrue: hit, ifFalse: next, next: hit)
 		let index = konst(l, value: wordOf(ast.I128.fromCount(i as Count)))
 		emit(l, i: newStoreSlot(result, src: index, borrow: false))
@@ -35,11 +33,11 @@ function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	return fetch(l, slot: result)
 end 'searchRawValues'
 
-// rawValuesAreIndexes is whether each case of the enum entry has its index for its raw value, as every case of an enum that
+// rawValuesAreIndexes is whether each case of the enum origin has its index for its raw value, as every case of an enum that
 // writes none has: its case is then the raw value itself, where that lies below the count of the cases.
-function rawValuesAreIndexes(entry ast.TypeEntry) returns bool
-	for i in 0 upto entry.cases.count() 'cases'
-		if not entry.cases.get(i).rawValue.eq(ast.I128.fromCount(i)) then return false
+function rawValuesAreIndexes(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns bool
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'cases'
+		if not ast.caseRaw(p, ms: ms, t: origin, index: i).value.eq(ast.I128.fromCount(i)) then return false
 	end 'cases'
 	return true
 end 'rawValuesAreIndexes'
@@ -52,29 +50,19 @@ function checkedIndex(mutates l Lowerer, p ast.Project, ms ast.ModuleState, coun
 	return raw
 end 'checkedIndex'
 
-// writesRawValue is whether the case written writes the raw value that raw is: the text of a String is compared byte by byte,
-// a number by its word, and a Character as characters are compared, built from the cluster a literal writes or from the
-// constant a case writes, where the type is declared.
-function writesRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, kind ast.RawKind, written ast.CaseInfo, raw Reg) returns Reg
-	if kind == ast.RawKind.character 'literal'
-		let character = characterOf(l, text: written.rawText.clone())
+// writesRawValue is whether the case at index writes the raw value that raw is: the text of a String is compared byte by byte,
+// a number by its word, and a Character as characters are compared.
+function writesRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, kind ast.RawKind, index Count, raw Reg) returns Reg
+	if kind == ast.RawKind.character 'character'
+		let character = characterOf(l, text: ast.caseRaw(p, ms: ms, t: origin, index: index).text.clone())
 		return characterEquals(l, left: raw, right: character)
-	end 'literal'
-	if kind == ast.RawKind.value 'character'
-		pushScope(l, block: false)
-		let mark = l.pending.count()
-		let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
-		let character = exprIn(l, p: p, ms: ms, e: ExprRef.make(module, node: written.rawExpr))
-		let same = characterEquals(l, left: raw, right: character)
-		popPending(l, n: mark)
-		popScope(l, p: p, ms: ms)
-		return same
 	end 'character'
 	if kind == ast.RawKind.string 'text'
-		let text = strReg(l, value: written.rawText.clone())
+		let text = strReg(l, value: ast.caseRaw(p, ms: ms, t: origin, index: index).text)
 		return runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(raw, b: text))
 	end 'text'
-	return compareWith(l, op: CmpOp.cmpEq, a: raw, value: wordOf(written.rawValue.clone()), unsigned: false)
+	if kind == ast.RawKind.value then panic("the raw values of an enum of values are no literals to compare")
+	return compareWith(l, op: CmpOp.cmpEq, a: raw, value: wordOf(ast.caseRaw(p, ms: ms, t: origin, index: index).value), unsigned: false)
 end 'writesRawValue'
 
 // lowerEnumFromName is the fromName(name) of an enum or a union: the case without a payload whose name is name, found by

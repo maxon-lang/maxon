@@ -35,12 +35,13 @@ end 'refuseGrowingField'
 
 // RawState is the raw values of the cases of an enum or a union read so far: what they are, which the first case settles
 // (a case that writes none is an integer; where one writes a value that is no literal, every case that writes a raw value
-// does, a literal included, so the constants stage types them all and compares them), and the integer that the next case
-// without one has.
+// does, a literal included, so the constants stage types them all, decides what they are and compares them), and the
+// integer that the next case without one has.
 type RawState
 	var kind as ast.RawKind
 	var started as bool
-	// valued is whether the raw values of the type are values: decided over all its cases before the first is read.
+	// valued is whether the raw values of the type are the constants stage's to decide (TypeEntry.rawValued): decided over all
+	// its cases before the first is read.
 	var valued as bool
 	var next as ast.I128
 	// value, text and explicit are the raw value of the case read last: its integer or the bits of its float, the text of its
@@ -58,9 +59,9 @@ type RawState
 	end 'new'
 end 'RawState'
 
-// rawKindOf is the kind of raw value that a case writes: the literal's kind, an integer for a case that writes none, and a
+// writtenRawKind is the kind of raw value that a case writes: the literal's kind, an integer for a case that writes none, and a
 // value for any other expression.
-function rawKindOf(p ast.Project, ms ast.ModuleState, raw ast.NodeID) returns ast.RawKind
+function writtenRawKind(p ast.Project, ms ast.ModuleState, raw ast.NodeID) returns ast.RawKind
 	if raw == 0 then return ast.RawKind.integer
 	let k = ms.tree().kindOf(raw)
 	if k == ast.NodeKind.intLit then return ast.RawKind.integer
@@ -68,12 +69,13 @@ function rawKindOf(p ast.Project, ms ast.ModuleState, raw ast.NodeID) returns as
 	if k == ast.NodeKind.strLit then return ast.RawKind.string
 	if k == ast.NodeKind.charLit then return ast.RawKind.character
 	return ast.RawKind.value
-end 'rawKindOf'
+end 'writtenRawKind'
 
-// writesValues is whether any case of cases writes a raw value that is no literal, which makes the raw values of the type values.
+// writesValues is whether any case of cases writes a raw value that is no literal, which leaves what the raw values of the type
+// are to the constants stage.
 function writesValues(p ast.Project, ms ast.ModuleState, cases RawCases) returns bool
 	for raw in cases.raws 'each'
-		if rawKindOf(p, ms: ms, raw: raw) == ast.RawKind.value then return true
+		if writtenRawKind(p, ms: ms, raw: raw) == ast.RawKind.value then return true
 	end 'each'
 	return false
 end 'writesValues'
@@ -84,7 +86,7 @@ end 'writesValues'
 // compares it with the others there. It gives whether it did not refuse.
 function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, raw ast.NodeID, off diag.U32, mutates st RawState, mutates errs diag.ErrorList) returns bool
 	st.explicit = raw != 0
-	let written = rawKindOf(p, ms: ms, raw: raw)
+	let written = writtenRawKind(p, ms: ms, raw: raw)
 	var literal = ""
 	if written == ast.RawKind.string or written == ast.RawKind.character 'text'
 		let text = ast.rawLiteralText(ms.tree(), id: raw)
@@ -102,36 +104,50 @@ function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, raw ast.N
 	st.started = true
 	st.kind = ast.RawKind.value if st.valued else kind
 	st.expr = raw if kind == ast.RawKind.value else 0 as ast.NodeID
-	var shown = ""
 	if kind == ast.RawKind.integer 'integer'
 		st.value = st.next.clone()
 		if st.explicit then st.value = ast.intLitValue(ms.tree(), id: raw)
 		st.next = st.value.add(ast.I128.one())
 		st.text = ""
-		shown = st.value.toString()
 	end 'integer' else if kind == ast.RawKind.float 'floatKind'
-		let bits = ast.floatLitBits(ms.tree(), id: raw)
-		st.value = ast.I128.fromCount(bits)
+		st.value = ast.I128.fromCount(ast.floatLitBits(ms.tree(), id: raw))
 		st.text = ""
-		shown = ast.floatDiagnosticText(bits)
 	end 'floatKind' else if kind == ast.RawKind.string or kind == ast.RawKind.character 'textKind'
 		st.value = ast.I128.zero()
 		st.text = literal.clone()
-		shown = literal.clone()
 	end 'textKind' else 'valueKind'
 		st.value = ast.I128.zero()
 		st.text = ""
 	end 'valueKind'
 	if st.valued then return true
-	let key = "{st.value.toString()}:{st.text}"
+	let value = st.value.clone()
+	let text = st.text.clone()
+	return noteRawValue(c, off: off, kind: kind, number: value, text: text, seen: st.seen, errs: errs)
+end 'readRaw'
+
+// rawValueShown is how a diagnostic writes the raw value that a case writes of a kind of literal.
+function rawValueShown(kind ast.RawKind, number ast.I128, text String) returns String
+	return match kind 'k'
+		integer gives number.toString()
+		float gives ast.floatDiagnosticText(number.lo)
+		string or
+		character gives text.clone()
+		value gives panic("a raw value that is no literal is named by its type")
+	end 'k'
+end 'rawValueShown'
+
+// noteRawValue records the raw value of a case among those of the cases of its type read so far, seen, and refuses it where
+// one of them has it: E3031 at off.
+function noteRawValue(mutates c Checker, off diag.U32, kind ast.RawKind, number ast.I128, text String, mutates seen VisitMap, mutates errs diag.ErrorList) returns bool
+	let key = "{number.toString()}:{text}"
 	var slot as Count
-	if st.seen.find(key, slot: slot) 'same'
-		checkFail(c.modID, off: off, code: diag.errEnumDuplicateRawValue, msg: diag.duplicateRawValue(shown), errs: errs)
+	if seen.find(key, slot: slot) 'same'
+		checkFail(c.modID, off: off, code: diag.errEnumDuplicateRawValue, msg: diag.duplicateRawValue(rawValueShown(kind, number: number, text: text)), errs: errs)
 		return false
 	end 'same'
-	st.seen.insert(key, value: true)
+	seen.insert(key, value: true)
 	return true
-end 'readRaw'
+end 'noteRawValue'
 
 // pushRawCase adds the case that readRaw has read to the type, with the payload it has.
 function pushRawCase(p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, consumes name String, consumes payload ast.CaseFieldList, st RawState)
@@ -140,6 +156,7 @@ function pushRawCase(p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, 
 	info.rawExpr = st.expr
 	ms.types.openEntry(tid).addCase(info)
 	ms.types.openEntry(tid).rawKind = st.kind
+	ms.types.openEntry(tid).rawValued = st.valued
 	if st.explicit and st.kind != ast.RawKind.value then ms.types.openEntry(tid).hasExplicitRaw = true
 end 'pushRawCase'
 
