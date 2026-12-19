@@ -215,7 +215,7 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let isBehind = compareWith(l, op: CmpOp.cmpEq, a: status, value: sendBehind, unsigned: false)
 	branch(l, cond: isBehind, ifTrue: behind, ifFalse: stopped, next: behind)
 	let message = arrivingMessage(l, p: p, ms: ms, handler: c.info.fn, captures: captures)
-	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, policy: handler.policy, message: message)
+	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, home: handler.module, policy: handler.policy, message: message)
 	let notQueue = l.b.newBlock()
 	let queues = compareWith(l, op: CmpOp.cmpEq, a: answer, value: admitQueue, unsigned: false)
 	branch(l, cond: queues, ifTrue: queue, ifFalse: notQueue, next: notQueue)
@@ -265,8 +265,8 @@ end 'lowerPolicySend'
 // admitted is the answer of the policy's admit to a message sent while its service is behind, a case of Admission: the
 // policy is a type of the service's, so the call is direct. What admit sees is held in place or boxed as its type is, and the
 // message is lent to it where the sender holds it.
-function admitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handle Reg, policy ast.TypeID, message Reg) returns Reg
-	let admit = policyMethod(l, p: p, ms: ms, policy: policy, name: ast.admitName)
+function admitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handle Reg, home diag.ModuleID, policy ast.TypeID, message Reg) returns Reg
+	let admit = policyMethod(l, p: p, ms: ms, home: home, policy: policy, name: ast.admitName)
 	let arrivalTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: admit).paramTypeAt(0)
 	var fields = RegList.create(0)
 	fields.push(entry(l, p: p, site: site, symbol: Rt.rtServiceQueued, kind: IrKind.kindScalar, args: argsOf1(handle)))
@@ -310,22 +310,23 @@ end 'placedFields'
 
 // policyMethod is the method of the policy type named so, the instance of it at the policy's type arguments for a generic
 // policy, as the library's are, which findInstances found at the send (notePolicies).
-function policyMethod(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, policy ast.TypeID, name String) returns ast.FuncID
+function policyMethod(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, home diag.ModuleID, policy ast.TypeID, name String) returns ast.FuncID
 	var refused = diag.ErrorList.create(0)
-	return match consumes policyMethodOf(p, ms: ms, module: l.module, site: 0 as ast.NodeID, policy: policy, name: name, errs: refused) 'method'
+	return match consumes policyMethodOf(p, ms: ms, module: l.module, site: 0 as ast.NodeID, home: home, policy: policy, name: name, errs: refused) 'method'
 		some(f) gives checkedCallee(l, p: p, ms: ms, target: f)
 		none gives panic("ir: the {name} of an overload policy was refused after its module's instances were found")
 	end 'method'
 end 'policyMethod'
 
-// policyMethodOf is the method of the policy type named so, or its instance at the policy's type arguments.
-function policyMethodOf(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, policy ast.TypeID, name String, mutates errs diag.ErrorList) returns Option with ast.FuncID
+// policyMethodOf is the method of the policy type named so, or its instance at the policy's type arguments, called by the code
+// of module at site. The bounds of a generic policy's declaration are met by the conformances home sees: the module of the
+// service whose message names the policy, which bound its instance there (check.queueBounds) whatever module sends it.
+function policyMethodOf(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, home diag.ModuleID, policy ast.TypeID, name String, mutates errs diag.ErrorList) returns Option with ast.FuncID
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: policy).effectiveOrigin()
-	let method = match ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name) 'found'
-		some(f) gives f
-		none gives panic("ir: an overload policy without {name}")
-	end 'found'
-	return instantiateMethod(p, ms: ms, module: module, site: site, method: method, recv: policy, errs: errs)
+	if not ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name).isSome() then panic("ir: an overload policy without {name}")
+	var witness = ast.WitnessList.create(0)
+	if not appendCodeWitness(p, ms: ms, module: module, site: site, view: home, written: policy, arg: policy, enclosing: ast.WitnessList.create(0), out: witness, errs: errs) then return Option.none
+	return witnessFor(p, ms: ms, module: module, site: site, recv: policy, name: name, witness: witness, errs: errs)
 end 'policyMethodOf'
 
 // notePolicies notes the instances of the methods of generic policies that a send of the message handler runs: its own
@@ -338,20 +339,21 @@ function notePolicies(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 		if policy == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: policy).typeArgs.count() == 0 'plain'
 			continue 'methods'
 		end 'plain'
-		if m.func == handler 'admit'
-			if not notePolicyMethod(p, ms: ms, module: module, site: site, policy: policy, name: ast.admitName, found: found, errs: errs) then return false
-		end 'admit'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).shedPolicy != ast.noShedPolicy 'shed'
-			if not notePolicyMethod(p, ms: ms, module: module, site: site, policy: policy, name: ast.shedName, found: found, errs: errs) then return false
-		end 'shed'
+		let home = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).module
+		var names = ast.StringList.create(0)
+		if m.func == handler then names.push(ast.admitName)
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).shedPolicy != ast.noShedPolicy then names.push(ast.shedName)
+		for name in names 'noted'
+			if not notePolicyMethod(p, ms: ms, module: module, site: site, home: home, policy: policy, name: name, found: found, errs: errs) then return false
+		end 'noted'
 	end 'methods'
 	return true
 end 'notePolicies'
 
 // notePolicyMethod notes the instance of the method named so of the generic policy type policy, and says whether the
 // instances it needs are finite.
-function notePolicyMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, policy ast.TypeID, name String, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	let method = policyMethodOf(p, ms: ms, module: module, site: site, policy: policy, name: name, errs: errs)
+function notePolicyMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, home diag.ModuleID, policy ast.TypeID, name String, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let method = policyMethodOf(p, ms: ms, module: module, site: site, home: home, policy: policy, name: name, errs: errs)
 	return noteInstance(p, ms: ms, module: module, site: site, target: method, found: found, errs: errs)
 end 'notePolicyMethod'
 
@@ -1006,7 +1008,7 @@ end 'runSheds'
 // runShed calls the shed of the shedding policy number of the service type decl, which the message kind names.
 function runShed(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, decl ast.TypeID, state Reg, horizon Reg, number Count, kind ast.FuncID)
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).clone()
-	let shed = policyMethod(inner, p: p, ms: ms, policy: f.policy, name: ast.shedName)
+	let shed = policyMethod(inner, p: p, ms: ms, home: f.module, policy: f.policy, name: ast.shedName)
 	let viewTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: shed).paramTypeAt(0)
 	let policyWord = konst(inner, value: try number as Word otherwise panic("ir: a shedding policy past a word"))
 	let view = entry(inner, p: p, site: site, symbol: Rt.rtServiceViewOpen, kind: IrKind.kindScalar, args: argsOf3(state, b: horizon, c: policyWord))

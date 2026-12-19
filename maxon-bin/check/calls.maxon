@@ -1242,7 +1242,7 @@ function expectedFrozenContents(c Checker, p ast.Project, ms ast.ModuleState) re
 end 'expectedFrozenContents'
 
 // callGeneric types a call whose callee has type parameters. given are the arguments of the instance the callee is called
-// on, which were checked against their bounds where the instance was written; without them they are inferred.
+// on, whose bounds the call holds where it is (queueInstanceBounds); without them they are inferred.
 function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, kind ast.CallKind, target ast.FuncID, hasGiven bool, given ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
 	let callee = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target)
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).generics)
@@ -1322,11 +1322,14 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if not infer(c, p: p, ms: ms, node: call, callee: callee, params: generics, specs: declared, ordered: ordered, result: result, erasable: erasable, code: code, cause: cause, args: inferred, errs: errs) then return ast.noType
 		args = inferred
 	end 'infer'
-	if not instanced 'checks'
+	if instanced 'given'
+		queueInstanceBounds(c, p: p, ms: ms, off: off, method: target, args: args)
+	end 'given' else 'checks'
 		queueInstanceChecks(c, p: p, ms: ms, off: off, params: generics, args: args)
+		noteMadeInstance(c, p: p, ms: ms, method: target, args: args)
+		queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: args)
 		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 	end 'checks'
-	queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: args)
 	var info = signatureCall(p, ms: ms, kind: kind, fn: target, sig: target, receiver: ast.noType, specs: specs)
 	info.typeArgs = args.clone()
 	info.intrinsic = intrinsic
@@ -1626,7 +1629,7 @@ function methodOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if generics.count() > 0 'generic'
 		let given = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.clone()
 		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: given)
-		queueMethodBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), method: method, args: given)
+		queueInstanceBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), method: method, args: given)
 		info.typeArgs = given
 	end 'generic'
 	info.paramSpecs = specs

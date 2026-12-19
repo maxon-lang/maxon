@@ -1257,9 +1257,12 @@ end 'wrap'
   methods of the type do not have it: calling `peek` from one of them needs the bound there too. A method with such a
   `where` cannot be the one that implements an interface's method, because the type would implement the interface only
   for some instances (`E3016`).
-- **Bounds at the instance.** An instance is judged only where it is written or a call infers it: each type argument
+- **Bounds at the instance.** An instance is judged where it is written or a call infers it, and where a call of a method
+  on it is written: each type argument
   must implement each interface its parameter is bounded by, which is a declaration (`type Round implements Shape`)
-  and not a structural match, and the error names the declaration to write and the methods missing (`E3017`). A declaration that says
+  and not a structural match, and the error names the declaration to write and the methods missing (`E3017`): the type's
+  own where the module that judges it declares the type, and otherwise an extension in that module, or the conformance in
+  the module that declares the type or the interface. A declaration that says
   `implements Shape` is checked once, for every method with the signature `Shape` gives (`E3016`), so a bound never fails
   later. Inside another generic, a type parameter meets a bound only if it is declared with it. Bounds belong to
   declarations that another module may still be declaring, so they are checked in the verify stage. A bound's
@@ -1754,9 +1757,29 @@ program, so a conformance of one to the other never leaves its module. Two bound
 extend one interface, met by conformances of two modules, are `E3941` at the call that instantiates the generic, since
 each module sees its own methods for the interface they share. An instance is its generic, its type arguments and the module of each conformance
 it was given: two modules that instantiate one generic at one type with conformances of their own get an instance
-each, with a link name each (see "Link names" in COMPILER.md), and with one conformance they share it. A conformance that a method of
-a generic type needs for a bound of the type is the one seen from the module of the call, and a call through a bound
-that reaches such a method where that module sees none is `E3017` when the module's instances are found.
+each, with a link name each (see "Link names" in COMPILER.md), and with one conformance they share it. A conformance of a
+generic type carries the conformances of its type arguments that its methods need, as Swift's witness tables and Go's
+dictionaries do: one for each bound that the type's declaration puts on its parameters and each condition of the
+extension that says it (`extension Box implements Labeled where Item implements Namer`), decided where the conformance
+itself is, from the module that binds the type argument. A method that meets the conformance, wherever a call through a
+bound or a table reaches it, meets those bounds by what it carries, so `Box with Meter` given to a generic of a module
+that sees no conformance of `Meter` to `Namer` calls the methods of the one its binder saw, and a nested conditional
+conformance (`Array with Box with Meter`) carries one inside the other. The check holds each of those bounds where the
+conformance is decided, `E3017` where that module sees no declaration that meets it, so where a later call is written never
+changes whether the program compiles: a type argument that names a type parameter of the code meets them by its bounds
+there, and a conformance of an instance that a module did not write (`maker.made()` gives a `Box with Meter`) is decided
+by the module that binds it to the bound. A call of a method on an instance of a generic type (`maker.made().label()`, a
+`for` over one, an interpolation of one, its `==`) runs the method's instance with a conformance for each bound of the
+type's declaration, decided where the call is written: in a module that sees no conformance of `Meter` to `Namer` it is
+`E3017` at the call, in a generic body whether anything calls it or not. The methods of a generic overload policy are
+given the conformances of the module of the service whose message names the policy, which bound it, whatever module
+sends the message. A method that an extension adds under a `where` meets a requirement of a
+conditional conformance only where the conformance's conditions, or the declaration of the type parameter, give each of
+its bounds (the parameter an interface's extension bounds is the one the conformance binds the associated type to), and
+otherwise the conformance is `E3016`, since an instance that meets the conditions would have no such method. Where the
+conformance binds the associated type to a type of its own choosing (`implements Holder with shapes.Meter`), the bound is
+met by the conformance the module of the conformance sees, `E3017` there where it sees none, and every call of the method
+uses that one.
 
 Inside a type's methods, and in an extension's, a bare call `helper(...)` names the method `helper` of the enclosing type, as
 a bare field name names a field: an instance method is called on `self`, a static one on the type, and either outranks a

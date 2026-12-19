@@ -545,6 +545,16 @@ test 'the failure of a directory past the limit is the code of ERROR_DIRECTORY a
 	if not ir.directoryLimitMessage.contains("{ir.windowsDirectoryUnits} characters") then panic("the message of the limit does not say {ir.windowsDirectoryUnits} characters: {ir.directoryLimitMessage}")
 end 'the failure of a directory past the limit is the code of ERROR_DIRECTORY at the step of the directory, and only it says the limit'
 
+// writesFailedStartIn writes the answer of a start of program in directory, and then the code the failed start records.
+function writesFailedStartIn(mutates b Fn, directory String, program String)
+	var how = Spawning.collecting()
+	how.directory = directory.clone()
+	let handle = startOf(b, program: program, how: how)
+	b.writeAnswer(handle)
+	let code = b.runtime(ir.Rt.rtSubprocessLastErrorCode, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	b.writeAnswer(code)
+end 'writesFailedStartIn'
+
 test 'a spawn on Windows with a working directory past the limit answers no handle, and its error says the code and the limit'
 	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
 	var tree = Tree.begin(ir.irProject(target: ast.Target.windowsX64()))
@@ -555,12 +565,7 @@ test 'a spawn on Windows with a working directory past the limit answers no hand
 		directory = "{directory}{FilePath.separator()}d{i}{padding}"
 		makesDirectory(tree.parts.net.b, path: directory)
 	end 'nest'
-	var past = Spawning.collecting()
-	past.directory = directory
-	let handle = startOf(tree.parts.net.b, program: programOf(ast.TargetSystem.windows), how: past)
-	tree.parts.net.b.writeAnswer(handle)
-	let code = tree.parts.net.b.runtime(ir.Rt.rtSubprocessLastErrorCode, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
-	tree.parts.net.b.writeAnswer(code)
+	writesFailedStartIn(tree.parts.net.b, directory: directory, program: programOf(ast.TargetSystem.windows))
 	let message = tree.parts.net.b.runtime(ir.Rt.rtSubprocessLastErrorMessage, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
 	writeByteText(tree.parts.net.b, bytes: message)
 	tree.parts.net.b.drop(message)
@@ -568,6 +573,57 @@ test 'a spawn on Windows with a working directory past the limit answers no hand
 	let word = ir.bitsOfWord(recordedFailure(SpawnStep.workingDirectory.number(), code: codeInvalidDirectory))
 	tree.ends("past the limit", code: 0, stdout: "{noHandleText} {word} os error {codeInvalidDirectory}{ir.directoryLimitMessage}")
 end 'a spawn on Windows with a working directory past the limit answers no handle, and its error says the code and the limit'
+
+// The words that rt.subprocess.lastErrorCode answers for a working directory that the machine's files refuse: on POSIX the child
+// fails to move, in the step of the directory, with the errno in Win32's words; on Windows CreateProcessW answers
+// ERROR_DIRECTORY, in the step of the program for a directory that is not there or is no directory.
+function missingDirectoryWordPosix() returns ir.Word
+	return recordedFailure(SpawnStep.workingDirectory.number(), code: codeFileNotFound)
+end 'missingDirectoryWordPosix'
+
+function missingDirectoryWordWindows() returns ir.Word
+	return recordedFailure(SpawnStep.program.number(), code: codeInvalidDirectory)
+end 'missingDirectoryWordWindows'
+
+function expectFailureWord(label String, failure SpawnFailure, wanted ir.Word)
+	if failure.word() != wanted then panic("{label}: word {failure.word()}, wanted {wanted}")
+end 'expectFailureWord'
+
+test 'a working directory that is no directory fails a start in the step of the program on a Windows machine and in the step of the directory on POSIX'
+	let windows = MachineFiles.starting(ast.TargetSystem.windows)
+	let posix = MachineFiles.starting(ast.TargetSystem.linux)
+	expectFailureWord("windows absent", failure: directoryFailure(windows, refusal: Refusal.noEntry), wanted: missingDirectoryWordWindows())
+	expectFailureWord("windows file", failure: directoryFailure(windows, refusal: Refusal.notDirectory), wanted: missingDirectoryWordWindows())
+	expectFailureWord("windows denied", failure: directoryFailure(windows, refusal: Refusal.denied), wanted: recordedFailure(SpawnStep.workingDirectory.number(), code: codeAccessDenied))
+	expectFailureWord("posix absent", failure: directoryFailure(posix, refusal: Refusal.noEntry), wanted: missingDirectoryWordPosix())
+	expectFailureWord("posix file", failure: directoryFailure(posix, refusal: Refusal.notDirectory), wanted: recordedFailure(SpawnStep.workingDirectory.number(), code: codePathNotFound))
+	if directoryFailure(windows, refusal: Refusal.noEntry).runWord() != caseWord(ast.errorSpawnFailed) then panic("a run in a missing directory on Windows is not a failed spawn")
+end 'a working directory that is no directory fails a start in the step of the program on a Windows machine and in the step of the directory on POSIX'
+
+// expectFileRefused fails unless a start in a directory that is a file of a system's image is the failure with the word.
+function expectFileRefused(system ast.TargetSystem, wanted ir.Word)
+	var files = MachineFiles.starting(system)
+	let plain = files.addImage(files.root, name: "plain", kind: NodeKind.file, open: false)
+	match enteredNode(files, n: plain, text: "plain") 'entered'
+		into(_) then panic("a file was entered as a directory")
+		failed(failure) then expectFailureWord("file", failure: failure, wanted: wanted)
+	end 'entered'
+end 'expectFileRefused'
+
+test 'a file that is the working directory of a start is refused as the machine s system refuses it'
+	expectFileRefused(ast.TargetSystem.windows, wanted: missingDirectoryWordWindows())
+	expectFileRefused(ast.TargetSystem.linux, wanted: recordedFailure(SpawnStep.workingDirectory.number(), code: codePathNotFound))
+end 'a file that is the working directory of a start is refused as the machine s system refuses it'
+
+test 'a start in a directory that is not there fails with the word its system records'
+	for target in heldTargets() 'targets'
+		var tree = Tree.begin(ir.irProject(target: target.clone()))
+		writesFailedStartIn(tree.parts.net.b, directory: "missing", program: programOf(target.system))
+		tree.child()
+		let wanted = missingDirectoryWordWindows() if target.system == ast.TargetSystem.windows else missingDirectoryWordPosix()
+		tree.ends("missing directory", code: 0, stdout: "{noHandleText} {wanted} ")
+	end 'targets'
+end 'a start in a directory that is not there fails with the word its system records'
 
 test 'the processes of a tree have the ids 1001 on in the order they were started, across the levels'
 	var tree = Tree.begin(ir.irProject())

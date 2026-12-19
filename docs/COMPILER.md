@@ -2378,13 +2378,13 @@ other:
 | a function | `geometry::area`, `export::helper`, `app::main` |
 | a method | `export::Counter.inc`, `(export::Box with stdlib::Count).make` |
 | an instance of a generic function | `export::swap[stdlib::Count, export::Counter]` |
-| an instance given a conformance outside its type argument's module | `lib::describe[shapes::Meter] using app`, the module of each conformance after `using` |
+| an instance given a conformance outside its type argument's module, or one that carries such a conformance | `lib::describe[shapes::Meter] using app`, the module of each conformance after `using`, each followed by those it carries |
 | an instance of a method that an extension of an interface adds | `app::extension shapes::Shape.doubled[export::Square]`, by the extension's module and the interface, never the type's name |
 | a static of an extension of a primitive family | `stdlib.text.parsable::extension Self of <family>.fromString`, its `Self` followed by the link name of the type that names the family |
 | a lookup of an enum by raw value | `export::Op.fromRawValue(Count=int(0 to 18446744073709551615))`, with the type of its argument, as a module makes one for each |
 | a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)` |
 | a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree` |
-| the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by` |
+| the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries where one is outside its type argument's module (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
 | the word that names a type at run time | `type export::Square` |
 | a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
 | a runtime entry or global | `runtime::alloc` (the link name of the runtime function that defines the entry), `rt.entry` and `g.heap` (what the entry stub and the linker define) |

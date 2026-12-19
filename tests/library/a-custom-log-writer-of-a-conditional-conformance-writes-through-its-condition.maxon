@@ -1,0 +1,67 @@
+// The writer of a custom log sink may be a type that implements the sink's write only where its type argument does: the
+// instance of the generic code that opens the sink carries the type argument's conformance, and the write calls the type
+// argument's own method through it.
+//> 14 bytes in 4 writes
+interface Writes
+	function write(mutates self, bytes ByteArray)
+end 'Writes'
+
+type Tally implements Writes
+	var total as Count
+	var writes as Count
+
+	static function create() returns Tally
+		return Tally{total: 0, writes: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.total = try self.total + bytes.count() otherwise self.total
+		self.writes = try self.writes + 1 otherwise self.writes
+	end 'write'
+end 'Tally'
+
+type Twice uses Item
+	var item as Item
+
+	static function make(consumes item Item) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Twice'
+
+extension Twice implements Writes where Item implements Writes
+	function write(mutates self, bytes ByteArray)
+		item.write(bytes)
+		item.write(bytes)
+	end 'write'
+end 'Twice'
+
+type Logged uses W where W implements Writes
+	typealias Sink = __LogSink with W
+	let sink as Count
+
+	static function open(consumes writer W) returns Self
+		return Self{sink: Sink.open(writer)}
+	end 'open'
+
+	function write(bytes ByteArray)
+		Sink.write(sink, bytes: bytes)
+	end 'write'
+
+	function take() returns W
+		return Sink.take(sink)
+	end 'take'
+end 'Logged'
+
+function logged(consumes writer W) uses W returns W where W implements Writes
+	let log = Logged.open(Twice.make(writer))
+	log.write("abc".toByteArray())
+	log.write("defg".toByteArray())
+	let twice = log.take()
+	return twice.item
+end 'logged'
+
+function main() returns ExitCode
+	let back = logged(Tally.create())
+	print("{back.total} bytes in {back.writes} writes\n")
+	return 0
+end 'main'

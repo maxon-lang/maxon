@@ -24,8 +24,8 @@ function standsForInterface(p ast.Project, ms ast.ModuleState, t ast.TypeID) ret
 end 'standsForInterface'
 
 // witnessTable is the table that a value of the type src, written at site in the code of module, is boxed with to be a
-// value of iface, with the code's type parameters bound: the conformance is the one the code was given for a type
-// parameter, and for any other type the one that module sees. It is none after it refused a conformance that the module
+// value of iface, with the code's type parameters bound, by the conformance decideWitness gives it, whose link name names what
+// it carries where that differs. It is none after it refused a conformance that the module
 // does not see, or sees twice, which the verify stage reports first wherever the type is known there. A frozen value that is
 // lent, to a let parameter, is boxed with the table of the type it holds, whose contents the box is lent; one that the box
 // owns is boxed with a table of its own, of the frozen type (holdsFrozen), whose drop and copy entries are the frozen
@@ -39,28 +39,26 @@ function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 	if ast.isInterfaceHandle(ms.types, reads: p.types, t: wanted) 'handle'
 		return handleTable(p, ms: ms, module: module, site: site, concrete: concrete, wanted: wanted, errs: errs)
 	end 'handle'
-	var conformance = module
+	var witness = ast.WitnessList.create(0)
 	var widened as Option with ast.Widening
 	widened = Option.none
-	if ast.typeKind(ms.types, reads: p.types, t: src) == ast.TypeKind.typeParam 'passed'
-		conformance = passedWitness(p, ms: ms, enclosing: bindWitnesses, param: src, iface: wanted)
-	end 'passed' else 'seen'
-		let mark = errs.count()
-		let concreteName = ast.typeName(ms.types, reads: p.types, t: concrete)
-		let ifaceName = ast.typeName(ms.types, reads: p.types, t: wanted)
-		match consumes ast.conformanceSource(p, ms: ms, from: module, t: concrete, iface: wanted) 'source'
-			found(c) then conformance = c.module
-			ambiguous(first, second) then pushInstanceError(p, module: module, site: site, code: diag.errAmbiguousConformance, message: ast.ambiguousConformanceText(p, from: module, typeName: concreteName, ifaceName: ifaceName, first: first, second: second), errs: errs)
-			absent then widened = widenedOrRefused(p, ms: ms, module: module, site: site, concrete: concrete, wanted: wanted, errs: errs)
-		end 'source'
-		if widened.isSome() then conformance = widened.clone().unwrap().source.module
-		if errs.count() > mark then return Option.none
-	end 'seen'
+	let written = tableConcrete(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: src))
+	let mark = errs.count()
+	match decideWitness(p, ms: ms, module: module, site: site, view: module, paramTy: ast.noType, declared: ast.noType, written: written, arg: concrete, writtenIface: iface, iface: wanted, enclosing: bindWitnesses, out: witness, errs: errs) 'decided'
+		decisionMet then break
+		decisionRefused then return Option.none
+		decisionAbsent then widened = widenedOrRefused(p, ms: ms, module: module, site: site, concrete: concrete, wanted: wanted, errs: errs)
+	end 'decided'
+	if errs.count() > mark then return Option.none
+	if widened.isSome() and appendDeclared(p, ms: ms, module: module, site: site, view: module, paramTy: ast.noType, declared: ast.noType, written: written, arg: concrete, conformance: widened.clone().unwrap().source, enclosing: bindWitnesses, out: witness, errs: errs) != Decision.decisionMet 'unwidened'
+		return Option.none
+	end 'unwidened'
+	let conformance = (try witness.get(0) otherwise panic("lower: a table of no conformance")).module
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: wanted)
 	var methods = ast.FuncIDList.create(0)
 	for i in 0 upto reqs.count() 'methods'
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(i).sig).name.clone()
-		match consumes tableMethod(p, ms: ms, module: module, site: site, concrete: concrete, name: name, conformance: conformance, widened: widened, index: i, errs: errs) 'method'
+		match consumes tableMethod(p, ms: ms, module: module, site: site, concrete: concrete, name: name, witness: witness, widened: widened, index: i, errs: errs) 'method'
 			some(fid) then methods.push(fid)
 			none then return Option.none
 		end 'method'
@@ -77,7 +75,7 @@ function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 			return Option.none
 		end 'deferring'
 	end 'methods'
-	var symbol = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: boxedTy)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}"
+	var symbol = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: boxedTy)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}{ast.carriedSuffix(p, tt: ms.types, reads: p.types, ws: witness, at: 0, arg: concrete)}"
 	if widened.isSome() 'widened'
 		// The table of a value widened to an instance has stubs where the conformance's own has the methods.
 		symbol = "{symbol} {widenedWord} {boundLinkName(p, ms: ms, t: wanted)}"
@@ -110,8 +108,8 @@ end 'widenedOrRefused'
 // tableMethod is the method in place index of the table of a value of concrete, which the conformance's method name meets:
 // that method, or where the value is widened and the requirement's result boxed, the stub that boxes it. It is none after
 // it refused one.
-function tableMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, name String, conformance diag.ModuleID, widened Option with ast.Widening, index Count, mutates errs diag.ErrorList) returns Option with ast.FuncID
-	let found = witnessFor(p, ms: ms, module: module, site: site, recv: concrete, name: name, conformance: conformance, errs: errs)
+function tableMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, name String, witness ast.WitnessList, widened Option with ast.Widening, index Count, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	let found = witnessFor(p, ms: ms, module: module, site: site, recv: concrete, name: name, witness: witness, errs: errs)
 	if not found.isSome() or not widened.isSome() then return found
 	let w = widened.clone().unwrap()
 	let from = try w.from.get(index) otherwise panic("lower: a widening has no result for the requirement {index}")

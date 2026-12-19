@@ -295,7 +295,8 @@ function win32CodeOf(refusal Refusal) returns Count
 		notEmpty or
 		wrongKind or
 		invalidName gives codeGeneralFailure
-		directoryTooLong gives codeInvalidDirectory
+		directoryTooLong or
+		invalidDirectory gives codeInvalidDirectory
 	end 'refusal'
 end 'win32CodeOf'
 
@@ -454,18 +455,29 @@ union Entered
 	failed(failure SpawnFailure)
 end 'Entered'
 
+// directoryFailure is the failure of a start whose working directory the machine's files refuse. A POSIX start moves to the
+// directory in the child, and its failure is the step of the directory with the errno. CreateProcessW answers ERROR_DIRECTORY
+// for a directory that is not there or is no directory, and the runtime records it in the step of the program: only a directory
+// that exists is the step of the directory, and then it is one past the limit (directoryLimitRefused, directoryPastLimit).
+function directoryFailure(files MachineFiles, refusal Refusal) returns SpawnFailure
+	if files.windowsMachine() and (refusal == Refusal.noEntry or refusal == Refusal.notDirectory) 'absent'
+		return SpawnFailure.make(SpawnStep.program, refusal: Refusal.invalidDirectory)
+	end 'absent'
+	return SpawnFailure.make(SpawnStep.workingDirectory, refusal: refusal)
+end 'directoryFailure'
+
 // entered is the directory that a child starts in, or the failure of the start that a path which is none, or a directory that
 // the program may not reach, is.
 function entered(mutates vm Vm, row String, text String) returns Entered throws Halt
 	match consumes try reached(vm, row: row, text: text) 'reach'
 		node(n) then return enteredNode(vm.machine.files, n: n, text: text)
-		refused(refusal) then return Entered.failed(SpawnFailure.make(SpawnStep.workingDirectory, refusal: refusal))
+		refused(refusal) then return Entered.failed(directoryFailure(vm.machine.files, refusal: refusal))
 	end 'reach'
 end 'entered'
 
 function enteredNode(files MachineFiles, n Count, text String) returns Entered
-	if not files.isDirectory(n) then return Entered.failed(SpawnFailure.make(SpawnStep.workingDirectory, refusal: Refusal.notDirectory))
-	if directoryPastLimit(files.windowsMachine(), text: text) then return Entered.failed(SpawnFailure.make(SpawnStep.workingDirectory, refusal: Refusal.directoryTooLong))
+	if not files.isDirectory(n) then return Entered.failed(directoryFailure(files, refusal: Refusal.notDirectory))
+	if directoryPastLimit(files.windowsMachine(), text: text) then return Entered.failed(directoryFailure(files, refusal: Refusal.directoryTooLong))
 	return Entered.into(n)
 end 'enteredNode'
 

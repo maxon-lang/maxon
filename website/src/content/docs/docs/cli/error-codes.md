@@ -688,7 +688,7 @@ The compiler reports it as:
 
 ### E3016 — `semanticPartialInterfaceImpl`
 
-A type says it implements an interface but lacks or mismatches a member.
+A type says it implements an interface but lacks or mismatches a member, or meets a requirement of a conditional conformance with a method that an extension adds under a `where` that neither the conformance's conditions nor the declaration of the type parameter gives: an instance that meets the conditions would have no such method. Declare the conformance with that `where`, or add the method in the extension that declares it.
 
 The compiler reports it as:
 
@@ -699,7 +699,7 @@ The compiler reports it as:
 
 ### E3017 — `semanticWhereConstraintViolation`
 
-A type argument does not meet the bound its type parameter declares.
+A type argument does not meet the bound its type parameter declares where that is decided: at the call that binds it; for a type argument of a generic type that implements the bound's interface, where that conformance is decided, which carries a conformance for each bound of the type's declaration and each condition of a conditional conformance, from the module that binds the type argument; and at a call of a method on an instance of a generic type, which carries one for each bound of the type's declaration from the module of the call. A conformance the deciding module does not see, or a type parameter whose bounds do not say it, is refused there, in a generic body whether anything calls it or not: declare an extension that adds the conformance in that module, or the conformance in the module that declares the type or the interface, or add the bound.
 
 ### E3018 — `semanticUnknownField`
 

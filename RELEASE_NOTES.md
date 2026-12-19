@@ -667,8 +667,26 @@ release's version as its heading when the release is cut.
   Fix: take the wait out of the hook, answer from the message and the arrival alone, and put the reply in another message;
   declare a type that implements `ClientKey with Api.Message` whose `clientOf` has the body of the key function, write
   `var fair as PerClientFair with (Api.Message, ByClient)` and `PerClientFair.create(ByClient.make())`.
+- A conformance of a generic type, and a call of a method on an instance of one, carry the conformances the type's methods
+  need of its type arguments, and the check holds each where it is decided: where the conformance is, and at the call. A
+  generic whose `T` meets a conditional conformance's condition by no bound of its own (`shown(Wrapper.make(x))` for a
+  `Wrapper` that implements `Stringable` where its parameter does, with `T` not bounded by `Stringable`) is `E3017` in its
+  body, called or not, where 0.6.0 compiled it and refused only a call that bound `T` to a type that does not meet the
+  condition. A generic that calls a method on an instance another module made (`maker.made().label()` for a `Box with
+  Meter`, whose `Item` must implement `Namer`, where only `maker` sees that `Meter` does) is `E3017` at the call, called or
+  not, where 0.6.0 compiled it while nothing called it. A method that an extension adds under a `where` the conditions of a
+  conditional conformance do not give meets none of its requirements, `E3016` at the conformance, where 0.6.0 accepted it.
+  Fix: add the bound to the generic's `where`; declare the conformance in the module of the call (`extension Meter
+  implements Namer`), or in the module that declares the type or the interface; declare the conformance with the method's
+  `where`, or add the method in the extension that declares the conformance.
 
 ### Fixed
+
+- A call of another module's generic with `Box with Meter`, or `Array with Meter`, whose conformance holds where `Meter`
+  implements an interface, compiles where only the caller sees `Meter`'s conformance, which 0.6.0 refused (`E3017` in the
+  callee's module), and a send of a message whose policy is a generic type, which the service's module binds by a
+  conformance that only it sees, compiles in any module that sends it, which was refused (`E3017` at the send): the module
+  that binds an instance decides its conformance (#638).
 
 - A `try` over a call that lends a place, with a value on a failure, in the condition of a `while`
   (`while (try names.get(i) otherwise "none {i}").byteLength() > 0`) leaked the fallback it made on every pass but the last:
