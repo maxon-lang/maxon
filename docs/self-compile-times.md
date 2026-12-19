@@ -1040,6 +1040,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-18 | ee0d79b0 | The interpreter runs priority, interrupts a program sends itself and a log writer that parks (#753 T4) | 283010 | 3125 | 3047 | 2971 | 12568236 | 1168.2 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1562 | 85299 | 1.4 | 1.9 | 1.6 |
 | 2026-12-18 | bd992956 | The cross-built lanes run as three parts of the targets table, and the output-held run starts its six children at once | 283010 | 4642 | 4577 | 4585 | 12807140 | 1159.9 | 1210.6 | desky x64-windows | C2 +6.4% | 2810 | 85356 | 1.4 | 9.5 | 1.4 |
 | 2026-12-18 | e15fdecc | A deadlock's report lists the wait-for chain, natively and in the interpreter, in one text | 283603 | 4752 | 4550 | 4646 | 12840676 | 1161.3 | 1209.4 | desky x64-windows | C2 +7.5% | 2803 | 85922 | 1.7 | 13.2 | 2.3 |
+| 2026-12-18 | ec1ea1e6 | The interpreter runs a program's children as runs of its own on the machine it models (#753 T5) | 285362 | 3281 | 3604 | 3252 | 12662188 | 1176.2 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1626 | 85865 | 4.1 | 5.0 | 1.8 |
 
 ## Growth with the size of a program
 
@@ -1237,6 +1238,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-18 | ee0d79b0 | joyces-macbook-pro.local arm64-macos | 6 | 65439965 | 10411.3 | 5400 | 1134.6 | 1.999 | 2.15 | 1.89 | — | 168613533 | 2.015 |
 | 2026-12-18 | bd992956 | desky x64-windows | 6 | 65781396 | 10407.5 | 9578 | 1122.5 | 1.999 | 1.77 | 1.78 | — | 168615278 | 2.015 |
 | 2026-12-18 | e15fdecc | desky x64-windows | 6 | 65923625 | 10417.5 | 9953 | 1121.7 | 1.999 | 2.08 | 1.86 | — | 168615632 | 2.015 |
+| 2026-12-18 | ec1ea1e6 | joyces-macbook-pro.local arm64-macos | 6 | 65580988 | 10424.2 | 5659 | 1138.8 | 1.999 | 2.21 | 1.90 | — | 168613887 | 2.015 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
