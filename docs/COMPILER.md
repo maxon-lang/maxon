@@ -4848,7 +4848,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   root run owns it and a child's nested run borrows it, so a file a child writes is the parent's to read. Everything else (the
   environment, the working directory, the descriptors, the threads, the clock) is a process's own. Every row that starts a child
   (`rt.subprocess.spawn`, `rt.os.run`, `runIn`, `runInput`, and on Windows `runCommandLine`) does what the native row does before
-  the child's program runs (the same refusals, in the same order, with the same last-error words) and then makes a child record. A
+  the child's program runs (the same refusals, in the same order, with the same last-error words) and then makes a child record; on
+  Windows a working directory that exists and is 260 UTF-16 units or more (`windowsDirectoryUnits`) is refused as `CreateProcessW`
+  refuses it, ERROR_DIRECTORY at the step of the directory, with the runtime's message of the limit (`directoryLimitMessage`). A
   program is found over the machine's files as the system's lookup finds it (a path in place, a name in each directory of `PATH`,
   and on Windows the program's directory and the working directory first, `PATHEXT` after): only the machine's own program
   (`/bin/program`, `C:\bin\program.exe`) runs, and a path or a name that is anything else (a host program, `/bin/sh`, a command

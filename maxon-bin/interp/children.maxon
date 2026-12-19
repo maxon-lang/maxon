@@ -276,6 +276,10 @@ let codeNotSupported = 50 as Count
 
 let codeInvalidParameter = 87 as Count
 
+let codeInvalidDirectory = 267 as Count
+
+let failureStepBits = 32 as Count
+
 let failureStepShift = 4294967296 as Count
 
 // win32CodeOf is the code that the runtime records for a refusal of the machine's files, as win32CodeOf does for the errno that
@@ -291,8 +295,22 @@ function win32CodeOf(refusal Refusal) returns Count
 		notEmpty or
 		wrongKind or
 		invalidName gives codeGeneralFailure
+		directoryTooLong gives codeInvalidDirectory
 	end 'refusal'
 end 'win32CodeOf'
+
+// directoryPastLimit is whether a start on a machine refuses the working directory that a text names, which exists: Windows' own
+// start takes none of ir.windowsDirectoryUnits UTF-16 units or more, whatever the spelling.
+function directoryPastLimit(windows bool, text String) returns bool
+	return windows and stringUtf16Count(text) >= ir.windowsDirectoryUnits
+end 'directoryPastLimit'
+
+// namesDirectoryLimit is whether the failure that a word records is the refusal that directoryPastLimit makes, whose message says
+// the limit and the fix.
+function namesDirectoryLimit(word ir.Word) returns bool
+	let bits = ir.bitsOfWord(word)
+	return (bits shr failureStepBits) == SpawnStep.workingDirectory.number() and (bits and mask32) == codeInvalidDirectory
+end 'namesDirectoryLimit'
 
 // A SpawnFailure is the step of a start that a refusal of the machine's files stopped.
 type SpawnFailure
@@ -440,13 +458,14 @@ end 'Entered'
 // the program may not reach, is.
 function entered(mutates vm Vm, row String, text String) returns Entered throws Halt
 	match consumes try reached(vm, row: row, text: text) 'reach'
-		node(n) then return enteredNode(vm.machine.files, n: n)
+		node(n) then return enteredNode(vm.machine.files, n: n, text: text)
 		refused(refusal) then return Entered.failed(SpawnFailure.make(SpawnStep.workingDirectory, refusal: refusal))
 	end 'reach'
 end 'entered'
 
-function enteredNode(files MachineFiles, n Count) returns Entered
+function enteredNode(files MachineFiles, n Count, text String) returns Entered
 	if not files.isDirectory(n) then return Entered.failed(SpawnFailure.make(SpawnStep.workingDirectory, refusal: Refusal.notDirectory))
+	if directoryPastLimit(files.windowsMachine(), text: text) then return Entered.failed(SpawnFailure.make(SpawnStep.workingDirectory, refusal: Refusal.directoryTooLong))
 	return Entered.into(n)
 end 'enteredNode'
 

@@ -514,6 +514,61 @@ test 'a child starts in the directory it was given and a file it writes is the p
 	if not out.stdout.contains("work") or not out.stdout.endsWith("0 by the child ") then panic("directory: stdout {out.stdout}")
 end 'a child starts in the directory it was given and a file it writes is the program s to read'
 
+// limited is whether a directory entered was refused for its length, at the step of the working directory.
+function limited(entered Entered) returns bool
+	return match entered 'entered'
+		into(_) gives false
+		failed(failure) gives failure.refusal == Refusal.directoryTooLong and failure.step == SpawnStep.workingDirectory
+	end 'entered'
+end 'limited'
+
+test 'a start on Windows refuses a working directory of 260 UTF-16 units or more, and no start on another system does'
+	let limit = ir.windowsDirectoryUnits
+	if directoryPastLimit(true, text: "a".repeated(limit - 1)) then panic("a directory of {limit - 1} units was refused")
+	if not directoryPastLimit(true, text: "a".repeated(limit)) then panic("a directory of {limit} units was taken")
+	if directoryPastLimit(false, text: "a".repeated(limit + 100)) then panic("a POSIX start refused a long directory")
+	if directoryPastLimit(true, text: "é".repeated(limit / 2)) then panic("a directory of {limit / 2} two-byte units was refused for its bytes")
+	let plain = "a".repeated(limit - 2)
+	if not directoryPastLimit(true, text: "{plain}😀") then panic("a directory whose last character is two units was taken at {limit} units")
+	let windows = MachineFiles.starting(ast.TargetSystem.windows)
+	let posix = MachineFiles.starting(ast.TargetSystem.linux)
+	let long = "a".repeated(limit)
+	if not limited(enteredNode(windows, n: windows.root, text: long)) then panic("a start on Windows entered a directory of {limit} units")
+	if limited(enteredNode(windows, n: windows.root, text: "a".repeated(limit - 1))) then panic("a start on Windows refused a directory of {limit - 1} units")
+	if limited(enteredNode(posix, n: posix.root, text: long)) then panic("a start on Linux refused a directory of {limit} units")
+end 'a start on Windows refuses a working directory of 260 UTF-16 units or more, and no start on another system does'
+
+test 'the failure of a directory past the limit is the code of ERROR_DIRECTORY at the step of the directory, and only it says the limit'
+	if not namesDirectoryLimit(recordedFailure(SpawnStep.workingDirectory.number(), code: codeInvalidDirectory)) then panic("the refusal of a long directory does not name the limit")
+	if namesDirectoryLimit(recordedFailure(SpawnStep.program.number(), code: codeInvalidDirectory)) then panic("a failure of the program named the limit of a directory")
+	if namesDirectoryLimit(recordedFailure(SpawnStep.workingDirectory.number(), code: codePathNotFound)) then panic("a directory that is not there named the limit")
+	if not ir.directoryLimitMessage.contains("{ir.windowsDirectoryUnits} characters") then panic("the message of the limit does not say {ir.windowsDirectoryUnits} characters: {ir.directoryLimitMessage}")
+end 'the failure of a directory past the limit is the code of ERROR_DIRECTORY at the step of the directory, and only it says the limit'
+
+test 'a spawn on Windows with a working directory past the limit answers no handle, and its error says the code and the limit'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var tree = Tree.begin(ir.irProject(target: ast.Target.windowsX64()))
+	let padding = "n".repeated(100)
+	var directory = "d0{padding}"
+	makesDirectory(tree.parts.net.b, path: directory)
+	for i in 1 upto 3 'nest'
+		directory = "{directory}{FilePath.separator()}d{i}{padding}"
+		makesDirectory(tree.parts.net.b, path: directory)
+	end 'nest'
+	var past = Spawning.collecting()
+	past.directory = directory
+	let handle = startOf(tree.parts.net.b, program: programOf(ast.TargetSystem.windows), how: past)
+	tree.parts.net.b.writeAnswer(handle)
+	let code = tree.parts.net.b.runtime(ir.Rt.rtSubprocessLastErrorCode, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	tree.parts.net.b.writeAnswer(code)
+	let message = tree.parts.net.b.runtime(ir.Rt.rtSubprocessLastErrorMessage, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	writeByteText(tree.parts.net.b, bytes: message)
+	tree.parts.net.b.drop(message)
+	tree.child()
+	let word = ir.bitsOfWord(recordedFailure(SpawnStep.workingDirectory.number(), code: codeInvalidDirectory))
+	tree.ends("past the limit", code: 0, stdout: "{noHandleText} {word} os error {codeInvalidDirectory}{ir.directoryLimitMessage}")
+end 'a spawn on Windows with a working directory past the limit answers no handle, and its error says the code and the limit'
+
 test 'the processes of a tree have the ids 1001 on in the order they were started, across the levels'
 	var tree = Tree.begin(ir.irProject())
 	writesProcessId(tree.parts.net.b)
