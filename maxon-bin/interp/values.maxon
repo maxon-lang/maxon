@@ -241,6 +241,11 @@ type Heap
 	// that was freed and whose places another took (freePlaces).
 	var oVersion as project.CountList
 	var oBorn as project.CountList
+	// oLender is, for a String that views another String's bytes, the root String it lends from (0 for any other String, and for a
+	// view of a literal), and oLentVersion the version that root had when the view was made: the provenance a read of the view
+	// holds it to (requireLender).
+	var oLender as project.CountList
+	var oLentVersion as project.CountList
 	var lastVersion as Count
 	var oData as project.CountList
 	var oSize as project.CountList
@@ -267,7 +272,7 @@ type Heap
 	var sharedBoxes as project.CountList
 
 	static function new() returns Heap
-		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oTrapsCopy: BoolList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
+		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oTrapsCopy: BoolList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), oLender: project.CountList.create(0), oLentVersion: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
 		// Handle 0 names nothing, so every column starts with a row that is never used.
 		_ = h.newCell(0)
 		h.oKind.push(0)
@@ -278,6 +283,8 @@ type Heap
 		h.oOwner.push(0)
 		h.oVersion.push(0)
 		h.oBorn.push(0)
+		h.oLender.push(0)
+		h.oLentVersion.push(0)
 		h.oData.push(0)
 		h.oSize.push(0)
 		h.oAlloc.push(0)
@@ -312,6 +319,8 @@ type Heap
 		let born = self.nextVersion()
 		oVersion.push(born)
 		oBorn.push(born)
+		oLender.push(0)
+		oLentVersion.push(0)
 		oData.push(0)
 		oSize.push(0)
 		oAlloc.push(site)
@@ -356,6 +365,23 @@ type Heap
 		texts.push(text)
 		return o
 	end 'newString'
+
+	// newView makes a String of bytes that the String source lends, as a literal is immortal and owned by no one. It records the
+	// root String the bytes come from and that String's version, after Miri's pointer provenance: a view of a view lends from
+	// the root of its source, and a view of a literal, which is never freed or changed, from none.
+	function newView(mutates self, consumes text String, source Count, site Count) returns Count
+		let o = self.newString(text, site: site)
+		try oImmortal.set(o, value: true) otherwise panic("Heap.oImmortal: an index past the end")
+		var root = source
+		if self.oLenderAt(source) != 0 'viewOfView'
+			root = self.oLenderAt(source)
+		end 'viewOfView' else if self.oImmortalAt(source) 'literal'
+			return o
+		end 'literal'
+		try oLender.set(o, value: root) otherwise panic("Heap.oLender: an index past the end")
+		try oLentVersion.set(o, value: self.oVersionAt(root)) otherwise panic("Heap.oLentVersion: an index past the end")
+		return o
+	end 'newView'
 
 	function newBytes(mutates self, consumes buf ByteArray, site Count) returns Count
 		let o = self.newObject(kindBytes, site: site)
@@ -566,6 +592,14 @@ type Heap
 	function oKindAt(at Count) returns borrowed Count
 		return try oKind.get(at) otherwise panic("Heap.oKind: an index past the end")
 	end 'oKindAt'
+
+	function oLenderAt(at Count) returns borrowed Count
+		return try oLender.get(at) otherwise panic("Heap.oLender: an index past the end")
+	end 'oLenderAt'
+
+	function oLentVersionAt(at Count) returns borrowed Count
+		return try oLentVersion.get(at) otherwise panic("Heap.oLentVersion: an index past the end")
+	end 'oLentVersionAt'
 
 	function oOwnerAt(at Count) returns borrowed Count
 		return try oOwner.get(at) otherwise panic("Heap.oOwner: an index past the end")

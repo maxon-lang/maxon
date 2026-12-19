@@ -852,7 +852,9 @@ let Laps = 100
 let DeadlineSpanMs = 25
 
 function main() returns ExitCode
-	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
+	let armed = try Process.endDescendants() otherwise (unended) 'unended1'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended1'
 	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var timedOut = 0 as Count
 	var leaked = 0 as Count
@@ -866,7 +868,10 @@ function main() returns ExitCode
 				timedOut = try timedOut + 1 otherwise panic("out of range")
 			end 'counted'
 		end 'expired'
-		leaked = try leaked + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
+		let ended2 = try Process.endDescendants() otherwise (unended) 'unended2'
+			panic("the descendants did not end: {unended.text()}")
+		end 'unended2'
+		leaked = try leaked + ended2.count() otherwise panic("out of range")
 		lap = lap + 1
 	end 'laps'
 	print("armed={armed.count()} laps={lap} timedOut={timedOut} leaked={leaked}\n")
@@ -907,7 +912,9 @@ function spawnShell(script String) returns StreamingSubprocess throws MxSubproce
 end 'spawnShell'
 
 function main() returns ExitCode
-	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
+	let armed = try Process.endDescendants() otherwise (unended) 'unended3'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended3'
 	var busy = ChildArray.create(0)
 	var ended = 0 as Count
 	var ranOn = 0 as Count
@@ -940,7 +947,10 @@ function main() returns ExitCode
 		_ = shell.endTree()
 		shell.release()
 	end 'unload'
-	let leaked = (try Process.endDescendants() otherwise panic("the descendants did not end")).count()
+	let ended4 = try Process.endDescendants() otherwise (unended) 'unended4'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended4'
+	let leaked = ended4.count()
 	print("armed={armed.count()} laps={lap} ended={ended} ranOn={ranOn} leaked={leaked}\n")
 	return 0
 end 'main'
@@ -973,7 +983,9 @@ function treeEndedCleanly(found TreeEnd) returns bool
 end 'treeEndedCleanly'
 
 function main() returns ExitCode
-	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
+	let armed = try Process.endDescendants() otherwise (unended) 'unended5'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended5'
 	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var endedCleanly = 0 as Count
 	var leaked = 0 as Count
@@ -988,7 +1000,10 @@ function main() returns ExitCode
 			endedCleanly = try endedCleanly + 1 otherwise panic("out of range")
 		end 'cleanly'
 		child.release()
-		leaked = try leaked + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
+		let ended6 = try Process.endDescendants() otherwise (unended) 'unended6'
+			panic("the descendants did not end: {unended.text()}")
+		end 'unended6'
+		leaked = try leaked + ended6.count() otherwise panic("out of range")
 		lap = lap + 1
 	end 'laps'
 	print("armed={armed.count()} laps={lap} endedCleanly={endedCleanly} leaked={leaked}\n")
@@ -1021,7 +1036,9 @@ function treeEndedCleanly(found TreeEnd) returns bool
 end 'treeEndedCleanly'
 
 function main() returns ExitCode
-	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
+	let armed = try Process.endDescendants() otherwise (unended) 'unended7'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended7'
 	let exe = Executable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var endedCleanly = 0 as Count
 	var leaked = 0 as Count
@@ -1036,7 +1053,10 @@ function main() returns ExitCode
 			endedCleanly = try endedCleanly + 1 otherwise panic("out of range")
 		end 'cleanly'
 		child.release()
-		leaked = try leaked + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
+		let ended8 = try Process.endDescendants() otherwise (unended) 'unended8'
+			panic("the descendants did not end: {unended.text()}")
+		end 'unended8'
+		leaked = try leaked + ended8.count() otherwise panic("out of range")
 		lap = lap + 1
 	end 'laps'
 	print("armed={armed.count()} laps={lap} endedCleanly={endedCleanly} leaked={leaked}\n")
@@ -1093,7 +1113,9 @@ function main() returns ExitCode
 		sleeper.release()
 		return 0
 	end 'member'
-	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
+	let armed = try Process.endDescendants() otherwise (unended) 'unended9'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended9'
 	let sh = Executable.path(try FilePath.from("/bin/sh") otherwise return 4)
 	var argv = StringArray.create(0)
 	argv.push("-c")
@@ -1111,7 +1133,10 @@ function main() returns ExitCode
 	let sleeper = try ProcessIdentity.fromString(ready.trim().replace("ready ", with: "")) otherwise panic("the member prints its child's identity: {ready}")
 	let sleeperEnded = endedOrLeft(sleeper)
 	shell.release()
-	let leaked = (try Process.endDescendants() otherwise panic("the descendants did not end")).count()
+	let ended10 = try Process.endDescendants() otherwise (unended) 'unended10'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended10'
+	let leaked = ended10.count()
 	print("armed={armed.count()} endedCleanly={endedCleanly} leaked={leaked} sleeperEnded={sleeperEnded}\n")
 	return 0
 end 'main'

@@ -414,6 +414,7 @@ enum RoutineShape
 	frozen
 	serviceRecord
 	cursor
+	view
 	promise
 	reply
 end 'RoutineShape'
@@ -442,6 +443,7 @@ function routineShapeOf(p ast.Project, ms ast.ModuleState, kind RoutineKind, ty 
 	if typeKind == ast.TypeKind.builtinFrozen then return RoutineShape.frozen
 	if typeKind == ast.TypeKind.builtinService or typeKind == ast.TypeKind.builtinOwner then return RoutineShape.serviceRecord
 	if typeKind == ast.TypeKind.builtinCursor then return RoutineShape.cursor
+	if typeKind == ast.TypeKind.builtinView then return RoutineShape.view
 	if typeKind == ast.TypeKind.builtinPromise then return RoutineShape.promise
 	if typeKind == ast.TypeKind.builtinReply then return RoutineShape.reply
 	panic("routines: no {kind.symbolPrefix()} routine for {ast.typeName(ms.types, reads: p.types, t: ty)}, which the driver should have refused")
@@ -461,7 +463,8 @@ function emitDrop(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates m
 		interfaceValue then dropInterfaceValue(u, a: a)
 		frozen then dropFrozen(u, a: a, p: p, ms: ms, ty: ty)
 		serviceRecord then dropServiceRecord(u, a: a, p: p, ms: ms, ty: ty)
-		cursor then dropCursor(u, a: a)
+		cursor or
+		view then dropBorrowingBox(u, a: a)
 		promise then dropPromise(u, a: a, p: p, ms: ms, ty: ty)
 		reply then dropDeferredReply(u, a: a, p: p, ms: ms, ty: ty)
 	end 'shape'
@@ -480,7 +483,8 @@ function emitCopy(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates m
 		closure then copyShared(u, a: a, sanitizes: p.switches.sanitizes, countOffset: closureCountOffset)
 		interfaceValue then copyInterfaceValue(u, a: a, p: p, ms: ms)
 		frozen then copyShared(u, a: a, sanitizes: p.switches.sanitizes, countOffset: frozenCountOffset)
-		cursor then copyCursor(u, a: a, p: p, ms: ms, ty: ty)
+		cursor or
+		view then copyBorrowingBox(u, a: a, p: p, ms: ms, ty: ty)
 		serviceRecord or
 		promise or
 		reply then panic("routines: no copy routine for {ast.typeName(ms.types, reads: p.types, t: ty)}, which the driver should have refused")
@@ -679,16 +683,18 @@ function dropNativeRecord(mutates u CodeUnit, a ast.TargetArch, entry ir.Rt)
 	endDrop(u, a: a, done: done)
 end 'dropNativeRecord'
 
-// dropCursor frees the box of a cursor (ir.cursorWords), which borrows what it walks and owns nothing else.
-function dropCursor(mutates u CodeUnit, a ast.TargetArch)
+// dropBorrowingBox frees the box of a cursor (ir.cursorWords) or of a view of an array (ir.viewWords), which borrows what it
+// walks or sees and owns nothing else. A view is boxed where a callee consumes it.
+function dropBorrowingBox(mutates u CodeUnit, a ast.TargetArch)
 	let done = beginNonEmpty(u, a: a, locals: 0)
 	endDrop(u, a: a, done: done)
-end 'dropCursor'
+end 'dropBorrowingBox'
 
-// copyCursor is a new cursor of the type ty at the same element of what the cursor walks, which the copy borrows as well:
-// every word is copied as it is, the borrowed ones too.
-function copyCursor(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
-	let words = ir.cursorWords(p, ms: ms, t: ty)
+// copyBorrowingBox is a new cursor or view of the type ty at the same element of what it borrows, which the copy borrows as
+// well: every word is copied as it is, the borrowed ones too.
+function copyBorrowingBox(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
+	var words = ir.viewWords
+	if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.builtinCursor then words = ir.cursorWords(p, ms: ms, t: ty)
 	routinePrologue(u, a: a, locals: 1)
 	allocateKept(u, a: a, p: p, ms: ms, bytes: ir.boxBytes(words, tagged: false), kind: ir.recordBoxKind, ty: ty)
 	for i in 0 upto words 'words'
@@ -696,7 +702,7 @@ function copyCursor(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	end 'words'
 	rLoad(u, a: a, dst: rWork, base: rFrame, disp: routineLocal0)
 	routineReturn(u, a: a)
-end 'copyCursor'
+end 'copyBorrowingBox'
 
 // dropUnion drops the payload of the case the box holds, and then the box, but for a static case's (ir.staticCase), which
 // is the executable's.

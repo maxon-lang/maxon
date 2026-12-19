@@ -197,7 +197,7 @@ end 'leafText'
 
 // WaitsChain is one held body's chain: the body that starts it, in the service numbered holder, whose declaration is at
 // rootLine, counted from 1; the doors from it, in the order they run; and its leaf.
-export type WaitsChain
+export type WaitsChain implements TruthUnit
 	export var root as WaitsRoot
 	export var holder as Count
 	export var number as Count
@@ -209,13 +209,30 @@ export type WaitsChain
 		return WaitsChain{root: root, holder: holder, number: number, doors: doors, leaf: leaf, rootLine: 0}
 	end 'make'
 
-	// waits is the chain's truth: whether its held body waits on another party.
-	export function waits() returns bool
+	function unitNumber() returns Count
+		return number
+	end 'unitNumber'
+
+	// firstLine and lastLine are the line of the held body, which is all that E3221 reports a chain at.
+	function firstLine() returns Count
+		return rootLine
+	end 'firstLine'
+
+	function lastLine() returns Count
+		return rootLine
+	end 'lastLine'
+
+	// breaks is the chain's truth: whether its held body waits on another party.
+	export function breaks() returns bool
 		for door in doors 'doors'
 			if not doorRunsNext(door) then return false
 		end 'doors'
 		return leaf == WaitsLeaf.reply
-	end 'waits'
+	end 'breaks'
+
+	function expects(code String) returns bool
+		return code == diag.errHolderMayWait
+	end 'expects'
 
 	// seen is whether the check claims to see through every door of the chain that its held body reaches.
 	export function seen() returns bool
@@ -371,17 +388,14 @@ type WaitsGen
 	// draw chooses the seed's doors, its services and the chains of their held bodies.
 	function draw(mutates self)
 		let doors = everyDoor()
-		let order = rng.shuffled(doors.count())
-		let half = (doors.count() + 1) / 2
-		for i in 0 upto half 'enabled'
-			let at = try order.get(i) otherwise panic("fuzz: a shuffle shorter than its list")
+		for at in rng.swarm(doors.count()) 'enabled'
 			enabled.push(try doors.get(at) otherwise panic("fuzz: a shuffle past its list"))
 		end 'enabled'
-		let holderCount = try waitsMinHolders + rng.pick(waitsExtraHolders) otherwise panic("fuzz: a draw past memory")
+		let holderCount = rng.atLeast(waitsMinHolders, extra: waitsExtraHolders)
 		for holder in 1 to holderCount 'holders'
 			var plan = HolderPlan.new()
 			if rng.chance(factoryRootPercent) then plan.factoryChain = self.chain(WaitsRoot.factory, holder: holder)
-			let messages = try waitsMinMessages + rng.pick(waitsExtraMessages) otherwise panic("fuzz: a draw past memory")
+			let messages = rng.atLeast(waitsMinMessages, extra: waitsExtraMessages)
 			for _ in 0 upto messages 'messages'
 				plan.messageChains.push(self.chain(WaitsRoot.message, holder: holder))
 			end 'messages'
@@ -392,7 +406,7 @@ type WaitsGen
 
 	// chain draws a chain of the root in the service numbered holder, and is its number.
 	function chain(mutates self, root WaitsRoot, holder Count) returns Count
-		let length = try waitsMinDoors + rng.pick(waitsExtraDoors) otherwise panic("fuzz: a draw past memory")
+		let length = rng.atLeast(waitsMinDoors, extra: waitsExtraDoors)
 		var doors = WaitsDoors.create(0)
 		for _ in 0 upto length 'doors'
 			let at = rng.pick(enabled.count())

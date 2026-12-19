@@ -1,0 +1,185 @@
+// A String that views another String's bytes (rt.str.view, which a trim, a slice and a cursor's current() each make) is held to
+// the String it lends from: freed, that is a use after free, and changed, a stale borrow, in whichever entry the view is read.
+
+// ownedString is a new String that owns its text: the join of a literal and nothing.
+function ownedString(mutates b Fn, text String) returns ir.Reg
+	let literal = b.text(text)
+	let empty = b.text("")
+	return b.runtime(ir.Rt.rtConcat, kind: ir.IrKind.kindManaged, args: ir.regs2(literal, b: empty))
+end 'ownedString'
+
+// viewOfText is a view of the length bytes of text from from.
+function viewOfText(mutates b Fn, text ir.Reg, from ir.Word, length ir.Word) returns ir.Reg
+	let start = b.konst(from)
+	let count = b.konst(length)
+	return b.runtime(ir.Rt.rtStrView, kind: ir.IrKind.kindManaged, args: regs3(text, b: start, c: count))
+end 'viewOfText'
+
+function readLength(mutates b Fn, text ir.Reg) returns ir.Reg
+	return b.runtime(ir.Rt.rtStrLen, kind: ir.IrKind.kindScalar, args: ir.regs1(text))
+end 'readLength'
+
+// writeLength writes the count of bytes of text to standard output.
+function writeLength(mutates b Fn, text ir.Reg)
+	let length = readLength(b, text: text)
+	b.writeNumber(length)
+end 'writeLength'
+
+// copyOf is a copy of the String text, as the owned value of a program's own copy.
+function copyOf(mutates b Fn, text ir.Reg) returns ir.Reg
+	let copy = b.reg(ir.IrKind.kindManaged)
+	let made = b.b.copy(copy, src: text, ty: b.stringTy)
+	b.emit(made)
+	return copy
+end 'copyOf'
+
+// callOnText is the entry symbol called with text and then three words, each a constant.
+function callOnText(mutates b Fn, symbol ir.Rt, kind ir.IrKind, text ir.Reg, first ir.Word, second ir.Word, third ir.Word) returns ir.Reg
+	let one = b.konst(first)
+	let two = b.konst(second)
+	let three = b.konst(third)
+	var args = regs3(text, b: one, c: two)
+	args.push(three)
+	return b.runtime(symbol, kind: kind, args: args)
+end 'callOnText'
+
+// hashOf is the hash of the first two bytes of text, which the entry reads through a span of its own.
+function hashOf(mutates b Fn, text ir.Reg) returns ir.Reg
+	return callOnText(b, symbol: ir.Rt.rtHashStringBytes, kind: ir.IrKind.kindScalar, text: text, first: 0, second: 2, third: 1)
+end 'hashOf'
+
+// appendDigit appends one digit to text in place, and gives it back: the native append may move the bytes that a view of it
+// points into.
+function appendDigit(mutates b Fn, text ir.Reg) returns ir.Reg
+	return callOnText(b, symbol: ir.Rt.rtStrJoinDigits, kind: ir.IrKind.kindManaged, text: text, first: 7, second: 0, third: 1)
+end 'appendDigit'
+
+// LenderChange is what happens to the String that a view lends from, after the view is made.
+enum LenderChange
+	freed
+	appended
+end 'LenderChange'
+
+// ViewRead is the entry that reads the view.
+enum ViewRead
+	length
+	hash
+	copied
+end 'ViewRead'
+
+// readView reads the String text by the entry how says.
+function readView(mutates b Fn, text ir.Reg, how ViewRead)
+	match how 'how'
+		length then _ = readLength(b, text: text)
+		hash then _ = hashOf(b, text: text)
+		copied then _ = copyOf(b, text: text)
+	end 'how'
+end 'readView'
+
+// staleView runs main with a view of a String on the heap, or a view of that view where nested (a cursor's current() of the
+// text it walks), read by an entry after the String it lends from changed.
+function staleView(change LenderChange, nested bool, how ViewRead) returns Outcome
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let text = ownedString(b, text: "a text on the heap")
+	let walked = viewOfText(b, text: text, from: 2, length: 8)
+	var seen = walked
+	if nested then seen = viewOfText(b, text: walked, from: 1, length: 3)
+	var lender = text
+	match change 'change'
+		freed then b.drop(text)
+		appended then lender = appendDigit(b, text: text)
+	end 'change'
+	readView(b, text: seen, how: how)
+	if change == LenderChange.appended then b.drop(lender)
+	return runMain(p, main: b.idle())
+end 'staleView'
+
+// expectKind goes on when the run's first violation is of the kind.
+function expectKind(label String, out Outcome, kind Count)
+	if out.violations.count() == 0 then panic("{label}: no violation; wanted {ir.violationName(kind)}")
+	if out.violations.get(0).kind != kind then panic("{label}: wanted {ir.violationName(kind)}, found:\n{out.violations.get(0).text}")
+end 'expectKind'
+
+test 'a view of a String that was freed is a use after free when it is read'
+	expectKind("freed lender", out: staleView(LenderChange.freed, nested: false, how: ViewRead.length), kind: useAfterFree)
+end 'a view of a String that was freed is a use after free when it is read'
+
+test 'a view kept past an append to its String is a stale borrow'
+	expectKind("append", out: staleView(LenderChange.appended, nested: false, how: ViewRead.length), kind: staleBorrow)
+end 'a view kept past an append to its String is a stale borrow'
+
+test 'a view of a view lends from the String at the root, as a cursor current gives'
+	expectKind("freed root", out: staleView(LenderChange.freed, nested: true, how: ViewRead.length), kind: useAfterFree)
+	expectKind("appended root", out: staleView(LenderChange.appended, nested: true, how: ViewRead.length), kind: staleBorrow)
+end 'a view of a view lends from the String at the root, as a cursor current gives'
+
+test 'a stale view is refused by every entry that reads it'
+	expectKind("hash", out: staleView(LenderChange.freed, nested: false, how: ViewRead.hash), kind: useAfterFree)
+	expectKind("copy", out: staleView(LenderChange.freed, nested: false, how: ViewRead.copied), kind: useAfterFree)
+	expectKind("appended hash", out: staleView(LenderChange.appended, nested: true, how: ViewRead.hash), kind: staleBorrow)
+end 'a stale view is refused by every entry that reads it'
+
+test 'a var view rebound to a view of a String that died is a use after free when it is read'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let outer = ownedString(b, text: "the outer text")
+	let inner = ownedString(b, text: "the inner text")
+	let bound = b.slot(ir.IrKind.kindManaged)
+	let first = viewOfText(b, text: outer, from: 0, length: 5)
+	b.store(bound, v: first)
+	let second = viewOfText(b, text: inner, from: 0, length: 5)
+	b.store(bound, v: second)
+	b.drop(inner)
+	let current = b.load(bound)
+	_ = readLength(b, text: current)
+	b.drop(outer)
+	expectKind("rebound view", out: runMain(p, main: b.idle()), kind: useAfterFree)
+end 'a var view rebound to a view of a String that died is a use after free when it is read'
+
+// readFresh runs main with views of a String on the heap that no change reaches, and the copy of one that outlives it where
+// copied, and gives the output: the length of each.
+function readFresh(copied bool) returns Outcome
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let text = ownedString(b, text: "a text on the heap")
+	let view = viewOfText(b, text: text, from: 2, length: 4)
+	let narrowed = viewOfText(b, text: view, from: 1, length: 2)
+	writeLength(b, text: view)
+	writeLength(b, text: narrowed)
+	if copied 'copied'
+		let copy = copyOf(b, text: view)
+		b.drop(text)
+		writeLength(b, text: copy)
+		b.drop(copy)
+	end 'copied' else 'kept'
+		b.drop(text)
+	end 'kept'
+	return runMain(p, main: b.idle())
+end 'readFresh'
+
+test 'a fresh view reads as the text it lends'
+	let out = readFresh(false)
+	expectClean("fresh views", out: out, exit: 0)
+	if out.stdout != "42" then panic("the views are 4 and 2 bytes long, read as {out.stdout}")
+end 'a fresh view reads as the text it lends'
+
+test 'the copy of a view owns its bytes, which outlive the String it was a view of'
+	let out = readFresh(true)
+	expectClean("copy of a view", out: out, exit: 0)
+	if out.stdout != "424" then panic("the views and the copy are 4, 2 and 4 bytes long, read as {out.stdout}")
+end 'the copy of a view owns its bytes, which outlive the String it was a view of'
+
+test 'a view of a literal stays readable whatever happens to the Strings around it'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let literal = b.text("a literal in the executable")
+	let view = viewOfText(b, text: literal, from: 2, length: 7)
+	let text = ownedString(b, text: "a text on the heap")
+	let grown = appendDigit(b, text: text)
+	b.drop(grown)
+	writeLength(b, text: view)
+	let out = runMain(p, main: b.idle())
+	expectClean("view of a literal", out: out, exit: 0)
+	if out.stdout != "7" then panic("the view is 7 bytes long, read as {out.stdout}")
+end 'a view of a literal stays readable whatever happens to the Strings around it'

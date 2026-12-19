@@ -302,19 +302,19 @@ the issue of a red main, which a red verdict on `main` opens and a green one clo
 looks for main's last decided verdict passes over an undecided commit, and the next decided run covers its commits. `ci-green.sh`
 waits on `pending` and fails at once on `error`, which re-running the failed jobs or pushing again settles.
 
-`.github/workflows/nightly-fuzz.yml` runs `fuzz --native` and `fuzz --waits` every night, and on demand over a range given as `start` and `count`, on
+`.github/workflows/nightly-fuzz.yml` runs `fuzz --native`, `fuzz --waits` and `fuzz --ownership --native --sanitize` every night, and on demand over a range given as `start` and `count`, on
 every lane whose row of `tools/scripts/targets/targets.tsv` has the role `nightly-fuzz` (`arm64-macos` and `arm64-linux`). By default a night runs 20,000 seeds from the days since 2026-01-01 times 20,000, so no two nights
 run the same seeds, and each mode runs the whole range. Its `prepare` job (on the services runner) decides the range, which it prints in its log and summary, from the day
 GitHub created the run rather than the clock's, so that a re-run after midnight UTC fuzzes the same seeds, and reads those lanes from the table; its `cross-built-compiler`
-job builds the compiler of the lane with no seed by `cross-built-compiler.yml`, as `ci.yml` does. Then the matrix jobs `fuzz` (the native mode) and `fuzz-waits` (the waits mode), each one job for each of those lanes, take each lane's compiler
+job builds the compiler of the lane with no seed by `cross-built-compiler.yml`, as `ci.yml` does. Then the matrix jobs `fuzz` (the native mode), `fuzz-waits` (the waits mode) and `fuzz-ownership` (the ownership mode, each seed's executable built with `--sanitize`), each one job for each of those lanes, take each lane's compiler
 through the composite action `.github/actions/nightly-fuzz-compiler`: the lane
 with the role `cross-built-compiler` downloads the cross-built one into the place the others build theirs, and every other lane builds its own from the seed
 (`./tools/gate.sh build`). The action then builds `tools/fuzzshards/`
-with it, and the job runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> --<mode>` over the same seeds. The modes are jobs of their own, since a night of the native one fills most of a job's bound and a job's name and `timeout-minutes` are fixed text
-(`tools/scripts/test-workflows.sh`): the native job's bound is 120 minutes and the waits job's 180, each with a bound on its fuzz step a little under it, so that a night that runs long ends the step as a failure that keeps its summary and artifact. The program splits the range into one
+with it, and the job runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> <the mode's flags>` over the same seeds. The modes are jobs of their own, since a night of the native one fills most of a job's bound and a job's name and `timeout-minutes` are fixed text
+(`tools/scripts/test-workflows.sh`): the native job's bound is 120 minutes, the waits job's 180 and the ownership job's 240, each with a bound on its fuzz step a little under it, so that a night that runs long ends the step as a failure that keeps its summary and artifact. The program splits the range into one
 `fuzz --seed=S --count=M --keep=DIR` process per core (`FUZZ_SHARDS`, `FUZZ_OUT`) and waits for all of them. It fails when one
 does, and names the lowest failing seed and the command that reproduces it in the step's summary, headed by the flags of its run. The job keeps the failing
-programs as an artifact, `fuzz-native-failures-<target>` or `fuzz-waits-failures-<target>`. The workflow reads the repository and writes nothing to it, and it runs the same locally, as in
+programs as an artifact, `fuzz-native-failures-<target>`, `fuzz-waits-failures-<target>` or `fuzz-ownership-failures-<target>`. The workflow reads the repository and writes nothing to it, and it runs the same locally, as in
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native`.
 
 
@@ -1472,7 +1472,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | `backend` | the line table of the code it writes and the sidecar of an executable (`lines.maxon`, `sidecar.maxon`; see "Debug info"), the x64 and arm64 encoders (generated), the assembler and code unit (`unit.maxon`: labels, fixups of a kind, sections; x64's instructions in `asm_x64.maxon`, arm64's and the patching of their fields in `asm_arm64.maxon`), instruction selection (`isel.maxon`: the module's functions into machine IR by the rules of each instruction set, `x64.rules` generated into `lower_x64_gen.maxon` and `arm64.rules` into `lower_arm64_gen.maxon`, the helpers every architecture shares, and the primitives of the machine they call, which `isel_x64.maxon` writes for x64 and `isel_arm64.maxon` for arm64, each with its half of the calls and the helpers only its rules name; `rules.maxon`), the machine IR (`mir.maxon`: forms by `FormID`, conditions by `MCond`), what the allocator asks of every architecture and form (`machine.maxon`, over `machine_gen.maxon`), x64's register file and conventions (`regs_x64.maxon`, over the target table's `regs_x64_gen.maxon` and `target`'s register files) and arm64's (`regs_arm64.maxon`, over `regs_arm64_gen.maxon`), liveness, register pressure and spilling with the E5001 test (`liveness.maxon`, `pressure.maxon`, `spill.maxon`), block parameters in memory (`params_memory.maxon`), colouring, SSA destruction and the colouring's checker (`regalloc.maxon`, `ssa_destruction.maxon`, `colour_check.maxon`) and each architecture's encoder of the machine IR (`encode_x64.maxon`, `encode_arm64.maxon`, which writes maxon's arm64 frame), the drop and copy routine of each type (`routines.maxon`, written in the instructions of `routine_asm.maxon`, which each architecture's assembler writes, naming its registers by their roles), the entry stub of each system (`entry.maxon`, `entry_linux.maxon`, and arm64's `entry_arm64.maxon`) with the green threads' code (`green.maxon`, `green_arm64.maxon`) and the two ways it starts main (`start.maxon`), the linker, which decides between them by what the program reaches, and the writers of the executable's formats behind one image (`image.maxon`: the PE writer `pe.maxon`, the ELF writer `elf.maxon`, of either machine, and the Mach-O writer `macho.maxon`, signed by `target`'s ad-hoc code signature) | `ast`, `diag`, `ir`, `mxdbg`, `project`, `table`, `target`; the library's `crypto/sha2` |
 | `cells` | `Words` (`cells.maxon`), the value of every cell of the interpreter's heap (two words and whether the cell lends what it names), in a module of its own so that its one `set` is the only write of a column: another module's write of a field is `E3014` | `ir` |
 | `interp` | the tracking interpreter: runs the IR of a whole program with the primitives written in Maxon and a simulated scheduler of behaviours, and reports a violation of the memory model | `ast`, `cells`, `ir`, `table` |
-| `fuzz` | the random program generators the `fuzz` command runs: the main generator's (`generator.maxon`), `--proofs`'s (`proofs.maxon`), `--concurrent`'s (`concurrent.maxon`) and `--waits`'s (`waits.maxon`) | `project`, `table` |
+| `fuzz` | the random program generators the `fuzz` command runs: the main generator's (`generator.maxon`), `--proofs`'s (`proofs.maxon`), `--concurrent`'s (`concurrent.maxon`), `--waits`'s (`waits.maxon`) and `--ownership`'s (`ownership.maxon`, over the library `ownership.txt`: cases through each door of the borrow rules, each with the verdict and the codes the rules as `docs/SUBSET.md` states them give it and the interpreter's violations where it breaks), and the interface of a unit of truth that the lanes whose programs carry their truth share (`truth.maxon`) | `diag`, `ir`, `project`, `table` |
 | `commandline` | the command line's surface, maxon's (`maxon-bin/Main.maxon`): the roster of the commands, the roster of the options with the commands that take each, their spellings, the refusals of a command line before its command runs and the list of the commands they print; the reference that `help` prints, each command's description and each option's, and `version` (`reference.maxon`) | `ir` |
 | `toolchild` | the compiler's own `maxon <command>` children (`toolchild.maxon`): `ToolChild`, a child started with `--exit-on-stdin-eof` and its standard input held by the parent, ended by closing that input, a wait for its exit bounded by the end bound of `abi.tsv` (`treeEndBoundMs`, its generated `layout_gen.maxon`) and an exit allowance, and the end of what is left of its tree; several children are ended against one shared deadline (`closeInput`, then `settle`); `endOf`, the one mapping of what the wait and the end answered to how the end went (an exit code, a lost exit, or a tree that could not be ended); `exitOnOrder`, the exit an order makes: the close of the process's `scratch.Registry`, the end of the descendants, and the registry's removal of what it holds and exit with the order's code; `OrderWatch` (`watchOrder`), the green thread of its own that reads a command's standard input to its end, which the driver starts for every command given the flag but those that read their input as their own (`debug`, `lsp`, `mcp` and `dap`, which take `exitOnOrder` when they end) | `commandline`, `scratch` |
 | `jsonrpc` | JSON-RPC 2.0 messages and their errors, and the identity of a request's id (`message.maxon`); the registry of methods (`registry.maxon`): one table of each method's name, kind (request or notification), the capability it advertises and its handler, which both builds the `initialize` answer's capabilities and dispatches a call into `Handled` (`reply`, `deferred(id)`, `silent`, or `peerResponse`), so a method cannot be answered without being advertised or advertised without being answered, opened by the handshake every session shares (`initialize` and the notification that follows its answer), plus `take`/`receive` for `lsp`'s stdio loop; and the session's transport (`session.maxon`): the framing (a Content-Length header for `lsp`, one message to a line for `mcp`), the client's messages read from standard input on a thread of their own (`ClientInput`, including `forward` and `forwardEof`), and the generic single-waiter `InboxQueue` behind `ClientInbox` (and `mcp`'s `HttpInbox`), which decouples a waiting session loop from a blocking producer so a signal can fail the wait on shutdown. It names no module of the compiler | — |
@@ -4637,6 +4637,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   epoch of its frame (its call's number), so one taken in a frame that has returned is a stale borrow even once another
   frame holds the slot. The place of an element that an array gave up goes to its next element, and the places of an array
   that was freed to any array's; versions come from one counter, so an address older than its holder is a use after free.
+  A String that views another String's bytes (`rt.str.view`: a trim, a slice, a cursor's `current()`) holds its own copy of
+  them and records the root String it lends from, a view of a view lending from the root of its source and a view of a
+  literal from none, with that String's version, as an address does (Miri's pointer provenance); every read of a String
+  holds the view to it (`textIndex`), so a view read after its String was freed is a use after free, and after it was
+  appended to, which the native append does in place and may move the bytes of, a stale borrow. The copy of a view is a
+  String of its own, as the native copy copies the bytes.
   A freed object keeps its row, for the report of a use after the free.
 - **Violations**, each reported with the function, the block, the instruction and what happened: a use after free, a double free,
   a leak (a value still live when the program ends, or a slot that owns a value when its function returns), use of a moved value
@@ -4644,7 +4650,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   another owner holds it, a stale borrow (an element's address used after its structure changed), exclusivity (two argument
   words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
   call is still waiting to use reaches), a proven access out of range, a read of an empty slot, and three that only threads can break (below). A violation in a program the checker
-  accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end.
+  accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end. A caller that judges a
+  run takes the violations as data, each a kind and its text (`Outcome.violations`), and matches the kind.
 - **Exclusivity** at a call is decided by each word's access, from the one description of a function's parameter words
   (`maxon-bin/ir/access.maxon`): the lowering takes as many words as `ir.paramWords` counts, and `ir.paramWordAccess` gives the
   access of word i of a function (and `ir.paramWordParam` which declared parameter it is) from its declaration alone, so a pass can ask it at a call of a function of any module,
@@ -4919,21 +4926,29 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   use after a move, a move out of a borrow or a field, use before initialization, a change to a frozen value, a closure's
   borrow, a lazy parameter read twice or changed by its argument, and a `sets` parameter left unset); a refusal with any
   other code is a hole in the generator and fails the run, with the seed and the program. Every program it accepts must run
-  clean, and one that does not is a hole. Each accepted program is
-  also checked again with a shape planted at the start of main (`maxon-bin/fuzz/planted.maxon`): a read of a place followed,
-  in the same expression or statement, by a call that moves or replaces it while the read still holds it (an interpolated
-  part behind text, after another part, nested, of a field, an element or a `FilePath`, or appended to; a compared
-  operand; an argument; a receiver; an exchanged place; a match binding; a loop's collection).
-  The checker must refuse it with an ownership error on the shape's lines, and a planted program it accepts is a hole. A program of `fuzz --proofs` has none planted, since its library has none of the calls a shape makes. A program is a pure function of
+  clean, and one that does not is a hole. A program is a pure function of
   its seed; the generator draws from `maxon-bin/fuzz/rand.maxon` and the generic library every program starts with is
   `maxon-bin/fuzz/library.txt`. The generator writes a `try` on every piece of arithmetic, and one that the analysis proves
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
   `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest` checks, without running them, the services lane's program and a
   sample of seeds of each generator as a run judges them, so a rule that refuses a generated shape fails `selftest` before a
-  fuzz step meets it, judged by the one predicate the run uses (`refusalFault`; `chainRefusals` for `--waits`, whose
-  verdicts it also tests on chains and outcomes written by hand). The command runs its seeds in worker processes, each the run's copy of the compiler (`checkout.compilerOfRun`), loads each program from memory
+  fuzz step meets it, judged by the one predicate the run uses (`refusalFault`; `refusalVerdict` for `--waits` and `--ownership`, whose
+  verdicts it also tests on chains and outcomes written by hand). A run has one lane, `FuzzLane` (`standard`, `--proofs`,
+  `--services`, `--concurrent`, `--waits`, `--ownership`), which every place that differs by lane matches on with no default arm: the
+  generator, its library, whether `--native` applies and the judge. Two lane flags in one run are refused with an error that
+  names both, and so is `--native` in a lane whose verdicts have no executable (`--waits`, `--services`). The lanes whose
+  programs carry their truth by construction (`--waits` and `--ownership`) share one judge (`maxon-bin/driver/fuzzjudge.maxon`) over
+  `fuzz.TruthUnit`, the interface of a unit of truth (a chain): its number, the lines it owns, whether it breaks the rule,
+  whether the check claims to judge every door on it precisely, the codes it may be refused with and its text. The judge maps
+  the checker's refusals to units by their lines (`unitRefusals`), counts each refused unit by its truth and fails a false
+  refusal through a door the check claims to judge (`unitRefusalFault`, into the `UnitTally` that a run's tally holds as `judged`),
+  finds the holes, the accepted units that break the rule (`holesOf`), and judges the run of the program with the refused units
+  calmed (`calmedFault`); a lane adds its own oracle's verdict on the holes. The command runs its seeds in worker processes, each the run's copy of the compiler (`checkout.compilerOfRun`), loads each program from memory
   (`project.loadSourceInto`), and with `--native` also builds each accepted program that has an executable, with its
-  allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live.
+  allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live. With
+  `--sanitize`, which requires `--native`, the executables are built on the runtime of `--sanitize` (the corpus's, `runtimeSwitched`), and a
+  run that ends in a report of the sanitizer (`sanitizerReportOf`) is a failure judged before the comparison of its output,
+  since it says the interpreter ran clean a program that the executable's own checks refuse.
   The programs with no slot map, which are the ones with an executable, freeze and share values in half the seeds.
   No program of this generator schedules anything (no message, coroutine or loop of several workers), so its output and exit
   code are the same under every schedule, the executable's and the interpreter's alike.
@@ -5004,6 +5019,27 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   violation. A failure names each chain by its held body, the line of its declaration, its doors and its leaf;
   `--seed=N --count=1` runs the seed alone and `--dump` prints its program. `--native` does not apply: the verdicts are the
   checker's and the interpreter's oracle's. 200 seeds take about 75 seconds.
+- **`fuzz --ownership`** writes programs over the ownership rules (`maxon-bin/fuzz/ownership.maxon`, over the library
+  `maxon-bin/fuzz/ownership.txt`, judged by `maxon-bin/driver/fuzzownership.maxon`): one to six cases, each a function of its own
+  that borrows through one door (a `var` view of a String or an array, a lent `try`, a value that holds a borrow and where it
+  goes, a move, places that overlap in one call, a destructor, a borrow returned, a place read while a later operand of the same
+  expression or statement moves or replaces it: a part of a string, a compared operand, an argument or a receiver, the target of
+  an assignment or an exchange, a match subject, a loop's collection, each with a twin whose call is given another place),
+  changes, frees or moves what was lent, and reads through the borrow after it, printing a digest of every byte or element read, so that a stale native read shows in the
+  output. Each seed enables half of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
+  so each case carries its truth by construction: whether it breaks the rule at run time, whether the rule as `docs/SUBSET.md`
+  states it refuses it, the code the checker gives it and the interpreter's violations that may show the break. A refusal
+  maps to the case that owns its line (Go's `// ERROR` expectations of `test/escape*.go`) and fails the run when its code is
+  not the case's (a wrong diagnostic names the wrong fix) or when the case breaks nothing and the door is one the check claims to
+  judge precisely; a refusal of a case that breaks nothing through a door the stated rule refuses unconditionally, or on a fact
+  the generator decides and the rule does not ask, is counted as the check's stated conservatism. Every refused case is then
+  written with the fix its code names, and the program must be accepted whole and run clean under the interpreter, and with
+  `--native` (and `--sanitize`, the sanitized runtime) as an executable with the interpreter's output and exit code and no report
+  of the sanitizer. An accepted case that breaks the rule is a hole, which fails the run whatever the oracle says; each hole runs
+  alone with every other case calmed, and the interpreter must report one of the violations the case expects (Miri's role as
+  the oracle of the borrow rules), or the failure says that the hole is one the interpreter does not confirm, naming the seed.
+  `--seed=N --count=1` runs the seed alone and `--dump` prints its program. The gate runs 200 seeds natively on the sanitized runtime
+  (`fuzz --ownership --native --sanitize --count=200`), which take about a minute and a half; the nightly runs the lane over its range.
 - **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
   services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
   gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter, which reads the graph from its standard input: main
@@ -5059,7 +5095,8 @@ no unit and no checked state.
   exit code are the plain run's to judge. One predicate reads a run, `sanitizerReportOf` (`maxon-bin/driver/test.maxon`): the exit code is
   66 and a line of standard error starts with `sanitizer: `. Every spec test runs so, those with `procs:`, `preempt:` or `Args` and the
   compute-heavy libraries' among them, and a program of the runtime's tier, which the checks do not instrument, runs plain only.
-  `--sanitize` with `--compile-only` is refused. Every report of such a run is a defect, in the compiler or the program, or a false
+  `--sanitize` with `--compile-only` is refused. `fuzz --native --sanitize` builds the executables of its programs on that runtime
+  and judges each run by the same predicate, before it compares the output with the interpreter's (see "Tests"). Every report of such a run is a defect, in the compiler or the program, or a false
   positive of the pass, but one: a program that expects the leak exit (`backend.leakExitCode`, `// expect-exit: 99` or an `exitcode` block
   of 99) is run sanitized with `SanitizedHold.leaks`, which has it end as a report of kind `leak` (the plain build's own end check and the
   sanitizer's leak report are the one defect) or, where `main` returned 99 itself, as exit 99 with no report (a sanitized build reports

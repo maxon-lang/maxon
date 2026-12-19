@@ -2694,6 +2694,10 @@ union DescendantsEndError implements Error
 end 'DescendantsEndError'
 ```
 
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `text()` | `String` | What the failure says, for a message: its case, and for `survived` the id of the process that ran on with the name the host lists it by at the moment of the call (the id alone where the host lists no such process). An interpolation of the error writes the case alone, since it writes a union itself. |
+
 ## Process Management
 
 `Process.list()` lists the processes of the host, and `Process.open(pid)` opens one as a `ProcessHandle`, which reads it, waits for its end,

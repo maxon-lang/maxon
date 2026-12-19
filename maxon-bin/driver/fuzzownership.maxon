@@ -1,0 +1,130 @@
+// The ownership lane judges each case of a program by its truth (fuzz.OwnershipCase) against what the checker and the interpreter
+// made of it, through the judge that the lanes of units share (fuzzjudge.maxon). A refusal maps to the case that owns its line and
+// must carry a code that case expects; a refusal of a case that breaks nothing through a door the check claims to judge
+// precisely is false. The program then runs with every refused case written with the fix its codes name, which the checker must
+// accept whole and which must end clean under the interpreter and, with --native, as an executable with the same output and exit
+// code. A case the checker accepted that breaks the rule is a hole, which fails the run whatever the oracle says; each hole runs
+// alone, every other case calmed, and the interpreter must report one of the violations the case expects (Miri's role as the
+// oracle of the borrow rules: the verdict on a hole is never the checker's own).
+
+// ownershipGenerated is the program of a seed of the ownership generator as a run's generator gives one.
+function ownershipGenerated(seed Count, library String) returns fuzz.GeneratedProgram
+	var program = fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0))
+	return fuzz.GeneratedProgram.make(exchange(program.source, value: ""))
+end 'ownershipGenerated'
+
+// ownershipSummary prints what a run of the ownership lane came to, after the line every lane prints.
+function ownershipSummary(tally FuzzTally, options FuzzOptions) returns String
+	var text = "{tally.judged.units} cases: {tally.judged.refused} that break the rule refused with the code they expect as they must, {tally.judged.conservative} that break nothing refused through a door the check does not claim to see through, the rest accepted; each program with its refused cases calmed was accepted and ran clean under the interpreter\n"
+	if options.native then text = "{text}{tally.compared} of those programs ran as executables with the interpreter's output and exit code\n"
+	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {commandline.fuzzOwnershipFlag} {commandline.fuzzSeedFlag}N {commandline.fuzzCountFlag}1, and {commandline.fuzzDumpFlag} prints its program\n"
+	return text
+end 'ownershipSummary'
+
+// CalmedProgram is a program of the ownership generator and what the check, and the run where there was one, made of it.
+type CalmedProgram
+	var source as String
+	var outcome as GeneratedRun
+
+	static function make(consumes source String, consumes outcome GeneratedRun) returns CalmedProgram
+		return CalmedProgram{source: source, outcome: outcome}
+	end 'make'
+end 'CalmedProgram'
+
+// calmedProgram writes the program of the seed with the cases numbered in calmed written with the fix their codes name, checks
+// it and, with runs, runs it under the interpreter.
+function calmedProgram(options FuzzOptions, seed Count, library String, calmed project.CountList, runs bool) returns CalmedProgram
+	let program = fuzz.generateOwnership(seed, library: library, calmed: calmed)
+	let outcome = runGenerated(program.source, schedules: options.schedules, everySchedule: false, runs: runs, given: options.base, pins: options.pins)
+	return CalmedProgram.make(program.source, outcome: outcome)
+end 'calmedProgram'
+
+// everyCaseBut are the numbers of the cases but the one numbered number.
+function everyCaseBut(cases fuzz.OwnershipCases, number Count) returns project.CountList
+	var numbers = project.CountList.create(0)
+	for unit in cases 'cases'
+		if unit.unitNumber() != number then numbers.push(unit.unitNumber())
+	end 'cases'
+	return numbers
+end 'everyCaseBut'
+
+// confirmingViolation is whether the run reported a violation of one of the kinds, which show the break of a case.
+function confirmingViolation(outcome GeneratedRun, kinds project.CountList) returns bool
+	for violation in outcome.violations 'violations'
+		if kinds.contains(violation.kind) then return true
+	end 'violations'
+	return false
+end 'confirmingViolation'
+
+// holeVerdictOf is what the interpreter's run of a hole alone, every other case calmed, says of it: that it reports one of the
+// case's violations, or the hole it does not confirm.
+function holeVerdictOf(outcome GeneratedRun, hole fuzz.OwnershipCase, seed Count) returns String
+	if outcome.rejected then return "the checker refuses the case with every other case calmed, so its verdict on one case moves its verdict on another: {outcome.rejectedText}"
+	let reported = interp.violationReportsText(outcome.violations, separator: "; ")
+	if confirmingViolation(outcome, kinds: hole.expectedKinds()) then return "the interpreter confirms it: {reported}"
+	return "hole the interpreter does not confirm (seed {seed}), which reports {outcome.violations.count()} violations: {reported}"
+end 'holeVerdictOf'
+
+// holeVerdict runs a hole alone and is what the interpreter makes of it. With --native the executable's outcome is quoted and
+// decides nothing.
+function holeVerdict(options FuzzOptions, seed Count, library String, hole fuzz.OwnershipCase, cases fuzz.OwnershipCases, shared SharedRuntime) returns String throws ast.OutputRefusal
+	let alone = calmedProgram(options, seed: seed, library: library, calmed: everyCaseBut(cases, number: hole.unitNumber()), runs: true)
+	let outcome = alone.outcome
+	let verdict = holeVerdictOf(outcome, hole: hole, seed: seed)
+	if not options.native or outcome.rejected then return verdict
+	let native = try compareNative(shared, source: alone.source, outcome: outcome, pins: options.pins)
+	if native.mismatch == "" then return "{verdict}; the executable gives the interpreter's outcome"
+	return "{verdict}; the executable: {native.mismatch}"
+end 'holeVerdict'
+
+// holeFault is why the cases that the checker accepted and that break the rule fail the run, each with the interpreter's verdict.
+function holeFault(options FuzzOptions, seed Count, library String, program fuzz.OwnershipProgram, holes project.CountList, shared SharedRuntime) returns String throws ast.OutputRefusal
+	var text = "the checker accepted cases that break the rule:"
+	for unit in program.cases 'cases'
+		if not holes.contains(unit.unitNumber()) then continue 'cases'
+		let verdict = try holeVerdict(options, seed: seed, library: library, hole: unit, cases: program.cases, shared: shared)
+		text = "{text}\n{unit.text()}\n    {verdict}"
+	end 'cases'
+	return text
+end 'holeFault'
+
+// calmedOwnershipFault is why the program of the seed with every refused case and every hole calmed fails the run, or none:
+// the check must accept it, it must end clean under the interpreter and, with --native, as an executable.
+function calmedOwnershipFault(options FuzzOptions, seed Count, library String, calmed project.CountList, shared SharedRuntime, mutates tally FuzzTally) returns Option with String throws ast.OutputRefusal
+	let run = calmedProgram(options, seed: seed, library: library, calmed: calmed, runs: true)
+	let fault = calmedFault(run.outcome, judged: run.outcome.oracleFailures)
+	if fault.isSome() then return fault
+	if not options.native then return Option.none
+	let native = try compareNative(shared, source: run.source, outcome: run.outcome, pins: options.pins)
+	if native.mismatch != "" then return Option.some("the executable and the interpreter differ on the program with its refused cases calmed: {native.mismatch}")
+	if native.ran 'ran'
+		tally.compared = table.successor(tally.compared)
+		if run.outcome.behaviours > 0 then tally.comparedConcurrent = table.successor(tally.comparedConcurrent)
+	end 'ran'
+	return Option.none
+end 'calmedOwnershipFault'
+
+// ownershipFault is why the program of a seed fails the run, or none, each of its cases judged by its truth. With holes, the
+// program with only the refused cases calmed is checked too, so that a hole that a calmed case moves is told apart from one that
+// the checker misses.
+function ownershipFault(options FuzzOptions, seed Count, library String, program fuzz.OwnershipProgram, shared SharedRuntime, mutates tally FuzzTally) returns Option with String throws ast.OutputRefusal
+	var verdict = checkedVerdict(options, source: program.source, units: program.cases, tally: tally.judged)
+	if not verdict.explained then return joinedFaults(verdict.faults)
+	let refused = verdict.refused.clone()
+	let holes = holesOf(program.cases, refused: refused)
+	if holes.count() > 0 'holes'
+		verdict.faults.push(try holeFault(options, seed: seed, library: library, program: program, holes: holes, shared: shared))
+		let moved = calmedProgram(options, seed: seed, library: library, calmed: refused, runs: false)
+		if moved.outcome.rejected then verdict.faults.push("the checker refuses the program with its refused cases calmed, so its verdict on one case moves its verdict on another: {moved.outcome.rejectedText}")
+	end 'holes'
+	let fullyCalmed = try calmedOwnershipFault(options, seed: seed, library: library, calmed: calmedWithHoles(refused, holes: holes), shared: shared, tally: tally)
+	if fullyCalmed.isSome() then verdict.faults.push(fullyCalmed.unwrap())
+	return joinedFaults(verdict.faults)
+end 'ownershipFault'
+
+// judgeOwnership judges the program of a seed of the ownership generator and adds what it came to to the tally.
+function judgeOwnership(options FuzzOptions, seed Count, library String, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	let program = fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0))
+	let fault = try ownershipFault(options, seed: seed, library: library, program: program, shared: shared, tally: tally)
+	judgedSeed(options, seed: seed, source: program.source, fault: fault, tally: tally)
+end 'judgeOwnership'

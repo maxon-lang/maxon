@@ -27,6 +27,12 @@ let serviceGraphs = "200"
 // through chains of doors, under the interpreter alone; the nightly fuzz runs the lane over its whole range of seeds.
 let waitSeeds = "200"
 
+// ownershipSeeds is how many programs of the ownership generator the gate runs, each a handful of cases through the doors of the
+// borrow rules, judged against the checker and then built natively on the sanitized runtime and compared with the interpreter.
+// A seed takes about half a second, so the count is what takes about as long as the slowest of the other fuzz steps (`fuzz` with
+// its default programs); the nightly fuzz runs the lane over its whole range of seeds.
+let ownershipSeeds = "200"
+
 // concurrentSeeds is how many programs of the concurrency generator the gate runs, each under six schedules and three times
 // natively, which takes seconds where the wide run (fuzz --concurrent --native --count=2000) takes minutes.
 let concurrentSeeds = "40"
@@ -282,6 +288,7 @@ union Work
 	fuzzProofs
 	fuzzServices
 	fuzzWaits
+	fuzzOwnership
 	fuzzConcurrent
 	benchmarksCompile
 	examples
@@ -326,6 +333,7 @@ union Work
 			fuzzProofs or
 			fuzzServices or
 			fuzzWaits or
+			fuzzOwnership or
 			fuzzConcurrent or
 			benchmarksCompile or
 			examples or
@@ -425,6 +433,10 @@ export type Suite
 		// A message that a service accepts must not wait on another party while the service is held, and one it refuses must wait:
 		// the checker's verdict on the waits generator's programs agrees with the interpreter's held-wait oracle.
 		all.push(Step.make("fuzz waits", lane: fuzzLane, work: Work.fuzzWaits))
+		// A case that borrows, moves or frees what it reads through must be refused with the code its truth names, and one the
+		// checker accepts must run clean: the refusals of the ownership generator's programs agree with what the interpreter and the
+		// sanitized executable do with the same cases, whose output must be the interpreter's.
+		all.push(Step.make("fuzz ownership", lane: fuzzLane, work: Work.fuzzOwnership))
 		// The concurrency generator's programs, parallel loops, async lends and services, are accepted by construction and give
 		// one output under every schedule: under the race oracle and the oracles of backpressure, under six schedules of the
 		// interpreter and natively, the outputs must agree.
@@ -511,6 +523,7 @@ export type Suite
 			fuzzProofs then try self.compile(words("fuzz --proofs --native --count={proofSeeds}"))
 			fuzzServices then try self.compile(words("fuzz --services --count={serviceGraphs}"))
 			fuzzWaits then try self.compile(words("fuzz --waits --count={waitSeeds}"))
+			fuzzOwnership then try self.compile(words("fuzz --ownership --native --sanitize --count={ownershipSeeds}"))
 			fuzzConcurrent then try self.compile(words("fuzz --concurrent --native --count={concurrentSeeds}"))
 			benchmarksCompile then try self.benchmarksCompile()
 			examples then try compileExamples(self)

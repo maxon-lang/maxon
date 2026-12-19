@@ -1,0 +1,165 @@
+// The judge that the lanes whose programs carry their truth share: a program is units (fuzz.TruthUnit), each owning lines and
+// knowing whether it breaks the rule the checker enforces. The checker's refusals are mapped to units by their lines and judged
+// by each unit's truth; a unit that breaks the rule and is accepted is a hole, which the lane's oracle must find in a run of
+// the program with the refused units calmed. A lane writes its units and its oracle's verdict on the holes; this module holds
+// the rest.
+
+// UnitRefusals is what the checker's errors say of a program's units: the numbers of those it refused, or why the errors are
+// the generator's.
+union UnitRefusals
+	refused(units project.CountList)
+	unexplained(why String)
+end 'UnitRefusals'
+
+// unitRefusals reads the errors of the check of a program of units.
+function unitRefusals(checked GeneratedRun, units Array with U) uses U returns UnitRefusals where U implements fuzz.TruthUnit
+	var refused = project.CountList.create(0)
+	if checked.syntaxFail then return UnitRefusals.unexplained("the generator wrote a program that does not parse: {checked.rejectedText}")
+	for (i, code) in checked.rejectedCodes.enumerated() 'errors'
+		let line = try checked.rejectedLines.get(i) otherwise panic("fuzz: an error with no line")
+		let at = unitAt(units, line: line)
+		if not at.isSome() then return UnitRefusals.unexplained("the checker reports {code} at line {line}, which is no unit's: {checked.rejectedText}")
+		let place = at.unwrap()
+		let unit = try units.get(place) otherwise panic("fuzz: no unit at {place}")
+		if not unit.expects(code) then return UnitRefusals.unexplained("the checker refuses {unit.text()} with {code}, which the generator never aims at there: {checked.rejectedText}")
+		let number = unit.unitNumber()
+		if not refused.contains(number) then refused.push(number)
+	end 'errors'
+	return UnitRefusals.refused(refused)
+end 'unitRefusals'
+
+// unitAt is the place in units of the unit that owns line.
+function unitAt(units Array with U, line Count) uses U returns Option with Count where U implements fuzz.TruthUnit
+	for i in 0 upto units.count() 'units'
+		let unit = units.get(i)
+		if unit.firstLine() <= line and line <= unit.lastLine() then return Option.some(i)
+	end 'units'
+	return Option.none
+end 'unitAt'
+
+// UnitTally is what the units of a run came to.
+type UnitTally
+	// units is how many units the programs had, refused how many of those that break the rule the checker refused, and
+	// conservative how many that break nothing it refused through a door it does not claim to judge precisely.
+	var units as Count
+	var refused as Count
+	var conservative as Count
+
+	static function new() returns UnitTally
+		return UnitTally{units: 0, refused: 0, conservative: 0}
+	end 'new'
+end 'UnitTally'
+
+// unitRefusalFault counts the units and the refused ones by their truth, and is why the refusals fail the run, or none: a
+// refusal of a unit that breaks no rule is a false one, which fails the run where the check claims to judge every door of the
+// unit precisely, and is the check's stated conservatism where it does not.
+function unitRefusalFault(units Array with U, refused project.CountList, mutates tally UnitTally) uses U returns Option with String where U implements fuzz.TruthUnit
+	tally.units = try tally.units + units.count() otherwise panic("fuzz: more units than memory")
+	var falseRefusals = ""
+	for unit in units 'units'
+		if not refused.contains(unit.unitNumber()) then continue 'units'
+		if unit.breaks() 'breaks'
+			tally.refused = table.successor(tally.refused)
+		end 'breaks' else if unit.seen() 'seen'
+			falseRefusals = "{falseRefusals}\n{unit.text()}"
+		end 'seen' else 'conservative'
+			tally.conservative = table.successor(tally.conservative)
+		end 'conservative'
+	end 'units'
+	if falseRefusals == "" then return Option.none
+	return Option.some("the checker refuses units that break no rule through doors it claims to judge precisely:{falseRefusals}")
+end 'unitRefusalFault'
+
+// UnitVerdict is what the check of a program of units made of them, judged by their truth.
+type UnitVerdict
+	// explained is whether the errors of the check are the units' own; where they are not, faults holds only why, and refused
+	// is empty.
+	var explained as bool
+	// refused are the numbers of the units the checker refused.
+	var refused as project.CountList
+	// faults are why the refusals fail the run so far.
+	var faults as ast.StringList
+
+	static function explainedBy(consumes refused project.CountList) returns UnitVerdict
+		return UnitVerdict{explained: true, refused: refused, faults: ast.StringList.create(0)}
+	end 'explainedBy'
+
+	static function unexplained(consumes why String) returns UnitVerdict
+		var faults = ast.StringList.create(0)
+		faults.push(why)
+		return UnitVerdict{explained: false, refused: project.CountList.create(0), faults: faults}
+	end 'unexplained'
+end 'UnitVerdict'
+
+// refusalVerdict reads the errors of the check of a program of units and judges the refusals by the units' truth, a false
+// refusal's fault being the verdict's first.
+function refusalVerdict(checked GeneratedRun, units Array with U, mutates tally UnitTally) uses U returns UnitVerdict where U implements fuzz.TruthUnit
+	var verdict = match consumes unitRefusals(checked, units: units) 'refusals'
+		refused(numbers) gives UnitVerdict.explainedBy(numbers)
+		unexplained(why) gives UnitVerdict.unexplained(why)
+	end 'refusals'
+	if not verdict.explained then return verdict
+	let refusal = unitRefusalFault(units, refused: verdict.refused, tally: tally)
+	if refusal.isSome() then verdict.faults.push(refusal.unwrap())
+	return verdict
+end 'refusalVerdict'
+
+// checkedVerdict checks the source of a program of units, which it does not run, and judges the refusals (refusalVerdict).
+function checkedVerdict(options FuzzOptions, source String, units Array with U, mutates tally UnitTally) uses U returns UnitVerdict where U implements fuzz.TruthUnit
+	let checked = runGenerated(source, schedules: options.schedules, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+	return refusalVerdict(checked, units: units, tally: tally)
+end 'checkedVerdict'
+
+// joinedFaults is the faults of a seed as the one that fails it, or none when there are none.
+function joinedFaults(faults ast.StringList) returns Option with String
+	if faults.count() == 0 then return Option.none
+	return Option.some(faults.joined(separator: "\n"))
+end 'joinedFaults'
+
+// judgedSeed fails the seed with fault, or counts it accepted when it has none.
+function judgedSeed(options FuzzOptions, seed Count, source String, fault Option with String, mutates tally FuzzTally)
+	if fault.isSome() 'failed'
+		fail(tally, options: options, seed: seed, source: source, message: fault.clone().unwrap())
+	end 'failed' else 'clean'
+		tally.accepted = table.successor(tally.accepted)
+	end 'clean'
+end 'judgedSeed'
+
+// calmedWithHoles are the numbers of the units to calm to run the program with its holes calmed too: those refused and the holes.
+function calmedWithHoles(refused project.CountList, holes project.CountList) returns project.CountList
+	var calmed = refused.clone()
+	for hole in holes 'each'
+		calmed.push(hole)
+	end 'each'
+	return calmed
+end 'calmedWithHoles'
+
+// holesOf are the numbers of the units that break the rule and that the checker accepted.
+function holesOf(units Array with U, refused project.CountList) uses U returns project.CountList where U implements fuzz.TruthUnit
+	var holes = project.CountList.create(0)
+	for unit in units 'units'
+		if unit.breaks() and not refused.contains(unit.unitNumber()) then holes.push(unit.unitNumber())
+	end 'units'
+	return holes
+end 'holesOf'
+
+// unitsText is the report of the units numbered in numbers, each on a line of its own after a newline.
+function unitsText(units Array with U, numbers project.CountList) uses U returns String where U implements fuzz.TruthUnit
+	var text = ""
+	for unit in units 'units'
+		if numbers.contains(unit.unitNumber()) then text = "{text}\n{unit.text()}"
+	end 'units'
+	return text
+end 'unitsText'
+
+// calmedFault is why the run of a program whose refused units were calmed fails the run, or none: the checker must accept the
+// whole program, which must then end clean. judged are the oracle failures that every lane judges, the lane having taken out
+// those it judges by its own verdict.
+function calmedFault(outcome GeneratedRun, judged interp.OracleFailures) returns Option with String
+	if outcome.rejected then return Option.some("the checker refuses the program with its refused units calmed, so its verdict on one unit moves its verdict on another: {outcome.rejectedText}")
+	let fault = runFault(outcome, judged: judged)
+	if fault.isSome() then return fault
+	if outcome.timedOut then return Option.some("the program ran out of steps, which a program of units is written never to do")
+	if outcome.exitCode != 0 then return Option.some("the program ended with exit code {outcome.exitCode}, which a program of units is written never to do")
+	return Option.none
+end 'calmedFault'

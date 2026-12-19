@@ -1,10 +1,10 @@
-# The nightly fuzz: `fuzz --native` and `fuzz --waits`, each over 20,000 new seeds a night, as a job of its own on each lane whose row of
-# tools/scripts/targets/targets.tsv has the role `nightly-fuzz`, sharded over the runner's cores by tools/fuzzshards/, built by the job's compiler
-# (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since 2026-01-01 times 20,000, so each night runs seeds no night
-# ran before, in both modes; a manual run may name its own range. A job fails when a shard finds a failure; it names the lowest failing seed and
-# the command that reproduces it in its summary, and keeps the failing programs as an artifact of its own. The two modes are jobs of their own
-# because a night of the native mode alone takes most of a job's bound, and the waits mode needs one of its own. It writes nothing to the
-# repository and opens no issue.
+# The nightly fuzz: `fuzz --native`, `fuzz --waits` and `fuzz --ownership --native --sanitize`, each over 20,000 new seeds a night, as
+# a job of its own on each lane whose row of tools/scripts/targets/targets.tsv has the role `nightly-fuzz`, sharded over the runner's
+# cores by tools/fuzzshards/, built by the job's compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days
+# since 2026-01-01 times 20,000, so each night runs seeds no night ran before, in every mode; a manual run may name its own range. A job
+# fails when a shard finds a failure; it names the lowest failing seed and the command that reproduces it in its summary, and keeps the
+# failing programs as an artifact of its own. The modes are jobs of their own because a night of the native mode alone takes most of a
+# job's bound, and each of the others needs one of its own. It writes nothing to the repository and opens no issue.
 name: nightly-fuzz
 
 on:
@@ -85,8 +85,8 @@ jobs:
 
   # The native mode, one job for each lane over the night's seeds: it has taken up to 105 minutes of its 120 on the slowest lane, whose
   # three cores run three shards. A fuzz step has its own bound under the job's, so that a night that runs long ends the step as a
-  # failure that keeps its summary and its artifact, where the job's bound would cancel them. The two modes are two jobs, not one
-  # matrix over the modes, because a job's name and timeout-minutes must be fixed text for the verdict to map a lane to its limit
+  # failure that keeps its summary and its artifact, where the job's bound would cancel them. The modes are jobs of their own, not
+  # one matrix over the modes, because a job's name and timeout-minutes must be fixed text for the verdict to map a lane to its limit
   # (tools/scripts/test-workflows.sh); what they share is the action nightly-fuzz-compiler.
   fuzz:
     needs: [prepare, cross-built-compiler]
@@ -147,9 +147,40 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # The ownership mode: each seed's executable is built on the sanitized runtime besides the interpreter's run. It costs about 0.5 s of one
+  # core a seed on a desktop, so its 20,000 seeds are 10,000 core-seconds there: 56 minutes on three cores and 42 on four, and 240 minutes
+  # bound a runner four times as slow as the desktop, with 15 left for the build of the compiler.
+  fuzz-ownership:
+    needs: [prepare, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
+      - name: Fuzz
+        timeout-minutes: 225
+        env:
+          START: ${{ needs.prepare.outputs.start }}
+          COUNT: ${{ needs.prepare.outputs.count }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --ownership --native --sanitize
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-ownership-failures-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz/failures
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits]
+    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

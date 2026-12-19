@@ -5123,16 +5123,35 @@ end 'writeFramedLines'
 	end 'treeMessagesTaken'
 
 	// treeListed holds each member that the job lists (treeMemberHeld), which finds one that runs whose message the system did not
-	// deliver, and says whether the job gave its list.
+	// deliver, drops each withheld member that it does not list (treeWithheldUnlisted), and says whether the job gave its list.
 	function treeListed(tree Count) returns bool
 		let ids = jobIds(treeJob(tree))
 		if ids == 0 then return false
-		for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'members'
+		let listed = __Raw.loadWord32(ids, offset: jobListedOffset)
+		for i in 0 upto listed 'members'
 			treeMemberHeld(tree, pid: __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes)))
 		end 'members'
+		treeWithheldUnlisted(tree, ids: __Raw.wrappingAdd(ids, right: jobIdsOffset), listed: listed)
 		freeUncounted(ids)
 		return true
 	end 'treeListed'
+
+	// treeWithheldUnlisted drops each member of a tree that was withheld (treeMemberOpened) whose id the job does not list, ids being
+	// the job's listed ids. A withheld member is one this process cannot open, so it can neither wait for it nor ask it anything: it
+	// still runs only while the job lists it. A message names an id long before it is opened, and the process that holds the id by
+	// then (a system process that refuses the open) is not the member, however long it runs.
+	function treeWithheldUnlisted(tree Count, ids Count, listed Count)
+		var index = 0 as Count
+		while index < treeMemberCount(tree) 'members'
+			let member = treeMember(tree, index: index)
+			let withheld = __Raw.loadWord(member, offset: heldHandleOffset) == noMemberHandle
+			if withheld and not entriesHave(ids, count: listed, each: wordBytes, value: __Raw.loadWord(member, offset: heldPidOffset)) 'gone'
+				treeMemberDropped(tree, index: index)
+			end 'gone' else 'kept'
+				index = __Raw.wrappingAdd(index, right: 1)
+			end 'kept'
+		end 'members'
+	end 'treeWithheldUnlisted'
 
 	// treeMemberHeld puts the process of an id that the job named among a tree's members (treeMemberOpened), unless it is this
 	// process or the tree has it already: a member's id names no other process while the tree holds a handle of it.

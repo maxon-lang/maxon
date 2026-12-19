@@ -108,12 +108,50 @@ function haltRow(mutates vm Vm, row String) returns Halt
 	return unmodelled(vm, what: "{row} is not run by the interpreter: mark the program native-only")
 end 'haltRow'
 
+function freedText(vm Vm, o Count, what String) returns String
+	return "{objectText(vm, o: o)} is {what} after it was freed at {siteText(vm, site: vm.h.oFreedAtAt(o))}"
+end 'freedText'
+
 function requireLive(mutates vm Vm, o Count, what String) throws Halt
-	if vm.h.oFreedFlagAt(o) 'freed'
-		let message = "{objectText(vm, o: o)} is {what} after it was freed at {siteText(vm, site: vm.h.oFreedAtAt(o))}"
-		throw violation(vm, kind: useAfterFree, message: message)
-	end 'freed'
+	if vm.h.oFreedFlagAt(o) then throw violation(vm, kind: useAfterFree, message: freedText(vm, o: o, what: what))
 end 'requireLive'
+
+// HolderFault is what has become of the structure that a borrow was taken into, since its version was drawn: nothing, a free,
+// a free whose place another value took (a version before the holder's birth), or a change of its structure.
+enum HolderFault
+	sound
+	freed
+	reused
+	changed
+end 'HolderFault'
+
+// holderFaultOf is the one decision of whether a borrow into holder, taken at version, still stands: every address and every
+// view asks it.
+function holderFaultOf(vm Vm, holder Count, version Count) returns HolderFault
+	if vm.h.oFreedFlagAt(holder) then return HolderFault.freed
+	if version < vm.h.oBornAt(holder) then return HolderFault.reused
+	if vm.h.oVersionAt(holder) != version then return HolderFault.changed
+	return HolderFault.sound
+end 'holderFaultOf'
+
+// requireHolder goes on when the borrow into holder, which the text borrow names, still stands, and else is the violation of
+// its fault. A fault is the violation of a free (useAfterFree) or of a change (staleBorrow).
+function requireHolder(mutates vm Vm, holder Count, version Count, borrow String, what String) throws Halt
+	match holderFaultOf(vm, holder: holder, version: version) 'fault'
+		sound then break
+		freed then throw violation(vm, kind: useAfterFree, message: freedText(vm, o: holder, what: what))
+		reused then throw violation(vm, kind: useAfterFree, message: "{what} uses {borrow} a value that was freed, whose place {objectText(vm, o: holder)} holds now")
+		changed then throw violation(vm, kind: staleBorrow, message: "{what} uses {borrow} {objectText(vm, o: holder)} that was taken before the structure changed")
+	end 'fault'
+end 'requireHolder'
+
+// requireLender goes on when the view, a String that lends another's bytes (Heap.newView), still stands: the String it lends
+// from must not be freed or changed since the view was made. A String that is no view lends from none.
+function requireLender(mutates vm Vm, view Count, what String) throws Halt
+	let lender = vm.h.oLenderAt(view)
+	if lender == 0 then return
+	try requireHolder(vm, holder: lender, version: vm.h.oLentVersionAt(view), borrow: "a view of", what: what)
+end 'requireLender'
 
 // live is the object that a handle names, which must exist and must not have been freed.
 function live(mutates vm Vm, o Count, what String) returns Count throws Halt
@@ -135,6 +173,12 @@ function newString(mutates vm Vm, consumes text String) returns Count
 	let site = vm.site()
 	return vm.h.newString(text, site: site)
 end 'newString'
+
+// newStringView is the one constructor of a String that views bytes of the String source, for every entry that gives one.
+function newStringView(mutates vm Vm, source Count, consumes text String) returns Count
+	let site = vm.site()
+	return vm.h.newView(text, source: source, site: site)
+end 'newStringView'
 
 function newBytes(mutates vm Vm, consumes buf ByteArray) returns Count
 	let site = vm.site()

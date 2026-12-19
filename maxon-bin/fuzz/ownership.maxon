@@ -1,0 +1,1473 @@
+// The ownership generator writes programs over the ownership pass (docs/SUBSET.md, "Ownership" and "Borrowing values") and
+// the interpreter's memory model. A program is the library of ownership.txt, one to six cases and a main that calls each
+// once. A case is a function of its own, with the helpers it declares just before it: a lender (a String made at run time,
+// an array, a field of a record or an element), a borrow of it made through one door, a conflict that may change, free or
+// move what the borrow holds, and a read through the borrow that may come after the conflict, each read printing a digest of
+// every byte or element it reads, so that a stale native read shows in the output. The generator chooses every index, every
+// branch and the success of every try, so each case carries its truth by construction (Csmith's design): whether it breaks
+// the rule at run time, whether the rule as SUBSET.md states it refuses it, the codes the checker must give and the
+// interpreter's violations that may show the break. The case's range of lines maps a refusal to it by its line, as Go's
+// `// ERROR` expectations of test/escape*.go hold a diagnostic to its line. Each seed enables half of the doors (swarm
+// testing), and its cases pass only those.
+
+let ownershipMinCases = 1 as Count
+
+let ownershipExtraCases = 6 as Count
+
+// writtenPercent is how often a statement that a door may leave out, the conflict or the read after it, is written.
+let writtenPercent = 70 as Count
+
+// bentPercent is how often a door that takes a condition stands under one that is not a straight line.
+let bentPercent = 50 as Count
+
+// heldChoices is the range of a draw that picks a shape of a held door: a multiple of how many shapes each of them has, so that
+// every shape is as likely as the others of its door.
+let heldChoices = 14 as Count
+
+// lentIndex is the index of the String a Shelf lends on a success, the one its rename replaces; missingIndex makes its name
+// fail.
+let lentIndex = 0 as Count
+
+let missingIndex = 5 as Count
+
+// otherIndex is the index of the String a Shelf's rename leaves where it is.
+let otherIndex = 1 as Count
+
+// OwnershipDoor is a way a case borrows, or the rule it puts to the test.
+enum OwnershipDoor
+	viewNarrow
+	viewOuterPlace
+	viewInnerBlock
+	viewKept
+	viewInPlace
+	lentTry
+	lentTryReturned
+	lentTrySlice
+	lentTryMovedOut
+	lentTryLoop
+	holderBound
+	holderReturned
+	holderInField
+	holderCaptured
+	holderInInterface
+	holderTypeArgument
+	holderIfTry
+	holderInUnion
+	holderAsync
+	moveThenRead
+	exclusiveFields
+	exclusiveElements
+	scalarBesideMutates
+	destructs
+	borrowReturned
+	heldPart
+	heldOperand
+	heldArgument
+	heldTarget
+	heldSubject
+	heldLoop
+end 'OwnershipDoor'
+
+typealias OwnershipDoors = Array with OwnershipDoor
+
+// everyOwnershipDoor is every door, in the order of the enum, which the swarm draws its half of.
+function everyOwnershipDoor() returns OwnershipDoors
+	return [OwnershipDoor.viewNarrow, OwnershipDoor.viewOuterPlace, OwnershipDoor.viewInnerBlock, OwnershipDoor.viewKept, OwnershipDoor.viewInPlace, OwnershipDoor.lentTry, OwnershipDoor.lentTryReturned, OwnershipDoor.lentTrySlice, OwnershipDoor.lentTryMovedOut, OwnershipDoor.lentTryLoop, OwnershipDoor.holderBound, OwnershipDoor.holderReturned, OwnershipDoor.holderInField, OwnershipDoor.holderCaptured, OwnershipDoor.holderInInterface, OwnershipDoor.holderTypeArgument, OwnershipDoor.holderIfTry, OwnershipDoor.holderInUnion, OwnershipDoor.holderAsync, OwnershipDoor.moveThenRead, OwnershipDoor.exclusiveFields, OwnershipDoor.exclusiveElements, OwnershipDoor.scalarBesideMutates, OwnershipDoor.destructs, OwnershipDoor.borrowReturned, OwnershipDoor.heldPart, OwnershipDoor.heldOperand, OwnershipDoor.heldArgument, OwnershipDoor.heldTarget, OwnershipDoor.heldSubject, OwnershipDoor.heldLoop]
+end 'everyOwnershipDoor'
+
+// ownershipDoorName is how a report names a door.
+function ownershipDoorName(door OwnershipDoor) returns String
+	return match door 'door'
+		viewNarrow gives "a var view narrowed from itself"
+		viewOuterPlace gives "a var view given a view of a place declared before it"
+		viewInnerBlock gives "a var view given a view of a place of an inner block"
+		viewKept gives "a var view given a place in a value another binding's statement keeps, which runs again"
+		viewInPlace gives "a var view passed mutates"
+		lentTry gives "a try that lends a place or its fallback"
+		lentTryReturned gives "a function that returns a lent try whose fallback is a local of its own"
+		lentTrySlice gives "a slice of a lent try over a temporary"
+		lentTryMovedOut gives "a lent try moved into a consumes parameter"
+		lentTryLoop gives "a var bound to a lent try given one in a loop whose fallback is made there"
+		holderBound gives "a value that holds a borrow, bound to a local"
+		holderReturned gives "a value that holds a borrow, returned"
+		holderInField gives "a value that holds a borrow, stored in a field of a variable that outlives what it borrows"
+		holderCaptured gives "a value that holds a borrow, captured by a closure"
+		holderInInterface gives "a value that holds a borrow, put in an interface value"
+		holderTypeArgument gives "a value that holds a borrow, standing for a type parameter"
+		holderIfTry gives "a value that holds a borrow, bound by an if try"
+		holderInUnion gives "a value that holds a borrow, given to a union case and matched with match consumes"
+		holderAsync gives "a borrow lent to an async call until its await"
+		moveThenRead gives "a move, then a read"
+		exclusiveFields gives "two fields of one record passed to one call, one of them mutates"
+		exclusiveElements gives "two elements of one array passed to one call, one of them mutates"
+		scalarBesideMutates gives "a scalar read beside a mutates argument"
+		destructs gives "a destructor, then a use"
+		borrowReturned gives "a function that returns a borrowed place"
+		heldPart gives "a place read as a part of a string that a later part moves or replaces"
+		heldOperand gives "a place read as the left operand of a comparison whose right operand moves or replaces it"
+		heldArgument gives "a place passed as an argument or a receiver beside a later argument that moves or replaces it"
+		heldTarget gives "the target of an assignment or an exchange whose value moves or replaces it"
+		heldSubject gives "the subject of a match whose arm moves or replaces it"
+		heldLoop gives "the collection of a for whose body moves or replaces it"
+	end 'door'
+end 'ownershipDoorName'
+
+// ownershipDoorRule is the sentence of docs/SUBSET.md that decides the door's verdict.
+function ownershipDoorRule(door OwnershipDoor) returns String
+	return match door 'door'
+		viewNarrow gives "it may be assigned another borrowed result that lends only from within what it holds, from itself ...; the change is E3186 only where the let is read again on some path"
+		viewOuterPlace or
+		viewInnerBlock gives "A result lent from another place, which the var could outlive, is E3927"
+		viewKept gives "the statement's next run ends it there (check.endKept), so a use after that is E3186"
+		viewInPlace gives "changing it in place (passing it mutates or sets) is E2013"
+		lentTry gives "holds what either may lend from, the call's lenders and the fallback's ..., so changing either meanwhile is E3186"
+		lentTryReturned gives "a function that returns it, or a field of it, returns both, so a fallback in a local of its own is E3926"
+		lentTrySlice gives "A value that holds a borrow of it, such as a slice of what it gives, is E3927 where it outlives the statement ... and the place or the fallback lies in a value the statement makes and drops"
+		lentTryMovedOut gives "Moving it out is E3900/E3901, whose fix copies the whole try"
+		lentTryLoop gives "one declared outside the block, which outlives the value, is E3927"
+		holderBound gives "It is bound to a local with let or var, which holds each place it borrows for the local's scope: changing or moving one there is E3186"
+		holderReturned gives "It is returned only where everything it borrows is lent by the caller: a let or mutates parameter or self ... (E3927 otherwise, for a local or a consumes parameter it borrows)"
+		holderInField gives "It is assigned to a variable or a field ... only where that place borrows the same already ... (E3927)"
+		holderCaptured or
+		holderInInterface or
+		holderTypeArgument or
+		holderIfTry or
+		holderInUnion gives "What it may not do (E3927): ... be taken over by a closure or a behaviour, be put in an interface value, be bound by if try or match consumes; or stand for a type parameter"
+		holderAsync gives "The change is refused at once where the let is still held: ... lent to an async call's coroutine until its await"
+		moveThenRead gives "Using it afterwards is E3102 ...: a use on another path, such as the way out of a loop that moved it in an earlier iteration, says nothing more; assigning the variable again gives it a value again"
+		exclusiveFields gives "two places overlap when one is a prefix of the other (a and a.f; a.f and a.g do not ...). An argument passed mutates, consumes or sets must not overlap any other argument of the call (E3186)"
+		exclusiveElements gives "two elements of a do, for every index"
+		scalarBesideMutates gives "so b.assign(b.v) ... are fine for integers, and only beside its own place passed mutates (raise(n, by: n)) is it refused"
+		destructs gives "a value of it is ended by calling a destructor, which moves the receiver in ... Using it afterwards is E3102"
+		borrowReturned gives "A local, a match binding ... are E3926"
+		heldPart gives "Wherever lowering evaluates an operand to a borrow of a managed place, then evaluates the next, then uses the borrow, the place stays borrowed through the next ...: each part of an interpolated string that is joined from what it reads. A later part that moves or changes the place is refused (E3186), whichever part it is"
+		heldOperand gives "the left operand of a string comparison while the right is [evaluated] ...: a call in there that changes an overlapping place is refused (E3186): a.get(0) == wipe(a)"
+		heldArgument gives "An argument that is a borrowed place stays borrowed while the later arguments are evaluated ... so a call nested there that changes an overlapping place is refused too (E3186)"
+		heldTarget gives "the target of x.f = v [stays borrowed] while the value is [evaluated] ...: a call in there that changes an overlapping place is refused (E3186)"
+		heldSubject gives "a match binding of it ... the subject cannot be assigned, moved or passed mutates while the arm runs (E3186)"
+		heldLoop gives "While the body runs, a place the loop walks is held as a match subject is: changing or moving it is E3186 ... Using it afterwards is E3102: a use on another path, such as the way out of a loop that moved it in an earlier iteration, says nothing more"
+	end 'door'
+end 'ownershipDoorRule'
+
+// ownershipDoorSeen is whether the rule SUBSET.md states for the door refuses a case on a straight line exactly where it
+// breaks at run time, so that a refusal of one that does not break is a false one. The others refuse on a fact the generator
+// decides and the rule does not ask: what a try lent at run time (the rule holds both), whether a place is read after it
+// changes (a hold for a whole scope), whether a place held as itself, which a replacement leaves where it was, is moved, or
+// nothing at all (a refusal stated unconditionally); their refusals of cases that do not break are the check's stated
+// conservatism.
+function ownershipDoorSeen(door OwnershipDoor) returns bool
+	return match door 'door'
+		viewNarrow or
+		viewInPlace or
+		holderReturned or
+		holderAsync or
+		moveThenRead or
+		exclusiveFields or
+		destructs or
+		borrowReturned or
+		heldPart or
+		heldOperand or
+		heldArgument or
+		heldLoop gives true
+		viewOuterPlace or
+		viewInnerBlock or
+		viewKept or
+		lentTry or
+		lentTryReturned or
+		lentTrySlice or
+		lentTryMovedOut or
+		lentTryLoop or
+		holderBound or
+		holderInField or
+		holderCaptured or
+		holderInInterface or
+		holderTypeArgument or
+		holderIfTry or
+		holderInUnion or
+		exclusiveElements or
+		scalarBesideMutates or
+		heldTarget or
+		heldSubject gives false
+	end 'door'
+end 'ownershipDoorSeen'
+
+// takesCondition is whether a door writes a conflict and a read after it that a condition can arrange.
+function takesCondition(door OwnershipDoor) returns bool
+	return match door 'door'
+		viewNarrow or
+		lentTry or
+		holderBound or
+		moveThenRead gives true
+		viewOuterPlace or
+		viewInnerBlock or
+		viewKept or
+		viewInPlace or
+		lentTryReturned or
+		lentTrySlice or
+		lentTryMovedOut or
+		lentTryLoop or
+		holderReturned or
+		holderInField or
+		holderCaptured or
+		holderInInterface or
+		holderTypeArgument or
+		holderIfTry or
+		holderInUnion or
+		holderAsync or
+		exclusiveFields or
+		exclusiveElements or
+		scalarBesideMutates or
+		destructs or
+		borrowReturned or
+		heldPart or
+		heldOperand or
+		heldArgument or
+		heldTarget or
+		heldSubject or
+		heldLoop gives false
+	end 'door'
+end 'takesCondition'
+
+// OwnershipCondition is how a case arranges its conflict and the read after it: in a straight line, the read in a branch
+// that is never taken, or in a loop that runs once, the read before the conflict, which the next iteration would read
+// after it.
+enum OwnershipCondition
+	straight
+	untakenBranch
+	onceLoop
+end 'OwnershipCondition'
+
+function conditionText(condition OwnershipCondition) returns String
+	return match condition 'condition'
+		straight gives "in a straight line"
+		untakenBranch gives "the read in a branch never taken"
+		onceLoop gives "in a loop that runs once, the read before the conflict"
+	end 'condition'
+end 'conditionText'
+
+// arranged is the conflict and, where d reads after it, the read, as d's condition arranges them.
+function arranged(d CaseDraw, conflict StringList, read String) returns StringList
+	let after = onlyIf(d.readsAfter, line: read)
+	if conflict.count() == 0 and after.count() == 0 then return StringList.create(0)
+	return match d.condition 'condition'
+		straight gives joined(conflict, after: after)
+		untakenBranch gives joined(conflict, after: untaken(after))
+		onceLoop gives labelled("{kwFor} _ {kwIn} 0 {kwUpto} 1", label: "once", body: joined(after, after: conflict))
+	end 'condition'
+end 'arranged'
+
+// onlyIf is the line where on holds, and no line where it does not.
+function onlyIf(on bool, line String) returns StringList
+	var lines = StringList.create(0)
+	if on then lines.push(line.clone())
+	return lines
+end 'onlyIf'
+
+// joined is the lines of first, then those of after.
+function joined(first StringList, after StringList) returns StringList
+	var out = first.clone()
+	out.append(after.clone())
+	return out
+end 'joined'
+
+// labelled is a block whose header carries its label, as an if's and a for's do.
+function labelled(header String, label String, body StringList) returns StringList
+	return block("{header} '{label}'", label: label, body: body)
+end 'labelled'
+
+// untaken is the lines in a branch that is never taken, or none where there are none.
+function untaken(lines StringList) returns StringList
+	if lines.count() == 0 then return StringList.create(0)
+	return labelled("{kwIf} pick > neverBelow", label: "never", body: lines)
+end 'untaken'
+
+// ViewBind is how a String view is bound.
+enum ViewBind
+	trimmed
+	sliced
+end 'ViewBind'
+
+// Fallback is the fallback of a lent try: a literal, a local place, a value made there, or another lent try.
+enum Fallback
+	literal
+	local
+	made
+	nested
+end 'Fallback'
+
+// Lender is what a lent try lends from that a conflict changes: the receiver of its call, or the owner of its fallback.
+enum Lender
+	receiver
+	fallbackOwner
+	neither
+end 'Lender'
+
+// Holder is a value that holds a borrow of what a case lends.
+enum Holder
+	arrayView
+	record
+	tuple
+	iterator
+end 'Holder'
+
+// ReturnFrom is what a function returns a value that holds a borrow of.
+enum ReturnFrom
+	letParameter
+	mutatesParameter
+	local
+	consumesParameter
+end 'ReturnFrom'
+
+// AsyncLend is what an async call is lent: a view of the place, or the place.
+enum AsyncLend
+	view
+	place
+end 'AsyncLend'
+
+// MoveInto is where a move puts a local's value: another binding, or a consumes parameter.
+enum MoveInto
+	binding
+	consumes
+end 'MoveInto'
+
+// SecondUse is what a case does with a value after its destructor ran.
+enum SecondUse
+	none
+	destruct
+	read
+end 'SecondUse'
+
+// HeldShape is where a case reads a place that a later operand of the same expression or statement moves or replaces.
+enum HeldShape
+	behindText
+	adjacent
+	afterPart
+	nested
+	field
+	element
+	path
+	appended
+	compared
+	comparedField
+	argument
+	receiver
+	exchanged
+	subject
+	loop
+end 'HeldShape'
+
+typealias HeldShapes = Array with HeldShape
+
+// HeldRoot is the kind of value a held place holds: a String, an array of them, a Box of one, an Option of one or a FilePath.
+enum HeldRoot
+	text
+	array
+	box
+	option
+	path
+end 'HeldRoot'
+
+// CaseDraw is what the generator chose for a case. Every case draws every choice, in one order, so that the draws of the
+// next case do not depend on the door; a door reads only the choices it names.
+type CaseDraw
+	var door as OwnershipDoor
+	var condition as OwnershipCondition
+	var fails as bool
+	var innerFails as bool
+	var changes as bool
+	var readsAfter as bool
+	var same as bool
+	var bind as ViewBind
+	var fallback as Fallback
+	var target as Lender
+	var holder as Holder
+	var from as ReturnFrom
+	var lend as AsyncLend
+	var into as MoveInto
+	var use as SecondUse
+	var held as Count
+	var replaces as bool
+
+	// draw chooses a case of door.
+	static function draw(mutates rng Rand, door OwnershipDoor) returns CaseDraw
+		var condition = OwnershipCondition.straight
+		let bent = rng.chance(bentPercent)
+		let looped = rng.chance(halfTheTime)
+		if takesCondition(door) and bent 'bent'
+			condition = OwnershipCondition.untakenBranch
+			if looped then condition = OwnershipCondition.onceLoop
+		end 'bent'
+		let fails = rng.chance(halfTheTime)
+		let innerFails = rng.chance(halfTheTime)
+		let changes = rng.chance(writtenPercent)
+		let readsAfter = rng.chance(writtenPercent)
+		let same = rng.chance(halfTheTime)
+		let bind = [ViewBind.trimmed, ViewBind.sliced]
+		let fallbacks = [Fallback.literal, Fallback.local, Fallback.made, Fallback.nested]
+		let holders = [Holder.arrayView, Holder.record, Holder.tuple, Holder.iterator]
+		let froms = [ReturnFrom.letParameter, ReturnFrom.mutatesParameter, ReturnFrom.local, ReturnFrom.consumesParameter]
+		let seconds = [SecondUse.none, SecondUse.destruct, SecondUse.read]
+		var d = CaseDraw{door: door, condition: condition, fails: fails, innerFails: innerFails, changes: changes, readsAfter: readsAfter, same: same, bind: try bind.get(rng.pick(bind.count())) otherwise panic("fuzz: a draw past the binds"), fallback: try fallbacks.get(rng.pick(fallbacks.count())) otherwise panic("fuzz: a draw past the fallbacks"), target: Lender.receiver, holder: try holders.get(rng.pick(holders.count())) otherwise panic("fuzz: a draw past the holders"), from: try froms.get(rng.pick(froms.count())) otherwise panic("fuzz: a draw past the returns"), lend: AsyncLend.view, into: MoveInto.binding, use: try seconds.get(rng.pick(seconds.count())) otherwise panic("fuzz: a draw past the uses"), held: 0, replaces: false}
+		let toOwner = rng.chance(halfTheTime)
+		if toOwner and (d.fallback == Fallback.local or d.fallback == Fallback.nested) then d.target = Lender.fallbackOwner
+		if rng.chance(halfTheTime) then d.lend = AsyncLend.place
+		if rng.chance(halfTheTime) then d.into = MoveInto.consumes
+		d.held = rng.pick(heldChoices)
+		d.replaces = rng.chance(halfTheTime)
+		return d
+	end 'draw'
+
+	// straightRead is whether the read after the conflict runs after it.
+	function straightRead() returns bool
+		return changes and readsAfter and condition == OwnershipCondition.straight
+	end 'straightRead'
+end 'CaseDraw'
+
+typealias CaseDraws = Array with CaseDraw
+
+// CaseText is a case's code and its truth: the declarations before its function, the function's body, whether the rule as
+// SUBSET.md states it refuses the case (ruled), whether it breaks at run time (breaks), the codes the checker must give and
+// the interpreter's violations that may show the break.
+type CaseText
+	var helpers as Blocks
+	var body as StringList
+	var facts as String
+	var ruled as bool
+	var breaks as bool
+	var codes as StringList
+	var kinds as project.CountList
+
+	static function make(consumes body StringList, consumes facts String) returns CaseText
+		return CaseText{helpers: Blocks.create(0), body: body, facts: facts, ruled: false, breaks: false, codes: StringList.create(0), kinds: project.CountList.create(0)}
+	end 'make'
+
+	// judged records the truth: refused by the stated rule or not, and broken at run time as one of shown shows. code is the
+	// one a refusal of the case carries, a refusal that the stated rule does not make being false.
+	function judged(mutates self, refuses bool, broken bool, code String, shown project.CountList)
+		self.ruled = refuses
+		self.breaks = broken
+		self.codes = [code.clone()]
+		if broken then self.kinds = shown.clone()
+	end 'judged'
+end 'CaseText'
+
+// The interpreter's violations that may show a break: a read through a borrow of a lender that changed or was freed, a read of
+// a value that holds a borrow after what it borrows changed, a use after a move, a use after a destructor, two names of one
+// place in a call, a borrow changed in place as an owner, and a borrowed place moved out and dropped by its owner too.
+function staleKinds() returns project.CountList
+	return [ir.useAfterFreeViolation, ir.staleBorrowViolation]
+end 'staleKinds'
+
+function freedKinds() returns project.CountList
+	return [ir.useAfterFreeViolation]
+end 'freedKinds'
+
+function holderKinds() returns project.CountList
+	return [ir.staleBorrowViolation, ir.useAfterFreeViolation, ir.provenAccessViolation]
+end 'holderKinds'
+
+function movedKinds() returns project.CountList
+	return [ir.movedUseViolation, ir.useAfterFreeViolation]
+end 'movedKinds'
+
+function destructedKinds() returns project.CountList
+	return [ir.movedUseViolation, ir.useAfterFreeViolation, ir.doubleFreeViolation]
+end 'destructedKinds'
+
+function overlapKinds() returns project.CountList
+	return [ir.exclusivityViolation]
+end 'overlapKinds'
+
+function inPlaceKinds() returns project.CountList
+	return [ir.ownershipViolation, ir.doubleFreeViolation, ir.useAfterFreeViolation, ir.leakViolation]
+end 'inPlaceKinds'
+
+function movedOutKinds() returns project.CountList
+	return [ir.doubleFreeViolation, ir.useAfterFreeViolation, ir.ownershipViolation]
+end 'movedOutKinds'
+
+// made is a String the case makes at run time, named by what.
+function made(what String) returns String
+	return "textOf(pick, what: {quoted(what)})"
+end 'made'
+
+// copiedIf is e, or a copy of it where calm, which is the fix the codes of a refused case name.
+function copiedIf(e String, calm bool) returns String
+	if calm then return "({e}).clone()"
+	return e.clone()
+end 'copiedIf'
+
+function readText(e String) returns String
+	return printed("digestText({e})")
+end 'readText'
+
+function readTags(e String) returns String
+	return printed("digestTags({e})")
+end 'readTags'
+
+// tried is a try over call with fallback.
+function tried(call String, fallback String) returns String
+	return "{kwTry} {call} {kwOtherwise} {fallback}"
+end 'tried'
+
+function panicking(why String) returns String
+	return "panic({quoted(why)})"
+end 'panicking'
+
+// slice is a view of the first count elements of the array base.
+function slice(base String, count Count) returns String
+	return tried("{base}.slice(0, endIndex: {count})", fallback: panicking("slice"))
+end 'slice'
+
+// nameIndex is the index a Shelf's name is asked for, which fails where fails.
+function nameIndex(fails bool) returns Count
+	if fails then return missingIndex
+	return lentIndex
+end 'nameIndex'
+
+function failsText(fails bool) returns String
+	if fails then return "the try fails"
+	return "the try succeeds"
+end 'failsText'
+
+function writtenText(written bool, what String) returns String
+	if written then return ", {what}"
+	return ", no {what}"
+end 'writtenText'
+
+// viewNarrowCase binds a var to a view of s and narrows it from itself; the change of s is E3186 where the view is read after it.
+function viewNarrowCase(d CaseDraw, calm bool) returns CaseText
+	let bound = match d.bind 'bind'
+		trimmed gives "s.trim()"
+		sliced gives "s.sliceBytes(1, endPos: s.byteLength())"
+	end 'bind'
+	var body = ["{introducer(d.changes)} s = {made("lender")}", "{kwVar} v = {copiedIf(bound, calm: calm)}", "v = {copiedIf("v.sliceBytes(1, endPos: v.byteLength())", calm: calm)}", readText("v")]
+	body.append(arranged(d, conflict: onlyIf(d.changes, line: "s = {made("changed")}"), read: readText("v")))
+	var out = CaseText.make(body, facts: "bound by {bound}{writtenText(d.changes, what: "change of the lender")}{writtenText(d.readsAfter, what: "read after it")}")
+	out.judged(d.changes and d.readsAfter, broken: d.straightRead(), code: diag.errExclusivity, shown: staleKinds())
+	return out
+end 'viewNarrowCase'
+
+// viewOuterCase gives a var view a view of a String declared before it, which outlives it: E3927, which breaks nothing.
+function viewOuterCase(calm bool) returns CaseText
+	let body = ["{kwLet} t = {made("outer")}", "{kwLet} s = {made("lender")}", "{kwVar} v = {copiedIf("s.trim()", calm: calm)}", readText("v"), "v = {copiedIf("t.trim()", calm: calm)}", readText("v")]
+	var out = CaseText.make(body, facts: "")
+	out.judged(true, broken: false, code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'viewOuterCase'
+
+// viewGivenInBlock is first, which binds the var view v, a read of v, then a block that gives v another view and reads it,
+// and a read of v after the block where d reads after it.
+function viewGivenInBlock(d CaseDraw, first StringList, header String, label String, inner StringList) returns StringList
+	var body = first.clone()
+	body.push(readText("v"))
+	var block = inner.clone()
+	block.push(readText("v"))
+	body.append(labelled(header, label: label, body: block))
+	body.append(onlyIf(d.readsAfter, line: readText("v")))
+	return body
+end 'viewGivenInBlock'
+
+// viewInnerCase gives a var view a view of a String of an inner block, which ends with the block: E3927, which breaks where
+// the view is read after the block.
+function viewInnerCase(d CaseDraw, calm bool) returns CaseText
+	let inner = ["{kwLet} t = {made("inner")}", "v = {copiedIf("t.trim()", calm: calm)}"]
+	let body = viewGivenInBlock(d, first: ["{kwLet} s = {made("lender")}", "{kwVar} v = {copiedIf("s.trim()", calm: calm)}"], header: "{kwIf} pick < neverBelow", label: "inner", inner: inner)
+	var out = CaseText.make(body, facts: writtenText(d.readsAfter, what: "read after the block"))
+	out.judged(true, broken: d.readsAfter, code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'viewInnerCase'
+
+// viewKeptCase gives a var view a place in the value that another var's lent try keeps from its fallback, a Shelf made
+// there, and runs that statement again in a loop, which ends the value: the view read after that is E3186, which breaks
+// where the try fell back.
+function viewKeptCase(d CaseDraw, calm bool) returns CaseText
+	let index = nameIndex(d.fails)
+	var body = ["{kwLet} shelf = Shelf.make(pick)", "{kwVar} w = {tried("shelf.name({index})", fallback: keptShelf("pick"))}", "{kwVar} v = {copiedIf("w.trim()", calm: calm)}"]
+	var loop = ["w = {tried("shelf.name({index})", fallback: keptShelf("i"))}"]
+	if d.readsAfter then loop.push(readText("v"))
+	loop.push("v = {copiedIf("w.trim()", calm: calm)}")
+	loop.push(readText("v"))
+	body.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} 2", label: "loop", body: loop))
+	var out = CaseText.make(body, facts: "{failsText(d.fails)}{writtenText(d.readsAfter, what: "read before the view is given another")}")
+	out.judged(d.readsAfter, broken: d.readsAfter and d.fails, code: diag.errExclusivity, shown: freedKinds())
+	return out
+end 'viewKeptCase'
+
+// keptShelf is a lent try over a Shelf made of pick, which a binding to the try it is the fallback of keeps.
+function keptShelf(pick String) returns String
+	return "({tried("Shelf.make({pick}).name({lentIndex})", fallback: panicking("no first"))})"
+end 'keptShelf'
+
+// viewInPlaceCase passes a var view mutates, which changes it as an owner: E2013.
+function viewInPlaceCase(calm bool) returns CaseText
+	let body = ["{kwLet} s = {made("lender")}", "{kwVar} v = {copiedIf("s.trim()", calm: calm)}", "grow(v)", readText("v")]
+	var out = CaseText.make(body, facts: "")
+	out.judged(true, broken: true, code: diag.errAssignToImmutable, shown: inPlaceKinds())
+	return out
+end 'viewInPlaceCase'
+
+// lentTryCase binds a lent try over a Shelf's name, whose fallback is drawn, then changes the receiver or the fallback's owner:
+// E3186 where the borrow is read after, which breaks where the one changed is the one lent at run time.
+function lentTryCase(d CaseDraw, calm bool) returns CaseText
+	let changesReceiver = d.changes and d.target == Lender.receiver
+	let changesOwner = d.changes and d.target == Lender.fallbackOwner
+	var body = ["{introducer(changesReceiver)} shelf = Shelf.make(pick)"]
+	let owner = match d.fallback 'owner'
+		literal or
+		made gives StringList.create(0)
+		local gives ["{introducer(changesOwner)} spare = {made("spare")}"]
+		nested gives ["{introducer(changesOwner)} other = Shelf.make(pick)"]
+	end 'owner'
+	body.append(owner)
+	let fallback = match d.fallback 'fallback'
+		literal gives quoted("none")
+		local gives "spare"
+		made gives quoted("#{braced("pick")}")
+		nested gives tried("other.name({nameIndex(d.innerFails)})", fallback: quoted("none"))
+	end 'fallback'
+	body.push("{kwLet} v = {copiedIf(tried("shelf.name({nameIndex(d.fails)})", fallback: fallback), calm: calm)}")
+	body.push(readText("v"))
+	var conflict = StringList.create(0)
+	if changesReceiver then conflict.push("shelf.rename({made("renamed")})")
+	if changesOwner and d.fallback == Fallback.local then conflict.push("spare = {made("other")}")
+	if changesOwner and d.fallback == Fallback.nested then conflict.push("other.rename({made("renamed")})")
+	body.append(arranged(d, conflict: conflict, read: readText("v")))
+	let changed = "the fallback's owner changes" if changesOwner else "the receiver changes"
+	var inner = ""
+	if d.fallback == Fallback.nested then inner = " ({failsText(d.innerFails)} inside it)"
+	var out = CaseText.make(body, facts: "{failsText(d.fails)}, its fallback {fallbackText(d.fallback)}{inner}{writtenText(d.changes, what: changed)}{writtenText(d.readsAfter, what: "read after it")}")
+	out.judged(d.changes and d.readsAfter, broken: d.straightRead() and lentAtRun(d) == d.target, code: diag.errExclusivity, shown: staleKinds())
+	return out
+end 'lentTryCase'
+
+// lentAtRun is what the lent try of d lends from at run time that a conflict could change: the receiver on a success, and on a
+// failure the owner of a fallback that is a place, a literal and a value held in the try's own local being neither.
+function lentAtRun(d CaseDraw) returns Lender
+	if not d.fails then return Lender.receiver
+	return match d.fallback 'fallback'
+		literal or
+		made gives Lender.neither
+		local gives Lender.fallbackOwner
+		nested gives Lender.neither if d.innerFails else Lender.fallbackOwner
+	end 'fallback'
+end 'lentAtRun'
+
+function fallbackText(fallback Fallback) returns String
+	return match fallback 'fallback'
+		literal gives "a literal"
+		local gives "a local"
+		made gives "a value made there"
+		nested gives "another lent try"
+	end 'fallback'
+end 'fallbackText'
+
+// lentTryReturnedCase returns a lent try whose fallback is a local of the function: E3926, which breaks where it falls back.
+function lentTryReturnedCase(d CaseDraw, name String, calm bool) returns CaseText
+	let returned = "String" if calm else "{kwBorrowed} String"
+	var out = CaseText.make(["{kwLet} shelf = Shelf.make(pick)", readText("{name}(shelf, which: {nameIndex(d.fails)})")], facts: failsText(d.fails))
+	out.helpers.push(block("{kwFunction} {name}(shelf Shelf, which Tag) {kwReturns} {returned}", label: name, body: ["{kwLet} spare = textOf(which, what: {quoted("spare")})", "{kwReturn} {copiedIf(tried("shelf.name(which)", fallback: "spare"), calm: calm)}"]))
+	out.judged(true, broken: d.fails, code: diag.errBorrowedReturn, shown: freedKinds())
+	return out
+end 'lentTryReturnedCase'
+
+// lentTrySliceCase binds a slice of a lent try over a Shelf the statement makes: E3927, which breaks where the try succeeds
+// and lends from the Shelf, which the statement drops.
+function lentTrySliceCase(d CaseDraw, calm bool) returns CaseText
+	let sliced = "({tried("Shelf.make(pick).name({nameIndex(d.fails)})", fallback: quoted("none"))}).sliceBytes(1, endPos: 4)"
+	var out = CaseText.make(["{kwLet} v = {copiedIf(sliced, calm: calm)}", readText("v")], facts: failsText(d.fails))
+	out.judged(true, broken: not d.fails, code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'lentTrySliceCase'
+
+// lentTryMovedOutCase moves a lent try's place, a Shelf's String, into a consumes parameter: E3901, which the Shelf frees
+// again.
+function lentTryMovedOutCase(calm bool) returns CaseText
+	let moved = copiedIf(tried("shelf.name({lentIndex})", fallback: quoted("none")), calm: calm)
+	var out = CaseText.make(["{kwLet} shelf = Shelf.make(pick)", printed("swallow({moved})"), readText("shelf.first")], facts: failsText(false))
+	out.judged(true, broken: true, code: diag.errMoveOutOfField, shown: movedOutKinds())
+	return out
+end 'lentTryMovedOutCase'
+
+// lentTryLoopCase gives a var bound to a lent try another in a loop, whose fallback is made in the loop's block and ends with
+// it: E3927, which breaks where the try falls back and the var is read after the loop.
+function lentTryLoopCase(d CaseDraw, calm bool) returns CaseText
+	let index = missingIndex if d.fails else otherIndex
+	let first = ["{kwLet} shelf = Shelf.make(pick)", "{kwVar} v = {copiedIf(tried("shelf.name({lentIndex})", fallback: quoted("none")), calm: calm)}"]
+	let inner = ["v = {copiedIf(tried("shelf.name({index})", fallback: quoted("#{braced("i")}")), calm: calm)}"]
+	let body = viewGivenInBlock(d, first: first, header: "{kwFor} i {kwIn} 0 {kwUpto} 2", label: "loop", inner: inner)
+	var out = CaseText.make(body, facts: "{failsText(d.fails)}{writtenText(d.readsAfter, what: "read after the loop")}")
+	out.judged(true, broken: d.fails and d.readsAfter, code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'lentTryLoopCase'
+
+// holderBoundCase binds a value that holds a borrow, then changes what it borrows: E3186 for the whole scope of the local,
+// which breaks where the value is read after the change. Calmed, the value and its reads are a block of their own, before
+// the change. A push is a change the rule refuses and no run breaks on: an array's view reads through the array's box,
+// which a growth keeps.
+function holderBoundCase(d CaseDraw, calm bool) returns CaseText
+	let sliced = slice("a", count: 3)
+	var bound = match d.holder 'bound'
+		arrayView gives ["{kwLet} w = {sliced}"]
+		record gives ["{kwLet} w = Window.make({sliced})"]
+		tuple gives ["{kwLet} w = ({sliced}, pick)"]
+		iterator gives ["{kwVar} it = {tried("s.createIterator()", fallback: panicking("empty"))}"]
+	end 'bound'
+	let read = match d.holder 'read'
+		arrayView gives readTags("w")
+		record gives readTags("w.view")
+		tuple gives readTags("w.0")
+		iterator gives printed("digestWalk(it)")
+	end 'read'
+	let walksText = d.holder == Holder.iterator
+	let grows = d.same and not walksText
+	let lender = "s = {made("walked")}" if walksText else "a = tagsOf(pick)"
+	var body = ["{introducer(d.changes)} {lender}"]
+	bound.push(read.clone())
+	let growth = "a.push(7)" if grows else "a = tagsOf(pick)"
+	let changed = onlyIf(d.changes, line: "s = {made("changed")}" if walksText else growth)
+	if calm 'calm'
+		bound.append(onlyIf(d.readsAfter, line: read))
+		body.append(labelled("{kwIf} pick < neverBelow", label: "held", body: bound))
+		body.append(changed.clone())
+	end 'calm' else 'held'
+		body.append(bound)
+		body.append(arranged(d, conflict: changed, read: read))
+	end 'held'
+	let changeText = "growth of what it borrows" if grows else "change of what it borrows"
+	var out = CaseText.make(body, facts: "{holderText(d.holder)}{writtenText(d.changes, what: changeText)}{writtenText(d.readsAfter, what: "read after it")}")
+	out.judged(d.changes, broken: d.straightRead() and not grows, code: diag.errExclusivity, shown: holderKinds())
+	return out
+end 'holderBoundCase'
+
+function holderText(holder Holder) returns String
+	return match holder 'holder'
+		arrayView gives "a view of an array"
+		record gives "a record with a view field"
+		tuple gives "a tuple of a view"
+		iterator gives "a String's iterator"
+	end 'holder'
+end 'holderText'
+
+// holderReturnedCase returns a view of an array from a function: over a let or mutates parameter it is lent by the caller,
+// and from a local or a consumes parameter it is E3927 and breaks. Calmed, the function takes the array as a let parameter.
+function holderReturnedCase(d CaseDraw, name String, calm bool) returns CaseText
+	let ruled = d.from == ReturnFrom.local or d.from == ReturnFrom.consumesParameter
+	var from = d.from
+	if calm and ruled then from = ReturnFrom.letParameter
+	let parameters = match from 'parameters'
+		letParameter gives "a Tags"
+		mutatesParameter gives "{kwMutates} a Tags"
+		local gives "pick Tag"
+		consumesParameter gives "{kwConsumes} a Tags"
+	end 'parameters'
+	var helper = onlyIf(from == ReturnFrom.local, line: "{kwLet} a = tagsOf(pick)")
+	helper.push("{kwReturn} {slice("a", count: 3)}")
+	let body = match from 'body'
+		letParameter gives ["{kwLet} a = tagsOf(pick)", readTags("{name}(a)")]
+		mutatesParameter gives ["{kwVar} a = tagsOf(pick)", readTags("{name}(a)")]
+		local gives [readTags("{name}(pick)")]
+		consumesParameter gives [readTags("{name}(tagsOf(pick))")]
+	end 'body'
+	var out = CaseText.make(body, facts: returnText(d.from))
+	out.helpers.push(block("{kwFunction} {name}({parameters}) {kwReturns} ArrayView {kwWith} Tag", label: name, body: helper))
+	out.judged(ruled, broken: ruled, code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'holderReturnedCase'
+
+function returnText(from ReturnFrom) returns String
+	return match from 'from'
+		letParameter gives "from a let parameter"
+		mutatesParameter gives "from a mutates parameter"
+		local gives "from a local"
+		consumesParameter gives "from a consumes parameter"
+	end 'from'
+end 'returnText'
+
+// holderInFieldCase stores a view of an inner block's array in a field of a variable declared before the block: E3927, which
+// breaks where the field is read after the block. Calmed, the view goes in a new variable of the block.
+function holderInFieldCase(d CaseDraw, calm bool) returns CaseText
+	var body = ["{kwLet} outer = tagsOf(pick)", "{introducer(not calm)} keep = Window.make({slice("outer", count: 1)})", readTags("keep.view")]
+	var inner = ["{kwLet} a = tagsOf(pick)"]
+	if calm 'calm'
+		inner.push("{kwLet} fresh = Window.make({slice("a", count: 3)})")
+		inner.push(readTags("fresh.view"))
+	end 'calm' else 'stored'
+		inner.push("keep.view = {slice("a", count: 3)}")
+		inner.push(readTags("keep.view"))
+	end 'stored'
+	body.append(labelled("{kwIf} pick < neverBelow", label: "inner", body: inner))
+	if d.readsAfter then body.push(readTags("keep.view"))
+	var out = CaseText.make(body, facts: writtenText(d.readsAfter, what: "read after the block"))
+	out.judged(true, broken: d.readsAfter, code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'holderInFieldCase'
+
+// holderCapturedCase captures a view of an array in a closure: bound in scope of the array it breaks nothing, and a closure
+// a function returns over the view it takes outlives the array where the caller changes it before the closure runs. Both
+// are E3927. Calmed, the function captures the view's digest.
+function holderCapturedCase(d CaseDraw, name String, calm bool) returns CaseText
+	if not d.same then return heldOnwardCase(OwnershipDoor.holderCaptured, calm: calm)
+	let captured = "digest" if calm else "swallowTags(w)"
+	var helper = onlyIf(calm, line: "{kwLet} digest = digestTags(w)")
+	helper.push("{kwReturn} {kwFunction}() {kwReturns} Tag {kwGives} {captured}")
+	var body = ["{introducer(d.changes)} a = tagsOf(pick)", "{kwLet} g = {name}({slice("a", count: 3)})", printed("g()")]
+	if d.changes then body.push("a = tagsOf(pick)")
+	if d.readsAfter then body.push(printed("g()"))
+	var out = CaseText.make(body, facts: "returned from a function{writtenText(d.changes, what: "change of the array")}{writtenText(d.readsAfter, what: "read of the closure after it")}")
+	out.helpers.push(block("{kwFunction} {name}({kwConsumes} w ArrayView {kwWith} Tag) {kwReturns} Reader", label: name, body: helper))
+	out.judged(true, broken: d.straightRead(), code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'holderCapturedCase'
+
+// heldOnwardCase puts a view of an array where SUBSET.md says it may not go, in scope of the array, which breaks nothing:
+// E3927. Calmed, the view is bound and read where it is.
+function heldOnwardCase(door OwnershipDoor, calm bool) returns CaseText
+	let sliced = slice("a", count: 3)
+	var body = ["{kwLet} a = tagsOf(pick)"]
+	if calm 'calm'
+		body.push("{kwLet} w = {sliced}")
+		body.push(readTags("w"))
+	end 'calm' else 'onward'
+		body.append(heldOnward(door, sliced: sliced))
+	end 'onward'
+	var out = CaseText.make(body, facts: "")
+	out.judged(true, broken: false, code: diag.errBorrowEscapes, shown: freedKinds())
+	return out
+end 'heldOnwardCase'
+
+// heldOnward is the code that gives the view sliced to where the door puts it, and reads it there.
+function heldOnward(door OwnershipDoor, sliced String) returns StringList
+	return match door 'door'
+		holderCaptured gives ["{kwLet} w = {sliced}", "{kwLet} f = {kwFunction}() {kwReturns} Tag {kwGives} digestTags(w)", printed("f()")]
+		holderInInterface gives ["{kwLet} s = Seen.make({sliced}) {kwAs} Shown", printed("s.shown()")]
+		holderTypeArgument gives ["{kwLet} w = {sliced}", printed("weigh(w)")]
+		holderIfTry gives labelled("{kwIf} {kwLet} w = {kwTry} a.slice(0, endIndex: 3)", label: "got", body: [readTags("w")])
+		holderInUnion gives ["{kwLet} o = Option.some(Window.make({sliced}))", "{kwMatch} {kwConsumes} o 'got'", "\tsome(w) {kwThen} {readTags("w.view")}", "\tnone {kwThen} {printedText("none")}", "{kwEnd} 'got'"]
+		viewNarrow or
+		viewOuterPlace or
+		viewInnerBlock or
+		viewKept or
+		viewInPlace or
+		lentTry or
+		lentTryReturned or
+		lentTrySlice or
+		lentTryMovedOut or
+		lentTryLoop or
+		holderBound or
+		holderReturned or
+		holderInField or
+		holderAsync or
+		moveThenRead or
+		exclusiveFields or
+		exclusiveElements or
+		scalarBesideMutates or
+		destructs or
+		borrowReturned or
+		heldPart or
+		heldOperand or
+		heldArgument or
+		heldTarget or
+		heldSubject or
+		heldLoop gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
+	end 'door'
+end 'heldOnward'
+
+// holderAsyncCase lends s, or a view of it, to an async call, whose coroutine runs at the await, and changes s before it:
+// E3186 or E3943, which breaks, the coroutine reading what the change ended.
+function holderAsyncCase(d CaseDraw, calm bool) returns CaseText
+	var body = ["{introducer(d.changes)} s = {made("lender")}"]
+	let started = match d.lend 'started'
+		view gives ["{kwLet} v = {copiedIf("s.trim()", calm: calm)}", "{kwLet} q = {kwAsync} digestText(v)"]
+		place gives ["{kwLet} q = {kwAsync} digestText({copiedIf("s", calm: calm)})"]
+	end 'started'
+	body.append(started)
+	if d.changes then body.push("s = {made("changed")}")
+	body.push(printed("{kwAwait} q"))
+	let code = match d.lend 'code'
+		view gives diag.errExclusivity
+		place gives diag.errLentToCoroutine
+	end 'code'
+	let lent = match d.lend 'lent'
+		view gives "a view of the place"
+		place gives "the place"
+	end 'lent'
+	var out = CaseText.make(body, facts: "lent {lent}{writtenText(d.changes, what: "change before the await")}")
+	out.judged(d.changes, broken: d.changes, code: code, shown: staleKinds())
+	return out
+end 'holderAsyncCase'
+
+// moveThenReadCase moves s into another binding or a consumes parameter, then reads it: E3102, unless s was given a value
+// again.
+function moveThenReadCase(d CaseDraw, calm bool) returns CaseText
+	let reassigned = d.same
+	var body = ["{introducer(reassigned)} s = {made("moved")}", readText("s")]
+	let moved = copiedIf("s", calm: calm)
+	var move = match d.into 'move'
+		binding gives ["{kwLet} t = {moved}", readText("t")]
+		consumes gives [printed("swallow({moved})")]
+	end 'move'
+	if reassigned then move.push("s = {made("again")}")
+	body.append(arranged(d, conflict: move, read: readText("s")))
+	let into = match d.into 'into'
+		binding gives "into a binding"
+		consumes gives "into a consumes parameter"
+	end 'into'
+	// The way back to a loop's top is a path to the move again, whatever the loop's trips.
+	let ruled = (d.readsAfter or d.condition == OwnershipCondition.onceLoop) and not reassigned
+	var out = CaseText.make(body, facts: "{into}{writtenText(reassigned, what: "value given again")}{writtenText(d.readsAfter, what: "read after the move")}")
+	out.judged(ruled, broken: ruled and d.condition == OwnershipCondition.straight, code: diag.errUseAfterMove, shown: movedKinds())
+	return out
+end 'moveThenReadCase'
+
+// exclusiveFieldsCase passes p.left mutates beside p.right, or beside p.left itself: E3186, which breaks.
+function exclusiveFieldsCase(d CaseDraw, calm bool) returns CaseText
+	let from = copiedIf("p.left", calm: calm) if d.same else "p.right"
+	var out = CaseText.make(["{kwVar} p = Pair.make(pick)", "join(p.left, from: {from})", readText("p.left")], facts: "the same field" if d.same else "another field")
+	out.judged(d.same, broken: d.same, code: diag.errExclusivity, shown: overlapKinds())
+	return out
+end 'exclusiveFieldsCase'
+
+// exclusiveElementsCase passes a cell of a row, lent to be changed, beside another cell of it or the same one: E3186 for every
+// index, which breaks where the two are the same. Calmed, a copy of the other is read into a local first.
+function exclusiveElementsCase(d CaseDraw, calm bool) returns CaseText
+	let index = lentIndex if d.same else otherIndex
+	let other = tried("row.cells.get({index})", fallback: panicking("cell"))
+	var body = ["{kwVar} row = Row.make(pick)"]
+	if calm 'calm'
+		body.push("{kwLet} from = ({other}).clone()")
+		body.push("join(row.cell({lentIndex}), from: from)")
+	end 'calm' else 'beside'
+		body.push("join(row.cell({lentIndex}), from: {other})")
+	end 'beside'
+	body.push(readText(tried("row.cells.get({lentIndex})", fallback: panicking("cell"))))
+	var out = CaseText.make(body, facts: "the same element" if d.same else "another element")
+	out.judged(true, broken: d.same, code: diag.errExclusivity, shown: overlapKinds())
+	return out
+end 'exclusiveElementsCase'
+
+// scalarBesideMutatesCase passes a scalar field beside the record passed mutates, which is copied into the call, or a scalar
+// beside its own place passed mutates, which is E3186; neither breaks.
+function scalarBesideMutatesCase(d CaseDraw, calm bool) returns CaseText
+	var body as StringList
+	if d.same 'own'
+		body = ["{kwVar} n = pick", "raise(n, by: {copiedIf("n", calm: calm)})", printed("n")]
+	end 'own' else 'field'
+		body = ["{kwVar} c = Counter.make(pick)", "c.assign(c.v)", printed("c.v")]
+	end 'field'
+	var out = CaseText.make(body, facts: "beside its own place" if d.same else "beside the record it is a field of")
+	out.judged(d.same, broken: false, code: diag.errExclusivity, shown: overlapKinds())
+	return out
+end 'scalarBesideMutatesCase'
+
+// destructsCase ends a Txn with its destructor, then destructs it again or reads it: E3102, which breaks. Calmed, the
+// variable is given a new Txn first, which the case ends too.
+function destructsCase(d CaseDraw, calm bool) returns CaseText
+	let again = calm and d.use != SecondUse.none
+	var body = ["{introducer(again)} t = Txn.make(pick)", printed("t.commit()")]
+	if again then body.push("t = Txn.make(pick)")
+	let second = match d.use 'second'
+		none gives StringList.create(0)
+		destruct gives [printed("t.commit()")]
+		read gives [readText("t.note")]
+	end 'second'
+	body.append(second)
+	if again and d.use == SecondUse.read then body.push(printed("t.commit()"))
+	let used = match d.use 'use'
+		none gives "no use after"
+		destruct gives "a second destruct"
+		read gives "a read after"
+	end 'use'
+	var out = CaseText.make(body, facts: used)
+	out.judged(d.use != SecondUse.none, broken: d.use != SecondUse.none, code: diag.errUseAfterMove, shown: destructedKinds())
+	return out
+end 'destructsCase'
+
+// borrowReturnedCase returns a String from a function as a borrowed place: a let parameter's, or a local's, E3926, which
+// breaks. Calmed, the function returns the local's value.
+function borrowReturnedCase(d CaseDraw, name String, calm bool) returns CaseText
+	var out as CaseText
+	if d.same 'local'
+		let returned = "String" if calm else "{kwBorrowed} String"
+		out = CaseText.make([readText("{name}(pick)")], facts: returnText(ReturnFrom.local))
+		out.helpers.push(block("{kwFunction} {name}(pick Tag) {kwReturns} {returned}", label: name, body: ["{kwLet} s = {made("local")}", "{kwReturn} s"]))
+	end 'local' else 'parameter'
+		out = CaseText.make(["{kwLet} s = {made("lender")}", readText("{name}(s)")], facts: returnText(ReturnFrom.letParameter))
+		out.helpers.push(block("{kwFunction} {name}(s String) {kwReturns} {kwBorrowed} String", label: name, body: ["{kwReturn} s"]))
+	end 'parameter'
+	out.judged(d.same, broken: d.same, code: diag.errBorrowedReturn, shown: freedKinds())
+	return out
+end 'borrowReturnedCase'
+
+// heldSpare is the place a held door's twin hands to the call, which is not the place it reads.
+let heldSpare = "spare"
+
+// heldShapesOf is the shapes a held door draws from.
+function heldShapesOf(door OwnershipDoor) returns HeldShapes
+	return match door 'door'
+		heldPart gives [HeldShape.behindText, HeldShape.adjacent, HeldShape.afterPart, HeldShape.nested, HeldShape.field, HeldShape.element, HeldShape.path]
+		heldOperand gives [HeldShape.compared, HeldShape.comparedField]
+		heldArgument gives [HeldShape.argument, HeldShape.receiver]
+		heldTarget gives [HeldShape.appended, HeldShape.exchanged]
+		heldSubject gives [HeldShape.subject]
+		heldLoop gives [HeldShape.loop]
+		viewNarrow or
+		viewOuterPlace or
+		viewInnerBlock or
+		viewKept or
+		viewInPlace or
+		lentTry or
+		lentTryReturned or
+		lentTrySlice or
+		lentTryMovedOut or
+		lentTryLoop or
+		holderBound or
+		holderReturned or
+		holderInField or
+		holderCaptured or
+		holderInInterface or
+		holderTypeArgument or
+		holderIfTry or
+		holderInUnion or
+		holderAsync or
+		moveThenRead or
+		exclusiveFields or
+		exclusiveElements or
+		scalarBesideMutates or
+		destructs or
+		borrowReturned gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
+	end 'door'
+end 'heldShapesOf'
+
+function heldShapeOf(d CaseDraw) returns HeldShape
+	let shapes = heldShapesOf(d.door)
+	let at = try d.held mod shapes.count() otherwise panic("fuzz: a door of no shapes")
+	return try shapes.get(at) otherwise panic("fuzz: a draw past the shapes")
+end 'heldShapeOf'
+
+function heldRootOf(shape HeldShape) returns HeldRoot
+	return match shape 'shape'
+		behindText or
+		adjacent or
+		afterPart or
+		nested or
+		appended or
+		compared or
+		argument or
+		exchanged gives HeldRoot.text
+		field or
+		comparedField or
+		receiver gives HeldRoot.box
+		element or
+		loop gives HeldRoot.array
+		path gives HeldRoot.path
+		subject gives HeldRoot.option
+	end 'shape'
+end 'heldRootOf'
+
+function heldRootName(root HeldRoot) returns String
+	return match root 'root'
+		text gives "pls"
+		array gives "pla"
+		box gives "plb"
+		option gives "plo"
+		path gives "plf"
+	end 'root'
+end 'heldRootName'
+
+// heldRootLine declares the place a held door reads, holding a String that is on the heap.
+function heldRootLine(root HeldRoot) returns String
+	let held = made("held")
+	return match root 'root'
+		text gives "{kwVar} pls = {held}"
+		array gives "{kwVar} pla = [{held}]"
+		box gives "{kwVar} plb = Box.make({held})"
+		option gives "{kwVar} plo = Option.some({held})"
+		path gives "{kwVar} plf = {tried("FilePath.from({held})", fallback: panicking("not a path"))}"
+	end 'root'
+end 'heldRootLine'
+
+// heldRead is the expression of a shape that reads the place it holds.
+function heldRead(shape HeldShape) returns String
+	return match shape 'shape'
+		behindText or
+		adjacent or
+		afterPart or
+		nested or
+		appended or
+		compared or
+		argument or
+		exchanged gives "pls"
+		field or
+		comparedField gives "plb.item"
+		receiver gives "plb"
+		element gives "({tried("pla.get(0)", fallback: panicking("empty"))})"
+		loop gives "pla"
+		path gives "plf.path"
+		subject gives "plo"
+	end 'shape'
+end 'heldRead'
+
+function heldShapeText(shape HeldShape) returns String
+	return match shape 'shape'
+		behindText gives "a part behind text"
+		adjacent gives "an adjacent part"
+		afterPart gives "a part after a part"
+		nested gives "a nested part"
+		field gives "the field of a Box as a part"
+		element gives "an element of an array as a part"
+		path gives "the path of a FilePath as a part"
+		appended gives "the string a part is appended to"
+		compared gives "a compared operand"
+		comparedField gives "a compared field"
+		argument gives "an argument"
+		receiver gives "a receiver"
+		exchanged gives "an exchanged place"
+		subject gives "a match subject"
+		loop gives "a loop's collection"
+	end 'shape'
+end 'heldShapeText'
+
+// heldMoves is whether the call of a held case moves the place it is given, or replaces it. A move of a place declared outside a
+// loop's body is a use of it moved in an earlier iteration, whatever the place, so the loop's twin replaces.
+function heldMoves(d CaseDraw, shape HeldShape) returns bool
+	if shape == HeldShape.loop and not d.same then return false
+	return not d.replaces
+end 'heldMoves'
+
+// heldCall is a call that gives result, and moves the place on or replaces it.
+function heldCall(moves bool, on String, result String) returns String
+	let name = "swallowReturning" if moves else "rebuildReturning"
+	return "{name}({on}, result: {result})"
+end 'heldCall'
+
+// heldLines is the statements of a held case: a read of the place, which the call of the same expression or statement moves or
+// replaces. Calmed, the read is a copy, or the call is made first and the place given a value again where the call moved it; a
+// loop whose body moves its collection moves a copy of it too, since the body would use it again where it was moved.
+function heldLines(d CaseDraw, shape HeldShape, calm bool) returns StringList
+	let moves = heldMoves(d, shape: shape)
+	let moved = moves and d.same
+	let place = heldRootName(heldRootOf(shape))
+	let target = place.clone() if d.same else heldSpare.clone()
+	let call = heldCall(moves, on: target, result: quoted("s"))
+	let read = copiedIf(heldRead(shape), calm: calm)
+	return match shape 'shape'
+		behindText or
+		field or
+		element or
+		path gives [printedText("{braced(read)} {braced(call)}")]
+		adjacent gives [printedText("{braced(read)}{braced(call)}")]
+		afterPart gives [printedText("{braced(read)} {braced(read)} {braced(call)}")]
+		nested gives [printedText("{braced(quoted("{braced(read)}-"))} {braced(call)}")]
+		appended gives ["{place} = {quoted("{braced(read)} {braced(call)}")}", printed(place)]
+		compared gives [printed("{read} == {call}")]
+		comparedField gives [printed("{read} != {call}")]
+		argument gives ["{printCall}lookReturning({read}, result: {call}){printClose}"]
+		receiver gives heldReceiver(call, calm: calm, moved: moved)
+		exchanged gives heldExchanged(call, calm: calm, moved: moved)
+		subject gives heldSubjectLines(d, moves: moves, target: target, calm: calm)
+		loop gives labelled("{kwFor} plx {kwIn} {read}", label: "pf", body: ["{printCall}{heldCall(moves, on: copiedIf(target, calm: calm and moves), result: "plx.clone()")}{printClose}"])
+	end 'shape'
+end 'heldLines'
+
+// heldReceiver changes a Box's item with a value that the call makes from the Box. Calmed, the value is made first.
+function heldReceiver(call String, calm bool, moved bool) returns StringList
+	if not calm then return joined(["plb.replace({call})"], after: onlyIf(not moved, line: printed("plb.item")))
+	var lines = ["{kwLet} next = {call}"]
+	if moved then lines.push("plb = Box.make({made("again")})")
+	lines.push("plb.replace(next)")
+	lines.push(printed("plb.item"))
+	return lines
+end 'heldReceiver'
+
+// heldExchanged exchanges a String for a value that the call makes from it. Calmed, the value is made first.
+function heldExchanged(call String, calm bool, moved bool) returns StringList
+	if not calm then return ["{printCall}exchange(pls, value: {call}){printClose}"]
+	var lines = ["{kwLet} next = {call}"]
+	if moved then lines.push("pls = {made("again")}")
+	lines.push("{printCall}exchange(pls, value: next){printClose}")
+	return lines
+end 'heldExchanged'
+
+// heldSubjectLines matches an Option, whose arm calls with the payload: a copy of it, which the call is made before, or the
+// payload itself, read in a part after the call.
+function heldSubjectLines(d CaseDraw, moves bool, target String, calm bool) returns StringList
+	let arm = quoted("{braced(heldCall(moves, on: target, result: quoted("s")))}{braced("v")}") if d.readsAfter else heldCall(moves, on: target, result: "v.clone()")
+	return ["{kwLet} plm = {kwMatch} {copiedIf("plo", calm: calm)} 'pm'", "\tsome(v) {kwGives} {arm}", "\tnone {kwGives} {quoted("n")}", "{kwEnd} 'pm'", "{printCall}plm{printClose}"]
+end 'heldSubjectLines'
+
+// heldBroken is whether a held case breaks at run time. A read through a handle that the call freed or replaced does, and so
+// does a place that is read as itself where the call moved it; a place read as itself where the call replaced it does not, and
+// nor does a match arm that has read its payload before the call.
+function heldBroken(d CaseDraw, shape HeldShape, moves bool) returns bool
+	return match shape 'shape'
+		behindText or
+		adjacent or
+		afterPart or
+		nested or
+		field or
+		element or
+		path or
+		compared or
+		comparedField or
+		argument or
+		receiver or
+		loop gives d.same
+		appended or
+		exchanged gives d.same and moves
+		subject gives d.same and d.readsAfter
+	end 'shape'
+end 'heldBroken'
+
+// heldKinds are the interpreter's violations that show the break of a held case.
+function heldKinds(shape HeldShape) returns project.CountList
+	return match shape 'shape'
+		behindText or
+		adjacent or
+		afterPart or
+		nested or
+		field or
+		element or
+		path or
+		compared or
+		comparedField or
+		subject or
+		loop gives staleKinds()
+		argument or
+		receiver gives overlapKinds()
+		appended or
+		exchanged gives movedKinds()
+	end 'shape'
+end 'heldKinds'
+
+// heldCase reads a place and, in the same expression or statement, hands it to a call that moves or replaces it, which is E3186
+// where the place is the one the call is given, and the twin gives the call another. The move of a loop's collection is also a use
+// of it moved in an earlier iteration, which is all that is said of its site.
+function heldCase(d CaseDraw, calm bool) returns CaseText
+	let shape = heldShapeOf(d)
+	let moves = heldMoves(d, shape: shape)
+	var body = [heldRootLine(heldRootOf(shape))]
+	if not d.same then body.push("{kwVar} {heldSpare} = {made(heldSpare)}")
+	body.append(heldLines(d, shape: shape, calm: calm))
+	let call = "moves" if moves else "replaces"
+	let on = "the place" if d.same else "another place"
+	var payload = ""
+	if shape == HeldShape.subject then payload = writtenText(d.readsAfter, what: "read of the payload after the call")
+	var out = CaseText.make(body, facts: "{heldShapeText(shape)}, the call {call} {on}{payload}")
+	var code = diag.errExclusivity
+	if shape == HeldShape.loop and moves then code = diag.errUseAfterMove
+	out.judged(d.same, broken: heldBroken(d, shape: shape, moves: moves), code: code, shown: heldKinds(shape))
+	return out
+end 'heldCase'
+
+// caseText writes the case d, its helper function named helper, in its calmed form where calm.
+function caseText(d CaseDraw, helper String, calm bool) returns CaseText
+	return match d.door 'door'
+		viewNarrow gives viewNarrowCase(d, calm: calm)
+		viewOuterPlace gives viewOuterCase(calm)
+		viewInnerBlock gives viewInnerCase(d, calm: calm)
+		viewKept gives viewKeptCase(d, calm: calm)
+		viewInPlace gives viewInPlaceCase(calm)
+		lentTry gives lentTryCase(d, calm: calm)
+		lentTryReturned gives lentTryReturnedCase(d, name: helper, calm: calm)
+		lentTrySlice gives lentTrySliceCase(d, calm: calm)
+		lentTryMovedOut gives lentTryMovedOutCase(calm)
+		lentTryLoop gives lentTryLoopCase(d, calm: calm)
+		holderBound gives holderBoundCase(d, calm: calm)
+		holderReturned gives holderReturnedCase(d, name: helper, calm: calm)
+		holderInField gives holderInFieldCase(d, calm: calm)
+		holderCaptured gives holderCapturedCase(d, name: helper, calm: calm)
+		holderInInterface or
+		holderTypeArgument or
+		holderIfTry or
+		holderInUnion gives heldOnwardCase(d.door, calm: calm)
+		holderAsync gives holderAsyncCase(d, calm: calm)
+		moveThenRead gives moveThenReadCase(d, calm: calm)
+		exclusiveFields gives exclusiveFieldsCase(d, calm: calm)
+		exclusiveElements gives exclusiveElementsCase(d, calm: calm)
+		scalarBesideMutates gives scalarBesideMutatesCase(d, calm: calm)
+		destructs gives destructsCase(d, calm: calm)
+		borrowReturned gives borrowReturnedCase(d, name: helper, calm: calm)
+		heldPart or
+		heldOperand or
+		heldArgument or
+		heldTarget or
+		heldSubject or
+		heldLoop gives heldCase(d, calm: calm)
+	end 'door'
+end 'caseText'
+
+// OwnershipCase is a case of a program and its truth, which a judge reads as a unit of truth.
+export type OwnershipCase implements TruthUnit
+	var number as Count
+	var door as OwnershipDoor
+	var condition as OwnershipCondition
+	var facts as String
+	var ruled as bool
+	var broken as bool
+	var codes as StringList
+	var kinds as project.CountList
+	// first and last are the lines of the case's helpers and its function, counted from 1.
+	var first as Count
+	var last as Count
+	var calming as bool
+
+	static function make(number Count, d CaseDraw, written CaseText, first Count, last Count, calming bool) returns OwnershipCase
+		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming}
+	end 'make'
+
+	export function unitNumber() returns Count
+		return number
+	end 'unitNumber'
+
+	export function firstLine() returns Count
+		return first
+	end 'firstLine'
+
+	function lastLine() returns Count
+		return last
+	end 'lastLine'
+
+	// breaks is the case's truth: whether its run breaks the rule, a borrow read after its lender changed, was freed or moved,
+	// a local used after its move, or two names of one place given to a call that changes one.
+	export function breaks() returns bool
+		return broken
+	end 'breaks'
+
+	// seen is whether the check claims to see the case as it runs, so that a refusal of it that does not break is a false
+	// one: a case the stated rule refuses that does not break is the check's stated conservatism, and any other is seen.
+	export function seen() returns bool
+		return not ruled or broken
+	end 'seen'
+
+	// expects is whether code is the one a refusal of the case carries, as its rule gives it where the rule refuses it.
+	export function expects(code String) returns bool
+		return codes.contains(code)
+	end 'expects'
+
+	// refused is whether the rule as SUBSET.md states it refuses the case.
+	export function refused() returns bool
+		return ruled
+	end 'refused'
+
+	// expectedKinds are the interpreter's violations (ir's numbering) of which one shows the break of a case that breaks.
+	export function expectedKinds() returns project.CountList
+		return kinds.clone()
+	end 'expectedKinds'
+
+	// calmed is whether the program writes the case with the fix its codes name, which the checker must accept and which
+	// breaks nothing.
+	export function calmed() returns bool
+		return calming
+	end 'calmed'
+
+	function doorOf() returns OwnershipDoor
+		return door
+	end 'doorOf'
+
+	function conditionOf() returns OwnershipCondition
+		return condition
+	end 'conditionOf'
+
+	// text names the case for a report: its number and lines, its door and what was drawn for it, its condition and the
+	// sentence of the rule that decides its verdict.
+	export function text() returns String
+		var text = "case {number} at lines {first} to {last}: {ownershipDoorName(door)}"
+		if facts != "" then text = "{text}, {facts}"
+		if takesCondition(door) then text = "{text}, {conditionText(condition)}"
+		return "{text}; the rule: {ownershipDoorRule(door)}"
+	end 'text'
+end 'OwnershipCase'
+
+export typealias OwnershipCases = Array with OwnershipCase
+
+// OwnershipProgram is the program of a seed and its cases, each with its truth.
+export type OwnershipProgram
+	export var source as String
+	export var cases as OwnershipCases
+
+	static function make(consumes source String, consumes cases OwnershipCases) returns OwnershipProgram
+		return OwnershipProgram{source: source, cases: cases}
+	end 'make'
+end 'OwnershipProgram'
+
+// caseFunction is the name of case number's function, and caseHelper of the function a case declares for it.
+function caseFunction(number Count) returns String
+	return "own{number}"
+end 'caseFunction'
+
+function caseHelper(number Count) returns String
+	return "own{number}Of"
+end 'caseHelper'
+
+type OwnershipGen
+	var rng as Rand
+	var enabled as OwnershipDoors
+	var draws as CaseDraws
+	var lines as StringList
+	var cases as OwnershipCases
+	// calmed are the cases written with the fix their codes name, by number.
+	var calmed as project.CountList
+	// firstLine is the line of the source the generator's first line is.
+	var firstLine as Count
+
+	static function new(seed Count, consumes calmed project.CountList, firstLine Count) returns OwnershipGen
+		return OwnershipGen{rng: Rand.new(seed), enabled: OwnershipDoors.create(0), draws: CaseDraws.create(0), lines: StringList.create(0), cases: OwnershipCases.create(0), calmed: calmed, firstLine: firstLine}
+	end 'new'
+
+	// draw chooses the seed's doors and its cases.
+	function draw(mutates self)
+		let doors = everyOwnershipDoor()
+		for at in rng.swarm(doors.count()) 'enabled'
+			enabled.push(try doors.get(at) otherwise panic("fuzz: a shuffle past its list"))
+		end 'enabled'
+		let count = rng.atLeast(ownershipMinCases, extra: ownershipExtraCases)
+		for _ in 0 upto count 'cases'
+			let door = try enabled.get(rng.pick(enabled.count())) otherwise panic("fuzz: a draw past the enabled doors")
+			draws.push(CaseDraw.draw(rng, door: door))
+		end 'cases'
+	end 'draw'
+
+	// line is the line of the source the next line written is.
+	function line() returns Count
+		return try firstLine + lines.count() otherwise panic("fuzz: a line past memory")
+	end 'line'
+
+	// writeCase writes the case numbered number, its helpers and then its function, and keeps its truth and its lines.
+	function writeCase(mutates self, number Count, d CaseDraw)
+		let calm = calmed.contains(number)
+		let written = caseText(d, helper: caseHelper(number), calm: calm)
+		let first = self.line()
+		for helper in written.helpers 'helpers'
+			lines.append(helper.clone())
+			lines.push("")
+		end 'helpers'
+		let name = caseFunction(number)
+		lines.append(block("{kwFunction} {name}(pick Tag)", label: name, body: written.body))
+		let last = try self.line() - 1 otherwise panic("fuzz: a case of no lines")
+		lines.push("")
+		cases.push(OwnershipCase.make(number, d: d, written: written, first: first, last: last, calming: calm))
+	end 'writeCase'
+
+	// write writes each case, then a main that calls each once, its pick its number.
+	function write(mutates self)
+		var calls = StringList.create(0)
+		for (i, d) in draws.clone().enumerated() 'cases'
+			let number = table.successor(i as Count)
+			self.writeCase(number, d: d)
+			calls.push("{caseFunction(number)}({number})")
+		end 'cases'
+		calls.push("{kwReturn} 0")
+		lines.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: calls))
+	end 'write'
+end 'OwnershipGen'
+
+// generateOwnership writes the program of a seed with its cases, those numbered in calmed with the fix their codes name.
+export function generateOwnership(seed Count, library String, calmed project.CountList) returns OwnershipProgram
+	// A program of an empty body ends in one line break more than the lines before the body.
+	let firstLine = lineBreaks(programText(library, body: ""))
+	var g = OwnershipGen.new(seed, calmed: calmed.clone(), firstLine: firstLine)
+	g.draw()
+	g.write()
+	return OwnershipProgram.make(programText(library, body: g.lines.joined(separator: "\n")), cases: g.cases.clone())
+end 'generateOwnership'

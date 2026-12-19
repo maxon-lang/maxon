@@ -1,0 +1,192 @@
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias Texts = Array with String
+
+// digestModulus keeps a digest below it, so that the next step of a digest stays a Tag.
+let digestModulus = 997 as Tag
+
+// neverBelow is above every case's pick, so a branch on it is never taken, which the checker cannot see.
+let neverBelow = 100000 as Tag
+
+// digestText is a digest of every byte of a String, so a read of bytes that changed or were freed shows in the output.
+function digestText(s String) returns Tag
+	var d = 0 as Tag
+	for i in 0 upto s.byteLength() 'bytes'
+		d = (d * 31 + (s.byteAt(i) as Tag)) mod digestModulus
+	end 'bytes'
+	return d
+end 'digestText'
+
+function digestTags(v ArrayView with Tag) returns Tag
+	var d = 0 as Tag
+	for x in v 'each'
+		d = (d * 31 + x) mod digestModulus
+	end 'each'
+	return d
+end 'digestTags'
+
+typealias Reader = function() returns Tag
+
+// swallowTags is digestTags of a view it takes, so a closure that calls it captures the view by taking it.
+function swallowTags(consumes v ArrayView with Tag) returns Tag
+	return digestTags(v)
+end 'swallowTags'
+
+// digestWalk walks an iterator from where it stands to its last cluster, and is a digest of every cluster it reads.
+function digestWalk(mutates it StringIterator) returns Tag
+	var d = 0 as Tag
+	while true 'walk'
+		d = (d + digestText(it.current())) mod digestModulus
+		try it.advance() otherwise break 'walk'
+	end 'walk'
+	return d
+end 'digestWalk'
+
+function tagsOf(pick Tag) returns Tags
+	return [pick, pick / 2, pick / 3, pick / 5]
+end 'tagsOf'
+
+// textOf is a String made at run time, long enough to be on the heap.
+function textOf(pick Tag, what String) returns String
+	return "{pick}-{what} long enough to be on the heap"
+end 'textOf'
+
+// Shelf lends one of its two Strings, or fails for any other index.
+type Shelf
+	var first as String
+	var second as String
+
+	static function make(pick Tag) returns Shelf
+		return Shelf{first: textOf(pick, what: "first"), second: textOf(pick, what: "second")}
+	end 'make'
+
+	function name(which Tag) returns borrowed String throws ArrayError
+		if which == 0 then return first
+		if which == 1 then return second
+		throw ArrayError.emptySlot
+	end 'name'
+
+	function rename(mutates self, consumes to String)
+		first = to
+	end 'rename'
+end 'Shelf'
+
+type Window
+	var view as ArrayView with Tag
+
+	static function make(view ArrayView with Tag) returns Window
+		return Window{view: view}
+	end 'make'
+end 'Window'
+
+interface Shown
+	function shown() returns Tag
+end 'Shown'
+
+type Seen implements Shown
+	var view as ArrayView with Tag
+
+	static function make(view ArrayView with Tag) returns Seen
+		return Seen{view: view}
+	end 'make'
+
+	function shown() returns Tag
+		return digestTags(view)
+	end 'shown'
+end 'Seen'
+
+// weigh stands a value for a type parameter and reads none of it.
+function weigh(x T) uses T returns Tag
+	return 1
+end 'weigh'
+
+type Txn
+	var note as String
+
+	static function make(pick Tag) returns Txn
+		return Txn{note: textOf(pick, what: "txn")}
+	end 'make'
+
+	function commit(destructs self) returns Tag
+		return digestText(note)
+	end 'commit'
+end 'Txn'
+
+type Pair
+	var left as String
+	var right as String
+
+	static function make(pick Tag) returns Pair
+		return Pair{left: textOf(pick, what: "left"), right: textOf(pick, what: "right")}
+	end 'make'
+end 'Pair'
+
+// Row lends a cell to be changed.
+type Row
+	var cells as Texts
+
+	static function make(pick Tag) returns Row
+		return Row{cells: [textOf(pick, what: "zero"), textOf(pick, what: "one")]}
+	end 'make'
+
+	function cell(mutates self, at Tag) returns borrowed String
+		return try cells.get(at as ElementIndex) otherwise panic("no cell")
+	end 'cell'
+end 'Row'
+
+type Counter
+	var v as Tag
+
+	static function make(pick Tag) returns Counter
+		return Counter{v: pick}
+	end 'make'
+
+	function assign(mutates self, n Tag)
+		v = n
+	end 'assign'
+end 'Counter'
+
+function grow(mutates s String)
+	s = "{s}!"
+end 'grow'
+
+function swallow(consumes s String) returns Tag
+	return digestText(s)
+end 'swallow'
+
+function join(mutates into String, from String)
+	into = "{into}{from}"
+end 'join'
+
+function raise(mutates n Tag, by Tag)
+	n = (n + by) mod digestModulus
+end 'raise'
+
+type Box uses T where T implements Droppable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function replace(mutates self, consumes next T)
+		item = next
+	end 'replace'
+end 'Box'
+
+function lookReturning(x T, consumes result R) uses T, R returns R
+	return result
+end 'lookReturning'
+
+function rebuildReturning(mutates x T, consumes result R) uses T, R returns R where T implements Copyable and Droppable
+	let again = x.clone()
+	x = again
+	return result
+end 'rebuildReturning'
+
+function swallowReturning(consumes x T, consumes result R) uses T, R returns R where T implements Droppable
+	let kept = x
+	return result
+end 'swallowReturning'

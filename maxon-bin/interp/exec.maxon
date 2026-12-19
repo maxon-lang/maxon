@@ -142,10 +142,8 @@ end 'execFieldAddr'
 function addressIsValid(vm Vm, c Count, version ir.Word) returns bool
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 'held'
-		if vm.h.oFreedFlagAt(holder) then return false
-		if vm.h.oVersionAt(holder) != (try version as Count otherwise panic("interp: a version below 0")) 'stale'
-			return false
-		end 'stale'
+		let taken = try version as Count otherwise panic("interp: a version below 0")
+		if holderFaultOf(vm, holder: holder, version: taken) != HolderFault.sound then return false
 	end 'held'
 	return slotHolds(vm, c: c, version: version)
 end 'addressIsValid'
@@ -161,15 +159,8 @@ end 'slotHolds'
 function requireValid(mutates vm Vm, c Count, version ir.Word, what String) throws Halt
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 'held'
-		try requireLive(vm, o: holder, what: what)
-		if (try version as Count otherwise panic("interp: a version below 0")) < vm.h.oBornAt(holder) 'freed'
-			let message = "{what} uses an address into a value that was freed, whose place {objectText(vm, o: holder)} holds now"
-			throw violation(vm, kind: useAfterFree, message: message)
-		end 'freed'
-		if vm.h.oVersionAt(holder) != (try version as Count otherwise panic("interp: a version below 0")) 'stale'
-			let message = "{what} uses an address into {objectText(vm, o: holder)} that was taken before the structure changed"
-			throw violation(vm, kind: staleBorrow, message: message)
-		end 'stale'
+		let taken = try version as Count otherwise panic("interp: a version below 0")
+		try requireHolder(vm, holder: holder, version: taken, borrow: "an address into", what: what)
 	end 'held'
 	if not slotHolds(vm, c: c, version: version) 'returned'
 		let message = "{what} uses the address of a slot of {vm.prog.symbolAt(slotFunction(vm, c: c))}, which has returned"

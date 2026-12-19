@@ -426,7 +426,9 @@ function main() returns ExitCode
 	end 'untilExit'
 	child.release()
 	pump.stop()
-	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
+	_ = try Process.endDescendants() otherwise (unended) 'unended1'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended1'
 	print("child exited, streams closed before the release: {streamsClosed}\n")
 	return 0
 end 'main'

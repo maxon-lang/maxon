@@ -47,17 +47,19 @@ function giveAddress(mutates vm Vm, x ir.Instr, c Count)
 	vm.setAddress(result(x), c: c, version: version)
 end 'giveAddress'
 
-// textIndex is where the contents of a string that must exist and be live are.
+// textIndex is where the contents of a string that must exist and be live are, and so the door of every read of a String: a
+// view of another String's bytes is held to that String there (collection), whichever entry reads it.
 function textIndex(mutates vm Vm, o Count, what String) returns Count throws Halt
-	let live = try live(vm, o: o, what: what)
-	if vm.h.oKindAt(live) != kindString then panic("interp: {what} reads {objectText(vm, o: live)} as a string")
-	return vm.h.oDataAt(live)
+	let text = try collection(vm, o: o, kind: kindString, what: what)
+	return vm.h.oDataAt(text)
 end 'textIndex'
 
-// collection is an object of a kind that an entry works on.
+// collection is an object of a kind that an entry works on. A String that views another's bytes must find them as they were
+// (requireLender).
 function collection(mutates vm Vm, o Count, kind Count, what String) returns Count throws Halt
 	let live = try live(vm, o: o, what: what)
 	if vm.h.oKindAt(live) != kind then panic("interp: {what} expects a {ir.boxKindName(kind)}, found {objectText(vm, o: live)}")
+	if kind == kindString then try requireLender(vm, view: live, what: what)
 	return live
 end 'collection'
 
@@ -210,7 +212,8 @@ end 'entryDecimalLength'
 // read the old text, and its release drops the old one, which the append moved out of its place.
 
 // appendText adds text to the String object o and gives it back as the entry's value: a literal, which owns no buffer and is
-// every copy of itself, is left as it is and the text given in a new object, as the native append copies its bytes.
+// every copy of itself, is left as it is and the text given in a new object, as the native append copies its bytes. The
+// native append changes an owned String in place, where it may move its bytes, so that ends every view of it (restructure).
 function appendText(mutates vm Vm, x ir.Instr, o Count, text String) throws Halt
 	let at = try textIndex(vm, o: o, what: "an interpolation")
 	let joined = "{vm.h.textAt(at)}{text}"
@@ -218,6 +221,7 @@ function appendText(mutates vm Vm, x ir.Instr, o Count, text String) throws Halt
 		giveText(vm, x: x, text: joined)
 		return
 	end 'literal'
+	try restructure(vm, o: o)
 	try vm.h.texts.set(at, value: joined) otherwise panic("Heap.texts: an index past the end")
 	giveRef(vm, x: x, o: o)
 end 'appendText'
@@ -286,13 +290,14 @@ function entryStrByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'entryStrByteAt'
 
 // entryStrView gives a view of a String's bytes, whose bounds the lowering checked, as a String that no one owns and that
-// is never freed, as a literal is: the interpreter has no bytes of one String that another can point into.
+// is never freed, as a literal is: the interpreter has no bytes of one String that another can point into, so the view holds
+// a copy and the String it lends from (newStringView), which each read of the view finds unchanged.
 function entryStrView(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a string view")
+	let source = argRef(vm, f: f, x: x, i: 0)
+	let at = try textIndex(vm, o: source, what: "a string view")
 	let start = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
 	let stop = try start + ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2)) otherwise panic("interp: a view past memory")
-	let made = newString(vm, text: vm.h.textAt(at).sliceBytes(start, endPos: stop).clone())
-	try vm.h.oImmortal.set(made, value: true) otherwise panic("Heap.oImmortal: an index past the end")
+	let made = newStringView(vm, source: source, text: vm.h.textAt(at).sliceBytes(start, endPos: stop).clone())
 	giveRef(vm, x: x, o: made)
 end 'entryStrView'
 
@@ -1008,7 +1013,8 @@ function spanBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, what
 end 'spanBytes'
 
 // copyObject is a deep copy of an object: a new object for each one inside it, in the same order. A string literal is never
-// freed, so it is shared.
+// freed, so it is shared; a view of another String's bytes is copied as the native copy copies them, after its lender is
+// found unchanged.
 function copyObject(mutates vm Vm, o Count) returns Count throws Halt
 	try requireLive(vm, o: o, what: "copied")
 	if vm.h.oTrapsCopyAt(o) then throw trapInstruction(vm)
@@ -1022,7 +1028,8 @@ function copyObject(mutates vm Vm, o Count) returns Count throws Halt
 	end 'shared'
 	if kind == kindNone then return o
 	if kind == kindString 'string'
-		if vm.h.oImmortalAt(o) then return o
+		if vm.h.oImmortalAt(o) and vm.h.oLenderAt(o) == 0 then return o
+		try requireLender(vm, view: o, what: "copied")
 		return newString(vm, text: vm.h.textAt(data).clone())
 	end 'string'
 	if kind == kindBytes then return newBytes(vm, buf: vm.h.bufferAt(data).clone())

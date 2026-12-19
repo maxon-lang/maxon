@@ -356,7 +356,9 @@ function main() returns ExitCode
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
+	_ = try Process.endDescendants() otherwise (unended) 'unended1'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended1'
 	return code as ExitCode
 end 'main'
 
@@ -415,7 +417,9 @@ function main() returns ExitCode
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
+	_ = try Process.endDescendants() otherwise (unended) 'unended2'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended2'
 	return code as ExitCode
 end 'main'
 
@@ -484,7 +488,9 @@ function main() returns ExitCode
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
+	_ = try Process.endDescendants() otherwise (unended) 'unended3'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended3'
 	return code as ExitCode
 end 'main'
 
@@ -548,7 +554,9 @@ function main() returns ExitCode
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
+	_ = try Process.endDescendants() otherwise (unended) 'unended4'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended4'
 	return code as ExitCode
 end 'main'
 

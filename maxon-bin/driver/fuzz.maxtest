@@ -32,18 +32,17 @@ let waitsSampleCount = 6 as Count
 
 // checkoutLibrary is the checkout's library of the options' generator.
 function checkoutLibrary(options FuzzOptions) returns String
-	let found = libraryText(options.base.home, name: libraryFileOf(options))
-	if not found.isSome() then panic("fuzz: no {libraryFileOf(options)} in the checkout")
+	let found = libraryText(options.base.home, name: options.lane.libraryFile())
+	if not found.isSome() then panic("fuzz: no {options.lane.libraryFile()} in the checkout")
 	return found.unwrap()
 end 'checkoutLibrary'
 
-// requireSampleChecks checks the programs of the seeds as a run of the generator of proofs and concurrent judges them, without
-// running them, and panics at the first refusal the run fails for.
-function requireSampleChecks(proofs bool, concurrent bool, generator String, seeds project.CountList)
+// requireSampleChecks checks the programs of the seeds as a run of the lane's generator judges them, without running them,
+// and panics at the first refusal the run fails for.
+function requireSampleChecks(lane FuzzLane, generator String, seeds project.CountList)
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(checkoutHome()))
-	options.proofs = proofs
-	options.concurrent = concurrent
+	options.lane = lane
 	let library = checkoutLibrary(options)
 	let libraries = prepareFixLibraries(knownTargetFlags(), programs: seeds.count(), given: options.base)
 	for seed in seeds 'seeds'
@@ -55,7 +54,7 @@ function requireSampleChecks(proofs bool, concurrent bool, generator String, see
 end 'requireSampleChecks'
 
 function requireMainSampleChecks(seeds project.CountList)
-	requireSampleChecks(false, concurrent: false, generator: "main generator", seeds: seeds)
+	requireSampleChecks(FuzzLane.standard, generator: "main generator", seeds: seeds)
 end 'requireMainSampleChecks'
 
 // seedsFrom are the seeds from first, count of them.
@@ -117,7 +116,7 @@ test 'the services lane runs the admit of every policy it asks and the shed of e
 	if not program.isSome() then panic("fuzz: no {servicesProgramFileName} in the checkout")
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(home.clone()))
-	options.services = true
+	options.lane = FuzzLane.services
 	options.count = servicesSampleGraphs
 	options.schedules = laneScheduleSeeds
 	if servicesLane(options, program: program.unwrap()) != 0 then panic("fuzz: the services lane fails over {servicesSampleGraphs} graphs")
@@ -141,11 +140,11 @@ test 'main generator programs with scopes and names are refused only by rules it
 end 'main generator programs with scopes and names are refused only by rules it aims at'
 
 test 'a sample of the proof generator programs passes the checker after the fix'
-	requireSampleChecks(true, concurrent: false, generator: "proof generator", seeds: seedsFrom(proofSampleFirst, count: proofSampleCount))
+	requireSampleChecks(FuzzLane.proofs, generator: "proof generator", seeds: seedsFrom(proofSampleFirst, count: proofSampleCount))
 end 'a sample of the proof generator programs passes the checker after the fix'
 
 test 'a sample of the concurrency generator programs passes the checker'
-	requireSampleChecks(false, concurrent: true, generator: "concurrency generator", seeds: seedsFrom(concurrentSampleFirst, count: concurrentSampleCount))
+	requireSampleChecks(FuzzLane.concurrent, generator: "concurrency generator", seeds: seedsFrom(concurrentSampleFirst, count: concurrentSampleCount))
 end 'a sample of the concurrency generator programs passes the checker'
 
 // waitsChain is a chain of the waits generator through doors to leaf, numbered number, whose held body is declared at rootLine.
@@ -168,13 +167,13 @@ end 'waitsRefusedAt'
 
 // waitsVerdictRefused is the chains the verdict on checked says the checker refused, which must be a verdict on the chains.
 function waitsVerdictRefused(checked GeneratedRun, chains fuzz.WaitsChains) returns project.CountList
-	return match consumes chainRefusals(checked, chains: chains) 'refusals'
+	return match consumes unitRefusals(checked, units: chains) 'refusals'
 		refused(numbers) gives numbers
 		unexplained(why) gives panic("fuzz: the refusals of chains are judged the generator's: {why}")
 	end 'refusals'
 end 'waitsVerdictRefused'
 
-function unexplainedRefusals(refusals ChainRefusals) returns bool
+function unexplainedRefusals(refusals UnitRefusals) returns bool
 	return match refusals 'refusals'
 		refused gives false
 		unexplained gives true
@@ -195,16 +194,17 @@ test 'the waits lane fails a chain that waits and is accepted, with what the hel
 	let refused = waitsVerdictRefused(GeneratedRun.new(), chains: chains)
 	if refused.count() != 0 then panic("fuzz: an accepted program's chains are judged refused")
 	let holes = holesOf(chains, refused: refused)
-	if holes.count() != 1 or holes.get(0).number != 1 then panic("fuzz: the hole is not the chain that waits")
+	if holes.count() != 1 or holes.get(0) != 1 then panic("fuzz: the hole is not the chain that waits")
 	var fired = interp.OracleFailures.create(0)
 	fired.push(interp.OracleFailure.make(interp.Oracle.heldWait, found: "S1 is held while it waits"))
-	waitsFaultSays("a hole the oracle names", fault: heldWaitFault(holes, fired: fired), fragment: "S1 is held while it waits")
-	waitsFaultSays("a hole's doors", fault: heldWaitFault(holes, fired: fired), fragment: "then a destructor")
-	waitsFaultSays("a hole the oracle misses", fault: heldWaitFault(holes, fired: interp.OracleFailures.create(0)), fragment: "named 0 of their 1 holds")
+	waitsFaultSays("a hole the oracle names", fault: heldWaitFault(chains, holes: holes, fired: fired), fragment: "S1 is held while it waits")
+	waitsFaultSays("a hole's doors", fault: heldWaitFault(chains, holes: holes, fired: fired), fragment: "then a destructor")
+	waitsFaultSays("a hole the oracle misses", fault: heldWaitFault(chains, holes: holes, fired: interp.OracleFailures.create(0)), fragment: "named 0 of their 1 holds")
 	let second = waitsChain(3, doors: [fuzz.WaitsDoor.awaitAny], leaf: fuzz.WaitsLeaf.reply, rootLine: 48)
-	waitsFaultSays("one of two holes the oracle misses", fault: heldWaitFault([hole.clone(), second.clone()], fired: fired), fragment: "named 1 of their 2 holds")
-	waitsFaultSays("a firing with no hole", fault: heldWaitFault(fuzz.WaitsChains.create(0), fired: fired), fragment: "no accepted chain waits")
-	if heldWaitFault(fuzz.WaitsChains.create(0), fired: interp.OracleFailures.create(0)).isSome() then panic("fuzz: a quiet run with no hole fails")
+	let both = [hole.clone(), second.clone()]
+	waitsFaultSays("one of two holes the oracle misses", fault: heldWaitFault(both, holes: holesOf(both, refused: project.CountList.create(0)), fired: fired), fragment: "named 1 of their 2 holds")
+	waitsFaultSays("a firing with no hole", fault: heldWaitFault(chains, holes: project.CountList.create(0), fired: fired), fragment: "no accepted chain waits")
+	if heldWaitFault(chains, holes: project.CountList.create(0), fired: interp.OracleFailures.create(0)).isSome() then panic("fuzz: a quiet run with no hole fails")
 end 'the waits lane fails a chain that waits and is accepted, with what the held wait oracle found'
 
 test 'the waits lane counts a refusal through a door the check does not see through, and fails one through doors it sees'
@@ -214,45 +214,45 @@ test 'the waits lane counts a refusal through a door the check does not see thro
 	var tally = FuzzTally.new()
 	let chains = [conservative.clone(), waits.clone()]
 	let refused = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [44 as Count, 40 as Count]), chains: chains)
-	if waitsRefusalFault(chains, refused: refused, tally: tally).isSome() then panic("fuzz: a conservative refusal and a right one fail the run")
-	if tally.waitsConservative != 1 or tally.waitsRefused != 1 then panic("fuzz: the tally counts {tally.waitsConservative} conservative and {tally.waitsRefused} right refusals")
+	if unitRefusalFault(chains, refused: refused, tally: tally.judged).isSome() then panic("fuzz: a conservative refusal and a right one fail the run")
+	if tally.judged.conservative != 1 or tally.judged.refused != 1 then panic("fuzz: the tally counts {tally.judged.conservative} conservative and {tally.judged.refused} right refusals")
 	let all = [conservative.clone(), waits.clone(), seen.clone()]
 	let every = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [40 as Count, 44 as Count, 48 as Count]), chains: all)
-	waitsFaultSays("a false refusal", fault: waitsRefusalFault(all, refused: every, tally: tally), fragment: "an == whose equals calls on")
+	waitsFaultSays("a false refusal", fault: unitRefusalFault(all, refused: every, tally: tally.judged), fragment: "an == whose equals calls on")
 end 'the waits lane counts a refusal through a door the check does not see through, and fails one through doors it sees'
 
 test 'the waits lane ends a chain at a door that ignores the function it is given, and counts a refusal of one that calls it'
 	let ended = waitsChain(1, doors: [fuzz.WaitsDoor.boundIgnored, fuzz.WaitsDoor.interfaceCall], leaf: fuzz.WaitsLeaf.reply, rootLine: 40)
 	let called = waitsChain(2, doors: [fuzz.WaitsDoor.boundValue], leaf: fuzz.WaitsLeaf.pure, rootLine: 44)
-	if ended.waits() then panic("fuzz: a chain ended by a door that ignores its function waits")
+	if ended.breaks() then panic("fuzz: a chain ended by a door that ignores its function waits")
 	if not ended.seen() then panic("fuzz: a door past the end of a chain is one the check is held to")
 	if called.seen() then panic("fuzz: the check is claimed to see a method's call of a function value of no named origin")
 	let accepted = [ended.clone()]
 	if holesOf(accepted, refused: waitsVerdictRefused(GeneratedRun.new(), chains: accepted)).count() != 0 then panic("fuzz: an accepted chain that ends before its leaf is a hole")
 	var tally = FuzzTally.new()
 	let falsely = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [40 as Count]), chains: accepted)
-	waitsFaultSays("a false refusal of a chain that ends", fault: waitsRefusalFault(accepted, refused: falsely, tally: tally), fragment: "that ignores it")
+	waitsFaultSays("a false refusal of a chain that ends", fault: unitRefusalFault(accepted, refused: falsely, tally: tally.judged), fragment: "that ignores it")
 	let calling = [called.clone()]
 	let conservatively = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [44 as Count]), chains: calling)
-	if waitsRefusalFault(calling, refused: conservatively, tally: tally).isSome() then panic("fuzz: a refusal through a method's call of a function value fails the run")
-	if tally.waitsConservative != 1 then panic("fuzz: the tally counts {tally.waitsConservative} conservative refusals")
+	if unitRefusalFault(calling, refused: conservatively, tally: tally.judged).isSome() then panic("fuzz: a refusal through a method's call of a function value fails the run")
+	if tally.judged.conservative != 1 then panic("fuzz: the tally counts {tally.judged.conservative} conservative refusals")
 end 'the waits lane ends a chain at a door that ignores the function it is given, and counts a refusal of one that calls it'
 
 test 'the waits lane judges a refusal that names no chain a fault of the generator'
 	let chains = [waitsChain(1, doors: [fuzz.WaitsDoor.directCall], leaf: fuzz.WaitsLeaf.reply, rootLine: 40)]
-	let elsewhere = chainRefusals(waitsRefusedAt(diag.errHolderMayWait, lines: [41 as Count]), chains: chains)
+	let elsewhere = unitRefusals(waitsRefusedAt(diag.errHolderMayWait, lines: [41 as Count]), units: chains)
 	if not unexplainedRefusals(elsewhere) then panic("fuzz: E3221 at a line of no held body is judged a chain's")
-	let other = chainRefusals(waitsRefusedAt(diag.errUseAfterMove, lines: [40 as Count]), chains: chains)
+	let other = unitRefusals(waitsRefusedAt(diag.errUseAfterMove, lines: [40 as Count]), units: chains)
 	if not unexplainedRefusals(other) then panic("fuzz: another code at a held body's line is judged a chain's refusal")
 	var unparsed = waitsRefusedAt(diag.errUnexpectedToken, lines: [3 as Count])
 	unparsed.syntaxFail = true
-	if not unexplainedRefusals(chainRefusals(unparsed, chains: chains)) then panic("fuzz: a program that does not parse is judged by its chains")
+	if not unexplainedRefusals(unitRefusals(unparsed, units: chains)) then panic("fuzz: a program that does not parse is judged by its chains")
 end 'the waits lane judges a refusal that names no chain a fault of the generator'
 
 test 'a sample of the waits generator programs is refused only at the held bodies of its chains and accepted with those calmed'
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(checkoutHome()))
-	options.waits = true
+	options.lane = FuzzLane.waits
 	let library = checkoutLibrary(options)
 	for seed in seedsFrom(waitsSampleFirst, count: waitsSampleCount) 'seeds'
 		let program = fuzz.generateWaits(seed, library: library, calmed: project.CountList.create(0))
@@ -264,3 +264,229 @@ test 'a sample of the waits generator programs is refused only at the held bodie
 	end 'seeds'
 	process.ended()
 end 'a sample of the waits generator programs is refused only at the held bodies of its chains and accepted with those calmed'
+
+let ownershipSampleSeeds = 6 as Count
+
+// interpreterPins are the pins of a run of the interpreter that names no tier: the test runner names the host's, which the interpreter does not have.
+function interpreterPins() returns HashPins
+	return HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierSoftwareName)
+end 'interpreterPins'
+
+// ownershipSeedOf is the first seed whose program has a case that breaks the rule, or with breaking false one that the stated
+// rule does not refuse.
+function ownershipSeedOf(library String, breaking bool) returns Count
+	for seed in 1 upto 400 'seeds'
+		for unit in fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0)).cases 'cases'
+			if (breaking and unit.breaks()) or (not breaking and not unit.refused()) then return seed
+		end 'cases'
+	end 'seeds'
+	panic("fuzz: no seed of the ownership generator has the case wanted")
+end 'ownershipSeedOf'
+
+// ownershipCaseOf is the first case of the program of the seed that breaks the rule, or with breaking false that the stated rule
+// does not refuse.
+function ownershipCaseOf(program fuzz.OwnershipProgram, breaking bool) returns fuzz.OwnershipCase
+	for unit in program.cases 'cases'
+		if (breaking and unit.breaks()) or (not breaking and not unit.refused()) then return unit.clone()
+	end 'cases'
+	panic("fuzz: the program has no case wanted")
+end 'ownershipCaseOf'
+
+// ownershipLibrary is the checkout's library of the ownership lane.
+function ownershipLibrary() returns String
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.ownership
+	let library = checkoutLibrary(options)
+	process.ended()
+	return library
+end 'ownershipLibrary'
+
+// ownershipRefusedAt is the check of a program refused with code at line.
+function ownershipRefusedAt(code String, line Count) returns GeneratedRun
+	return waitsRefusedAt(code, lines: [line])
+end 'ownershipRefusedAt'
+
+// violationOfKind is an outcome that reported one violation, of the kind.
+function violationOfKind(kind Count) returns GeneratedRun
+	var outcome = GeneratedRun.new()
+	outcome.violations.push(interp.ViolationReport.make(kind, text: "a violation of kind {kind}"))
+	return outcome
+end 'violationOfKind'
+
+test 'the ownership lane fails a case that breaks the rule and is accepted, unless the interpreter confirms it'
+	let library = ownershipLibrary()
+	let seed = ownershipSeedOf(library, breaking: true)
+	let program = fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0))
+	let hole = ownershipCaseOf(program, breaking: true)
+	let accepted = unitRefusals(GeneratedRun.new(), units: program.cases)
+	let refused = match consumes accepted 'refusals'
+		refused(numbers) gives numbers
+		unexplained(why) gives panic("fuzz: an accepted program's cases are judged the generator's: {why}")
+	end 'refusals'
+	if not holesOf(program.cases, refused: refused).contains(hole.unitNumber()) then panic("fuzz: an accepted case that breaks the rule is no hole")
+	let kinds = hole.expectedKinds()
+	let shown = kinds.get(0)
+	waitsFaultSays("a hole the interpreter shows", fault: Option.some(holeVerdictOf(violationOfKind(shown), hole: hole, seed: seed)), fragment: "the interpreter confirms it")
+	waitsFaultSays("a hole it does not show", fault: Option.some(holeVerdictOf(GeneratedRun.new(), hole: hole, seed: seed)), fragment: "hole the interpreter does not confirm (seed {seed})")
+	var other = 0 as Count
+	while kinds.contains(other) 'free'
+		other = other + 1
+	end 'free'
+	waitsFaultSays("a hole shown as a kind it does not expect", fault: Option.some(holeVerdictOf(violationOfKind(other), hole: hole, seed: seed)), fragment: "hole the interpreter does not confirm")
+	var rejected = GeneratedRun.new()
+	rejected.rejected = true
+	rejected.rejectedText = "E3186 at line 3"
+	waitsFaultSays("a hole whose program the check refuses once the others are calmed", fault: Option.some(holeVerdictOf(rejected, hole: hole, seed: seed)), fragment: "moves its verdict on another")
+end 'the ownership lane fails a case that breaks the rule and is accepted, unless the interpreter confirms it'
+
+test 'the ownership lane fails a refusal of a case that breaks nothing through a door it sees, and one with another code'
+	let library = ownershipLibrary()
+	let seed = ownershipSeedOf(library, breaking: false)
+	let program = fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0))
+	let clean = ownershipCaseOf(program, breaking: false)
+	var code = ""
+	for candidate in [diag.errExclusivity, diag.errBorrowEscapes, diag.errBorrowedReturn, diag.errUseAfterMove, diag.errMoveOutOfField, diag.errAssignToImmutable] 'codes'
+		if clean.expects(candidate) then code = candidate.clone()
+	end 'codes'
+	if code == "" then panic("fuzz: a case expects no code of the ownership rules")
+	var tally = FuzzTally.new()
+	let judged = refusalVerdict(ownershipRefusedAt(code, line: clean.firstLine()), units: program.cases, tally: tally.judged)
+	if not judged.explained or judged.refused.count() != 1 or not judged.refused.contains(clean.unitNumber()) then panic("fuzz: the refusal of a case is not mapped to the case alone")
+	if not clean.seen() or judged.faults.count() != 1 then panic("fuzz: a refusal of a case that breaks nothing through a door the check sees is not a fault")
+	waitsFaultSays("a false refusal", fault: joinedFaults(judged.faults), fragment: "break no rule through doors it claims to judge precisely")
+	let wrong = refusalVerdict(ownershipRefusedAt(diag.errHolderMayWait, line: clean.firstLine()), units: program.cases, tally: tally.judged)
+	if wrong.explained then panic("fuzz: a refusal with a code the case does not expect is judged the case's")
+	waitsFaultSays("a wrong diagnostic", fault: joinedFaults(wrong.faults), fragment: "never aims at there")
+end 'the ownership lane fails a refusal of a case that breaks nothing through a door it sees, and one with another code'
+
+test 'a sample of the ownership generator programs is refused only at its cases with their codes and accepted with those calmed'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.ownership
+	let library = checkoutLibrary(options)
+	for seed in seedsFrom(1, count: ownershipSampleSeeds) 'seeds'
+		let program = fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0))
+		let checked = runGenerated(program.source, schedules: 1, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+		var tally = UnitTally.new()
+		let verdict = refusalVerdict(checked, units: program.cases, tally: tally)
+		if not verdict.explained or verdict.faults.count() > 0 then panic("fuzz: the ownership generator's seed {seed}: {verdict.faults.joined(separator: "\n")}")
+		if holesOf(program.cases, refused: verdict.refused).count() > 0 then panic("fuzz: the ownership generator's seed {seed} has a hole")
+		let calmed = fuzz.generateOwnership(seed, library: library, calmed: verdict.refused)
+		let again = runGenerated(calmed.source, schedules: 1, everySchedule: false, runs: true, given: options.base, pins: interpreterPins())
+		let fault = calmedFault(again, judged: again.oracleFailures)
+		if fault.isSome() then panic("fuzz: the ownership generator's seed {seed} with its refused cases calmed: {fault.unwrap()}")
+	end 'seeds'
+	process.ended()
+end 'a sample of the ownership generator programs is refused only at its cases with their codes and accepted with those calmed'
+
+test 'the ownership lane summary counts its cases and says how to run a failed seed alone'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.ownership
+	var tally = FuzzTally.new()
+	tally.judged.units = 17
+	tally.judged.refused = 5
+	tally.judged.conservative = 3
+	let quiet = ownershipSummary(tally, options: options)
+	if not table.contains(quiet, fragment: "17 cases: 5 that break the rule refused") or not table.contains(quiet, fragment: "3 that break nothing refused") then panic("fuzz: the summary does not count the cases: {quiet}")
+	if table.contains(quiet, fragment: commandline.fuzzSeedFlag) then panic("fuzz: a run with no failure says how to run a failed seed: {quiet}")
+	tally.failures = 1
+	let failed = ownershipSummary(tally, options: options)
+	if not table.contains(failed, fragment: "{commandline.fuzzOwnershipFlag} {commandline.fuzzSeedFlag}N {commandline.fuzzCountFlag}1") then panic("fuzz: the summary does not say how to run a failed seed alone: {failed}")
+	process.ended()
+end 'the ownership lane summary counts its cases and says how to run a failed seed alone'
+
+test 'the supervisor reads back each count of a worker line, and the rejected codes after them'
+	var worker = FuzzTally.new()
+	worker.accepted = 11
+	worker.trapped = 12
+	worker.timedOut = 13
+	worker.failures = 14
+	worker.compared = 15
+	worker.comparedConcurrent = 16
+	worker.concurrent = 17
+	worker.behaviours = 18
+	worker.accesses = 19
+	worker.proven = 20
+	worker.judged.units = 21
+	worker.judged.refused = 22
+	worker.judged.conservative = 23
+	worker.reject(diag.errExclusivity, programs: 24)
+	var supervisor = FuzzTally.new()
+	if not supervisor.add(worker.line()) then panic("fuzz: a worker's line is not read")
+	if supervisor.line() != worker.line() then panic("fuzz: the supervisor reads {supervisor.line()} of {worker.line()}")
+	if supervisor.judged.conservative != 23 or supervisor.rejectedCounts.copied(diag.errExclusivity).unwrap() != 24 then panic("fuzz: the last count or the rejected codes of a worker's line are lost")
+end 'the supervisor reads back each count of a worker line, and the rejected codes after them'
+
+// readRefused is whether the flags are refused as a fuzz command line, given options whose --sanitize is sanitizes.
+function readRefused(flags StringArray, sanitizes bool) returns bool
+	var process = TestProcess.start()
+	var given = process.options(checkoutHome())
+	given.runtimeSwitches.sanitizes = sanitizes
+	let read = try readFuzzOptions(flags, given: given) otherwise panic("fuzz: reading the flags writes no output")
+	process.ended()
+	return not read.isSome()
+end 'readRefused'
+
+test 'every lane is chosen by its own flag, and the lane with no flag by none'
+	var flagged = 0 as Count
+	for lane in FuzzLane.allCases 'lanes'
+		let flag = lane.flag()
+		if not flag.isSome() 'standard'
+			if lane != FuzzLane.standard then panic("fuzz: a lane other than the standard one has no flag")
+		end 'standard' else 'flagged'
+			flagged = flagged + 1
+			let chosen = laneOfFlag(flag.unwrap())
+			if not chosen.isSome() or chosen.unwrap() != lane then panic("fuzz: the flag {lane.flag().unwrap()} does not choose its lane")
+		end 'flagged'
+	end 'lanes'
+	if flagged != 5 then panic("fuzz: {flagged} lanes have a flag, not 5")
+	if laneOfFlag(commandline.fuzzNativeFlag).isSome() then panic("fuzz: --native chooses a lane")
+end 'every lane is chosen by its own flag, and the lane with no flag by none'
+
+test 'two lane flags in one run are refused, the error naming both'
+	var flags = ast.StringList.create(0)
+	flags.push(commandline.fuzzProofsFlag.clone())
+	if laneRefusal(flags).isSome() then panic("fuzz: one lane flag is refused")
+	flags.push(commandline.fuzzWaitsFlag.clone())
+	let refusal = laneRefusal(flags)
+	if not refusal.isSome() then panic("fuzz: two lane flags are not refused")
+	let text = refusal.unwrap()
+	if not table.contains(text, fragment: commandline.fuzzProofsFlag) or not table.contains(text, fragment: commandline.fuzzWaitsFlag) then panic("fuzz: the refusal of two lanes does not name both: {text}")
+	if not readRefused(["fuzz", commandline.fuzzProofsFlag, commandline.fuzzWaitsFlag], sanitizes: false) then panic("fuzz: --proofs --waits is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzConcurrentFlag, commandline.fuzzServicesFlag], sanitizes: false) then panic("fuzz: --concurrent --services is read as a run")
+	if readRefused(["fuzz", commandline.fuzzWaitsFlag, "{commandline.fuzzCountFlag}1"], sanitizes: false) then panic("fuzz: --waits alone is refused")
+end 'two lane flags in one run are refused, the error naming both'
+
+test 'a lane that has no executable to compare refuses --native'
+	var process = TestProcess.start()
+	for lane in FuzzLane.allCases 'lanes'
+		var options = FuzzOptions.new(process.options(checkoutHome()))
+		options.lane = lane
+		options.native = true
+		if options.refusal().isSome() != lane.nativeRefusal().isSome() then panic("fuzz: --native is refused by a lane other than the one whose nativeRefusal says it")
+	end 'lanes'
+	process.ended()
+	if not readRefused(["fuzz", commandline.fuzzWaitsFlag, commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --waits --native is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzServicesFlag, commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --services --native is read as a run")
+	if readRefused(["fuzz", commandline.fuzzProofsFlag, commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --proofs --native is refused")
+	if readRefused(["fuzz", commandline.fuzzConcurrentFlag, commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --concurrent --native is refused")
+end 'a lane that has no executable to compare refuses --native'
+
+test 'fuzz --sanitize is refused without --native'
+	if not readRefused(["fuzz"], sanitizes: true) then panic("fuzz: --sanitize alone is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzWaitsFlag], sanitizes: true) then panic("fuzz: --waits --sanitize is read as a run")
+	if readRefused(["fuzz", commandline.fuzzNativeFlag], sanitizes: true) then panic("fuzz: --native --sanitize is refused")
+	if readRefused(["fuzz", commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --native alone is refused")
+end 'fuzz --sanitize is refused without --native'
+
+test 'the ownership lane is chosen by its flag, runs natively and sanitized, and is one lane of a run'
+	if not readRefused(["fuzz", commandline.fuzzOwnershipFlag, commandline.fuzzWaitsFlag], sanitizes: false) then panic("fuzz: --ownership --waits is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzOwnershipFlag], sanitizes: true) then panic("fuzz: --ownership --sanitize without --native is read as a run")
+	if readRefused(["fuzz", commandline.fuzzOwnershipFlag, "{commandline.fuzzCountFlag}1"], sanitizes: false) then panic("fuzz: --ownership alone is refused")
+	if readRefused(["fuzz", commandline.fuzzOwnershipFlag, commandline.fuzzNativeFlag], sanitizes: true) then panic("fuzz: --ownership --native --sanitize is refused")
+	let chosen = laneOfFlag(commandline.fuzzOwnershipFlag)
+	if not chosen.isSome() or chosen.unwrap() != FuzzLane.ownership then panic("fuzz: --ownership does not choose the ownership lane")
+	if FuzzLane.ownership.libraryFile() != ownershipLibraryFileName then panic("fuzz: the ownership lane's library is not {ownershipLibraryFileName}")
+end 'the ownership lane is chosen by its flag, runs natively and sanitized, and is one lane of a run'
