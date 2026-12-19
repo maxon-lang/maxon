@@ -1055,6 +1055,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | 9443e09c | lint and fix check a later target by the modules it changes (#746 C) | 291096 | 4284 | 4448 | 4386 | 13164452 | 1192.4 | 1241.8 | desky x64-windows |  | 2495 | 86050 | 3.5 | 4.9 | 1.5 | 9357 | 1.6 |
 | 2026-12-19 | 89c77cde | An enum's or a union's case may be written as a string or character literal, a case named after its raw value (#426) | 291269 | 3030 | 3023 | 2978 | 12913452 | 1188.8 | — | joyces-macbook-pro.local arm64-macos |  | 1581 | 85998 | 2.6 | 7.1 | 1.6 | 5587 | 1.8 |
 | 2026-12-19 | 4b6a9cce | A named constant as a raw value is judged as a literal is, on its value (#426) | 291569 | 3013 | 3074 | 3039 | 12927276 | 1191.6 | — | joyces-macbook-pro.local arm64-macos |  | 1599 | 85998 | 2.6 | 1.1 | 0.7 | 5613 | 1.7 |
+| 2026-12-19 | e5f8f9ac | The build cache is bounded, and maxon cache reports bytes per compiler (#725 T3) | 291882 | 4692 | 4670 | 4661 | 13194980 | 1193.7 | 1241.1 | desky x64-windows |  | 2618 | 86055 | 3.3 | 5.7 | 0.6 | 10167 | 3.7 |
 
 ## Growth with the size of a program
 
@@ -1268,6 +1269,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | 9443e09c | desky x64-windows | 6 | 67156005 | 10457.6 | 8562 | 1114.3 | 1.999 | 2.07 | 1.85 | — | 48857859 | 2.000 |
 | 2026-12-19 | 89c77cde | joyces-macbook-pro.local arm64-macos | 6 | 66795054 | 10455.0 | 5436 | 1130.2 | 1.999 | 2.20 | 1.90 | — | 48848485 | 2.000 |
 | 2026-12-19 | 4b6a9cce | joyces-macbook-pro.local arm64-macos | 6 | 67916282 | 10485.6 | 5421 | 1129.4 | 2.026 | 2.06 | 1.86 | — | 49924340 | 2.032 |
+| 2026-12-19 | e5f8f9ac | desky x64-windows | 6 | 68279438 | 10487.2 | 8890 | 1121.1 | 2.025 | 1.79 | 1.74 | — | 49934364 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
