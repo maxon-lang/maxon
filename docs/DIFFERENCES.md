@@ -1979,8 +1979,6 @@
   minimaxon's grammar stops, has its `maxoncstderr` block written by `fix` (`grammarMint`) as minimaxon's parser words and places that error.
 - **A message that takes a value that cannot be dropped through a binding, behind an `I.handle`.** A requirement that names an associated type or `Self` in a parameter has no error of its own for its send, which would differ for each binding, so a service whose message takes a value that cannot be dropped through such a binding does not become an `I.handle` (`E3177`): it is sent through the service's own handle, whose send gives the arguments back in the message's error (`check.givesBackAsRequired`).
 - **A `PendingView`'s `age(i)`.** It is not provided; a policy reads a waiting message's place, size and hops (#431).
-- **Naming a message's compiler-made error in a type.** A program cannot; it keeps an array of such replies only as `[first]` and `push` infer its type (#432).
-- **The request union of a generic service.** A service has one only when it has no type parameters, and naming a generic service's `Box.request` in a type is refused (`E2015`, `check.requestTypeOf`), as is naming the error of the send of its message, `Box.take.sendError`, which a sender takes with `otherwise (e)` and ends with `match consumes e` (`check.sendErrorNamed`) (#433).
 - **Debug info for a box split into slots.** A record whose box became a slot per field reads as optimized out (see "Debug info" in COMPILER.md) (#434).
 - **`lsp-server`.** The language server is `maxon lsp`; there is no `lsp-server` command (#405).
 - **`dap-server`.** The Debug Adapter Protocol server is `maxon dap`; there is no `dap-server` command (#411).

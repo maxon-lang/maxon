@@ -78,17 +78,27 @@ function recordCallFailure(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	recordFailure(c, e: failure, source: call)
 end 'recordCallFailure'
 
-// callErrorType is the error that the function a call runs throws, or none.
+// callErrorType is the error that the function a call runs throws, at the type arguments of the call, or none.
 function callErrorType(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.TypeID
+	if info.kind == ast.CallKind.callSend 'send'
+		if info.failure == ast.noType then panic("check: a send was typed without what it fails with")
+		return info.failure
+	end 'send'
 	if info.kind.runsItsFunction() or info.kind == ast.CallKind.callBound 'target'
+		if info.typeArgs.count() > 0 then return info.failure
 		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).errTy
 	end 'target'
-	if info.kind == ast.CallKind.callSend 'send'
-		if info.sendErrTy == ast.noType then panic("check: a send was typed without what it fails with")
-		return info.sendErrTy
-	end 'send'
 	return ast.noType
 end 'callErrorType'
+
+// bindCallArguments gives the call info its type arguments, args, and what it fails with at them, its callee's error, which
+// every reader of what a call fails with reads from the record (callErrorType).
+function bindCallArguments(p ast.Project, mutates ms ast.ModuleState, mutates info ast.CallInfo, consumes args ast.TypeIDList)
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).errTy
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).generics)
+	info.failure = ast.substituteType(ms.types, reads: p.types, t: declared, params: generics, args: args)
+	info.typeArgs = args
+end 'bindCallArguments'
 
 // callTargetName is the name of the function that a call that throws runs.
 function callTargetName(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns String
@@ -804,36 +814,45 @@ end 'headType'
 
 // nestedTypeNamed is the type named after a type that the expression e names: the message union of a type, `Api.Message`,
 // which the parser declares and a program writes before one of its cases to make a message, as a test of a policy's admit
-// does, a service's request union, `Calc.request`, which the checker makes here (requestUnionOf), the companion of a
-// union, `Shape.unionCases` or `Calc.request.unionCases`, before one of its cases or its lookups, or a typealias of the type
-// (memberAliasType); noType for any other expression.
+// does, a member the compiler makes for a service (serviceMemberValue), `Calc.request` or `Worker.work.awaitError`, the
+// companion of a union, `Shape.unionCases` or `Calc.request.unionCases`, before one of its cases or its lookups, or a typealias
+// of the type (memberAliasType); noType for any other expression.
 function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return ast.noType
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let head = ast.memberExprObj(ms.tree(), id: e)
-	var owner = nestedTypeNamed(c, p: p, ms: ms, e: head, errs: errs)
-	if owner == ast.noType 'named'
-		var named as ast.TypeID
-		_ = typeNamedQuietly(c, p: p, ms: ms, name: head, named: named)
-		owner = named
-	end 'named'
+	let afterMessage = ms.tree().kindOf(head) == ast.NodeKind.memberExpr and ast.serviceMemberWord(member, ofMessage: true).isSome()
+	let messageOwner = headOwnerType(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: head), errs: errs) if afterMessage else ast.noType
+	let message = ast.memberExprName(ms.tree(), id: head).clone() if afterMessage else ""
+	let ofMessage = afterMessage and namesMessage(c, p: p, ms: ms, owner: messageOwner, message: message)
+	let owner = messageOwner if ofMessage else headOwnerType(c, p: p, ms: ms, e: head, errs: errs)
+	match consumes serviceMemberValue(c, p: p, ms: ms, e: e, owner: owner, word: member, message: message, ofMessage: ofMessage, errs: errs) 'service'
+		some(t) then return t
+		none then break
+	end 'service'
 	if owner == ast.noType then return ast.noType
 	var kind = ast.TypeKind.record
 	if member == ast.unionCasesMember 'companion'
 		kind = ast.TypeKind.unionTy
-	end 'companion' else if member != ast.messageUnionMember and member != ast.requestUnionMember 'alias'
+	end 'companion' else if member != ast.messageUnionMember 'alias'
 		return memberAliasType(c, p: p, ms: ms, e: e, owner: owner, member: member, errs: errs)
 	end 'alias'
 	if ast.typeKind(ms.types, reads: p.types, t: owner) != kind then return ast.noType
 	let declared = ast.nestedTypeOf(p, ms: ms, nt: owner, member: member)
 	if declared != ast.noType then return declared
-	if member == ast.requestUnionMember and ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl 'request'
-		let decl = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
-		if hasRequestUnion(p, ref: decl) then return requestUnionOf(c, p: p, ms: ms, service: owner)
-	end 'request'
 	if member == ast.unionCasesMember and requestServiceOf(p, ms: ms, t: owner) != ast.noType then return requestCasesOf(ms, p: p, u: owner)
 	return ast.noType
 end 'nestedTypeNamed'
+
+// headOwnerType is the type that e, the head of a member, names: one named after a type (nestedTypeNamed), or the type a name
+// names, or none.
+function headOwnerType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let nested = nestedTypeNamed(c, p: p, ms: ms, e: e, errs: errs)
+	if nested != ast.noType then return nested
+	var named as ast.TypeID
+	_ = typeNamedQuietly(c, p: p, ms: ms, name: e, named: named)
+	return named
+end 'headOwnerType'
 
 // typeParamNamed is the type parameter that the expression e names, or none: a type parameter's name outranks a
 // declaration of that name.
@@ -1346,7 +1365,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 	end 'checks'
 	var info = signatureCall(p, ms: ms, kind: kind, fn: target, sig: target, receiver: ast.noType, specs: specs)
-	info.typeArgs = args.clone()
+	bindCallArguments(p, ms: ms, info: info, args: args.clone())
 	info.intrinsic = intrinsic
 	info.ordered = ordered.clone()
 	c.typing.calls.insert(call as Count, value: info)
@@ -1645,7 +1664,7 @@ function methodOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		let given = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.clone()
 		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: given)
 		queueInstanceBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), method: method, args: given)
-		info.typeArgs = given
+		bindCallArguments(p, ms: ms, info: info, args: given)
 	end 'generic'
 	info.paramSpecs = specs
 	info.selfConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv

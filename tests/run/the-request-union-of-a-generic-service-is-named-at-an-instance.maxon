@@ -1,0 +1,77 @@
+// The request union of a generic service takes the service's type parameters as its own: `Box.request with Small` and
+// `Box.request with Large` are two instances, each built with its type argument inferred from the payload, matched, and read
+// back; `Box.request.unionCases` is one enum for both, and inside the service `Box.request` written bare is the union at the
+// service's own parameters. At an instance whose argument cannot be dropped, a request is ended through its payload.
+//> small put 7, large put 70000, count 1
+//> put 0 count 1
+//> own: put
+//> ended token 5
+typealias Small = int(0 to 100)
+
+typealias Large = int(0 to 100000)
+
+type Token
+	var id as Small
+
+	static function make(id Small) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+service Box uses T where T implements isolated
+	var held as Count
+
+	static function create() returns Self
+		return Self{held: 0}
+	end 'create'
+
+	export function put(consumes item T) returns T
+		return item
+	end 'put'
+
+	export function count() returns Count
+		return self.held
+	end 'count'
+
+	static function own(request Box.request) returns String
+		return match request 'kind'
+			put(_) gives "put"
+			count gives "count"
+		end 'kind'
+	end 'own'
+end 'Box'
+
+function smallItem(request Box.request with Small) returns Small
+	return match request 'kind'
+		put(item) gives item
+		count gives 0
+	end 'kind'
+end 'smallItem'
+
+function largeItem(request Box.request with Large) returns Large
+	return match request 'kind'
+		put(item) gives item
+		count gives 0
+	end 'kind'
+end 'largeItem'
+
+function endToken(consumes request Box.request with Token)
+	match consumes request 'kind'
+		put(item) then item.end()
+		count then print("no token\n")
+	end 'kind'
+end 'endToken'
+
+function main() returns ExitCode
+	let small = Box.request.put(7 as Small)
+	let large = Box.request.put(70000 as Large)
+	print("small put {smallItem(small)}, large put {largeItem(large)}, count {Box.request.unionCases.count.rawValue}\n")
+	print("put {Box.request.unionCases.put.rawValue} count {smallItem(Box.request.count) + 1}\n")
+	print("own: {Box.own(Box.request.put(3 as Small))}\n")
+	endToken(Box.request.put(Token.make(5)))
+	return 0
+end 'main'

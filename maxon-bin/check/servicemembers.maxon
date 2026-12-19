@@ -1,0 +1,463 @@
+// The types the compiler makes for a service and names after it (docs/SUBSET.md, "Services"): its handle and owner, its request
+// union, and the errors of a send and of an await of one of its messages. The resolve classifies each name once
+// (ast.serviceMemberNamed); serviceMember is the one place that gives the type such a name stands for, for a type written in a
+// signature or a body and for the head of a value, `Calc.request.add(1)`.
+
+// serviceMemberSiteAt is the member of a service that the type reference tr names, or none where tr names no such member.
+function serviceMemberSiteAt(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns Option with ServiceMemberSite
+	let slot = ast.resolutionOf(p, ms: ms).memberSlotOf(tr)
+	if not slot.isSome() then return Option.none
+	let ref = ast.resolutionOf(p, ms: ms).memberRefAt(slot.unwrap())
+	match ref.named 'named'
+		alias(_) then return Option.none
+		service(member, message) then return Option.some(ServiceMemberSite.make(ref.owner.clone(), member: member, message: message.clone(), written: ast.typeRefWritten(ms.tree(), tr: tr), off: ms.tree().startOf(tr)))
+	end 'named'
+end 'serviceMemberSiteAt'
+
+// serviceMemberType is the type that the type reference tr names where it names a member of a service, or none where it names
+// no such member.
+function serviceMemberType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	match consumes serviceMemberSiteAt(p, ms: ms, tr: tr) 'named'
+		some(site) then return Option.some(writtenServiceMember(c, p: p, ms: ms, tr: tr, site: site, selfTy: selfTy, errs: errs))
+		none then return Option.none
+	end 'named'
+end 'serviceMemberType'
+
+function writtenServiceMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, site ServiceMemberSite, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let owner = match consumes ast.declType(p, ms: ms, ref: site.owner) 'declared'
+		some(t) gives t
+		none gives ast.noType
+	end 'declared'
+	return serviceMember(c, p: p, ms: ms, owner: owner, site: site, writtenAt: Option.some(tr), selfTy: selfTy, errs: errs)
+end 'writtenServiceMember'
+
+// ServiceMemberSite is a name of a member of the service or interface that the declaration owner declares: the member, the
+// message it is written after where it is of a message, the name as the source spells it, and where it is.
+type ServiceMemberSite
+	var owner as ast.DeclRef
+	var member as ast.ServiceMember
+	var message as String
+	var written as String
+	var off as diag.U32
+
+	static function make(consumes owner ast.DeclRef, member ast.ServiceMember, consumes message String, consumes written String, off diag.U32) returns Self
+		return Self{owner: owner, member: member, message: message, written: written, off: off}
+	end 'make'
+end 'ServiceMemberSite'
+
+// serviceMember is the type that site names after owner, the type of its declaration: a type that is no service or interface
+// is refused first, by its own name, before the type arguments written after the member are read. Those are the owner's
+// (writtenInstance, rule of every generic type's name, so a generic service's member is named at an instance, `Box.request
+// with Small`, and written bare inside the service at its own parameters); writtenAt is the type reference that writes them,
+// and none for a value's head, which names the owner's origin, whose arguments a value infers as any generic type's does.
+function serviceMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, site ServiceMemberSite, consumes writtenAt Option with ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if refusesServiceOwner(c, p: p, ms: ms, owner: owner, site: site, errs: errs) then return ast.noType
+	let instance = match consumes writtenAt 'written'
+		some(tr) gives writtenInstance(c, p: p, ms: ms, tr: tr, off: site.off, tName: site.written, target: owner, selfTy: selfTy, errs: errs)
+		none gives owner
+	end 'written'
+	if instance == ast.noType then return ast.noType
+	return match site.member 'member'
+		handle gives instantiateOver(c, p: p, ms: ms, off: site.off, orig: p.builtins.serviceOrigin, arg: instance, errs: errs)
+		owner gives instantiateOver(c, p: p, ms: ms, off: site.off, orig: p.builtins.serviceOwnerOrigin, arg: instance, errs: errs)
+		request gives requestUnionAt(c, p: p, ms: ms, site: site, service: owner, instance: instance, errs: errs)
+		sendError gives sendErrorAt(c, p: p, ms: ms, site: site, nt: owner, instance: instance, errs: errs)
+		awaitError gives awaitErrorNamed(c, p: p, ms: ms, site: site, nt: owner, errs: errs)
+	end 'member'
+end 'serviceMember'
+
+// refusesServiceOwner refuses site where owner has no such member: a handle or an owner of a type that is no service, which
+// nothing spawns, and a member of a message of a type that is neither a service nor an interface, which no send reaches.
+function refusesServiceOwner(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, site ServiceMemberSite, mutates errs diag.ErrorList) returns bool
+	let ownerName = ast.declName(p, ref: site.owner)
+	let refused = match site.member 'member'
+		handle or
+		owner or
+		sendError or
+		awaitError gives not sentThrough(p, ms: ms, t: owner)
+		request gives false
+	end 'member'
+	if not refused then return false
+	let why = "'{ownerName}' is neither a service nor an interface, so no send reaches a '{site.message}' of it" if site.member.ofMessage() else "'{ownerName}' is no service, so nothing spawns it"
+	checkFail(c.modID, off: site.off, code: diag.errUnknownType, msg: "Unknown type '{site.written}': {why}", errs: errs)
+	return true
+end 'refusesServiceOwner'
+
+// sentThrough is whether t is a service or an interface, the types a send reaches, which have the members the compiler makes;
+// the types it makes for one are neither, though they share its declaration.
+function sentThrough(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	if t == ast.noType then return false
+	return ast.typeEntry(ms.types, reads: p.types, t: t).isService or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy
+end 'sentThrough'
+
+// namesMessage is whether message names a message of owner, a service, or a requirement of it, an interface: a word after
+// `Owner.message` in a value is then a member of the message, and otherwise one of the type `Owner.message` names.
+function namesMessage(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, message String) returns bool
+	if not sentThrough(p, ms: ms, t: owner) then return false
+	return match sendKindNamed(c, p: p, ms: ms, nt: owner, message: message) 'kind'
+		found(_) gives true
+		undeclared(_) gives true
+		twice(_, _) gives true
+		absent gives false
+	end 'kind'
+end 'namesMessage'
+
+// requestUnionAt is the request union of the service that site names, at instance (atServiceInstance), or none where a
+// parameter of a message names no type (requestUnionOf), which the name's refusal is a consequence of.
+function requestUnionAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, service ast.TypeID, instance ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let made = requestUnionOf(c, p: p, ms: ms, service: service)
+	if made == ast.noType 'unmade'
+		diag.pushConsequence(errs, code: diag.errUnknownType, message: "Unknown type '{site.written}': a parameter of a message of '{ast.declName(p, ref: site.owner)}' names no type, which is refused where it is declared, and the request union holds the arguments of every message", module: c.modID, offset: site.off)
+		return ast.noType
+	end 'unmade'
+	let own = atOwnParams(p, ms: ms, t: made)
+	return atServiceInstance(p, ms: ms, t: own, instance: instance)
+end 'requestUnionAt'
+
+// sendErrorAt is the error of the send that site names through nt at instance (atServiceInstance).
+function sendErrorAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, nt ast.TypeID, instance ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let own = sendErrorNamed(c, p: p, ms: ms, site: site, nt: nt, errs: errs)
+	return atServiceInstance(p, ms: ms, t: own, instance: instance)
+end 'sendErrorAt'
+
+// atOwnParams is t, a type the compiler makes for a service, at the service's own type parameters where t declares them, as
+// the service's messages hold it.
+function atOwnParams(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	if t == ast.noType then return t
+	return ast.instantiateType(ms.types, reads: p.types, origin: t, args: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeParams))
+end 'atOwnParams'
+
+// atServiceInstance is t, a type made for a service at its own type parameters, at instance, the service's instance a name
+// writes, or at the service's origin, whose type arguments are its own parameters, the origin of t, generic as the service is.
+function atServiceInstance(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, instance ast.TypeID) returns ast.TypeID
+	if t == ast.noType then return t
+	if ast.originOf(ms.types, reads: p.types, t: instance) == instance then return ast.originOf(ms.types, reads: p.types, t: t)
+	return ast.atInstance(ms.types, reads: p.types, instance: instance, t: t)
+end 'atServiceInstance'
+
+// serviceMemberValue is the type that the head of a value names where it is a member of a service written after the type
+// owner, `Calc.request` or `Worker.work.awaitError`, message the message where the member is of one, or none where the word
+// names no such member, or owner is no service or interface: a case of a type the compiler makes for one is named so too.
+function serviceMemberValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.TypeID, word String, message String, ofMessage bool, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	if not sentThrough(p, ms: ms, t: owner) or not ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl then return Option.none
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
+	let named = ast.serviceMemberNamed(p, owner: decl, word: word, ofMessage: ofMessage)
+	if not named.isSome() then return Option.none
+	let site = ServiceMemberSite.make(decl, member: named.unwrap(), message: message.clone(), written: chainSpelling(ms.tree(), e: e), off: exprOffset(c, p: p, ms: ms, node: e))
+	return Option.some(serviceMember(c, p: p, ms: ms, owner: owner, site: site, writtenAt: Option.none, selfTy: ast.noType, errs: errs))
+end 'serviceMemberValue'
+
+// MessageMemberName is a name of a member of the message of the service or interface nt, `Sink.take.sendError`, whose type is
+// looked for, written as the source spells it at off.
+type MessageMemberName
+	var nt as ast.TypeID
+	var written as String
+	var message as String
+	var off as diag.U32
+
+	static function make(nt ast.TypeID, written String, message String, off diag.U32) returns Self
+		return Self{nt: nt, written: written.clone(), message: message.clone(), off: off}
+	end 'make'
+end 'MessageMemberName'
+
+// madeAcross refuses a member of a message that a typealias of a module names where the service's module makes it, in its
+// declare stage, which comes after the module's typealiases.
+function madeAcross(c Checker, p ast.Project, site ServiceMemberSite, mutates errs diag.ErrorList) returns bool
+	if site.owner.module == c.modID or c.typing.declared then return false
+	checkFail(c.modID, off: site.off, code: diag.errUnsupportedFeature, msg: "Unsupported: a typealias names '{site.written}', which the module that declares '{ast.declName(p, ref: site.owner)}' makes after the module's typealiases: name it where it is used, in a signature or a body", errs: errs)
+	return true
+end 'madeAcross'
+
+// sendErrorNamed is the error of the send of the kind that site, `Owner.message.sendError`, names through nt, at the service's
+// own type parameters, which the module's headers, signatures and bodies may name where the kind gives its arguments back
+// (docs/SUBSET.md, "Services"): the one the module of the service, or of the interface that declares the requirement, made,
+// or, for one of this module whose kinds are not all declared yet, a type made empty here for declareSendErrors to give its
+// case. A name that no error answers to is refused, with the reason, and so is one that two interfaces the named one extends
+// declare, which a send through its handle is refused as.
+function sendErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if madeAcross(c, p: p, site: site, errs: errs) then return ast.noType
+	if not c.typing.declared and site.owner.module == c.modID and ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.interfaceTy and (try waitingForAliases(c, p: p, ms: ms).get(site.owner.ordinal as Count) otherwise panic("waiting: index out of range")) != 0 'unsettled'
+		// The interfaces it extends are declared after the module's typealiases, so which of them declares the requirement,
+		// whose error the name is, is not known yet.
+		checkFail(c.modID, off: site.off, code: diag.errUnsupportedFeature, msg: "Unsupported: a typealias names '{site.written}', and the interfaces that '{ast.declName(p, ref: site.owner)}' extends are declared after the module's typealiases, which its 'extends' clause names: name it where it is used, in a signature or a body", errs: errs)
+		return ast.noType
+	end 'unsettled'
+	let name = MessageMemberName.make(nt, written: site.written, message: site.message, off: site.off)
+	match consumes sendKindNamed(c, p: p, ms: ms, nt: nt, message: site.message) 'kind'
+		found(kind) then return kindSendError(c, p: p, ms: ms, name: name, kind: kind, errs: errs)
+		undeclared(declaring) then return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: declaring, errs: errs)
+		twice(first, second) then checkFail(c.modID, off: site.off, code: diag.errAmbiguousBound, msg: requiredTwice(site.message, first: first, second: second, through: "'{site.written}' names the error of a send of"), errs: errs)
+		absent then return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: nt, errs: errs)
+	end 'kind'
+	return ast.noType
+end 'sendErrorNamed'
+
+// kindSendError is the error of the send of kind, the message or requirement that name names: the one its module made, or
+// pendingOrRefused's answer.
+function kindSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name MessageMemberName, kind SendKind, mutates errs diag.ErrorList) returns ast.TypeID
+	let made = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind.fid).sendErrTy
+	if made != ast.noType then return made
+	return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: kind.owner, errs: errs)
+end 'kindSendError'
+
+// pendingOrRefused is, for the member of a message that name names and no pass has made, the type made empty for it where the
+// module of declaring, the service or the interface that declares the message, is this one and the pass of the member's kind
+// has not run, at its own type parameters, and otherwise noType, the name refused with the reason.
+function pendingOrRefused(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name MessageMemberName, member ast.ServiceMember, declaring ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if ast.declaringModuleIn(ms.types, reads: p.types, t: declaring) == c.modID and not membersMade(c, member: member) 'pending'
+		let shell = pendingMember(c, p: p, ms: ms, name: name, member: member, declaring: declaring)
+		return atOwnParams(p, ms: ms, t: shell)
+	end 'pending'
+	refuseMemberName(c, p: p, ms: ms, name: name, member: member, errs: errs)
+	return ast.noType
+end 'pendingOrRefused'
+
+// awaitErrorNamed is the error of the await of the reply of the message that site, `Worker.work.awaitError`, names through
+// nt: the one the module of the service made (declareMessageErrors), or, for one of this module whose errors are not made
+// yet, a type made empty here for declareMessageErrors to give its cases. It is one enum whatever instance of a generic service
+// names it, since an enum takes no type parameters. A name that no error answers to is refused with the reason.
+function awaitErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if madeAcross(c, p: p, site: site, errs: errs) then return ast.noType
+	let name = MessageMemberName.make(nt, written: site.written, message: site.message, off: site.off)
+	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
+		let fid = methodNamed(p, ms: ms, t: nt, name: site.message)
+		if fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).awaitErrTy != ast.noType then return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).awaitErrTy
+		return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.awaitError, declaring: nt, errs: errs)
+	end 'service'
+	refuseMemberName(c, p: p, ms: ms, name: name, member: ast.ServiceMember.awaitError, errs: errs)
+	return ast.noType
+end 'awaitErrorNamed'
+
+// refuseMemberName refuses name, a member of a message that no type answers to, with the reason.
+function refuseMemberName(c Checker, p ast.Project, ms ast.ModuleState, name MessageMemberName, member ast.ServiceMember, mutates errs diag.ErrorList)
+	let why = match member 'member'
+		handle or
+		owner or
+		request gives panic("check: '{member.word()}' named after a message")
+		sendError gives unknownSendError(c, p: p, ms: ms, nt: name.nt, message: name.message)
+		awaitError gives unknownAwaitError(p, ms: ms, nt: name.nt, message: name.message)
+	end 'member'
+	checkFail(c.modID, off: name.off, code: diag.errUnknownType, msg: "Unknown type '{name.written}': {why}", errs: errs)
+end 'refuseMemberName'
+
+// messageRefusal says why the service nt has no message called so to name a member of: it declares none, its declaration was
+// refused, whose signature the member would be made of, or what it declares of that name is no message.
+function messageRefusal(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns Option with String
+	let owner = nameOfType(p, ms: ms, t: nt)
+	let fid = methodNamed(p, ms: ms, t: nt, name: message)
+	if fid == ast.noFunc then return Option.some("'{owner}' declares no message '{message}'")
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused then return Option.some("the declaration of '{owner}.{message}' was refused where it is declared")
+	if not isMessage(p, ms: ms, method: fid) then return Option.some("'{owner}.{message}' is no message, which is an 'export' instance function of a service")
+	return Option.none
+end 'messageRefusal'
+
+// unknownSendError says why the kind of the service or interface nt named so has no error of its send to name: there is no
+// such message or requirement, or unmadeSendError's reason.
+function unknownSendError(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns String
+	let owner = nameOfType(p, ms: ms, t: nt)
+	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
+		return match consumes messageRefusal(p, ms: ms, nt: nt, message: message) 'message'
+			some(why) gives why
+			none gives "the kind '{owner}.{message}' {takesNothingLinear}"
+		end 'message'
+	end 'service'
+	match consumes sendKindNamed(c, p: p, ms: ms, nt: nt, message: message) 'kind'
+		found(kind) then return unmadeSendError(p, ms: ms, nt: nt, kind: kind)
+		undeclared(declaring) then return "the requirement '{nameOfType(p, ms: ms, t: declaring)}.{message}' was refused where it is declared"
+		twice(first, second) then return requiredTwice(message, first: first, second: second, through: "it names the error of a send of")
+		absent then break
+	end 'kind'
+	return "'{owner}' requires no '{message}'"
+end 'unknownSendError'
+
+// unmadeSendError says why kind, the requirement of the interface nt that the refused name names, made no error of its send:
+// no send through a handle reaches it, it takes a type that each conformance binds, or it takes nothing that cannot be dropped,
+// so its send fails with the built-in SendError.
+function unmadeSendError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, kind SendKind) returns String
+	let owner = nameOfType(p, ms: ms, t: nt)
+	let message = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind.fid).name.clone()
+	let declaring = nameOfType(p, ms: ms, t: kind.owner)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind.fid)
+	if entry.isStatic or entry.generics.count() > 0 then return "no send through '{owner}.handle' reaches '{declaring}.{message}', which is static or has type parameters of its own"
+	match consumes boundParamOf(p, ms: ms, iface: kind.owner, sig: kind.fid) 'bound'
+		some(b) then return "the requirement '{declaring}.{message}' takes '{b.param.name}' through {boundTypeText(p, ms: ms, iface: kind.owner, bound: b.bound)}, so the error of its send would differ for each binding of '{declaring}', and its send through '{owner}.handle' fails with 'SendError': send a value that cannot be dropped through the handle of a service, whose message's send gives the arguments back in an error of its own"
+		none then break
+	end 'bound'
+	if entry.sendErrTy != ast.noType then panic("check: a send error refused where its requirement's is made")
+	return "the requirement '{declaring}.{message}' {takesNothingLinear}"
+end 'unmadeSendError'
+
+// takesNothingLinear ends the reason that a kind whose send fails with the built-in SendError has no error of its own to name.
+let takesNothingLinear = "takes nothing that cannot be dropped, so its send fails with 'SendError', which gives its arguments no way back; the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange'): write 'throws SendError'"
+
+// unknownAwaitError says why the message of the service or interface nt named so has no error of its await to name: an await
+// through an interface's handle fails with what its requirement throws, the service has no such message, the message has no
+// reply, its await fails with what its handler throws alone, or its error was refused where it is declared.
+function unknownAwaitError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns String
+	let owner = nameOfType(p, ms: ms, t: nt)
+	if not ast.typeEntry(ms.types, reads: p.types, t: nt).isService then return "an await through '{owner}.{ast.serviceHandleMember}' fails with what the requirement '{owner}.{message}' throws, and the compiler makes no error of its own for it: name what the requirement throws"
+	match consumes messageRefusal(p, ms: ms, nt: nt, message: message) 'message'
+		some(why) then return why
+		none then break
+	end 'message'
+	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodNamed(p, ms: ms, t: nt, name: message))
+	let thrown = ast.replyErrorOf(f)
+	match awaitFailureOf(p, ms: ms, nt: nt, f: f) 'failure'
+		noReply then return "'{owner}.{message}' has no reply, so nothing awaits it"
+		handlerAlone then break
+		more(_, _) then return "the error of the await of '{owner}.{message}' was refused where it is declared"
+	end 'failure'
+	let alone = "neither the policy of '{owner}.{message}' sheds it nor does '{owner}' implement StopsNow, so its await"
+	if thrown == ast.noType then return "{alone} cannot fail, since its handler throws nothing"
+	return "{alone} fails with what its handler throws: write 'throws {nameOfType(p, ms: ms, t: thrown)}'"
+end 'unknownAwaitError'
+
+// AwaitFailure is what the await of the reply of a message may fail with (docs/SUBSET.md, "Stops").
+union AwaitFailure
+	// noReply is a message with no reply, which nothing awaits.
+	noReply
+	// handlerAlone is a reply that fails with what its handler throws alone.
+	handlerAlone
+	// more is a reply that fails with busy too where busy says so, since its policy sheds it, and with serviceStopped where stops
+	// says so, since its type implements StopsNow: the compiler makes its error (declareMessageErrors).
+	more(busy bool, stops bool)
+end 'AwaitFailure'
+
+function awaitFailureOf(p ast.Project, ms ast.ModuleState, nt ast.TypeID, f ast.FuncEntry) returns AwaitFailure
+	if not ast.hasReply(f, voidTy: p.builtins.voidTy) then return AwaitFailure.noReply
+	let busy = f.shedPolicy != ast.noShedPolicy
+	let stops = ast.stopsNow(p, tt: ms.types, reads: p.types, nt: nt)
+	if not (busy or stops) then return AwaitFailure.handlerAlone
+	return AwaitFailure.more(busy, stops: stops)
+end 'awaitFailureOf'
+
+// PendingMember is a member of a message that a type reference named, `Sink.take.sendError` or `Worker.work.awaitError`, before
+// the module made the members of its kind (membersMade): its type is made empty where it is named, so that the header resolves,
+// and the pass that makes them (declareSendErrors, declareMessageErrors) gives it its cases, or refuses each name of it. nt is
+// the service, or for a send error the interface that declares the requirement, whichever interface the name went through,
+// message the message, and names every name of it before the pass, in the order the module wrote them.
+export type PendingMember
+	var ty as ast.TypeID
+	var nt as ast.TypeID
+	var member as ast.ServiceMember
+	var message as String
+	var names as MessageMemberNames
+
+	static function make(ty ast.TypeID, nt ast.TypeID, member ast.ServiceMember, consumes name MessageMemberName) returns Self
+		let message = name.message.clone()
+		var names = MessageMemberNames.create(0)
+		names.push(name)
+		return Self{ty: ty, nt: nt, member: member, message: message, names: names}
+	end 'make'
+end 'PendingMember'
+
+typealias MessageMemberNames = Array with MessageMemberName
+
+export typealias PendingMemberList = Array with PendingMember
+
+// membersMade is whether the module's declare has made the members of the kind member of its messages, after which no type
+// reference makes one.
+function membersMade(c Checker, member ast.ServiceMember) returns bool
+	return match member 'member'
+		handle or
+		owner or
+		request gives panic("check: '{member.word()}' is made by no pass")
+		sendError gives c.sendErrorsMade
+		awaitError gives c.awaitErrorsMade
+	end 'member'
+end 'membersMade'
+
+// pendingMember is the type of the member of the message of declaring, the service or the interface that declares it, that
+// name names, made empty at the first name of it, which the pass of its kind completes.
+function pendingMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name MessageMemberName, member ast.ServiceMember, declaring ast.TypeID) returns ast.TypeID
+	if membersMade(c, member: member) then panic("check: a member of a message named pending after its kind's pass")
+	match consumes pendingAt(c, nt: declaring, message: name.message, member: member) 'named'
+		some(at) then return namedAgain(c, at: at, name: name)
+		none then break
+	end 'named'
+	let made = allocMemberShell(c, p: p, ms: ms, nt: declaring, message: name.message, member: member)
+	c.pendingMembers.push(PendingMember.make(made, nt: declaring, member: member, name: name.clone()))
+	return made
+end 'pendingMember'
+
+// namedAgain is the type of the pending member at 'at', which name names again, noted among its names.
+function namedAgain(mutates c Checker, at Count, name MessageMemberName) returns ast.TypeID
+	(try c.pendingMembers.get(at) otherwise panic("check: no pending member {at}")).names.push(name.clone())
+	return (try c.pendingMembers.get(at) otherwise panic("check: no pending member {at}")).ty
+end 'namedAgain'
+
+// memberShell is the type of the member of the message of nt called so that its kind's pass completes: the one a name made
+// before the pass, or one made now.
+function memberShell(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, message String, member ast.ServiceMember) returns ast.TypeID
+	return match consumes pendingAt(c, nt: nt, message: message, member: member) 'named'
+		some(at) gives (try c.pendingMembers.get(at) otherwise panic("check: no pending member {at}")).ty
+		none gives allocMemberShell(c, p: p, ms: ms, nt: nt, message: message, member: member)
+	end 'named'
+end 'memberShell'
+
+// pendingAt is the place among the pending members of the member of the message of nt called so, or none where nothing named it.
+function pendingAt(c Checker, nt ast.TypeID, message String, member ast.ServiceMember) returns Option with Count
+	for (i, pending) in c.pendingMembers.enumerated() 'pending'
+		if pending.nt == nt and pending.member == member and pending.message == message then return Option.some(i as Count)
+	end 'pending'
+	return Option.none
+end 'pendingAt'
+
+// allocMemberShell makes the type of the member of the message of the service or interface nt named so, which conforms to
+// Error and has no case yet: a send error is a union whose case holds the arguments, generic over the service's type
+// parameters where one of them names one (messageNamesServiceParams), and an await error is an enum. It is named as maxon
+// names it, `Sink.take.sendError`, and is of the declare stage's segment wherever it is made, as the declarations' types are,
+// since the declare stage completes it.
+function allocMemberShell(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, message String, member ast.ServiceMember) returns ast.TypeID
+	let kind = match member 'member'
+		handle or
+		owner or
+		request gives panic("check: '{member.word()}' has no shell")
+		sendError gives ast.TypeKind.unionTy
+		awaitError gives ast.TypeKind.enumTy
+	end 'member'
+	var e = ast.TypeEntry.inDeclOf(kind, name: "{ast.typeName(ms.types, reads: p.types, t: nt)}.{message}.{member.word()}", owner: ast.typeEntry(ms.types, reads: p.types, t: nt))
+	e.conforms.push(p.builtins.errorTy)
+	if member == ast.ServiceMember.sendError and messageNamesServiceParams(c, p: p, ms: ms, service: nt, message: message) 'generic'
+		e.typeParams = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams)
+	end 'generic'
+	return ast.allocShell(ms.types, module: c.modID, e: e, completer: ast.Phase.declare)
+end 'allocMemberShell'
+
+// messageNamesServiceParams is whether a parameter of the message of the generic service called so names one of the service's
+// type parameters, read from its declaration where its signature is not declared yet (messageParamType), as declareSendError
+// reads it from the signature: its send error is then over them.
+function messageNamesServiceParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, service ast.TypeID, message String) returns bool
+	if not ast.typeEntry(ms.types, reads: p.types, t: service).isService then return false
+	let serviceParams = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: service).typeParams)
+	if serviceParams.count() == 0 then return false
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: service).decl.clone()
+	let fid = methodNamed(p, ms: ms, t: service, name: message)
+	for m in serviceDeclOf(p, decl: decl).methods 'methods'
+		if m.name != message then continue 'methods'
+		for (j, param) in m.params.enumerated() 'params'
+			let t = messageParamType(c, p: p, ms: ms, service: service, fid: fid, decl: decl, param: param, index: j as Count)
+			for tp in serviceParams 'serviceParams'
+				if ast.mentionsType(ms.types, reads: p.types, t: t, target: tp) then return true
+			end 'serviceParams'
+		end 'params'
+	end 'methods'
+	return false
+end 'messageNamesServiceParams'
+
+// refuseUnmade refuses, once the pass of the kind member has run, every name of a member of that kind that it gave no case,
+// and drops the module's pending members of that kind.
+function refuseUnmade(mutates c Checker, p ast.Project, ms ast.ModuleState, member ast.ServiceMember, mutates errs diag.ErrorList)
+	var others = PendingMemberList.create(0)
+	for pending in exchange(c.pendingMembers, value: PendingMemberList.create(0)) 'pending'
+		if pending.member != member 'other'
+			others.push(pending.clone())
+			continue 'pending'
+		end 'other'
+		if ast.typeEntry(ms.types, reads: p.types, t: pending.ty).cases.count() != 0 then continue 'pending'
+		for name in pending.names 'names'
+			refuseMemberName(c, p: p, ms: ms, name: name, member: member, errs: errs)
+		end 'names'
+	end 'pending'
+	c.pendingMembers = others
+end 'refuseUnmade'

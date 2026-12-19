@@ -467,74 +467,32 @@ end 'refuseExtensionAlias'
 function bindMemberRefs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	for i in 0 upto ast.resolutionOf(p, ms: ms).memberRefs.count() 'each'
 		let ref = ast.resolutionOf(p, ms: ms).memberRefAt(i).clone()
-		let mark = errs.count()
-		bindMemberRef(c, p: p, ms: ms, ref: ref, errs: errs)
-		if failedSince(errs, mark: mark) then ms.tables.refuseMember(ref.node)
+		match ref.named 'named'
+			alias(word) then bindAliasRef(c, p: p, ms: ms, node: ref.node, owner: ref.owner, word: word, errs: errs)
+			service(_, _) then continue 'each'
+		end 'named'
 	end 'each'
 end 'bindMemberRefs'
 
-function bindMemberRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, mutates errs diag.ErrorList)
-	let off = ms.tree().startOf(ref.node)
-	let ownerName = ast.declName(p, ref: ref.owner)
-	if isHandleRef(p, ref: ref) or isRequestRef(p, ref: ref) then return
-	if ast.declKindOf(p, ref: ref.owner) == ast.DeclKind.interfaceDecl 'interface'
-		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ownerName}.{ref.member}"), errs: errs)
+// bindAliasRef binds the type written owner.word at node to its typealias, and marks the node refused where it names none.
+function bindAliasRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, owner ast.DeclRef, word String, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	bindMemberRef(c, p: p, ms: ms, node: node, owner: owner, word: word, errs: errs)
+	if failedSince(errs, mark: mark) then ms.tables.refuseMember(node)
+end 'bindAliasRef'
+
+function bindMemberRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, owner ast.DeclRef, word String, mutates errs diag.ErrorList)
+	let off = ms.tree().startOf(node)
+	let ownerName = ast.declName(p, ref: owner)
+	if ast.declKindOf(p, ref: owner) == ast.DeclKind.interfaceDecl 'interface'
+		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ownerName}.{word}"), errs: errs)
 		return
 	end 'interface'
-	match consumes memberOwnerType(p, ms: ms, owner: ref.owner) 'owner'
-		some(ot) then bindMemberOf(c, p: p, ms: ms, ref: ref, ownerTy: ot, off: off, errs: errs)
-		none then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "{diag.unknownType("{ownerName}.{ref.member}")}: '{ownerName}' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it", errs: errs)
+	match consumes memberOwnerType(p, ms: ms, owner: owner) 'owner'
+		some(ot) then bindMemberOf(c, p: p, ms: ms, node: node, owner: owner, word: word, ownerTy: ot, off: off, errs: errs)
+		none then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "{diag.unknownType("{ownerName}.{word}")}: '{ownerName}' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it", errs: errs)
 	end 'owner'
 end 'bindMemberRef'
-
-// isHandleRef is whether Owner.member names the handle of a service of the type Owner, `Calc.handle`, or of a service
-// known by an interface Owner, `Logger.handle`, or the owner of a service of the type Owner, `Calc.owner`, which is no
-// typealias: the type reference is the handle's or the owner's type (handleTypeOf). A spawn gives the owner of a service of
-// a type, so an interface names no owner.
-function isHandleRef(p ast.Project, ref ast.MemberRef) returns bool
-	let kind = ast.declKindOf(p, ref: ref.owner)
-	if ref.member == ast.serviceOwnerMember then return kind == ast.DeclKind.typeDecl
-	return ref.member == ast.serviceHandleMember and (kind == ast.DeclKind.typeDecl or kind == ast.DeclKind.interfaceDecl)
-end 'isHandleRef'
-
-// handleTypeOf is the handle or the owner type that the type reference tr names, `Owner.handle` or `Owner.owner`, when it
-// is one. The handle of a generic service or interface is at an instance of it, which the reference writes after 'with'
-// (`Box.handle with Small`), as any generic type's instance is written; written bare inside the type, it is at the type's own
-// parameters.
-function handleTypeOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
-	for i in 0 upto ast.resolutionOf(p, ms: ms).memberRefs.count() 'each'
-		if ast.resolutionOf(p, ms: ms).memberRefAt(i).node == tr and isHandleRef(p, ref: ast.resolutionOf(p, ms: ms).memberRefAt(i)) 'hit'
-			let owner = ast.resolutionOf(p, ms: ms).memberRefAt(i).owner.clone()
-			let isOwner = ast.resolutionOf(p, ms: ms).memberRefAt(i).member == ast.serviceOwnerMember
-			var declared = ast.noType
-			match consumes typeOfDecl(p, ms: ms, ref: owner) 'state'
-				some(t) then declared = t
-				none then return Option.none
-			end 'state'
-			// A type that is no service is refused by its own name, before any type argument written after it is read.
-			if not ast.typeEntry(ms.types, reads: p.types, t: declared).isService and ast.typeKind(ms.types, reads: p.types, t: declared) != ast.TypeKind.interfaceTy 'unspawned'
-				return handleOrRefusal(c, p: p, ms: ms, tr: tr, state: declared, owner: isOwner, errs: errs)
-			end 'unspawned'
-			let state = writtenInstance(c, p: p, ms: ms, tr: tr, off: ms.tree().startOf(tr), tName: nameOfType(p, ms: ms, t: declared), target: declared, selfTy: selfTy, errs: errs)
-			if state == ast.noType then return Option.some(ast.noType)
-			return handleOrRefusal(c, p: p, ms: ms, tr: tr, state: state, owner: isOwner, errs: errs)
-		end 'hit'
-	end 'each'
-	return Option.none
-end 'handleTypeOf'
-
-// handleOrRefusal is the handle (or, where owner says so, the owner) of the service whose state is state, or maxon's E3011 for
-// a type that is no service, which nothing spawns, and so has neither.
-function handleOrRefusal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, state ast.TypeID, owner bool, mutates errs diag.ErrorList) returns Option with ast.TypeID
-	let off = ms.tree().startOf(tr)
-	if ast.typeKind(ms.types, reads: p.types, t: state) == ast.TypeKind.record and not ast.typeEntry(ms.types, reads: p.types, t: state).isService 'plain'
-		let member = ast.serviceOwnerMember if owner else ast.serviceHandleMember
-		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "Unknown type '{nameOfType(p, ms: ms, t: state)}.{member}': '{nameOfType(p, ms: ms, t: state)}' is no service, so nothing spawns it", errs: errs)
-		return Option.some(ast.noType)
-	end 'plain'
-	let origin = p.builtins.serviceOwnerOrigin if owner else p.builtins.serviceOrigin
-	return Option.some(instantiateOver(c, p: p, ms: ms, off: off, orig: origin, arg: state, errs: errs))
-end 'handleOrRefusal'
 
 // memberOwnerType is the type that Owner names in Owner.member, or none where it names something that declares no typealiases.
 function memberOwnerType(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns Option with ast.TypeID
@@ -557,11 +515,11 @@ function typeOfDecl(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns 
 	end 'declared'
 end 'typeOfDecl'
 
-function bindMemberOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, ownerTy ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
-	match consumes memberAlias(c, p: p, ms: ms, owner: ref.owner, ownerTy: ownerTy, member: ref.member, off: off, errs: errs) 'alias'
-		found(decl) then ms.tables.bindMemberDecl(ref.node, d: decl)
+function bindMemberOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, owner ast.DeclRef, word String, ownerTy ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
+	match consumes memberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: word, off: off, errs: errs) 'alias'
+		found(decl) then ms.tables.bindMemberDecl(node, d: decl)
 		refused then return
-		absent then refuseAbsentMember(c, p: p, ms: ms, ownerTy: ownerTy, member: ref.member, off: off, errs: errs)
+		absent then refuseAbsentMember(c, p: p, ms: ms, ownerTy: ownerTy, member: word, off: off, errs: errs)
 	end 'alias'
 end 'bindMemberOf'
 
@@ -847,10 +805,9 @@ end 'clauseDecl'
 
 // memberOwnerRef is the declaration that Owner names in the type written Owner.member at tr, or none where tr is no such type.
 function memberOwnerRef(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns Option with ast.DeclRef
-	for ref in ast.resolutionOf(p, ms: ms).memberRefs 'each'
-		if ref.node == tr then return Option.some(ref.owner.clone())
-	end 'each'
-	return Option.none
+	let slot = ast.resolutionOf(p, ms: ms).memberSlotOf(tr)
+	if not slot.isSome() then return Option.none
+	return Option.some(ast.resolutionOf(p, ms: ms).memberRefAt(slot.unwrap()).owner.clone())
 end 'memberOwnerRef'
 
 // conformerAliasAt is the typealias ref where the type written Owner.member at tr names it through Owner's conformance

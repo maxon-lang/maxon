@@ -285,10 +285,6 @@ export type CaseInfo
 		return payloadNames
 	end 'payloadRoster'
 
-	export static function bare(consumes name String) returns CaseInfo
-		return CaseInfo.make(name, payload: CaseFieldList.create(0), hasRaw: false, rawValue: I128.zero())
-	end 'bare'
-
 	export function payloadAt(at Count) returns borrowed CaseFieldInfo
 		return try payload.get(at) otherwise panic("CaseInfo.payload: an index past the end")
 	end 'payloadAt'
@@ -731,20 +727,27 @@ export type TypeEntry
 		return e
 	end 'inDeclOf'
 
-	// addBareCase is the index of the case name, which it adds with no payload and no raw value where the type has none.
+	// addPlacedCase adds the case caseName with payload, a case the compiler makes, which writes no raw value: its raw value is
+	// its place among the cases, as that of a declared case that writes none is.
+	export function addPlacedCase(mutates self, consumes caseName String, consumes payload CaseFieldList)
+		let place = I128.fromCount(cases.count())
+		addCase(CaseInfo.make(caseName, payload: payload, hasRaw: false, rawValue: place))
+	end 'addPlacedCase'
+
+	// addBareCase is the index of the case name, which it adds with no payload where the type has none (addPlacedCase).
 	export function addBareCase(mutates self, caseName String) returns Count
 		let at = cases.count()
 		match consumes findCase(caseName) 'found'
 			some(own) then return own
-			none then addCase(CaseInfo.bare(caseName.clone()))
+			none then addPlacedCase(caseName.clone(), payload: CaseFieldList.create(0))
 		end 'found'
 		return at
 	end 'addBareCase'
 
-	// copyBareCases adds a case of each name of the cases of other, with no payload and no raw value.
+	// copyBareCases adds a case of each name of the cases of other, with no payload (addPlacedCase).
 	export function copyBareCases(mutates self, other TypeEntry)
 		for i in 0 upto other.cases.count() 'cases'
-			addCase(CaseInfo.bare(other.cases.get(i).name.clone()))
+			addPlacedCase(other.cases.get(i).name.clone(), payload: CaseFieldList.create(0))
 		end 'cases'
 	end 'copyBareCases'
 
@@ -3455,7 +3458,6 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 	inst.hasReceiver = funcEntry(ft, funcReads: funcReads, f: origin).hasReceiver
 	inst.selfConv = funcEntry(ft, funcReads: funcReads, f: origin).selfConv
 	inst.intrinsic = funcEntry(ft, funcReads: funcReads, f: origin).intrinsic
-	inst.errTy = funcEntry(ft, funcReads: funcReads, f: origin).errTy
 	inst.result = funcEntry(ft, funcReads: funcReads, f: origin).result
 	inst.genericOrigin = origin
 	inst.facts.takesCount = funcEntry(ft, funcReads: funcReads, f: origin).facts.takesCount
@@ -3467,6 +3469,7 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 		inst.ownerTy = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: origin).ownerTy, params: origParams, args: args)
 	end 'own'
 	inst.retTy = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: origin).retTy, params: origParams, args: args)
+	inst.errTy = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: origin).errTy, params: origParams, args: args)
 	for param in funcEntry(ft, funcReads: funcReads, f: origin).params 'eachP'
 		let pTy = substituteType(tt, reads: reads, t: param.ty, params: origParams, args: args)
 		var spec = param.clone()
@@ -4061,7 +4064,7 @@ export let serviceHandleMember = "handle"
 
 // serviceOwnerMember is the member that names the type of a service's owner after the service's type, `Calc.owner`, and the
 // member of an owner that gives a handle of its service, `o.handle` being serviceHandleMember.
-export let serviceOwnerMember = "owner"
+let serviceOwnerMember = "owner"
 
 // serviceState is the type of the state of the service a handle reaches: the type the service was spawned from.
 export function serviceState(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID

@@ -847,7 +847,7 @@ function storeCallInfo(mutates w table.CacheWriter, v CallInfo)
 	w.word8(v.result.ordinal as Word64)
 	w.word64(v.body as Word64)
 	w.flag(v.replyKept)
-	w.word64(v.sendErrTy as Word64)
+	w.word64(v.failure as Word64)
 end 'storeCallInfo'
 
 extension CallInfo
@@ -866,8 +866,8 @@ extension CallInfo
 		let theResult = try ResultConv.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ResultConv is out of its range")
 		let theBody = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
 		let theReplyKept = r.flag()
-		let theSendErrTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		return CallInfo{kind: theKind, fn: theFn, typeArgs: theTypeArgs, paramSpecs: theParamSpecs, selfConv: theSelfConv, receiverTy: theReceiverTy, ordered: theOrdered, method: theMethod, unionTy: theUnionTy, unionCase: theUnionCase, intrinsic: theIntrinsic, result: theResult, body: theBody, replyKept: theReplyKept, sendErrTy: theSendErrTy}
+		let theFailure = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return CallInfo{kind: theKind, fn: theFn, typeArgs: theTypeArgs, paramSpecs: theParamSpecs, selfConv: theSelfConv, receiverTy: theReceiverTy, ordered: theOrdered, method: theMethod, unionTy: theUnionTy, unionCase: theUnionCase, intrinsic: theIntrinsic, result: theResult, body: theBody, replyKept: theReplyKept, failure: theFailure}
 	end 'cacheLoad'
 end 'CallInfo'
 
@@ -3133,7 +3133,7 @@ end 'MemberInfo'
 function storeMemberRef(mutates w table.CacheWriter, v MemberRef)
 	w.word32(v.node as Word64)
 	storeDeclRef(w, v: v.owner)
-	w.text(v.member)
+	storeTypeMember(w, v: v.named)
 end 'storeMemberRef'
 
 function storeMethodRef(mutates w table.CacheWriter, v MethodRef)
@@ -3378,7 +3378,7 @@ function storeResolution(mutates w table.CacheWriter, v Resolution)
 	storeArrayOfUnboundName(w, v: v.unbound)
 	storeIntMapOfDeclRef(w, v: v.hiders)
 	storeArrayOfMemberRef(w, v: v.memberRefs)
-	storeArrayOfMemberRef(w, v: v.sendErrorRefs)
+	storeIntMapOfCount(w, v: v.memberSlots)
 	storeIntMapOfKeyNames(w, v: v.keys)
 	storeIntMapOfString(w, v: v.shadowingLocals)
 	storeIntMapOfBool(w, v: v.refusedTypeRefs)
@@ -3606,6 +3606,24 @@ extension TypeEntry
 		return TypeEntry{id: theId, kind: theKind, name: theName, inferred: theInferred, minVal: theMinVal, maxVal: theMaxVal, everyTargetMin: theEveryTargetMin, everyTargetMax: theEveryTargetMax, someTargetMin: theSomeTargetMin, someTargetMax: theSomeTargetMax, systemBounds: theSystemBounds, bitsWidth: theBitsWidth, hasDecl: theHasDecl, decl: theDecl, isNoncopyable: theIsNoncopyable, isService: theIsService, statesPreconditions: theStatesPreconditions, requiresService: theRequiresService, origin: theOrigin, declaring: theDeclaring, typeParams: theTypeParams, typeArgs: theTypeArgs, conforms: theConforms, bounds: theBounds, regionBounds: theRegionBounds, paramOwner: theParamOwner, paramPlace: theParamPlace, fields: theFields, cases: theCases, rawValued: theRawValued, hasExplicitRaw: theHasExplicitRaw, rawKind: theRawKind, methods: theMethods, sigs: theSigs, boundIface: theBoundIface, dropFunc: theDropFunc, selfParam: theSelfParam, paramConvs: theParamConvs, isTuple: theIsTuple, mutatesCaptures: theMutatesCaptures, isBrand: theIsBrand, brandKey: theBrandKey, supertype: theSupertype, mayBorrow: theMayBorrow, family: theFamily, refused: theRefused, threadBound: theThreadBound, fieldRoster: theFieldRoster, caseRoster: theCaseRoster, methodRoster: theMethodRoster, sigRoster: theSigRoster}
 	end 'cacheLoad'
 end 'TypeEntry'
+
+function storeTypeMember(mutates w table.CacheWriter, v TypeMember)
+	match v 'v'
+		alias(p0) then storeTypeMemberAlias(w, p0: p0)
+		service(p0, p1) then storeTypeMemberService(w, p0: p0, p1: p1)
+	end 'v'
+end 'storeTypeMember'
+
+function storeTypeMemberAlias(mutates w table.CacheWriter, p0 String)
+	w.word8(0 as Word64)
+	w.text(p0)
+end 'storeTypeMemberAlias'
+
+function storeTypeMemberService(mutates w table.CacheWriter, p0 ServiceMember, p1 String)
+	w.word8(1 as Word64)
+	w.word8(p0.ordinal as Word64)
+	w.text(p1)
+end 'storeTypeMemberService'
 
 function storeTypeParam(mutates w table.CacheWriter, v TypeParam)
 	w.word32(v.id as Word64)

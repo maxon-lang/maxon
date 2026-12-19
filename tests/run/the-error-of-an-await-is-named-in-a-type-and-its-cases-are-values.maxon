@@ -1,0 +1,83 @@
+// The error of the await of a message that may fail with more than its handler throws is named in a type,
+// `Worker.work.awaitError`, before the service is declared too: an array of the replies of a kind that sheds them, of a service
+// that implements StopsNow, starts empty and is filled by push, each await matches the handler's case, busy and serviceStopped,
+// and a function that names the error throws a case of it, `Worker.work.awaitError.busy`, itself.
+// schedules: 6
+//> answered once: true
+//> refused: busy
+export typealias Amount = int(0 to 1000000)
+
+typealias Replies = Array with Promise with (Count, Worker.work.awaitError)
+
+function refuse(n Amount) returns Count throws Worker.work.awaitError
+	if n > 0 then throw Worker.work.awaitError.busy
+	return 0
+end 'refuse'
+
+function refusal() returns String
+	_ = try refuse(1) otherwise (e) 'refused'
+		return describe(e)
+	end 'refused'
+	return "none"
+end 'refusal'
+
+function describe(e Worker.work.awaitError) returns String
+	return match e 'why'
+		odd gives "odd"
+		busy gives "busy"
+		serviceStopped gives "serviceStopped"
+	end 'why'
+end 'describe'
+
+enum WorkError implements Error
+	odd
+end 'WorkError'
+
+service Worker implements StopsNow
+	var seen as Amount
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function fill(mutates self, n Amount)
+		self.seen = try self.seen + n otherwise 0
+	end 'fill'
+
+	@policy DropOldest
+	export function work(n Amount) returns Count throws WorkError
+		if n mod 2 == 1 then throw WorkError.odd
+		return n as Count
+	end 'work'
+end 'Worker'
+
+function main() returns ExitCode
+	let w = spawn Worker.create()
+	var replies = Replies.create(0)
+	var sent = 0 as Amount
+	for i in 0 upto 200 'send'
+		for j in 0 upto 20 'fill'
+			try w.fill(1) otherwise break 'fill'
+		end 'fill'
+		replies.push(try w.work(i) otherwise continue 'send')
+		sent = try sent + 1 otherwise 0
+	end 'send'
+	var answered = 0 as Amount
+	while replies.count() > 0 'replies'
+		let reply = replies.pop()
+		_ = try await reply otherwise (e) 'failed'
+			match e 'why'
+				odd then answered = try answered + 1 otherwise 0
+				busy then answered = try answered + 1 otherwise 0
+				serviceStopped then print("stopped\n")
+			end 'why'
+			continue 'replies'
+		end 'failed'
+		answered = try answered + 1 otherwise 0
+	end 'replies'
+	print("answered once: {answered == sent}\n")
+	print("refused: {refusal()}\n")
+	w.handle.shutdown()
+	w.wait()
+	return 0
+end 'main'

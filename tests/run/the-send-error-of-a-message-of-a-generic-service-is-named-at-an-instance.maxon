@@ -1,0 +1,79 @@
+// The error of the send of a message of a generic service is named at an instance of the service, as the service's every member
+// is: `Box.take.sendError with Amount`, whose message takes no type parameter, is one union for every instance, and
+// `Box.put.sendError with String` holds the token and the item, of the service's type parameter, that the send of put was
+// given, the item at that instance's type; inside the service, `Box.put.sendError` written bare is the error at the service's
+// own parameters. A send to the stopped box fails, and the sender ends what the error gives back with `match consumes`.
+//> take: ended token 1
+//> put: ended token 2 with seven
+//> hand: ended token 3 with eight
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String, note String)
+		print("{by}: ended token {self.id}{note}\n")
+	end 'end'
+end 'Token'
+
+service Box uses T where T implements sendable
+	var puts as Amount
+
+	static function create(like T) returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function take(consumes token Token)
+		token.end("box", note: "")
+	end 'take'
+
+	export function put(mutates self, consumes token Token, item T)
+		token.end("box", note: "")
+		self.puts = try self.puts + 1 otherwise 0
+	end 'put'
+
+	static function hand(box Box.handle, consumes token Token, consumes item T) throws Box.put.sendError
+		try box.put(token, item: item)
+	end 'hand'
+end 'Box'
+
+function offer(box Box.handle with Amount, consumes token Token) throws Box.take.sendError with Amount
+	try box.take(token)
+end 'offer'
+
+function store(box Box.handle with String, consumes token Token, consumes item String) throws Box.put.sendError with String
+	try box.put(token, item: item)
+end 'store'
+
+function main() returns ExitCode
+	let amounts = spawn Box.create(0 as Amount)
+	let amountsStopped = amounts.stopped()
+	amounts.handle.shutdown()
+	await amountsStopped
+	try offer(amounts, token: Token.make(1)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end("take", note: "")
+		end 'why'
+	end 'refused'
+	amounts.wait()
+	let labels = spawn Box.create("none")
+	let labelsStopped = labels.stopped()
+	labels.handle.shutdown()
+	await labelsStopped
+	try store(labels, token: Token.make(2), item: "seven") otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token, item) then token.end("put", note: " with {item}")
+		end 'why'
+	end 'refused'
+	try Box.hand(labels, token: Token.make(3), item: "eight") otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token, item) then token.end("hand", note: " with {item}")
+		end 'why'
+	end 'refused'
+	labels.wait()
+	return 0
+end 'main'

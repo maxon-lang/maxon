@@ -1,0 +1,102 @@
+// The types the compiler makes for a service, named after it as members (docs/SUBSET.md, "Services"): every place that reads
+// or writes such a name goes through ServiceMember, and the resolve classifies each name once (serviceMemberNamed).
+
+// ServiceMember is a type the compiler makes and a program names after a service or an interface, `Calc.handle`, or after a
+// message of one, `Sink.take.sendError`.
+export enum ServiceMember
+	handle
+	owner
+	request
+	sendError
+	awaitError
+
+	// word is how a program writes the member.
+	export function word() returns String
+		return match self 'member'
+			handle gives serviceHandleMember
+			owner gives serviceOwnerMember
+			request gives "request"
+			sendError gives "sendError"
+			awaitError gives "awaitError"
+		end 'member'
+	end 'word'
+
+	// ofMessage is whether the member is written after a message of its owner, `Owner.message.member`, rather than after the
+	// owner itself.
+	export function ofMessage() returns bool
+		return match self 'member'
+			handle or
+			owner or
+			request gives false
+			sendError or
+			awaitError gives true
+		end 'member'
+	end 'ofMessage'
+end 'ServiceMember'
+
+// memberAt is the member whose place among the members is raw, or none past the last.
+function memberAt(raw Count) returns Option with ServiceMember
+	let member = try ServiceMember.fromRawValue(raw) otherwise return Option.none
+	return Option.some(member)
+end 'memberAt'
+
+// serviceMemberNamed is the member that word names after the declaration owner, or after a message of it where ofMessage says
+// so, or none where it names none: a word after the owner is then a typealias of it. A handle is of a type or an interface,
+// an owner of a type, and a request union of a service whose body declares no member of that name; a member of a message is
+// named through any type, which the check refuses where no send reaches it.
+export function serviceMemberNamed(p Project, owner DeclRef, word String, ofMessage bool) returns Option with ServiceMember
+	match consumes serviceMemberWord(word, ofMessage: ofMessage) 'word'
+		some(member) then return Option.some(member) if namesThrough(p, member: member, decl: owner) else Option.none
+		none then return Option.none
+	end 'word'
+end 'serviceMemberNamed'
+
+// serviceMemberWord is the member that word names written after an owner, or after a message of one where ofMessage says so,
+// whatever the owner is, or none.
+export function serviceMemberWord(word String, ofMessage bool) returns Option with ServiceMember
+	var raw = 0 as Count
+	while memberAt(raw).isSome() 'members'
+		let member = memberAt(raw).unwrap()
+		if member.word() == word and member.ofMessage() == ofMessage then return Option.some(member)
+		raw = table.successor(raw)
+	end 'members'
+	return Option.none
+end 'serviceMemberWord'
+
+function namesThrough(p Project, member ServiceMember, decl DeclRef) returns bool
+	return match member 'member'
+		handle gives declKindOf(p, ref: decl) == DeclKind.typeDecl or declKindOf(p, ref: decl) == DeclKind.interfaceDecl
+		owner gives declKindOf(p, ref: decl) == DeclKind.typeDecl
+		request gives hasRequestUnion(p, ref: decl)
+		sendError or
+		awaitError gives true
+	end 'member'
+end 'namesThrough'
+
+// messageMemberWords lists the members written after a message, as a diagnostic names them.
+export function messageMemberWords() returns String
+	var words = ""
+	var raw = 0 as Count
+	while memberAt(raw).isSome() 'members'
+		let member = memberAt(raw).unwrap()
+		raw = table.successor(raw)
+		if not member.ofMessage() then continue 'members'
+		words = "'{member.word()}'" if words == "" else "{words} and '{member.word()}'"
+	end 'members'
+	return words
+end 'messageMemberWords'
+
+// hasRequestUnion is whether the declaration ref is a service that has a request union: one whose body declares no member
+// `request` of its own, which the name after the service then stands for.
+export function hasRequestUnion(p Project, ref DeclRef) returns bool
+	match moduleDecl(p, ref: ref) 'decl'
+		typeDecl(td) then return td.isService and not declaresMember(td, name: ServiceMember.request.word())
+		funcDecl(_) then return false
+		enumDecl(_) then return false
+		unionDecl(_) then return false
+		aliasDecl(_) then return false
+		constDecl(_) then return false
+		interfaceDecl(_) then return false
+		extensionDecl(_) then return false
+	end 'decl'
+end 'hasRequestUnion'

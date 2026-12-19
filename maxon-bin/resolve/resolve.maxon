@@ -566,16 +566,12 @@ function resolveTypeRef(mutates r Resolver, p ast.Project, tr ast.NodeID, mutate
 	if errs.count() > mark then r.res.refusedTypeRefs.insert(tr as Count, value: true)
 end 'resolveTypeRef'
 
-// resolveQualifiedTypeRef binds the type tr written with a qualifier, Module.Name, Owner.member or Owner.message.sendError,
+// resolveQualifiedTypeRef binds the type tr written with a qualifier, Module.Name, Owner.member or Owner.message.member,
 // or reports why it names none.
 function resolveQualifiedTypeRef(mutates r Resolver, p ast.Project, tr ast.NodeID, qualRef diag.U32, qualCount Count, tName String, off diag.U32, mutates errs diag.ErrorList)
 	let firstQual = r.tree.nameAt(r.tree.listAt(qualRef, index: 0 as Count)).clone()
 	if not isModuleRoot(p, module: r.modID, name: firstQual) 'noMod'
-		if tName == ast.sendErrorSuffix and qualCount == 2 'sendError'
-			resolveOwnSendError(r, p: p, tr: tr, owner: firstQual, message: r.tree.nameAt(r.tree.listAt(qualRef, index: 1)).clone(), off: off, errs: errs)
-			return
-		end 'sendError'
-		resolveOwnTypeMember(r, p: p, tr: tr, owner: firstQual, member: tName, qualCount: qualCount, off: off, errs: errs)
+		resolveOwnTypeMember(r, p: p, tr: tr, owner: firstQual, qualRef: qualRef, qualCount: qualCount, tName: tName, off: off, errs: errs)
 		return
 	end 'noMod'
 	var path = ast.StringList.create(0)
@@ -594,35 +590,40 @@ function resolveQualifiedTypeRef(mutates r Resolver, p ast.Project, tr ast.NodeI
 	end 'hit'
 end 'resolveQualifiedTypeRef'
 
-// resolveOwnSendError notes a type written Owner.message.sendError, the error of a send of a message of the service Owner, which
-// the module or the standard library declares: the check finds the error where the service's messages are known.
-function resolveOwnSendError(mutates r Resolver, p ast.Project, tr ast.NodeID, owner String, message String, off diag.U32, mutates errs diag.ErrorList)
+// resolveOwnTypeMember notes a type written Owner.member or Owner.message.member, where Owner is a declaration of the module
+// or of the standard library and not a module (classifyTypeMember).
+function resolveOwnTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, owner String, qualRef diag.U32, qualCount Count, tName String, off diag.U32, mutates errs diag.ErrorList)
 	let lr = bareLookup(r, p: p, name: owner)
-	if not lr.found or not isRefType(p, ref: lr.decl) 'noOwner'
-		pushErr(errs, modID: r.modID, off: off, code: diag.errUnknownType, msg: "no module '{owner}'")
-		return
-	end 'noOwner'
-	let ref = ownerMemberRef(r, p: p, tr: tr, owner: lr.decl, member: message, off: off)
-	r.res.sendErrorRefs.push(ref)
-end 'resolveOwnSendError'
-
-// resolveOwnTypeMember notes a type written Owner.member, where Owner is a declaration of the module or of the standard
-// library and not a module: the member is a typealias that Owner's declaration, or an extension of it, declares.
-function resolveOwnTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, owner String, member String, qualCount Count, off diag.U32, mutates errs diag.ErrorList)
-	let lr = bareLookup(r, p: p, name: owner)
-	if qualCount != 1 or not lr.found or not isRefType(p, ref: lr.decl) 'noOwner'
+	if qualCount > maxMemberQualifiers or not lr.found or not isRefType(p, ref: lr.decl) 'noOwner'
 		// An owner that another module declares is written with its module, which the error's fix writes.
 		diag.pushUnqualifiedErrorAt(errs, code: diag.errUnknownType, message: "no module '{owner}'", module: r.modID, offset: off, name: owner.clone(), at: off)
 		return
 	end 'noOwner'
-	let ref = ownerMemberRef(r, p: p, tr: tr, owner: lr.decl, member: member, off: off)
-	r.res.memberRefs.push(ref)
+	noteDependency(r, p: p, ref: lr.decl, off: off)
+	let ofMessage = qualCount == maxMemberQualifiers
+	let message = r.tree.nameAt(r.tree.listAt(qualRef, index: 1)).clone() if ofMessage else ""
+	classifyTypeMember(r, p: p, tr: tr, owner: lr.decl.clone(), message: message, ofMessage: ofMessage, word: tName, off: off, errs: errs)
 end 'resolveOwnTypeMember'
 
-function ownerMemberRef(mutates r Resolver, p ast.Project, tr ast.NodeID, owner ast.DeclRef, member String, off diag.U32) returns ast.MemberRef
-	noteDependency(r, p: p, ref: owner, off: off)
-	return ast.MemberRef.make(tr, owner: owner.clone(), member: member.clone())
-end 'ownerMemberRef'
+// maxMemberQualifiers is how many names a type written as a member of a type names before the member: the type, and a message
+// of it.
+let maxMemberQualifiers = 2 as Count
+
+// classifyTypeMember notes the type tr written as the member word of the type owner, or of its message where ofMessage says so:
+// a member the compiler makes for a service or an interface (ast.serviceMemberNamed), or a typealias of owner, which the
+// check finds once it knows which extensions the module sees. A message has no member but those the compiler makes.
+function classifyTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, consumes owner ast.DeclRef, consumes message String, ofMessage bool, word String, off diag.U32, mutates errs diag.ErrorList)
+	let named = ast.serviceMemberNamed(p, owner: owner, word: word, ofMessage: ofMessage)
+	if named.isSome() 'service'
+		r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.service(named.unwrap(), message: message)))
+		return
+	end 'service'
+	if ofMessage 'message'
+		pushErr(errs, modID: r.modID, off: off, code: diag.errUnknownType, msg: "Unknown type '{ast.typeRefWritten(r.tree, tr: tr)}': the types named after a message of '{ast.declName(p, ref: owner)}' are its {ast.messageMemberWords()} alone")
+		return
+	end 'message'
+	r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.alias(word.clone())))
+end 'classifyTypeMember'
 
 function resolveUnqualDeclType(mutates r Resolver, p ast.Project, tr ast.NodeID, tName String, off diag.U32, mutates errs diag.ErrorList)
 	if isPrimTypeName(tName) then return
@@ -648,18 +649,12 @@ end 'isRefType'
 
 function checkAndBindTypeDecl(mutates r Resolver, p ast.Project, tr ast.NodeID, consumes decl ast.DeclRef, used Count, path ast.StringList, tName String, off diag.U32, mutates errs diag.ErrorList)
 	let pathLen = path.count()
-	if used < pathLen and pathLen - used == 1 and isRefType(p, ref: decl) 'member'
-		r.res.memberRefs.push(ast.MemberRef.make(tr, owner: decl, member: tName.clone()))
+	if used < pathLen and pathLen - used <= maxMemberQualifiers and isRefType(p, ref: decl) 'member'
+		let ofMessage = pathLen - used == maxMemberQualifiers
+		let message = path.get(used).clone() if ofMessage else ""
+		classifyTypeMember(r, p: p, tr: tr, owner: decl, message: message, ofMessage: ofMessage, word: tName, off: off, errs: errs)
 		return
 	end 'member'
-	if tName == ast.sendErrorSuffix and used < pathLen and pathLen - used == 2 and isRefType(p, ref: decl) 'sendError'
-		for (i, segment) in path.enumerated() 'segments'
-			if i == used 'message'
-				r.res.sendErrorRefs.push(ast.MemberRef.make(tr, owner: decl.clone(), member: segment.clone()))
-			end 'message'
-		end 'segments'
-		return
-	end 'sendError'
 	if used != pathLen or not isRefType(p, ref: decl) 'notTy'
 		pushErr(errs, modID: r.modID, off: off, code: diag.errUnknownType, msg: "'{ast.typeRefWritten(r.tree, tr: tr)}' is not a type")
 		return
@@ -1385,18 +1380,17 @@ function reportIfHiddenUnlessExpanded(mutates r Resolver, p ast.Project, s Surfa
 	end 'walks'
 end 'reportIfHiddenUnlessExpanded'
 
-// requireServiceExposable refuses a service's handle or owner, written Service.handle or Service.owner, where the service is
-// less visible than the surface: each is its service's tier.
+// requireServiceExposable refuses a type that the compiler makes for a service of the module, written Service.handle or
+// Service.take.sendError, where the service is less visible than the surface: each is its service's tier.
 function requireServiceExposable(r Resolver, p ast.Project, s Surface, position String, tr ast.NodeID, mutates errs diag.ErrorList)
-	let qualRef = ast.typeRefQualifierRef(r.tree, id: tr)
-	let member = ast.typeRefName(r.tree, id: tr)
-	if r.tree.listLen(qualRef) != 1 or (member != ast.serviceHandleMember and member != ast.serviceOwnerMember) 'notService'
-		return
-	end 'notService'
-	let owner = bareLookup(r, p: p, name: r.tree.nameAt(r.tree.listAt(qualRef, index: 0 as Count)))
-	if owner.found and owner.decl.module == r.modID 'own'
-		_ = reportIfHidden(p, s: s, position: position, ref: owner.decl, modID: r.modID, errs: errs)
-	end 'own'
+	let slot = r.res.memberSlotOf(tr)
+	if not slot.isSome() then return
+	let ref = r.res.memberRefAt(slot.unwrap())
+	if ref.owner.module != r.modID then return
+	match ref.named 'named'
+		alias(_) then return
+		service(_, _) then _ = reportIfHidden(p, s: s, position: position, ref: ref.owner, modID: r.modID, errs: errs)
+	end 'named'
 end 'requireServiceExposable'
 
 // walkAliases holds the targets of the typealiases that signatures name to those signatures' surfaces, and those of the

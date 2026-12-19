@@ -482,19 +482,19 @@ end 'returnOf'
 // errorOf is the error a function's 'throws' names, or none for a function that throws nothing. An error is an enum, whose
 // case comes back from a call in a register, or a union, whose box does. A clause that names neither is refused at the
 // function's name, as maxon does.
-function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, throwsRef ast.NodeID, specs ast.ParamSpecList, requirement bool, mutates errs diag.ErrorList) returns ast.TypeID
+function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, throwsRef ast.NodeID, specs ast.ParamSpecList, requirement bool, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if throwsRef == 0 then return ast.noType
 	let off = offsetOf(c, p: p, ms: ms, node: site)
 	var unresolved = diag.ErrorList.create(0)
 	var t = ast.noType
 	if not ast.typeRefIsTuple(ms.tree(), id: throwsRef) 'named'
-		t = resolveNamedTypeRef(c, p: p, ms: ms, tr: throwsRef, selfTy: ast.noType, errs: unresolved)
+		t = resolveNamedTypeRef(c, p: p, ms: ms, tr: throwsRef, selfTy: selfTy, errs: unresolved)
 	end 'named'
-	if t == ast.noType and namesSendError(p, ms: ms, tr: throwsRef) 'sendError'
-		// The name of the error of a send says itself why it names none.
+	if t == ast.noType and serviceMemberSiteAt(p, ms: ms, tr: throwsRef).isSome() 'serviceMember'
+		// The name of a member the compiler makes for a service says itself why it names none.
 		errs.append(unresolved)
 		return ast.noType
-	end 'sendError'
+	end 'serviceMember'
 	// A requirement's clause that names no error is refused at each method that meets it, as maxon refuses it.
 	if requirement and (t == ast.noType or (ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.interfaceTy and not ast.isErrorType(ms.types, reads: p.types, t: t))) 'deferred'
 		return ast.noType
@@ -563,7 +563,7 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	fn.retBrand = brandOfTypeRef(p, ms: ms, tr: m.returnsRef, t: fn.retTy)
 	if failedSince(errs, mark: mark) then return
 	if refusesExpandedRequirement(c, p: p, ms: ms, m: m, fn: fn, errs: errs) then return
-	fn.errTy = errorOf(c, p: p, ms: ms, site: m.id, throwsRef: m.throwsRef, specs: fn.params, requirement: true, errs: errs)
+	fn.errTy = errorOf(c, p: p, ms: ms, site: m.id, throwsRef: m.throwsRef, specs: fn.params, requirement: true, selfTy: selfTy, errs: errs)
 	if failedSince(errs, mark: mark) then return
 	fn.throwsUndeclared = m.throwsRef != 0 and fn.errTy == ast.noType
 	fn.result = ast.parseResultConv(m.resultMode)

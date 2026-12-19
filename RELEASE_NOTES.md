@@ -706,6 +706,10 @@ release's version as its heading when the release is cut.
   the case. The `.rawValue` of a value that runs, of a type whose integer raw values are constants, is a `Count` or a `FullRangeInt`, not the constant's alias.
   Fix: give each case its own value; interpolate `.name` where the name of the case is wanted; where `.rawValue` was used as the
   constant's alias, cast it (`as <alias>`).
+- The raw value of a case of an enum the compiler makes (a built-in enum such as `ArrayError`, and a service's compiler-made
+  errors and request cases) is its place among the cases, as a value read at run time already gave: `ArrayError.emptySlot.rawValue`
+  written as a constant is `1`, where 0.6.0 folded every such case to `0`, and `fromRawValue` with a constant finds the case.
+  Fix: where a program relied on the folded `0`, compare with the case itself, or with its `.ordinal`.
 
 ### Fixed
 

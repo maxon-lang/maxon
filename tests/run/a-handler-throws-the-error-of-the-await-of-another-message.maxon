@@ -1,0 +1,55 @@
+// The handler of a message throws the error of the await of another message, `Gate.open.awaitError`, an enum the compiler
+// makes, which then begins the error of its own await: the cases of what open throws, then busy, then serviceStopped, as the
+// cases of an enum a program declares would. Since that error has a serviceStopped of its own, the send and its await are
+// handled apart. Pass is declared before open: its error is made after the one it begins with, whatever their order.
+//> pass: shut busy passed 2
+enum OpenError implements Error
+	shut
+end 'OpenError'
+
+service Gate implements StopsNow
+	var opened as bool
+
+	static function create() returns Self
+		return Self{opened: false}
+	end 'create'
+
+	export function pass(n Count) returns Count throws Gate.open.awaitError
+		if n == 0 then throw Gate.open.awaitError.shut
+		if n == 1 then throw Gate.open.awaitError.busy
+		return n
+	end 'pass'
+
+	@policy DropOldest
+	export function open(by bool) returns bool throws OpenError
+		if not by then throw OpenError.shut
+		return true
+	end 'open'
+end 'Gate'
+
+function tell(e Gate.pass.awaitError) returns String
+	return match e 'why'
+		shut gives "shut"
+		busy gives "busy"
+		serviceStopped gives "serviceStopped"
+	end 'why'
+end 'tell'
+
+function ask(gate Gate.handle, n Count) returns String
+	let pending = try gate.pass(n) otherwise return "unsent"
+	let passed = try await pending otherwise (e) 'failed'
+		return tell(e)
+	end 'failed'
+	return "passed {passed}"
+end 'ask'
+
+function main() returns ExitCode
+	let gate = spawn Gate.create()
+	let shut = ask(gate, n: 0)
+	let busy = ask(gate, n: 1)
+	let passed = ask(gate, n: 2)
+	gate.handle.stopNow()
+	gate.wait()
+	print("pass: {shut} {busy} {passed}\n")
+	return 0
+end 'main'

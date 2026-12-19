@@ -448,6 +448,9 @@ end 'forms'
   (`throw Outer.wrapped(e)`) or `throw e` again; every other handler (`otherwise 0`, `ignore`, a `try` block with no name,
   an `if try` with no binding) drops it where the failure leaves. `throw` moves its value, as `return` does, so throwing a
   field that stays in use needs `.clone()`.
+- A generic function, or a function of a generic type, that throws a union over its type parameters (`throws Fail with T`)
+  fails at a call with that union at the call's type arguments: `Bag.refuse("eight")` and a method of a `Bag with Count` each
+  give their handler a `Fail` whose payload is of the instance's type.
 - A built-in that can fail throws maxon's error enum for it, which the stdlib declares: `ArrayError` for
   the collections (see "Primitives"), and the errors of the OS functions (see "The OS"). Its call is covered by a `try`
   like any other, and its failure takes the same register and branch.
@@ -2196,8 +2199,9 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
 
 A case of an enum, and of a union, may write a raw value after `=`: an integer, a float, a string with no interpolation (`E3940`
 for one with) or a character. The first case settles what they are and every later one agrees (`E3032`: `raw value type
-mismatch: 'expected int, got float'`), where a case that writes none is an integer, the one after the case before it, from 0;
-no two cases have the same value, a character as a string (`E3031`: `duplicate raw value: 'n'`). A raw value of one of those
+mismatch: 'expected int, got float'`), where a case that writes none is an integer, the one after the case before it, from 0,
+so the raw value of every case of an enum the compiler makes (a built-in error, a message's await error, a request union's
+companion) is its place among the cases; no two cases have the same value, a character as a string (`E3031`: `duplicate raw value: 'n'`). A raw value of one of those
 four types may be a named constant as well as a literal: `north = key` where `key` is a constant of the module (or of another)
 whose value is a literal, or another constant's name, known before the program runs. It has every rule a literal has, judged on
 the constant's value: two cases whose constants hold equal values are `E3031`, a constant `"x"` beside a literal `"x"` included;
@@ -2877,9 +2881,12 @@ maxon's surface, on the records of the service table, behaviours and green threa
   every instance is. A message of it that takes a value that cannot be dropped gives the arguments of a failed send back as
   any service's does ("A linear kind" below): where a parameter names a type parameter, the union is over the service's type
   parameters and the message's entry holds it at them, which a send substitutes at the instance of the handle it goes through,
-  and a message whose reply may fail at its await with more than its handler throws has the await's error any service's has;
-  the name of a generic service's send error is `E2015`, as its `Box.request` is, and a sender takes the error with
-  `otherwise (e)` and ends it with `match consumes e`. The declaration is checked once with `T` opaque; what its state holds and what a message takes or replies
+  and a message whose reply may fail at its await with more than its handler throws has the await's error any service's has.
+  Every type the compiler makes for a generic service is named at an instance of the service, as the service's own name is:
+  the type arguments written after the member are the service's (`Box.request with Small`, `Box.take.sendError with Small`,
+  `Box.work.awaitError with Small`), the member written bare outside the service is `E2056` and inside it names the member
+  at the service's own parameters, and a `with` after a member of a service that is not generic is `E2055`. A sender takes a
+  send error with `otherwise (e)` and ends it with `match consumes e`. The declaration is checked once with `T` opaque; what its state holds and what a message takes or replies
   at a type `T` builds is judged at each spawn, at the instance it starts, and told there (`requireInstanceCrossing`,
   `requireInstanceState`: `E3217`, `E3140`, `E3216`, `E3956`); a message parameter that is `T` itself is refused at the
   spawn, as maxon's is. As maxon does, the spawn reads the type arguments off the factory's arguments, and `E2015` refuses a
@@ -3025,11 +3032,12 @@ maxon's surface, on the records of the service table, behaviours and green threa
   propagates the error with a `try`, and its caller ends the arguments it holds by the same rule (`E3919`). A name that no error
   answers to is `E3011`, with the reason: the service declares no such message or the interface requires none, the function is
   no message, the requirement is one no send through a handle reaches or one that names an associated type or `Self`, or the
-  kind takes nothing that cannot be dropped and fails with `SendError` (where maxon makes an error for every kind). The name of
-  a generic service's error is `E2015` (above). The name takes no type
-  argument: a `with` after it is `E2055`. The service's own module
+  kind takes nothing that cannot be dropped and fails with `SendError` (where maxon makes an error for every kind). A word after
+  a message other than `sendError` and `awaitError` is `E3011`, naming those two. The type arguments after the name are the
+  service's (above): `Box.take.sendError with Small` is the error at that instance, the error of a message no parameter of which
+  names a type parameter one union for every instance. The service's own module
   makes the error once its headers are all declared, since only then is a kind known to take such a value, so a header may name it
-  before: where a name of a service of the module is resolved, `allocSendError` makes the union empty (`PendingSendError`), a
+  before: where a name of a service of the module is resolved, `allocMemberShell` makes the union empty (`PendingMember`), a
   shell of the declare stage's segment like the types of the declarations, and `declareSendErrors`, which runs at the end of the
   declare stage's headers, gives it its case (kinds that take the error of another are found by a second pass) or refuses the
   name, and forgets what the module learnt of which types can be dropped meanwhile. A module that names the service reads the
@@ -3142,9 +3150,11 @@ maxon's surface, on the records of the service table, behaviours and green threa
   and a send of a kind with a policy to a service that is not behind compile as they did, and a type with no message that
   names a policy has no union. maxon's companion `T.request`, a union of the same cases with the first message at 0, and its
   `T.request.unionCases` are declared by nothing: the checker makes each where code of any module first names it, in a type, a
-  case it makes or a member it reads (`check.requestUnionOf`, `requestTypeOf`), as a structure keyed by the service
+  case it makes or a member it reads (`check.requestUnionOf`, `check.serviceMember`), as a structure keyed by the service
   (`ast.nestedShape`), so every module that names it has the one type, the text of a string makes none, and a service whose body
-  declares a member `request` has none, and so has one that has type parameters ("the request union of a generic service" in "Where it differs from Maxon" in DIFFERENCES.md); its payloads are the parameters alone,
+  declares a member `request` has none. The request union of a generic service takes the service's type parameters as its own,
+  so it is named at an instance, `Box.request with Small`, a case made of it infers the instance from its payload as any
+  generic union's does, and `Box.request.unionCases` is one enum for every instance; its payloads are the parameters alone,
   where maxon's add a `__reply` slot to a kind with a reply. The library's `PerClientFair` (`PerClientFair.create(ByClient.make())`,
   a field of the service) is fair to the clients of a service that is behind: it sheds the oldest messages of each client
   that holds more than its share of a turn, the client named by the key it is given, a type that implements `ClientKey`, an
@@ -3314,16 +3324,24 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `t.cancel()` ends it, and a `Ticker` is linear, as a `Timer` is (`E3919`).
   The **error of an await** is the handler's own unless the reply may fail with more: for a message whose policy sheds it
   (`busy`) or of a type that implements StopsNow (`serviceStopped`), the compiler makes an enum, named
-  `Worker.work.Error` in messages, of the handler's cases, then `busy`, then `serviceStopped` (one the handler already throws
+  `Worker.work.awaitError`, of the handler's cases, then `busy`, then `serviceStopped` (one the handler already throws
   is the one given), so the words of the handler's cases, and the happy path, are what they were. It is made where the type
   is declared, so a sender in another module reads it with the message, never with a handler's body; a handler on such a kind throws an
-  enum, never a union (`E2015`). A send to a type that declares nothing, and its await, compile as they
+  enum, never a union (`E2015`). A program names it as maxon does, `Worker.work.awaitError` or `lib.Worker.work.awaitError`,
+  wherever a type is written, and its cases as values (`Worker.work.awaitError.busy`); a generic service's is one enum for every
+  instance. A header of the service's module may name it before it is made, as a send error (`PendingMember`): the errors are
+  made in passes once the module's policies are declared, each after the error of another message's await its handler throws,
+  and a handler whose error would begin with itself through such a chain is `E3091`, naming it, as is one whose chain reaches
+  such a cycle, naming the cycle. Every name that no error answers to is `E3011`, with the reason: the type is an interface,
+  whose await fails with what its requirement throws; the service declares no such message, its declaration was refused, or
+  the function is no message; the message has no reply; its await fails with what its handler throws alone,
+  where the reason names that error, or cannot fail, where it throws nothing; or the error was refused where it is declared. A
+  typealias of another module that names it is `E2015`, as one that names a send error is. A send to a type that declares nothing, and its await, compile as they
   did, and its messages start by `rt.service.start`; a message of a StopsNow type starts by `rt.service.stopStart` (or
   `rt.service.shedStart`, which answers the stop too), a load of the gate, whose stopped-at-once flag beside `serviceClosed`
   it reads. The interpreter models both stops, and its oracles count a message dropped at a stop as delivered once and hold
   every reply a sender keeps to one answer; `fuzz --services` stops a service by its shutdown or at once from its own
-  message, with replies of a kept and of a shed kind pending. Naming the error of such an await in a type is not possible ("naming a message's compiler-made error in a type" in "Where it differs from Maxon" in DIFFERENCES.md), so a
-  program keeps an array of such replies only as `[first]` and `push` infer it.
+  message, with replies of a kept and of a shed kind pending.
 - **Deferred replies** (`maxon-bin/check/replies.maxon`, `lowerReplyLater` and `lowerReplyAnswer` in `maxon-bin/ir/services.maxon`,
   "Deferred reply" in `runtime/service.maxon`, `stdlib/services/Reply.maxon`), maxon's (`specs/deferred-reply.md`): written as
   the whole initializer of a first-level `let` of a message's body, `let pending = reply.later()` takes the message's reply as a

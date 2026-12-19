@@ -659,7 +659,7 @@ The compiler reports it as:
 
 ### E3011 — `unknownType`
 
-A named type resolves to no declared type.
+A named type resolves to no type: nothing declares it, and it is none of the types the compiler makes for a service or an interface (its handle, owner or request union, or a message's sendError or awaitError) that the one named has. The message says why such a member is missing. Declare the type, or name one that exists.
 
 The compiler reports it as:
 
@@ -907,7 +907,7 @@ The compiler reports it as:
 
 ### E3091 — `semanticTypeResolutionCycle`
 
-A typealias refers back to itself through the aliases it implements, or an interface through the interfaces it extends.
+A typealias refers back to itself through the aliases it implements, an interface through the interfaces it extends, or the error of the await of a message through the await errors its handler and theirs throw. Break the chain: for an await error, make one handler throw an enum of its own.
 
 The compiler reports it as:
 

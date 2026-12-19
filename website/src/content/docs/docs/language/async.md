@@ -326,7 +326,10 @@ Output: `total=7`.
   a contextual keyword, still usable as a name; `service` and `parallel` are reserved words.
 - **The rules of a service are checked at its declaration**, in its own module, whether or not anything spawns it.
 - **A generic service** (`service Box uses T`) is one service per instance; its handle is spelled through a
-  typealias, `typealias SmallBox = Box.handle with Small`.
+  typealias, `typealias SmallBox = Box.handle with Small`. Every type the compiler makes for it is named at an instance
+  the same way, the type arguments after the member being the service's: `Box.request with Small`,
+  `Box.take.sendError with Small`, `Box.work.awaitError with Small`. Inside the service the member written bare is at
+  the service's own parameters; outside it, bare, it is **E2056**.
 - **Inside a message**, `self.handle` is a handle to the service itself, `self.stop()` stops it after the queued
   messages, and `reply.later()` defers the reply ([Deferred Replies](#deferred-replies--reply)). A `type` has none of
   these (**E3222**).
@@ -363,13 +366,20 @@ services it ended as their owner.
   error of its own, `Sink.take.sendError`, whose one case `serviceStopped` holds the arguments, in the order of the
   parameters, so the sender gets them back: `try h.take(file) otherwise (e)` ends them with `match consumes e`, and dropping
   the error is **E3919**. A function that propagates it names it, `throws Sink.take.sendError` (`lib.Sink.take.sendError`
-  from another module); naming one of a kind that takes nothing that cannot be dropped is **E3011**, and one of a generic
-  service's message **E2015**. A mailbox has no capacity: a send never waits for room and never fails because the service is
-  busy.
+  from another module); naming one of a kind that takes nothing that cannot be dropped is **E3011**. A mailbox has no
+  capacity: a send never waits for room and never fails because the service is busy.
 - **Replies.** A message that returns or throws replies. `try await h.total() otherwise 0` sends and awaits; `let p =
   try h.total()` sends and keeps the reply as a promise (`Promise with T`, or `Promise with (T, E)` for a message that
   throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**: await
   it, keep it, or drop it on purpose with `_ = try h.total() ...`.
+- **The error of an await.** An await fails with what the message's handler throws, unless the reply may fail with more:
+  a message whose policy sheds it fails `busy`, and one of a service that implements `StopsNow` fails `serviceStopped`.
+  Its await then fails with an enum the compiler makes, `Worker.work.awaitError` (`lib.Worker.work.awaitError` from
+  another module): the handler's cases, then `busy`, then `serviceStopped`. It is named wherever a type is written,
+  `Array with Promise with (Count, Worker.work.awaitError)`, and its cases are values, `Worker.work.awaitError.busy`.
+  Naming it for a message whose await fails with what its handler throws alone, that has no reply, or of an interface,
+  is **E3011**, with the reason; a handler whose await's error would begin with itself, through the await errors the
+  handlers throw, is **E3091**.
 - **Only messages are sent.** A call through a handle of a method that is not `export` or `public`, or of a static,
   is **E3136**. A message is as visible as its service and no more (**E3167**).
 - **A service may not declare `wait`, `shutdown` or `stopNow`**, the names of its owner's ends (**E3973**).

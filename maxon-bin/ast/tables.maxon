@@ -196,12 +196,13 @@ export type CallInfo
 	// replyKept is, for a send whose handler replies, whether the sender keeps the reply as a promise; a send discarded
 	// with `_ =` drops it on the service.
 	export var replyKept as bool
-	// sendErrTy is, for a send, what it fails with at the instance of the service it reaches (sendErrorOf), and noType for any
-	// other call.
-	export var sendErrTy as TypeID
+	// failure is what the call fails with where the error its callee declares does not say: for a send, its error at the
+	// instance of the service it reaches (sendErrorOf), and for a call at type arguments, the callee's error at them
+	// (check.bindCallArguments). It is noType for any other call, which fails with what its callee declares.
+	export var failure as TypeID
 
 	export static function make(kind CallKind, fn FuncID, receiverTy TypeID) returns CallInfo
-		return CallInfo{kind: kind, fn: fn, typeArgs: TypeIDList.create(0), paramSpecs: ParamSpecList.create(0), selfConv: Convention.convLet, receiverTy: receiverTy, ordered: NodeIDList.create(0), method: noFunc, unionTy: noType, unionCase: 0 as Count, intrinsic: Intrinsic.intrNone, result: ResultConv.resultOwned, body: noFunc, replyKept: false, sendErrTy: noType}
+		return CallInfo{kind: kind, fn: fn, typeArgs: TypeIDList.create(0), paramSpecs: ParamSpecList.create(0), selfConv: Convention.convLet, receiverTy: receiverTy, ordered: NodeIDList.create(0), method: noFunc, unionTy: noType, unionCase: 0 as Count, intrinsic: Intrinsic.intrNone, result: ResultConv.resultOwned, body: noFunc, replyKept: false, failure: noType}
 	end 'make'
 
 	// signature is the function whose declaration the call is held to: for a call through an interface the requirement, since
@@ -459,15 +460,24 @@ end 'UnboundName'
 
 export typealias UnboundNameList = Array with UnboundName
 
-// MemberRef is a type written as Owner.member, a typealias that the declaration of a type, or an extension of it, declares: the
-// resolver notes the type and the name, and the check finds the typealias once it knows which extensions the module sees.
+// TypeMember is what a type written as a member of a type names, the resolve's one classification of the name.
+export union TypeMember
+	// alias is a typealias called word that the declaration of the type, or an extension of it, declares, which the check finds
+	// once it knows which extensions the module sees.
+	alias(word String)
+	// service is a type the compiler makes for the service or interface (ServiceMember), written after its message where message
+	// is not empty.
+	service(member ServiceMember, message String)
+end 'TypeMember'
+
+// MemberRef is a type written as Owner.member or Owner.message.member at node, owner the declaration that Owner names.
 export type MemberRef
 	export var node as NodeID
 	export var owner as DeclRef
-	export var member as String
+	export var named as TypeMember
 
-	export static function make(node NodeID, consumes owner DeclRef, consumes member String) returns MemberRef
-		return MemberRef{node: node, owner: owner, member: member}
+	export static function make(node NodeID, consumes owner DeclRef, consumes named TypeMember) returns MemberRef
+		return MemberRef{node: node, owner: owner, named: named}
 	end 'make'
 end 'MemberRef'
 
@@ -498,9 +508,9 @@ export type Resolution
 	// has, that declaration: the resolve leaves the name unbound, since a method of the enclosing type that the check finds
 	// outranks it, and the check refuses it as hidden (E3008) where nothing answers it.
 	export var hiders as NodeDeclMap
+	// memberRefs are the types written as a member of a type, and memberSlots their places in it by node.
 	export var memberRefs as MemberRefList
-	// sendErrorRefs are the types written Owner.message.sendError: the owner, and the message in the member of each (docs/SUBSET.md, "Services").
-	export var sendErrorRefs as MemberRefList
+	export var memberSlots as NodeSlotMap
 	// keys are, by enum, the declarations it is a key by, where the library declares them all.
 	export var keys as NodeKeyNamesMap
 	// shadowingLocals are, by the node of a type written after a module's name, `url.URL.parse(...)`, the local, parameter or
@@ -526,7 +536,7 @@ export type Resolution
 		let eps = NodeSlotMap.new()
 		let ds = NodeBoolMap.new()
 		let cm = NodeStrListMap.new()
-		return Resolution{module: module, decls: dm, modules: mm, becomeNames: bm, typeParams: tps, typeParamSlots: tpsm, extParams: eps, deps: ModuleDepList.create(0), depSeen: ds, aliasDeps: ModuleAliasesMap.new(), aliasReaches: AliasReachMap.new(), extendsOwnTypes: true, captures: cm, unbound: UnboundNameList.create(0), hiders: NodeDeclMap.new(), memberRefs: MemberRefList.create(0), sendErrorRefs: MemberRefList.create(0), keys: NodeKeyNamesMap.new(), shadowingLocals: NodeStrMap.new(), refusedTypeRefs: NodeBoolMap.new(), debugStreamNames: StringList.create(0), namesTables: false}
+		return Resolution{module: module, decls: dm, modules: mm, becomeNames: bm, typeParams: tps, typeParamSlots: tpsm, extParams: eps, deps: ModuleDepList.create(0), depSeen: ds, aliasDeps: ModuleAliasesMap.new(), aliasReaches: AliasReachMap.new(), extendsOwnTypes: true, captures: cm, unbound: UnboundNameList.create(0), hiders: NodeDeclMap.new(), memberRefs: MemberRefList.create(0), memberSlots: NodeSlotMap.new(), keys: NodeKeyNamesMap.new(), shadowingLocals: NodeStrMap.new(), refusedTypeRefs: NodeBoolMap.new(), debugStreamNames: StringList.create(0), namesTables: false}
 	end 'new'
 
 	export function addTypeParam(mutates self, consumes tp TypeParam) returns Count
@@ -611,6 +621,18 @@ export type Resolution
 	export function memberRefAt(at Count) returns borrowed MemberRef
 		return try memberRefs.get(at) otherwise panic("Resolution.memberRefs: an index past the end")
 	end 'memberRefAt'
+
+	export function addMemberRef(mutates self, consumes ref MemberRef)
+		memberSlots.insert(ref.node as Count, value: memberRefs.count())
+		memberRefs.push(ref)
+	end 'addMemberRef'
+
+	// memberSlotOf is the place in memberRefs of the type written as a member at node, or none where node is no such type.
+	export function memberSlotOf(node NodeID) returns Option with Count
+		var slot as Count
+		if not memberSlots.find(node as Count, slot: slot) then return Option.none
+		return Option.some(memberSlots.valueAt(slot))
+	end 'memberSlotOf'
 
 	export function typeParamAt(at Count) returns borrowed TypeParam
 		return try typeParams.get(at) otherwise panic("Resolution.typeParams: an index past the end")
