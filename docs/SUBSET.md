@@ -2193,17 +2193,33 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
 
 ### Raw values
 
-A case of an enum, and of a union, may write a raw value after `=`: an integer, a float or a string with no interpolation.
-The first case settles what they are and every later one agrees (`E3032`: `raw value type mismatch: 'expected int, got
-float'`), where a case that writes none is an integer, the one after the case before it, from 0; no two cases have the same
-value (`E3031`). `.rawValue` has the type of the values: a `Count` or a `FullRangeInt` for integers, a `FullRangeFloat`, a
-`String`; but the `.rawValue` of a case written out (`Flag.first.rawValue`) of an enum or a union whose raw values are
+A case of an enum, and of a union, may write a raw value after `=`: an integer, a float, a string with no interpolation (`E3940`
+for one with) or a character. The first case settles what they are and every later one agrees (`E3032`: `raw value type
+mismatch: 'expected int, got float'`), where a case that writes none is an integer, the one after the case before it, from 0;
+no two cases have the same value, a character as a string (`E3031`: `duplicate raw value: 'n'`). Whether the raw values are
+literals or values is decided once for the type, over all its cases: where any case writes a raw value that is no literal (a
+constant, a record, a function), every case that writes one writes a value, a literal included, typed as the constant is
+(`north = key` beside `south = "s"` is two Strings), and a case that writes none stays an integer, `E3032` by its type.
+`.rawValue` has the type of the values: a `Count` or a `FullRangeInt` for integers, a `FullRangeFloat`, a
+`String`, a `Character`; but the `.rawValue` of a case written out (`Flag.first.rawValue`) of an enum or a union whose raw values are
 integers is that integer as a constant with no alias, as maxon types it, so it takes the alias of the operand it meets
 (`flags or Flag.first.rawValue` is a `Flags` where `Flags = int(0 to 15)`, and the value must fit it), while the
 `.rawValue` of a value that runs stays a `Count` or a `FullRangeInt`. A float or a string raw value is read when the program
 runs in maxon too, so it stays a `FullRangeFloat` or a `String`. An enum is stored as its case's index, so a raw value is
 found by a switch on it, and a union value's tag is its case's index while its `.rawValue` is the tag the case writes (`add(dest Id) = 5`), and its `.ordinal` the index.
-Interpolating an enum value that has raw values writes the raw value, and an enum with none the name of the case.
+Interpolating an enum value whose cases write literals writes the raw value (a string, or the character: `{Direction.north}`
+is `n` for `north = 'n'`), and an enum with none the name of the case.
+
+**A case named by its raw value.** A string or a character literal standing alone where a case's name goes is a case whose
+name is the literal's text and whose raw value is that literal: `"North"` is `North = "North"`, `'N'` is `N = 'N'`, in an enum
+and in a union, with no `=` and no payload (`"North" = 1` and `"North"(x int)` are the parser's generic error at the token after
+the literal). The name is the text with the escapes of an expression decoded, so `"\x5f\x5fx"` declares `__x`, which is
+`E2051` outside the library tier as a written `__x` is, at the literal; a string with an interpolation is `E3940`. The text is
+taken as it stands, whatever it is: `"New York"`, `""`, `"1x"` and `"end"` are names, and a character of several code points
+(`'e\u0301'`) is one. Such a case is read by its text everywhere a case's name is: `fromName("New York")`, `allCaseNames`,
+`.name`, an interpolation, and in `E.North`, a `match` arm or an error message where the text is an identifier. Beside a case
+that writes a name, a payload or no raw value the kinds disagree (`E3032`), a literal case and a case of the same text are
+`E3030`, and `"N"` beside `x = "N"` is `E3031`.
 
 **The number behind an enum value.** A value of an enum whose cases write integers or floats, or none (its cases' indexes),
 is that number in an arithmetic, a bitwise operator and a comparison with a number, as maxon's is: `State.running >= State.idle`,

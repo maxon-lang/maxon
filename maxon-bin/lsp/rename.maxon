@@ -4,8 +4,24 @@ let NewNameKey = "newName"
 
 let ChangesKey = "changes"
 
-// Renamed is a span of the document's text that a rename writes the new name over.
-typealias Renamed = Array with Span
+let RawValueAssignment = " = "
+
+// RenamedSpan is a span of the document's text that a rename writes the new name over, and the text it writes after the name:
+// the raw value that a case written as its literal keeps, which the literal's text was both the name of and the value of.
+type RenamedSpan
+	var span as Span
+	var kept as String
+
+	static function of(consumes span Span, consumes kept String) returns RenamedSpan
+		return RenamedSpan{span: span, kept: kept}
+	end 'of'
+
+	static function name(consumes span Span) returns RenamedSpan
+		return RenamedSpan.of(span, kept: "")
+	end 'name'
+end 'RenamedSpan'
+
+typealias Renamed = Array with RenamedSpan
 
 function renameAnswerOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
 	let newName = try call.doc.getString(call.params, key: NewNameKey)
@@ -39,28 +55,36 @@ function referencesOf(asked Asked, read ReadAt, site NameSite, lines LineIndex) 
 		none then return renamed
 	end 'place'
 	for each in sitesOf(p, module: read.file.module, file: read.file) 'sites'
-		if namesPlace(p, referent: each.referent, place: target) then renamed.push(lines.spanOf(read.file.byteOf(each.at), until: read.file.byteOf(each.until)))
+		if namesPlace(p, referent: each.referent, place: target) then renamed.push(RenamedSpan.of(lines.spanOf(read.file.byteOf(each.at), until: read.file.byteOf(each.until)), kept: keptAfterName(p, module: read.file.module, site: each)))
 	end 'sites'
 	if moduleIndex(target.module) != read.file.module or not read.file.holds(target.at) then return renamed
 	let declared = read.file.byteOf(target.at)
 	for block in asked.blocks() 'blocks'
 		if block.nameAt != declared then continue 'blocks'
 		match block.closer 'closer'
-			some(at) then renamed.push(lines.spanOf(at, until: endOfName(at, name: block.name)))
+			some(at) then renamed.push(RenamedSpan.name(lines.spanOf(at, until: endOfName(at, name: block.name))))
 			none then continue 'blocks'
 		end 'closer'
 	end 'blocks'
 	return renamed
 end 'referencesOf'
 
+// keptAfterName is what a rename of the name at the site leaves after the new name: for a case that its literal names, ` = ` and the
+// literal, so that the case keeps the raw value its literal was; nothing for any other name.
+function keptAfterName(p ast.Project, module Count, site NameSite) returns String
+	let tree = share(p.moduleAt(module).tree)
+	if not ast.isLiteralName(tree.text, at: site.at) then return ""
+	return "{RawValueAssignment}{tree.text.sliceBytes(site.at, endPos: site.until)}"
+end 'keptAfterName'
+
 // labelPairAt is the label of a statement at the byte at, and the end label that closes it.
 function labelPairAt(asked Asked, at Count, lines LineIndex) returns Renamed
 	var renamed = Renamed.create(0)
 	for block in asked.blocks() 'blocks'
 		if not block.isNamedAt(at) then continue 'blocks'
-		renamed.push(lines.spanOf(block.nameAt, until: block.nameEnd()))
+		renamed.push(RenamedSpan.name(lines.spanOf(block.nameAt, until: block.nameEnd())))
 		match block.closer 'closer'
-			some(closer) then renamed.push(lines.spanOf(closer, until: endOfName(closer, name: block.name)))
+			some(closer) then renamed.push(RenamedSpan.name(lines.spanOf(closer, until: endOfName(closer, name: block.name))))
 			none then panic("labelPairAt: a block is named at a cursor only where its end label closes it")
 		end 'closer'
 		return renamed
@@ -73,8 +97,8 @@ function renameReply(document Document, spans Renamed, newName String) returns j
 	if spans.isEmpty() then return jsonrpc.Reply.nothing()
 	var doc = JsonDoc.create()
 	var edits = JsonNodeIdArray.create(0)
-	for span in spans 'spans'
-		edits.push(textEditNode(span, text: newName, doc: doc))
+	for renamed in spans 'spans'
+		edits.push(textEditNode(renamed.span, text: "{newName}{renamed.kept}", doc: doc))
 	end 'spans'
 	var changes = jsonrpc.ObjectBuilder.create()
 	changes.putNode(document.uri, node: doc.add(JsonNode.arrayNode(edits)))

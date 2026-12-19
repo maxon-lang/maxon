@@ -9,10 +9,11 @@ let profileIncomplete = 1 as ExitCode
 // call for every tick.
 let threadRefreshNanos = 100000000 as Count
 
-// The bound and the poll of MAXON_PROFILE_EXIT_HOLD's wait for the exit, past a program's ~1 s run on a loaded host.
-let exitHoldBoundMs = 10000 as Count
-
 let exitHoldPollMs = 1 as Count
+
+// loaderListedLine is MAXON_PROFILE_LOADER_HOLD's word that the loader of the program it held has listed the program's modules,
+// which a profile case waits for before it lets the program end.
+let loaderListedLine = "profile: hold: the loader listed the program's modules\n"
 
 // parkFunctionName is the runtime's park of a thread with no processor (Go's mPark), as a walk names it: no green thread waits
 // on such a thread, so the exit hold can keep it past the program's end.
@@ -28,7 +29,7 @@ end 'ProfileFormat'
 
 // ProfileRequest is a run a front end asks for: the program, how long it may run before the profile ends it, the ticks a second
 // of CPU time a thread is charged at, the share below which the text report folds a row, the report's format, and whether
-// MAXON_PROFILE_EXIT_HOLD asks for its testing hold.
+// MAXON_PROFILE_EXIT_HOLD and MAXON_PROFILE_LOADER_HOLD ask for their testing holds.
 export type ProfileRequest
 	var program as ProgramLaunch
 	var timeoutMs as DurationMs
@@ -36,15 +37,32 @@ export type ProfileRequest
 	var minPercent as ProfileShare
 	var format as ProfileFormat
 	var exitHold as bool
+	var loaderHold as bool
 
-	export static function make(consumes program ProgramLaunch, timeoutMs DurationMs, rateHz ProfileRateHz, minPercent ProfileShare, format ProfileFormat, exitHold bool) returns ProfileRequest
-		return ProfileRequest{program: program, timeoutMs: timeoutMs, rateHz: rateHz, minPercent: minPercent, format: format, exitHold: exitHold}
+	export static function make(consumes program ProgramLaunch, timeoutMs DurationMs, rateHz ProfileRateHz, minPercent ProfileShare, format ProfileFormat, exitHold bool, loaderHold bool) returns ProfileRequest
+		return ProfileRequest{program: program, timeoutMs: timeoutMs, rateHz: rateHz, minPercent: minPercent, format: format, exitHold: exitHold, loaderHold: loaderHold}
 	end 'make'
 
 	function period() returns ProfilePeriodNanos
 		return (nanosPerSecond / (rateHz as Count)) as ProfilePeriodNanos
 	end 'period'
 end 'ProfileRequest'
+
+// RunDeadline is where a run's timeout, counted from the launch, passes: the profile ends the program there, and every wait of the
+// profile on the program (its loader, MAXON_PROFILE_EXIT_HOLD's wait for its exit) ends there at the latest. A wait bounded by a
+// guess of how long the program takes gives up on a program that a loaded host runs slowly.
+type RunDeadline
+	let launchedMs as InstantMs
+	let timeoutMs as DurationMs
+
+	static function from(launchedMs InstantMs, timeoutMs DurationMs) returns RunDeadline
+		return RunDeadline{launchedMs: launchedMs, timeoutMs: timeoutMs}
+	end 'from'
+
+	function passed() returns bool
+		return Clock.remainingMs(launchedMs, deadlineMs: timeoutMs) == 0
+	end 'passed'
+end 'RunDeadline'
 
 // ProfileOutcome is what a run measured, or why it measured nothing.
 union ProfileOutcome
@@ -89,7 +107,7 @@ end 'profiled'
 
 function launchedProfile(request ProfileRequest, consumes reader mxdbg.MxdbgReader, consumes text ByteArray, scratches scratch.Registry.handle) returns ProfileOutcome
 	var program as ProfiledProgram
-	match consumes ProfiledProgram.launch(request.program, builtFor: reader.target(), scratches: scratches) 'launch'
+	match consumes ProfiledProgram.launch(request.program, builtFor: reader.target(), scratches: scratches, loaderHold: request.loaderHold) 'launch'
 		launched(started) then program = started
 		refused(reason) then return ProfileOutcome.refused(reason)
 	end 'launch'
@@ -102,21 +120,22 @@ end 'launchedProfile'
 // attachedProfile samples the launched program until it ends or the request's timeout, counted from its launch, passes, and
 // leaves it ended either way.
 function attachedProfile(request ProfileRequest, mutates program ProfiledProgram, consumes reader mxdbg.MxdbgReader, consumes text ByteArray) returns ProfileOutcome
-	let launchedMs = Clock.nowMs()
+	let deadline = RunDeadline.from(Clock.nowMs(), timeoutMs: request.timeoutMs)
 	let executable = request.program.executable.clone()
 	let pid = program.child.processId() as Pid
 	var process = try SampledProcess.open(pid) otherwise (e) 'open'
 		return unattached(program, executable: executable, error: e)
 	end 'open'
-	let placed = try imageBaseOf(process, reader: reader) otherwise (e) 'base'
+	let placed = try imageBaseOf(process, reader: reader, deadline: deadline) otherwise (e) 'base'
 		return unattached(program, executable: executable, error: e)
 	end 'base'
+	if request.loaderHold then printError(loaderListedLine)
 	if not placed.isSome() 'unplaced'
 		program.child.finish()
 		return ProfileOutcome.refused("{executable}: the system lists no module that is the program's executable")
 	end 'unplaced'
 	let walk = FrameWalk.of(reader, imageBase: placed.unwrap(), textRva: FrameWalk.textRvaOf(reader))
-	var sampler = ProcessSampler.over(process, code: ImageCode.of(reader, text: text), walk: walk, exitHold: request.exitHold)
+	var sampler = ProcessSampler.over(process, code: ImageCode.of(reader, text: text), walk: walk, exitHold: request.exitHold, deadline: deadline)
 	var charges = ThreadCharges.new(request.period())
 	var timer = SampleTimer.create(request.period() as SampleIntervalNanos)
 	charges.refresh(sampler)
@@ -137,7 +156,7 @@ function attachedProfile(request ProfileRequest, mutates program ProfiledProgram
 		charges.tick(sampler)
 		forwardOutput(program.child.takeOutputBefore(plus(lastTick, by: request.period() as Count)))
 		exit = program.child.exitPolled()
-		if not exit.isSome() and Clock.remainingMs(launchedMs, deadlineMs: request.timeoutMs) == 0 then break
+		if not exit.isSome() and deadline.passed() then break
 	end 'ticks'
 	timer.close()
 	#if bootstrap(true)
@@ -186,14 +205,22 @@ end 'forwardOutput'
 
 // imageBaseOf is where the program's image is loaded: Linux places its ELF as linked, Windows lists the executable first among
 // the process's modules, and macOS lists it as the one image whose file type is MH_EXECUTE. modules waits for the loader to list
-// them.
-function imageBaseOf(mutates process SampledProcess, reader mxdbg.MxdbgReader) returns Option with Count throws SamplerError
+// them until the run's deadline.
+function imageBaseOf(mutates process SampledProcess, reader mxdbg.MxdbgReader, deadline RunDeadline) returns Option with Count throws SamplerError
 	return match ast.Target.host().system 'system'
 		linux gives Option.some(reader.imageBase())
-		windows gives firstModuleBase(try process.modules())
-		macos gives executableModuleBase(try process.modules())
+		windows gives firstModuleBase(try listedOnceLoaded(process, deadline: deadline))
+		macos gives executableModuleBase(try listedOnceLoaded(process, deadline: deadline))
 	end 'system'
 end 'imageBaseOf'
+
+function listedOnceLoaded(mutates process SampledProcess, deadline RunDeadline) returns SampledModuleArray throws SamplerError
+	#if bootstrap(true)
+		return try process.modules()
+	#else
+		return try process.modules(deadline.launchedMs, deadlineMs: deadline.timeoutMs)
+	#endif
+end 'listedOnceLoaded'
 
 function firstModuleBase(modules SampledModuleArray) returns Option with Count
 	if modules.count() == 0 then return Option.none
@@ -224,11 +251,12 @@ type ProcessSampler implements ThreadSampler
 	var modules as SampledModuleArray
 	// exitHold is whether MAXON_PROFILE_EXIT_HOLD's testing hold has yet to hold a parked thread through the exit.
 	var exitHold as bool
+	var deadline as RunDeadline
 
-	static function over(consumes process SampledProcess, consumes code ImageCode, consumes walk FrameWalk, exitHold bool) returns ProcessSampler
+	static function over(consumes process SampledProcess, consumes code ImageCode, consumes walk FrameWalk, exitHold bool, deadline RunDeadline) returns ProcessSampler
 		var cell = ProcessCell.create("the sampled process")
 		cell.fill(process)
-		return ProcessSampler{processCell: cell, threads: SampledThreadArray.create(0), holding: HeldCell.create("the held thread"), code: code, walk: walk, modules: SampledModuleArray.create(0), exitHold: exitHold}
+		return ProcessSampler{processCell: cell, threads: SampledThreadArray.create(0), holding: HeldCell.create("the held thread"), code: code, walk: walk, modules: SampledModuleArray.create(0), exitHold: exitHold, deadline: deadline.clone()}
 	end 'over'
 
 	// listed lets go of every thread the process no longer lists and of the second handle of a thread it lists again, since each
@@ -354,14 +382,13 @@ type ProcessSampler implements ThreadSampler
 		return false
 	end 'parks'
 
-	// heldThroughExit keeps the held thread held until the exit of its process begins, MAXON_PROFILE_EXIT_HOLD's testing hold
-	// (CLI_REFERENCE.md, "Environment"), and writes on standard error whether it began.
+	// heldThroughExit keeps the held thread held until the exit of its process begins or the run's deadline passes,
+	// MAXON_PROFILE_EXIT_HOLD's testing hold (CLI_REFERENCE.md, "Environment"), and writes on standard error whether it began.
 	function heldThroughExit(mutates self, thread Count)
 		let held = self.heldThread(thread)
 		var process = self.processCell.take()
-		let started = Clock.nowMs()
 		var began = exitBegunOf(process, held: held)
-		while not began and Clock.remainingMs(started, deadlineMs: exitHoldBoundMs as DurationMs) > 0 'exit'
+		while not began and not deadline.passed() 'exit'
 			sleep(exitHoldPollMs as Milliseconds)
 			began = exitBegunOf(process, held: held)
 		end 'exit'

@@ -728,7 +728,7 @@ The compiler reports it as:
 
 ### E3032 — `enumRawValueTypeMismatch`
 
-The raw values of an enum or a union are not all of one kind: integers, floats, strings or values of one type.
+The raw values of an enum or a union are not all of one kind: integers, floats, strings, characters or values of one type.
 
 The compiler reports it as:
 
@@ -1428,7 +1428,7 @@ A source file lies in a directory of the standard library that holds modules bel
 
 ### E3940 — `rawValueNotLiteral`
 
-A raw value is a string with an interpolated value, which a case cannot hold.
+A raw value, or the literal that names a case, is a string with an interpolated value, which a case cannot hold.
 
 ### E3941 — `ambiguousConformance`
 

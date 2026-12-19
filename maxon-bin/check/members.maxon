@@ -34,24 +34,27 @@ function refuseGrowingField(mutates c Checker, p ast.Project, mutates ms ast.Mod
 end 'refuseGrowingField'
 
 // RawState is the raw values of the cases of an enum or a union read so far: what they are, which the first case settles
-// (a case that writes none is an integer; one that writes a value that is no literal makes them all values, whose types
-// the constants stage compares), and the integer that the next case without one has.
+// (a case that writes none is an integer; where one writes a value that is no literal, every case that writes a raw value
+// does, a literal included, so the constants stage types them all and compares them), and the integer that the next case
+// without one has.
 type RawState
 	var kind as ast.RawKind
 	var started as bool
+	// valued is whether the raw values of the type are values: decided over all its cases before the first is read.
+	var valued as bool
 	var next as ast.I128
 	// value, text and explicit are the raw value of the case read last: its integer or the bits of its float, the text of its
-	// string, and whether it wrote one.
+	// string or character, and whether it wrote one.
 	var value as ast.I128
 	var text as String
 	var explicit as bool
-	// expr is the expression of the case read last when it is a value, and 0 otherwise.
+	// expr is the expression of the case read last when it writes a value, and 0 otherwise.
 	var expr as ast.NodeID
 	// seen is the literal raw values of the cases read so far, each keyed by its integer or float bits and its text.
 	var seen as VisitMap
 
-	static function new() returns RawState
-		return RawState{kind: ast.RawKind.integer, started: false, next: ast.I128.zero(), value: ast.I128.zero(), text: "", explicit: false, expr: 0 as ast.NodeID, seen: VisitMap.new()}
+	static function new(valued bool) returns RawState
+		return RawState{kind: ast.RawKind.integer, started: false, valued: valued, next: ast.I128.zero(), value: ast.I128.zero(), text: "", explicit: false, expr: 0 as ast.NodeID, seen: VisitMap.new()}
 	end 'new'
 end 'RawState'
 
@@ -63,23 +66,41 @@ function rawKindOf(p ast.Project, ms ast.ModuleState, raw ast.NodeID) returns as
 	if k == ast.NodeKind.intLit then return ast.RawKind.integer
 	if k == ast.NodeKind.floatLit then return ast.RawKind.float
 	if k == ast.NodeKind.strLit then return ast.RawKind.string
+	if k == ast.NodeKind.charLit then return ast.RawKind.character
 	return ast.RawKind.value
 end 'rawKindOf'
 
+// writesValues is whether any case of cases writes a raw value that is no literal, which makes the raw values of the type values.
+function writesValues(p ast.Project, ms ast.ModuleState, cases RawCases) returns bool
+	for raw in cases.raws 'each'
+		if rawKindOf(p, ms: ms, raw: raw) == ast.RawKind.value then return true
+	end 'each'
+	return false
+end 'writesValues'
+
 // readRaw reads the raw value that a case writes, or the integer that counts up for a case that writes none, into st, and
-// refuses a literal that is not of the kind the first case settled or that another case of the type has. A value that is no
-// literal is typed by the constants stage, which compares it with the others there, so it makes every case a value. It gives
-// whether it did not refuse.
+// refuses a literal that is not of the kind the first case settled or that another case of the type has. Where the type's raw
+// values are values (RawState.valued), a case that writes a raw value writes a value, typed by the constants stage, which
+// compares it with the others there. It gives whether it did not refuse.
 function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, raw ast.NodeID, off diag.U32, mutates st RawState, mutates errs diag.ErrorList) returns bool
 	st.explicit = raw != 0
-	let kind = rawKindOf(p, ms: ms, raw: raw)
-	let valued = kind == ast.RawKind.value or (st.started and st.kind == ast.RawKind.value)
-	if st.started and not valued and st.kind != kind 'mismatch'
+	let written = rawKindOf(p, ms: ms, raw: raw)
+	var literal = ""
+	if written == ast.RawKind.string or written == ast.RawKind.character 'text'
+		let text = ast.rawLiteralText(ms.tree(), id: raw)
+		if not text.isSome() 'interpolated'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: raw), code: diag.errRawValueNotLiteral, msg: ast.interpolatedRawValue.clone(), errs: errs)
+			return false
+		end 'interpolated'
+		literal = text.unwrap()
+	end 'text'
+	let kind = ast.RawKind.value if st.valued and st.explicit else written
+	if st.started and not st.valued and st.kind != kind 'mismatch'
 		checkFail(c.modID, off: off, code: diag.errEnumRawValueTypeMismatch, msg: diag.rawValueTypeMismatch(st.kind.noun(), got: kind.noun()), errs: errs)
 		return false
 	end 'mismatch'
 	st.started = true
-	st.kind = ast.RawKind.value if valued else kind
+	st.kind = ast.RawKind.value if st.valued else kind
 	st.expr = raw if kind == ast.RawKind.value else 0 as ast.NodeID
 	var shown = ""
 	if kind == ast.RawKind.integer 'integer'
@@ -93,20 +114,15 @@ function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, raw ast.N
 		st.value = ast.I128.fromCount(bits)
 		st.text = ""
 		shown = ast.floatDiagnosticText(bits)
-	end 'floatKind' else if kind == ast.RawKind.string 'stringKind'
-		let parts = ast.strLitPartsRef(ms.tree(), id: raw)
-		if not ms.tree().strIsPlain(parts) 'interpolated'
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: raw), code: diag.errRawValueNotLiteral, msg: "a raw value is a constant: write the string without an interpolated value", errs: errs)
-			return false
-		end 'interpolated'
+	end 'floatKind' else if kind == ast.RawKind.string or kind == ast.RawKind.character 'textKind'
 		st.value = ast.I128.zero()
-		st.text = ast.strPartsText(ms.tree(), partsRef: parts)
-		shown = st.text.clone()
-	end 'stringKind' else 'valueKind'
+		st.text = literal.clone()
+		shown = literal.clone()
+	end 'textKind' else 'valueKind'
 		st.value = ast.I128.zero()
 		st.text = ""
 	end 'valueKind'
-	if valued then return true
+	if st.valued then return true
 	let key = "{st.value.toString()}:{st.text}"
 	var slot as Count
 	if st.seen.find(key, slot: slot) 'same'
@@ -131,7 +147,7 @@ end 'pushRawCase'
 // before.
 function declareEnumMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates errs diag.ErrorList)
 	if not declareConforms(c, p: p, ms: ms, interfaces: ed.conforms, nt: tid, decl: ed.id, errs: errs) then return
-	var st = RawState.new()
+	var st = RawState.new(writesValues(p, ms: ms, cases: enumRawCases(ed)))
 	for i in 0 upto ed.cases.count() 'each'
 		let cs = ed.cases.get(i).clone()
 		let off = offsetOf(c, p: p, ms: ms, node: cs.id)
@@ -148,7 +164,7 @@ end 'declareEnumMembers'
 function declareUnionMembers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ud ast.UnionDecl, tid ast.TypeID, mutates errs diag.ErrorList)
 	if not declareConforms(c, p: p, ms: ms, interfaces: ud.conforms, nt: tid, decl: ud.id, errs: errs) then return
 	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
-	var st = RawState.new()
+	var st = RawState.new(writesValues(p, ms: ms, cases: unionRawCases(ud)))
 	for i in 0 upto ud.cases.count() 'each'
 		let cs = ud.cases.get(i).clone()
 		if ast.typeEntry(ms.types, reads: p.types, t: tid).findCase(cs.name).isSome() 'dup'

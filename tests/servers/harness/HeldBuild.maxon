@@ -4,7 +4,7 @@ let WaitingPollPauseMs = 1
 
 let ExitBoundMs = 60000 as WaitDeadlineMs
 
-typealias KeptReader = Option with ChildOutputReader
+public typealias KeptReader = Option with ChildOutputReader
 
 // stderrUntil reads lines of reader until one holds needle or the stream ends, and is the reader with the text read.
 function stderrUntil(consumes reader ChildOutputReader, needle String) returns (ChildOutputReader, String)
@@ -39,7 +39,26 @@ function waitedFor(consumes reader ChildOutputReader, needle String) returns (Ke
 	return (KeptReader.some(kept), heard)
 end 'waitedFor'
 
-// HeldRun is a build that the test held at its output's lock and then let go, as it ended.
+// heardAgain reads on from a standard error an earlier wait kept until it says needle (waitedFor); one the earlier wait abandoned
+// stays abandoned and is heard to say nothing.
+public function heardAgain(consumes kept KeptReader, needle String) returns (KeptReader, String)
+	match consumes kept 'kept'
+		some(reader) then return waitedFor(reader, needle: needle)
+		none then return (KeptReader.none, "")
+	end 'kept'
+end 'heardAgain'
+
+// spawnedUntil starts the compiler under test with arguments and waits until it says needle on standard error (waitedFor): the
+// run, its standard output, its standard error kept for more reads, and what it said.
+public function spawnedUntil(arguments StringArray, environment Environment, what String, needle String) returns (StreamingSubprocess, ChildOutputReader, KeptReader, String)
+	var run = spawnServer(testedCompilerPath(), arguments: arguments, environment: environment, what: what)
+	let stdout = serverOutput(run, what: what)
+	let stderr = try run.takeStderr() otherwise panic("the gate could not run — the standard error of {what} could not be taken.")
+	let (kept, heard) = waitedFor(stderr, needle: needle)
+	return (run, stdout, kept, heard)
+end 'spawnedUntil'
+
+// HeldRun is a run of the compiler that the test held at a point it said on standard error and then let go, as it ended.
 public type HeldRun
 	public let exitCode as ExitInt
 	public let stdout as String
@@ -57,18 +76,19 @@ function abandoned(mutates build StreamingSubprocess, reason String) throws Test
 	panic("harness: Expect.fail returned")
 end 'abandoned'
 
-// finishedAfterRelease waits for build, whose lock the test has just given up, to end within ExitBoundMs, and is what it wrote.
-function finishedAfterRelease(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes kept KeptReader, heard String, what String) returns HeldRun throws TestFailure
+// finishedAfterRelease waits for build, which the test held while hold and has just let go, to end within ExitBoundMs, and is what
+// it wrote.
+public function finishedAfterRelease(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes kept KeptReader, heard String, what String, hold String) returns HeldRun throws TestFailure
 	match consumes kept 'kept'
-		some(stderr) then return try finishedReading(build, stdout: stdout, stderr: stderr, heard: heard, what: what)
-		none then try abandoned(build, reason: "{what} said nothing on standard error in {WaitingLineBoundMs} ms while another build held its output, and did not say it was waiting.")
+		some(stderr) then return try finishedReading(build, stdout: stdout, stderr: stderr, heard: heard, what: what, hold: hold)
+		none then try abandoned(build, reason: "{what} said nothing on standard error in {WaitingLineBoundMs} ms while {hold}, and did not say what the test waited for.")
 	end 'kept'
 	panic("harness: an abandoned build throws")
 end 'finishedAfterRelease'
 
-function finishedReading(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes stderr ChildOutputReader, heard String, what String) returns HeldRun throws TestFailure
+function finishedReading(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes stderr ChildOutputReader, heard String, what String, hold String) returns HeldRun throws TestFailure
 	let code = try build.wait(WaitDeadline.within(ExitBoundMs)) otherwise (failure) 'notExited'
-		try abandoned(build, reason: "{what} did not end within {ExitBoundMs} ms of the other build giving its output up ({failure.displayReason()}). It had said on standard error: {heard}")
+		try abandoned(build, reason: "{what} did not end within {ExitBoundMs} ms of the test letting go of it, held while {hold} ({failure.displayReason()}). It had said on standard error: {heard}")
 		panic("harness: an abandoned build throws")
 	end 'notExited'
 	var out = stdout
@@ -91,11 +111,8 @@ end 'heldOutputLock'
 // build as it ended.
 public function buildUntilReleased(consumes lock FileLock, programDir FilePath, output FilePath, environment Environment, needle String) returns HeldRun throws TestFailure
 	let what = "the build of {programDir.path} while its output was held"
-	var build = spawnServer(testedCompilerPath(), arguments: buildArguments(programDir, output: output, extraArguments: StringArray.create(0)), environment: environment, what: what)
-	let stdout = serverOutput(build, what: what)
-	let stderr = try build.takeStderr() otherwise panic("the gate could not run — the standard error of {what} could not be taken.")
-	let (kept, heard) = waitedFor(stderr, needle: needle)
+	var (build, stdout, kept, heard) = spawnedUntil(buildArguments(programDir, output: output, extraArguments: StringArray.create(0)), environment: environment, what: what, needle: needle)
 	var held = lock
 	try held.release() otherwise panic("the gate could not run — could not give up the lock of {output.path}.")
-	return try finishedAfterRelease(build, stdout: stdout, kept: kept, heard: heard, what: what)
+	return try finishedAfterRelease(build, stdout: stdout, kept: kept, heard: heard, what: what, hold: "another build held its output")
 end 'buildUntilReleased'

@@ -386,10 +386,13 @@ The program samples itself: it has threads and modules, a thread it releases is 
 instead, in the cases below.
 
 ```maxon
+// The program's own loader listed its modules before its entry point, so one read answers.
+let NoWaitMs = 0
+
 function main() returns ExitCode
 	var sampled = try SampledProcess.open(Process.id()) otherwise return 1
 	let threads = sampled.threads()
-	let modules = try sampled.modules() otherwise return 2
+	let modules = try sampled.modules(Clock.nowMs(), deadlineMs: NoWaitMs) otherwise return 2
 	print("threads {threads.count() > 0} modules {modules.count() > 0}\n")
 	let first = try threads.get(0) otherwise return 3
 	sampled.release(first)
@@ -513,7 +516,7 @@ held true true
 The program runs itself as a child that sleeps, opens the child the moment it is spawned, without waiting for it to
 say it is ready, and lists its modules at once. The list holds every image the loader maps before the program's entry
 point, so the host's system library is in it: `libsystem_kernel.dylib` on macOS and `kernel32.dll` on Windows, which
-Toolhelp names in capitals. A Linux program is one static image with no loader, and `modules()` there answers an empty
+Toolhelp names in capitals. A Linux program is one static image with no loader, and `modules` there answers an empty
 list, so the case does not run on Linux.
 ```maxon
 function systemLibrary() returns String
@@ -525,10 +528,13 @@ function systemLibrary() returns String
 	#endif
 end 'systemLibrary'
 
+// The wait for the child's loader ends at its list or at the child's end, whatever the host's load.
+let ChildLifeMs = 60000
+
 function main() returns ExitCode
 	let arguments = CommandLine.args()
 	if arguments.count() > 1 'asTheChild'
-		sleep(60000)
+		sleep(ChildLifeMs)
 		return 0
 	end 'asTheChild'
 	let me = try Process.executablePath() otherwise return 1
@@ -537,7 +543,7 @@ function main() returns ExitCode
 	var child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
 	let pid = try child.processId() otherwise return 3
 	var sampled = try SampledProcess.open(pid) otherwise return 4
-	let modules = try sampled.modules() otherwise return 5
+	let modules = try sampled.modules(Clock.nowMs(), deadlineMs: ChildLifeMs) otherwise return 5
 	var listed = false
 	for module in modules 'eachModule'
 		if module.name.toLower() == systemLibrary() 'isTheSystemLibrary'
@@ -755,18 +761,23 @@ threads true, unreadable holds 0
 <!-- process: own -->
 The program runs itself as a traced child and holds it at its second library-load event. The first is `ntdll.dll`,
 mapped before the loader runs; the second is the first library the loader maps, before the loader has finished
-initialising the process. While the child is held there, `modules()` has no list to answer and throws
-`moduleListUnavailable`. Once the program stops debugging the child, the loader finishes and the list holds
+initialising the process. While the child is held there, `modules` has no list to answer, and with a deadline that has
+passed throws `moduleListUnavailable` after its one read. Once the program stops debugging the child, the loader finishes and the list holds
 `kernel32.dll`. `DebugPort` drives the Win32 debug API, which only Windows provides.
 ```maxon
 let LoadEventsToHold = 2
 
 let EventBudgetMs = 10000
 
+let NoWaitMs = 0
+
+// The wait for the released child's loader ends at its list or at the child's end, whatever the host's load.
+let ChildLifeMs = 60000
+
 function main() returns ExitCode
 	let arguments = CommandLine.args()
 	if arguments.count() > 1 'asTheChild'
-		sleep(60000)
+		sleep(ChildLifeMs)
 		return 0
 	end 'asTheChild'
 	let me = try Process.executablePath() otherwise return 1
@@ -800,7 +811,7 @@ function main() returns ExitCode
 		pin.release()
 		return 5
 	end 'pinEnded'
-	if let held = try sampled.modules() 'heldListed'
+	if let held = try sampled.modules(Clock.nowMs(), deadlineMs: NoWaitMs) 'heldListed'
 		print("held listed {held.count()} modules\n")
 	end 'heldListed' else (e) 'heldRefused'
 		match e 'why'
@@ -809,7 +820,7 @@ function main() returns ExitCode
 		end 'why'
 	end 'heldRefused'
 	print("detached {port.detach(pid as DebuggeeProcessId)}\n")
-	let modules = try sampled.modules() otherwise 'pinEnded'
+	let modules = try sampled.modules(Clock.nowMs(), deadlineMs: ChildLifeMs) otherwise 'pinEnded'
 		pin.release()
 		return 6
 	end 'pinEnded'

@@ -1,0 +1,52 @@
+// A program's loader runs when the host gives it a processor, so on a loaded host, or while the program is held, it lists the
+// program's modules late. MAXON_PROFILE_LOADER_HOLD leaves the program suspended before its loader runs and says its process id;
+// the case keeps it so for LoaderHoldMs, resumes its task, and lets it end once the profile says the loader listed its modules.
+
+#if os(macOS)
+	let LoaderHoldFixtureName = "loaderhold"
+
+	let LoaderHoldVariable = "MAXON_PROFILE_LOADER_HOLD"
+
+	let LoaderHoldOn = "on"
+
+	let LoaderHeldLinePrefix = "profile: hold: suspended before its loader, process "
+
+	let LoaderListedLine = "profile: hold: the loader listed the program's modules"
+
+	// LoaderHoldMs keeps the program suspended many times as long as its loader takes on an idle host: a wait that guessed how long a
+	// loader takes gives up inside it.
+	let LoaderHoldMs = 1000
+
+	let EndFileName = "end-now"
+
+	test 'a program held before its loader is profiled once it is let go, its loader waited for however long it was held'
+		let staged = builtFixture("profile-a-program-held-before-its-loader", fixture: LoaderHoldFixtureName)
+		let endFile = staged.join(EndFileName)
+		let what = "`{ProfileRunLabel}` of a program held before its loader"
+		let arguments = profileArguments(harness.builtExecutable(staged), options: ["{MinPercentFlagPrefix}{NoFloorShare}"], programArguments: [endFile.path.clone()])
+		var (profile, stdout, kept, heard) = harness.spawnedUntil(arguments, environment: Environment.inheritUpdating([LoaderHoldVariable: LoaderHoldOn]), what: what, needle: LoaderHeldLinePrefix)
+		let resumed = resumedAfterHold(heard)
+		let (listening, listed) = harness.heardAgain(kept, needle: LoaderListedLine)
+		harness.writeStagedFile(endFile, content: "")
+		let run = try harness.finishedAfterRelease(profile, stdout: stdout, kept: listening, heard: "{heard}{listed}", what: what, hold: "its program stood suspended before its loader")
+		try Expect.equal(run.exitCode, expected: 0, message: "{what} did not complete once the program was let go: it gave up on a loader held for {LoaderHoldMs} ms. It wrote to stderr: {run.stderr}")
+		try Expect.isTrue(resumed, message: "{what} did not say a process it left suspended before its loader, or the case could not resume its task. It wrote to stderr: {run.stderr}")
+		try Expect.isTrue(harness.outputLines(run.stderr).contains(LoaderListedLine), message: "{what} never said the loader listed the program's modules. It wrote to stderr: {run.stderr}")
+		harness.discardStagedDir(staged)
+	end 'a program held before its loader is profiled once it is let go, its loader waited for however long it was held'
+
+	// resumedAfterHold keeps the process the profile said it left suspended before its loader so for LoaderHoldMs, then resumes its
+	// task, and is whether the profile named one and the system let the case resume it.
+	function resumedAfterHold(heard String) returns bool
+		for line in harness.outputLines(heard) 'lines'
+			let spelled = try line.cutPrefix(LoaderHeldLinePrefix) otherwise continue
+			let id = try int.fromString(spelled) otherwise return false
+			var task = try MachTask.attach(try id as DebuggeeProcessId otherwise return false) otherwise return false
+			sleep(LoaderHoldMs)
+			let resumed = task.resume()
+			task.close()
+			return resumed
+		end 'lines'
+		return false
+	end 'resumedAfterHold'
+#endif

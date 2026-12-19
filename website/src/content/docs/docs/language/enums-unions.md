@@ -297,6 +297,32 @@ end 'Escape'
 `.rawValue` has the backing type — `ContentType.json.rawValue` is the `String` `"application/json"`.
 [Struct-backed enums](#struct-backed-enums) attach a record per case.
 
+A string or a character written alone where a case's name goes names the case by its raw value: `"North"` is
+`North = "North"`, and the text is the name, whatever it is. A case written so takes no `=` and no payload.
+
+```maxon
+enum Direction
+	"North"
+	"South"
+end 'Direction'
+
+enum City
+	"New York"
+	"Los Angeles"
+end 'City'
+
+enum Grade
+	'A'
+	'B'
+end 'Grade'
+
+function main() returns ExitCode
+	let city = try City.fromName("New York") otherwise panic("no such case")
+	print("{Direction.North} {city.rawValue} {Grade.B}\n") // North New York B
+	return 0
+end 'main'
+```
+
 **Function backing** attaches a function to each case; all cases share one signature, and `.rawValue` is
 the function value:
 

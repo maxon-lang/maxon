@@ -1,0 +1,52 @@
+// rename-a-case-written-as-a-literal-keeps-its-raw-value.maxtest — a case written as the string or character that is its raw
+// value is named by that text, so a rename gives it the new name and writes the literal back as its raw value
+// (`Up = "North"`): every use is renamed, and what `rawValue`, `fromRawValue` and an interpolation read is the text it was.
+//
+// The session is `rename-symbols.maxtest`'s; the document is `LiteralNamedCasesSource`.
+
+function literalCaseRenameEdits(line LspCoordinate, character LspCoordinate) returns TextEditArray throws TestFailure
+	var client = LspClient.start()
+	if let edits = try renameEditsAt(client, source: LiteralNamedCasesSource, line: line, character: character, newName: "Up") 'renamed'
+		client.release()
+		return edits
+	end 'renamed' else (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "renaming a case written as a literal did not complete")
+	end 'failed'
+	panic("literalCaseRenameEdits: abandonedSession throws")
+end 'literalCaseRenameEdits'
+
+function expectLiteralCaseEdit(edits TextEditArray, line LspCoordinate, startCharacter LspCoordinate, endCharacter LspCoordinate, text String) throws TestFailure
+	for edit in edits 'edits'
+		if edit.range.startLine != line or edit.range.endLine != line or edit.range.startCharacter != startCharacter or edit.range.endCharacter != endCharacter then continue 'edits'
+		try Expect.equal(edit.newText.clone(), expected: text.clone(), message: "the edit of line {line}, characters {startCharacter} to {endCharacter}, wrote the wrong text.")
+		return
+	end 'edits'
+	try Expect.fail("no edit covered line {line}, characters {startCharacter} to {endCharacter}: the rename wrote {edits.count()} edits.")
+end 'expectLiteralCaseEdit'
+
+test 'renaming an enum case written as a string rewrites its literal to a name that keeps the raw value'
+	let edits = literalCaseRenameEdits(16, character: 20)
+	Expect.equal(edits.count(), expected: 2, message: "the rename of `North` wrote {edits.count()} edits, where its literal and the member read are two.")
+	expectLiteralCaseEdit(edits, line: 1, startCharacter: 1, endCharacter: 8, text: "Up = \"North\"")
+	expectLiteralCaseEdit(edits, line: 16, startCharacter: 19, endCharacter: 24, text: "Up")
+end 'renaming an enum case written as a string rewrites its literal to a name that keeps the raw value'
+
+test 'renaming from the literal of a case is the rename of its uses'
+	let edits = literalCaseRenameEdits(1, character: 3)
+	Expect.equal(edits.count(), expected: 2, message: "the rename from the literal of `North` wrote {edits.count()} edits, where its literal and the member read are two.")
+	expectLiteralCaseEdit(edits, line: 1, startCharacter: 1, endCharacter: 8, text: "Up = \"North\"")
+end 'renaming from the literal of a case is the rename of its uses'
+
+test 'renaming a union case written as a string rewrites its literal to a name that keeps the raw value'
+	let edits = literalCaseRenameEdits(17, character: 16)
+	Expect.equal(edits.count(), expected: 2, message: "the rename of `Dot` wrote {edits.count()} edits, where its literal and the member read are two.")
+	expectLiteralCaseEdit(edits, line: 6, startCharacter: 1, endCharacter: 6, text: "Up = \"Dot\"")
+	expectLiteralCaseEdit(edits, line: 17, startCharacter: 15, endCharacter: 18, text: "Up")
+end 'renaming a union case written as a string rewrites its literal to a name that keeps the raw value'
+
+test 'renaming an enum case written as a character rewrites its literal to a name that keeps the raw value'
+	let edits = literalCaseRenameEdits(26, character: 16)
+	Expect.equal(edits.count(), expected: 2, message: "the rename of `N` wrote {edits.count()} edits, where its literal and the member read are two.")
+	expectLiteralCaseEdit(edits, line: 11, startCharacter: 1, endCharacter: 4, text: "Up = 'N'")
+	expectLiteralCaseEdit(edits, line: 26, startCharacter: 16, endCharacter: 17, text: "Up")
+end 'renaming an enum case written as a character rewrites its literal to a name that keeps the raw value'

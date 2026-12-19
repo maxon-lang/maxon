@@ -328,9 +328,12 @@ type Elem
 	// a label stores it, or that is called once a rule element is parsed: with the rule's node in an alternative that builds
 	// no node, whose result that node is, and with nothing elsewhere. It may refuse what it was given.
 	var action as Option with String
+	// actionSets (written elem{name(field)}, on a labelled rule) is the field of the struct node being built that the action
+	// writes: the action is called with the value the label stores, and that field to set.
+	var actionSets as Option with String
 
 	static function make(consumes item Item, line Count) returns Elem
-		return Elem{item: item, label: Option.none, appendTo: false, suffix: noSuffix, line: line, joinBefore: false, joinAfter: false, anyKeyword: false, excluded: false, fromKeywordSet: false, action: Option.none}
+		return Elem{item: item, label: Option.none, appendTo: false, suffix: noSuffix, line: line, joinBefore: false, joinAfter: false, anyKeyword: false, excluded: false, fromKeywordSet: false, action: Option.none, actionSets: Option.none}
 	end 'make'
 
 	function kind() returns ElemKind
@@ -365,7 +368,7 @@ type Elem
 	end 'alts'
 
 	function copy() returns Elem
-		return Elem{item: item.clone(), label: label.clone(), appendTo: appendTo, suffix: suffix, line: line, joinBefore: joinBefore, joinAfter: joinAfter, anyKeyword: anyKeyword, excluded: excluded, fromKeywordSet: fromKeywordSet, action: action.clone()}
+		return Elem{item: item.clone(), label: label.clone(), appendTo: appendTo, suffix: suffix, line: line, joinBefore: joinBefore, joinAfter: joinAfter, anyKeyword: anyKeyword, excluded: excluded, fromKeywordSet: fromKeywordSet, action: action.clone(), actionSets: actionSets.clone()}
 	end 'copy'
 end 'Elem'
 
@@ -833,7 +836,15 @@ function parseElem(mutates p GrammarParser) returns Count throws Problem
 	if p.cur().kind == TokKind.brace and not (p.peek().kind == TokKind.punct and p.peek().text == "?") 'action'
 		let a = p.next()
 		if e.kind() == ElemKind.predicate or (e.kind() == ElemKind.group and not e.label.isSome()) then throw Problem.actionPlace(a.line, name: a.text.trim().clone())
-		e.action = Option.some(a.text.trim().clone())
+		let written = a.text.trim().split("(")
+		let method = try written.get(0) otherwise panic("grammargen: an action of no name")
+		e.action = Option.some(method.clone())
+		if written.count() > 1 'sets'
+			if e.kind() != ElemKind.rule or not e.label.isSome() or written.count() > 2 then throw Problem.actionPlace(a.line, name: a.text.trim().clone())
+			let fields = written.get(1).split(")")
+			let field = try fields.get(0) otherwise panic("grammargen: an action of no field")
+			e.actionSets = Option.some(field.clone())
+		end 'sets'
 	end 'action'
 	if p.cur().kind == TokKind.punct and (p.cur().text == "?" or p.cur().text == "*" or p.cur().text == "+") then e.suffix = p.next().text.byteAt(0)
 	return p.g.addElem(e)

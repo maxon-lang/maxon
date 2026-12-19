@@ -1,6 +1,12 @@
 // The start of a program a profile samples: the debugger's own child, so its output, exit and end are the ones every host
 // has, started by the system the profile runs on.
 
+export let loaderHoldVariable = "MAXON_PROFILE_LOADER_HOLD"
+
+// loaderHeldLinePrefix begins MAXON_PROFILE_LOADER_HOLD's word that it left the program suspended before its loader, followed by
+// the program's process id, which a profile case reads to resume its task.
+let loaderHeldLinePrefix = "profile: hold: suspended before its loader, process "
+
 // ProfileLaunch is the program a profile samples, running, or why it was not started.
 union ProfileLaunch
 	launched(program ProfiledProgram)
@@ -18,26 +24,31 @@ type ProfiledProgram
 	// launch starts the launch's program, built for the target given, and gives its output as the debugger's events: a
 	// program built for another target is refused before anything starts. macOS creates it suspended, as the debugger does,
 	// takes its task and resumes it, claiming no exception: the profile only reads. Windows and Linux start it untraced,
-	// which is how a program that nothing debugs runs.
-	static function launch(program ProgramLaunch, builtFor String, scratches scratch.Registry.handle) returns ProfileLaunch
+	// which is how a program that nothing debugs runs, and so have no first instruction for MAXON_PROFILE_LOADER_HOLD to hold it at.
+	static function launch(program ProgramLaunch, builtFor String, scratches scratch.Registry.handle, loaderHold bool) returns ProfileLaunch
 		match consumes targetRefusal(program.executable, builtFor: builtFor) 'target'
 			some(reason) then return ProfileLaunch.refused(reason)
 			none then break
 		end 'target'
 		return match ast.Target.host().system 'system'
-			macos gives ProfiledProgram.launchAttached(program, scratches: scratches)
+			macos gives ProfiledProgram.launchAttached(program, scratches: scratches, loaderHold: loaderHold)
 			windows or
-			linux gives ProfiledProgram.launchUntraced(program, scratches: scratches)
+			linux gives ProfiledProgram.launchUntraced(program, scratches: scratches, loaderHold: loaderHold)
 		end 'system'
 	end 'launch'
 
-	static function launchAttached(program ProgramLaunch, scratches scratch.Registry.handle) returns ProfileLaunch
+	// launchAttached leaves the program suspended where the system created it, at its first instruction and before its loader,
+	// where MAXON_PROFILE_LOADER_HOLD asks: another process resumes its task, and the profile waits for its loader meanwhile. A
+	// SIGSTOP sent before the resume holds no such program: it takes effect only once the loader has run.
+	static function launchAttached(program ProgramLaunch, scratches scratch.Registry.handle, loaderHold bool) returns ProfileLaunch
 		var attached as AttachedChild
 		match consumes attachedChild(program, output: ProgramOutput.events, ring: Option.none, scratches: scratches) 'start'
 			started(taken) then attached = taken
 			refused(reason) then return ProfileLaunch.refused(reason)
 		end 'start'
-		if not attached.task.resume() 'resumed'
+		if loaderHold 'held'
+			printError("{loaderHeldLinePrefix}{attached.child.processId()}\n")
+		end 'held' else if not attached.task.resume() 'resumed'
 			attached.abandon(scratches)
 			return ProfileLaunch.refused("the program cannot be started: the system would not resume it")
 		end 'resumed'
@@ -45,7 +56,8 @@ type ProfiledProgram
 		return ProfileLaunch.launched(ProfiledProgram{child: attached.child, copy: Option.some(attached.copy), scratches: scratches.clone()})
 	end 'launchAttached'
 
-	static function launchUntraced(program ProgramLaunch, scratches scratch.Registry.handle) returns ProfileLaunch
+	static function launchUntraced(program ProgramLaunch, scratches scratch.Registry.handle, loaderHold bool) returns ProfileLaunch
+		if loaderHold then return ProfileLaunch.refused("{loaderHoldVariable} leaves the program suspended before its loader, which this host, {ast.Target.host().name()}, cannot: its profile starts the program running; unset it")
 		var child as ProgramChild
 		match consumes ProgramChild.startProgram(program, output: ProgramOutput.events, ring: Option.none, traced: false) 'start'
 			started(c) then child = c

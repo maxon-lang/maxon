@@ -50,7 +50,9 @@
 //   x=elem{name}       An action: the hand-written parser method name takes the token the label stores before it is
 //                      stored, and may refuse it, as `declares` refuses a name that no declaration may take. After a
 //                      rule it is called once the rule is parsed: with the rule's node in an alternative that builds no
-//                      node, as `grouped` records the parentheses an expression is written in, and with nothing elsewhere.
+//                      node, as `grouped` records the parentheses an expression is written in, and with nothing elsewhere. After a
+//                      labelled rule, `x=rule{name(field)}` calls it with the value the label stores and the field of the
+//                      struct node being built that it sets, as `namesCase` gives a case the name of the literal that stands for it.
 //   {name}?           A predicate: at the start of the only alternative of an optional group, the group is entered only where the
 //                      hand-written parser method name is also true, as `atHandlerBinding` decides what the tokens cannot; at the
 //                      start of an alternative of a set rule, that alternative is chosen only where it is true, and it does not
@@ -212,8 +214,10 @@ enumDecl
       'end' end=endLabel?
     ;
 
+// A case is named by a name, or by the literal that is its raw value standing alone: the literal's text is the name.
 enumCaseDecl
     : name=(Name | Keyword){declares} ('=' raw=expr)?
+    | raw=caseLiteral{namesCase(name)}
     ;
 
 unionDecl
@@ -224,6 +228,13 @@ unionDecl
 
 unionCaseDecl
     : name=(Name | Keyword){declares} (^'(' (fields+=payload (',' fields+=payload)*)? ')')? ('=' raw=expr)?
+    | raw=caseLiteral{namesCase(name)}
+    ;
+
+/** a case named by its raw value */
+caseLiteral returns [Expr value]
+    : value=strLit
+    | value=charLit
     ;
 
 aliasDecl

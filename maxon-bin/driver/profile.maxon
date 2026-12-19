@@ -13,7 +13,7 @@ let unreachedMinPercent = 100.0
 
 let exitHoldVariable = "MAXON_PROFILE_EXIT_HOLD"
 
-let exitHoldOn = "on"
+let holdOn = "on"
 
 // ProfileCommandLine is what a `profile run` command line asked for, the program's arguments among it.
 type ProfileCommandLine
@@ -122,6 +122,10 @@ function refuseProfile(reason String) returns ExitCode
 	return profileFailureExit
 end 'refuseProfile'
 
+function holdValue(variable String) returns String
+	return try Process.environmentVariable(variable) otherwise ""
+end 'holdValue'
+
 // profiled launches the program once the sidecar beside it describes this very build of it.
 function profiled(line ProfileCommandLine, scratches scratch.Registry.handle) returns ExitCode
 	let exe = line.exe.clone()
@@ -133,11 +137,13 @@ function profiled(line ProfileCommandLine, scratches scratch.Registry.handle) re
 	end 'refused'
 	let launched = absolutePath(exe)
 	if not launched.isSome() then return refuseProfile("'{exe}' is not a path")
-	let holdValue = try Process.environmentVariable(exitHoldVariable) otherwise ""
-	if holdValue != "" and holdValue != exitHoldOn then return refuseProfile("{exitHoldVariable} is '{holdValue}', and its one value is '{exitHoldOn}': unset it, or set it to {exitHoldOn}")
+	for variable in [exitHoldVariable, debugger.loaderHoldVariable] 'holds'
+		let value = holdValue(variable)
+		if value != "" and value != holdOn then return refuseProfile("{variable} is '{value}', and its one value is '{holdOn}': unset it, or set it to {holdOn}")
+	end 'holds'
 	var program = line.program.clone()
 	program.executable = launched.unwrap()
-	let request = debugger.ProfileRequest.make(program, timeoutMs: line.timeoutMs as DurationMs, rateHz: line.rateHz, minPercent: line.minPercent, format: line.format(), exitHold: holdValue == exitHoldOn)
+	let request = debugger.ProfileRequest.make(program, timeoutMs: line.timeoutMs as DurationMs, rateHz: line.rateHz, minPercent: line.minPercent, format: line.format(), exitHold: holdValue(exitHoldVariable) == holdOn, loaderHold: holdValue(debugger.loaderHoldVariable) == holdOn)
 	return match consumes loadSidecar(exe) 'loaded'
 		loaded(reader, code) gives debugger.runProfile(request, reader: reader, code: code, scratches: scratches)
 		refused(reason) gives refuseProfile("{exe}: {reason}")

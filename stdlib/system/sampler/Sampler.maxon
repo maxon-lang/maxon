@@ -25,7 +25,7 @@
 				noScratch gives "no pages could be reserved for the sampler's scratch regions"
 				unknownThread gives "the thread is not one that `threads()` handed out and `release` has not let go"
 				outOfWindow gives "a read asked for more than `readLimit()` bytes"
-				moduleListUnavailable gives "the loader never finished listing the process's modules"
+				moduleListUnavailable gives "the loader had not listed the process's modules by the deadline"
 				notAttachable gives debuggee.notAttachable()
 				threadNotPinned gives "the calling green thread could not be pinned to its machine"
 				ownProcess gives "the process is the caller's own"
@@ -89,10 +89,6 @@
 
 		let PebCrossProcessFlagsSlot = (SamplePebSlot + PebCrossProcessFlagsOffset) as debuggee.ScratchOffset
 
-		let ModuleListDeadlineNanos = 1500000000
-
-		let ModuleListRetryMs = 5
-
 		let InvalidHandle = 0 - 1
 
 		let Utf16UnitMask = 0xFFFF
@@ -143,10 +139,6 @@
 		let MachTaskDyldInfo = 17
 
 		let MachTaskDyldInfoWords = 5
-
-		let ModuleListDeadlineNanos = 200000000
-
-		let ModuleListRetryMs = 5
 
 		let MachPortSlot = 0
 
@@ -271,6 +263,10 @@
 	#endif
 
 	let StackReadChunkBytes = 4096
+
+	#if not os(Linux)
+		let ModuleListRetryMs = 5
+	#endif
 
 	#if not os(Windows)
 		let SamplerNanosPerMilli = 1000000
@@ -1054,18 +1050,24 @@
 			end 'awaitStop'
 		#endif
 
-		public function modules(mutates self) returns SampledModuleArray throws SamplerError
+		/// The modules loaded in the process, once its loader has listed them: the list is read until it is there, the process
+		/// has ended (`noSuchProcess`) or `deadlineMs` has passed since `started`, a reading of `Clock.nowMs` (`moduleListUnavailable`),
+		/// and is read at least once whatever the deadline.
+		public function modules(mutates self, started InstantMs, deadlineMs clock.DurationMs) returns SampledModuleArray throws SamplerError
+			let processId = try self.pid as Pid otherwise panic("out of range")
 			#if not os(Linux)
-				let started = Clock.nowNanos()
-				while Clock.elapsedNanos(started) < ModuleListDeadlineNanos 'retry'
+				// How long the loader takes is the target's to decide: a starved or stopped target lists late, never wrongly, so only
+				// its end and the caller's deadline end the wait.
+				while true 'untilListed'
 					let listed = self.listedModules()
 					if listed.count() > 0 then return listed
+					if SampledProcess.noProcessRuns(processId) then throw SamplerError.noSuchProcess
+					if Clock.remainingMs(started, deadlineMs: deadlineMs) == 0 then throw SamplerError.moduleListUnavailable
 					sleep.sleep(ModuleListRetryMs)
-				end 'retry'
-				throw SamplerError.moduleListUnavailable
+				end 'untilListed'
 			#endif
 			#if os(Linux)
-				if SampledProcess.noProcessRuns(try self.pid as Pid otherwise panic("out of range")) then throw SamplerError.moduleListUnavailable
+				if SampledProcess.noProcessRuns(processId) then throw SamplerError.noSuchProcess
 				return SampledModuleArray.create(0)
 			#endif
 		end 'modules'

@@ -679,6 +679,19 @@ release's version as its heading when the release is cut.
   Fix: add the bound to the generic's `where`; declare the conformance in the module of the call (`extension Meter
   implements Namer`), or in the module that declares the type or the interface; declare the conformance with the method's
   `where`, or add the method in the extension that declares the conformance.
+- Two cases of an enum or a union that write the same character (`first = 'n'` and `second = 'n'`) are `E3031`, as two that
+  write the same string are, where 0.6.0 accepted them as two values of a `Character` constant.
+  Fix: give each case its own character.
+- An enum value whose cases write characters interpolates as the character its case writes (`"{Direction.north}"` is `n` for
+  `north = 'n'`), as one whose cases write strings does, where 0.6.0 wrote the name of the case.
+  Fix: interpolate `.name` where the name of the case is wanted.
+- `SampledProcess.modules` takes the deadline of its wait for the loader, `modules(started, deadlineMs:)` with `started` a
+  reading of `Clock.nowMs()`, and waits until the loader has listed the modules, the process has ended or the deadline has
+  passed, where 0.6.0's `modules()` gave up after 200 ms on macOS and 1.5 s on Windows, whatever the process's loader was
+  doing. A process that ended first throws `noSuchProcess`, on Linux too, where 0.6.0 threw `moduleListUnavailable`, which
+  is now the deadline's alone.
+  Fix: call `modules(Clock.nowMs(), deadlineMs: <ms>)` with the longest the caller will wait, and take `noSuchProcess` from
+  it as the process having ended.
 
 ### Fixed
 

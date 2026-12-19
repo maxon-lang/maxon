@@ -1088,7 +1088,6 @@ error E3081: specs/enum-full/error.match-discarded-bindings.maxon:14:3: use 'val
 ```
 
 <!-- test: implicit-string-backed -->
-<!-- skip: language difference: minimaxon does not yet read an enum whose cases are written as string or character literals, until after the cutover (docs/DIFFERENCES.md: After the cutover: an enum whose cases are written as string or character literals) -->
 ```maxon
 enum StringBacked
 	"North"
@@ -1111,7 +1110,6 @@ end 'main'
 ```
 
 <!-- test: implicit-char-backed -->
-<!-- skip: language difference: minimaxon does not yet read an enum whose cases are written as string or character literals, until after the cutover (docs/DIFFERENCES.md: After the cutover: an enum whose cases are written as string or character literals) -->
 ```maxon
 enum CharBacked
 	'N'

@@ -4809,8 +4809,8 @@ port on `arm64-macos`, and `ptrace` on `arm64-linux` and `x64-linux`. A walk of 
 | `base(held HeldThread)` | `Option with RegisterWord` | `SamplerError.unknownThread`, `.notHeld` | The base the held thread's runtime keys its thread-local slots from: its TEB on Windows, and its pthread's TSD on macOS; none where the system reports none, and on Linux. |
 | `exitBegun(held HeldThread)` | `bool` | `SamplerError.unknownThread`, `.notHeld` | Whether the held thread's exit has begun since its hold, as the exit of its process begins every thread's: what is read of it then is what the exit left (on Windows its TEB reads as none), nothing of the stop it was held at. On Windows its exit status is no longer `STILL_ACTIVE`; on Linux it is leaving; on macOS the system answers nothing of it. |
 | `resume(held HeldThread)` | — | `SamplerError.unknownThread`, `.notHeld` | Let the held thread run again; `notHeld` where it was resumed already. |
-| `modules()` | `SampledModuleArray` | `SamplerError.moduleListUnavailable` | The modules loaded in the process: the module snapshot on Windows, retried for up to 1.5 seconds until the loader has finished initialising the process (a never-run executable's loader can take about 380 ms), and the dyld image list on macOS, retried for up to 200 ms until dyld reports libSystem initialised; either throws `moduleListUnavailable` once its deadline passes. On macOS the list therefore holds every image the loader maps before the program's entry point, and an image whose entry cannot be read is left out, so a process that is exiting can answer a partial list. On Linux, whose images are static, an empty array while the process lives. |
-| `listedModules()` | `SampledModuleArray` | — | The modules the system lists for the process now, as `modules()` lists them but with no wait: none while the loader has not listed them, nor for a process whose exit has taken its list, and on Linux, whose images are static. |
+| `modules(started InstantMs, deadlineMs DurationMs)` | `SampledModuleArray` | `SamplerError.noSuchProcess`, `.moduleListUnavailable` | The modules loaded in the process, once its loader has listed them: the module snapshot on Windows once the loader has finished initialising the process, and the dyld image list on macOS once dyld reports libSystem initialised. The list is read every few milliseconds until it is there, the process has ended (`noSuchProcess`) or `deadlineMs` has passed since `started`, a reading of `Clock.nowMs()` (`moduleListUnavailable`), and at least once whatever the deadline, so a loader the host starves or a process that is stopped is waited for as long as the caller's deadline allows. On macOS the list therefore holds every image the loader maps before the program's entry point, and an image whose entry cannot be read is left out, so a process that is exiting can answer a partial list. On Linux, whose images are static, an empty array while the process lives, and `noSuchProcess` once it has ended. |
+| `listedModules()` | `SampledModuleArray` | — | The modules the system lists for the process now, as `modules` lists them but with no wait: none while the loader has not listed them, nor for a process whose exit has taken its list, and on Linux, whose images are static. |
 | `close()` | — | — | Resume every thread it holds, then close every open thread, the process and the scratch regions. On Linux it detaches every thread it stopped, then unpins the calling green thread; call it on the green thread that opened the sampler. A sampler dropped without `close()` does the same in its drop, so a thread it holds is never left stopped. |
 | `clone()` | — | — | Panics: a sampler owns one process's handles, so it is held in one place. |
 
@@ -4886,7 +4886,7 @@ A thread of a sampled process, which `SampledProcess.threads()` opens and `relea
 
 ### SampledModule
 
-A module loaded in a sampled process, which `SampledProcess.modules()` lists. On Windows each UTF-16 unit above ASCII in the name
+A module loaded in a sampled process, which `SampledProcess.modules` lists. On Windows each UTF-16 unit above ASCII in the name
 reads as `?`, and `fileType` is 0; on macOS the name is the last component of the image's path and `fileType` is its Mach-O
 header's file type (2 for the executable).
 
@@ -4935,7 +4935,7 @@ end 'SamplerError'
 
 What the sampler refuses: a process that does not exist (`noSuchProcess`), scratch pages that could not be reserved
 (`noScratch`), a thread that `threads()` did not hand out or `release` let go (`unknownThread`), a `read` of more than
-`readLimit()` bytes (`outOfWindow`), a module list the loader never finished (`moduleListUnavailable`), a process the host will
+`readLimit()` bytes (`outOfWindow`), a module list the loader had not given by the deadline (`moduleListUnavailable`), a process the host will
 not let the sampler trace (`notAttachable`), a calling green thread that could not be pinned to its machine
 (`threadNotPinned`), the caller's own process, a hold of one of its threads or on Linux its open (`ownProcess`), a hold of a
 thread held already (`alreadyHeld`), a read or resume of a thread that is no longer held (`notHeld`), and a Windows cycle

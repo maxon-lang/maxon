@@ -153,10 +153,7 @@ function visitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 			// A literal beside an integer is its code point (check.integerized).
 			return konst(l, value: countWord(ast.charLitCodepoint(p.moduleAt(l.mi).tree, id: e).unwrap()))
 		end 'codepoint'
-		let d = newReg(l, kind: IrKind.kindString)
-		let instr = l.b.character(d, text: ast.charLitText(p.moduleAt(l.mi).tree, id: e))
-		emit(l, i: instr)
-		return d
+		return characterOf(l, text: ast.charLitText(p.moduleAt(l.mi).tree, id: e))
 	end 'charLit'
 	if k == ast.NodeKind.nameExpr then return visitNameExpr(l, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.selfExpr 'selfExpr'
@@ -1740,13 +1737,14 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		end 'datums'
 		return builtRawValue(l, p: p, ms: ms, origin: origin, index: index)
 	end 'value'
-	if kind == ast.RawKind.string 'string'
+	if kind == ast.RawKind.string or kind == ast.RawKind.character 'text'
 		var texts = ast.StringList.create(0)
 		for case in ast.typeEntry(ms.types, reads: p.types, t: origin).cases 'texts'
 			texts.push(case.rawText.clone())
 		end 'texts'
+		if kind == ast.RawKind.character then return characterTexts(l, index: index, texts: texts)
 		return names(l, index: index, names: texts)
-	end 'string'
+	end 'text'
 	if kind == ast.RawKind.integer and not ast.typeEntry(ms.types, reads: p.types, t: origin).hasExplicitRaw 'ordinal'
 		return index
 	end 'ordinal'
@@ -1977,6 +1975,7 @@ function rawText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t
 	let raw = rawValueOf(l, p: p, ms: ms, t: t, index: index)
 	let kind = ast.typeEntry(ms.types, reads: p.types, t: t).rawKind
 	if kind == ast.RawKind.string then return TextPart.make(raw, owner: TextOwner.textImmortal)
+	if kind == ast.RawKind.character then return characterText(l, p: p, ms: ms, v: raw, spec: spec)
 	if kind == ast.RawKind.float 'float'
 		if spec.present then return formattedFloat(l, p: p, ms: ms, v: raw, spec: spec)
 		return TextPart.make(runtime(l, symbol: Rt.rtFtoa, kind: IrKind.kindManaged, args: argsOf1(raw)), owner: TextOwner.textFresh)

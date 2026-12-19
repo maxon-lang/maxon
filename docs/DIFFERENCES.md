@@ -1977,7 +1977,6 @@
   what it finds there. The spec tests that expect maxon's code for such a source, or that expect a later pass's code for
   a form the grammar refuses, are skipped with this reason; one that expects maxon's `E2010` and gets it at another place, where
   minimaxon's grammar stops, has its `maxoncstderr` block written by `fix` (`grammarMint`) as minimaxon's parser words and places that error.
-- **An enum whose cases are written as string or character literals.** The grammar wants a name per case; an enum names its cases and gives a raw value with `= value` (#426).
 - **A float pattern in a `match`.** It is not in the grammar; a float is matched by an `if` chain (#427).
 - **`if let _ = try f()`.** An `if let` binds a name; the discard `_` is not in the grammar (#428).
 - **A swap as a match's subject.** `match swap x with y 'm'` is not read; the program swaps first and matches the value it took (#429).
@@ -2466,7 +2465,7 @@
   differs from Maxon"): the `ProcessUse` of the child, over `subprocessResultUsage` and `subprocessChildUsage` (`childUsage.maxon`).
   `Process.currentEnvironmentEntries` and its helpers (`stdlib/system/process`) build the environment block of `inheritUpdating`.
   On Windows `StreamingSubprocess.spawnTraceable` with `traced` set starts a child that the calling thread debugs, its pipes and its
-  tree's job as any streaming child's (`modules()` of a held one answers `moduleListUnavailable` until the program detaches it); on
+  tree's job as any streaming child's (`modules` of a held one answers `moduleListUnavailable` at its deadline until the program detaches it); on
   macOS it starts a child held suspended at its entry for a debugger to take (`MachTask`); on Linux it fails as the rows refuse the
   flag, with `spawnFailed`. Its trailing parameters `standardInput`
   (`StreamingInput`: `pipe`, `none`, `inherit`), `standardOutput` (`StreamingOutput`: `pipe`, `inherit`) and `standardError`

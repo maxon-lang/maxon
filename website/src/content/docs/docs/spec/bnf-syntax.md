@@ -357,6 +357,7 @@ enum_decl     = visibility_prefix 'enum' IDENTIFIER
 
 enum_case     = IDENTIFIER                                          (* simple case *)
               | IDENTIFIER '=' raw_value                            (* raw-value case *)
+              | STRING | CHARACTER                                  (* a case named after its raw value *)
 
 raw_value     = [ '-' ] INTEGER
               | [ '-' ] FLOAT
@@ -386,6 +387,7 @@ union_decl    = visibility_prefix 'union' IDENTIFIER [ 'is' 'noncopyable' ]
                 'end' LABEL
 
 union_case    = IDENTIFIER [ '(' assoc_fields ')' ] [ '=' raw_value ]
+              | STRING | CHARACTER                                  (* a case named after its raw value *)
 
 assoc_fields  = assoc_field { ',' assoc_field }
 assoc_field   = IDENTIFIER type_ref

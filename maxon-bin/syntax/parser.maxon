@@ -909,20 +909,43 @@ type Parser
 	// names of the compiler and the library tier, outside that tier, and in it the two caller-location words, which no program
 	// declares. The formatter reads layout only, and refuses none.
 	function declares(mutates self, t Token) throws SyntaxError
+		try self.declaresName(self.text(t), at: t.start as Count)
+	end 'declares'
+
+	// declaresName is declares for the name that a declaration takes, written at the offset at: a name's token, or the literal
+	// that names a case.
+	function declaresName(mutates self, name String, at Count) throws SyntaxError
 		if layoutOnly then return
-		let name = self.text(t)
 		if libraryTier 'library'
 			if ast.callerLocationNamed(name) != ast.CallerLocation.none 'callerLocation'
-				errors.push(src.errorAt(diag.errCallerLocationOutsideDefault, message: diag.callerLocationOutsideDefault(name), file: self.fileNumber(), offset: t.start as Count))
+				errors.push(src.errorAt(diag.errCallerLocationOutsideDefault, message: diag.callerLocationOutsideDefault(name), file: self.fileNumber(), offset: at))
 				throw SyntaxError.refused
 			end 'callerLocation'
 			return
 		end 'library'
 		if name.startsWith(reservedPrefix) and not minted.contains("{ast.lastComponent(src.fileAt(self.fileNumber()).path)}\n{name}") 'prefixed'
-			errors.push(src.errorAt(diag.errReservedIdentifier, message: diag.reservedIdentifier(name), file: self.fileNumber(), offset: t.start as Count))
+			errors.push(src.errorAt(diag.errReservedIdentifier, message: diag.reservedIdentifier(name), file: self.fileNumber(), offset: at))
 			throw SyntaxError.refused
 		end 'prefixed'
-	end 'declares'
+	end 'declaresName'
+
+	// namesCase names the case that the literal raw stands for, which is also its raw value, by the literal's text, and refuses
+	// that name where no declaration may take it.
+	function namesCase(mutates self, raw ast.NodeID, mutates name String) throws SyntaxError
+		if layoutOnly 'layout'
+			name = ""
+			return
+		end 'layout'
+		let at = tree.startOf(raw) as Count
+		let text = ast.rawLiteralText(tree, id: raw)
+		if not text.isSome() 'interpolated'
+			errors.push(src.errorAt(diag.errRawValueNotLiteral, message: ast.interpolatedRawValue.clone(), file: self.fileNumber(), offset: at))
+			throw SyntaxError.refused
+		end 'interpolated'
+		let declared = text.unwrap()
+		try self.declaresName(declared, at: at)
+		name = declared
+	end 'namesCase'
 
 	// nameWord notes t where it is one of keywords, those that its place takes as a name.
 	function nameWord(mutates self, t Token, keywords String)
