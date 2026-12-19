@@ -214,10 +214,7 @@ function checkSubject(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		return false
 	end 'frozen'
 	if not requireSigned64(c, off: off, t: st, p: p, ms: ms, errs: errs) then return false
-	let k = kindOfType(p, ms: ms, t: st)
-	if ast.isIntType(ms.types, reads: p.types, t: st) or st == p.builtins.stringTy or st == p.builtins.characterTy or st == p.builtins.boolTy or k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy 'matchable'
-		return true
-	end 'matchable'
+	if ast.matchDomainOf(ms.types, reads: p.types, t: st).isSome() then return true
 	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
 	if ms.tree().listLen(armsRef) > 0 'arms'
 		let patternsRef = ast.matchArmPatternsRef(ms.tree(), id: ms.tree().listAt(armsRef, index: 0) as ast.NodeID)
@@ -390,22 +387,30 @@ end 'matchEndOffset'
 function checkExhaustive(c Checker, p ast.Project, ms ast.ModuleState, core ast.NodeID, st ast.TypeID, isExpr bool, state MatchState, mutates errs diag.ErrorList)
 	if state.hasDefault then return
 	let off = matchEndOffset(c, p: p, ms: ms, core: core)
-	if hasCases(p, ms: ms, t: st) 'cases'
-		let orig = ast.originOf(ms.types, reads: p.types, t: st)
-		if state.seen.count() < ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'missing'
-			let word = caseNoun(p, ms: ms, t: st)
-			let missing = missingCases(p, ms: ms, orig: orig, state: state, separator: ", ")
-			checkFailFixed(c.modID, off: off, code: diag.errMatchNotExhaustive, msg: diag.enumMatchNotExhaustive(word, typeName: ast.typeEntry(ms.types, reads: p.types, t: orig).name, missing: missing), fix: trappedCasesFix(p, ms: ms, core: core, orig: orig, state: state, isExpr: isExpr), errs: errs)
-		end 'missing'
-		return
-	end 'cases'
-	let leavesBoolOut = st == p.builtins.boolTy and not (state.sawTrue and state.sawFalse)
-	if leavesBoolOut or ast.isIntType(ms.types, reads: p.types, t: st) or st == p.builtins.stringTy or st == p.builtins.characterTy 'values'
+	var leavesOut = false
+	match ast.matchDomainOf(ms.types, reads: p.types, t: st).unwrap() 'domain'
+		cases then checkCasesExhaustive(c, p: p, ms: ms, core: core, st: st, isExpr: isExpr, state: state, off: off, errs: errs)
+		bool then leavesOut = not (state.sawTrue and state.sawFalse)
+		integer or
+		float or
+		character or
+		string then leavesOut = true
+	end 'domain'
+	if leavesOut 'values'
 		var subject = "match"
 		if isExpr then subject = "match expression"
 		checkFail(c.modID, off: off, code: diag.errMatchNotExhaustive, msg: diag.matchNotExhaustive(subject), errs: errs)
 	end 'values'
 end 'checkExhaustive'
+
+// checkCasesExhaustive refuses a match on an enum or a union that leaves a case out, at off.
+function checkCasesExhaustive(c Checker, p ast.Project, ms ast.ModuleState, core ast.NodeID, st ast.TypeID, isExpr bool, state MatchState, off diag.U32, mutates errs diag.ErrorList)
+	let orig = ast.originOf(ms.types, reads: p.types, t: st)
+	if state.seen.count() >= ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() then return
+	let word = caseNoun(p, ms: ms, t: st)
+	let missing = missingCases(p, ms: ms, orig: orig, state: state, separator: ", ")
+	checkFailFixed(c.modID, off: off, code: diag.errMatchNotExhaustive, msg: diag.enumMatchNotExhaustive(word, typeName: ast.typeEntry(ms.types, reads: p.types, t: orig).name, missing: missing), fix: trappedCasesFix(p, ms: ms, core: core, orig: orig, state: state, isExpr: isExpr), errs: errs)
+end 'checkCasesExhaustive'
 
 // missingCases lists the cases of a declaration that no arm matches, each after the one before and separator.
 function missingCases(p ast.Project, ms ast.ModuleState, orig ast.TypeID, state MatchState, separator String) returns String
@@ -446,7 +451,7 @@ function checkPattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		checkLiteralPattern(c, p: p, ms: ms, pattern: pattern, st: st, state: state, errs: errs)
 		return
 	end 'literal'
-	checkRangePattern(c, p: p, ms: ms, pattern: pattern, st: st, errs: errs)
+	checkRangePattern(c, p: p, ms: ms, pattern: pattern, st: st, state: state, errs: errs)
 end 'checkPattern'
 
 function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, owned bool, altCount Count, mutates state MatchState, mutates errs diag.ErrorList)
@@ -537,28 +542,53 @@ end 'bindCase'
 
 function checkLiteralPattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
 	let value = ast.patternValue(ms.tree(), id: pattern)
-	let off = exprOffset(c, p: p, ms: ms, node: value)
-	let checked = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
-	if checked == ast.noType then return
-	let t = integerized(c, p: p, ms: ms, e: value, t: checked, other: st)
-	let valueKind = ms.tree().kindOf(value)
-	if valueKind == ast.NodeKind.charLit and st == p.builtins.characterTy then return
-	if valueKind == ast.NodeKind.boolLit and st == p.builtins.boolTy 'bool'
-		recordBoolPattern(c, p: p, ms: ms, pattern: pattern, value: value, state: state, errs: errs)
-		return
-	end 'bool'
-	if valueKind == ast.NodeKind.strLit and st == p.builtins.stringTy and ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: value)) 'string'
-		return
-	end 'string'
-	if isConstInt(p, ms: ms, t: t) and ast.isIntType(ms.types, reads: p.types, t: st) 'integer'
-		var expected = st
-		if isConstInt(p, ms: ms, t: st) then expected = p.builtins.anon64Ty
-		_ = coerceExpected(c, p: p, ms: ms, node: value, src: t, target: expected, errs: errs)
-		return
-	end 'integer'
-	let names = clashNames(p, ms: ms, a: t, b: st, aBrand: operandBrand(c, p: p, ms: ms, e: value, t: t), bBrand: state.subject, targetReads: c.reads)
-	checkFail(c.modID, off: off, code: diag.errMatchTypeMismatch, msg: diag.patternTypeMismatch(names.first, scrutinee: names.second), errs: errs)
+	let domain = ast.matchDomainOf(ms.types, reads: p.types, t: st)
+	let t = checkPatternOperand(c, p: p, ms: ms, node: value, st: st, domain: domain, state: state, errs: errs)
+	if t == ast.noType then return
+	match domain.clone().unwrap() 'domain'
+		bool then recordBoolPattern(c, p: p, ms: ms, pattern: pattern, value: value, state: state, errs: errs)
+		integer or
+		float then _ = coerceExpected(c, p: p, ms: ms, node: value, src: t, target: patternTarget(p, ms: ms, st: st), errs: errs)
+		character or
+		string then break
+		cases then panic("check: a literal pattern fits no case of an enum or a union")
+	end 'domain'
 end 'checkLiteralPattern'
+
+// patternTarget is the type that a value pattern is held to: the subject's, or where the subject is a constant, the
+// anonymous number that it stands for.
+function patternTarget(p ast.Project, ms ast.ModuleState, st ast.TypeID) returns ast.TypeID
+	if isConstInt(p, ms: ms, t: st) then return p.builtins.anon64Ty
+	if isConstFloat(p, ms: ms, t: st) then return p.builtins.anonFloatTy
+	return st
+end 'patternTarget'
+
+// checkPatternOperand types the literal at node, a value pattern or a closed bound of a range, and holds it to the subject's
+// domain by its kind (E2028); it gives the literal's type, or none where the literal was refused.
+function checkPatternOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, st ast.TypeID, domain Option with ast.MatchDomain, state MatchState, mutates errs diag.ErrorList) returns ast.TypeID
+	let checked = checkExpr(c, p: p, ms: ms, e: node, errs: errs)
+	if checked == ast.noType then return ast.noType
+	let t = integerized(c, p: p, ms: ms, e: node, t: checked, other: st)
+	if operandFitsDomain(ms.tree(), node: node, domain: domain) then return t
+	let names = clashNames(p, ms: ms, a: t, b: st, aBrand: operandBrand(c, p: p, ms: ms, e: node, t: t), bBrand: state.subject, targetReads: c.reads)
+	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errMatchTypeMismatch, msg: diag.patternTypeMismatch(names.first, scrutinee: names.second), errs: errs)
+	return ast.noType
+end 'checkPatternOperand'
+
+// operandFitsDomain is whether the literal at node is one that a pattern of the domain may be: an integer takes integer and
+// the character literals that are one code point, a float takes float literals and integer ones, which convert to their double.
+function operandFitsDomain(tree ast.Tree, node ast.NodeID, domain Option with ast.MatchDomain) returns bool
+	if not domain.isSome() then return false
+	let kind = tree.kindOf(node)
+	return match domain.clone().unwrap() 'domain'
+		integer gives kind == ast.NodeKind.intLit or (kind == ast.NodeKind.charLit and ast.charLitCodepoint(tree, id: node).isSome())
+		float gives kind == ast.NodeKind.floatLit or kind == ast.NodeKind.intLit
+		character gives kind == ast.NodeKind.charLit
+		string gives kind == ast.NodeKind.strLit and tree.strIsPlain(ast.strLitPartsRef(tree, id: node))
+		bool gives kind == ast.NodeKind.boolLit
+		cases gives false
+	end 'domain'
+end 'operandFitsDomain'
 
 function recordBoolPattern(mutates c Checker, p ast.Project, ms ast.ModuleState, pattern ast.NodeID, value ast.NodeID, mutates state MatchState, mutates errs diag.ErrorList)
 	let isTrue = ast.boolLitValue(ms.tree(), id: value)
@@ -579,29 +609,24 @@ function recordBoolPattern(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	end 'markFalse'
 end 'recordBoolPattern'
 
-function checkRangePattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, mutates errs diag.ErrorList)
-	let off = offsetOf(c, p: p, ms: ms, node: pattern)
+// checkRangePattern holds a range pattern to a subject that its values are ordered in, and each closed bound to the domain of
+// the subject; an open bound is no literal and is held to nothing.
+function checkRangePattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, state MatchState, mutates errs diag.ErrorList)
+	let domain = ast.matchDomainOf(ms.types, reads: p.types, t: st)
+	let ordered = match domain.clone().unwrap() 'domain'
+		integer or
+		float or
+		character gives true
+		string or
+		bool or
+		cases gives false
+	end 'domain'
+	if not ordered 'unordered'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: pattern), code: diag.errTypeMismatch, msg: "a range pattern needs an integer, float or Character subject", errs: errs)
+		return
+	end 'unordered'
 	let lowNode = ast.patternValue(ms.tree(), id: pattern)
 	let highNode = ast.patternHigh(ms.tree(), id: pattern)
-	let lo = checkRangeBound(c, p: p, ms: ms, node: lowNode, st: st, errs: errs)
-	if lo == ast.noType then return
-	let hi = checkRangeBound(c, p: p, ms: ms, node: highNode, st: st, errs: errs)
-	if hi == ast.noType then return
-	let closed = lowNode != 0 and highNode != 0
-	if closed and st == p.builtins.characterTy and ms.tree().kindOf(lowNode) == ast.NodeKind.charLit and ms.tree().kindOf(highNode) == ast.NodeKind.charLit 'characters'
-		return
-	end 'characters'
-	let boundsAreInts = (lowNode == 0 or isConstInt(p, ms: ms, t: lo)) and (highNode == 0 or isConstInt(p, ms: ms, t: hi))
-	if not ast.isIntType(ms.types, reads: p.types, t: st) or not boundsAreInts 'notInts'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "a range pattern needs integer bounds and an integer subject", errs: errs)
-		return
-	end 'notInts'
+	if lowNode != 0 and checkPatternOperand(c, p: p, ms: ms, node: lowNode, st: st, domain: domain, state: state, errs: errs) == ast.noType then return
+	if highNode != 0 and checkPatternOperand(c, p: p, ms: ms, node: highNode, st: st, domain: domain, state: state, errs: errs) == ast.noType then return
 end 'checkRangePattern'
-
-// checkRangeBound types one bound of a range pattern; an open one, maxon's `min` or `max`, is the subject type's own bound.
-function checkRangeBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, st ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if node == 0 then return st
-	let checked = checkExpr(c, p: p, ms: ms, e: node, errs: errs)
-	if checked == ast.noType then return ast.noType
-	return integerized(c, p: p, ms: ms, e: node, t: checked, other: st)
-end 'checkRangeBound'

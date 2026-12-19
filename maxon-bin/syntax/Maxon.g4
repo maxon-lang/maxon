@@ -617,6 +617,7 @@ pattern
 /** a literal pattern */
 patternValue returns [Expr value]
     : value=intLit
+    | value=floatLit
     | value=strLit
     | value=boolLit
     | value=charLit

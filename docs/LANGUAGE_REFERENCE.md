@@ -4252,7 +4252,7 @@ end 'classify'
 
 | Pattern | Matches |
 |---------|---------|
-| `42`, `"text"`, `'c'` | a single value |
+| `42`, `2.5`, `"text"`, `'c'` | a single value |
 | `a to b` | an inclusive range: `1 to 5` is 1 through 5 |
 | `a upto b` | a range excluding `b`: `1 upto 5` is 1 through 4 |
 | `min upto b`, `min to b`, `a to max` | an open-ended range: `min upto 0` is every negative value |
@@ -4261,9 +4261,13 @@ end 'classify'
 | `p1 or` ⏎ `p2` | any of several patterns, one per line |
 | `default` | anything not matched above; must be the last arm |
 
-Range patterns work on integers, floats and any `Comparable` type such as `Character`. Each bound is a
-literal, or `min`/`max` for an open end. A range covering exactly one value (`5 to 5`, `'a' upto 'b'`) is an error — write the
+Range patterns work on integers, floats and `Character`. Each bound is a
+literal, or `min`/`max` for an open end. On an integer `min` and `max` are the type's own bounds; on a float or a `Character` an open end compares nothing on that side. A range covering exactly one value (`5 to 5`, `'a' upto 'b'`) is an error — write the
 value. Covering a value or case twice is also an error.
+
+A float pattern compares as `==` and `<=` do, so `0.0` matches `-0.0` and a NaN matches no pattern and reaches `default`. An integer
+literal on a float subject is its double (`1 to 5`, `0 then`), and a pattern outside the range of a ranged float subject (`float(0.0 to 1.0)`)
+is **E3005**, as it is for an integer.
 
 **Alternatives.** An arm covering several patterns joins them with `or`, **one alternative per line**; the
 last alternative carries `then` and the body. Two alternatives on one line are an error.
@@ -4281,7 +4285,7 @@ end 'grade'
 A plain `default` arm on an enum or union is **E2046**: when a case is added later, a silent default would
 absorb it. To ignore some cases, name them in an `or`-chain ending in `break`; to treat them as a bug or an
 error, use `default panic("…")` or `default throws` (below). Matches on other types (integers, floats,
-strings, characters) need a `default` arm unless the patterns cover every value.
+strings, characters) always need a `default` arm (**E2026**), whatever their patterns cover.
 
 ```maxon
 enum Level
