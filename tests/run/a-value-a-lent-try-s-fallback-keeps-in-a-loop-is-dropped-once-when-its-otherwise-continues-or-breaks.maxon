@@ -1,0 +1,53 @@
+// A statement whose lent try falls back to a value it makes keeps that value until a later pass makes the statement's value.
+// On the passes where `i` is 2 the fallback makes a Holder and its own otherwise leaves the pass, by continue and then by a
+// break out of the inner loop, before `x` is given anything, so `x` still lies in what the pass before kept. Every Holder made
+// is dropped once: the counted build, the sanitized build and the interpreter each find nothing live at the end
+// (driver/sanitize.maxtest holds the four detectors to one verdict on this program).
+//> c0-held-on-the-heap
+//> c1-held-on-the-heap
+//> c3-held-on-the-heap
+//> b00-held-on-the-heap
+//> b01-held-on-the-heap
+//> b10-held-on-the-heap
+//> b11-held-on-the-heap
+//> b11-held-on-the-heap
+typealias Names = Array with String
+
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}-held-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function key(i Step) returns Step
+	if i == 2 then return 0
+	return 1
+end 'key'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	var x = try h.find(1) otherwise panic("x")
+	for i in 0 upto 4 'continues'
+		x = try h.find(0) otherwise (try Holder.make("c{i}").find(key(i)) otherwise continue 'continues')
+		print("{try x.get(0) otherwise "none"}\n")
+	end 'continues'
+	for j in 0 upto 2 'outer'
+		for i in 0 upto 4 'breaks'
+			x = try h.find(0) otherwise (try Holder.make("b{j}{i}").find(key(i)) otherwise break 'breaks')
+			print("{try x.get(0) otherwise "none"}\n")
+		end 'breaks'
+	end 'outer'
+	print("{try x.get(0) otherwise "none"}\n")
+	return 0
+end 'main'

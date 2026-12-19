@@ -1,0 +1,100 @@
+// Each value that a lent try's fallback makes and its statement keeps is dropped once, whichever way a pass leaves the statement
+// before making its value: a continue from a let of the loop's body, a continue after both of two fallbacks made a value, a
+// pass that leaves first and a later pass that takes the try's own value, and a break or a continue from the arm of a match.
+//> l0-held-on-the-heap
+//> l1-held-on-the-heap
+//> l3-held-on-the-heap
+//> t1-held-on-the-heap
+//> t3-held-on-the-heap
+//> t4-held-on-the-heap
+//> t5-held-on-the-heap
+//> t5-held-on-the-heap
+//> p0-held-on-the-heap
+//> p1-held-on-the-heap
+//> h-held-on-the-heap
+//> p4-held-on-the-heap
+//> p4-held-on-the-heap
+//> m07-held-on-the-heap
+//> m17-held-on-the-heap
+//> m17-held-on-the-heap
+//> n0-held-on-the-heap
+//> n1-held-on-the-heap
+//> n3-held-on-the-heap
+//> n3-held-on-the-heap
+typealias Names = Array with String
+
+typealias Step = int(0 to 100)
+
+type Holder
+	export var names as Names
+
+	static function make(tag String) returns Holder
+		var n = Names.create(0)
+		n.push("{tag}-held-on-the-heap")
+		return Holder{names: n}
+	end 'make'
+
+	function find(key Step) returns borrowed Names throws ArrayError
+		if key == 0 then throw ArrayError.indexOutOfBounds
+		return names
+	end 'find'
+end 'Holder'
+
+function key(i Step) returns Step
+	if i == 2 then return 0
+	return 1
+end 'key'
+
+function primary(i Step) returns Step
+	if i == 3 then return 1
+	return 0
+end 'primary'
+
+function letInBody(h Holder)
+	for i in 0 upto 4 'body'
+		let y = try h.find(0) otherwise (try Holder.make("l{i}").find(key(i)) otherwise continue 'body')
+		print("{try y.get(0) otherwise "none"}\n")
+	end 'body'
+end 'letInBody'
+
+function twoFallbacks(h Holder)
+	var x = try h.find(1) otherwise panic("x")
+	var i = 0 as Step
+	while i < 5 'loop'
+		i = i + 1
+		x = try h.find(0) otherwise (try Holder.make("t{i}").find(key(i)) otherwise (try Holder.make("u{i}").find(key(i)) otherwise continue 'loop'))
+		print("{try x.get(0) otherwise "none"}\n")
+	end 'loop'
+	print("{try x.get(0) otherwise "none"}\n")
+end 'twoFallbacks'
+
+function primaryAfterExit(h Holder)
+	var x = try h.find(1) otherwise panic("x")
+	for i in 0 upto 5 'loop'
+		x = try h.find(primary(i)) otherwise (try Holder.make("p{i}").find(key(i)) otherwise continue 'loop')
+		print("{try x.get(0) otherwise "none"}\n")
+	end 'loop'
+	print("{try x.get(0) otherwise "none"}\n")
+end 'primaryAfterExit'
+
+function inMatch(h Holder, n Option with Step)
+	var x = try h.find(1) otherwise panic("x")
+	for i in 0 upto 4 'loop'
+		match n 'n'
+			some(v) then x = try h.find(0) otherwise (try Holder.make("m{i}{v}").find(key(i)) otherwise break 'loop')
+			none then x = try h.find(0) otherwise (try Holder.make("n{i}").find(key(i)) otherwise continue 'loop')
+		end 'n'
+		print("{try x.get(0) otherwise "none"}\n")
+	end 'loop'
+	print("{try x.get(0) otherwise "none"}\n")
+end 'inMatch'
+
+function main() returns ExitCode
+	let h = Holder.make("h")
+	letInBody(h)
+	twoFallbacks(h)
+	primaryAfterExit(h)
+	inMatch(h, n: Option.some(7))
+	inMatch(h, n: Option.none)
+	return 0
+end 'main'

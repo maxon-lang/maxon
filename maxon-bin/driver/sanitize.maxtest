@@ -334,6 +334,65 @@ test 'a heap plant is silent or stopped by its own leak check in a plain build, 
 	made.ended()
 end 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build whether it counts its allocations or not, and by the interpreter except where it drops by the box'
 
+// keptOnEarlyExitPath is a program whose statement keeps what a lent try's fallback makes, and leaves the statement before it
+// makes its value, by a continue and by a break.
+let keptOnEarlyExitPath = "../../tests/run/a-value-a-lent-try-s-fallback-keeps-in-a-loop-is-dropped-once-when-its-otherwise-continues-or-breaks.maxon"
+
+// leakAtEndSite is the site that the first line of a sanitized build's report of a leak names.
+let leakAtEndSite = "the end of the program"
+
+// LeakVerdict is what a detector of leaks says of a run.
+enum LeakVerdict
+	clean
+	leaked
+end 'LeakVerdict'
+
+// nativeVerdict is what the run of the program name in made says: exit 0, the leak exit of a build that counts its allocations, or
+// a sanitized build's report of a leak. It must print printed, and any other end is no verdict on leaks.
+function nativeVerdict(made TestDirectory, name String, printed String) returns LeakVerdict
+	let out = builtRun(made, name: name)
+	if programExitCode(out) == 0 'exited'
+		table.assertEqStr(out.stdout, expected: printed, label: "what {name} prints")
+		return LeakVerdict.clean
+	end 'exited'
+	if programExitCode(out) == backend.leakExitCode and not out.stderr.contains(sanitizerReportStart) then return LeakVerdict.leaked
+	let report = match sanitizerReportOf(out) 'report'
+		some(line) gives line.clone()
+		none gives panic("sanitize: {name} ends with exit {programExitCode(out)} and no report, which is neither clean nor a leak: {out.stdout}{out.stderr}")
+	end 'report'
+	if report.startsWith("{sanitizerReportStart}{ir.violationName(ir.leakViolation)}{sanitizerSiteStart}{leakAtEndSite}") then return LeakVerdict.leaked
+	panic("sanitize: {name} reports `{report}`, which is no leak")
+end 'nativeVerdict'
+
+// interpretedVerdict is what the interpreter's run of compiled says: no violation, or leaks alone.
+function interpretedVerdict(compiled CompiledProgram, printed String) returns LeakVerdict
+	let out = interpretedRun(compiled)
+	if out.violations.count() == 0 'none'
+		table.assertEqStr(out.stdout, expected: printed, label: "what the interpreter prints")
+		return LeakVerdict.clean
+	end 'none'
+	if out.leaksAlone then return LeakVerdict.leaked
+	panic("sanitize: the interpreter reports what is no leak: {interp.violationReportsText(out.violations, separator: newlineText)}{out.stderr}")
+end 'interpretedVerdict'
+
+test 'the leak exit, a sanitized build whether it counts its allocations or not, and the interpreter give one verdict on a value kept on a pass that leaves its statement early'
+	var made = TestDirectory.make("sanitize", of: "kept")
+	let plain = runtimeSanitizing(made, sanitizes: false)
+	let sanitized = runtimeSanitizing(made, sanitizes: true)
+	let source = readText(keptOnEarlyExitPath)
+	_ = uncountedBuild(plain, made: made, name: "kept-plain", source: source, plant: Option.none)
+	let counted = plantedBuild(plain, made: made, name: "kept-counted", source: source, plant: Option.none, debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "kept-sanitized-counted", source: source, plant: Option.none, debugInfo: false)
+	_ = uncountedBuild(sanitized, made: made, name: "kept-sanitized", source: source, plant: Option.none)
+	let printed = cleanRun(made, name: "kept-plain")
+	let leakExit = nativeVerdict(made, name: "kept-counted", printed: printed)
+	table.assertEqStr(nativeVerdict(made, name: "kept-sanitized-counted", printed: printed).name, expected: leakExit.name, label: "the counted sanitized build's verdict beside the leak exit's")
+	table.assertEqStr(nativeVerdict(made, name: "kept-sanitized", printed: printed).name, expected: leakExit.name, label: "the uncounted sanitized build's verdict beside the leak exit's")
+	table.assertEqStr(interpretedVerdict(counted, printed: printed).name, expected: leakExit.name, label: "the interpreter's verdict beside the leak exit's")
+	made.ended()
+	table.assertEqStr(leakExit.name, expected: LeakVerdict.clean.name, label: "the verdict on a value kept on a pass that leaves its statement early")
+end 'the leak exit, a sanitized build whether it counts its allocations or not, and the interpreter give one verdict on a value kept on a pass that leaves its statement early'
+
 function exitedWith(code ExitInt, stderr String) returns ProgramOutput
 	return ProgramOutput.make(TerminationStatus.exited(code), stdout: "", stderr: stderr.clone())
 end 'exitedWith'
@@ -554,6 +613,28 @@ test 'a leaf that a caller of another module inlines is the same inline source a
 	if bounds != plainBounds then panic("sanitize: {plantedFunction} has {bounds} Bounds of its own under --sanitize, and {plainBounds} in a plain build")
 	if checks == 0 then panic("sanitize: {plantedFunction} has no check under --sanitize")
 end 'a leaf that a caller of another module inlines is the same inline source and leaf digest under --sanitize, and the caller keeps every Bounds of a plain build and adds the checks'
+
+// projectChecksStrings is whether the project that a compile with the given switches starts from checks the ASCII bit of each
+// owned String it drops or copies.
+function projectChecksStrings(made TestDirectory, counts bool, sanitizes bool) returns bool
+	var options = made.process.options(project.findHome())
+	options.countAllocations = counts
+	options.runtimeSwitches.sanitizes = sanitizes
+	return projectFor(options).checksStrings
+end 'projectChecksStrings'
+
+test 'a project checks the ASCII bit of each owned String it drops or copies under --sanitize whether or not the build counts its allocations, and in neither'
+	var made = TestDirectory.make("sanitize", of: "strings")
+	let counted = projectChecksStrings(made, counts: true, sanitizes: false)
+	let sanitizedCounted = projectChecksStrings(made, counts: true, sanitizes: true)
+	let sanitized = projectChecksStrings(made, counts: false, sanitizes: true)
+	let plain = projectChecksStrings(made, counts: false, sanitizes: false)
+	made.ended()
+	if not counted then panic("sanitize: a build that counts its allocations does not check its Strings")
+	if not sanitizedCounted then panic("sanitize: a sanitized build that counts its allocations does not check its Strings")
+	if not sanitized then panic("sanitize: a sanitized build that counts no allocations does not check its Strings")
+	if plain then panic("sanitize: a build that neither counts its allocations nor sanitizes checks its Strings")
+end 'a project checks the ASCII bit of each owned String it drops or copies under --sanitize whether or not the build counts its allocations, and in neither'
 
 test 'a build without --sanitize carries no call of a report door of the sanitizer, and --emit-ir of a build with it shows the checks'
 	var made = TestDirectory.make("sanitize", of: "doors")
