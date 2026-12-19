@@ -77,6 +77,16 @@ type Refused
 	end 'make'
 end 'Refused'
 
+function endedCodeOf(consumes step Step) returns ExitCode
+	return match consumes step 'step'
+		ended(code) gives code
+		run or
+		resolved or
+		rooted or
+		refused panic("the step is not an end")
+	end 'step'
+end 'endedCodeOf'
+
 function refusedOf(consumes step Step) returns Refused
 	return match consumes step 'step'
 		refused(refusal, basis) gives Refused.make(refusal, basis: basis)
@@ -185,14 +195,17 @@ function outerRequest(dir String) returns RunRequest
 	return RunRequest.make(FilePath.joinedSpelling(dir, name: "outer.maxproj"), entry: "app", base: ManifestBase.directory(dir.clone()), depth: 0, kind: RunKind.built, basis: Basis.none())
 end 'outerRequest'
 
-function builtRunner(manifest String, depth Count) returns String
+function builtRunner(manifest String, depth Count, outer Option with String = Option.none) returns String
 	var swept = StringArray.create(0)
-	return try runnerPath(RunRequest.make(manifest.clone(), entry: "app", base: ManifestBase.workingDirectory, depth: depth, kind: RunKind.built, basis: Basis.none()), extension: ".exe", swept: swept) otherwise panic("resolution: the runner has no path")
+	var basis = Basis.none()
+	if outer.isSome() then basis.projectFiles.push(outer.clone().unwrap())
+	return try runnerPath(RunRequest.make(manifest.clone(), entry: "app", base: ManifestBase.workingDirectory, depth: depth, kind: RunKind.built, basis: basis), extension: ".exe", swept: swept) otherwise panic("resolution: the runner has no path")
 end 'builtRunner'
 
 test 'each project file and each level of a delegation is run from a runner of its own'
 	if builtRunner("left/app.maxproj", depth: 0) == builtRunner("right/app.maxproj", depth: 0) then panic("runner: two project files share one executable")
 	if builtRunner("app.maxproj", depth: 0) == builtRunner("app.maxproj", depth: 1) then panic("runner: two levels of a delegation share one executable")
+	if builtRunner("app.maxproj", depth: 1, outer: Option.some("left/app.maxproj")) == builtRunner("app.maxproj", depth: 1, outer: Option.some("right/app.maxproj")) then panic("runner: two delegations to one project file share one executable")
 	if builtRunner("app.maxproj", depth: 1) != builtRunner("app.maxproj", depth: 1) then panic("runner: one level has two executables")
 end 'each project file and each level of a delegation is run from a runner of its own'
 
@@ -309,3 +322,97 @@ test 'a refused delegation rests on what it got as far as'
 	requireDelegationBasis(refused.basis, dir: dir, projectFiles: "")
 	removeDelegatingProject(dir)
 end 'a refused delegation rests on what it got as far as'
+
+// searchedIn is whether basis rests on a search of dir for a project file.
+function searchedIn(basis Basis, dir String) returns bool
+	return basis.searched.containsWhere(function(searched project.DirectorySearched) gives searched.path == project.absolutePath(dir))
+end 'searchedIn'
+
+test 'a delegation rests on the directories it searched for a project file, and on the one it refused'
+	let dir = delegatingProject("searched")
+	let inner = FilePath.joinedSpelling(dir, name: "inner")
+	let projectFile = FilePath.joinedSpelling(inner, name: "inner.maxproj")
+	let ran = basisOfRun(delegationFrom(dir, directory: "inner"))
+	let missing = refusedOf(delegationFrom(dir, directory: "missing")).basis.clone()
+	try File.writeText(pathOf(projectFile), content: twoTargets) otherwise panic("inner.maxproj cannot be written")
+	let refused = refusedOf(delegationFrom(dir, directory: "inner")).basis.clone()
+	removeDelegatingProject(dir)
+	if not searchedIn(ran, dir: inner) or not searchedIn(ran, dir: dir) then panic("a delegation does not rest on the directory it delegates to and the one above it")
+	if not searchedIn(missing, dir: FilePath.joinedSpelling(dir, name: "missing")) then panic("a delegation does not rest on the directory that is not there")
+	requireDelegationBasis(refused, dir: dir, projectFiles: "{listSeparator}{projectFile}")
+end 'a delegation rests on the directories it searched for a project file, and on the one it refused'
+
+// refusedWith is the refusal of a run of app.maxproj whose program's compile found error.
+function refusedWith(consumes error diag.CompileError) returns Refusal
+	let request = RunRequest.make("app.maxproj", entry: "app", base: ManifestBase.workingDirectory, depth: 0, kind: RunKind.sources, basis: Basis.none())
+	return refusedOf(unbuiltRunner(request, diagnostics: [error])).refusal.clone()
+end 'refusedWith'
+
+test 'a run is refused by the host where its program cannot be written or started, and by the project otherwise'
+	if not refusedWith(ast.OutputRefusal.unwritable("runner", reason: "the file is in use").diagnostic()).ofHost then panic("a runner that cannot be written is refused by the project")
+	if refusedWith(diag.CompileError.unplaced(diag.errNoMainFunction, message: "no main")).ofHost then panic("a runner whose code is refused is refused by the host")
+	let unstarted = RunRequest.make("app.maxproj", entry: "unstarted", base: ManifestBase.workingDirectory, depth: 0, kind: RunKind.sources, basis: Basis.none())
+	if not refusedOf(capturedStep(unstarted)).refusal.ofHost then panic("a runner that is not there to start is refused by the project")
+	if refusedOf(capturedStep(scriptRequest(["exit /b 3"], posixScript: ["exit 3"]))).refusal.ofHost then panic("a runner that ran and described no build is refused by the host")
+end 'a run is refused by the host where its program cannot be written or started, and by the project otherwise'
+
+// The statuses that the system gives a program that something else ended, which a script gives as its own: Windows STATUS_DLL_INIT_FAILED
+// and, for a program's crash, STATUS_ACCESS_VIOLATION, both as the signed number cmd.exe exits with.
+let windowsOutsideScript = "exit -1073741502"
+
+let windowsCrashScript = "exit -1073741819"
+
+let windowsOutsideCode = 3221225794 as Count
+
+let windowsCrashCode = 3221225477 as Count
+
+let posixKilledCode = 137 as ExitCode
+
+let posixSegmentationCode = 139 as ExitCode
+
+let describedNothingTail = " and described no build\n"
+
+function crashCode() returns ExitCode
+	if hostIsWindows() then return ast.exitCodeOf(windowsCrashCode)
+	return posixSegmentationCode
+end 'crashCode'
+
+function refusedAfterRunner(windowsScript String, posixScript String, ofHost bool) returns Refused
+	let refused = refusedOf(capturedStep(scriptRequest([windowsScript.clone()], posixScript: [posixScript.clone()])))
+	if refused.refusal.ofHost != ofHost then panic("the refusal is the host's: {refused.refusal.ofHost}, expected {ofHost}")
+	requireNoDiagnostics(refused.refusal)
+	return refused
+end 'refusedAfterRunner'
+
+test 'a run whose runner something else ended is refused by the host, and said to have been ended from outside'
+	let refused = refusedAfterRunner(windowsOutsideScript, posixScript: "kill -KILL $$", ofHost: true)
+	requireCode(refused.refusal, expected: refusedExitCode)
+	let how = "exit code -1073741502 (0xc0000142 DLL initialization failed)" if hostIsWindows() else "signal 9 (kill)"
+	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj was ended from outside before it described a build: {how}\n", label: "the refusal's sentences")
+end 'a run whose runner something else ended is refused by the host, and said to have been ended from outside'
+
+test 'a run whose runner crashed is refused by the project, with the crash named'
+	let refused = refusedAfterRunner(windowsCrashScript, posixScript: "kill -SEGV $$", ofHost: false)
+	let how = "exited -1073741819 (0xc0000005 access violation)" if hostIsWindows() else "was killed by signal 11 (segmentation violation)"
+	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj {how}{describedNothingTail}", label: "the refusal's sentences")
+	requireCode(refused.refusal, expected: crashCode())
+end 'a run whose runner crashed is refused by the project, with the crash named'
+
+test 'a run whose runner exits with a signal number of its own is refused by the project, as any exit'
+	let refused = refusedAfterRunner("exit /b 137", posixScript: "exit 137", ofHost: false)
+	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj exited 137{describedNothingTail}", label: "the refusal's sentences")
+	requireCode(refused.refusal, expected: posixKilledCode)
+end 'a run whose runner exits with a signal number of its own is refused by the project, as any exit'
+
+test 'a task whose runner something else ended ends with its own exit code'
+	var request = scriptRequest([windowsOutsideScript], posixScript: ["kill -KILL $$"])
+	request.kind = RunKind.task
+	if hostIsWindows() 'windows'
+		let code = endedCodeOf(capturedStep(request))
+		if (code as Count) != windowsOutsideCode then panic("a task ended from outside exits {code}")
+		return
+	end 'windows'
+	let refused = refusedOf(capturedStep(request))
+	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj was killed by signal 9 (kill)\n", label: "the refusal's sentences")
+	requireCode(refused.refusal, expected: posixKilledCode)
+end 'a task whose runner something else ended ends with its own exit code'

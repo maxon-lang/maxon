@@ -1,0 +1,397 @@
+// A child that a start has created sharing the console of its program, and that is resumed after the process that hosts the console has
+// ended, exits with STATUS_DLL_INIT_FAILED (0xC0000142) before any of its code runs. A start reads once whether the program has a
+// console (GetConsoleCP, in createChild) to choose between sharing it and giving the child none, and creates the child suspended
+// after that, so an end of the host between the read and the child's resume is not seen by the start.
+// The program makes the console itself, a pseudo console (ConPTY) that nothing else shares, and runs itself on it as a runner, which
+// starts one more run of itself as the child. The test holds the runner's start where the child is created and not yet resumed
+// (testHoldStartCreated), ends the console's host there as a terminal does that closes without waiting for its programs, lets the
+// start go and reads the child's exit code through the runner's. Two runs say what each half does alone: the same hold with the host
+// left running starts the child, and a child started after the host ended, where the start finds no console and gives the child
+// none, starts too. The same hold with the host ended and the hide-window flag set on the start gives the child a console of its
+// own, which the host's end does not reach, and the child starts.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> a child whose start is held while its console host ends fails to initialise: true
+//> the same hold with the console host left running starts the child: true
+//> a child started after its console host ended starts: true
+//> the same hold with the console host ended and the hide-window flag set starts the child: true
+
+let windowMode = "window"
+
+let keptMode = "kept"
+
+let afterMode = "after"
+
+let childMode = "child"
+
+let hiddenMode = "hidden"
+
+let readyWord = "ready"
+
+// The modes of the program as the first green thread is given them: the harness, the four runners and the child.
+let harnessRole = 0 as Count
+
+let windowRole = 1 as Count
+
+let keptRole = 2 as Count
+
+let afterRole = 3 as Count
+
+let childRole = 4 as Count
+
+let hiddenRole = 5 as Count
+
+// STATUS_DLL_INIT_FAILED, what the system ends a process by whose connection to its console fails as it starts.
+let initFailedExit = 3221225794 as Count
+
+// What a run gives where its runner did not end by itself: above any exit code, which has 32 bits.
+let runnerOutlived = 0x100000000 as Count
+
+// The exit codes of a runner that fell short, none of which a child gives: a host that did not end, a start that gave no child,
+// and a hold that the start never reached.
+let hostNotEndedCode = 4 as Count
+
+let startFailedCode = 5 as Count
+
+let holdNotReachedCode = 6 as Count
+
+// How long a runner waits for the host to end and for its child, and how often and how many times it looks for its hold to be reached.
+let hostWaitMs = 6000 as Count
+
+let childWaitMs = 4000 as Count
+
+let holdLookMs = 1 as Count
+
+let holdLooks = 5000 as Count
+
+// How long the harness waits for the runner's `ready` line, and for the runner to end after it.
+let readyWaitNanos = 5000000000 as Count
+
+let endWaitMs = 8000 as Count
+
+// The size of the pseudo console, as a COORD that a call takes by value: 120 columns in the low half and 30 rows in the high.
+let consoleSize = 1966200 as Count
+
+// PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, and the sizes of the records of the calls.
+let attributePseudoConsole = 0x20016 as Count
+
+let processInformationBytes = 24 as Count
+
+let processInformationThreadOffset = 8 as Count
+
+let processInformationIdOffset = 16 as Count
+
+let waitSignalled = 0 as Count
+
+// How long the harness waits for the console's host to end once it has ended it.
+let hostEndWaitMs = 4000 as Count
+
+// The process snapshot of the system (CreateToolhelp32Snapshot with TH32CS_SNAPPROCESS) and its PROCESSENTRY32W: its size, at 0,
+// the process's id at 8 and its parent's at 32.
+let snapProcesses = 2 as Count
+
+let entryBytes = 568 as Count
+
+let entryPidOffset = 8 as Count
+
+let entryParentOffset = 32 as Count
+
+let handleBytes = 8 as Count
+
+let roomBytes = 4096 as Count
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'
+
+// modeOf is the mode that this program was started with, the text of its first argument, or empty for none.
+function modeOf(args Count) returns String
+	if collectionLength(args) < 2 then return ""
+	let offset = collectionBytes(1, elementBytes: __Raw.stringSize())
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	let length = __Raw.stringLengthAt(data, offset: offset)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
+	return stringOfRoom(room, length: length)
+end 'modeOf'
+
+// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
+function dropArguments(args Count)
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	for index in 0 upto collectionLength(args) 'each'
+		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
+		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
+			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		end 'room'
+	end 'each'
+	free(data)
+	free(args)
+end 'dropArguments'
+
+// appendToken adds a text and its NUL to a blob of tokens.
+function appendToken(blob Count, text String)
+	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
+	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(at, offset: 0, value: 0)
+end 'appendToken'
+
+// spawnSelf starts this program as a child of a mode with the flags of the spawn, its output discarded, and gives its handle.
+function spawnSelf(mode String, flags Count) returns Count
+	var unset = 0 as Count
+	let executable = osExecutablePath(__Raw.addressOf(unset))
+	if unset != 0 then panic("the program's own path is unknown")
+	let blob = bytesNew()
+	appendToken(blob, text: executable)
+	appendToken(blob, text: mode)
+	let handle = subprocessSpawn(blob, argc: 2, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: flags, stdinLength: 0)
+	free(collectionData(blob))
+	free(blob)
+	return handle
+end 'spawnSelf'
+
+function main() returns ExitCode
+	let own = osArgs()
+	let mode = modeOf(own)
+	dropArguments(own)
+	var role = harnessRole
+	if streq(mode, right: windowMode) then role = windowRole
+	if streq(mode, right: keptMode) then role = keptRole
+	if streq(mode, right: afterMode) then role = afterRole
+	if streq(mode, right: childMode) then role = childRole
+	if streq(mode, right: hiddenMode) then role = hiddenRole
+	let started = greenSpawn(__Raw.codeAddress("coordinator"))
+	greenSetArgument(started, index: 0, value: role)
+	greenReady(started)
+	osExitAtOnce(greenAwait(started))
+	return 0
+end 'main'
+
+// coordinator is the green thread that main's work runs on, which parks where it waits for the event queue or for a sleep. The
+// code it gives is the program's exit code.
+function coordinator(g Count) returns Count
+	let role = greenArgument(g, index: 0)
+	if role == childRole then return 0
+	if role == harnessRole then return harness()
+	return runner(role)
+end 'coordinator'
+
+// startChild is the green thread of a runner that starts the child with the flags it is given and gives its exit code.
+function startChild(g Count) returns Count
+	let handle = spawnSelf(childMode, flags: greenArgument(g, index: 0))
+	if handle == noHandle then return startFailedCode
+	let result = subprocessWaitCollect(handle, ms: childWaitMs)
+	let code = subprocessResultStatusCode(result)
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(handle)
+	return code
+end 'startChild'
+
+// runner starts the child on its console and gives the child's exit code. The runner of the window holds the start where the child
+// is created, says `ready`, and lets the start go once the program has no console (the host ended);
+// the runner of the kept console lets it go at once; the runner of the after waits for the host to end and starts the child then;
+// the runner of the hidden does what the window's does and sets the hide-window flag on the start.
+function runner(role Count) returns Count
+	let scheduler = schedulerOf(__Raw.threadContext())
+	var flags = 0 as Count
+	if role == hiddenRole then flags = spawnFlagHideWindow
+	if role == afterRole 'after'
+		say("{readyWord}\n")
+		if not waitForNoConsole() then return hostNotEndedCode
+		let starter = greenSpawn(__Raw.codeAddress("startChild"))
+		greenSetArgument(starter, index: 0, value: flags)
+		greenReady(starter)
+		return greenAwait(starter)
+	end 'after'
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldStartCreated)
+	let starter = greenSpawn(__Raw.codeAddress("startChild"))
+	greenSetArgument(starter, index: 0, value: flags)
+	greenReady(starter)
+	var reached = false
+	for _ in 0 upto holdLooks 'looks'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0 'held'
+			reached = true
+			break 'looks'
+		end 'held'
+		sleepMs(holdLookMs)
+	end 'looks'
+	if not reached then return holdNotReachedCode
+	say("{readyWord}\n")
+	if (role == windowRole or role == hiddenRole) and not waitForNoConsole() then return hostNotEndedCode
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return greenAwait(starter)
+end 'runner'
+
+// waitForNoConsole waits until the program has no console, which a start reads to give its child none (createChild), and says
+// whether that came before hostWaitMs.
+function waitForNoConsole() returns bool
+	for _ in 0 upto hostWaitMs 'looks'
+		if dword(__Raw.callImport0("GetConsoleCP")) == 0 then return true
+		sleepMs(holdLookMs)
+	end 'looks'
+	return false
+end 'waitForNoConsole'
+
+// harness runs each runner on a pseudo console of its own and says what the child of each gave.
+function harness() returns Count
+	let result = alloc(wordBytes)
+	runOnPseudoConsole(windowMode, endsHost: true, result: result)
+	let window = __Raw.loadWord(result, offset: 0)
+	runOnPseudoConsole(keptMode, endsHost: false, result: result)
+	let kept = __Raw.loadWord(result, offset: 0)
+	runOnPseudoConsole(afterMode, endsHost: true, result: result)
+	let after = __Raw.loadWord(result, offset: 0)
+	runOnPseudoConsole(hiddenMode, endsHost: true, result: result)
+	let hidden = __Raw.loadWord(result, offset: 0)
+	free(result)
+	say("a child whose start is held while its console host ends fails to initialise: {window == initFailedExit}\n")
+	say("the same hold with the console host left running starts the child: {kept == 0}\n")
+	say("a child started after its console host ended starts: {after == 0}\n")
+	say("the same hold with the console host ended and the hide-window flag set starts the child: {hidden == 0}\n")
+	if window != initFailedExit then say("the child of the window gave {window}\n")
+	if kept != 0 then say("the child of the kept console gave {kept}\n")
+	if after != 0 then say("the child of the after gave {after}\n")
+	if hidden != 0 then say("the child of the hidden gave {hidden}\n")
+	return 0
+end 'harness'
+
+// endConsoleHost ends the process that hosts this program's pseudo console, the only child of this program other than the runner
+// whose id is given, as a terminal does that closes its console without waiting for the programs on it.
+function endConsoleHost(runnerId Count)
+	let ownId = osProcessId()
+	let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: snapProcesses, arg2: 0)
+	if snapshot == invalidHandle then panic("the system lists no processes")
+	let entry = alloc(entryBytes)
+	__Raw.storeWord32(entry, offset: 0, value: entryBytes)
+	var host = 0 as Count
+	var listed = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
+	while listed and host == 0 'entries'
+		let id = __Raw.loadWord32(entry, offset: entryPidOffset)
+		if __Raw.loadWord32(entry, offset: entryParentOffset) == ownId and id != runnerId 'listsOwn'
+			host = __Raw.callImport3("OpenProcess", arg1: processTerminate or processSynchronize, arg2: 0, arg3: id)
+		end 'listsOwn'
+		listed = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
+	end 'entries'
+	free(entry)
+	closeHandle(snapshot)
+	if host == 0 then panic("the pseudo console has no host process of this program")
+	_ = __Raw.callImport2("TerminateProcess", arg1: host, arg2: 1)
+	_ = __Raw.callImport2("WaitForSingleObject", arg1: host, arg2: hostEndWaitMs)
+	closeHandle(host)
+end 'endConsoleHost'
+
+// runOnPseudoConsole starts this program as a runner of a mode on a pseudo console of its own, waits for its ready line, ends the
+// console's host where endsHost says so, and waits for the runner to end. Into result it stores the runner's exit code, or
+// runnerOutlived for a runner that was still there after endWaitMs (which is then ended by its handle).
+function runOnPseudoConsole(mode String, endsHost bool, result Count)
+	let outputEnds = alloc(pipeEndBytes)
+	let inputEnds = alloc(pipeEndBytes)
+	// The runner writes the console's output pipe, whose end that this program reads is overlapped and waits on the event queue; the
+	// console reads the input pipe, which this program holds open and writes nothing.
+	if eventChildPipe(outputEnds, childWrites: true) != 0 then panic("the pseudo console's output pipe was not made")
+	if eventChildPipe(inputEnds, childWrites: false) != 0 then panic("the pseudo console's input pipe was not made")
+	let ourOutput = __Raw.loadWord(outputEnds, offset: 0)
+	let consoleOutput = __Raw.loadWord(outputEnds, offset: wordBytes)
+	let consoleInput = __Raw.loadWord(inputEnds, offset: 0)
+	let ourInput = __Raw.loadWord(inputEnds, offset: wordBytes)
+	free(outputEnds)
+	free(inputEnds)
+	let consoleHandle = alloc(handleBytes)
+	let created = dword(__Raw.callImport5("CreatePseudoConsole", arg1: consoleSize, arg2: consoleInput, arg3: consoleOutput, arg4: 0, arg5: consoleHandle))
+	if created != 0 then panic("CreatePseudoConsole failed with {created}: no pseudo console on this system")
+	let console = __Raw.loadWord(consoleHandle, offset: 0)
+	free(consoleHandle)
+	// The console holds its own copies of the ends it was given.
+	closeHandle(consoleInput)
+	closeHandle(consoleOutput)
+	let entry = eventRegister(ourOutput)
+	if entry == noEntry then panic("the event queue refused the console's output pipe")
+	let process = alloc(processInformationBytes)
+	startOnConsole(mode, console: console, process: process)
+	let runner = __Raw.loadWord(process, offset: 0)
+	let thread = __Raw.loadWord(process, offset: processInformationThreadOffset)
+	let runnerId = __Raw.loadWord32(process, offset: processInformationIdOffset)
+	free(process)
+	closeHandle(thread)
+	let ready = waitForReady(entry)
+	if not ready 'unready'
+		_ = __Raw.callImport2("TerminateProcess", arg1: runner, arg2: 1)
+		panic("the runner of mode {mode} did not say {readyWord} on its pseudo console")
+	end 'unready'
+	enterBlocking()
+	if endsHost then endConsoleHost(runnerId)
+	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: runner, arg2: endWaitMs))
+	exitBlocking()
+	var code = runnerOutlived
+	if waited == waitSignalled 'ended'
+		var exitCode = 0 as Count
+		_ = __Raw.callImport2("GetExitCodeProcess", arg1: runner, arg2: __Raw.addressOf(exitCode))
+		code = dword(exitCode)
+	end 'ended'
+	if waited != waitSignalled then _ = __Raw.callImport2("TerminateProcess", arg1: runner, arg2: 1)
+	_ = __Raw.callImport1("ClosePseudoConsole", arg1: console)
+	__Raw.storeWord(result, offset: 0, value: code)
+	closeHandle(runner)
+	eventForget(entry)
+	closeSystemHandle(ourOutput)
+	closeHandle(ourInput)
+end 'runOnPseudoConsole'
+
+// startOnConsole starts this program with a mode as its argument on a pseudo console, into the process information that the
+// record at process is, and ends the test where it cannot. No handle is inherited, and the standard handles are given as none, so
+// that the runner takes the console for its own and none of this program's pipes.
+function startOnConsole(mode String, console Count, process Count)
+	var unset = 0 as Count
+	let executable = osExecutablePath(__Raw.addressOf(unset))
+	if unset != 0 then panic("the program's own path is unknown")
+	let command = wideOf("\"{executable}\" {mode}")
+	var listBytes = 0 as Count
+	// The call that asks for the size fails by design.
+	_ = __Raw.callImport4("InitializeProcThreadAttributeList", arg1: noAttributeList, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))
+	let list = alloc(listBytes)
+	if dword(__Raw.callImport4("InitializeProcThreadAttributeList", arg1: list, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))) == 0 then panic("the attribute list was not made: {win32Error()}")
+	if dword(__Raw.callImport7("UpdateProcThreadAttribute", arg1: list, arg2: noAttributeFlags, arg3: attributePseudoConsole, arg4: console, arg5: handleBytes, arg6: noPreviousValue, arg7: noReturnSize)) == 0 then panic("the pseudo console was not set as an attribute: {win32Error()}")
+	let startup = alloc(startupBytes)
+	zeroRange(startup, from: 0, count: startupBytes as ZeroedBytes)
+	__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
+	__Raw.storeWord32(startup, offset: startupFlagsOffset, value: startfUseStdHandles)
+	__Raw.storeWord(startup, offset: startupAttributeListOffset, value: list)
+	zeroRange(process, from: 0, count: processInformationBytes as ZeroedBytes)
+	let started = dword(__Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: 0, arg6: extendedStartupInfoPresent, arg7: noEnvironment, arg8: noCurrentDirectory, arg9: startup, arg10: process))
+	let failure = win32Error()
+	_ = __Raw.callImport1("DeleteProcThreadAttributeList", arg1: list)
+	free(list)
+	free(startup)
+	free(command)
+	if started == 0 then panic("the runner was not started: {failure}")
+end 'startOnConsole'
+
+// waitForReady reads the console's output until the runner's ready line is in it, and says whether it came before the wait ran out.
+// The console writes control sequences of its own before it, so the line is looked for anywhere in what has been read.
+function waitForReady(entry Count) returns bool
+	let room = alloc(roomBytes)
+	let deadline = eventDeadline(readyWaitNanos)
+	var total = 0 as Count
+	var found = false
+	while total < roomBytes and not found 'read'
+		let got = eventTransfer(entry, mode: eventRead, buffer: __Raw.wrappingAdd(room, right: total), length: __Raw.wrappingSub(roomBytes, right: total), deadline: deadline)
+		if got == 0 or got >= transferCancelled then break 'read'
+		total = __Raw.wrappingAdd(total, right: got)
+		found = holdsWord(room, length: total)
+	end 'read'
+	free(room)
+	return found
+end 'waitForReady'
+
+// holdsWord says whether the first length bytes at an address hold the ready word.
+function holdsWord(bytes Count, length Count) returns bool
+	let need = __Raw.stringLength(readyWord)
+	if length < need then return false
+	let places = __Raw.wrappingAdd(__Raw.wrappingSub(length, right: need), right: 1)
+	for at in 0 upto places 'places'
+		var same = true
+		for i in 0 upto need 'letters'
+			if __Raw.loadByte(bytes, offset: __Raw.wrappingAdd(at, right: i)) != __Raw.loadByte(__Raw.stringBytes(readyWord), offset: i) then same = false
+		end 'letters'
+		if same then return true
+	end 'places'
+	return false
+end 'holdsWord'

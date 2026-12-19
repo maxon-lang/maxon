@@ -404,10 +404,18 @@ let AbsentDiagnosticCodeRendering = "no code"
 public type PublishedDiagnostics
 	public var uri as String
 	public var items as PublishedDiagnosticArray
+	// ofAVersion is whether the publish names the version of the document it checked. One that names none clears an open document
+	// that is in no project, as under a project file whose run was refused, and says nothing about its text.
+	public var ofAVersion as bool
 
-	static function of(uri String, items PublishedDiagnosticArray) returns PublishedDiagnostics
-		return Self{uri: uri.clone(), items: items.clone()}
+	static function of(uri String, items PublishedDiagnosticArray, ofAVersion bool) returns PublishedDiagnostics
+		return Self{uri: uri.clone(), items: items.clone(), ofAVersion: ofAVersion}
 	end 'of'
+
+	// nothingYet is what a wait for a publish holds before one arrives.
+	static function nothingYet(uri String) returns PublishedDiagnostics
+		return PublishedDiagnostics.of(uri, items: PublishedDiagnosticArray.create(0), ofAVersion: false)
+	end 'nothingYet'
 end 'PublishedDiagnostics'
 
 // One error `maxon/generateIR` reports. Line and column are ONE-based, as the Compiler Explorer panel shows
@@ -483,6 +491,8 @@ public type ProjectLoadingNotice
 		return Self{rootPath: rootPath.clone(), loading: loading}
 	end 'create'
 end 'ProjectLoadingNotice'
+
+typealias PublishedDiagnosticsArray = Array with PublishedDiagnostics
 
 typealias StashedNotificationArray = Array with JsonDoc
 
@@ -848,13 +858,22 @@ public type LspClient
 		throw LspClientError.transportFailed("no textDocument/publishDiagnostics for {uri} arrived within {harness.UnaddressedMessageBudget} messages")
 	end 'awaitPublishedDiagnostics'
 
+	// polledPublishes are the publishes for uri that have arrived by the answer of a request on polled, oldest first, each taken
+	// from the stash. A request is what reads the wire: every notification that arrives ahead of its reply is stashed.
+	function polledPublishes(mutates self, uri String, polled String) returns PublishedDiagnosticsArray throws LspClientError
+		_ = try self.documentSymbols(polled)
+		var published = PublishedDiagnosticsArray.create(0)
+		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
+			published.push(try readPublishedDiagnostics(doc, uri: uri))
+		end 'eachPublish'
+		return published
+	end 'polledPublishes'
+
 	public function awaitPublishWhilePolling(mutates self, uri String, polled String, wanted AwaitedPublishTest) returns StashedPublish throws LspClientError
 		let started = Clock.nowMs()
 		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilPublished'
-			_ = try self.documentSymbols(polled)
-			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
-				let published = try readPublishedDiagnostics(doc, uri: uri)
-				if wanted(published) then return StashedPublish.found(published)
+			for published in try self.polledPublishes(uri, polled: polled) 'eachPublish'
+				if wanted(published) then return StashedPublish.found(published.clone())
 			end 'eachPublish'
 			sleep(ProjectCheckPollPauseMs)
 		end 'untilPublished'
@@ -868,12 +887,10 @@ public type LspClient
 	function awaitPublishesOfThisVersion(mutates self, uri String, still VersionPublishTally, within DurationMs) returns PublishedDiagnostics throws LspClientError
 		let started = Clock.nowMs()
 		var arrived = 0 as VersionPublishTally
-		var latest = PublishedDiagnostics.of(uri.clone(), items: PublishedDiagnosticArray.create(0))
+		var latest = PublishedDiagnostics.nothingYet(uri)
 		while Clock.elapsedMs(started) < within 'untilChecked'
-			// A request is what reads the wire: every notification that arrives ahead of its reply is stashed.
-			_ = try self.documentSymbols(uri)
-			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
-				latest = try readPublishedDiagnostics(doc, uri: uri)
+			for published in try self.polledPublishes(uri, polled: uri) 'eachPublish'
+				latest = published.clone()
 				arrived = try arrived + 1 otherwise panic("out of range")
 			end 'eachPublish'
 			if arrived > still 'tooMany'
@@ -969,11 +986,10 @@ public type LspClient
 	public function awaitSettledProjectCheckSet(mutates self, uri String) returns PublishedDiagnostics throws LspClientError
 		let started = Clock.nowMs()
 		let prefix = projectCheckReportPrefix(uri)
-		var latest = PublishedDiagnostics.of(uri.clone(), items: PublishedDiagnosticArray.create(0))
+		var latest = PublishedDiagnostics.nothingYet(uri)
 		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilChecked'
-			_ = try self.documentSymbols(uri)
-			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
-				latest = try readPublishedDiagnostics(doc, uri: uri)
+			for published in try self.polledPublishes(uri, polled: uri) 'eachPublish'
+				latest = published.clone()
 			end 'eachPublish'
 			for report in try self.takeProjectCheckReports(prefix) 'eachReport'
 				if report.outcome == ProjectCheckPublishedOutcome then return latest
@@ -985,11 +1001,10 @@ public type LspClient
 
 	public function awaitPublishOfSize(mutates self, uri String, size ElementIndex) returns PublishedDiagnostics throws LspClientError
 		let started = Clock.nowMs()
-		var latest = PublishedDiagnostics.of(uri.clone(), items: PublishedDiagnosticArray.create(0))
+		var latest = PublishedDiagnostics.nothingYet(uri)
 		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilPublished'
-			_ = try self.documentSymbols(uri)
-			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
-				latest = try readPublishedDiagnostics(doc, uri: uri)
+			for published in try self.polledPublishes(uri, polled: uri) 'eachPublish'
+				latest = published.clone()
 			end 'eachPublish'
 			if latest.items.count() == size then return latest
 			sleep(ProjectCheckPollPauseMs)
@@ -1956,7 +1971,7 @@ function readPublishedDiagnostics(doc JsonDoc, uri String) returns PublishedDiag
 		let source = try stringMember(doc, of: element, key: SourceKey)
 		items.push(PublishedDiagnostic.create(range, severity: severity, code: code, source: source, message: try stringMember(doc, of: element, key: MessageKey)))
 	end 'eachDiagnostic'
-	return PublishedDiagnostics.of(uri, items: items)
+	return PublishedDiagnostics.of(uri, items: items, ofAVersion: hasMember(doc, of: params, key: VersionKey))
 end 'readPublishedDiagnostics'
 
 function readDiagnosticCode(doc JsonDoc, of JsonNodeId) returns PublishedDiagnosticCode throws LspClientError
@@ -2495,14 +2510,14 @@ public let InitialDocumentVersion = 1 as DocumentVersion
 // How hover sections are stacked when a server answers with a list.
 let HoverSectionSeparator = "\n"
 
-function recordedManifestDiagnostics(mutates client LspClient, project FilePath) returns PublishedDiagnosticArray throws LspClientError
+function openedManifestDiagnostics(mutates client LspClient, project FilePath, trusted bool = true, content String = harness.RecordedManifestSource) returns PublishedDiagnosticArray throws LspClientError
 	let uri = fileUriOf(project.join(harness.StagedProjectFileName))
-	_ = try client.initializeAtRootWithTrust(project, trusted: true)
+	_ = try client.initializeAtRootWithTrust(project, trusted: trusted)
 	try client.initialized()
-	try client.openDocument(uri, content: harness.RecordedManifestSource)
+	try client.openDocument(uri, content: content)
 	let published = try client.awaitPublishedDiagnostics(uri)
 	return published.items
-end 'recordedManifestDiagnostics'
+end 'openedManifestDiagnostics'
 
 function expectBreakingChangeNotices(items PublishedDiagnosticArray) throws TestFailure
 	var notices = StringArray.create(0)

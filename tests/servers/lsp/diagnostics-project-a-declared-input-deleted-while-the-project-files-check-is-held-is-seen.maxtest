@@ -12,26 +12,23 @@ test 'project diagnostics: a declared input deleted while the check of its proje
 		client.release()
 		gate.discard()
 		harness.discardStagedDir(staged.root)
-		try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes, index: ProjectDiagnosticsAtOpen), note: "`{DeclaredInputsPlanFileName}` names the directory as the root, so `main.maxon` sees `answer.maxon`.")
-		try expectSharedUndefined(try projectDiagnosticsPublish(probes, index: ProjectDiagnosticsAfterTheEdit), note: "the project file was rewritten and `{DeclaredInputsPlanFileName}` deleted while the check of the project file was held, so the run after that check reads no plan and the root is `main.maxon` alone.")
+		try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("`{DeclaredInputsPlanFileName}` names the directory as the root, so `main.maxon` sees `answer.maxon`."))
+		try expectSharedUndefined(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("the project file was rewritten and `{DeclaredInputsPlanFileName}` deleted while the check of the project file was held, so the run after that check reads no plan and the root is `main.maxon` alone."))
 	end 'answered' else (e) 'failed'
 		gate.discard()
-		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: "the session did not publish across a project file whose check was held while its declared input was deleted")
+		try abandonedInputsSession(client, staged: staged, failure: e, doing: "the session did not publish across a project file whose check was held while its declared input was deleted")
 	end 'failed'
 end 'project diagnostics: a declared input deleted while the check of its project file is held is seen by the run after it'
 
 // publishesAcrossAHeldProjectFileCheck settles the project, closes the gate of the project file's checks, rewrites the
 // project file's bytes so that its check is due again, deletes the plan, re-sends the buffer, opens the gate, and gives the
 // publishes before and after.
-function publishesAcrossAHeldProjectFileCheck(mutates client LspClient, staged DeclaredInputsProject, gate WorkGate) returns ProjectDiagnosticsProbeArray throws LspClientError
+function publishesAcrossAHeldProjectFileCheck(mutates client LspClient, staged DeclaredInputsProject, gate WorkGate) returns InputEditProbes throws LspClientError
 	let project = staged.project.clone()
 	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
-	var probes = ProjectDiagnosticsProbeArray.create(0)
-	_ = try client.initializeAtRoot(project)
-	try client.initialized()
-	try client.openDocument(uri, content: DeclaredInputsMainSource)
-	let atOpen = try client.awaitProjectCheckPublish(uri)
-	probes.push(ProjectDiagnosticsProbe.published(atOpen.items))
+	var probes = InputEditProbes.none()
+	let atOpen = try projectCheckAtOpen(client, root: project, uri: uri, content: DeclaredInputsMainSource)
+	probes.keep(client, staged: staged, step: "At the open, which owes a first run", probe: atOpen)
 	gate.close()
 	harness.writeCorpusFile(project, fileName: harness.StagedProjectFileName, content: "{HeldInputRewrittenLead}{manifestFor(InputDeclaration.declared)}")
 	deleteCorpusFile(project, fileName: DeclaredInputsPlanFileName)
@@ -40,6 +37,6 @@ function publishesAcrossAHeldProjectFileCheck(mutates client LspClient, staged D
 	_ = try client.documentSymbols(uri)
 	gate.open()
 	let afterTheEdit = try client.awaitProjectCheckPublish(uri)
-	probes.push(ProjectDiagnosticsProbe.published(afterTheEdit.items))
+	probes.keep(client, staged: staged, step: "After the gate opened, which owes a second run", probe: ProjectDiagnosticsProbe.of(afterTheEdit))
 	return probes
 end 'publishesAcrossAHeldProjectFileCheck'

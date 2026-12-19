@@ -28,6 +28,23 @@ let DeclaredInputsReadingBody = "\tlet plan = try FilePath.from(\"sources.txt\")
 
 let DeclaredInputsGate = "\tlet runs = try FilePath.from(\"runs.txt\") otherwise return 1\n\tvar earlier = \"\"\n\tif File.exists(runs) 'ranBefore'\n\t\tearlier = try File.readText(runs) otherwise return 1\n\tend 'ranBefore'\n\ttry File.writeText(runs, content: \"\{earlier\}ran\\n\") otherwise return 1\n\tlet hold = try FilePath.from(\"hold.txt\") otherwise return 1\n\tvar number = 1 as Count\n\tfor line in earlier.split(\"\\n\") 'eachRun'\n\t\tif not line.isEmpty() 'aRun'\n\t\t\tnumber = try number + 1 otherwise return 1\n\t\tend 'aRun'\n\tend 'eachRun'\n\tlet release = try FilePath.from(\"release-\{number\}.txt\") otherwise return 1\n\tvar polls = 0 as Count\n\twhile File.exists(hold) and not File.exists(release) and polls < 1200 'untilReleased'\n\t\tsleep(50)\n\t\tpolls = polls + 1\n\tend 'untilReleased'\n"
 
+// The plan that names DeclaredInputsRefusedListing makes the refusable project file exit with no build described, so that its run is
+// refused and declares no input.
+let DeclaredInputsRefusedListing = "refused\n"
+
+let DeclaredInputsRefusal = "\tif source == \"refused\" 'refused'\n\t\treturn 1\n\tend 'refused'\n"
+
+// A run of a project file that ends itself from outside, as the system gives a program that something else ended: on Windows the
+// exit code of a process whose console went away, elsewhere a kill by SIGKILL.
+#if os(Windows)
+	let DeclaredInputsEnding = "\t\treturn 3221225794\n"
+#else
+	let DeclaredInputsEnding = "\t\tlet own = try Process.open(Process.id()) otherwise return 1\n\t\ttry own.signal(Signal.kill) otherwise 'refused'\n\t\t\town.close()\n\t\t\treturn 1\n\t\tend 'refused'\n\t\town.close()\n"
+#endif
+
+// Each run of the writing project file leaves its input with bytes of its own, which list the project's directory.
+let DeclaredInputsWriting = "\ttry File.writeText(plan, content: \"\{earlier\}ran\\n.\\n\") otherwise return 1\n"
+
 let DeclaredInputsBuilding = "\tBuild.build(source, output: \"program\""
 
 let DeclaredInputsDeclaration = ", inputs: [\"sources.txt\"]"
@@ -38,9 +55,26 @@ enum InputDeclaration
 	declared
 	undeclared
 	declaredAndGated
+	declaredAndRefusable
+	declaredAndEndedFromOutsideOnce
+	declaredAndWritten
 	declaredByTheFirstOfTwoTargets
 	declaredByTheLastOfTwoTargets
 end 'InputDeclaration'
+
+// countsRuns is whether the project file of the declaration counts its runs (runsOf), which the gate does.
+function countsRuns(declaration InputDeclaration) returns bool
+	return match declaration 'declaration'
+		declaredAndGated or
+		declaredAndRefusable or
+		declaredAndEndedFromOutsideOnce or
+		declaredAndWritten gives true
+		declared or
+		undeclared or
+		declaredByTheFirstOfTwoTargets or
+		declaredByTheLastOfTwoTargets gives false
+	end 'declaration'
+end 'countsRuns'
 
 enum MidRunEdit
 	onTheFirstResolution
@@ -56,7 +90,7 @@ end 'PlanFile'
 type DeclaredInputsProject
 	export let root as FilePath
 	export let project as FilePath
-	// countsRuns is whether the project file counts its runs (runsOf), which only the gated one does: a count of 0 from any other
+	// countsRuns is whether the project file counts its runs (runsOf), which only a gated one does: a count of 0 from any other
 	// says nothing.
 	export let countsRuns as bool
 
@@ -69,6 +103,17 @@ function readingTarget(name String, gate String, declaration String) returns Str
 	return "export function {name}() returns ExitCode\n{DeclaredInputsReadingBody}{gate}{DeclaredInputsBuilding}{declaration})\n\treturn 0\nend '{name}'\n"
 end 'readingTarget'
 
+// heldDelegateManifest is a project file to delegate to, whose run describes the build of source, and then counts itself and can be
+// held.
+function heldDelegateManifest(source String) returns String
+	return "export function build() returns ExitCode\n\tBuild.build(\"{source}\", output: \"program\")\n{DeclaredInputsGate}\treturn 0\nend 'build'\n"
+end 'heldDelegateManifest'
+
+// whereRun is statements, for the runs of a gated project file that condition, on their number, admits.
+function whereRun(condition String, statements String) returns String
+	return "\tif {condition} 'admitted'\n{statements}\tend 'admitted'\n"
+end 'whereRun'
+
 function staticTarget(name String) returns String
 	return "export function {name}() returns ExitCode\n\tBuild.build(\"answer.maxon\", output: \"program\", inputs: [\"static.txt\"])\n\treturn 0\nend '{name}'\n"
 end 'staticTarget'
@@ -78,6 +123,9 @@ function manifestFor(declaration InputDeclaration) returns String
 		declared gives readingTarget("build", gate: "", declaration: DeclaredInputsDeclaration)
 		undeclared gives readingTarget("build", gate: "", declaration: "")
 		declaredAndGated gives readingTarget("build", gate: DeclaredInputsGate, declaration: DeclaredInputsDeclaration)
+		declaredAndRefusable gives readingTarget("build", gate: "{DeclaredInputsGate}{DeclaredInputsRefusal}", declaration: DeclaredInputsDeclaration)
+		declaredAndEndedFromOutsideOnce gives readingTarget("build", gate: "{DeclaredInputsGate}{whereRun("number == 1", statements: DeclaredInputsEnding)}", declaration: DeclaredInputsDeclaration)
+		declaredAndWritten gives readingTarget("build", gate: "{DeclaredInputsGate}{DeclaredInputsWriting}", declaration: DeclaredInputsDeclaration)
 		declaredByTheFirstOfTwoTargets gives twoTargets(readingTarget("alpha", gate: "", declaration: DeclaredInputsDeclaration), second: staticTarget("beta"))
 		declaredByTheLastOfTwoTargets gives twoTargets(staticTarget("alpha"), second: readingTarget("beta", gate: "", declaration: DeclaredInputsDeclaration))
 	end 'declaration'
@@ -107,7 +155,7 @@ function stagedDeclaredInputsProject(declaration InputDeclaration, plan PlanFile
 		absent then break
 		listing(text) then writtenLongAgo(project, fileName: DeclaredInputsPlanFileName, content: text)
 	end 'plan'
-	return DeclaredInputsProject.create(root, project: project, countsRuns: declaration == InputDeclaration.declaredAndGated)
+	return DeclaredInputsProject.create(root, project: project, countsRuns: countsRuns(declaration))
 end 'stagedDeclaredInputsProject'
 
 let DeclaredInputsLonelyDirectory = "../inner-lonely\n"
@@ -177,74 +225,138 @@ function lonelyProjectFileWidened(staged DeclaredInputsProject) returns CorpusDi
 	return edits
 end 'lonelyProjectFileWidened'
 
-// InputEditProbes are the two publishes of a session across an input edit and what that session waited on (waitedOnText), which
-// every expectation on them names: a publish that arrived with the wrong diagnostics is as much a failure to explain as one that
-// never arrived.
-type InputEditProbes
-	export let publishes as ProjectDiagnosticsProbeArray
-	export let waitedOn as String
+// InputEditSteps are the disk edits of a session, each step made together and followed by the buffer re-sent.
+typealias InputEditSteps = Array with CorpusDiskEditArray
 
-	static function make(consumes publishes ProjectDiagnosticsProbeArray, consumes waitedOn String) returns InputEditProbes
-		return Self{publishes: publishes, waitedOn: waitedOn}
-	end 'make'
+// InputEditProbes are the publishes of a session at its open and after each step of input edits, and what the session waited on
+// up to each of them (waitedOnText), which every expectation on them names: a publish that arrived with the wrong diagnostics is
+// as much a failure to explain as one that never arrived.
+type InputEditProbes
+	export var publishes as ProjectDiagnosticsProbeArray
+	export var waitedOn as String
+
+	static function none() returns InputEditProbes
+		return Self{publishes: ProjectDiagnosticsProbeArray.create(0), waitedOn: ""}
+	end 'none'
 
 	function noted(note String) returns String
-		return "{note} The session waited on this: {waitedOn}."
+		return "{note} The session waited on this:{waitedOn}"
 	end 'noted'
+
+	// keep adds the publish of the step named, with what the session waited on since the step before it.
+	function keep(mutates self, mutates client LspClient, staged DeclaredInputsProject, step String, probe ProjectDiagnosticsProbe)
+		publishes.push(probe.clone())
+		waitedOn = "{waitedOn} {step}, {waitedOnText(client, staged: staged)}."
+	end 'keep'
 end 'InputEditProbes'
 
 // probeAcrossAnInputEdit opens the project's `main.maxon`, makes the disk edits, re-sends its text and gives the two publishes.
 function probeAcrossAnInputEdit(staged DeclaredInputsProject, edits CorpusDiskEditArray) returns InputEditProbes
-	var client = LspClient.start()
-	let uri = fileUriOf(staged.project.join(harness.StagedProgramFileName))
-	var publishes as ProjectDiagnosticsProbeArray
-	if let answered = try projectCheckAcrossAnEdit(client, root: staged.project, uri: uri, content: DeclaredInputsMainSource, diskEdits: edits, editedContent: DeclaredInputsMainSource) 'answered'
-		publishes = answered
-	end 'answered' else (e) 'failed'
-		publishes = brokenProjectDiagnosticsPair(e.explained())
-	end 'failed'
-	let waitedOn = waitedOnText(client, staged: staged)
-	client.release()
-	harness.discardStagedDir(staged.root)
-	return InputEditProbes.make(publishes, waitedOn: waitedOn)
+	return probeAcrossInputEdits(staged, steps: [edits.clone()], environment: Environment.inherit)
 end 'probeAcrossAnInputEdit'
 
-// waitedOnText is what the session waited on, read from the disk and the stash alone, so that a session that already failed is
-// asked nothing: how many times the project file's program ran, where it counts its runs, the loads the session announced (a
-// run it began), and its last publish on the project file (a refusal of the run).
+// probeAcrossInputEdits opens the project's `main.maxon` in a server of the environment, and for each step makes its disk edits and
+// re-sends the text. A session that breaks gives the break for the publish it broke before and for each after it.
+function probeAcrossInputEdits(staged DeclaredInputsProject, steps InputEditSteps, environment Environment) returns InputEditProbes
+	return probeAcrossInputEditsIn(LspClient.start(environment: environment), staged: staged, steps: steps)
+end 'probeAcrossInputEdits'
+
+// probeAcrossInputEditsIn is probeAcrossInputEdits in a server already started.
+function probeAcrossInputEditsIn(consumes started LspClient, staged DeclaredInputsProject, steps InputEditSteps) returns InputEditProbes
+	var client = started
+	var probes = InputEditProbes.none()
+	try stepsAcrossInputEdits(client, staged: staged, steps: steps, probes: probes) otherwise (e) 'failed'
+		while probes.publishes.count() <= steps.count() 'unreached'
+			probes.keep(client, staged: staged, step: "Before publish {probes.publishes.count()} the session broke", probe: ProjectDiagnosticsProbe.broke(e.explained()))
+		end 'unreached'
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(staged.root)
+	return probes
+end 'probeAcrossInputEditsIn'
+
+function stepsAcrossInputEdits(mutates client LspClient, staged DeclaredInputsProject, steps InputEditSteps, mutates probes InputEditProbes) throws LspClientError
+	let uri = fileUriOf(staged.project.join(harness.StagedProgramFileName))
+	let atOpen = try projectCheckAtOpen(client, root: staged.project, uri: uri, content: DeclaredInputsMainSource)
+	probes.keep(client, staged: staged, step: "At the open, which owes a first run", probe: atOpen)
+	var version = InitialDocumentVersion
+	for edits in steps 'eachStep'
+		version = try version + 1 otherwise panic("out of range")
+		let afterTheEdit = try projectCheckAfterAnEdit(client, uri: uri, diskEdits: edits, content: DeclaredInputsMainSource, version: version)
+		probes.keep(client, staged: staged, step: "After the edit before version {version}, which owes a run where it moved a declared input", probe: afterTheEdit)
+	end 'eachStep'
+end 'stepsAcrossInputEdits'
+
+// waitedOnText is what the session waited on since it was last asked, read from the disk and the stash alone, so that a session
+// that already failed is asked nothing: whether a run of the project file was requested (a load announced for its directory), how
+// many times its program has run where it counts its runs, whether a run was refused (its last publish on the project file), and the
+// versions of `main.maxon` whose check was superseded.
 function waitedOnText(mutates client LspClient, staged DeclaredInputsProject) returns String
 	let projectFileUri = fileUriOf(staged.project.join(harness.StagedProjectFileName))
-	var loads = ""
-	var refusals = "none"
+	let mainUri = fileUriOf(staged.project.join(harness.StagedProgramFileName))
+	var requested = "no run was requested"
 	if let notices = try client.takeProjectLoadingNotices() 'notices'
+		var loads = ""
 		for notice in notices 'eachNotice'
 			loads = "{loads} {notice.rootPath}={notice.loading}"
+			if notice.loading then requested = "a run was requested"
 		end 'eachNotice'
+		requested = "{requested} (loads announced:{loads})"
 	end 'notices' else (e) 'unread'
-		loads = " unread: {e.explained()}"
+		requested = "the loads announced could not be read ({e.explained()})"
 	end 'unread'
+	var refused = "nothing was published on `{harness.StagedProjectFileName}`"
 	if let published = try client.takeLastStashedPublish(projectFileUri) 'published'
-		refusals = match published 'last'
-			found(last) gives "[{projectDiagnosticCodesAndLines(last.items)}]"
-			none gives "none"
+		refused = match published 'last'
+			found(last) gives "`{harness.StagedProjectFileName}` was published {projectDiagnosticsRendering(last.items)}"
+			none gives refused
 		end 'last'
 	end 'published' else (e) 'unread'
-		refusals = "unread: {e.explained()}"
+		refused = "the publishes on `{harness.StagedProjectFileName}` could not be read ({e.explained()})"
 	end 'unread'
-	let runs = "the project file's program ran {runsOf(staged.project)} time(s); " if staged.countsRuns else ""
-	return "{runs}the loads announced were{loads}; its last publish on `{harness.StagedProjectFileName}` was {refusals}"
+	var superseded = ""
+	if let reports = try client.takeProjectCheckReports(projectCheckReportPrefix(mainUri)) 'reports'
+		for report in reports 'eachReport'
+			if report.outcome == ProjectCheckAbandoned then superseded = "{superseded} {report.version}"
+		end 'eachReport'
+	end 'reports' else (e) 'unread'
+		superseded = " unread ({e.explained()})"
+	end 'unread'
+	let runs = "its program has run {runsOf(staged.project)} time(s) in all, " if staged.countsRuns else ""
+	return "{requested}, {runs}{refused}, and the superseded versions were:{superseded}"
 end 'waitedOnText'
 
-function gatedRunsAfterAnInputEditedMidRun(staged DeclaredInputsProject, edit MidRunEdit) returns ElementIndex throws TestFailure
+// InputEditRuns is how many times the project file's program ran in a session, and what that session waited on (waitedOnText).
+type InputEditRuns
+	export var runs as ElementIndex
+	export var waitedOn as String
+
+	static function make(runs ElementIndex, consumes waitedOn String) returns InputEditRuns
+		return Self{runs: runs, waitedOn: waitedOn}
+	end 'make'
+
+	function noted(note String) returns String
+		return "{note} It ran {runs} time(s). The session waited on this: {waitedOn}."
+	end 'noted'
+end 'InputEditRuns'
+
+// abandonedInputsSession reports a session that failed, with what it waited on.
+function abandonedInputsSession(mutates client LspClient, staged DeclaredInputsProject, failure LspClientError, doing String = IncompleteSessionDoing) throws TestFailure
+	let waitedOn = waitedOnText(client, staged: staged)
+	try abandonedStagedSession(client, staged: staged.root, failure: failure, doing: doing, afterwards: ". The session waited on this: {waitedOn}")
+end 'abandonedInputsSession'
+
+function gatedRunsAfterAnInputEditedMidRun(staged DeclaredInputsProject, edit MidRunEdit) returns InputEditRuns throws TestFailure
 	var client = LspClient.start()
 	if let runs = try editInputMidRun(client, staged: staged, edit: edit) 'finished'
+		let waitedOn = waitedOnText(client, staged: staged)
 		client.release()
 		harness.discardStagedDir(staged.root)
-		return runs
+		return InputEditRuns.make(runs, waitedOn: waitedOn)
 	end 'finished' else (e) 'failed'
-		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: IncompleteSessionDoing)
+		try abandonedInputsSession(client, staged: staged, failure: e)
 	end 'failed'
-	panic("gatedRunsAfterAnInputEditedMidRun: a failed session is reported by `abandonedStagedSession`, which always throws")
+	panic("gatedRunsAfterAnInputEditedMidRun: a failed session is reported by `abandonedInputsSession`, which always throws")
 end 'gatedRunsAfterAnInputEditedMidRun'
 
 function editInputMidRun(mutates client LspClient, staged DeclaredInputsProject, edit MidRunEdit) returns ElementIndex throws LspClientError
@@ -273,24 +385,31 @@ function editInputMidRun(mutates client LspClient, staged DeclaredInputsProject,
 	harness.writeCorpusFile(project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsSharedListing)
 	if edit != MidRunEdit.onTheFirstResolution then harness.backdatedToTheYear2000(project.join(DeclaredInputsPlanFileName))
 	releasedRun(project, number: gatedRun)
+	if edit == MidRunEdit.afterAnUnsettledRun 'settledAfterTheSecond'
+		// Only the end of the first run asked for the second, so the second settles, and the text sent again owes the third.
+		_ = try client.awaitProjectCheckPublish(uri)
+		try client.changeDocument(uri, content: DeclaredInputsMainSource, version: DeclaredInputsEditedVersion)
+	end 'settledAfterTheSecond'
 	return try runsReached(client, uri: uri, project: project, wanted: gatedRun + 1, boundMs: DeclaredInputsRerunBoundMs)
 end 'editInputMidRun'
 
-function publishAfterAnInputDeletedMidRun(staged DeclaredInputsProject) returns ProjectDiagnosticsProbe throws TestFailure
+function publishAfterAnInputDeletedMidRun(staged DeclaredInputsProject, deleted String = DeclaredInputsPlanFileName) returns InputEditProbes throws TestFailure
 	var client = LspClient.start()
-	if let published = try deleteInputMidRun(client, staged: staged) 'finished'
+	if let published = try deleteInputMidRun(client, staged: staged, deleted: deleted) 'finished'
+		var probes = InputEditProbes.none()
+		probes.keep(client, staged: staged, step: "After the input was deleted during the first run, which owes a second", probe: ProjectDiagnosticsProbe.of(published))
 		client.release()
 		harness.discardStagedDir(staged.root)
-		return ProjectDiagnosticsProbe.published(published.items)
+		return probes
 	end 'finished' else (e) 'failed'
-		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: IncompleteSessionDoing)
+		try abandonedInputsSession(client, staged: staged, failure: e)
 	end 'failed'
-	panic("publishAfterAnInputDeletedMidRun: a failed session is reported by `abandonedStagedSession`, which always throws")
+	panic("publishAfterAnInputDeletedMidRun: a failed session is reported by `abandonedInputsSession`, which always throws")
 end 'publishAfterAnInputDeletedMidRun'
 
 // The gated project file reads the plan before it waits, so the plan is deleted after the first run read it and before
 // that run ends; the hold goes with it, so every later run runs through.
-function deleteInputMidRun(mutates client LspClient, staged DeclaredInputsProject) returns PublishedDiagnostics throws LspClientError
+function deleteInputMidRun(mutates client LspClient, staged DeclaredInputsProject, deleted String) returns PublishedDiagnostics throws LspClientError
 	let project = staged.project.clone()
 	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
 	harness.writeCorpusFile(project, fileName: DeclaredInputsHoldFileName, content: "hold")
@@ -298,7 +417,7 @@ function deleteInputMidRun(mutates client LspClient, staged DeclaredInputsProjec
 	try client.initialized()
 	try client.openDocument(uri, content: DeclaredInputsMainSource)
 	_ = try runsReached(client, uri: uri, project: project, wanted: 1, boundMs: DeclaredInputsRunBoundMs)
-	deleteCorpusFile(project, fileName: DeclaredInputsPlanFileName)
+	deleteCorpusFile(project, fileName: deleted)
 	deleteCorpusFile(project, fileName: DeclaredInputsHoldFileName)
 	return try client.awaitProjectCheckPublish(uri)
 end 'deleteInputMidRun'
@@ -307,16 +426,17 @@ function releasedRun(project FilePath, number ElementIndex)
 	harness.writeCorpusFile(project, fileName: "{DeclaredInputsReleasePrefix}{number}{DeclaredInputsReleaseSuffix}", content: "release")
 end 'releasedRun'
 
-function runsAfterAnIdenticalRewrite(staged DeclaredInputsProject) returns ElementIndex throws TestFailure
+function runsAfterAnIdenticalRewrite(staged DeclaredInputsProject) returns InputEditRuns throws TestFailure
 	var client = LspClient.start()
 	if let runs = try rewriteInputIdentically(client, staged: staged) 'finished'
+		let waitedOn = waitedOnText(client, staged: staged)
 		client.release()
 		harness.discardStagedDir(staged.root)
-		return runs
+		return InputEditRuns.make(runs, waitedOn: waitedOn)
 	end 'finished' else (e) 'failed'
-		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: IncompleteSessionDoing)
+		try abandonedInputsSession(client, staged: staged, failure: e)
 	end 'failed'
-	panic("runsAfterAnIdenticalRewrite: a failed session is reported by `abandonedStagedSession`, which always throws")
+	panic("runsAfterAnIdenticalRewrite: a failed session is reported by `abandonedInputsSession`, which always throws")
 end 'runsAfterAnIdenticalRewrite'
 
 function rewriteInputIdentically(mutates client LspClient, staged DeclaredInputsProject) returns ElementIndex throws LspClientError
@@ -346,6 +466,16 @@ function runsReached(mutates client LspClient, uri String, project FilePath, wan
 	return runs
 end 'runsReached'
 
+// runsReachedUnasked waits for the project file's program to have run wanted times, and asks the server nothing meanwhile: a
+// request is an event of the client, which may run the project file again.
+function runsReachedUnasked(project FilePath, wanted ElementIndex) throws LspClientError
+	let started = Clock.nowMs()
+	while runsOf(project) < wanted and Clock.elapsedMs(started) < DeclaredInputsRunBoundMs 'untilReached'
+		sleep(DeclaredInputsRunPollMs)
+	end 'untilReached'
+	if runsOf(project) < wanted then throw LspClientError.transportFailed("the project file in {project.path} ran {runsOf(project)} time(s) within {DeclaredInputsRunBoundMs} ms, not {wanted}")
+end 'runsReachedUnasked'
+
 function runsOf(project FilePath) returns ElementIndex
 	let marker = project.join(ProjectFileRunsFileName)
 	if not File.exists(marker) then return 0
@@ -361,3 +491,12 @@ function expectSharedUndefined(probe ProjectDiagnosticsProbe, note String) throw
 	let only = try onlyProjectDiagnostic(probe, note: note)
 	try Expect.equal(only.code.describe(), expected: harness.UnknownFunctionCode, message: "{note} {only.message}")
 end 'expectSharedUndefined'
+
+// expectRefusedThenRunAgain holds the run of a project file that the host refused: the documents under it are cleared at the open
+// and the refusal, in `words`, is published on the project file; the next text runs the file again, which the plan's deletion by
+// then leaves with `main.maxon` alone as its root.
+function expectRefusedThenRunAgain(probes InputEditProbes, cause String, words String) throws TestFailure
+	try expectCleared(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("the program of the project file {cause}, so its run is refused."))
+	try Expect.contains(probes.waitedOn, needle: words, message: "the refusal is published on the project file, where the server says why the document was cleared.")
+	try expectSharedUndefined(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("the host refused the first run, which says nothing of the project, so the next text runs the project file again. `{DeclaredInputsPlanFileName}` is gone by then: the root is `main.maxon` alone."))
+end 'expectRefusedThenRunAgain'

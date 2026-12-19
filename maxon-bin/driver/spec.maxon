@@ -2415,7 +2415,7 @@ end 'sanitizedSpecRun'
 // result of its trace, and then to the test's blocks.
 function checkedSpecRun(test SpecTest, text String, consumes run ExecutableRun, options CorpusOptions, traced TestResult) returns TestResult
 	match consumes run 'run'
-		ran(out) then return traced.clone() if traced.outcome == TestOutcome.testFailed else checkSpecOutput(test, text: text, out: out, target: options.target)
+		ran(out) then return traced.clone() if traced.outcome == TestOutcome.testFailed else checkSpecOutput(test, text: text, out: out, compiledFor: options.target)
 		leftRunning(_, running) then return TestResult.failed(leftRunningReport(caseReportSubject, entries: running))
 		cannotStart(reason) then return TestResult.failed("cannot run the executable: {reason}")
 		timedOut(report) then return TestResult.failed(report)
@@ -2476,21 +2476,21 @@ function expectsLeakExit(test SpecTest, text String, target ast.Target) returns 
 	return parsed.isSome() and parsed.unwrap() == backend.leakExitCode
 end 'expectsLeakExit'
 
-function checkSpecOutput(test SpecTest, text String, out ProgramOutput, target ast.Target) returns TestResult
-	let code = programExitCode(out)
-	let exitText = fenceText(test, text: text, base: exitFence, target: target)
+function checkSpecOutput(test SpecTest, text String, out ProgramOutput, compiledFor ast.Target) returns TestResult
+	let code = target.exitCodeOf(out.status)
+	let exitText = fenceText(test, text: text, base: exitFence, target: compiledFor)
 	if exitText.isSome() 'pinned'
 		let parsed = parseCount(trimSpace(exitText.unwrap()))
 		if not parsed.isSome() then return TestResult.failed("the exitcode block is not a number")
 		let want = parsed.unwrap()
 		if want != (code as Count) 'differs'
-			let how = "crash: exit" if (code as Count) >= signBit else "wrong exit code:"
-			return TestResult.failed("{how} {exitCodeText(code as Count)}, expected {want}{streamsNote(out.stdout, stderr: out.stderr)}")
+			let how = "crash: exit" if target.isException(code as Count) else "wrong exit code:"
+			return TestResult.failed("{how} {target.exitCodeText(code as Count)}, expected {want}{streamsNote(out.stdout, stderr: out.stderr)}")
 		end 'differs'
 	end 'pinned'
-	let stdoutResult = checkStream(test, text: text, base: stdoutFence, target: target, actual: withoutCarriageReturns(out.stdout, loneToo: false))
+	let stdoutResult = checkStream(test, text: text, base: stdoutFence, target: compiledFor, actual: withoutCarriageReturns(out.stdout, loneToo: false))
 	if stdoutResult.outcome == TestOutcome.testFailed then return stdoutResult
-	return checkStderr(test, text: text, target: target, actual: withoutCarriageReturns(out.stderr, loneToo: false))
+	return checkStderr(test, text: text, target: compiledFor, actual: withoutCarriageReturns(out.stderr, loneToo: false))
 end 'checkSpecOutput'
 
 // checkStderr is checkStream for standard error, whose block maxon wrote with its runner's name for the file of a fragment,

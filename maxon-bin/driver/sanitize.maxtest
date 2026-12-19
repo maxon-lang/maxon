@@ -107,14 +107,14 @@ end 'builtRun'
 // cleanRun is what the program name in made prints, which must end with exit 0 and write no report of --sanitize.
 function cleanRun(made TestDirectory, name String) returns String
 	let out = builtRun(made, name: name)
-	if programExitCode(out) != 0 or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != 0 or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 	return out.stdout.clone()
 end 'cleanRun'
 
 // reportText is what the program name in made writes to standard error, which must end with exit sanitizerExitCode.
 function reportText(made TestDirectory, name String) returns String
 	let out = builtRun(made, name: name)
-	if programExitCode(out) != backend.sanitizerExitCode then panic("sanitize: {name} ends with exit {programExitCode(out)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != backend.sanitizerExitCode then panic("sanitize: {name} ends with exit {target.exitCodeOf(out.status)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
 	return out.stderr.clone()
 end 'reportText'
 
@@ -155,7 +155,7 @@ end 'plainPlanted'
 // --sanitize.
 function entryStopped(made TestDirectory, name String, panicking String)
 	let out = builtRun(made, name: name)
-	if programExitCode(out) != backend.fatalExitCode or not out.stderr.contains(panicking) or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {programExitCode(out)}, not the entry's panic `{panicking}`: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != backend.fatalExitCode or not out.stderr.contains(panicking) or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {target.exitCodeOf(out.status)}, not the entry's panic `{panicking}`: {out.stdout}{out.stderr}")
 end 'entryStopped'
 
 function interpretedRun(compiled CompiledProgram) returns interp.Outcome
@@ -308,7 +308,7 @@ end 'plainHeapPlanted'
 // leakStopped holds the program name in made to ending with the leak exit and no report of --sanitize.
 function leakStopped(made TestDirectory, name String)
 	let out = builtRun(made, name: name)
-	if programExitCode(out) != backend.leakExitCode or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {programExitCode(out)}, not the leak exit {backend.leakExitCode}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != backend.leakExitCode or out.stderr.contains(sanitizerReportStart) then panic("sanitize: {name} ends with exit {target.exitCodeOf(out.status)}, not the leak exit {backend.leakExitCode}: {out.stdout}{out.stderr}")
 end 'leakStopped'
 
 test 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build whether it counts its allocations or not, and by the interpreter except where it drops by the box'
@@ -351,14 +351,14 @@ end 'LeakVerdict'
 // a sanitized build's report of a leak. It must print printed, and any other end is no verdict on leaks.
 function nativeVerdict(made TestDirectory, name String, printed String) returns LeakVerdict
 	let out = builtRun(made, name: name)
-	if programExitCode(out) == 0 'exited'
+	if target.exitCodeOf(out.status) == 0 'exited'
 		table.assertEqStr(out.stdout, expected: printed, label: "what {name} prints")
 		return LeakVerdict.clean
 	end 'exited'
-	if programExitCode(out) == backend.leakExitCode and not out.stderr.contains(sanitizerReportStart) then return LeakVerdict.leaked
+	if target.exitCodeOf(out.status) == backend.leakExitCode and not out.stderr.contains(sanitizerReportStart) then return LeakVerdict.leaked
 	let report = match sanitizerReportOf(out) 'report'
 		some(line) gives line.clone()
-		none gives panic("sanitize: {name} ends with exit {programExitCode(out)} and no report, which is neither clean nor a leak: {out.stdout}{out.stderr}")
+		none gives panic("sanitize: {name} ends with exit {target.exitCodeOf(out.status)} and no report, which is neither clean nor a leak: {out.stdout}{out.stderr}")
 	end 'report'
 	if report.startsWith("{sanitizerReportStart}{ir.violationName(ir.leakViolation)}{sanitizerSiteStart}{leakAtEndSite}") then return LeakVerdict.leaked
 	panic("sanitize: {name} reports `{report}`, which is no leak")

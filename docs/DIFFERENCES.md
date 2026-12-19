@@ -2463,8 +2463,8 @@
   tree's job as any streaming child's (`modules` of a held one answers `moduleListUnavailable` at its deadline until the program detaches it); on
   macOS it starts a child held suspended at its entry for a debugger to take (`MachTask`); on Linux it fails as the rows refuse the
   flag, with `spawnFailed`. Its trailing parameters `standardInput`
-  (`StreamingInput`: `pipe`, `none`, `inherit`), `standardOutput` (`StreamingOutput`: `pipe`, `inherit`) and `standardError`
-  (`StreamingErrorOutput`: `pipe`, `ontoOutput`, `inherit`) are minimaxon's, an addition beyond maxon: a stream that is not a pipe
+  (`StreamingInput`: `pipe`, `none`, `inherit`), `standardOutput` (`StreamingOutput`: `pipe`, `inherit`), `standardError`
+  (`StreamingErrorOutput`: `pipe`, `ontoOutput`, `inherit`) and `platformOptions` (`PlatformOptions`, as `Configuration` takes it) are minimaxon's, an addition beyond maxon: a stream that is not a pipe
   cannot be taken (`takeStdout`, `takeStderr` throw `ioFailed` naming where it goes), reads as at its end, and `ChildPump` leaves it
   unread. A status that went to another process (`statusLost`, `reapedElsewhere`) is
   given only for a Linux run whose reaper was ended from outside before it relayed the child's status (the status went to the next

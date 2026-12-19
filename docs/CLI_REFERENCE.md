@@ -299,19 +299,35 @@ for all of its open documents.
 
 **While a project file runs.** The first run of a project file, and every run again after what it rested on moved (the project file,
 every project file it delegates to, and each file its description declares in `inputs`, an absent one included, by its bytes: a
-rewrite with the same bytes moves nothing), holds back every document under it: none is checked, and nothing is published from a
+rewrite with the same bytes moves nothing, and a directory that comes where a file was absent moves it; and which project files the directories it looked for one in hold, its own, each it
+delegates to and those above them: one that comes there, or goes, whatever its name; and where each of these paths leads: a link
+along one that is pointed elsewhere moves it), holds back every document under it: none is checked, and nothing is published from a
 source list the build may no longer use. A request about such a document is answered from the previous resolution, or, on the first
 run, is parked until it ends (see "Parked requests" below). A file a run learns it rests on, which the run before it did not, is read only once the run ends: where it is
-absent then, or was modified or created after the run began, the run may have read other bytes, and the project file runs again. `maxon/projectLoading` is sent for every run, first or again, and one pair brackets one load of a project: `loading: true`
+absent then, or was modified or created after the run began, the run may have read other bytes, and the project file runs again.
+Where something moved during a run, the project file runs again, and so does another project file whose places that run moved; in one
+chain of such runs no project file is run again twice. What moved before the first program of a run started is no program's doing, so
+the project file it moved under runs again all the same, and begins a chain of its own. An edit made while the last program of a chain
+runs is seen at the next `didOpen` or `didChange`: the server cannot tell it from the program's own write, so a notice of changed files
+or a request does not run the project file for it. The same holds for an edit made at any time during the last run of a chain where a run
+of another project file overlaps that one: when one run moves inputs of two project files, both run again together, and an input of
+either that is edited before their programs start counts as written by a program. A notice that comes while a project file runs is taken
+in when none runs, so where a program never ends, none is until the next `didOpen` or `didChange`. A process that a program leaves
+running counts as the outside: one that goes on writing an input makes the project file run again without end. A project file that
+declares an input its own program rewrites with other bytes runs again at every text: do not declare an output as an input. `maxon/projectLoading` is sent for every run, first or again, and one pair brackets one load of a project: `loading: true`
 when the run begins, `loading: false` when the first check of the project it describes ends, or when the project file settles where
 that project was loaded already (a run again). The run and that first check are one bracket on one path, the project file's
 directory. The project file's
-own code is checked first, and no target runs while that check finds an error. A refused run publishes its refusal on the project
+own code is checked first, and no target runs while that check finds an error. A run compiles the project file as the disk holds
+it: an unsaved edit of an open project file changes the diagnostics published on it and leaves its project as the last run
+described it, and saving it moves the file, which runs it again. Where an open buffer of the project file differs from the file on
+disk, its check does not decide whether the targets run: the run begins, and its own compile judges the text on disk. A refused run publishes its refusal on the project
 file, at the name of the target that was run, or at the start of the file where the whole file was refused, with no code and severity
-Error, and the diagnostics of the documents it held are cleared; a refusal that has a code of the compiler (a project file that does
+Error, and the diagnostics of the documents it held are cleared, with a publish that states no `version`. What a refused run rested on is what it got as far as reading and what the run before it rested on, since a run that ends before it describes a build declares no input. Every run rests as well on the library and the runtime that its programs are compiled from. A check of a document reads the library, so after each the server asks the disk about every file of it that the check read otherwise than the last run did, and a project file that one of them moved under runs again; a server that runs from a checkout of the compiler also asks about the whole library and runtime at `didChangeWatchedFiles`, and, while the project file is refused, at every text and request. A run that the host refused (the program of the project file could not be written, started or removed, or was ended from outside: an exit of `0xc0000142` or `0xc000013a`, or a kill by SIGKILL, SIGTERM, SIGHUP or SIGINT) says nothing of the project, so the project file runs again at the next `didOpen` or `didChange`, which no program can have caused; a refusal that has a code of the compiler (a project file that does
 not lex, or that declares no target and does not parse, the runner's compile errors, `E2074` for a project file below another project's, `E1904` for one that cannot be read) is
 published with it. A target that describes no build is a refusal. The program a target starts runs with its standard input none,
-its standard output dropped and its standard error retained for the refusal, and it is ended when the session ends.
+its standard output dropped and its standard error retained for the refusal, with a console of its own on Windows (so that the end of the server's console cannot reach it as it starts, and Ctrl-C at the server's console does not), and it is ended when the session ends. That console has no window, so a program that asks
+its question on the console itself, as a prompt for a password does, waits for an answer nobody can give until the session ends.
 
 **Diagnostics** are published with `textDocument/publishDiagnostics` for every document of a project after its check, and cleared on
 `didClose` and for a document that no project holds. Each has the error code (for example `E3005`) as `code`, `source: "maxon"`
@@ -869,6 +885,14 @@ description goes to stdout, which is the one way to inspect it directly.
 The program runs, and exits, before the build it describes starts. The driver names itself in
 **`MAXON_COMPILER`** — the path of the compiler running the command — so a target or task can ask the
 compiler that is about to build, for example which commit its `maxon version` reports.
+
+A target whose program ends without describing a build is refused, with the program's own exit code (1 for an exit of 0) and
+`error: <file> exited <code> and described no build`. A crash is named: `exited -1073741819 (0xc0000005 access violation)` on
+Windows, `was killed by signal 11 (segmentation violation)` elsewhere. A program that something else ended (on Windows an exit of
+`0xc0000142` or `0xc000013a`, which the system gives a program whose console went away or that Ctrl-C ended; elsewhere a kill by
+SIGKILL, SIGTERM, SIGHUP or SIGINT) did nothing wrong and is refused as `error: <file> was ended from outside before it described a
+build: exit code -1073741502 (0xc0000142 DLL initialization failed)` or `signal 9 (kill)`, with exit code 1. A task keeps its own exit
+code in both cases.
 
 | Call | Meaning |
 |---|---|

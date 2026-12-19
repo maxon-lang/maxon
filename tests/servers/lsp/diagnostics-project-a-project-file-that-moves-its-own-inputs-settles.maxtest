@@ -1,0 +1,89 @@
+// Each run of the project file writes another text to the file of the library at the path that the manifest names.
+let SelfMovingLibraryWriting = "\ttry File.writeText(part, content: \"// \{number\}\\n\") otherwise return 1\n"
+
+let SelfMovingLibrarySource = "// 0\n"
+
+// SelfMoved are the publishes of a session at its open and after its text is sent again, each with the runs that the project file had
+// made when it arrived.
+type SelfMoved
+	export var atOpen as ProjectDiagnosticsProbe
+	export var runsAtOpen as ElementIndex
+	export var later as ProjectDiagnosticsProbe
+	export var runsLater as ElementIndex
+
+	static function across(mutates client LspClient, staged DeclaredInputsProject) returns SelfMoved throws LspClientError
+		let uri = fileUriOf(staged.project.join(harness.StagedProgramFileName))
+		let atOpen = try projectCheckAtOpen(client, root: staged.project, uri: uri, content: DeclaredInputsMainSource)
+		let runsAtOpen = runsOf(staged.project)
+		let later = try projectCheckAfterAnEdit(client, uri: uri, diskEdits: CorpusDiskEditArray.create(0), content: DeclaredInputsMainSource, version: DeclaredInputsEditedVersion)
+		return Self{atOpen: atOpen, runsAtOpen: runsAtOpen, later: later, runsLater: runsOf(staged.project)}
+	end 'across'
+end 'SelfMoved'
+
+test 'project diagnostics: a project file that writes its own declared input is published, and runs at most twice for an event'
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndWritten, plan: PlanFile.listing(DeclaredInputsSharedListing))
+	var client = LspClient.start()
+	if let moved = try SelfMoved.across(client, staged: staged) 'answered'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		try expectNoProjectDiagnostics(moved.atOpen, note: "Every text the project file writes names the directory as the root.")
+		try expectNoProjectDiagnostics(moved.later, note: "Every text the project file writes names the directory as the root.")
+		try Expect.equal(moved.runsAtOpen, expected: 2, message: "The first run moved its input, so it is followed by a second, and what the second gave is published though it moved the input too.")
+		try Expect.equal(moved.runsLater, expected: 4, message: "The text sent again found the input moved since before the second run, so the project file ran again, and once more for what that run moved.")
+	end 'answered' else (e) 'failed'
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+end 'project diagnostics: a project file that writes its own declared input is published, and runs at most twice for an event'
+
+test 'project diagnostics: a project file that writes a file of the library at each run is published, and runs at most twice for an event'
+	let toolchain = stagedToolchain(ToolchainFile.ofTheLibrary, written: SelfMovingLibrarySource)
+	let written = toolchain.directory.join(toolchain.fileName).path.split("\\").joined(separator: "/")
+	let manifest = "export function build() returns ExitCode\n{DeclaredInputsGate}\tlet part = try FilePath.from(\"{written}\") otherwise return 1\n{SelfMovingLibraryWriting}\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+	let staged = stagedDelegatingTo(manifest)
+	var client = LspClient.start(binary: toolchain.slot)
+	if let moved = try SelfMoved.across(client, staged: staged) 'answered'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		harness.discardStagedDir(toolchain.caseDir)
+		try expectNoProjectDiagnostics(moved.atOpen, note: "The project file names the directory as the root.")
+		try Expect.equal(moved.runsAtOpen, expected: 2, message: "The check of the document reads the library as the second run left it, which is no event of the client, so it runs nothing.")
+		try Expect.equal(moved.runsLater, expected: 4, message: "The text sent again found the library moved since before the second run, so the project file ran again, and once more for what that run moved.")
+	end 'answered' else (e) 'failed'
+		// The report ends the session, whose server runs from the checkout.
+		try abandonedInputsSession(client, staged: staged, failure: e) otherwise (reported) 'reported'
+			harness.discardStagedDir(toolchain.caseDir)
+			throw reported
+		end 'reported'
+	end 'failed'
+end 'project diagnostics: a project file that writes a file of the library at each run is published, and runs at most twice for an event'
+
+test 'project diagnostics: an input edited during the run that only the end of another asked for is seen at the next event'
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndGated, plan: PlanFile.listing(DeclaredInputsNoListing))
+	var client = LspClient.start()
+	if let published = try publishedAcrossTwoEditedRuns(client, staged: staged) 'answered'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		let (settled, later) = published
+		try expectSharedUndefined(settled, note: "`{DeclaredInputsPlanFileName}` was edited during the second run too, which only the end of the first asked for, so what the second read is published: the root is `main.maxon` alone.")
+		try expectNoProjectDiagnostics(later, note: "The text sent again finds the edit made during the second run: `{DeclaredInputsPlanFileName}` names the directory as the root.")
+	end 'answered' else (e) 'failed'
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+end 'project diagnostics: an input edited during the run that only the end of another asked for is seen at the next event'
+
+// publishedAcrossTwoEditedRuns gives the publish of a session whose input is edited during each of its first two runs, and the one after the
+// text is sent again.
+function publishedAcrossTwoEditedRuns(mutates client LspClient, staged DeclaredInputsProject) returns (ProjectDiagnosticsProbe, ProjectDiagnosticsProbe) throws LspClientError
+	let uri = fileUriOf(staged.project.join(harness.StagedProgramFileName))
+	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsHoldFileName, content: "hold")
+	try client.openedAtRoot(staged.project, uri: uri, content: DeclaredInputsMainSource)
+	try runsReachedUnasked(staged.project, wanted: 1)
+	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsBlankListing)
+	releasedRun(staged.project, number: 1)
+	try runsReachedUnasked(staged.project, wanted: 2)
+	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsSharedListing)
+	releasedRun(staged.project, number: 3)
+	releasedRun(staged.project, number: 2)
+	let settled = ProjectDiagnosticsProbe.of(try client.awaitPublishedDiagnostics(uri))
+	return (settled, try projectCheckAfterAnEdit(client, uri: uri, diskEdits: CorpusDiskEditArray.create(0), content: DeclaredInputsMainSource, version: DeclaredInputsEditedVersion))
+end 'publishedAcrossTwoEditedRuns'

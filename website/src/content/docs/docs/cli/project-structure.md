@@ -112,6 +112,14 @@ The program runs, and exits, before the build it describes starts. The driver na
 **`MAXON_COMPILER`** — the path of the compiler running the command — so a target or task can ask the
 compiler that is about to build, for example which commit its `maxon version` reports.
 
+A target whose program ends without describing a build is refused, with the program's own exit code (1 for an exit of 0) and
+`error: <file> exited <code> and described no build`. A crash is named: `exited -1073741819 (0xc0000005 access violation)` on
+Windows, `was killed by signal 11 (segmentation violation)` elsewhere. A program that something else ended (on Windows an exit of
+`0xc0000142` or `0xc000013a`, which the system gives a program whose console went away or that Ctrl-C ended; elsewhere a kill by
+SIGKILL, SIGTERM, SIGHUP or SIGINT) did nothing wrong and is refused as `error: <file> was ended from outside before it described a
+build: exit code -1073741502 (0xc0000142 DLL initialization failed)` or `signal 9 (kill)`, with exit code 1. A task keeps its own exit
+code in both cases.
+
 | Call | Meaning |
 |---|---|
 | `Build.build(source, output:, debugInfo:, version:, defines:, rebuildWithOutput:, inputs:)` | Build one directory or file to one output. The common case. |

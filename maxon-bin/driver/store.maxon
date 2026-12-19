@@ -207,18 +207,16 @@ end 'CheckedRun'
 typealias CheckedEnd = Option with CheckedRun
 
 // StoredCheck is what the store keeps of its last check: the modules' paths, the project, with the sources each module's
-// freshness was made of, the places of the disk the check used to make them (project.DiskView.used), the library's among them,
-// each module's reach part, made with that project's resolutions, and what each module's tasks found.
+// freshness was made of, each module's reach part, made with that project's resolutions, and what each module's tasks found.
 type StoredCheck
 	var paths as ast.StringList
 	var project as frozen with ast.Project
 	var sources as ModuleSources
-	var used as frozen with project.DiskRecord
 	var reaches as Array with table.Digest
 	var kept as KeptChecks
 
-	static function make(consumes paths ast.StringList, consumes project frozen with ast.Project, consumes sources ModuleSources, consumes used frozen with project.DiskRecord, consumes reaches Array with table.Digest, consumes kept KeptChecks) returns StoredCheck
-		return StoredCheck{paths: paths, project: project, sources: sources, used: used, reaches: reaches, kept: kept}
+	static function make(consumes paths ast.StringList, consumes project frozen with ast.Project, consumes sources ModuleSources, consumes reaches Array with table.Digest, consumes kept KeptChecks) returns StoredCheck
+		return StoredCheck{paths: paths, project: project, sources: sources, reaches: reaches, kept: kept}
 	end 'make'
 
 	// fresh is whether module m is fresh for a check whose sources are now: its check ran whole and its reach part, made with
@@ -401,8 +399,7 @@ service StoreWork
 	export function conclude(consumes loaded LoadLap, consumes checked frozen with ast.Project, consumes kept KeptChecks) returns StoredCheck
 		var held = loaded
 		let reaches = reachesOf(checked, sources: held.sources)
-		let used = freeze(exchange(held.walk.view.used, value: project.DiskRecord.new()))
-		return StoredCheck.make(exchange(held.paths, value: ast.StringList.create(0)), project: checked, sources: exchange(held.sources, value: ModuleSources.create(0)), used: used, reaches: reaches, kept: kept)
+		return StoredCheck.make(exchange(held.paths, value: ast.StringList.create(0)), project: checked, sources: exchange(held.sources, value: ModuleSources.create(0)), reaches: reaches, kept: kept)
 	end 'conclude'
 
 	// prepareCheck is the compile of the modules of p that compiled holds, of a lap's load, prepared (prepareCompile).
@@ -427,6 +424,9 @@ type CheckStore implements lsp.Checker
 	var options as Options
 	var gates as project.WorkGates
 	var stored as Option with StoredCheck
+	// read are the places of the disk that the last check answered from (project.RestedPlaces.readBy), the library's among them, whether
+	// or not the store keeps what that check found.
+	var read as frozen with project.RestedPlaces
 
 	// make is the store of the project at root, which holds nothing yet, compiled with the root's settings as `check` of the root
 	// compiles it (Options.settledBy). It uses no build cache: a compile that can be stopped has none (compileOf). Its checks are `maxon lint`'s, with the lint tier, and a selection with tests checks as `lint --tests` does.
@@ -436,7 +436,7 @@ type CheckStore implements lsp.Checker
 		held.keepsRunning = true
 		held.checksTests = root.readsTests()
 		held.checkedTier = diag.CodeTier.lint
-		return CheckStore{root: root, options: held, gates: gates, stored: Option.none}
+		return CheckStore{root: root, options: held, gates: gates, stored: Option.none, read: freeze(project.RestedPlaces.new())}
 	end 'make'
 
 	// check checks the texts, unless stop is ended first, as the coordinator of a service of its own that does its file work:
@@ -473,8 +473,10 @@ type CheckStore implements lsp.Checker
 			var p = exchange(load.p, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone()))
 			let errs = exchange(load.errs, value: diag.ErrorList.create(0))
 			let absent = exchange(load.absent, value: lsp.AbsentPlaces.new())
+			let used = freeze(project.RestedPlaces.readBy(load.walk.view))
 			if p.moduleCount() == 0 'unloadable'
 				// A root that names no source, as `maxon check` of it does, stops at discovery's errors: there is no module to compile.
+				read = used
 				return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: freeze(p), errors: errs, rechecked: ast.SlotList.create(0), absent: absent)))
 			end 'unloadable'
 			var runOptions = options.clone()
@@ -507,6 +509,7 @@ type CheckStore implements lsp.Checker
 				let concluded = try work.conclude(load, checked: share(snapshotProject), kept: exchange(run.state.kept, value: KeptChecks.none())) otherwise panic("driver: the store's service ended before its check")
 				stored = Option.some(await concluded)
 			end 'keep'
+			read = used
 			return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: snapshotProject, errors: exchange(run.errors, value: diag.ErrorList.create(0)), rechecked: rechecked, absent: absent)))
 		end 'runs'
 		panic("driver: the store's checks ended without a snapshot")
@@ -531,14 +534,15 @@ type CheckStore implements lsp.Checker
 		panic("driver: a load ended without its lap")
 	end 'loaded'
 
-	// readFilesMoved is whether a place the store's check used of the disk has moved or gone since, which records answers for
-	// the event; a store that holds no check has read nothing a later one would not read again.
+	// readFilesMoved is whether a place that the store's last check answered from has moved or gone since, which records answers
+	// for the event; a store that answered no check has read nothing a later one would not read again.
 	function readFilesMoved(records lsp.DiskRecords.handle, event Count) returns bool
-		return match stored 'stored'
-			some(held) gives await (try records.moved(share(held.used), event: event) otherwise panic("driver: the record of the disk ended before its question"))
-			none gives false
-		end 'stored'
+		return await (try records.moved(share(read), event: event) otherwise panic("driver: the record of the disk ended before its question"))
 	end 'readFilesMoved'
+
+	function readPlaces() returns frozen with project.RestedPlaces
+		return share(read)
+	end 'readPlaces'
 end 'CheckStore'
 
 // compiledMarks are, by module of p, those a check from basis compiles: every one where it keeps no check, and otherwise those

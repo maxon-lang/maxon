@@ -232,18 +232,23 @@ type FileReading
 	end 'make'
 end 'FileReading'
 
-// Reading is what a view read of one place: a file kept (DiskView.keepFile) where none could be read is absent, which a view
-// keeps for the rest of it and never learns.
+// Reading is what a view read of one place: a file kept (DiskView.fileNow) where none could be read is occupied where a directory
+// is there and absent otherwise, which a view keeps for the rest of it and never learns, and a directory kept
+// (DiskView.listingNow) where none could be listed is unlisted.
 union Reading
 	directory(reading DirectoryReading)
 	file(reading FileReading)
 	absent
+	occupied
+	unlisted(names EntryNames)
 
 	function asDirectory() returns Option with DirectoryReading
 		return match self 'kind'
 			directory(reading) gives Option.some(reading.clone())
 			file or
-			absent gives Option.none
+			absent or
+			occupied or
+			unlisted gives Option.none
 		end 'kind'
 	end 'asDirectory'
 
@@ -251,17 +256,44 @@ union Reading
 		return match self 'kind'
 			file(reading) gives Option.some(reading.clone())
 			directory or
-			absent gives Option.none
+			absent or
+			occupied or
+			unlisted gives Option.none
 		end 'kind'
 	end 'asFile'
 
-	function isAbsent() returns bool
+	// holdsNoFile is whether the place was kept as a file and none could be read there.
+	function holdsNoFile() returns bool
 		return match self 'kind'
-			absent gives true
+			absent or
+			occupied gives true
 			directory or
-			file gives false
+			file or
+			unlisted gives false
 		end 'kind'
-	end 'isAbsent'
+	end 'holdsNoFile'
+
+	// listingOf is the names that the reading answers a listing of, or none where it is of a file.
+	function listingOf() returns Option with EntryNames
+		return match self 'kind'
+			directory(reading) gives Option.some(reading.names.clone())
+			unlisted(names) gives Option.some(names.clone())
+			file or
+			absent or
+			occupied gives Option.none
+		end 'kind'
+	end 'listingOf'
+
+	// listsName is whether the reading is of a listing that reads an entry called name.
+	function listsName(name String) returns bool
+		return match self 'kind'
+			directory(reading) gives reading.names.admits(name)
+			file or
+			absent or
+			occupied or
+			unlisted gives false
+		end 'kind'
+	end 'listsName'
 end 'Reading'
 
 typealias Readings = Array with Reading
@@ -270,6 +302,48 @@ typealias Readings = Array with Reading
 function fileMoved(was FileReading, now FileReading) returns bool
 	return not was.digest.equals(now.digest)
 end 'fileMoved'
+
+// readingMoved is whether a place moved between two readings of two records. A listing now of fewer names than were read then says
+// nothing of the others.
+function readingMoved(was Reading, now Reading) returns bool
+	return match was 'was'
+		file(before) gives match now 'now'
+			file(after) gives fileMoved(before, now: after)
+			absent or
+			occupied or
+			directory or
+			unlisted gives true
+		end 'now'
+		directory(before) gives match now 'now'
+			directory(after) gives after.names.covers(before.names) and directoryMoved(before, now: after)
+			absent or
+			file or
+			unlisted gives true
+			occupied gives false
+		end 'now'
+		absent gives match now 'now'
+			absent or
+			unlisted gives false
+			file or
+			occupied or
+			directory gives true
+		end 'now'
+		occupied gives match now 'now'
+			absent or
+			file gives true
+			occupied or
+			unlisted or
+			directory gives false
+		end 'now'
+		unlisted gives match now 'now'
+			directory gives true
+			absent or
+			file or
+			occupied or
+			unlisted gives false
+		end 'now'
+	end 'was'
+end 'readingMoved'
 
 // directoryMoved is whether a directory moved between two readings, now covering the names was read: an entry of those names was
 // added, removed or renamed, or changed its kind, or one of its links names another place or kind, which a retargeted link may
@@ -378,7 +452,9 @@ export type DiskRecord
 			match reading 'kind'
 				directory(found) then listed.push(RecordedListing.of(identity, names: found.names, entries: admitted(found.entries, names: found.names)))
 				file or
-				absent then continue 'readings'
+				absent or
+				occupied or
+				unlisted then continue 'readings'
 			end 'kind'
 		end 'readings'
 		return listed
@@ -406,42 +482,32 @@ export type DiskRecord
 				none gives false
 			end 'held'
 			file or
-			absent gives false
+			absent or
+			occupied or
+			unlisted gives false
 		end 'than'
 	end 'holdsWider'
 
-	// holds is whether the record holds a reading of the place identity names.
-	export function holds(identity String) returns bool
-		return index.has(identity)
-	end 'holds'
-
-	// keepFrom keeps in this record the reading of identity that other holds.
-	export function keepFrom(mutates self, identity String, other DiskRecord)
-		match consumes other.readingOf(identity) 'reading'
-			some(reading) then self.put(identity, reading: reading)
-			none then panic("project: a record keeps a reading of {identity} that the other does not hold")
-		end 'reading'
-	end 'keepFrom'
-
-	// fileSettledBefore is whether the record's reading of identity, a kept file, shows the file present and neither modified nor
-	// created at or after cutoff.
-	export function fileSettledBefore(identity String, cutoff Timestamp) returns bool
-		return match consumes readingOf(identity) 'reading'
-			some(found) gives match found 'kind'
-				file(reading) gives reading.stamp.settledBefore(cutoff)
-				absent gives false
-				directory panic("project: a kept file of {identity} is read as a directory")
-			end 'kind'
-			none panic("project: the record holds no reading of {identity}")
-		end 'reading'
-	end 'fileSettledBefore'
-
-	// absentAt is whether the record's reading of identity is absent.
-	function absentAt(identity String) returns bool
+	// holdsNoFileAt is whether the record's reading of identity is of a file kept where none could be read.
+	function holdsNoFileAt(identity String) returns bool
 		var slot as Count
 		if not index.find(identity, slot: slot) then return false
-		return (try readings.get(index.valueAt(slot)) otherwise panic("project: an indexed reading past the record")).isAbsent()
-	end 'absentAt'
+		return (try readings.get(index.valueAt(slot)) otherwise panic("project: an indexed reading past the record")).holdsNoFile()
+	end 'holdsNoFileAt'
+
+	// unlistedAt is whether the record holds that a listing of names of the directory identity could not be read.
+	function unlistedAt(identity String, names EntryNames) returns bool
+		return match consumes readingOf(identity) 'reading'
+			some(found) gives match found 'kind'
+				unlisted(refused) gives refused.covers(names)
+				directory or
+				file or
+				absent or
+				occupied gives false
+			end 'kind'
+			none gives false
+		end 'reading'
+	end 'unlistedAt'
 
 	function readingOf(identity String) returns Option with Reading
 		var slot as Count
@@ -518,6 +584,18 @@ union ViewSource
 	over(record frozen with DiskRecord, cutoff Timestamp, gates WorkGates)
 end 'ViewSource'
 
+// AskedPlace is a path that a view was asked to list or to read, as its caller spelled it, and the identity it led to.
+type AskedPlace
+	var path as String
+	var identity as String
+
+	static function make(consumes path String, consumes identity String) returns AskedPlace
+		return AskedPlace{path: path, identity: identity}
+	end 'make'
+end 'AskedPlace'
+
+typealias AskedPlaces = Array with AskedPlace
+
 // DiskView is one view of the record: a frozen record, and what this view has read. Every read of the project layer goes
 // through one (Walk). Its readings stand for the rest of it (used); those that are settled are its learning, which the owner
 // merges into the record it holds (DiskRecord.merged).
@@ -525,6 +603,8 @@ export type DiskView
 	var source as ViewSource
 	var stamps as StampReads
 	export var used as DiskRecord
+	// asked are the places it was asked for, in that order: used holds one reading of a place that several paths may lead to.
+	var asked as AskedPlaces
 	var learned as DiskRecord
 	export var reads as DiskReads
 
@@ -551,7 +631,7 @@ export type DiskView
 	end 'gatedAt'
 
 	static function of(consumes source ViewSource) returns DiskView
-		return DiskView{source: source, stamps: StampReads.new(), used: DiskRecord.new(), learned: DiskRecord.new(), reads: DiskReads.none()}
+		return DiskView{source: source, stamps: StampReads.new(), used: DiskRecord.new(), asked: AskedPlaces.create(0), learned: DiskRecord.new(), reads: DiskReads.none()}
 	end 'of'
 
 	// records is whether the view reads against a record, so that its readings are keyed by identity.
@@ -591,12 +671,27 @@ export type DiskView
 	// otherwise read and noted.
 	export function entries(mutates self, dir String, identity Option with String, names EntryNames) returns EntriesListed
 		return match identity 'keyed'
-			some(key) gives self.keyedEntries(dir, key: key, names: names)
+			some(key) gives self.keyedEntries(dir, key: self.askedFor(dir, key: key), names: names)
 			none gives self.listed(dir, names: names)
 		end 'keyed'
 	end 'entries'
 
+	// askedFor keeps that the view was asked for the place of key by path, and is key.
+	function askedFor(mutates self, path String, key String) returns String
+		self.asked.push(AskedPlace.make(path.clone(), identity: key.clone()))
+		return key.clone()
+	end 'askedFor'
+
 	function keyedEntries(mutates self, dir String, key String, names EntryNames) returns EntriesListed
+		let found = self.readEntries(dir, key: key, names: names)
+		match found 'found'
+			listed then break
+			unlistable then self.used.put(key, reading: Reading.unlisted(names.clone()))
+		end 'found'
+		return found
+	end 'keyedEntries'
+
+	function readEntries(mutates self, dir String, key String, names EntryNames) returns EntriesListed
 		match consumes covering(self.used.directoryOf(key), names: names) 'used'
 			some(reading) then return EntriesListed.listed(admitted(reading.entries, names: names))
 			none then break
@@ -621,7 +716,7 @@ export type DiskView
 		let kept = admitted(entries, names: names)
 		self.note(key, stamp: stamp, reading: Reading.directory(DirectoryReading.make(stamp.clone(), names: read, entries: entries)))
 		return EntriesListed.listed(kept)
-	end 'keyedEntries'
+	end 'readEntries'
 
 	// directoryNow is the entries of dir now: the recorded ones with their links followed again, or a listing of names.
 	function directoryNow(mutates self, dir String, consumes recorded Option with DirectoryReading, names EntryNames) returns EntriesListed
@@ -634,7 +729,7 @@ export type DiskView
 	// text is the text of the file at path, read now, its stamp read first; where the view records, the reading is noted.
 	export function text(mutates self, path String, identity Option with String) returns Option with String
 		return match identity 'keyed'
-			some(key) gives self.keyedText(path, key: key)
+			some(key) gives self.keyedText(path, key: self.askedFor(path, key: key))
 			none gives self.content(path)
 		end 'keyed'
 	end 'text'
@@ -642,10 +737,11 @@ export type DiskView
 	function keyedText(mutates self, path String, key String) returns Option with String
 		let stamp = self.stampOf(key)
 		let content = self.content(path)
-		match consumes stamp 'stamp'
-			stamped(found) then self.noteFile(key, stamp: found, content: content)
-			unstamped then break
-		end 'stamp'
+		match content 'content'
+			some(read) then self.noteFile(key, stamp: stamp, text: read)
+			// What a caller makes of a file it could not read stands on that, whatever a later read in this view would find.
+			none then _ = self.noFileAt(key)
+		end 'content'
 		return content
 	end 'keyedText'
 
@@ -653,13 +749,13 @@ export type DiskView
 	// where the view records and the stamp read now agrees with it, read and noted otherwise.
 	export function digest(mutates self, path String, identity Option with String) returns Option with table.Digest
 		return match identity 'keyed'
-			some(key) gives self.keyedDigest(path, key: key)
+			some(key) gives self.keyedDigest(path, key: self.askedFor(path, key: key))
 			none gives digestOfContent(self.content(path))
 		end 'keyed'
 	end 'digest'
 
 	function keyedDigest(mutates self, path String, key String) returns Option with table.Digest
-		if self.used.absentAt(key) then return Option.none
+		if self.used.holdsNoFileAt(key) then return Option.none
 		match consumes self.used.fileOf(key) 'used'
 			some(reading) then return Option.some(reading.digest.clone())
 			none then break
@@ -673,51 +769,67 @@ export type DiskView
 			some(reading) then return self.reused(key, reading: reading)
 			none then break
 		end 'recorded'
-		let content = self.content(path)
-		self.noteFile(key, stamp: stamp, content: content)
-		return digestOfContent(content)
+		return digestOfContent(self.keyedText(path, key: key))
 	end 'keyedDigest'
 
-	// keepFile keeps in kept, once, the reading now of the file at path, which key names: its stamp and the digest of its bytes,
-	// or absent where none can be read.
-	export function keepFile(mutates self, path String, key String, mutates kept DiskRecord)
-		if kept.holds(key) then return
+	// fileNow is the reading now of the file at path, which key names: its stamp and the digest of its bytes, or, where none can be
+	// read, what is there instead.
+	function fileNow(mutates self, path String, key String) returns Reading
 		_ = self.keyedDigest(path, key: key)
-		match consumes self.used.fileOf(key) 'read'
-			some(reading) then kept.put(key, reading: Reading.file(reading))
-			none then self.keepAbsent(key, kept: kept)
+		return match consumes self.used.fileOf(key) 'read'
+			some(reading) gives Reading.file(reading)
+			none gives self.noFileAt(key)
 		end 'read'
-	end 'keepFile'
+	end 'fileNow'
 
-	function keepAbsent(mutates self, key String, mutates kept DiskRecord)
-		self.used.put(key, reading: Reading.absent)
-		kept.put(key, reading: Reading.absent)
-	end 'keepAbsent'
+	// noFileAt is the reading of a file that cannot be read, which stands for the rest of the view.
+	function noFileAt(mutates self, key String) returns Reading
+		let reading = Reading.occupied if self.directoryAt(key) else Reading.absent
+		self.used.put(key, reading: reading.clone())
+		return reading
+	end 'noFileAt'
 
-	// keepAgain keeps in kept the reading now of each place that was holds, a kept file, at its identity.
-	export function keepAgain(mutates self, was DiskRecord, mutates kept DiskRecord)
-		for identity in was.identities 'places'
-			self.keepFile(identity, key: identity, kept: kept)
-		end 'places'
-	end 'keepAgain'
+	function directoryAt(mutates self, key String) returns bool
+		return match self.stampOf(key) 'stamp'
+			stamped(found) gives found.isDirectory
+			unstamped gives false
+		end 'stamp'
+	end 'directoryAt'
 
-	// movedSince is whether a place that kept holds has moved since (fileMoved, directoryMoved), each read at its identity
-	// through this view; a file that cannot be read now has moved, unless it was kept absent, and then it moved where it can.
-	export function movedSince(mutates self, kept DiskRecord) returns bool
-		for (at, identity) in kept.identities.enumerated() 'places'
-			let was = (try kept.readings.get(at as Count) otherwise panic("project: a recorded identity has no reading")).clone()
-			if self.placeMoved(identity, was: was) then return true
-		end 'places'
-		return false
-	end 'movedSince'
+	// listingNow is the listing now of names in the directory at path, which key names, or that it cannot be listed, as where a
+	// listing of them that this view asked for before could not be read.
+	function listingNow(mutates self, path String, key String, names EntryNames) returns Reading
+		if self.used.unlistedAt(key, names: names) then return Reading.unlisted(names.clone())
+		var entries as Entries
+		match consumes self.keyedEntries(path, key: key, names: names) 'now'
+			listed(found) then entries = found
+			unlistable then return Reading.unlisted(names.clone())
+		end 'now'
+		return match consumes self.used.directoryOf(key) 'used'
+			some(reading) gives Reading.directory(DirectoryReading.make(reading.stamp.clone(), names: names.clone(), entries: entries))
+			none gives Reading.unlisted(names.clone())
+		end 'used'
+	end 'listingNow'
 
+	// placeMoved is whether the place identity names, read as was, has moved since (fileMoved, directoryMoved), read at its identity
+	// through this view; a file that cannot be read now has moved, unless none could be when it was kept, and then it moved where one
+	// can or a directory came or went there; a directory that cannot be listed has moved unless it was kept so.
 	function placeMoved(mutates self, identity String, consumes was Reading) returns bool
 		return match consumes was 'was'
 			file(reading) gives self.fileMovedNow(identity, was: reading)
 			directory(reading) gives self.directoryMovedNow(identity, was: reading)
-			absent gives self.keyedDigest(identity, key: identity).isSome()
+			absent gives self.keyedDigest(identity, key: identity).isSome() or self.directoryAt(identity)
+			occupied gives not self.directoryAt(identity)
+			unlisted(names) gives self.listsNow(identity, names: names)
 		end 'was'
 	end 'placeMoved'
+
+	function listsNow(mutates self, identity String, names EntryNames) returns bool
+		return match consumes self.keyedEntries(identity, key: identity, names: names) 'now'
+			listed gives true
+			unlistable gives false
+		end 'now'
+	end 'listsNow'
 
 	function fileMovedNow(mutates self, identity String, was FileReading) returns bool
 		if not self.keyedDigest(identity, key: identity).isSome() then return true
@@ -817,12 +929,11 @@ export type DiskView
 		return Option.some(digest)
 	end 'reused'
 
-	function noteFile(mutates self, identity String, consumes stamp DiskStamp, content Option with String)
-		if stamp.isDirectory then return
-		match content 'content'
-			some(read) then self.note(identity, stamp: stamp, reading: Reading.file(FileReading.make(stamp.clone(), digest: contentDigest(read))))
-			none then break
-		end 'content'
+	function noteFile(mutates self, identity String, consumes stamp StampRead, text String)
+		match consumes stamp 'stamp'
+			stamped(found) then self.note(identity, stamp: found, reading: Reading.file(FileReading.make(found.clone(), digest: contentDigest(text))))
+			unstamped then return
+		end 'stamp'
 	end 'noteFile'
 
 	// note keeps the reading for the rest of the view, and learns it where it is settled.

@@ -25,7 +25,7 @@ type LspCompiler implements lsp.Compiler
 	end 'resolver'
 
 	// recordReading finds the record and reads what it says in a service of its own, and reads the record itself through
-	// records, which keeps its reading first (lsp.DiskRecords.keptText).
+	// records, which keeps its reading first (lsp.DiskRecords.keptRecord).
 	function recordReading(projectDir String, records lsp.DiskRecords.handle, event Count) returns lsp.RecordReading
 		let reader = spawn RecordReader.create()
 		let reading = readingThrough(reader.handle, projectDir: projectDir, records: records, event: event)
@@ -36,15 +36,18 @@ type LspCompiler implements lsp.Compiler
 end 'LspCompiler'
 
 function readingThrough(reader RecordReader.handle, projectDir String, records lsp.DiskRecords.handle, event Count) returns lsp.RecordReading
-	var record as String
+	var record = Option.none as Option with String
 	match consumes await (try reader.placeOf(projectDir.clone()) otherwise panic("LspCompiler.recordReading: the record's reader ended before its question")) 'place'
-		at(path) then record = path
+		at(path) then record = Option.some(path)
 		none or
 		unkept or
-		unidentified then return lsp.RecordReading.unkept()
+		unidentified then break
 	end 'place'
-	let read = await (try records.keptText(record.clone(), event: event) otherwise panic("LspCompiler.recordReading: the record of the disk ended before its question"))
-	let findings = await (try reader.findingsIn(record, content: read.text.clone()) otherwise panic("LspCompiler.recordReading: the record's reader ended before its question"))
+	let read = await (try records.keptRecord(record.clone(), projectDir: projectDir.clone(), event: event) otherwise panic("LspCompiler.recordReading: the record of the disk ended before its question"))
+	let findings = match record 'record'
+		some(path) gives await (try reader.findingsIn(path.clone(), content: read.text.clone()) otherwise panic("LspCompiler.recordReading: the record's reader ended before its question"))
+		none gives lsp.RecordFindings.notices(StringArray.create(0))
+	end 'record'
 	return lsp.RecordReading.make(findings, kept: share(read.kept))
 end 'readingThrough'
 
@@ -87,7 +90,7 @@ type LspGenerator implements lsp.Generator
 
 	// generate tests stop before each message, and is stopped where stop was asked for while the gate held the compile.
 	function generate(path String, text String, settings projectfile.Settings, serial Count, stop projectfile.StopRequest.handle) returns lsp.IrAnswer
-		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone()))
+		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone(), start: Option.none))
 		let entry = try temporaryEntry(lspIrPrefix, tail: "{serial}{executableExtension(hostTarget())}", command: commandline.lspCommandName) otherwise (refusal) 'unnamed'
 			return lsp.IrAnswer.refused([refusal.diagnostic()])
 		end 'unnamed'
@@ -123,9 +126,9 @@ type LspResolver implements lsp.Resolver
 
 	// resolve gives the described root as an absolute path with no `.` or `..` part, as the session holds a document's path: a
 	// check of the root reads a document's buffer only at the path the document has.
-	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle) returns lsp.ResolveEnd
+	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle, start lsp.RunStart) returns lsp.ResolveEnd
 		let step = projectfile.sourcesStep(projectFile, target: target, dir: project.parentDir(projectFile))
-		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone()))
+		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone(), start: Option.some(start.clone())))
 		return match consumes describedThroughSteps(step, options: options, streams: projectfile.ProgramStreams.captured(stop.clone()), hold: hold) 'end'
 			resolved(described, settings) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), settings: settings, basis: projectfile.basisOf(described)))
 			rooted(directory, basis) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(directory), settings: projectfile.Settings.undescribed(), basis: basis))

@@ -61,7 +61,7 @@ end 'probeRun'
 // expectReport holds the sanitized run of name to the sanitizer's exit and a report that starts with start; sections names the
 // sections the report must hold.
 function expectReport(out ProgramOutput, name String, start String, sections StringArray)
-	if programExitCode(out) != backend.sanitizerExitCode then panic("sanitize heap: {name} ends with exit {programExitCode(out)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != backend.sanitizerExitCode then panic("sanitize heap: {name} ends with exit {target.exitCodeOf(out.status)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
 	if not out.stderr.startsWith(start) then panic("sanitize heap: {name} reports `{out.stderr}`, not one that starts `{start}`")
 	for section in sections 'sections'
 		if not out.stderr.contains(section) then panic("sanitize heap: the report of {name} has no `{section}`: {out.stderr}")
@@ -70,7 +70,7 @@ end 'expectReport'
 
 // expectClean holds the run of name to exit 0, no report and its standard output printed.
 function expectClean(out ProgramOutput, name String, printed String)
-	if programExitCode(out) != 0 or not out.stderr.isEmpty() then panic("sanitize heap: {name} ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != 0 or not out.stderr.isEmpty() then panic("sanitize heap: {name} ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 	table.assertEqStr(out.stdout, expected: printed, label: "what {name} prints")
 end 'expectClean'
 
@@ -148,7 +148,7 @@ end 'hexDigit'
 test 'HeapStats figures of a run that frees 1000 boxes are the same plain and sanitized'
 	let plain = probeRun("heap-stats", source: heapStatsSource, sanitizes: false, options: "")
 	let sanitized = probeRun("heap-stats", source: heapStatsSource, sanitizes: true, options: "")
-	if programExitCode(plain) != 0 or programExitCode(sanitized) != 0 then panic("sanitize heap: the HeapStats probe ends with exit {programExitCode(plain)} and {programExitCode(sanitized)}: {plain.stderr}{sanitized.stderr}")
+	if target.exitCodeOf(plain.status) != 0 or target.exitCodeOf(sanitized.status) != 0 then panic("sanitize heap: the HeapStats probe ends with exit {target.exitCodeOf(plain.status)} and {target.exitCodeOf(sanitized.status)}: {plain.stderr}{sanitized.stderr}")
 	table.assertEqStr(sanitized.stdout, expected: plain.stdout.clone(), label: "HeapStats of the sanitized run")
 end 'HeapStats figures of a run that frees 1000 boxes are the same plain and sanitized'
 
@@ -181,7 +181,7 @@ end 'a plain build carries no call of the heap layer, and one given --sanitize c
 
 test 'a value of MAXON_SANITIZE the program cannot take ends it before main with exit 1 and the refusal'
 	let out = probeRun("refused", source: refusedSource, sanitizes: true, options: refusedQuarantine)
-	if programExitCode(out) != 1 or out.stdout.contains(ranText) then panic("sanitize heap: a refused MAXON_SANITIZE ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != 1 or out.stdout.contains(ranText) then panic("sanitize heap: a refused MAXON_SANITIZE ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 	table.assertEqStr(out.stderr, expected: "{ir.sanitizeVariable}={refusedQuarantine}{refusalTail}", label: "the refusal of MAXON_SANITIZE")
 	expectClean(probeRun("accepted", source: refusedSource, sanitizes: true, options: "frees=0,quarantine=4096,"), name: "accepted options", printed: ranText)
 end 'a value of MAXON_SANITIZE the program cannot take ends it before main with exit 1 and the refusal'
@@ -203,7 +203,7 @@ let uncountedShareSource = "function main() returns ExitCode\n\tlet box = alloc(
 
 test 'a count door given a box whose record names a kind with no count is a fatal error naming the kind'
 	let out = probeRun("uncounted-share", source: uncountedShareSource, sanitizes: true, options: "")
-	if programExitCode(out) != backend.fatalExitCode or not out.stderr.contains("a count door is given a box of a kind that holds no count of owners: record\n") then panic("sanitize heap: a share of an uncounted kind ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != backend.fatalExitCode or not out.stderr.contains("a count door is given a box of a kind that holds no count of owners: record\n") then panic("sanitize heap: a share of an uncounted kind ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 end 'a count door given a box whose record names a kind with no count is a fatal error naming the kind'
 
 // runtimeBoxesSource is code of the runtime's tier that makes a closure and shares it through its copy routine, and copies a
@@ -214,7 +214,7 @@ let freeLogOption = "frees=1"
 
 test 'every box the backend allocates in a sanitized build is recorded with its kind and type, in the runtime tier and in a copy routine'
 	let out = probeRun("runtime-boxes", source: runtimeBoxesSource, sanitizes: true, options: freeLogOption)
-	if programExitCode(out) != 0 then panic("sanitize heap: the runtime tier's boxes end with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != 0 then panic("sanitize heap: the runtime tier's boxes end with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 	table.assertEqStr(out.stdout, expected: "1", label: "what the runtime tier's boxes print")
 	var cells = 0 as Count
 	for line in out.stderr.lines() 'logged'
@@ -234,7 +234,7 @@ let leastSpreadBuckets = 990 as Count
 
 test 'the depot spreads stacks that differ in one frame over its buckets'
 	let out = probeRun("spread-stacks", source: spreadStacksSource, sanitizes: false, options: "")
-	if programExitCode(out) != 0 then panic("sanitize heap: the spread of stacks ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != 0 then panic("sanitize heap: the spread of stacks ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 	let parsed = parseCount(out.stdout)
 	if not parsed.isSome() then panic("sanitize heap: the spread of stacks prints {out.stdout}")
 	let buckets = parsed.unwrap()
@@ -257,6 +257,6 @@ test 'the boxes the runtime makes for CommandLine.args are logged by their kinds
 	arguments.push(argsShortArgument)
 	let out = ranProgram(stagedExecutable(made.path, name: "args", target: hostTarget()), environment: environment, arguments: arguments, what: "sanitize heap: args")
 	made.ended()
-	if programExitCode(out) != 0 then panic("sanitize heap: the args program ends with exit {programExitCode(out)}: {out.stdout}{out.stderr}")
+	if target.exitCodeOf(out.status) != 0 then panic("sanitize heap: the args program ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 	table.assertEqStr(out.stderr, expected: "sanitizer free: string\nsanitizer free: String {Strconv.quote(out.stdout)}\nsanitizer free: array buffer\nsanitizer free: array\n", label: "the free log of the args program")
 end 'the boxes the runtime makes for CommandLine.args are logged by their kinds: the room of a short argument, the String of a long one, the array'

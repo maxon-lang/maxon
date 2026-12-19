@@ -359,3 +359,19 @@ test 'a program that runs at the target is moved aside at once and the delivery 
 	expectText(delivery.executable, expected: "new")
 	_ = Directory.removeTree(dir, waitForBusy: Directory.afterRunWait)
 end 'a program that runs at the target is moved aside at once and the delivery places the new one without a pause'
+
+test 'a delivery to an output that no build locks leaves no staging directory, and one to an output that a build locks leaves the lock'
+	let dir = deliveryScratch("unlocked")
+	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
+	let staging = delivery.staging()
+	delivered(delivery, contents: DeliveredBytes.make("one".toByteArray(), sidecar: Option.none, symbolMap: Option.none))
+	let unlockedLeft = File.exists(staging.clone())
+	let lock = outputLockOf(FilePath.init(delivery.executable))
+	table.madeDirectory(staging)
+	plant(lock.path, text: "")
+	delivered(delivery, contents: DeliveredBytes.make("two".toByteArray(), sidecar: Option.none, symbolMap: Option.none))
+	let lockLeft = File.exists(lock)
+	_ = Directory.removeTree(dir)
+	if unlockedLeft then panic("the delivery to an output that no build locks left the staging directory {staging.path}")
+	if not lockLeft then panic("the delivery removed the lock of a build of its output")
+end 'a delivery to an output that no build locks leaves no staging directory, and one to an output that a build locks leaves the lock'

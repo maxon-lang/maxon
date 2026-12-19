@@ -111,17 +111,18 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 		match consumes session.nextEvent() 'event'
 			client(read) then ending = readArrived(session, read: read, methods: methods, input: input)
 			checkEnded(ident, ending) then session.checkFinished(ident, ending: ending)
-			resolved(ident, projectFile, ending) then session.runEnded(ident, projectFile: projectFile, ending: ending)
+			resolved(ident, ending) then session.runEnded(ident, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
 		end 'event'
 		if ending.isSome() then return ending.unwrap()
 		if session.exited then break 'events'
 		// A run whose project file's check settled begins before the parked requests are answered again, so that a request on a
-		// document under it waits for that run; checks start last, of every project the two left due, and none of a project that
-		// nothing holds any more.
-		session.advanceRuns()
+		// document under it waits for that run, and one that such a request prompts begins after, as no later event need come; checks
+		// start last, of every project these left due, and none of a project that nothing holds any more.
+		session.advanceWork()
 		session.dropUnheldProjects()
 		reanswerParked(session, methods: methods)
+		session.advanceWork()
 		session.startDue()
 	end 'events'
 	return exitCodeOf(session.shutdownRequested)
@@ -300,6 +301,14 @@ type ProjectEntry
 		end 'held'
 	end 'readFilesMoved'
 
+	// readPlaces are the places that the last check read from disk (Checker.readPlaces).
+	function readPlaces() returns frozen with project.RestedPlaces
+		return match checker 'held'
+			some(held) gives held.readPlaces()
+			none panic("ProjectEntry.readPlaces: a running check holds the checker")
+		end 'held'
+	end 'readPlaces'
+
 	// begin takes the checker for a check of the files, the project's texts as they are now.
 	function begin(mutates self, consumes files project.SourceFiles, records DiskRecords.handle) returns PendingCheck
 		version = table.successor(version)
@@ -357,27 +366,29 @@ end 'TargetOutcome'
 export typealias TargetOutcomes = Array with TargetOutcome
 
 // PendingRun is a run of a project file's targets, begun: the targets in the roster's order, the resolver that runs them, the
-// baseline it settles against, the request that stops it, and the session's record of the disk, which reads its end.
+// baseline it settles against, what its start reads again, the request that stops it, and the session's record of the disk, which
+// reads its end.
 type PendingRun
 	var ident as ProjectIdent
 	var path as String
 	var targets as projectfile.DeclaredTargets
 	var resolver as Resolver
 	var baseline as RunBaseline
+	var start as RunStart
 	var stop as projectfile.StopRequest.owner
 	var records as DiskRecords.handle
 
-	static function make(ident ProjectIdent, consumes path String, consumes targets projectfile.DeclaredTargets, consumes resolver Resolver, consumes baseline RunBaseline, consumes stop projectfile.StopRequest.owner, records DiskRecords.handle) returns PendingRun
-		return PendingRun{ident: ident, path: path, targets: targets, resolver: resolver, baseline: baseline, stop: stop, records: records.clone()}
+	static function make(ident ProjectIdent, consumes path String, consumes targets projectfile.DeclaredTargets, consumes resolver Resolver, consumes baseline RunBaseline, consumes start RunStart, consumes stop projectfile.StopRequest.owner, records DiskRecords.handle) returns PendingRun
+		return PendingRun{ident: ident, path: path, targets: targets, resolver: resolver, baseline: baseline, start: start, stop: stop, records: records.clone()}
 	end 'make'
 end 'PendingRun'
 
-// RecordWatch is the reading of its project's record that the last findings of a project file were read from.
+// RecordWatch are the places that the last findings of a project file from its project's record rested on.
 type RecordWatch
 	var projectFile as String
-	var kept as frozen with project.DiskRecord
+	var kept as frozen with project.RestedPlaces
 
-	static function make(consumes projectFile String, consumes kept frozen with project.DiskRecord) returns RecordWatch
+	static function make(consumes projectFile String, consumes kept frozen with project.RestedPlaces) returns RecordWatch
 		return RecordWatch{projectFile: projectFile, kept: kept}
 	end 'make'
 end 'RecordWatch'
@@ -391,10 +402,11 @@ union CheckEnd
 	stopped(checker Checker)
 end 'CheckEnd'
 
-// ProjectRunEnd is how a run of a project file ended: with the settlement of what its targets gave and the readings of what that rested
-// on, and whether one of them moved during the run, or stopped.
+// ProjectRunEnd is how a run of a project file ended: with the settlement of what its targets gave, what that rested on,
+// whether a place of it moved during the run, and the project files, by path, a place of which had moved before the run started a
+// program, or stopped.
 export union ProjectRunEnd
-	ran(settlement Settlement, moved bool)
+	ran(settlement Settlement, rested Rested, moved bool, movedOutside ast.StringList)
 	stopped
 end 'ProjectRunEnd'
 
@@ -403,7 +415,7 @@ end 'ProjectRunEnd'
 union SessionEvent
 	client(read jsonrpc.ClientRead)
 	checkEnded(ident ProjectIdent, ending CheckEnd)
-	resolved(ident ProjectIdent, projectFile String, ending ProjectRunEnd)
+	resolved(ident ProjectIdent, ending ProjectRunEnd)
 	generated(id jsonrpc.RequestId, answer IrAnswer)
 end 'SessionEvent'
 
@@ -457,7 +469,7 @@ function resolvedEvent(consumes pending PendingRun) returns SessionEvent
 	var outcomes = TargetOutcomes.create(0)
 	for target in held.targets 'targets'
 		if projectfile.isRequested(held.stop.handle) then break 'targets'
-		match consumes held.resolver.resolve(held.path, target: target.name, stop: held.stop.handle) 'resolution'
+		match consumes held.resolver.resolve(held.path, target: target.name, stop: held.stop.handle, start: held.start) 'resolution'
 			resolved(resolution) then outcomes.push(TargetOutcome.make(target.offset, resolution: resolution))
 			stopped then break 'targets'
 		end 'resolution'
@@ -465,33 +477,37 @@ function resolvedEvent(consumes pending PendingRun) returns SessionEvent
 	let stopped = projectfile.isRequested(held.stop.handle)
 	held.stop.handle.shutdown()
 	held.stop.wait()
-	if stopped then return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: ProjectRunEnd.stopped)
-	let asked = try held.records.ended(held.path.clone(), outcomes: outcomes, baseline: held.baseline.clone()) otherwise panic("resolvedEvent: the record of the disk ended before the run")
-	return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: await asked)
+	if stopped 'stopped'
+		_ = await (try held.records.takeStarted(held.ident as Count) otherwise panic("resolvedEvent: the record of the disk ended before the run"))
+		return SessionEvent.resolved(held.ident, ending: ProjectRunEnd.stopped)
+	end 'stopped'
+	// A run that started no program, as where its runner was refused, ends with none alive still.
+	held.start.programStarts()
+	let asked = try held.records.ended(outcomes, baseline: held.baseline.clone(), ident: held.ident as Count) otherwise panic("resolvedEvent: the record of the disk ended before the run")
+	return SessionEvent.resolved(held.ident, ending: await asked)
 end 'resolvedEvent'
 
-// ranEnd is the end of a run of the project file at path that was not stopped, read through walk as soon as it ended: what each
-// outcome rested on, a file the baseline read keeping the reading taken before the run read it.
-function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline, mutates walk project.Walk) returns ProjectRunEnd
-	var paths = ast.StringList.create(0)
-	paths.push(path.clone())
+// ranEnd is the end of a run of a project file that was not stopped, read through walk as soon as it ended: what each outcome
+// rested on, and what moved before it started a program, or before its end where it started none.
+function ranEnd(outcomes TargetOutcomes, baseline RunBaseline, consumes movedOutside ast.StringList, mutates walk project.Walk) returns ProjectRunEnd
+	var bases = Bases.create(0)
 	for outcome in outcomes 'outcomes'
-		let basis = match outcome.resolution 'basis'
-			described(_, _, rested) gives rested.clone()
-			refused(_, rested) gives rested.clone()
+		match outcome.resolution 'basis'
+			described(_, _, rested) then bases.push(rested.clone())
+			refused(_, rested) then bases.push(rested.clone())
 		end 'basis'
-		paths.append(basis.projectFiles)
-		paths.append(basis.inputs)
 	end 'outcomes'
 	var moved as bool
-	let kept = baseline.restedOn(paths, walk: walk, moved: moved)
 	var roots = projectfile.DescribedRoots.new()
 	var refusals = PlacedRefusals.create(0)
 	for outcome in outcomes 'settled'
 		addOutcome(outcome, roots: roots, refusals: refusals, places: walk.places)
 	end 'settled'
-	return ProjectRunEnd.ran(Settlement.make(roots, refusals: refusals, kept: freeze(kept)), moved: moved)
+	let rested = baseline.restedOn(bases, refused: not refusals.isEmpty(), walk: walk, moved: moved)
+	return ProjectRunEnd.ran(Settlement.make(roots, refusals: refusals), rested: rested, moved: moved, movedOutside: movedOutside)
 end 'ranEnd'
+
+typealias HeldPrompt = Option with RunPrompt
 
 typealias SessionEvents = Array with Promise with SessionEvent
 
@@ -537,6 +553,9 @@ type Session
 	var records as DiskRecords.handle
 	// eventNumber is the number of the event the session takes, by which the record reads each stamp once in an event.
 	var eventNumber as Count
+	// keptPrompt is the prompt that came while a run of a project file was in progress, the one of several that asks the most,
+	// taken in once none is (advanceWork): until then a move may be a program's that no end has asked about.
+	var keptPrompt as HeldPrompt
 	// climbs are the placed climbs of the open documents that the event read (placedClimbAt); a change of the folders, which cap
 	// them, empties them.
 	var climbs as Climbs
@@ -547,7 +566,7 @@ type Session
 	var speculations as Speculations
 
 	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0)}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0)}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -652,16 +671,17 @@ type Session
 			return
 		end 'held'
 		projectFiles.push(ProjectFileEntry.unrun(path))
-		self.startRun(projectFiles.count() - 1)
+		self.startRun(projectFiles.count() - 1, cause: RunCause.prompt)
 	end 'ensureRun'
 
-	// startRun runs the project file at `at` again: its roster read anew, and, once the store's check of the project file is
+	// startRun runs the project file at `at` again, for cause: its roster read anew, and, once the store's check of the project file is
 	// settled (advanceRuns), each of its targets run beside the session. A project file whose targets cannot be read settles at
 	// once on that refusal; one that declares none settles on nothing.
-	function startRun(mutates self, at Count)
+	function startRun(mutates self, at Count, cause RunCause)
 		if at >= projectFiles.count() then panic("Session.startRun: no project file is at the place")
 		// Two runs of one project file would compile its runner to one path, which the first one's program holds.
 		if projectFiles.get(at).run.isSome() then panic("Session.startRun: a project file runs once at a time")
+		projectFiles.get(at).begins(cause)
 		let path = projectFiles.get(at).path.clone()
 		let roster = self.rosterOf(path, held: Option.none)
 		if at >= projectFiles.count() then panic("Session.startRun: a roster's read dropped a project file")
@@ -669,7 +689,7 @@ type Session
 		// (awaitsRun).
 		projectFiles.get(at).roster = roster.clone()
 		match consumes roster 'roster'
-			refused(refusal) then self.settleRefused(at, refusal: Option.some(refusal))
+			refused(refusal) then self.settleUnread(at, refusal: refusal)
 			noProjectFile panic("Session.startRun: rosterOf refuses a project file it cannot read")
 			declared(_, targets) then self.awaitProjectFileCheck(at, declaresTargets: not targets.isEmpty())
 		end 'roster'
@@ -680,7 +700,7 @@ type Session
 	function awaitProjectFileCheck(mutates self, at Count, declaresTargets bool)
 		if at >= projectFiles.count() then panic("Session.awaitProjectFileCheck: no project file is at the place")
 		if not declaresTargets 'none'
-			self.settleProjectFile(at, settled: Option.none, again: false)
+			self.settleUnrun(at, settled: Option.none, checked: freeze(project.RestedPlaces.new()))
 			return
 		end 'none'
 		// The store's check of the project file runs first, so that a project file whose code is refused is not built to run its
@@ -710,90 +730,168 @@ type Session
 		end 'files'
 	end 'advanceRuns'
 
+	// advanceWork begins each run that can begin (advanceRuns), and takes in the prompt kept once no run is in progress.
+	function advanceWork(mutates self)
+		self.advanceRuns()
+		while not self.runInProgress() 'idle'
+			match exchange(keptPrompt, value: HeldPrompt.none) 'kept'
+				some(prompt) then self.askProjectFiles(prompt)
+				none then return
+			end 'kept'
+			self.advanceRuns()
+		end 'idle'
+	end 'advanceWork'
+
+	// runInProgress is whether a project file runs, or awaits its check to run.
+	function runInProgress() returns bool
+		return projectFiles.containsWhere(function(entry ProjectFileEntry) gives entry.run.isSome())
+	end 'runInProgress'
+
 	// advanceRun begins the run of the project file at `at`, which awaits the store's check of it, where that check is settled.
 	function advanceRun(mutates self, at Count)
 		let path = (try projectFiles.get(at) otherwise panic("Session.advanceRun: no project file is at the place")).path.clone()
 		let checked = self.projectAtRoot(ProjectRoot.program(path.clone()))
 		if not self.settled(checked) then return
-		let built = match (try projects.get(checked) otherwise panic("Session.advanceRun: the project was just settled")).snapshot 'snapshot'
+		let checkedClean = match (try projects.get(checked) otherwise panic("Session.advanceRun: the project was just settled")).snapshot 'snapshot'
 			some(snapshot) gives snapshot.errors.isEmpty()
 			none panic("Session.advanceRun: a settled project has a snapshot")
 		end 'snapshot'
+		// The check reads the open buffer and the run compiles the disk's text, so the check refuses the run only where they are one.
+		let built = checkedClean or self.openBufferDiffersFromDisk(path)
+		let read = (try projects.get(checked) otherwise panic("Session.advanceRun: the project was just settled")).readPlaces()
 		let roster = self.rosterOf(path, held: Option.none)
 		if at >= projectFiles.count() then panic("Session.advanceRun: a roster's read dropped a project file")
 		projectFiles.get(at).roster = roster.clone()
 		projectFiles.get(at).run = Option.none
 		match consumes roster 'roster'
-			refused(refusal) then self.settleRefused(at, refusal: Option.some(refusal))
+			refused(refusal) then self.settleUnread(at, refusal: refusal)
 			noProjectFile panic("Session.advanceRun: rosterOf refuses a project file it cannot read")
-			declared(_, targets) then self.beginRun(at, targets: targets, ident: self.newIdent(), built: built)
+			declared(_, targets) then self.beginRun(at, targets: targets, ident: self.newIdent(), built: built, checked: read)
 		end 'roster'
 	end 'advanceRun'
 
-	// settleRefused settles the project file at `at` on a resolution of no root: the refusal of its roster, or none where its
-	// code is refused, whose errors the store's check shows.
-	function settleRefused(mutates self, at Count, consumes refusal Option with projectfile.Refusal)
-		if at >= projectFiles.count() then panic("Session.settleRefused: no project file is at the place")
+	// openBufferDiffersFromDisk is whether a document holds the project file at path with a text other than the disk's, by the
+	// record's digest of the file, which a file that cannot be read has none of.
+	function openBufferDiffersFromDisk(mutates self, path String) returns bool
+		for i in 0 upto documents.count() 'documents'
+			if i >= documents.count() then panic("Session.openBufferDiffersFromDisk: a record's read dropped a document")
+			if not places.samePlace(documents.get(i).path, b: path) then continue 'documents'
+			let buffered = project.contentDigest(documents.get(i).text)
+			let onDisk = await (try records.digest(path.clone(), event: eventNumber) otherwise panic("Session.openBufferDiffersFromDisk: the record of the disk ended before its question"))
+			return match onDisk 'disk'
+				some(digest) gives not digest.equals(buffered)
+				none gives true
+			end 'disk'
+		end 'documents'
+		return false
+	end 'openBufferDiffersFromDisk'
+
+	// settleUnread settles the project file at `at`, whose targets cannot be read, on no root and the refusal of its roster.
+	function settleUnread(mutates self, at Count, consumes refusal projectfile.Refusal)
+		let settled = Settlement.make(projectfile.DescribedRoots.new(), refusals: [PlacedRefusal.make(0, refusal: refusal)])
+		self.settleUnrun(at, settled: Option.some(settled), checked: freeze(project.RestedPlaces.new()))
+	end 'settleUnread'
+
+	// settleUnrun settles on settled the project file at `at`, no target of which runs, so nothing is moved and no other project file
+	// is asked: it rests on itself, on what makes it a project file, on what it rested on before, since the next run may be refused
+	// before it declares an input, and, where a check refused its code, on the places checked holds, which that check read.
+	function settleUnrun(mutates self, at Count, consumes settled Option with Settlement, consumes checked frozen with project.RestedPlaces)
+		if at >= projectFiles.count() then panic("Session.settleUnrun: no project file is at the place")
 		let path = projectFiles.get(at).path.clone()
-		var refusals = PlacedRefusals.create(0)
-		match consumes refusal 'refusal'
-			some(held) then refusals.push(PlacedRefusal.make(0, refusal: held))
-			none then break 'refusal'
-		end 'refusal'
-		let baseline = self.baselineOf(path, rested: freeze(project.DiskRecord.new()))
-		self.settleProjectFile(at, settled: Option.some(Settlement.make(projectfile.DescribedRoots.new(), refusals: refusals, kept: share(baseline.kept))), again: false)
-	end 'settleRefused'
+		let baseline = self.baselineOf(path, rested: self.namedOf(at), compiled: checked)
+		if at >= projectFiles.count() then panic("Session.settleUnrun: a baseline's read dropped a project file")
+		projectFiles.get(at).settled = settled
+		projectFiles.get(at).restsOn(Rested.make(share(baseline.kept), compiled: share(baseline.compiled)))
+		projectFiles.get(at).unsettled = false
+		self.projectFileSettled(path)
+	end 'settleUnrun'
 
 	// baselineOf is the baseline, read in the record's service within this event, of a run about to begin of the project file at
-	// path, whose last resolution rested on the files rested holds (RunBaseline.taken).
-	function baselineOf(mutates self, path String, consumes rested frozen with project.DiskRecord) returns RunBaseline
-		return await (try records.baseline(path.clone(), rested: rested, event: eventNumber) otherwise panic("Session.baselineOf: the record of the disk ended before its question"))
+	// path, whose last resolution rested on the places rested holds, and whose programs are compiled from those compiled holds
+	// (RunBaseline.taken).
+	function baselineOf(mutates self, path String, consumes rested frozen with project.RestedPlaces, consumes compiled frozen with project.RestedPlaces) returns RunBaseline
+		return await (try records.baseline(path.clone(), rested: rested, compiled: compiled, event: eventNumber) otherwise panic("Session.baselineOf: the record of the disk ended before its question"))
 	end 'baselineOf'
 
-	// restedOf is what the last settled resolution of the project file at `at` rested on, where it settled on one.
-	function restedOf(mutates self, at Count) returns Option with frozen with project.DiskRecord
+	// restedOf is what the project file at `at` settled on rested on, where it has settled.
+	function restedOf(mutates self, at Count) returns Option with Rested
 		if at >= projectFiles.count() then panic("Session.restedOf: no project file is at the place")
-		return match projectFiles.get(at).settled 'settled'
-			some(settled) gives Option.some(share(settled.kept))
+		return match projectFiles.get(at).rested 'rested'
+			some(rested) gives Option.some(Rested.make(share(rested.named), compiled: share(rested.compiled)))
 			none gives Option.none
-		end 'settled'
+		end 'rested'
 	end 'restedOf'
 
-	function beginRun(mutates self, at Count, consumes targets projectfile.DeclaredTargets, ident ProjectIdent, built bool)
+	// namedOf are the places, named in its files and descriptions, that the project file at `at` settled on, none before it has.
+	function namedOf(mutates self, at Count) returns frozen with project.RestedPlaces
+		return match consumes self.restedOf(at) 'rested'
+			some(kept) gives share(kept.named)
+			none gives freeze(project.RestedPlaces.new())
+		end 'rested'
+	end 'namedOf'
+
+	// beginRun runs the targets of the project file at `at`, or settles it where it declares none or, not built, its code is
+	// refused, whose errors the store's check shows; checked are the places that check read, the whole library among them, which
+	// with the runtime are what every program of the run is compiled from, one it delegates to as well.
+	function beginRun(mutates self, at Count, consumes targets projectfile.DeclaredTargets, ident ProjectIdent, built bool, consumes checked frozen with project.RestedPlaces)
 		if at >= projectFiles.count() then panic("Session.beginRun: no project file is at the place")
 		let path = projectFiles.get(at).path.clone()
 		if targets.isEmpty() 'none'
-			self.settleProjectFile(at, settled: Option.none, again: false)
+			self.settleUnrun(at, settled: Option.none, checked: checked)
 			return
 		end 'none'
 		if not built 'unbuilt'
-			self.settleRefused(at, refusal: Option.none)
+			self.settleUnrun(at, settled: Option.some(Settlement.make(projectfile.DescribedRoots.new(), refusals: PlacedRefusals.create(0))), checked: checked)
 			return
 		end 'unbuilt'
-		let rested = match consumes self.restedOf(at) 'rested'
-			some(kept) gives kept
-			none gives freeze(project.DiskRecord.new())
-		end 'rested'
-		let baseline = self.baselineOf(path, rested: rested)
+		let runtime = await (try records.runtime(eventNumber) otherwise panic("Session.beginRun: the record of the disk ended before its question"))
+		var compiled = project.RestedPlaces.new()
+		compiled.add(runtime)
+		compiled.add(checked)
+		let baseline = self.baselineOf(path, rested: self.namedOf(at), compiled: freeze(compiled))
+		let start = RunStart.make(ident as Count, files: self.filesBesideRun(at, baseline: baseline), records: records)
 		if at >= projectFiles.count() then panic("Session.beginRun: a baseline's read dropped a project file")
 		let request = spawn projectfile.StopRequest.create()
 		projectFiles.get(at).run = Option.some(ProjectFileRun.running(ident as Count, stop: request.handle))
-		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), baseline: baseline, stop: request, records: records)))
+		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), baseline: baseline, start: start, stop: request, records: records)))
 		sources.push(EventSource.run)
 		self.announceLoads()
 	end 'beginRun'
 
-	// runEnded settles the project file whose run ident ended, and runs it again where what it rested on moved during the run:
-	// nothing is published from that resolution, whose source list the build may no longer use. A run the session no longer
-	// awaits settles nothing, and one a change of trust stopped (endRuns) is dropped, or followed by another where asked.
-	function runEnded(mutates self, ident ProjectIdent, projectFile String, consumes ending ProjectRunEnd)
+	// filesBesideRun are what the run about to begin of the project file at `at` reads again as it starts (RunStart): its baseline, and
+	// what each project file with no run in progress rests on. It takes in which runs overlap it, whose programs may move any of them.
+	function filesBesideRun(mutates self, at Count, baseline RunBaseline) returns RestedFiles
+		var beside = RestedFiles.create(0)
+		var overlaps = false
+		for other in 0 upto projectFiles.count() 'files'
+			if other == at then continue 'files'
+			if other >= projectFiles.count() then panic("Session.filesBesideRun: a read dropped a project file")
+			if projectFiles.get(other).mayBeRunning() 'overlaps'
+				projectFiles.get(other).overlapped = true
+				overlaps = true
+			end 'overlaps'
+			if projectFiles.get(other).run.isSome() then continue 'files'
+			let path = projectFiles.get(other).path.clone()
+			match consumes self.restedOf(other) 'rested'
+				some(rested) then beside.push(RestedFile.make(path, rested: rested))
+				none then continue 'files'
+			end 'rested'
+		end 'files'
+		if at >= projectFiles.count() then panic("Session.filesBesideRun: no project file is at the place")
+		projectFiles.get(at).overlapped = overlaps
+		beside.push(RestedFile.make(projectFiles.get(at).path.clone(), rested: Rested.make(share(baseline.kept), compiled: share(baseline.compiled))))
+		return beside
+	end 'filesBesideRun'
+
+	// runEnded settles the project file whose run ident ended, and runs project files again for it (settleRun). A run the session no
+	// longer awaits settles nothing, and one a change of trust stopped (endRuns) is dropped, or followed by another where asked.
+	function runEnded(mutates self, ident ProjectIdent, consumes ending ProjectRunEnd)
 		var at = 0 as Count
-		match projectFileAt(projectFiles, path: projectFile, places: places) 'held'
-			some(found) then at = found
-			none then return
-		end 'held'
-		if at >= projectFiles.count() then panic("Session.runEnded: the project file was just found")
-		if not projectFiles.get(at).runs(ident as Count) then return
+		// Found by its run, not its path: a link pointed elsewhere may make two project files one place.
+		while at < projectFiles.count() and not projectFiles.get(at).runs(ident as Count) 'others'
+			at = table.successor(at)
+		end 'others'
+		if at >= projectFiles.count() then return
 		let run = match consumes exchange(projectFiles.get(at).run, value: HeldRun.none) 'run'
 			some(held) gives held
 			none panic("Session.runEnded: the project file runs the run that ended")
@@ -806,7 +904,7 @@ type Session
 		end 'stage'
 		if not ranOn then return
 		match consumes ending 'ending'
-			ran(settlement, moved) then self.settleProjectFile(at, settled: Option.some(settlement), again: moved)
+			ran(settlement, rested, moved, movedOutside) then self.settleRun(at, settled: settlement, rested: rested, moved: moved, movedOutside: movedOutside)
 			// Only endRuns and stopWork stop a run: the first marks it ending, and the second drops every project file.
 			stopped panic("Session.runEnded: a running run was stopped that nothing asked to stop")
 		end 'ending'
@@ -816,32 +914,74 @@ type Session
 	// outcome is dropped: the project file runs again where a document under it asked since, and is forgotten otherwise.
 	function endedAfterTrust(mutates self, at Count, again bool)
 		if again 'again'
-			self.startRun(at)
+			self.startRun(at, cause: RunCause.prompt)
 			return
 		end 'again'
 		_ = try projectFiles.remove(at) otherwise panic("Session.endedAfterTrust: no project file is at the place")
 		self.announceLoads()
 	end 'endedAfterTrust'
 
-	// settleProjectFile settles the project file at `at` on settled, and runs it again where again asks.
-	function settleProjectFile(mutates self, at Count, consumes settled Option with Settlement, again bool)
-		if at >= projectFiles.count() then panic("Session.settleProjectFile: no project file is at the place")
-		projectFiles.get(at).settled = settled
-		if again 'again'
-			self.startRun(at)
-			return
-		end 'again'
-		let path = projectFiles.get(at).path.clone()
-		self.projectFileSettled(path)
-	end 'settleProjectFile'
+	// settleRun settles the project file at `at`, whose run ended, on settled, which rested on rested, and asks it, where a place moved
+	// during the run or a run that overlapped it, and then every project file with no run in progress whether it runs again: one
+	// that an end of the same lineage ran already does not, unless it is of movedOutside, and what moved is then left for the next
+	// text.
+	// Nothing is published from a resolution that another run follows, whose source list the build may no longer use.
+	function settleRun(mutates self, at Count, consumes settled Settlement, consumes rested Rested, moved bool, movedOutside ast.StringList)
+		if at >= projectFiles.count() then panic("Session.settleRun: no project file is at the place")
+		let chain = projectFiles.get(at).lineage.clone()
+		if not projectFiles.get(at).overlapped 'alone'
+			for mutates entry in projectFiles 'files'
+				if movedOutside.contains(entry.path) then entry.movedOutside = true
+			end 'files'
+		end 'alone'
+		projectFiles.get(at).unsettled = moved
+		projectFiles.get(at).settled = Option.some(settled)
+		projectFiles.get(at).restsOn(rested)
+		// The program of a run that overlapped this one may have moved a place since this end was read.
+		let movedSince = not moved and projectFiles.get(at).overlapped and self.restedMoved(at, whole: true)
+		if at >= projectFiles.count() then panic("Session.settleRun: a read dropped a project file")
+		if (moved or movedSince) and projectFiles.get(at).follows(chain) 'again'
+			self.startRun(at, cause: RunCause.end(chain.clone()))
+		end 'again' else 'settled'
+			if movedSince then self.leaveForAText(at)
+			if at >= projectFiles.count() then panic("Session.settleRun: a read dropped a project file")
+			let path = projectFiles.get(at).path.clone()
+			self.projectFileSettled(path)
+		end 'settled'
+		for other in 0 upto projectFiles.count() 'others'
+			if other >= projectFiles.count() then panic("Session.settleRun: a run dropped a project file")
+			if other == at or projectFiles.get(other).run.isSome() or not self.restedMoved(other, whole: true) then continue 'others'
+			if other >= projectFiles.count() then panic("Session.settleRun: a read dropped a project file")
+			if projectFiles.get(other).follows(chain) 'follows'
+				self.startRun(other, cause: RunCause.end(chain.clone()))
+				continue 'others'
+			end 'follows'
+			self.leaveForAText(other)
+		end 'others'
+	end 'settleRun'
 
-	// projectFileSettled places again every open document under the project file, or that is it: one now in a project is checked
+	// leaveForAText holds what the project file at `at` rests on as it is now, and leaves its resolution to the next text.
+	function leaveForAText(mutates self, at Count)
+		match consumes self.restedOf(at) 'rested'
+			some(was) then self.holdRested(at, rested: await (try records.readAgain(was, event: eventNumber) otherwise panic("Session.leaveForAText: the record of the disk ended before its question")))
+			none panic("Session.leaveForAText: a project file that rests on nothing moved")
+		end 'rested'
+	end 'leaveForAText'
+
+	function holdRested(mutates self, at Count, consumes rested Rested)
+		if at >= projectFiles.count() then panic("Session.holdRested: no project file is at the place")
+		projectFiles.get(at).restsOn(rested)
+		projectFiles.get(at).unsettled = true
+	end 'holdRested'
+
+	// projectFileSettled places again every open document under the project file, or that is it, or that waited for its run, which a
+	// project file that is gone by then no longer holds: one now in a project is checked
 	// there, and one in none has its diagnostics cleared. The project file, where it is not open, is published its refusals.
 	function projectFileSettled(mutates self, path String)
 		if not projectFileAt(projectFiles, path: path, places: places).isSome() then panic("Session.projectFileSettled: the session holds no such project file")
 		var open = false
 		for i in 0 upto documents.count() 'documents'
-			if not self.liesUnder(i, projectFile: path) then continue 'documents'
+			if not self.liesUnder(i, projectFile: path) and not self.waitedFor(i, projectFile: path) then continue 'documents'
 			if i >= documents.count() then panic("Session.projectFileSettled: no document is at the place")
 			if places.samePlace(documents.get(i).path, b: path) then open = true
 			self.arrived(i)
@@ -851,6 +991,14 @@ type Session
 		self.announceLoads()
 		if not open then self.publishProjectFileAlone(path)
 	end 'projectFileSettled'
+
+	// waitedFor is whether the document at i waits for a run of the project file.
+	function waitedFor(mutates self, i Count, projectFile String) returns bool
+		return match (try documents.get(i) otherwise panic("Session.waitedFor: no document is at the place")).waitsFor 'waits'
+			some(path) gives places.samePlace(path, b: projectFile)
+			none gives false
+		end 'waits'
+	end 'waitedFor'
 
 	// liesUnder is whether the document at i is the project file, or one whose climb ends at it.
 	function liesUnder(mutates self, i Count, projectFile String) returns bool
@@ -863,10 +1011,19 @@ type Session
 		end 'climb'
 	end 'liesUnder'
 
+	// clearDocument clears the diagnostics of the document at i, once for a text: a project file that settles within the event a
+	// text arrives in places the document again before that arrival does.
 	function clearDocument(mutates self, i Count)
 		if i >= documents.count() then panic("Session.clearDocument: no document is at the place")
+		let arrival = documents.get(i).arrival
+		let already = match documents.get(i).clearedArrival 'cleared'
+			some(cleared) gives cleared == arrival
+			none gives false
+		end 'cleared'
+		if already then return
 		publishCleared(documents.get(i).uri)
 		documents.get(i).published = Option.none
+		documents.get(i).clearedArrival = Option.some(arrival)
 	end 'clearDocument'
 
 	// publishProjectFileAlone publishes, on a project file no document holds, what the store's last check of it and the server's
@@ -951,9 +1108,9 @@ type Session
 		addProjectFileFindings(findings, refusals: refusals, untrustedRunner: untrustedRunner, record: reading.findings, document: document, places: places)
 	end 'addRunFindings'
 
-	// watchRecord holds kept, the reading of its project's record that the findings of the project file at path were read from,
+	// watchRecord holds kept, the places that the findings of the project file at path from its project's record rested on,
 	// in place of the one held before.
-	function watchRecord(mutates self, path String, kept frozen with project.DiskRecord)
+	function watchRecord(mutates self, path String, kept frozen with project.RestedPlaces)
 		for at in 0 upto recordWatches.count() 'watches'
 			if places.samePlace(recordWatches.get(at).projectFile, b: path) 'held'
 				recordWatches.get(at).kept = share(kept)
@@ -988,20 +1145,90 @@ type Session
 		end 'moved'
 	end 'refreshRecords'
 
-	// refreshProjectFiles runs again each settled project file that something its resolution rested on moved under, and
-	// publishes again each whose project's record moved (refreshRecords).
-	function refreshProjectFiles(mutates self)
+	// prompted takes in a prompt of the client: it publishes again each project file whose project's record moved (refreshRecords),
+	// and asks the project files whether they run again.
+	function prompted(mutates self, prompt RunPrompt)
 		self.refreshRecords()
+		self.askProjectFiles(prompt)
+	end 'prompted'
+
+	// askProjectFiles runs again each settled project file that a place of moved since its last run, and, at a text, each that its
+	// last run left to it (ProjectFileEntry.runsAtAText). A text is no program's doing, so it also begins a lineage of its own in each
+	// run in progress, which another then follows where something moved during it. Any other prompt that comes while a project
+	// file runs is kept, since what it finds moved may be that run's doing, which its end asks about.
+	function askProjectFiles(mutates self, prompt RunPrompt)
+		let text = prompt == RunPrompt.text
+		if not text and self.runInProgress() 'kept'
+			self.keepPrompt(prompt)
+			return
+		end 'kept'
 		for at in 0 upto projectFiles.count() 'files'
-			if at >= projectFiles.count() then panic("Session.refreshProjectFiles: a run dropped a project file")
-			if projectFiles.get(at).run.isSome() then continue 'files'
-			let moved = match consumes self.restedOf(at) 'rested'
-				some(kept) gives await (try records.moved(kept, event: eventNumber) otherwise panic("Session.refreshProjectFiles: the record of the disk ended before its question"))
-				none gives false
-			end 'rested'
-			if moved then self.startRun(at)
+			if at >= projectFiles.count() then panic("Session.askProjectFiles: a run dropped a project file")
+			if projectFiles.get(at).run.isSome() 'running'
+				if text then projectFiles.get(at).lineage = ast.StringList.create(0)
+				continue 'files'
+			end 'running'
+			let owed = text and projectFiles.get(at).runsAtAText()
+			if owed or self.movedAt(at, prompt: prompt) 'again'
+				self.startRun(at, cause: RunCause.prompt)
+				continue 'files'
+			end 'again'
+			if at >= projectFiles.count() then panic("Session.askProjectFiles: a read dropped a project file")
+			projectFiles.get(at).dispelled()
 		end 'files'
-	end 'refreshProjectFiles'
+	end 'askProjectFiles'
+
+	// keepPrompt holds prompt, unless the one held asks more.
+	function keepPrompt(mutates self, prompt RunPrompt)
+		let held = match keptPrompt 'kept'
+			some(kept) gives kept.rawValue >= prompt.rawValue
+			none gives false
+		end 'kept'
+		if not held then keptPrompt = Option.some(prompt)
+	end 'keepPrompt'
+
+	// movedAt is whether a place that the project file at `at` rested on has moved, of those that prompt asks the disk about: the
+	// end of a check asks about what that check put in doubt alone, as it comes after each text.
+	function movedAt(mutates self, at Count, prompt RunPrompt) returns bool
+		return match prompt 'prompt'
+			checkEnded gives self.compiledMoved(at, whole: false)
+			text or
+			request or
+			filesChanged gives self.restedMoved(at, whole: self.asksCompiled(at, prompt: prompt))
+		end 'prompt'
+	end 'movedAt'
+
+	// restedMoved is whether a place that the project file at `at` rested on has moved since its last run left it, of those that its
+	// programs were compiled from where it is asked about (ProjectFileEntry.compiledAsked).
+	function restedMoved(mutates self, at Count, whole bool) returns bool
+		return self.placesMoved(self.namedOf(at)) or self.compiledMoved(at, whole: whole)
+	end 'restedMoved'
+
+	function compiledMoved(mutates self, at Count, whole bool) returns bool
+		if at >= projectFiles.count() then panic("Session.compiledMoved: no project file is at the place")
+		return self.placesMoved(projectFiles.get(at).compiledAsked(whole))
+	end 'compiledMoved'
+
+	// placesMoved is whether a place that kept holds has moved since, as this event reads the disk.
+	function placesMoved(mutates self, consumes kept frozen with project.RestedPlaces) returns bool
+		if kept.isEmpty() then return false
+		return await (try records.moved(kept, event: eventNumber) otherwise panic("Session.placesMoved: the record of the disk ended before its question"))
+	end 'placesMoved'
+
+	// asksCompiled is whether prompt asks the disk about all that the programs of the project file at `at` were compiled from, a stat
+	// of each file of the library and the runtime, and not only about the places in doubt: only where the server runs from a
+	// checkout, whose library and runtime are edited, and there a notice that files changed does, as does a text or a request where a
+	// target was refused, whose documents no check reads the library for.
+	function asksCompiled(mutates self, at Count, prompt RunPrompt) returns bool
+		if at >= projectFiles.count() then panic("Session.asksCompiled: no project file is at the place")
+		let checkout = compiler.home().compiler.isSome()
+		return match prompt 'prompt'
+			checkEnded gives false
+			filesChanged gives checkout
+			text or
+			request gives checkout and projectFiles.get(at).refusedAny()
+		end 'prompt'
+	end 'asksCompiled'
 
 	// answeringRootAt is the root the document at i is checked in for a request: one in no project is a program of its own, and
 	// one waiting for its project file's first run is in none until that run settles.
@@ -1027,7 +1254,7 @@ type Session
 	// readinessAt is whether the request call on the document at `at` can be answered now, from its project settled as of the
 	// document's text; where it cannot, the request is parked.
 	function readinessAt(mutates self, call jsonrpc.Call, at Count) returns Readiness
-		self.refreshProjectFiles()
+		self.prompted(RunPrompt.request)
 		let root = self.answeringRootAt(at)
 		if root.isSome() 'placed'
 			let held = self.projectAtRoot(root.unwrap())
@@ -1187,8 +1414,14 @@ type Session
 	end 'loadPathOf'
 
 	// checkEnded takes back the checker of the project ident from a check that ended, and publishes the snapshot it made
-	// unless a change superseded it; a project the session no longer holds drops both.
+	// unless a change superseded it; a project the session no longer holds drops both. The project files that the library
+	// moved under run again first, so that nothing is published from the resolution before.
 	function checkEnded(mutates self, ident ProjectIdent, consumes checker Checker, snapshot frozen with Snapshot)
+		let read = checker.readPlaces()
+		for mutates entry in projectFiles 'files'
+			entry.doubts(read)
+		end 'files'
+		self.askProjectFiles(RunPrompt.checkEnded)
 		var at = 0 as Count
 		match self.endCheck(ident, checker: checker) 'current'
 			some(found) then at = found
@@ -1256,17 +1489,22 @@ type Session
 	// change. A request on it is answered meanwhile from the last resolution (answeringRootAt). Where the workspace is untrusted
 	// no run places a document, so a run still ending after trust was withdrawn holds back no publish.
 	function awaitsRun(mutates self, i Count) returns bool
-		if not trusted then return false
+		return self.runAwaitedBy(i).isSome()
+	end 'awaitsRun'
+
+	// runAwaitedBy is the project file that the document at i waits for (awaitsRun).
+	function runAwaitedBy(mutates self, i Count) returns Option with String
+		if not trusted then return Option.none
 		for at in 0 upto projectFiles.count() 'files'
-			if at >= projectFiles.count() then panic("Session.awaitsRun: a climb dropped a project file")
+			if at >= projectFiles.count() then panic("Session.runAwaitedBy: a climb dropped a project file")
 			let entry = projectFiles.get(at)
 			let awaited = entry.run.isSome() or (not entry.settled.isSome() and runsTargets(entry.roster))
 			if not awaited then continue 'files'
 			let path = entry.path.clone()
-			if self.liesUnder(i, projectFile: path) then return true
+			if self.liesUnder(i, projectFile: path) then return Option.some(path)
 		end 'files'
-		return false
-	end 'awaitsRun'
+		return Option.none
+	end 'runAwaitedBy'
 
 	// checkStopped takes back the checker of the project ident from a check that was stopped, which only a change, leaving the
 	// project due, or the end of its project or of the session asks for.
@@ -1322,7 +1560,7 @@ type Session
 	function takeIn(mutates self, consumes event SessionEvent)
 		match consumes event 'event'
 			checkEnded(ident, ending) then self.checkFinished(ident, ending: ending)
-			resolved(ident, projectFile, ending) then self.runEnded(ident, projectFile: projectFile, ending: ending)
+			resolved(ident, ending) then self.runEnded(ident, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
 			client panic("Session.takeIn: only a check, a run or a generate is taken in")
 		end 'event'
@@ -1341,7 +1579,7 @@ type Session
 	// the root the file lies in (placementOfFile), the one a check of a document at path is made in; it is parked while the first
 	// run of the project file above the path decides that root.
 	function generateUnder(mutates self, call jsonrpc.Call, path String, text String) returns jsonrpc.Reply
-		self.refreshProjectFiles()
+		self.prompted(RunPrompt.request)
 		let placement = self.placementOfFile(path)
 		let awaited = placement.awaited()
 		if awaited.isSome() 'awaiting'
@@ -1410,12 +1648,13 @@ type Session
 
 	// arrived records a new text of the document at i: every project that reads it is checked again, and a check of one that
 	// runs is stopped. A document that waits for its project file's first run is checked by none, and one in no project has its
-	// diagnostics cleared. A project file is checked as a program of its own and loads the project it describes. A project file
-	// whose resolution rested on a file that moved runs again first, as no notification need say that an input moved.
+	// diagnostics cleared. A project file is checked as a program of its own and loads the project it describes.
 	function arrived(mutates self, i Count)
-		self.refreshProjectFiles()
 		self.ensureRunOf(i)
-		if self.awaitsRun(i) then return
+		let awaited = self.runAwaitedBy(i)
+		if i >= documents.count() then panic("Session.arrived: no document is at the place")
+		documents.get(i).waitsFor = awaited.clone()
+		if awaited.isSome() then return
 		match consumes self.placementAt(i) 'placement'
 			checked(root) then self.supersedeAt(root)
 			projectFile(path, described) then self.projectFileArrived(path, described: described)
@@ -1664,6 +1903,7 @@ function publish(mutates document Document, findings Findings, unloadable bool, 
 	end 'changed'
 	if reports then reportOutcomes(document, unloadable: unloadable)
 	document.published = Option.some(rendered)
+	document.clearedArrival = Option.none
 	document.checkedVersion = document.version
 	document.unchecked = Versions.create(0)
 end 'publish'
@@ -1740,7 +1980,11 @@ function noticeOpened(mutates session Session, call jsonrpc.Call)
 	var document = Document.opened(uri, text: text, version: version)
 	document.arrival = session.eventNumber
 	session.documents.push(document)
-	session.arrived(session.documents.count() - 1)
+	session.prompted(RunPrompt.text)
+	match session.documentPlace(uri) 'arrived'
+		some(at) then session.arrived(at)
+		none panic("noticeOpened: the document was just opened")
+	end 'arrived'
 end 'noticeOpened'
 
 function noticeChanged(mutates session Session, call jsonrpc.Call)
@@ -1758,6 +2002,7 @@ function noticeChanged(mutates session Session, call jsonrpc.Call)
 	session.documents.get(i).version = version
 	session.documents.get(i).arrival = session.eventNumber
 	session.documents.get(i).unchecked.push(version)
+	session.prompted(RunPrompt.text)
 	session.arrived(i)
 end 'noticeChanged'
 
@@ -1788,7 +2033,7 @@ function noticeFoldersChanged(mutates session Session, call jsonrpc.Call)
 end 'noticeFoldersChanged'
 
 function noticeFilesChanged(mutates session Session, call jsonrpc.Call)
-	session.refreshProjectFiles()
+	session.prompted(RunPrompt.filesChanged)
 	for at in 0 upto session.projects.count() 'projects'
 		session.projects.get(at).supersede()
 	end 'projects'

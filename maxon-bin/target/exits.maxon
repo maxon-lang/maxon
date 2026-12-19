@@ -1,0 +1,117 @@
+// An exit code with its sign bit set is a Windows process that died of an exception, which the system reports as a negative number.
+let signBit = 2147483648 as Count
+
+let exitCodeRange = 4294967296 as Count
+
+// signalExitBase is what a child that a signal ended exits with below its signal's number, as a POSIX shell reports it.
+let signalExitBase = 128 as ExitCode
+
+// STATUS_DLL_INIT_FAILED, which a process that cannot connect to its console as it starts ends with (its console's host ended), and
+// STATUS_CONTROL_C_EXIT, which Ctrl-C at its console ends a process that has no handler with. Something else ends a process with
+// them; a program raises neither as a crash.
+let dllInitFailedExit = 0xC0000142 as Count
+
+let controlCExit = 0xC000013A as Count
+
+// EndedBy is whose end an end of a program was.
+export enum EndedBy
+	program
+	outside
+end 'EndedBy'
+
+// endedBy is whose end a program's status was. An exit code, a crash's included, and a signal that a fault raises are the program's;
+// the two exit codes above and the signals that something else sends to end a process (SystemSignal.sentToEnd) were done to it from
+// outside. A program that exits with one of those two codes itself is read as ended from outside.
+export function endedBy(status TerminationStatus) returns EndedBy
+	return match status 'status'
+		exited(code) gives EndedBy.outside if (code as Count) == dllInitFailedExit or (code as Count) == controlCExit else EndedBy.program
+		signalled(number) gives EndedBy.outside if sentToEnd(number as Count) else EndedBy.program
+	end 'status'
+end 'endedBy'
+
+function sentToEnd(number Count) returns bool
+	return match signalNumbered(number, linuxSystem: linuxNumbers()) 'signal'
+		some(signal) gives signal.sentToEnd()
+		none gives false
+	end 'signal'
+end 'sentToEnd'
+
+// linuxNumbers is whether a signal's number is read in Linux's table, which is every system's but macOS's: no signal ends a process
+// on Windows, whose statuses are exit codes.
+function linuxNumbers() returns bool
+	return host.system() != host.System.macos
+end 'linuxNumbers'
+
+// endWords is how a status says the program ended, for a sentence that goes on after the program's name.
+export function endWords(status TerminationStatus) returns String
+	return match status 'status'
+		exited(code) gives "exited {exitCodeText(code as Count)}"
+		signalled(number) gives "was killed by {signalText(number as Count)}"
+	end 'status'
+end 'endWords'
+
+// outsideWords is the status of a program that was ended from outside, as the system gave it: the exit code on Windows, the signal
+// elsewhere.
+export function outsideWords(status TerminationStatus) returns String
+	return match status 'status'
+		exited(code) gives "exit code {exitCodeText(code as Count)}"
+		signalled(number) gives signalText(number as Count)
+	end 'status'
+end 'outsideWords'
+
+function signalText(number Count) returns String
+	return match signalNumbered(number, linuxSystem: linuxNumbers()) 'signal'
+		some(signal) gives "signal {number} ({signal.words})"
+		none gives "signal {number}"
+	end 'signal'
+end 'signalText'
+
+// exitCodeOf is the exit code of a program's end, a signal's the one a POSIX shell reports for it.
+export function exitCodeOf(status TerminationStatus) returns ExitCode
+	return match status 'status'
+		exited(code) gives ast.exitCodeOf(code as Count)
+		signalled(number) gives signalExitCode(number as Count)
+	end 'status'
+end 'exitCodeOf'
+
+// signalExitCode is the exit code of a child that the signal of a number ended.
+export function signalExitCode(signal Count) returns ExitCode
+	return try signalExitBase + (signal as ExitCode) otherwise panic("target: a signal past an exit code's range")
+end 'signalExitCode'
+
+// isException is whether an exit code is a Windows exception's, which only a process that died of one exits with.
+export function isException(code Count) returns bool
+	return code >= signBit
+end 'isException'
+
+// exitCodeText is an exit code as a signed number, as the system reports a crash, and one with the sign bit set, which only a
+// Windows process that dies of an exception exits with, as its NTSTATUS in hexadecimal and the exception's name.
+export function exitCodeText(code Count) returns String
+	if not isException(code) then return "{code}"
+	let status = "0x{code:08x}"
+	let magnitude = try exitCodeRange - code otherwise panic("target: an exit code past the 32 bits a process exits with")
+	return match exceptionName(code) 'name'
+		some(name) gives "-{magnitude} ({status} {name})"
+		none gives "-{magnitude} ({status})"
+	end 'name'
+end 'exitCodeText'
+
+// exceptionName is the name of a Windows exception code that a process dies of, none for a code not named here.
+function exceptionName(code Count) returns Option with String
+	if code == 0xC0000005 then return Option.some("access violation")
+	if code == 0xC00000FD then return Option.some("stack overflow")
+	if code == 0xC0000409 then return Option.some("stack buffer overrun or fast fail")
+	if code == 0xC0000374 then return Option.some("heap corruption")
+	if code == 0xC000001D then return Option.some("illegal instruction")
+	if code == 0xC0000096 then return Option.some("privileged instruction")
+	if code == 0xC0000094 then return Option.some("integer divide by zero")
+	if code == 0xC0000095 then return Option.some("integer overflow")
+	if code == 0xC0000006 then return Option.some("in-page error")
+	if code == 0x80000001 then return Option.some("guard page violation")
+	if code == 0x80000003 then return Option.some("breakpoint")
+	if code == controlCExit then return Option.some("control-C exit")
+	if code == 0xC0000135 then return Option.some("DLL not found")
+	if code == 0xC0000139 then return Option.some("entry point not found")
+	if code == dllInitFailedExit then return Option.some("DLL initialization failed")
+	return Option.none
+end 'exceptionName'

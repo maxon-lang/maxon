@@ -1,7 +1,5 @@
 let UntitledStem = "untitled"
 
-let MaxonExtension = ".maxon"
-
 // Document is a document the client has open: its text, the version the client last stated, and the path a check reads its
 // text at, which is its file's path for a `file:` uri and a path of its own in no directory for any other.
 export type Document
@@ -18,12 +16,16 @@ export type Document
 	// arrival is the number of the session's event that gave the document its text, which tells apart two texts that a client
 	// states under one version, as a change that states none or a document opened again does.
 	export var arrival as Count
+	// clearedArrival is the arrival of the text that the last publish cleared, none where that publish was a check's.
+	export var clearedArrival as Option with Count
+	// waitsFor is the project file whose run the document's text waits for, none once it has been placed.
+	var waitsFor as Option with String
 
 	export static function opened(uri String, consumes text String, version JsonInt) returns Document
 		let isFile = uri.startsWith(FileUriScheme)
 		var unchecked = Versions.create(0)
 		unchecked.push(version)
-		return Document{uri: uri.clone(), text: text, version: version, path: documentPathOf(uri), isFile: isFile, unchecked: unchecked, published: Option.none, checkedVersion: version, arrival: 0}
+		return Document{uri: uri.clone(), text: text, version: version, path: documentPathOf(uri), isFile: isFile, unchecked: unchecked, published: Option.none, checkedVersion: version, arrival: 0, clearedArrival: Option.none, waitsFor: Option.none}
 	end 'opened'
 
 	export function lines() returns LineIndex
@@ -51,7 +53,7 @@ function untitledPathOf(uri String) returns String
 		if ast.isIdentByte(b) then stem.push(b)
 	end 'bytes'
 	let base = FilePath.joinedSpelling(Directory.currentPath().path, name: UntitledStem)
-	return "{base}{String.from(stem)}{MaxonExtension}"
+	return "{base}{String.from(stem)}{project.sourceExtension}"
 end 'untitledPathOf'
 
 // Folder is one of the client's workspace folders, a directory a document's search for its project stops at: one place, and
@@ -411,15 +413,24 @@ end 'PlacedRefusal'
 export typealias PlacedRefusals = Array with PlacedRefusal
 
 // Settlement is the last resolution of a project file that ended: the root that each of its targets describes, in the
-// roster's order, the refusals, and the readings of the files it rested on (RunBaseline.restedOn).
+// roster's order, and the refusals.
 export type Settlement
 	export var roots as projectfile.DescribedRoots
 	export var refusals as PlacedRefusals
-	export var kept as frozen with project.DiskRecord
 
-	export static function make(consumes roots projectfile.DescribedRoots, consumes refusals PlacedRefusals, consumes kept frozen with project.DiskRecord) returns Settlement
-		return Settlement{roots: roots, refusals: refusals, kept: kept}
+	export static function make(consumes roots projectfile.DescribedRoots, consumes refusals PlacedRefusals) returns Settlement
+		return Settlement{roots: roots, refusals: refusals}
 	end 'make'
+
+	// refusedByHost is whether the host refused the run of a target, whose resolution may go otherwise over the same files.
+	export function refusedByHost() returns bool
+		return refusals.containsWhere(function(placed PlacedRefusal) gives placed.refusal.ofHost)
+	end 'refusedByHost'
+
+	// refusedAny is whether a target was refused, or the project file's code was, so that none ran.
+	function refusedAny() returns bool
+		return roots.roots.isEmpty() or not refusals.isEmpty()
+	end 'refusedAny'
 
 	// placementOf is the project of the first root, in the roster's order, that holds the document, and for the project file the
 	// project of its first root; a document no root holds is a program of its own, and in no project where every target was
@@ -437,51 +448,139 @@ export type Settlement
 	// its directory's selection otherwise (directoryRootOf), compiled with the root's settings.
 	function rootAt(at Count, document Document) returns ProjectRoot
 		let root = roots.rootAt(at)
-		if root.path.endsWith(MaxonExtension) then return ProjectRoot.single(root.path.clone(), settings: root.settings.clone())
+		if root.path.endsWith(project.sourceExtension) then return ProjectRoot.single(root.path.clone(), settings: root.settings.clone())
 		return directoryRootOf(document, dir: root.path, settings: root.settings.clone())
 	end 'rootAt'
 end 'Settlement'
 
+// Rested is what a settled project file rested on, as its last run left it: the places asked again at each event
+// (RunBaseline.restedOn), which are few, and what its programs were compiled from, the library and the runtime, which are hundreds
+// and are asked again only where ProjectFileEntry.compiledAsked says.
+export type Rested
+	export var named as frozen with project.RestedPlaces
+	export var compiled as frozen with project.RestedPlaces
+
+	export static function make(consumes named frozen with project.RestedPlaces, consumes compiled frozen with project.RestedPlaces) returns Rested
+		return Rested{named: named, compiled: compiled}
+	end 'make'
+
+	// movedIn is whether one of the places has moved, as walk reads them.
+	function movedIn(mutates walk project.Walk) returns bool
+		return named.moved(walk) or compiled.moved(walk)
+	end 'movedIn'
+
+	// again are the same places as walk reads them.
+	function again(mutates walk project.Walk) returns Rested
+		return Rested.make(readAgain(named, walk: walk), compiled: readAgain(compiled, walk: walk))
+	end 'again'
+end 'Rested'
+
+// readAgain are the places of was as walk reads them. Where none moved they are was itself, whose places a listing covers
+// cost no identity to read (project.RestedPlaces).
+function readAgain(was frozen with project.RestedPlaces, mutates walk project.Walk) returns frozen with project.RestedPlaces
+	if not was.moved(walk) then return share(was)
+	var now = project.RestedPlaces.new()
+	now.keepAgain(was, walk: walk)
+	return freeze(now)
+end 'readAgain'
+
+// RestedFile is the project file at path, with what it rested on.
+export type RestedFile
+	var path as String
+	var rested as Rested
+
+	static function make(consumes path String, consumes rested Rested) returns RestedFile
+		return RestedFile{path: path, rested: rested}
+	end 'make'
+end 'RestedFile'
+
+export typealias RestedFiles = Array with RestedFile
+
+// RunStart is what the run ident reads again before its first program starts (programStarts): what it and each project file that
+// does not run rest on. While no program is alive, a move is never a program's.
+export type RunStart
+	var ident as Count
+	var files as RestedFiles
+	var records as DiskRecords.handle
+
+	static function make(ident Count, consumes files RestedFiles, records DiskRecords.handle) returns RunStart
+		return RunStart{ident: ident, files: files, records: records.clone()}
+	end 'make'
+
+	// programStarts is asked before each program of the run starts, and returns once the places are read, before the first alone.
+	export function programStarts()
+		_ = await (try records.runStarts(ident, files: files.clone()) otherwise panic("RunStart.programStarts: the record of the disk ended before the run"))
+	end 'programStarts'
+end 'RunStart'
+
 // RunBaseline is what a run of a project file settles against: the moment it began, and the readings of the disk record taken
-// before the run read anything, of the project file and of what its last resolution rested on. A file the run learns of has no
+// before the run read anything, of the directories that decide whether the project file is one (project.searchedAround), of the
+// project file, of what its last resolution rested on, and of what its programs are compiled from. A file the run learns of has no
 // reading from before it, and its reading is taken after the run read it, so only a file present with both its times before
 // the run began is known to be as the run read it.
 export type RunBaseline
 	export var began as Timestamp
-	export var kept as frozen with project.DiskRecord
+	// own are the places that every run rests on: the project file and the directories that decide it.
+	var own as frozen with project.RestedPlaces
+	export var kept as frozen with project.RestedPlaces
+	export var compiled as frozen with project.RestedPlaces
 
 	// taken is the baseline, read through walk, of a run about to begin of the project file at path, whose last resolution
-	// rested on the files rested holds.
-	export static function taken(path String, rested project.DiskRecord, mutates walk project.Walk) returns RunBaseline
+	// rested on the places rested holds, and whose programs are compiled from those compiled holds.
+	export static function taken(path String, rested project.RestedPlaces, consumes compiled frozen with project.RestedPlaces, mutates walk project.Walk) returns RunBaseline
 		let began = Timestamp.fromUnixNanos(WallClock.nowUnixNanos())
-		var read = project.DiskRecord.new()
-		let key = walk.keyOf(path)
-		walk.view.keepFile(path, key: key, kept: read)
-		walk.view.keepAgain(rested, kept: read)
-		return RunBaseline{began: began, kept: freeze(read)}
+		var own = project.RestedPlaces.new()
+		for dir in project.searchedAround(project.parentDir(path)) 'around'
+			own.keepSearched(dir, walk: walk)
+		end 'around'
+		own.keepFile(path, walk: walk)
+		var kept = project.RestedPlaces.new()
+		kept.add(own)
+		kept.keepAgain(rested, walk: walk)
+		return RunBaseline{began: began, own: freeze(own), kept: freeze(kept), compiled: compiled}
 	end 'taken'
 
-	// restedOn is the record of the files at paths that a run rested on: the baseline's reading of each it holds, and a reading
-	// now through walk of each other. moved is whether one may not be as the run read it: one the baseline holds has moved
-	// since, or another is absent now or was modified or created since the run began. One absent throughout costs one more
-	// run, whose baseline then holds it.
-	export function restedOn(paths ast.StringList, mutates walk project.Walk, sets moved bool) returns project.DiskRecord
-		var rested = project.DiskRecord.new()
+	// restedOn is what a run rested on, the project file itself, what each of bases holds and what its programs were compiled from,
+	// each as walk reads it now, so that a later notice of what the run wrote finds nothing moved. moved is whether one may not be as
+	// the run read it: one the baseline holds, or one its programs were compiled from, has moved since, or another is a directory
+	// that the run did not list as it is now, or a file that is absent now or was modified or created since the run began. A file
+	// absent throughout costs one more run, whose baseline then holds it. The run of a refused target may have ended before it
+	// declared an input, so where one was refused the record holds every place of the baseline.
+	export function restedOn(bases Bases, refused bool, mutates walk project.Walk, sets moved bool) returns Rested
+		var before = project.RestedPlaces.new()
+		before.add(self.own)
+		if refused then before.add(self.kept)
+		var learned = project.RestedPlaces.new()
 		var learnedMoved = false
-		for path in paths 'paths'
-			let key = walk.keyOf(path)
-			if rested.holds(key) then continue 'paths'
-			if self.kept.holds(key) 'before'
-				rested.keepFrom(key, other: self.kept)
-				continue 'paths'
-			end 'before'
-			walk.view.keepFile(path, key: key, kept: rested)
-			if not rested.fileSettledBefore(key, cutoff: began) then learnedMoved = true
-		end 'paths'
-		moved = learnedMoved or walk.view.movedSince(rested)
-		return rested
+		for basis in bases 'bases'
+			for dir in basis.searched 'searched'
+				if self.kept.holdsSearch(dir.path) 'before'
+					before.addSearch(dir.path, other: self.kept)
+					continue 'searched'
+				end 'before'
+				learned.keepSearched(dir.path, walk: walk)
+				if not learned.searchFound(dir) then learnedMoved = true
+			end 'searched'
+			var files = basis.projectFiles.clone()
+			files.append(basis.inputs.clone())
+			for file in files 'files'
+				if self.kept.holdsFile(file) 'before'
+					before.addFile(file, other: self.kept)
+					continue 'files'
+				end 'before'
+				learned.keepFile(file, walk: walk)
+				if not learned.fileSettledBefore(file, cutoff: began) then learnedMoved = true
+			end 'files'
+		end 'bases'
+		moved = learnedMoved or before.moved(walk) or compiled.moved(walk)
+		var named = project.RestedPlaces.new()
+		named.keepAgain(before, walk: walk)
+		named.add(learned)
+		return Rested.make(freeze(named), compiled: readAgain(compiled, walk: walk))
 	end 'restedOn'
 end 'RunBaseline'
+
+export typealias Bases = Array with projectfile.Basis
 
 // ProjectFileRun is where a run of a project file's targets stands: waiting for the store's check of the project file, which
 // decides whether its targets are built; running, with the request that stops it; or ending, asked to stop by a change of the
@@ -503,17 +602,49 @@ end 'ProjectFileRun'
 
 typealias HeldRun = Option with ProjectFileRun
 
-// ProjectFileEntry is a project file the session runs: the targets it declares, its last settled resolution, and the run in
-// progress.
+// RunPrompt is why the session asks whether project files run again: the client sent a text, which no program can have caused; a check
+// ended; a request came, or is answered again; or the client said that files changed. Any but a text may follow from what a run
+// wrote. A later member asks the disk for no less than an earlier one (Session.asksCompiled).
+enum RunPrompt
+	text = 0
+	checkEnded = 1
+	request = 2
+	filesChanged = 3
+end 'RunPrompt'
+
+// RunCause is what a run begins for: the end of a run whose lineage is chain (ProjectFileEntry.lineage), or anything else.
+union RunCause
+	prompt
+	end(chain ast.StringList)
+end 'RunCause'
+
+// ProjectFileEntry is a project file the session runs: the targets it declares, its last settled resolution, which one that
+// declares none has not, what that rested on, and the run in progress.
 type ProjectFileEntry
 	var path as String
 	var roster as projectfile.Roster
 	var settled as Option with Settlement
+	var rested as Option with Rested
 	var run as HeldRun
+	// unsettled is whether its resolution is of places that moved during its last run, or since, with no run to follow: the next text
+	// runs it.
+	var unsettled as bool
+	// lineage are the project files that the ends of runs ran again on the way to its last run, by path. An end runs none of them
+	// again, so that every chain of runs ends whatever the programs write.
+	var lineage as ast.StringList
+	// overlapped is whether a run of another project file was in progress during its last run.
+	var overlapped as bool
+	// movedOutside is whether a place of it moved while no program was alive: its next run begins a lineage of its own.
+	var movedOutside as bool
+	// doubted are the places its programs were compiled from that a check has read otherwise since, which the next prompt asks the
+	// disk about: a check may have read before the run did, so its word alone runs nothing.
+	var doubted as frozen with project.RestedPlaces
+	// checkedMeanwhile is whether a check ended during the run in progress, whose record there is none yet to compare with.
+	var checkedMeanwhile as bool
 
 	// unrun is the entry of the project file at path, which has not run.
 	static function unrun(path String) returns ProjectFileEntry
-		return ProjectFileEntry{path: path.clone(), roster: projectfile.Roster.noProjectFile, settled: Option.none, run: Option.none}
+		return ProjectFileEntry{path: path.clone(), roster: projectfile.Roster.noProjectFile, settled: Option.none, rested: Option.none, run: Option.none, unsettled: false, lineage: ast.StringList.create(0), overlapped: false, movedOutside: false, doubted: freeze(project.RestedPlaces.new()), checkedMeanwhile: false}
 	end 'unrun'
 
 	// forgotten is the entry of the project file at path whose resolution is forgotten while its run, which ends, is kept.
@@ -534,6 +665,96 @@ type ProjectFileEntry
 			none gives false
 		end 'run'
 	end 'runs'
+
+	// follows is whether an end of the lineage chain may run it again.
+	function follows(chain ast.StringList) returns bool
+		return movedOutside or not chain.contains(path)
+	end 'follows'
+
+	// begins takes in the start of a run of it for cause.
+	function begins(mutates self, cause RunCause)
+		lineage = match cause 'cause'
+			prompt gives ast.StringList.create(0)
+			end(chain) gives ast.StringList.create(0) if movedOutside else self.lineageAfter(chain)
+		end 'cause'
+		movedOutside = false
+	end 'begins'
+
+	// lineageAfter is the lineage chain with this project file.
+	function lineageAfter(chain ast.StringList) returns ast.StringList
+		var after = chain.clone()
+		after.push(path.clone())
+		return after
+	end 'lineageAfter'
+
+	// restsOn holds what it rests on now. What a check that ended during its run read was compared with nothing, so all that its
+	// programs were compiled from is in doubt then.
+	function restsOn(mutates self, consumes now Rested)
+		doubted = share(now.compiled) if checkedMeanwhile else freeze(project.RestedPlaces.new())
+		checkedMeanwhile = false
+		rested = Option.some(now)
+	end 'restsOn'
+
+	// doubts takes in what a check that ended read of the disk.
+	function doubts(mutates self, read project.RestedPlaces)
+		if self.mayBeRunning() 'running'
+			checkedMeanwhile = true
+			return
+		end 'running'
+		var now as project.RestedPlaces
+		match rested 'rested'
+			some(held) then now = held.compiled.otherwiseIn(read)
+			none then return
+		end 'rested'
+		if now.isEmpty() then return
+		now.add(doubted)
+		doubted = freeze(now)
+	end 'doubts'
+
+	// dispelled drops its doubts, which the disk has answered.
+	function dispelled(mutates self)
+		doubted = freeze(project.RestedPlaces.new())
+	end 'dispelled'
+
+	// compiledAsked are the places its programs were compiled from that the disk is asked about: each where whole says, and
+	// otherwise those in doubt.
+	function compiledAsked(whole bool) returns frozen with project.RestedPlaces
+		if not whole then return share(doubted)
+		return match rested 'rested'
+			some(held) gives share(held.compiled)
+			none gives share(doubted)
+		end 'rested'
+	end 'compiledAsked'
+
+	// runsAtAText is whether a text runs it again whatever the disk says: its last run was unsettled, or the host refused it, and no
+	// file that moves says that the host would let one through now.
+	function runsAtAText() returns bool
+		if unsettled then return true
+		return match settled 'settled'
+			some(held) gives held.refusedByHost()
+			none gives false
+		end 'settled'
+	end 'runsAtAText'
+
+	// mayBeRunning is whether a program of it may be alive.
+	function mayBeRunning() returns bool
+		return match run 'run'
+			some(held) gives match held 'stage'
+				running or
+				ending gives true
+				awaitingCheck gives false
+			end 'stage'
+			none gives false
+		end 'run'
+	end 'mayBeRunning'
+
+	// refusedAny is whether a target of its last settled resolution was refused (Settlement.refusedAny).
+	function refusedAny() returns bool
+		return match settled 'settled'
+			some(held) gives held.refusedAny()
+			none gives false
+		end 'settled'
+	end 'refusedAny'
 
 	// runAgainOnceEnded asks a run that is ending to be followed by another once it has ended; any other stage runs as it is.
 	function runAgainOnceEnded(mutates self)

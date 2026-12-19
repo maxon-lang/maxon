@@ -1,0 +1,158 @@
+// A streaming child started with `windowsHideWindow` has a console of its own, which its parent's console does not reach: an
+// interrupt (Ctrl-Break) sent to the process group it leads leaves it running, where the same child started without the option
+// shares its parent's console, takes the break and ends by it. The option is `StreamingSubprocess.spawnTraceable`'s `platformOptions`, as
+// `Configuration` takes it.
+// The program runs itself as a middle child with a hidden window, so that it has a console to share, never the console that the
+// run's own program has, and the middle starts the two children, each a process group of its own that says it is ready and then reads its input until it ends.
+// The middle exits with 0 where both claims hold and with the code of the step that failed.
+// native-only: streams
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> a child started with the hide-window option is not reached by an interrupt from its parent's console: true
+//> a child started without it takes the interrupt and ends by it: true
+
+typealias Blob = Array with Byte
+
+let terminator = 0 as Byte
+
+let parentEnvironment = 1
+
+// The flags of a spawn: a hidden window, which gives a console of its own, and a process group of its own.
+let hideWindow = 1
+
+let newProcessGroup = 2
+
+// STATUS_CONTROL_C_EXIT, what a process with no handler exits with where a console's break ends it.
+let controlCExit = 3221225786 as ExitInt
+
+let childWaitMs = 5000 as WaitDeadlineMs
+
+let middleWaitMs = 20000 as Count
+
+// The exit codes of the middle child, each apart from 0 and the other.
+let unstarted = 11 as ExitCode
+
+let hiddenTookBreak = 12 as ExitCode
+
+let sharedRefusedBreak = 13 as ExitCode
+
+let sharedSurvived = 14 as ExitCode
+
+let waitFailed = 15 as ExitCode
+
+let readMost = 64 as Count
+
+function appendToken(mutates out Blob, token String)
+	for b in token.bytes() 'each'
+		out.push(b)
+	end 'each'
+	out.push(terminator)
+end 'appendToken'
+
+// spawnMiddle starts this program as the middle child with a hidden window and a process group of its own, and gives its handle, or -1.
+function spawnMiddle() returns FullRangeInt
+	var argv = Blob.create(0)
+	let executable = try Process.executablePath() otherwise return -1
+	appendToken(argv, token: executable.path)
+	appendToken(argv, token: "middle")
+	var env = Blob.create(1)
+	env.push(terminator)
+	let empty = ""
+	return __Builtins.subprocessSpawnStreaming(argv.managed, 2, empty.cstr(), hideWindow or newProcessGroup, env.managed, parentEnvironment)
+end 'spawnMiddle'
+
+// idleChild starts this program as the silent child of a leaf mode, which leads a process group of its own and gets the console
+// that the options say.
+function idleChild(options PlatformOptions) returns StreamingSubprocess throws MxSubprocessError
+	let executable = try Process.executablePath() otherwise throw MxSubprocessError.executableNotFound("this program's own path")
+	var arguments = StringArray.create(0)
+	arguments.push("leaf")
+	return try StreamingSubprocess.spawnTraceable(Executable.path(executable), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, platformOptions: options)
+end 'idleChild'
+
+// leaf says it is ready, which is when a break reaches it, and reads its input until it ends, which no break does before it.
+function leaf() returns ExitCode
+	print("ready\n")
+	var reading = true
+	while reading 'reads'
+		if __Builtins.readStdin(readMost).length() == 0 then reading = false
+	end 'reads'
+	return 0
+end 'leaf'
+
+// sharedOptions is what a child gets that shares its parent's console and leads a process group of its own, which the break names.
+function sharedOptions() returns PlatformOptions
+	var options = PlatformOptions.defaults()
+	options.windowsCreateNewProcessGroup = true
+	return options
+end 'sharedOptions'
+
+function hiddenOptions() returns PlatformOptions
+	var options = sharedOptions()
+	options.windowsHideWindow = true
+	return options
+end 'hiddenOptions'
+
+// middle starts the child with the hide-window option and sends its group the break, which its console, not this one, would take,
+// and then the child without the option, whose break it takes.
+function middle() returns ExitCode
+	var hidden = try idleChild(hiddenOptions()) otherwise return unstarted
+	if not isReady(hidden) then return unstarted
+	_ = takesBreak(hidden)
+	hidden.closeStdin()
+	let hiddenCode = try hidden.wait(WaitDeadline.within(childWaitMs)) otherwise return waitFailed
+	hidden.release()
+	if hiddenCode != 0 then return hiddenTookBreak
+	var shared = try idleChild(sharedOptions()) otherwise return unstarted
+	if not isReady(shared) then return unstarted
+	let sharedTook = takesBreak(shared)
+	if not sharedTook then shared.closeStdin()
+	let code = try shared.wait(WaitDeadline.within(childWaitMs)) otherwise return waitFailed
+	shared.release()
+	if not sharedTook then return sharedRefusedBreak
+	if code != controlCExit then return sharedSurvived
+	return 0
+end 'middle'
+
+// isReady reads the line a leaf says when it is ready, and says whether it came.
+function isReady(mutates child StreamingSubprocess) returns bool
+	var out = try child.takeStdout() otherwise return false
+	let line = try out.readLine() otherwise return false
+	return match line 'line'
+		line(_) gives true
+		ended gives false
+	end 'line'
+end 'isReady'
+
+// takesBreak sends the group that the child leads the console's break, as ProcessHandle.signal(.interrupt) does on Windows, and says
+// whether the system took it.
+function takesBreak(child StreamingSubprocess) returns bool
+	let id = try child.processId() otherwise panic("the child's process id is unknown")
+	let word = __Builtins.processOpen(id as Count, 0, 0)
+	if word < 0 then panic("the child could not be opened")
+	let sent = __Builtins.processConsoleBreak(word)
+	__Builtins.processClose(word)
+	return sent == 0
+end 'takesBreak'
+
+// broken runs the middle child and gives its exit code.
+function broken() returns FullRangeInt
+	let handle = spawnMiddle()
+	if handle == -1 then return -1
+	__Builtins.subprocessCloseStdin(handle)
+	let code = __Builtins.subprocessWaitExit(handle, middleWaitMs)
+	__Builtins.subprocessReleaseHandle(handle)
+	return code
+end 'broken'
+
+function main() returns ExitCode
+	let words = CommandLine.args()
+	if words.count() > 1 'child'
+		if words.get(1) == "middle" then return middle()
+		return leaf()
+	end 'child'
+	let code = broken()
+	print("a child started with the hide-window option is not reached by an interrupt from its parent's console: {code == 0 or code == sharedRefusedBreak as FullRangeInt or code == sharedSurvived as FullRangeInt}\n")
+	print("a child started without it takes the interrupt and ends by it: {code == 0}\n")
+	if code != 0 then print("  the middle child exited with {code}\n")
+	return 0
+end 'main'

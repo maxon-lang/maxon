@@ -1,0 +1,45 @@
+let RelinkedRecordDirName = "diagnostics-project-a-relinked-record"
+
+test 'project diagnostics: the breaking changes of a project opened through a link go once the link leads to a project with no record'
+	let staged = harness.freshOutsideCheckoutDir(RelinkedRecordDirName)
+	let recorded = harness.RecordedProject.stagedIn(staged)
+	_ = try recorded.plantedRecord(harness.OlderRelease)
+	let second = staged.join(RelinkedSecondDirName)
+	harness.writeCorpusFile(second, fileName: harness.StagedProjectFileName, content: harness.RecordedManifestSource)
+	harness.writeCorpusFile(second, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+	let link = staged.join(RelinkedLinkDirName)
+	harness.plantedDirectoryLink(link, target: recorded.dir.path)
+	var client = LspClient.start(environment: recorded.environment())
+	if let across = try manifestAcrossARelink(client, link: link, second: second) 'answered'
+		client.release()
+		harness.removedDirectoryLink(link)
+		harness.discardStagedDir(staged)
+		try expectBreakingChangeNotices(across.before)
+		match across.after 'after'
+			found then return
+			none then try Expect.fail("the link that the project is opened through leads to a project with no record, and no request brought a publish free of the notices of the first one's record")
+		end 'after'
+	end 'answered' else (e) 'failed'
+		harness.removedDirectoryLink(link)
+		abandonedStagedSession(client, staged: staged, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'project diagnostics: the breaking changes of a project opened through a link go once the link leads to a project with no record'
+
+// manifestAcrossARelink are the diagnostics of the project file below link at its open in an untrusted workspace, where no run says
+// that the link moved, and the first publish without a notice once link is pointed at second and the client asks for a hover.
+function manifestAcrossARelink(mutates client LspClient, link FilePath, second FilePath) returns ManifestAcrossABuild throws LspClientError
+	let uri = fileUriOf(link.join(harness.StagedProjectFileName))
+	let before = try openedManifestDiagnostics(client, project: link, trusted: false)
+	relinkedDirectory(link, target: second)
+	let after = try publishAfterAHover(client, uri: uri, wanted: function(published) gives carriesNoBreakingChangeNotice(published.items))
+	return ManifestAcrossABuild.of(withoutTheTrustNote(before), after: after)
+end 'manifestAcrossARelink'
+
+// withoutTheTrustNote are items but the note that the project file's source list waits for trust.
+function withoutTheTrustNote(items PublishedDiagnosticArray) returns PublishedDiagnosticArray
+	var others = PublishedDiagnosticArray.create(0)
+	for item in items 'items'
+		if not item.message.contains(UntrustedNoteNeedle) then others.push(item.clone())
+	end 'items'
+	return others
+end 'withoutTheTrustNote'

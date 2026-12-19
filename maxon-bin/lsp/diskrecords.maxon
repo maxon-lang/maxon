@@ -12,15 +12,17 @@ export service DiskRecords
 	var eventNumber as Count
 	var eventWalk as HeldWalk
 	var moment as Option with Timestamp
+	// started are the runs in progress whose first program is past its start, or that ended with none (runStarts).
+	var started as StartedRuns
 
 	export static function create(consumes gates project.WorkGates, consumes home ast.Home) returns Self
-		return Self{record: freeze(project.DiskRecord.new()), gates: gates, home: home, eventNumber: 0, eventWalk: HeldWalk.none, moment: Option.none}
+		return Self{record: freeze(project.DiskRecord.new()), gates: gates, home: home, eventNumber: 0, eventWalk: HeldWalk.none, moment: Option.none, started: StartedRuns.create(0)}
 	end 'create'
 
 	// at is a record whose every view reads at moment, not at the clock: a test that sets it ahead of the clock settles what it
 	// stages (project.DiskView.at).
 	export static function at(consumes gates project.WorkGates, consumes home ast.Home, consumes moment Timestamp) returns Self
-		return Self{record: freeze(project.DiskRecord.new()), gates: gates, home: home, eventNumber: 0, eventWalk: HeldWalk.none, moment: Option.some(moment)}
+		return Self{record: freeze(project.DiskRecord.new()), gates: gates, home: home, eventNumber: 0, eventWalk: HeldWalk.none, moment: Option.some(moment), started: StartedRuns.create(0)}
 	end 'at'
 
 	// view is a view of the record as it is now, for one lap of a check's load.
@@ -37,31 +39,79 @@ export service DiskRecords
 		record = freeze(record.merged(learned))
 	end 'learn'
 
-	// moved is whether a place that kept holds has moved since (project.DiskView.movedSince).
-	export function moved(mutates self, kept frozen with project.DiskRecord, event Count) returns bool
+	// moved is whether a place that kept holds has moved since (project.RestedPlaces.moved).
+	export function moved(mutates self, kept frozen with project.RestedPlaces, event Count) returns bool
 		var walk = self.walkOf(event)
-		let moved = walk.view.movedSince(kept)
+		let moved = kept.moved(walk)
 		self.keep(walk)
 		return moved
 	end 'moved'
 
-	// baseline is the baseline of a run about to begin of the project file at path, whose last resolution rested on the files
-	// rested holds (RunBaseline.taken).
-	export function baseline(mutates self, consumes path String, consumes rested frozen with project.DiskRecord, event Count) returns RunBaseline
+	// runtime are the readings of the home's runtime (project.runtimeReadings).
+	export function runtime(mutates self, event Count) returns frozen with project.RestedPlaces
 		var walk = self.walkOf(event)
-		let baseline = RunBaseline.taken(path, rested: rested, walk: walk)
+		let kept = project.runtimeReadings(home, walk: walk)
+		self.keep(walk)
+		return freeze(kept)
+	end 'runtime'
+
+	// baseline is the baseline of a run about to begin of the project file at path, whose last resolution rested on the places
+	// rested holds, and whose programs are compiled from those compiled holds (RunBaseline.taken).
+	export function baseline(mutates self, consumes path String, consumes rested frozen with project.RestedPlaces, consumes compiled frozen with project.RestedPlaces, event Count) returns RunBaseline
+		var walk = self.walkOf(event)
+		let baseline = RunBaseline.taken(path, rested: rested, compiled: compiled, walk: walk)
 		self.keep(walk)
 		return baseline
 	end 'baseline'
 
-	// ended is the end of a run of the project file at path that was not stopped (ranEnd). A run ends beside the session's events,
-	// so its end reads through a walk of its own.
-	export function ended(mutates self, consumes path String, consumes outcomes TargetOutcomes, consumes baseline RunBaseline) returns ProjectRunEnd
+	// readAgain is what a project file rested on, as the event reads it.
+	export function readAgain(mutates self, consumes rested Rested, event Count) returns Rested
+		var walk = self.walkOf(event)
+		let again = rested.again(walk)
+		self.keep(walk)
+		return again
+	end 'readAgain'
+
+	// runStarts keeps which of files moved before the run ident started a program, at the first question of that run, which it is
+	// whether this is. A run goes beside the session's events, so it reads through a walk of its own.
+	export function runStarts(mutates self, ident Count, consumes files RestedFiles) returns bool
+		for run in started 'started'
+			if run.ident == ident then return false
+		end 'started'
 		var walk = project.Walk.over(self.view())
-		let ending = ranEnd(path, outcomes: outcomes, baseline: baseline, walk: walk)
+		var moved = ast.StringList.create(0)
+		for file in files 'files'
+			if file.rested.movedIn(walk) then moved.push(file.path.clone())
+		end 'files'
+		self.learn(walk.view.learning())
+		started.push(StartedRun.make(ident, moved: moved))
+		return true
+	end 'runStarts'
+
+	// ended is the end of a run of a project file that was not stopped (ranEnd), with the project files that moved before it started a
+	// program (runStarts). It reads through a walk of its own.
+	export function ended(mutates self, consumes outcomes TargetOutcomes, consumes baseline RunBaseline, ident Count) returns ProjectRunEnd
+		var walk = project.Walk.over(self.view())
+		let ending = ranEnd(outcomes, baseline: baseline, movedOutside: self.takeStarted(ident), walk: walk)
 		self.learn(walk.view.learning())
 		return ending
 	end 'ended'
+
+	// takeStarted drops what is kept of the start of the run ident, and is the project files that moved before it, none where no start
+	// is kept.
+	export function takeStarted(mutates self, ident Count) returns ast.StringList
+		var moved = ast.StringList.create(0)
+		var others = StartedRuns.create(0)
+		for run in exchange(started, value: StartedRuns.create(0)) 'started'
+			if run.ident == ident 'ended'
+				moved = run.moved.clone()
+				continue 'started'
+			end 'ended'
+			others.push(run.clone())
+		end 'started'
+		started = others
+		return moved
+	end 'takeStarted'
 
 	// climbs are the placed climbs of the documents asked (placedClimbOf), below the workspace folders.
 	export function climbs(mutates self, consumes asked ClimbsAsked, consumes folders Folders, event Count) returns Climbs
@@ -90,17 +140,29 @@ export service DiskRecords
 		return text
 	end 'text'
 
-	// keptText is the text of the file at path, where it can be read, and its reading, taken first: a change between the two
-	// shows as a move of the reading, never as a reading that vouches for text it was not taken of.
-	export function keptText(mutates self, consumes path String, event Count) returns KeptText
+	// digest is the digest of the file at path (project.contentDigest), where it can be read.
+	export function digest(mutates self, consumes path String, event Count) returns Option with table.Digest
 		var walk = self.walkOf(event)
-		var kept = project.DiskRecord.new()
-		let key = walk.keyOf(path)
-		walk.view.keepFile(path, key: key, kept: kept)
-		let text = walk.text(path)
+		let digest = walk.digest(path)
 		self.keep(walk)
-		return KeptText.make(text, kept: freeze(kept))
-	end 'keptText'
+		return digest
+	end 'digest'
+
+	// keptRecord is the text of the record at path of the project in projectDir, where it has one that can be read, and the places that
+	// rests on, read first: a change between the two shows as a move of the reading, never as a reading that vouches for text it was
+	// not taken of. The record is named by the place projectDir leads to, so that is one of them.
+	export function keptRecord(mutates self, consumes path Option with String, consumes projectDir String, event Count) returns KeptRecord
+		var walk = self.walkOf(event)
+		var kept = project.RestedPlaces.new()
+		kept.keepSearched(projectDir, walk: walk)
+		var text = Option.none as Option with String
+		match path 'path'
+			some(named) then text = keptTextOf(named, kept: kept, walk: walk)
+			none then break
+		end 'path'
+		self.keep(walk)
+		return KeptRecord.make(text, kept: freeze(kept))
+	end 'keptRecord'
 
 	// walkOf is the walk of the event: the one its first question made, or a new walk over a view of the record. A second question
 	// of the same event reuses what the first read, and a later event reads again.
@@ -127,12 +189,31 @@ end 'DiskRecords'
 
 typealias HeldWalk = Option with project.Walk
 
-// KeptText is a file's text, where it can be read, and the reading of the file taken before it (DiskRecords.keptText).
-export type KeptText
-	export var text as Option with String
-	export var kept as frozen with project.DiskRecord
+// StartedRun is the run ident, with the project files whose places moved before it started a program.
+type StartedRun
+	var ident as Count
+	var moved as ast.StringList
 
-	static function make(consumes text Option with String, consumes kept frozen with project.DiskRecord) returns KeptText
-		return KeptText{text: text, kept: kept}
+	static function make(ident Count, consumes moved ast.StringList) returns StartedRun
+		return StartedRun{ident: ident, moved: moved}
 	end 'make'
-end 'KeptText'
+end 'StartedRun'
+
+typealias StartedRuns = Array with StartedRun
+
+// keptTextOf is the text of the file at path, whose reading it keeps first.
+function keptTextOf(path String, mutates kept project.RestedPlaces, mutates walk project.Walk) returns Option with String
+	kept.keepFile(path, walk: walk)
+	return walk.text(path)
+end 'keptTextOf'
+
+// KeptRecord is the text of a project's record, where there is one that can be read, and the places that rests on
+// (DiskRecords.keptRecord).
+export type KeptRecord
+	export var text as Option with String
+	export var kept as frozen with project.RestedPlaces
+
+	static function make(consumes text Option with String, consumes kept frozen with project.RestedPlaces) returns KeptRecord
+		return KeptRecord{text: text, kept: kept}
+	end 'make'
+end 'KeptRecord'

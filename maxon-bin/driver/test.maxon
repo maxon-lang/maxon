@@ -145,11 +145,6 @@ let tabByte = 9 as Byte
 // The width of the text after "//>" that is the program's stdout: one space after the marker belongs to the marker.
 let stdoutMarkerBytes = 3 as Count
 
-// An exit code at or above this is a negative number to the system, and is printed as one.
-let signBit = 2147483648 as Count
-
-let exitCodeRange = 4294967296 as Count
-
 // Expectation is what the directives of a test program say.
 type Expectation
 	var errors as ast.StringList
@@ -1362,7 +1357,7 @@ function interpretedSchedule(compiled CompiledProgram, expect Expectation, pins 
 	let chain = checkDeadlockChain(out.stderr, expect: expect, run: deadlockRunInterpreted)
 	if chain.outcome != TestOutcome.testPassed then return ScheduleRun.departed(Departure.differed(chain.detail.clone()))
 	if code != expect.exit 'exit'
-		return ScheduleRun.departed(Departure.differed("the interpreter exited {exitCodeText(code as Count)}, expected {exitCodeText(expect.exit as Count)}{atSeed}{streamsNote(out.stdout, stderr: out.stderr)}"))
+		return ScheduleRun.departed(Departure.differed("the interpreter exited {target.exitCodeText(code as Count)}, expected {target.exitCodeText(expect.exit as Count)}{atSeed}{streamsNote(out.stdout, stderr: out.stderr)}"))
 	end 'exit'
 	if out.stdout != expect.stdout 'stdout'
 		return ScheduleRun.departed(Departure.differed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}"))
@@ -1385,38 +1380,6 @@ function sameLines(actual ast.StringList, expected ast.StringList) returns bool
 	return true
 end 'sameLines'
 
-// exitCodeText is an exit code as a signed number, as the system reports a crash, and one with the sign bit set, which only a
-// Windows process that dies of an exception exits with, as its NTSTATUS in hexadecimal and the exception's name.
-function exitCodeText(code Count) returns String
-	if code < signBit then return "{code}"
-	let status = "0x{code:08x}"
-	let magnitude = try exitCodeRange - code otherwise panic("test: an exit code past the 32 bits a process exits with")
-	return match exceptionName(code) 'name'
-		some(name) gives "-{magnitude} ({status} {name})"
-		none gives "-{magnitude} ({status})"
-	end 'name'
-end 'exitCodeText'
-
-// exceptionName is the name of a Windows exception code that a process dies of, none for a code not named here.
-function exceptionName(code Count) returns Option with String
-	if code == 0xC0000005 then return Option.some("access violation")
-	if code == 0xC00000FD then return Option.some("stack overflow")
-	if code == 0xC0000409 then return Option.some("stack buffer overrun or fast fail")
-	if code == 0xC0000374 then return Option.some("heap corruption")
-	if code == 0xC000001D then return Option.some("illegal instruction")
-	if code == 0xC0000096 then return Option.some("privileged instruction")
-	if code == 0xC0000094 then return Option.some("integer divide by zero")
-	if code == 0xC0000095 then return Option.some("integer overflow")
-	if code == 0xC0000006 then return Option.some("in-page error")
-	if code == 0x80000001 then return Option.some("guard page violation")
-	if code == 0x80000003 then return Option.some("breakpoint")
-	if code == 0xC000013A then return Option.some("control-C exit")
-	if code == 0xC0000135 then return Option.some("DLL not found")
-	if code == 0xC0000139 then return Option.some("entry point not found")
-	if code == 0xC0000142 then return Option.some("DLL initialization failed")
-	return Option.none
-end 'exceptionName'
-
 // How long the executable of a test may run before it is ended, in milliseconds. A spec
 // test that starts a slow tool has the longer slowToolDeadlineMs on Windows (specRunDeadlineMs).
 let testRunDeadlineMs = 10000 as Count
@@ -1427,28 +1390,11 @@ let programReportSubject = "program"
 // How many schedules of its behaviours a program that schedules any is run under: the seeds from 0 up to this.
 let scheduleSeeds = 20 as Count
 
-// signalExitBase is what a child that a signal ended exits with below its signal's number, as a POSIX shell reports it.
-let signalExitBase = 128 as ExitCode
-
-// programExitCode is the exit code of a run, a child that a signal ended exiting with signalExitBase and its signal's number, so
-// that no signal reads as an exit code a test expects.
-function programExitCode(out ProgramOutput) returns ExitCode
-	return match out.status 'status'
-		exited(code) gives ast.exitCodeOf(code as Count)
-		signalled(signal) gives signalExitCode(signal as Count)
-	end 'status'
-end 'programExitCode'
-
-// signalExitCode is the exit code of a child that the signal of a number ended.
-function signalExitCode(signal Count) returns ExitCode
-	return try signalExitBase + (signal as ExitCode) otherwise panic("test: a signal past an exit code's range")
-end 'signalExitCode'
-
 // interpretedExitCode is the exit code of a run under the interpreter as the process it models would have, a signal that ended
-// it the code that programExitCode gives a child that one ended.
+// it the code that target.exitCodeOf gives a child that one ended.
 function interpretedExitCode(out interp.Outcome) returns ExitCode
 	return match out.signalled 'signalled'
-		some(signal) gives signalExitCode(signal)
+		some(signal) gives target.signalExitCode(signal)
 		none gives interp.exitStatus(out.exitCode)
 	end 'signalled'
 end 'interpretedExitCode'
@@ -1500,7 +1446,7 @@ let sanitizerReportStart = "sanitizer: "
 // which a program may exit with by itself, and its line starts with sanitizerReportStart after whatever the program wrote to
 // its standard error before it.
 function sanitizerReportOf(out ProgramOutput) returns Option with String
-	if programExitCode(out) != backend.sanitizerExitCode then return Option.none
+	if target.exitCodeOf(out.status) != backend.sanitizerExitCode then return Option.none
 	let lines = out.stderr.split(newlineText)
 	for line in lines 'lines'
 		if line.startsWith(sanitizerReportStart) then return Option.some(line.clone())
@@ -1568,7 +1514,7 @@ function sanitizedOutput(out ProgramOutput, hold SanitizedHold) returns TestResu
 	end 'reported'
 	// A sanitized build reports every leak before the end check could exit with the leak's code, so a run that ends with that
 	// code and no report is a program that returned it.
-	if hold.leaks and programExitCode(out) != backend.leakExitCode then return TestResult.failedIn(FailedRun.sanitized, detail: "the plain build ends with the leak exit, and the build with {commandline.sanitizeFlag} reports no leak and ends with exit {programExitCode(out)}")
+	if hold.leaks and target.exitCodeOf(out.status) != backend.leakExitCode then return TestResult.failedIn(FailedRun.sanitized, detail: "the plain build ends with the leak exit, and the build with {commandline.sanitizeFlag} reports no leak and ends with exit {target.exitCodeOf(out.status)}")
 	return freeLogResult(out, hold: hold)
 end 'sanitizedOutput'
 
@@ -1639,13 +1585,13 @@ end 'checkNativeOutput'
 
 // checkNativeExit is whether a program exited with the code the test expects.
 function checkNativeExit(out ProgramOutput, expect Expectation) returns TestResult
-	let code = programExitCode(out)
+	let code = target.exitCodeOf(out.status)
 	if code != expect.exit 'exit'
 		var limit = ""
 		if expect.memoryLimitMB > 0 'limited'
 			limit = " (the program may have used more than its {expect.memoryLimitMB} MB, which fails an allocation and crashes it)"
 		end 'limited'
-		return TestResult.failed("exit {exitCodeText(code as Count)}, expected {exitCodeText(expect.exit as Count)}{limit}{streamsNote(out.stdout, stderr: out.stderr)}")
+		return TestResult.failed("exit {target.exitCodeText(code as Count)}, expected {target.exitCodeText(expect.exit as Count)}{limit}{streamsNote(out.stdout, stderr: out.stderr)}")
 	end 'exit'
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkNativeExit'

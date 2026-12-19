@@ -1,0 +1,68 @@
+// readOf are the places of files as a view of an empty record reads them, as a check that ended keeps them.
+function readOf(files FilePathArray) returns frozen with project.RestedPlaces
+	var read = project.RestedPlaces.new()
+	for file in files 'files'
+		read.add(keptOf(file))
+	end 'files'
+	return freeze(read)
+end 'readOf'
+
+// settledOn is a project file that settled on programs compiled from compiled, and on no other place.
+function settledOn(compiled frozen with project.RestedPlaces) returns ProjectFileEntry
+	var entry = ProjectFileEntry.unrun("any.maxproj")
+	entry.restsOn(Rested.make(freeze(project.RestedPlaces.new()), compiled: share(compiled)))
+	return entry
+end 'settledOn'
+
+// statsAsked is how many places the disk is asked about for what entry's programs were compiled from, by a prompt that asks only
+// about those in doubt.
+function statsAsked(entry ProjectFileEntry) returns Count
+	var walk = project.Walk.over(project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none()))
+	_ = entry.compiledAsked(false).moved(walk)
+	return walk.view.reads.stamps
+end 'statsAsked'
+
+test 'the end of a check asks the disk about the places alone that the check read otherwise than the project file rests on'
+	let base = scratchRoot("workspace-doubts")
+	let files = [base.join("a.maxon"), base.join("b.maxon"), base.join("c.maxon")]
+	for file in files 'files'
+		writtenFile(file, text: "first")
+	end 'files'
+	let compiled = readOf(files)
+	var agreeing = settledOn(compiled)
+	agreeing.doubts(readOf(files))
+	let agreed = statsAsked(agreeing)
+	writtenFile(base.join("b.maxon"), text: "second, and longer")
+	var differing = settledOn(compiled)
+	differing.doubts(readOf(files))
+	let differed = statsAsked(differing)
+	differing.dispelled()
+	let answered = statsAsked(differing)
+	_ = Directory.removeTree(base)
+	if agreed != 0 then panic("a check that read every place as the project file rests on it asks the disk about {agreed}")
+	if differed != 1 then panic("a check that read one place otherwise asks the disk about {differed}")
+	if answered != 0 then panic("a doubt the disk has answered is asked about again: {answered} place(s)")
+end 'the end of a check asks the disk about the places alone that the check read otherwise than the project file rests on'
+
+test 'a check that ends during a run leaves in doubt all that the programs of that run were compiled from'
+	let base = scratchRoot("workspace-doubts-of-a-run")
+	let files = [base.join("a.maxon"), base.join("b.maxon")]
+	for file in files 'files'
+		writtenFile(file, text: "first")
+	end 'files'
+	let compiled = readOf(files)
+	let request = spawn projectfile.StopRequest.create()
+	var entry = settledOn(compiled)
+	entry.run = Option.some(ProjectFileRun.running(1, stop: request.handle))
+	entry.doubts(compiled)
+	entry.run = Option.none
+	entry.restsOn(Rested.make(freeze(project.RestedPlaces.new()), compiled: share(compiled)))
+	let first = statsAsked(entry)
+	entry.restsOn(Rested.make(freeze(project.RestedPlaces.new()), compiled: share(compiled)))
+	let next = statsAsked(entry)
+	request.handle.shutdown()
+	request.wait()
+	_ = Directory.removeTree(base)
+	if first != files.count() then panic("after a run during which a check ended, the disk is asked about {first} place(s)")
+	if next != 0 then panic("after a run during which no check ended, the disk is asked about {next} place(s)")
+end 'a check that ends during a run leaves in doubt all that the programs of that run were compiled from'

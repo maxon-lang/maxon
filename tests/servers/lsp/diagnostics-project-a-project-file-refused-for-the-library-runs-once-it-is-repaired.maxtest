@@ -1,0 +1,153 @@
+let LibraryBrokenCaseDirName = "diagnostics-project-library-broken"
+
+let LibraryBrokenHelperFileName = "StagedProjectHelper.maxon"
+
+let LibraryBrokenHelperSource = "public function stagedProjectHelper() returns String\n\treturn \"program\"\nend 'stagedProjectHelper'\n"
+
+// The helper once it takes an argument, which the project file's call does not pass: the refusal is placed in the project file.
+let LibraryBrokenCallSource = "public function stagedProjectHelper(n Count) returns String\n\treturn \"program\{n\}\"\nend 'stagedProjectHelper'\n"
+
+// The helper with no visibility mark, in a module of the library that no word of the project file reaches.
+let LibraryHiddenHelperSource = "function stagedProjectHelper() returns String\n\treturn \"program\"\nend 'stagedProjectHelper'\n"
+
+let LibraryHiddenModuleDirName = "staged_hidden"
+
+let LibraryBrokenManifest = "export function build() returns ExitCode\n\tBuild.build(\".\", output: stagedProjectHelper())\n\treturn 0\nend 'build'\n"
+
+let LibraryBrokenInnerManifest = "export function build() returns ExitCode\n\tBuild.build(\"../proj\", output: stagedProjectHelper())\n\treturn 0\nend 'build'\n"
+
+let RuntimeBrokenFileName = "staged_part.maxon"
+
+let RuntimeBrokenSource = "function stagedPart(\n"
+
+let RuntimeRepairedSource = "// Nothing is declared here.\n"
+
+let LibraryChoosingManifest = "export function build() returns ExitCode\n\tBuild.build(stagedProjectHelper(), output: \"program\")\n\treturn 0\nend 'build'\n"
+
+let LibraryChoosingTheFileSource = "public function stagedProjectHelper() returns String\n\treturn \"main.maxon\"\nend 'stagedProjectHelper'\n"
+
+let LibraryChoosingTheDirectorySource = "public function stagedProjectHelper() returns String\n\treturn \".\"\nend 'stagedProjectHelper'\n"
+
+// LibraryBrokenFor is the project file whose code calls the broken library: the workspace folder's, which the server checks before it
+// runs a target, or the one that it delegates to, which only its run compiles.
+enum LibraryBrokenFor
+	theProjectFile
+	theDelegatedProjectFile
+end 'LibraryBrokenFor'
+
+test 'project diagnostics: a project file whose check a library file refused runs once that file is repaired'
+	try requireTheLibraryRepairSeen(LibraryBrokenFor.theProjectFile)
+end 'project diagnostics: a project file whose check a library file refused runs once that file is repaired'
+
+test 'project diagnostics: a delegated project file whose build a library file refused runs once that file is repaired'
+	try requireTheLibraryRepairSeen(LibraryBrokenFor.theDelegatedProjectFile)
+end 'project diagnostics: a delegated project file whose build a library file refused runs once that file is repaired'
+
+test 'project diagnostics: a project file that calls a library function its module hides runs once the function is public'
+	let probes = probeAcrossAToolchainEdit(ToolchainFile.ofAnUnreachedLibraryModule, written: LibraryHiddenHelperSource, rewritten: LibraryBrokenHelperSource, staged: stagedDelegatingTo(LibraryBrokenManifest))
+	try requireClearedThenResolved(probes, refused: "the library function that the project file calls is not public, so the project file is not built.", resolved: "the library function is public now, so the project file is built and run.")
+end 'project diagnostics: a project file that calls a library function its module hides runs once the function is public'
+
+test 'project diagnostics: a project file whose build a runtime file refused runs once that file is repaired'
+	let probes = probeAcrossAToolchainEdit(ToolchainFile.ofTheRuntime, written: RuntimeBrokenSource, rewritten: RuntimeRepairedSource, staged: stagedDelegatingTo(DeclaredInputsSharingManifest))
+	try requireClearedThenResolved(probes, refused: "a file of the runtime does not parse, so the program of the project file is not built.", resolved: "the runtime's file parses now, so the project file is built and run.")
+end 'project diagnostics: a project file whose build a runtime file refused runs once that file is repaired'
+
+test 'project diagnostics: a library file that decides what a project file describes re-resolves the project when it changes'
+	let probes = probeAcrossAToolchainEdit(ToolchainFile.ofTheLibrary, written: LibraryChoosingTheFileSource, rewritten: LibraryChoosingTheDirectorySource, staged: stagedDelegatingTo(LibraryChoosingManifest))
+	try expectSharedUndefined(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("the library function names `main.maxon` alone as the source."))
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("the library function names the project's directory now."))
+end 'project diagnostics: a library file that decides what a project file describes re-resolves the project when it changes'
+
+test 'project diagnostics: a runtime file broken under a resolved project refuses it at the notice that files changed'
+	let toolchain = stagedToolchain(ToolchainFile.ofTheRuntime, written: RuntimeRepairedSource)
+	let staged = stagedDelegatingTo(DeclaredInputsSharingManifest)
+	var client = LspClient.start(binary: toolchain.slot)
+	if let published = try publishedAcrossTheNotice(client, staged: staged, toolchain: toolchain) 'answered'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		harness.discardStagedDir(toolchain.caseDir)
+		let (before, after) = published
+		try expectNoProjectDiagnostics(before, note: "the runtime parses, so the project file is built and run.")
+		try expectCleared(after, note: "a file of the runtime does not parse now, and no check of a document reads it, so only the notice finds it.")
+	end 'answered' else (e) 'failed'
+		// The report ends the session, whose server runs from the checkout.
+		try abandonedInputsSession(client, staged: staged, failure: e) otherwise (reported) 'reported'
+			harness.discardStagedDir(toolchain.caseDir)
+			throw reported
+		end 'reported'
+	end 'failed'
+end 'project diagnostics: a runtime file broken under a resolved project refuses it at the notice that files changed'
+
+// publishedAcrossTheNotice gives the publishes at the open and after the notice that the toolchain's file was broken.
+function publishedAcrossTheNotice(mutates client LspClient, staged DeclaredInputsProject, toolchain StagedToolchain) returns (ProjectDiagnosticsProbe, ProjectDiagnosticsProbe) throws LspClientError
+	let uri = fileUriOf(staged.project.join(harness.StagedProgramFileName))
+	let before = try projectCheckAtOpen(client, root: staged.project, uri: uri, content: DeclaredInputsMainSource)
+	harness.writeCorpusFile(toolchain.directory, fileName: toolchain.fileName, content: RuntimeBrokenSource)
+	try client.notifyWatchedFileChanged(fileUriOf(toolchain.directory.join(toolchain.fileName)), change: WatchedFileChange.changed)
+	return (before, ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(uri)))
+end 'publishedAcrossTheNotice'
+
+// ToolchainFile is the file that a case adds to the server's own checkout and edits.
+enum ToolchainFile
+	ofTheLibrary
+	ofAnUnreachedLibraryModule
+	ofTheRuntime
+end 'ToolchainFile'
+
+// StagedToolchain is a checkout in caseDir with the tested compiler in its slot, and the file of it that a case edits.
+type StagedToolchain
+	export let caseDir as FilePath
+	export let slot as FilePath
+	export let directory as FilePath
+	export let fileName as String
+
+	static function make(caseDir FilePath, slot FilePath, directory FilePath, fileName String) returns StagedToolchain
+		return Self{caseDir: caseDir.clone(), slot: slot.clone(), directory: directory.clone(), fileName: fileName.clone()}
+	end 'make'
+end 'StagedToolchain'
+
+// stagedToolchain is a checkout that holds a copy of the library and the runtime with the file written. The runtime is there
+// because the build of the program that a run starts links it.
+function stagedToolchain(file ToolchainFile, written String) returns StagedToolchain
+	let caseDir = harness.freshOutsideCheckoutDir(LibraryBrokenCaseDirName)
+	let checkout = stagedLibraryCheckout(caseDir)
+	harness.stageStoredTree(harness.runtimeTierIn(harness.checkoutRoot()), into: harness.runtimeTierIn(checkout))
+	let (directory, fileName) = match file 'file'
+		ofTheLibrary gives (harness.stdlibTierIn(checkout).join(CoreModuleDirName), LibraryBrokenHelperFileName)
+		ofAnUnreachedLibraryModule gives (harness.stdlibTierIn(checkout).join(LibraryHiddenModuleDirName), LibraryBrokenHelperFileName)
+		ofTheRuntime gives (harness.runtimeTierIn(checkout), RuntimeBrokenFileName)
+	end 'file'
+	harness.writeCorpusFile(directory, fileName: fileName, content: written)
+	settledOnDisk(directory)
+	return StagedToolchain.make(caseDir, slot: harness.installTestedCompiler(checkout), directory: directory, fileName: fileName)
+end 'stagedToolchain'
+
+// probeAcrossAToolchainEdit opens the staged project in a server of a checkout with the file written, and gives the publishes at
+// the open and after the file is rewritten and the text sent again.
+function probeAcrossAToolchainEdit(file ToolchainFile, written String, rewritten String, staged DeclaredInputsProject) returns InputEditProbes
+	let toolchain = stagedToolchain(file, written: written)
+	let probes = probeAcrossInputEditsIn(LspClient.start(binary: toolchain.slot), staged: staged, steps: [wroteIn(toolchain.directory, fileName: toolchain.fileName, content: rewritten)])
+	harness.discardStagedDir(toolchain.caseDir)
+	return probes
+end 'probeAcrossAToolchainEdit'
+
+// requireTheLibraryRepairSeen opens a project whose project file calls a staged library broken on disk, repairs the library and
+// re-sends the text, and requires the project to be resolved then.
+function requireTheLibraryRepairSeen(broken LibraryBrokenFor) throws TestFailure
+	let probes = probeAcrossAToolchainEdit(ToolchainFile.ofTheLibrary, written: LibraryBrokenCallSource, rewritten: LibraryBrokenHelperSource, staged: stagedCallingTheLibrary(broken))
+	try requireClearedThenResolved(probes, refused: "the library function that the project file calls takes an argument it does not pass, so it is not built.", resolved: "the library function takes no argument now, so the project file is built and run.")
+end 'requireTheLibraryRepairSeen'
+
+function stagedCallingTheLibrary(broken LibraryBrokenFor) returns DeclaredInputsProject
+	return match broken 'broken'
+		theProjectFile gives stagedDelegatingTo(LibraryBrokenManifest)
+		theDelegatedProjectFile gives stagedDelegatingToTheLibrarysCaller()
+	end 'broken'
+end 'stagedCallingTheLibrary'
+
+function stagedDelegatingToTheLibrarysCaller() returns DeclaredInputsProject
+	let staged = stagedDelegatingTo(DelegatedPlainSoleManifest)
+	writtenIn(delegatedDirectoryOf(staged), fileName: DelegatedPlainProjectFileName, content: LibraryBrokenInnerManifest)
+	return staged
+end 'stagedDelegatingToTheLibrarysCaller'

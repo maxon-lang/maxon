@@ -33,7 +33,7 @@ export function endsWithMaxon(name String) returns bool
 	let n = name.byteLength()
 	if n <= sn then return false
 	let start = n - sn
-	return name.sliceBytes(start, endPos: n) == ".maxon"
+	return name.sliceBytes(start, endPos: n) == sourceExtension
 end 'endsWithMaxon'
 
 // endsWithMaxtest is whether a file name ends in `.maxtest`, the extension of the files that hold tests.
@@ -104,6 +104,8 @@ end 'isQualifier'
 function isReservedTopLevel(name String) returns bool
 	return name == ast.rootQualifier or name == ast.stdlibQualifier or name == ast.runtimeQualifier or name == ast.scriptlibQualifier
 end 'isReservedTopLevel'
+
+export let sourceExtension = ".maxon"
 
 // projectFileExtension ends the name of the file that marks the root of a project, as maxon's does.
 export let projectFileExtension = ".maxproj"
@@ -666,6 +668,7 @@ export function absolutePath(path String) returns String
 	var full = path.clone()
 	if not isAbsolutePath(path) then full = FilePath.joinedSpelling(Directory.currentPath().path, name: path)
 	let rootLength = FilePath.rootLengthOf(full) as Count
+	if isCleanPath(full, rootLength: rootLength) then return full
 	var parts = ast.StringList.create(0)
 	var start = rootLength
 	let n = full.byteLength()
@@ -684,6 +687,29 @@ export function absolutePath(path String) returns String
 	end 'join'
 	return String.from(out)
 end 'absolutePath'
+
+// isCleanPath is whether path, whose root ends at rootLength, is written as absolutePath writes it. The language server asks
+// hundreds of kept paths at each check, nearly all of which are.
+function isCleanPath(path String, rootLength Count) returns bool
+	let root = path.sliceBytes(0, endPos: rootLength)
+	if rootSpelling(root) != root then return false
+	let n = path.byteLength()
+	if n == rootLength then return true
+	let separator = FilePath.separator().byteAt(0)
+	var start = rootLength
+	for i in rootLength upto n 'scan'
+		let byte = path.byteAt(i)
+		if not FilePath.isSeparator(byte) then continue 'scan'
+		if byte != separator or goesNowhere(path.sliceBytes(start, endPos: i)) then return false
+		start = i + 1
+	end 'scan'
+	return not goesNowhere(path.sliceBytes(start, endPos: n))
+end 'isCleanPath'
+
+// goesNowhere is whether part, between two separators of a path, names nothing below what is before it.
+function goesNowhere(part String) returns bool
+	return part == "" or part == "." or part == ".."
+end 'goesNowhere'
 
 // rootSpelling is how absolutePath writes the root of an absolute path: a root of separators alone as one, as Go's
 // filepath.Clean writes it, and any other with the host's separator.
@@ -1638,18 +1664,49 @@ function enclosingDirectory(dir String) returns Option with String
 	return Option.some(parent)
 end 'enclosingDirectory'
 
+// DirectorySearched is a directory searched for a project file, absolute, and what it held of them, or of any directory it stands
+// for: the digest of its listing (RecordedListing), or none where it could not be listed.
+export type DirectorySearched
+	export var path as String
+	export var seen as Option with table.Digest
+
+	// now is the directory at path, as it is.
+	export static function now(path String) returns DirectorySearched
+		let full = absolutePath(path)
+		return match consumes recordedListingNow(full, names: projectFileNames()) 'listed'
+			some(listing) gives DirectorySearched{path: full, seen: Option.some(listing.digest.clone())}
+			none gives DirectorySearched{path: full, seen: Option.none}
+		end 'listed'
+	end 'now'
+end 'DirectorySearched'
+
+export typealias DirectoriesSearched = Array with DirectorySearched
+
+// projectFileNames is the entries that a search of a directory for its project file reads.
+function projectFileNames() returns EntryNames
+	return EntryNames.endingIn(projectFileExtension.clone())
+end 'projectFileNames'
+
+// searchedAround are the directories whose project files decide what the one at dir is: dir, which holds one at most, and each above
+// it, which holds none.
+export function searchedAround(dir String) returns ast.StringList
+	var dirs = ast.StringList.create(0)
+	var at = absolutePath(dir)
+	while true 'up'
+		dirs.push(at.clone())
+		match consumes enclosingDirectory(at) 'above'
+			some(parent) then at = parent
+			none then return dirs
+		end 'above'
+	end 'up'
+	return dirs
+end 'searchedAround'
+
 // nearestProjectFile is the project file of the nearest directory, from the absolute path dir upward, that holds one.
 function nearestProjectFile(dir String, mutates walk Walk) returns Option with String
-	var at = dir.clone()
-	while true 'up'
-		match consumes projectFileIn(at, walk: walk) 'here'
-			some(file) then return Option.some(file)
-			none then break
-		end 'here'
-		match consumes enclosingDirectory(at) 'above'
-			some(parent) then at = parent.clone()
-			none then return Option.none
-		end 'above'
+	for at in searchedAround(dir) 'up'
+		let found = projectFileIn(at, walk: walk)
+		if found.isSome() then return found
 	end 'up'
 	return Option.none
 end 'nearestProjectFile'
@@ -1664,23 +1721,16 @@ end 'directoryAt'
 // ceiling where one is given, that holds one: projects do not nest, so a project file below another is no project's, and a path
 // below both is part of the outer project.
 export function governingProjectFile(dir String, ceiling Option with String, mutates walk Walk) returns Option with String
-	var at = dir.clone()
 	var governing as Option with String
 	governing = Option.none
-	while true 'outward'
-		match consumes projectFileIn(at, walk: walk) 'here'
-			some(file) then governing = Option.some(file)
-			none then break
-		end 'here'
+	for at in searchedAround(dir) 'outward'
+		let found = projectFileIn(at, walk: walk)
+		if found.isSome() then governing = found
 		let atCeiling = match ceiling 'ceiling'
 			some(top) gives walk.places.samePlace(at, b: top)
 			none gives false
 		end 'ceiling'
 		if atCeiling then break 'outward'
-		match consumes enclosingDirectory(at) 'above'
-			some(parent) then at = parent
-			none then break 'outward'
-		end 'above'
 	end 'outward'
 	return governing
 end 'governingProjectFile'
@@ -2365,6 +2415,22 @@ export function discoverRuntime(mutates p ast.Project, mutates walk Walk)
 	let mid = ast.addModule(p, m: m)
 	p.rootModule = mid
 end 'discoverRuntime'
+
+// runtimeReadings are the readings now of what a compile of home's runtime reads (discoverRuntime), and none where home has no
+// runtime.
+export function runtimeReadings(home ast.Home, mutates walk Walk) returns RestedPlaces
+	var kept = RestedPlaces.new()
+	var dir = ""
+	match home.runtime 'runtime'
+		some(found) then dir = found.clone()
+		none then return kept
+	end 'runtime'
+	kept.keepListing(dir, names: EntryNames.endingIn(sourceExtension), walk: walk)
+	for file in filesEndingIn(dir, suffix: sourceExtension, walk: walk) 'files'
+		kept.keepFile(file, walk: walk)
+	end 'files'
+	return kept
+end 'runtimeReadings'
 
 // discoverRuntimeTest makes p the runtime and, as its root, the test of it at path (tierOf): a module of its own in the
 // runtime's tier (ast.ModuleTier.testsRuntime).

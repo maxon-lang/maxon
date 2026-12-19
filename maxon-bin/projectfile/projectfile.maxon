@@ -42,17 +42,26 @@ end 'driverFileSearchIn'
 // Refusal is why a build of a project file, or a run of a program, went no further: the sentences said on standard error, the
 // words of the targets or tasks listed after them on standard output, one a line, the code the process exits with, the
 // compiler's diagnostics, located, and what the program of a captured run wrote on standard error, retained. The driver
-// prints it in one place.
+// prints it in one place. ofHost is whether the host refused the run (an output it would not write, a program it would not start
+// or let go of), which says nothing of the project: the same run of the same files may go through later.
 export type Refusal
 	export var text as String
 	export var listed as ast.StringList
 	export var code as ExitCode
 	export var diagnostics as diag.ErrorList
 	export var retained as String
+	export var ofHost as bool
 
 	static function make(consumes text String, consumes listed ast.StringList, code ExitCode, consumes diagnostics diag.ErrorList, consumes retained String) returns Refusal
-		return Refusal{text: text, listed: listed, code: code, diagnostics: diagnostics, retained: retained}
+		return Refusal{text: text, listed: listed, code: code, diagnostics: diagnostics, retained: retained, ofHost: false}
 	end 'make'
+
+	// byHost is refused, as a refusal of the host where ofHost says so.
+	static function byHost(consumes refused Refusal, ofHost bool) returns Refusal
+		var refusal = refused
+		refusal.ofHost = ofHost
+		return refusal
+	end 'byHost'
 
 	static function saying(consumes text String) returns Refusal
 		return Refusal.make(text, listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: "")
@@ -330,15 +339,34 @@ export union Step
 	refused(refusal Refusal, basis Basis)
 end 'Step'
 
-// Basis is what a resolution of a project file rested on, as far as it got: the project files it ran, along the chain of
-// delegations in order, and every input that their descriptions declared.
+// Basis is what a resolution of a project file rested on, as far as it got: the project files it ran, or read and refused, along
+// the chain of delegations in order, every input that their descriptions declared, and the directories it searched for a project
+// file, each as it was just before: a project file that comes to one, or goes, changes the answer as an edit of one does.
 export type Basis
 	export var projectFiles as ast.StringList
 	export var inputs as ast.StringList
+	export var searched as project.DirectoriesSearched
 
 	export static function none() returns Basis
-		return Basis{projectFiles: ast.StringList.create(0), inputs: ast.StringList.create(0)}
+		return Basis{projectFiles: ast.StringList.create(0), inputs: ast.StringList.create(0), searched: project.DirectoriesSearched.create(0)}
 	end 'none'
+
+	// searchedFor is this basis with the directories that decide the project file of dir (project.searchedAround), as they are now.
+	function searchedFor(dir String) returns Basis
+		var basis = self.clone()
+		for around in project.searchedAround(dir) 'around'
+			basis.searched.push(project.DirectorySearched.now(around))
+		end 'around'
+		return basis
+	end 'searchedFor'
+
+	// refusedFor is this basis with the project files that dir holds, whose text refused a build of it.
+	function refusedFor(dir String) returns Basis
+		var basis = self.clone()
+		var walk = project.Walk.new()
+		basis.projectFiles.append(project.projectFilesIn(dir, walk: walk))
+		return basis
+	end 'refusedFor'
 end 'Basis'
 
 // RunKind is what a run is for, which says what it prints: a build's run of a target says that its program was compiled, a run
@@ -645,14 +673,16 @@ export type DescribedBuild
 end 'DescribedBuild'
 
 // runnerPath is the executable that the driver compiles the program of a run to: it is compiled for this host, whatever
-// --target says, since this machine runs it, and extension is the host's. The digest of the project file's absolute path is in
-// the name, so that two project files with a target of one name, resolved at once in one process, never share a path; so is
-// the delegation depth, so that no two levels of one build, which Windows may keep the first one's executable locked a moment
+// --target says, since this machine runs it, and extension is the host's. The digest of the absolute paths of the project files
+// that led to the run, its own the last, is in the name, so that neither two project files with a target of one name nor two that
+// delegate to one target, resolved at once in one process, ever share a path; so is the delegation depth, so that no two levels of one build, which Windows may keep the first one's executable locked a moment
 // past its end for, share one. The runners that processes which have ended left are removed first, and swept gets a sentence for
 // each that could not be.
 export function runnerPath(request RunRequest, extension String, mutates swept StringArray) returns String throws ast.OutputRefusal
 	var hasher = table.Hasher.new()
-	hasher.addText(project.absolutePath(request.manifest))
+	for manifest in request.basis.projectFiles 'chain'
+		hasher.addText(project.absolutePath(manifest))
+	end 'chain'
 	let runner = ownEntryAfterSweep(try ast.temporaryFolderPath(), prefix: runnerPrefix, problems: swept, tail: Option.some("{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}"))
 	try ast.makeTemporaryFolder()
 	return runner.path.clone()
@@ -662,7 +692,8 @@ let runnerPrefix = "minimaxon-runner-"
 
 // unbuiltRunner is the step after a run whose program could not be compiled, refused with the compile's diagnostics.
 export function unbuiltRunner(request RunRequest, consumes diagnostics diag.ErrorList) returns Step
-	return Step.refused(Refusal.coded(diagnostics, text: "error: {ast.lastComponent(request.manifest)} could not be built — the reason is above\n"), basis: request.basis.clone())
+	let ofHost = diagnostics.containsWhere(ast.isOutputRefusal)
+	return Step.refused(Refusal.byHost(Refusal.coded(diagnostics, text: "error: {ast.lastComponent(request.manifest)} could not be built — the reason is above\n"), ofHost: ofHost), basis: request.basis.clone())
 end 'unbuiltRunner'
 
 // unplacedRunner is the step after a run whose program has no executable to be compiled to (runnerPath), refused with that
@@ -670,7 +701,7 @@ end 'unbuiltRunner'
 export function unplacedRunner(request RunRequest, refusal ast.OutputRefusal) returns Step
 	var diagnostics = diag.ErrorList.create(0)
 	diagnostics.push(refusal.diagnostic())
-	return Step.refused(Refusal.coded(diagnostics, text: ""), basis: request.basis.clone())
+	return Step.refused(Refusal.byHost(Refusal.coded(diagnostics, text: ""), ofHost: true), basis: request.basis.clone())
 end 'unplacedRunner'
 
 // stepAfterRun runs the program of the run, which the driver compiled to runner, with its standard streams where streams says,
@@ -678,24 +709,32 @@ end 'unplacedRunner'
 export function stepAfterRun(request RunRequest, runner String, streams ProgramStreams) returns Step
 	return match consumes runManifestProgram(request, runner: runner, streams: streams) 'run'
 		described(text) gives resolveDescription(text, request: request)
-		describedNothing(code, retained) gives describedNothingBy(request, code: code, retained: retained)
-		notRun(refusal) gives Step.refused(refusal, basis: request.basis.clone())
+		describedNothing(status, retained) gives describedNothingBy(request, status: status, retained: retained)
+		notRun(refusal) gives Step.refused(Refusal.byHost(refusal, ofHost: true), basis: request.basis.clone())
 	end 'run'
 end 'stepAfterRun'
 
-// describedNothingBy is the step after a run that described no build: the end with a task's own exit code, and for a target a
-// refusal, which a run that exited 0 exits from with refusedExitCode.
-function describedNothingBy(request RunRequest, code ExitCode, consumes retained String) returns Step
-	if request.kind == RunKind.task then return Step.ended(code)
-	let refusal = Refusal.make("error: {ast.lastComponent(request.manifest)} exited {code} and described no build\n", listed: ast.StringList.create(0), code: refusedExitCode if code == 0 else code, diagnostics: diag.ErrorList.create(0), retained: retained)
+// describedNothingBy is the step after a run that described no build and was not ended from outside: for a task its own exit
+// code, or the sentence of the signal that ended it with the code a shell gives it, and for a target a refusal, which a run that
+// exited 0 exits from with refusedExitCode.
+function describedNothingBy(request RunRequest, status TerminationStatus, consumes retained String) returns Step
+	let file = ast.lastComponent(request.manifest)
+	let code = target.exitCodeOf(status)
+	if request.kind == RunKind.task 'task'
+		return match status 'status'
+			exited(_) gives Step.ended(code)
+			signalled(_) gives Step.refused(Refusal.make("error: {file} {target.endWords(status)}\n", listed: ast.StringList.create(0), code: code, diagnostics: diag.ErrorList.create(0), retained: retained), basis: request.basis.clone())
+		end 'status'
+	end 'task'
+	let refusal = Refusal.make("error: {file} {target.endWords(status)} and described no build\n", listed: ast.StringList.create(0), code: refusedExitCode if code == 0 else code, diagnostics: diag.ErrorList.create(0), retained: retained)
 	return Step.refused(refusal, basis: request.basis.clone())
 end 'describedNothingBy'
 
-// ProgramRun is what the run of a project file's program gave: the builds it described, an exit with none, with what it wrote
-// on standard error where its run was captured, or no run, with the refusal.
+// ProgramRun is what the run of a project file's program gave: the builds it described, an end with none, with what it wrote on
+// standard error where its run was captured, or no run, with the refusal, which is the host's.
 union ProgramRun
 	described(text String)
-	describedNothing(code ExitCode, retained String)
+	describedNothing(status TerminationStatus, retained String)
 	notRun(refusal Refusal)
 end 'ProgramRun'
 
@@ -711,7 +750,7 @@ function runManifestProgram(request RunRequest, runner String, streams ProgramSt
 		none then break
 	end 'stale'
 	return match consumes runRunner(runner, description: description, request: request, streams: streams) 'ran'
-		exited(code, retained) gives afterRunnerExit(code, retained: retained, runner: runner, description: description, file: file)
+		ended(status, retained) gives afterRunnerExit(status, retained: retained, runner: runner, description: description, file: file, kind: request.kind)
 		refused(refusal) gives notRunWithout(refusal, runner: runner, description: description)
 	end 'ran'
 end 'runManifestProgram'
@@ -724,23 +763,23 @@ function notRunWithout(consumes refusal Refusal, runner String, description Stri
 	return ProgramRun.notRun(said)
 end 'notRunWithout'
 
-// afterRunnerExit is what a runner that exited with code gave: the build it described to the file description, which is read
+// afterRunnerExit is what a runner that ended with status gave: the build it described to the file description, which is read
 // back and deleted, or none.
-function afterRunnerExit(code ExitCode, consumes retained String, runner String, description String, file String) returns ProgramRun
+function afterRunnerExit(status TerminationStatus, consumes retained String, runner String, description String, file String, kind RunKind) returns ProgramRun
 	let stuck = leftBehind(runner)
 	if stuck.isSome() 'stuck'
 		var message = stuck.unwrap()
 		appendLeftBehind(message, path: description)
 		return ProgramRun.notRun(Refusal.saying(message))
 	end 'stuck'
-	if code != 0 'failed'
+	if not status.isSuccess() 'failed'
 		return match consumes leftBehind(description) 'kept'
 			some(kept) gives ProgramRun.notRun(Refusal.saying(kept))
-			none gives ProgramRun.describedNothing(code, retained: retained)
+			none gives endedBeforeDescribing(status, retained: retained, file: file, kind: kind)
 		end 'kept'
 	end 'failed'
 	let path = try FilePath.from(description) otherwise panic("manifest: the description {description} is no path")
-	if not File.exists(path) then return ProgramRun.describedNothing(0, retained: retained)
+	if not File.exists(path) then return ProgramRun.describedNothing(status.clone(), retained: retained)
 	let text = try File.readText(path) otherwise 'unreadable'
 		var message = ""
 		appendLeftBehind(message, path: description)
@@ -751,6 +790,16 @@ function afterRunnerExit(code ExitCode, consumes retained String, runner String,
 		none gives ProgramRun.described(text)
 	end 'kept'
 end 'afterRunnerExit'
+
+// endedBeforeDescribing is the run of a runner that failed. For a target a runner that something else ended is no failure of its
+// project file: it did not run, which is the host's refusal, and the file runs again at the client's next notice. Every other end
+// described no build, and a task is its own end whoever ended it.
+function endedBeforeDescribing(status TerminationStatus, consumes retained String, file String, kind RunKind) returns ProgramRun
+	if kind != RunKind.task and target.endedBy(status) == target.EndedBy.outside 'outside'
+		return ProgramRun.notRun(Refusal.make("error: {file} was ended from outside before it described a build: {target.outsideWords(status)}\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: retained))
+	end 'outside'
+	return ProgramRun.describedNothing(status.clone(), retained: retained)
+end 'endedBeforeDescribing'
 
 function withLeftBehind(consumes text String, path String) returns String
 	var message = text
@@ -834,17 +883,17 @@ export union ProgramStreams
 	end 'forwardsOutput'
 end 'ProgramStreams'
 
-// ProgramExit is what a run of a program gave: its exit code, with what it wrote on standard error where its streams were
-// captured, or the refusal of a program that could not be started, that a signal killed or that a stop ended.
+// ProgramExit is what a run of a program gave: how it ended, whoever ended it, with what it wrote on standard error where its
+// streams were captured, or the refusal of a program that could not be started or that a stop ended.
 export union ProgramExit
-	exited(code ExitCode, retained String)
+	ended(status TerminationStatus, retained String)
 	refused(refusal Refusal)
 end 'ProgramExit'
 
 // runProgram runs the program at path with the arguments, under the compiler's environment and the overrides, in the
 // directory, with its standard streams where streams says; what the compiler says of it starts with speaker. A captured
 // program is spawned and waited for rather than run whole, since its stop must reach it while it runs.
-export function runProgram(path String, arguments StringArray, overrides EnvMap, consumes directory WorkingDirectory, streams ProgramStreams, speaker String) returns ProgramExit
+function runProgram(path String, arguments StringArray, overrides EnvMap, consumes directory WorkingDirectory, streams ProgramStreams, speaker String) returns ProgramExit
 	let program = try FilePath.from(path) otherwise return ProgramExit.refused(unrunnable(path, reason: ast.notAPathReason.clone(), speaker: speaker))
 	let environment = Environment.inheritUpdating(overrides.clone())
 	return match streams 'streams'
@@ -852,6 +901,22 @@ export function runProgram(path String, arguments StringArray, overrides EnvMap,
 		captured(stop) gives capturedRun(program, path: path, arguments: arguments, environment: environment, directory: directory, stop: stop, speaker: speaker)
 	end 'streams'
 end 'runProgram'
+
+// runForwarded runs the program at path with the compiler's own output and error and its standard input from input, for a caller
+// that hands the program's exit code on: a program that a signal ended is a refusal that says so, with the speaker's words.
+export function runForwarded(path String, arguments StringArray, overrides EnvMap, consumes directory WorkingDirectory, consumes input ProgramInput, speaker String) returns ProgramExit
+	return match consumes runProgram(path, arguments: arguments, overrides: overrides, directory: directory, streams: ProgramStreams.forwarded(input), speaker: speaker) 'ran'
+		ended(status, retained) gives forwardedEnd(status, retained: retained, path: path, speaker: speaker)
+		refused(refusal) gives ProgramExit.refused(refusal)
+	end 'ran'
+end 'runForwarded'
+
+function forwardedEnd(status TerminationStatus, consumes retained String, path String, speaker String) returns ProgramExit
+	return match status 'status'
+		exited(_) gives ProgramExit.ended(status.clone(), retained: retained)
+		signalled(_) gives ProgramExit.refused(Refusal.saying("{speaker}: {path} {target.endWords(status)}\n"))
+	end 'status'
+end 'forwardedEnd'
 
 function forwardedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input ProgramInput, speaker String) returns ProgramExit
 	var child = try spawnForwarded(program, arguments: arguments, environment: environment, directory: directory, input: input) otherwise (e) 'unspawnable'
@@ -861,21 +926,20 @@ function forwardedRun(program FilePath, path String, arguments StringArray, cons
 		child.release()
 		return ProgramExit.refused(Refusal.saying("{speaker}: {path} could not be waited for ({e.displayReason()})\n"))
 	end 'unwaited'
+	return ProgramExit.ended(takeEnd(child), retained: "")
+end 'forwardedRun'
+
+// takeEnd is how a child that was waited for ended, which both a forwarded and a captured run read before they let go of it: the wait
+// gives only an exit number, and the status says whether a signal ended it.
+function takeEnd(mutates child StreamingSubprocess) returns TerminationStatus
 	let termination = child.pollTermination()
 	child.release()
 	return match termination 'termination'
-		ended(status) gives exitOfForwarded(status, path: path, speaker: speaker)
+		ended(status) gives status.clone()
 		running or
 		reapedElsewhere panic("projectfile: a program that was waited for has not ended")
 	end 'termination'
-end 'forwardedRun'
-
-function exitOfForwarded(status TerminationStatus, path String, speaker String) returns ProgramExit
-	return match status 'status'
-		exited(code) gives ProgramExit.exited(ast.exitCodeOf(code as Count), retained: "")
-		signalled(signal) gives ProgramExit.refused(Refusal.saying("{speaker}: {path} was killed by signal {signal}\n"))
-	end 'status'
-end 'exitOfForwarded'
+end 'takeEnd'
 
 // ProgramInput is what a program the compiler runs reads from its standard input: nothing, the compiler's own, or text the compiler
 // writes to it.
@@ -934,7 +998,7 @@ typealias CapturedArrivals = Array with Promise with CapturedArrival
 // are read to their end before the program is waited for, as long as the stop did not leave part of the tree running: a program
 // blocked on a full pipe would never exit.
 function capturedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, stop StopRequest.handle, speaker String) returns ProgramExit
-	var child = try StreamingSubprocess.spawnWithEnvironment(Executable.path(program.clone()), arguments: arguments, workingDirectory: directory, environment: environment) otherwise (e) 'unspawnable'
+	var child = try spawnCaptured(program, arguments: arguments, environment: environment, directory: directory) otherwise (e) 'unspawnable'
 		return ProgramExit.refused(unrunnable(path, reason: e.displayReason(), speaker: speaker))
 	end 'unspawnable'
 	child.closeStdin()
@@ -956,13 +1020,13 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 			stopped then state.stopEnded(treeEndedBy(child.endTree(), path: path, speaker: speaker))
 		end 'arrival'
 	end 'running'
-	let waited = try child.wait() otherwise (e) 'unwaited'
+	_ = try child.wait() otherwise (e) 'unwaited'
 		child.release()
 		own.handle.shutdown()
 		own.wait()
 		return ProgramExit.refused(unwaitedRefusal(e, path: path, speaker: speaker, state: state))
 	end 'unwaited'
-	child.release()
+	let ended = takeEnd(child)
 	// The run's own RunEnd ends before the arrivals are dropped: their drop waits for the watch's coroutine, which only that end
 	// finishes where the program ended first. The wait lets go of the RunEnd first, whose end would otherwise be the run's.
 	own.handle.shutdown()
@@ -970,9 +1034,23 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 	arrivals = CapturedArrivals.create(0)
 	return match state.stoppedBy 'stop'
 		some(unended) gives ProgramExit.refused(stoppedRefusal(path, unended: unended, speaker: speaker, retained: state.retained))
-		none gives ProgramExit.exited(ast.exitCodeOf(waited as Count), retained: state.retained)
+		none gives ProgramExit.ended(ended, retained: state.retained)
 	end 'stop'
 end 'capturedRun'
+
+// spawnCaptured starts the program of a captured run with its three standard streams piped. On Windows it gets a console of its
+// own that has no window: it reads nothing from the compiler's console, so it has no use for it, and the end of that console's host
+// between the child's creation and its first instruction fails the child with STATUS_DLL_INIT_FAILED (0xC0000142), which a console
+// of its own cannot be reached by.
+function spawnCaptured(program FilePath, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory) returns StreamingSubprocess throws MxSubprocessError
+	#if bootstrap(true)
+		return try StreamingSubprocess.spawnWithEnvironment(Executable.path(program.clone()), arguments: arguments, workingDirectory: directory, environment: environment)
+	#else
+		var options = PlatformOptions.defaults()
+		options.windowsHideWindow = true
+		return try StreamingSubprocess.spawnTraceable(Executable.path(program.clone()), arguments: arguments, workingDirectory: directory, environment: environment, traced: false, platformOptions: options)
+	#endif
+end 'spawnCaptured'
 
 // stoppedRefusal is the refusal of a captured run that its stop ended, with the sentence that says its program's tree outlived the
 // stop, or "" where it did not.
@@ -1089,7 +1167,7 @@ end 'stopAsked'
 // the compiler's environment, working directory, output and error are its own, its standard input is input, and its exit code
 // is the compiler's.
 export function forwarded(path String, arguments StringArray, consumes input ProgramInput) returns ProgramExit
-	return runProgram(path, arguments: arguments, overrides: EnvMap.create(), directory: WorkingDirectory.inherit, streams: ProgramStreams.forwarded(input), speaker: forwardSpeaker)
+	return runForwarded(path, arguments: arguments, overrides: EnvMap.create(), directory: WorkingDirectory.inherit, input: input, speaker: forwardSpeaker)
 end 'forwarded'
 
 // The variable that marks a build as the second stage of one that asked to build again with the program it wrote, which ends
@@ -1106,19 +1184,23 @@ export function repeatedWithOutput(written String, target ast.Target, consumes i
 	let host = ast.Target.host()
 	if target.name() != host.name() 'cannotRunHere'
 		print("Not repeating this build with the program it wrote: {written} is built for {target.name()}, and this host is {host.name()}.\n")
-		return ProgramExit.exited(0, retained: "")
+		return endedClean()
 	end 'cannotRunHere'
 	match stageOfThisBuild() 'stage'
 		first then break
-		second then return ProgramExit.exited(0, retained: "")
+		second then return endedClean()
 		unknown then return ProgramExit.refused(Refusal.saying("error: this process's environment could not be read, so whether this build is already its own second stage ({secondStageVariable}) is unknown. It was not repeated.\n"))
 	end 'stage'
 	let program = anchoredUnder(written, dir: Directory.currentPath().path)
 	print("Repeating this build with the program it just wrote, {program}\n")
 	var overrides = EnvMap.create()
 	overrides.upsert(secondStageVariable.clone(), value: secondStageValue.clone())
-	return runProgram(program, arguments: invocationArguments(), overrides: overrides, directory: WorkingDirectory.inherit, streams: ProgramStreams.forwarded(input), speaker: forwardSpeaker)
+	return runForwarded(program, arguments: invocationArguments(), overrides: overrides, directory: WorkingDirectory.inherit, input: input, speaker: forwardSpeaker)
 end 'repeatedWithOutput'
+
+function endedClean() returns ProgramExit
+	return ProgramExit.ended(TerminationStatus.exited(0), retained: "")
+end 'endedClean'
 
 // BuildStage is whether this build is the first of one that asks to build again, its second, or cannot tell.
 enum BuildStage
@@ -1260,12 +1342,12 @@ type Description
 	end 'paths'
 
 	// inputs is the files besides the sources that the description says it rests on, which may not name a directory.
-	function inputs() returns ast.StringList throws FieldFault
+	function inputs(mutates basis Basis) throws FieldFault
 		let files = try paths(inputsKey, required: false)
+		basis.inputs.append(files.clone())
 		for file in files 'files'
 			if project.isDirectoryPath(file) then throw FieldFault.malformed(inputsKey.clone(), error: FieldError.isADirectory(file.clone()))
 		end 'files'
-		return files
 	end 'inputs'
 end 'Description'
 
@@ -1290,8 +1372,7 @@ type DescribedFields
 		let output = try description.output()
 		let sources = try description.paths(sourcesKey, required: true)
 		let rebuild = try description.flag(rebuildWithOutputKey, unstated: rebuildWithOutputWhenUnstated)
-		let inputs = try description.inputs()
-		basis.inputs.append(inputs)
+		try description.inputs(basis)
 		var target = Option.none as Option with String
 		if delegated.isSome() then target = try description.text(delegateTargetKey, allowsEmpty: false)
 		return DescribedFields{delegated: delegated, target: target, output: output, sources: sources, rebuild: rebuild}
@@ -1370,10 +1451,11 @@ end 'DirectoryWord'
 // delegation to it both take: the target of its project file that word picks, run in dir, as `build` run in dir builds it; or,
 // where dir holds no project file, dir itself as its own root, of which a word names no target.
 export function directoryBuildStep(dir String, word DirectoryWord, depth Count, kind RunKind, consumes basis Basis) returns Step
+	let rested = basis.searchedFor(dir)
 	return match consumes rosterIn(dir, extension: project.projectFileExtension, conditions: runnerConditions()) 'roster'
-		noProjectFile gives projectlessStep(dir, word: word, basis: basis)
-		refused(refusal) gives Step.refused(refusal, basis: basis)
-		declared(projectFile, targets) gives directoryTargetStep(projectFile, targets: targets, word: word, directory: dir, depth: depth, kind: kind, basis: basis)
+		noProjectFile gives projectlessStep(dir, word: word, basis: rested)
+		refused(refusal) gives Step.refused(refusal, basis: rested.refusedFor(dir))
+		declared(projectFile, targets) gives directoryTargetStep(projectFile, targets: targets, word: word, directory: dir, depth: depth, kind: kind, basis: rested)
 	end 'roster'
 end 'directoryBuildStep'
 
@@ -1391,7 +1473,7 @@ function directoryTargetStep(projectFile String, targets DeclaredTargets, word D
 	end 'word'
 	return match consumes chosen 'chosen'
 		named(name) gives Step.run(RunRequest.make(projectFile.clone(), entry: name, base: ManifestBase.directory(directory.clone()), depth: depth, kind: kind, basis: basis))
-		refused(refusal) gives Step.refused(refusal, basis: basis)
+		refused(refusal) gives Step.refused(refusal, basis: basis.refusedFor(directory))
 	end 'chosen'
 end 'directoryTargetStep'
 

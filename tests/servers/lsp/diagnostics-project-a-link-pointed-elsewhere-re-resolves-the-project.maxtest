@@ -1,0 +1,177 @@
+let RelinkedLinkDirName = "linked"
+
+let RelinkedFirstDirName = "first-target"
+
+let RelinkedSecondDirName = "second-target"
+
+// The project file that reads its input through the link beside it, which it declares by that spelling.
+let RelinkedInputPath = "linked/sources.txt"
+
+// rereadAt is the text of a project file that reads and declares its input at path, where manifest reads DeclaredInputsPlanFileName.
+function rereadAt(manifest String, path String) returns String
+	return manifest.split(DeclaredInputsPlanFileName).joined(separator: path)
+end 'rereadAt'
+
+// relinkedIn is the one edit that makes link name target.
+function relinkedIn(link FilePath, target FilePath) returns CorpusDiskEditArray
+	var edits = CorpusDiskEditArray.create(0)
+	edits.push(CorpusDiskEdit.relinked(link.clone(), target: target.clone()))
+	return edits
+end 'relinkedIn'
+
+test 'project diagnostics: a declared input read through a link that is pointed elsewhere re-resolves the project'
+	let staged = stagedDelegatingTo(rereadAt(manifestFor(InputDeclaration.declared), path: RelinkedInputPath))
+	let first = staged.root.join(RelinkedFirstDirName)
+	let second = staged.root.join(RelinkedSecondDirName)
+	writtenIn(first, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsNoListing)
+	writtenIn(second, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsSharedListing)
+	let link = staged.project.join(RelinkedLinkDirName)
+	harness.plantedDirectoryLink(link, target: first.path)
+	let probes = probeAcrossAnInputEdit(staged, edits: relinkedIn(link, target: second))
+	try expectSharedUndefined(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("the input that the link leads to lists nothing, so the root is `main.maxon` alone."))
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("the link leads to another directory now, whose input names the project's directory as the root."))
+end 'project diagnostics: a declared input read through a link that is pointed elsewhere re-resolves the project'
+
+test 'project diagnostics: a link delegated to that is pointed at a directory with a project file re-resolves the project'
+	let staged = stagedDelegatingTo(DelegatedPlainSoleManifest)
+	let first = staged.root.join(RelinkedFirstDirName)
+	let second = staged.root.join(RelinkedSecondDirName)
+	createdDirectory(first)
+	writtenIn(second, fileName: DelegatedPlainProjectFileName, content: DeclaredInputsSharingManifest)
+	let link = delegatedDirectoryOf(staged)
+	harness.plantedDirectoryLink(link, target: first.path)
+	let probes = probeAcrossAnInputEdit(staged, edits: relinkedIn(link, target: second))
+	try expectSharedUndefined(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("the link delegated to leads to a directory that holds no project file, so that is its own root, which does not hold `main.maxon`."))
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("the link leads to another directory now, whose project file describes the project's directory as the root."))
+end 'project diagnostics: a link delegated to that is pointed at a directory with a project file re-resolves the project'
+
+let RelinkedRootManifest = "export function build() returns ExitCode\n\tBuild.build(\"linked\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+test 'project diagnostics: a source root reached through a link that is pointed elsewhere is checked again at the next request'
+	let staged = stagedDelegatingTo(RelinkedRootManifest)
+	let first = staged.root.join(RelinkedFirstDirName)
+	let second = staged.root.join(RelinkedSecondDirName)
+	for root in [first.clone(), second.clone()] 'roots'
+		harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: DeclaredInputsMainSource)
+	end 'roots'
+	harness.writeCorpusFile(first, fileName: SharedAnswerFileName, content: SharedAnswerSource)
+	let link = staged.project.join(RelinkedLinkDirName)
+	harness.plantedDirectoryLink(link, target: first.path)
+	var client = LspClient.start()
+	if let published = try publishedAcrossARelinkedRoot(client, staged: staged, link: link, second: second) 'answered'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		let (atOpen, after) = published
+		try expectNoProjectDiagnostics(ProjectDiagnosticsProbe.of(atOpen), note: "The link of the root leads to a directory that holds the function `main.maxon` calls.")
+		match after 'after'
+			found(relinked) then try expectSharedUndefined(ProjectDiagnosticsProbe.of(relinked), note: "The link of the root leads to a directory that lacks the function `main.maxon` calls.")
+			none then try Expect.fail("the link of the root was pointed at a directory that lacks the function `main.maxon` calls, and no request of the client brought a publish that says so")
+		end 'after'
+	end 'answered' else (e) 'failed'
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+end 'project diagnostics: a source root reached through a link that is pointed elsewhere is checked again at the next request'
+
+// publishedAcrossARelinkedRoot is the publish of the open document below link, and the next one with a diagnostic once link is pointed
+// at second, where the client sends requests alone.
+function publishedAcrossARelinkedRoot(mutates client LspClient, staged DeclaredInputsProject, link FilePath, second FilePath) returns (PublishedDiagnostics, StashedPublish) throws LspClientError
+	let uri = fileUriOf(link.join(harness.StagedProgramFileName))
+	try client.openedAtRoot(staged.project, uri: uri, content: DeclaredInputsMainSource)
+	let atOpen = try client.awaitProjectCheckPublish(uri)
+	relinkedDirectory(link, target: second)
+	return (atOpen, try publishAfterAHover(client, uri: uri, wanted: function(published) gives not published.items.isEmpty()))
+end 'publishedAcrossARelinkedRoot'
+
+// publishAfterAHover is the first publish wanted on uri once a hover there is answered: the symbols that a poll asks for are read
+// from the text alone, and a hover asks the disk first.
+function publishAfterAHover(mutates client LspClient, uri String, wanted AwaitedPublishTest) returns StashedPublish throws LspClientError
+	_ = try client.hover(uri, line: 0, character: 0)
+	return try client.awaitPublishWhilePolling(uri, polled: uri, wanted: wanted)
+end 'publishAfterAHover'
+
+// RelinkedProject is a project that link leads to, whose run is held in the directory it delegates to, and the project second that link
+// is pointed at meanwhile.
+type RelinkedProject
+	export let first as DeclaredInputsProject
+	export let held as FilePath
+	export let link as FilePath
+	export let second as FilePath
+
+	// staged holds the run in the directory delegated to, which no link leads to: the gate would find no hold through a link that is
+	// gone.
+	static function staged() returns RelinkedProject
+		let first = stagedDelegatingTo(DelegatedPlainSoleManifest)
+		let held = delegatedDirectoryOf(first)
+		writtenIn(held, fileName: harness.StagedProjectFileName, content: heldDelegateManifest("../{harness.StagedProjectDirName}"))
+		harness.writeCorpusFile(held, fileName: DeclaredInputsHoldFileName, content: "hold")
+		let second = first.root.join(RelinkedSecondDirName)
+		harness.writeCorpusFile(second, fileName: harness.StagedProjectFileName, content: manifestFor(InputDeclaration.declaredAndGated))
+		harness.writeCorpusFile(second, fileName: harness.StagedProgramFileName, content: DeclaredInputsMainSource)
+		harness.writeCorpusFile(second, fileName: SharedAnswerFileName, content: SharedAnswerSource)
+		let link = first.root.join(RelinkedLinkDirName)
+		harness.plantedDirectoryLink(link, target: first.project.path)
+		return Self{first: first, held: held, link: link, second: second}
+	end 'staged'
+end 'RelinkedProject'
+
+test 'project diagnostics: a link on the path of the project that is pointed elsewhere while its project file runs re-resolves the project there'
+	let relinked = RelinkedProject.staged()
+	let staged = relinked.first.clone()
+	var client = LspClient.start()
+	if let published = try publishedAcrossTheRelink(client, relinked: relinked) 'answered'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		try expectSharedUndefined(published, note: "The link that the project is opened through led to another directory before the first run of its project file ended. That directory's project file reads no input, so its root is `main.maxon` alone, and nothing is published of the first directory's.")
+	end 'answered' else (e) 'failed'
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+end 'project diagnostics: a link on the path of the project that is pointed elsewhere while its project file runs re-resolves the project there'
+
+// publishedAcrossTheRelink is the first publish of a session on the project that the link leads to, where the link is pointed at the
+// second project while the first run of the project file is held.
+function publishedAcrossTheRelink(mutates client LspClient, relinked RelinkedProject) returns ProjectDiagnosticsProbe throws LspClientError
+	let uri = fileUriOf(relinked.link.join(harness.StagedProgramFileName))
+	try client.openedAtRoot(relinked.link, uri: uri, content: DeclaredInputsMainSource)
+	try runsReachedUnasked(relinked.held, wanted: 1)
+	relinkedDirectory(relinked.link, target: relinked.second)
+	releasedRun(relinked.held, number: 1)
+	return ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(uri))
+end 'publishedAcrossTheRelink'
+
+test 'project diagnostics: a project whose run is held while a link of another is pointed at it is published'
+	let relinked = RelinkedProject.staged()
+	harness.writeCorpusFile(relinked.second, fileName: DeclaredInputsHoldFileName, content: "hold")
+	var client = LspClient.start()
+	if let published = try publishedAcrossTheMeeting(client, relinked: relinked) 'answered'
+		client.release()
+		harness.discardStagedDir(relinked.first.root)
+		try expectSharedUndefined(published, note: "The link of the first project leads to the second now, so the two are one place, and each run that ends is still its own project file's. The second reads no input, so its root is `main.maxon` alone.")
+	end 'answered' else (e) 'failed'
+		try abandonedInputsSession(client, staged: relinked.first, failure: e)
+	end 'failed'
+end 'project diagnostics: a project whose run is held while a link of another is pointed at it is published'
+
+// publishedAcrossTheMeeting is the first publish on the second project's document, where the link of the first is pointed at it while
+// the runs of both are held.
+function publishedAcrossTheMeeting(mutates client LspClient, relinked RelinkedProject) returns ProjectDiagnosticsProbe throws LspClientError
+	let uri = fileUriOf(relinked.second.join(harness.StagedProgramFileName))
+	try client.openedAtRoot(relinked.first.root, uri: fileUriOf(relinked.link.join(harness.StagedProgramFileName)), content: DeclaredInputsMainSource)
+	try runsReachedUnasked(relinked.held, wanted: 1)
+	try client.openDocument(uri, content: DeclaredInputsMainSource)
+	try runsReachedUnasked(relinked.second, wanted: 1)
+	relinkedDirectory(relinked.link, target: relinked.second)
+	deleteCorpusFile(relinked.second, fileName: DeclaredInputsHoldFileName)
+	releasedRun(relinked.held, number: 1)
+	return ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(uri))
+end 'publishedAcrossTheMeeting'
+
+// Where a delegation of the first project file finds no directory, the second reads its input.
+test 'project diagnostics: a file that comes where a directory delegated to was missing is seen as a declared input'
+	let staged = stagedDelegatingTo(DelegatedPlainSoleManifest)
+	let reading = rereadAt(manifestFor(InputDeclaration.declared), path: "../{DelegatedPlainDirName}")
+	let steps = [wroteIn(staged.project, fileName: harness.StagedProjectFileName, content: reading), wroteIn(staged.root, fileName: DelegatedPlainDirName, content: DeclaredInputsSharedListing)]
+	let probes = probeAcrossInputEdits(staged, steps: steps, environment: Environment.inherit)
+	try expectCleared(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("there is no directory to delegate to."))
+	try expectSharedUndefined(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("the project file declares the same place as an input now, which is absent, so the root is `main.maxon` alone."))
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheSecondEdit), note: probes.noted("the input is there now, and names the project's directory as the root."))
+end 'project diagnostics: a file that comes where a directory delegated to was missing is seen as a declared input'

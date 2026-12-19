@@ -5,11 +5,11 @@ let workGatesVariable = "MAXON_LSP_GATES"
 // the stop is still tested often.
 let gateStatsPerStep = 100 as Count
 
-// spawnAttemptsSuffix ends the name of the file that counts the starts of a slot's compiler, after the name of its spawn gate; the
-// file holds spawnAttemptMark once for each start, so its size is their count.
-let spawnAttemptsSuffix = ".attempts"
+// gateAttemptsSuffix ends the name of the file that counts the work that came to a spawn or a build gate, after the name of the
+// gate; the file holds gateAttemptMark once for each, so its size is their count.
+let gateAttemptsSuffix = ".attempts"
 
-let spawnAttemptMark = "."
+let gateAttemptMark = "."
 
 // WorkGate is a kind of work that a test of the language server holds, by the suffix that ends its gate file's name after a
 // place's last name: a project's check (its root's), a build (the built path's), the listings and file reads that a view of
@@ -62,18 +62,29 @@ export type WorkGates
 	end 'holds'
 
 	// refusesSpawnOf is whether a relay's start of the compiler in the slot named name is refused: its spawn gate holds it. Every
-	// start is first counted, a byte appended to the slot's attempts file, so a test waits for the retries it means to watch
-	// rather than for a time to pass.
+	// start is first counted (counted).
 	export function refusesSpawnOf(name String) returns bool
+		return self.counted(WorkGate.spawn, name: name) and self.holds(WorkGate.spawn, name: name)
+	end 'refusesSpawnOf'
+
+	// holdsBuildOf is whether a step of the build of the path whose last name is name is held, and counts each one that is
+	// (counted).
+	export function holdsBuildOf(name String) returns bool
+		return self.holds(WorkGate.build, name: name) and self.counted(WorkGate.build, name: name)
+	end 'holdsBuildOf'
+
+	// counted appends a byte to the attempts file of the gate of the kind gate named for the place name, so that a test waits for the
+	// work it means to watch rather than for a time to pass, and is whether there are gates.
+	function counted(gate WorkGate, name String) returns bool
 		var attempts as FilePath
-		match self.fileNamed("{name}{WorkGate.spawn.suffix()}{spawnAttemptsSuffix}") 'attemptsFile'
+		match self.fileNamed("{name}{gate.suffix()}{gateAttemptsSuffix}") 'attemptsFile'
 			some(path) then attempts = path.clone()
 			none then return false
 		end 'attemptsFile'
-		let writer = try FileWriter.openAppend(attempts) otherwise panic("WorkGates.refusesSpawnOf: the attempts file of a spawn gate cannot be opened")
-		try writer.writeAllText(spawnAttemptMark) otherwise panic("WorkGates.refusesSpawnOf: the attempts file of a spawn gate cannot be written")
-		return self.holds(WorkGate.spawn, name: name)
-	end 'refusesSpawnOf'
+		let writer = try FileWriter.openAppend(attempts) otherwise panic("WorkGates.counted: the attempts file of a gate cannot be opened")
+		try writer.writeAllText(gateAttemptMark) otherwise panic("WorkGates.counted: the attempts file of a gate cannot be written")
+		return true
+	end 'counted'
 
 	function fileNamed(name String) returns Option with FilePath
 		var gates as String

@@ -1,0 +1,154 @@
+// The directory a project file delegates to in these cases, beside the project's own.
+let DelegatedPlainDirName = "inner-plain"
+
+// Any name with the extension is the directory's project file, so the one that comes has no name the server was told of.
+let DelegatedPlainProjectFileName = "late.maxproj"
+
+let DelegatedPlainSecondProjectFileName = "later.maxproj"
+
+let DelegatedPlainSoleManifest = "export function build() returns ExitCode\n\tBuild.delegate(\"../inner-plain\")\n\treturn 0\nend 'build'\n"
+
+let DelegatedPlainNamedManifest = "export function build() returns ExitCode\n\tBuild.delegate(\"../inner-plain\", target: \"build\")\n\treturn 0\nend 'build'\n"
+
+let DelegatedPlainSecondTarget = "export function other() returns ExitCode\n\treturn 0\nend 'other'\n"
+
+let DelegatedPlainUnlexableManifest = "export function build() returns ExitCode\n\tprint(\"open\n\treturn 0\nend 'build'\n"
+
+let DelegatedPlainDirectoryInputManifest = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\", inputs: [\"sources.txt\"])\n\treturn 0\nend 'build'\n"
+
+// stagedDelegatingTo is a project whose project file is manifest, beside no directory it may delegate to.
+function stagedDelegatingTo(manifest String) returns DeclaredInputsProject
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declared, plan: PlanFile.absent)
+	writtenLongAgo(staged.project, fileName: harness.StagedProjectFileName, content: manifest)
+	return staged
+end 'stagedDelegatingTo'
+
+function delegatedDirectoryOf(staged DeclaredInputsProject) returns FilePath
+	return staged.root.join(DelegatedPlainDirName)
+end 'delegatedDirectoryOf'
+
+// wroteIn is the one edit that writes content to the file of directory.
+function wroteIn(directory FilePath, fileName String, content String) returns CorpusDiskEditArray
+	var edits = CorpusDiskEditArray.create(0)
+	edits.push(CorpusDiskEdit.wrote(directory.clone(), fileName: fileName.clone(), content: content.clone()))
+	return edits
+end 'wroteIn'
+
+// deletedIn is the one edit that deletes the file of directory.
+function deletedIn(directory FilePath, fileName String) returns CorpusDiskEditArray
+	var edits = CorpusDiskEditArray.create(0)
+	edits.push(CorpusDiskEdit.deleted(directory.clone(), fileName: fileName.clone()))
+	return edits
+end 'deletedIn'
+
+// requireRefusedThenResolved requires that the project's run is refused at the open, and that edits re-resolve it to the root
+// that holds `answer.maxon`.
+function requireRefusedThenResolved(staged DeclaredInputsProject, edits CorpusDiskEditArray, refused String, resolved String) throws TestFailure
+	try requireClearedThenResolved(probeAcrossAnInputEdit(staged, edits: edits), refused: refused, resolved: resolved)
+end 'requireRefusedThenResolved'
+
+// requireClearedThenResolved requires that the run at the open was refused, which clears the document, and that the one after the
+// edit resolved the project to the root that holds `answer.maxon`.
+function requireClearedThenResolved(probes InputEditProbes, refused String, resolved String) throws TestFailure
+	try expectCleared(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted(refused))
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted(resolved))
+end 'requireClearedThenResolved'
+
+test 'project diagnostics: a project file that comes to a delegated directory built as its own root re-resolves the project'
+	let staged = stagedDelegatingTo(DelegatedPlainSoleManifest)
+	createdDirectory(delegatedDirectoryOf(staged))
+	let probes = probeAcrossAnInputEdit(staged, edits: wroteIn(delegatedDirectoryOf(staged), fileName: DelegatedPlainProjectFileName, content: DeclaredInputsSharingManifest))
+	try expectSharedUndefined(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("the directory delegated to holds no project file, so it is its own root, which does not hold `main.maxon`."))
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("the directory delegated to holds a project file now, which describes the project's directory as the root."))
+end 'project diagnostics: a project file that comes to a delegated directory built as its own root re-resolves the project'
+
+test 'project diagnostics: a project file that comes to a delegated directory a target was asked of re-resolves the project'
+	let staged = stagedDelegatingTo(DelegatedPlainNamedManifest)
+	createdDirectory(delegatedDirectoryOf(staged))
+	try requireRefusedThenResolved(staged, edits: wroteIn(delegatedDirectoryOf(staged), fileName: DelegatedPlainProjectFileName, content: DeclaredInputsSharingManifest), refused: "the directory delegated to holds no project file, so it has no target to name.", resolved: "the directory delegated to holds a project file now, which declares the target.")
+end 'project diagnostics: a project file that comes to a delegated directory a target was asked of re-resolves the project'
+
+test 'project diagnostics: a delegated directory that comes with its project file re-resolves the project'
+	let staged = stagedDelegatingTo(DelegatedPlainSoleManifest)
+	try requireRefusedThenResolved(staged, edits: wroteIn(delegatedDirectoryOf(staged), fileName: DelegatedPlainProjectFileName, content: DeclaredInputsSharingManifest), refused: "there is no directory to delegate to.", resolved: "the directory delegated to is there now, with its project file.")
+end 'project diagnostics: a delegated directory that comes with its project file re-resolves the project'
+
+test 'project diagnostics: a second project file that comes to a delegated directory refuses the project, and its deletion re-resolves it'
+	let staged = stagedDelegatingTo(DelegatedPlainSoleManifest)
+	let delegated = delegatedDirectoryOf(staged)
+	writtenIn(delegated, fileName: DelegatedPlainProjectFileName, content: DeclaredInputsSharingManifest)
+	let steps = [wroteIn(delegated, fileName: DelegatedPlainSecondProjectFileName, content: DeclaredInputsSharingManifest), deletedIn(delegated, fileName: DelegatedPlainSecondProjectFileName)]
+	let probes = probeAcrossInputEdits(staged, steps: steps, environment: Environment.inherit)
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("the one project file of the directory delegated to describes the project's directory as the root."))
+	try expectCleared(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("a directory holds one project file at most, so the second refuses the delegation."))
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheSecondEdit), note: probes.noted("the second project file is gone."))
+end 'project diagnostics: a second project file that comes to a delegated directory refuses the project, and its deletion re-resolves it'
+
+test 'project diagnostics: a delegated project file that could not be read re-resolves the project once it can'
+	let staged = stagedDelegatingTo(DelegatedPlainSoleManifest)
+	let delegated = delegatedDirectoryOf(staged)
+	writtenIn(delegated, fileName: DelegatedPlainProjectFileName, content: DelegatedPlainUnlexableManifest)
+	try requireRefusedThenResolved(staged, edits: wroteIn(delegated, fileName: DelegatedPlainProjectFileName, content: DeclaredInputsSharingManifest), refused: "the delegated project file does not lex, so no target of it ran.", resolved: "the delegated project file lexes now.")
+end 'project diagnostics: a delegated project file that could not be read re-resolves the project once it can'
+
+test 'project diagnostics: a delegated project file that gave no one target re-resolves the project once it does'
+	let staged = stagedDelegatingTo(DelegatedPlainSoleManifest)
+	let delegated = delegatedDirectoryOf(staged)
+	writtenIn(delegated, fileName: DelegatedPlainProjectFileName, content: twoTargets(DeclaredInputsSharingManifest, second: DelegatedPlainSecondTarget))
+	try requireRefusedThenResolved(staged, edits: wroteIn(delegated, fileName: DelegatedPlainProjectFileName, content: DeclaredInputsSharingManifest), refused: "the delegated project file declares two targets and none was named, so none of them ran.", resolved: "the delegated project file declares one target now.")
+end 'project diagnostics: a delegated project file that gave no one target re-resolves the project once it does'
+
+let DirectoryInputRefused = "an input that is a directory refuses the description."
+
+let DirectoryInputAbsent = "nothing is at the input's place, and an input may be absent."
+
+// InputDirectoryChange is what becomes of the directory at the input's place after the open.
+enum InputDirectoryChange
+	comes
+	goes
+end 'InputDirectoryChange'
+
+test 'project diagnostics: an input refused for being a directory re-resolves the project once the directory is gone'
+	let (before, after) = try publishedAcrossTheInputDirectoryChange(InputDirectoryChange.goes)
+	try expectCleared(before, note: DirectoryInputRefused)
+	try expectNoProjectDiagnostics(after, note: DirectoryInputAbsent)
+end 'project diagnostics: an input refused for being a directory re-resolves the project once the directory is gone'
+
+test 'project diagnostics: an absent input that comes as a directory refuses the project'
+	let (before, after) = try publishedAcrossTheInputDirectoryChange(InputDirectoryChange.comes)
+	try expectNoProjectDiagnostics(before, note: DirectoryInputAbsent)
+	try expectCleared(after, note: DirectoryInputRefused)
+end 'project diagnostics: an absent input that comes as a directory refuses the project'
+
+// publishedAcrossTheInputDirectoryChange gives the publishes at the open and after the change of the directory at the input's place.
+function publishedAcrossTheInputDirectoryChange(change InputDirectoryChange) returns (ProjectDiagnosticsProbe, ProjectDiagnosticsProbe) throws TestFailure
+	let staged = stagedDelegatingTo(DelegatedPlainDirectoryInputManifest)
+	let input = staged.project.join(DeclaredInputsPlanFileName)
+	if change == InputDirectoryChange.goes then createdDirectory(input)
+	var client = LspClient.start()
+	if let published = try probedAcrossTheInputDirectoryChange(change, client: client, staged: staged, input: input) 'answered'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		return published
+	end 'answered' else (e) 'failed'
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+	panic("publishedAcrossTheInputDirectoryChange: a failed session is reported by `abandonedInputsSession`, which always throws")
+end 'publishedAcrossTheInputDirectoryChange'
+
+function probedAcrossTheInputDirectoryChange(change InputDirectoryChange, mutates client LspClient, staged DeclaredInputsProject, input FilePath) returns (ProjectDiagnosticsProbe, ProjectDiagnosticsProbe) throws LspClientError
+	let uri = fileUriOf(staged.project.join(harness.StagedProgramFileName))
+	let before = try projectCheckAtOpen(client, root: staged.project, uri: uri, content: DeclaredInputsMainSource)
+	match change 'change'
+		comes then createdDirectory(input)
+		goes then try Directory.delete(input) otherwise panic("the test could not run: could not delete {input.path}")
+	end 'change'
+	let after = try projectCheckAfterAnEdit(client, uri: uri, diskEdits: CorpusDiskEditArray.create(0), content: DeclaredInputsMainSource, version: InitialDocumentVersion + 1)
+	return (before, after)
+end 'probedAcrossTheInputDirectoryChange'
+
+// writtenIn makes directory, and writes content to its file, long ago.
+function writtenIn(directory FilePath, fileName String, content String)
+	createdDirectory(directory)
+	writtenLongAgo(directory, fileName: fileName, content: content)
+end 'writtenIn'

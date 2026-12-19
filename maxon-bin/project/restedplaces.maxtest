@@ -1,0 +1,224 @@
+// searchedNow is the record of one search of the directory dir, as a settled view keeps it.
+function searchedNow(dir FilePath) returns RestedPlaces
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	var kept = RestedPlaces.new()
+	kept.keepSearched(dir.path, walk: walk)
+	return kept
+end 'searchedNow'
+
+// readNow is the record of the one file at path, as a settled view keeps it.
+function readNow(path FilePath) returns RestedPlaces
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	var kept = RestedPlaces.new()
+	kept.keepFile(path.path, walk: walk)
+	return kept
+end 'readNow'
+
+// keptAgain is the record that a settled view keeps again of every place of kept (RestedPlaces.keepAgain).
+function keptAgain(kept RestedPlaces) returns RestedPlaces
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	var again = RestedPlaces.new()
+	again.keepAgain(kept, walk: walk)
+	return again
+end 'keptAgain'
+
+// placesMovedNow is whether a place of kept has moved, as a settled view reads it now.
+function placesMovedNow(kept RestedPlaces) returns bool
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	return kept.moved(walk)
+end 'placesMovedNow'
+
+test 'a directory kept where none was there moves once one that can be listed is, and is kept again as a listing'
+	let base = linkScratch("restedplaces-unlisted")
+	let dir = base.join("late")
+	let absent = searchedNow(dir)
+	let absentMoved = placesMovedNow(absent)
+	let absentFound = absent.searchFound(DirectorySearched.now(dir.path))
+	table.madeDirectory(dir)
+	let madeMoved = placesMovedNow(absent)
+	let made = keptAgain(absent)
+	let emptyMoved = placesMovedNow(made)
+	writtenFile(dir.join("B.maxon"), text: "let b = 1\n")
+	let besideMoved = placesMovedNow(made)
+	writtenFile(dir.join("any.maxproj"), text: "")
+	let comeMoved = placesMovedNow(made)
+	let staleFound = made.searchFound(DirectorySearched.now(dir.path))
+	let nowFound = keptAgain(made).searchFound(DirectorySearched.now(dir.path))
+	_ = Directory.removeTree(base)
+	if absentMoved then panic("a directory that is still not there moved")
+	if not absentFound then panic("a search of a directory that is not there found another than the record kept")
+	if not madeMoved then panic("a directory that came did not move")
+	if emptyMoved or besideMoved then panic("a directory listed for its project files moved with none of them")
+	if not comeMoved then panic("a directory listed for its project files did not move when one came")
+	if staleFound then panic("a search after a project file came found what the record kept before")
+	if not nowFound then panic("a search found another listing than the record kept at once")
+end 'a directory kept where none was there moves once one that can be listed is, and is kept again as a listing'
+
+test 'a place kept through a link moves once the link is pointed elsewhere, and is kept again where the link leads then'
+	let base = linkScratch("restedplaces-relinked")
+	let first = base.join("first")
+	let second = base.join("second")
+	for name in ["first", "second"] 'targets'
+		let dir = base.join(name)
+		table.madeDirectory(dir)
+		writtenFile(dir.join("inputs.txt"), text: "a\n")
+		writtenFile(dir.join("any.maxproj"), text: "")
+	end 'targets'
+	let link = base.join("link")
+	table.plantedLink(link, target: first)
+	let file = readNow(link.join("inputs.txt"))
+	let search = searchedNow(link)
+	let stayed = placesMovedNow(file) or placesMovedNow(search)
+	table.removedLink(link)
+	let gone = placesMovedNow(file) and placesMovedNow(search)
+	table.plantedLink(link, target: second)
+	let fileMoved = placesMovedNow(file)
+	let searchMoved = placesMovedNow(search)
+	let again = placesMovedNow(keptAgain(file)) or placesMovedNow(keptAgain(search))
+	linkScratchEnded(base, link: link)
+	if stayed then panic("a place kept through a link moved while the link stayed")
+	if not gone then panic("a place kept through a link did not move once the link was gone")
+	if not fileMoved then panic("a file kept through a link did not move once the link led to another file")
+	if not searchMoved then panic("a directory searched through a link did not move once the link led to another directory")
+	if again then panic("a place kept again through a link pointed elsewhere moved from where it leads now")
+end 'a place kept through a link moves once the link is pointed elsewhere, and is kept again where the link leads then'
+
+test 'a path searched as a directory and read as a file is kept as both'
+	let base = linkScratch("restedplaces-both")
+	let place = base.join("place")
+	var kept = searchedNow(place)
+	kept.add(readNow(place))
+	let stayed = placesMovedNow(kept)
+	writtenFile(place, text: "a\n")
+	let came = placesMovedNow(kept)
+	let searchAlone = placesMovedNow(searchedNow(place))
+	_ = Directory.removeTree(base)
+	if stayed then panic("a path where nothing is moved though nothing came")
+	if not came then panic("a path searched as a directory and read as a file did not move when a file came there")
+	if searchAlone then panic("a search of a path where a file is moved though the file stayed")
+end 'a path searched as a directory and read as a file is kept as both'
+
+test 'a directory that could not be listed moves once it can be, though the same view read it before and after'
+	let base = linkScratch("restedplaces-refused-once")
+	let dir = base.join("late")
+	table.madeDirectory(dir)
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	let before = walk.isDirectory(dir.path)
+	_ = Directory.removeTree(dir)
+	let found = projectFilesIn(dir.path, walk: walk).count()
+	table.madeDirectory(dir)
+	writtenFile(dir.join("any.maxproj"), text: "")
+	var kept = RestedPlaces.new()
+	kept.keepSearched(dir.path, walk: walk)
+	let moved = placesMovedNow(kept)
+	_ = Directory.removeTree(base)
+	if not before or found != 0 then panic("a directory that went after it was first read holds {found} project files")
+	if not moved then panic("a directory whose project files could not be read is kept as read, so nothing searches it again")
+end 'a directory that could not be listed moves once it can be, though the same view read it before and after'
+
+function directoryOfOneSource(dir FilePath)
+	table.madeDirectory(dir)
+	writtenFile(dir.join("A.maxon"), text: "let a = 1\n")
+end 'directoryOfOneSource'
+
+function linkScratchEnded(base FilePath, link FilePath)
+	table.removedLink(link)
+	_ = Directory.removeTree(base)
+end 'linkScratchEnded'
+
+// Relinked is whether places had moved before a link was pointed elsewhere, and after it.
+type Relinked
+	var movedBefore as bool
+	var movedAfter as bool
+
+	static function across(kept RestedPlaces, link FilePath, target FilePath) returns Relinked
+		let before = placesMovedNow(kept)
+		table.removedLink(link)
+		table.plantedLink(link, target: target)
+		return Relinked{movedBefore: before, movedAfter: placesMovedNow(kept)}
+	end 'across'
+end 'Relinked'
+
+test 'the places a view read through a link move once the link is pointed elsewhere, though each file there holds the same bytes'
+	let base = linkScratch("restedplaces-read-through")
+	for name in ["first", "second"] 'targets'
+		directoryOfOneSource(base.join(name))
+	end 'targets'
+	let link = base.join("link")
+	table.plantedLink(link, target: base.join("first"))
+	let kept = readThrough(link, file: link.join("A.maxon"))
+	let direct = readThrough(base.join("first"), file: base.join("first").join("A.maxon"))
+	let across = Relinked.across(kept, link: link, target: base.join("second"))
+	let later = readThrough(link, file: link.join("A.maxon"))
+	let directMoved = placesMovedNow(direct)
+	linkScratchEnded(base, link: link)
+	if across.movedBefore then panic("places read through a link moved while the link stayed")
+	if not across.movedAfter then panic("places read through a link did not move once the link led to another directory")
+	if directMoved then panic("places read by no link moved with a link to them")
+	if kept.otherwiseIn(later).isEmpty() then panic("places read through a link were not read otherwise through it once it led to another directory")
+	if not direct.otherwiseIn(later).isEmpty() then panic("places were read otherwise by a later reading of others")
+end 'the places a view read through a link move once the link is pointed elsewhere, though each file there holds the same bytes'
+
+test 'a place that a view read by two paths moves once either leads elsewhere'
+	let base = linkScratch("restedplaces-two-paths")
+	let first = base.join("first")
+	table.madeDirectory(first)
+	table.madeDirectory(base.join("second"))
+	let link = base.join("link")
+	table.plantedLink(link, target: first)
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	_ = listedThrough(first, walk: walk)
+	_ = listedThrough(link, walk: walk)
+	let kept = RestedPlaces.readBy(walk.view)
+	let across = Relinked.across(kept, link: link, target: base.join("second"))
+	linkScratchEnded(base, link: link)
+	if across.movedBefore then panic("a place read by two paths moved while both stayed")
+	if not across.movedAfter then panic("a place read by its own path and through a link did not move once the link led elsewhere")
+end 'a place that a view read by two paths moves once either leads elsewhere'
+
+test 'a directory of a listed one that becomes a link to another of the same files moves'
+	let base = linkScratch("restedplaces-becomes-a-link")
+	let dir = base.join("dir")
+	let part = dir.join("part")
+	table.madeDirectory(dir)
+	directoryOfOneSource(part)
+	directoryOfOneSource(base.join("elsewhere"))
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	_ = listedThrough(dir, walk: walk)
+	_ = listedThrough(part, walk: walk)
+	_ = digestThrough(part.join("A.maxon"), walk: walk)
+	let kept = RestedPlaces.readBy(walk.view)
+	let stayed = placesMovedNow(kept)
+	_ = Directory.removeTree(part)
+	table.plantedLink(part, target: base.join("elsewhere"))
+	let moved = placesMovedNow(kept)
+	table.removedLink(part)
+	_ = Directory.removeTree(base)
+	if stayed then panic("a directory moved though nothing in it changed")
+	if not moved then panic("a directory of a listed one did not move once it was a link to another of the same files")
+end 'a directory of a listed one that becomes a link to another of the same files moves'
+
+test 'a path that is its own physical spelling answers for the directories above it, and one through a link does not'
+	let base = linkScratch("places-above")
+	var fresh = Places.new()
+	let physical = fresh.identityOf(absolutePath(base.path))
+	let first = FilePath.joinedSpelling(physical, name: "first")
+	let deep = FilePath.joinedSpelling(first, name: "deep")
+	let link = base.join("link")
+	let made = try FilePath.from(deep) otherwise panic("the path {deep} is none")
+	table.madeDirectory(base.join("first"))
+	table.madeDirectory(made)
+	table.plantedLink(link, target: base.join("first"))
+	var places = Places.new()
+	let itself = places.identityOf(deep)
+	let above = places.identities.has(FilePath.canonicalForCompare(first)) and places.identities.has(FilePath.canonicalForCompare(physical))
+	let linked = FilePath.joinedSpelling(physical, name: "link")
+	var through = Places.new()
+	let led = through.identityOf(FilePath.joinedSpelling(linked, name: "deep"))
+	let linkKnown = through.identities.has(FilePath.canonicalForCompare(linked))
+	let linkLed = through.identityOf(linked)
+	linkScratchEnded(base, link: link)
+	if not sameSpelling(itself, b: deep) or not above then panic("the directories above a physical path are read one by one")
+	if not sameSpelling(led, b: deep) or linkKnown then panic("a path through a link answers for the link above it")
+	if not sameSpelling(linkLed, b: first) then panic("a link leads to {linkLed}, not to {first}")
+end 'a path that is its own physical spelling answers for the directories above it, and one through a link does not'

@@ -25,6 +25,11 @@ function timesSet(path FilePath, time Timestamp)
 	try File.setTimes(path, accessedTime: time, modifiedTime: time) otherwise panic("the times of {path.path} cannot be set")
 end 'timesSet'
 
+function writtenAt(path FilePath, text String, time Timestamp)
+	writtenFile(path, text: text)
+	timesSet(path, time: time)
+end 'writtenAt'
+
 // listedThrough is the listing of dir that walk's view gives.
 function listedThrough(dir FilePath, mutates walk Walk) returns DirectoryListing
 	return match consumes DirectoryListing.of(dir.path, walk: walk) 'listed'
@@ -83,11 +88,13 @@ function rereadOf(dir FilePath, file FilePath, record DiskRecord) returns Reread
 	return Reread.make(files, digest: digest, reads: walk.view.reads.clone())
 end 'rereadOf'
 
-// movedNow is whether a place of record has moved, as a settled view reads it now.
-function movedNow(record DiskRecord) returns bool
-	var walk = walkOver(record, moment: settledMoment())
-	return walk.view.movedSince(record)
-end 'movedNow'
+// readThrough are the places of the directory dir and its file as a settled view lists and reads them.
+function readThrough(dir FilePath, file FilePath) returns RestedPlaces
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	_ = listedThrough(dir, walk: walk)
+	_ = digestThrough(file, walk: walk)
+	return RestedPlaces.readBy(walk.view)
+end 'readThrough'
 
 test 'a reading whose stamp agrees is used again, and neither the listing nor the bytes are read'
 	let base = linkScratch("diskrecord-agrees")
@@ -103,10 +110,11 @@ test 'a reading whose stamp changed is read again'
 	let file = base.join("A.maxon")
 	writtenFile(file, text: "let a = 1\n")
 	let record = recordedOf(base, file: file)
+	let kept = readThrough(base, file: file)
 	writtenFile(file, text: "let a = 22\n")
 	writtenFile(base.join("B.maxon"), text: "let b = 1\n")
 	let reread = rereadOf(base, file: file, record: record)
-	let moved = movedNow(record)
+	let moved = placesMovedNow(kept)
 	_ = Directory.removeTree(base)
 	reread.require(1, contents: 1, sources: 2, text: "let a = 22\n", what: "a view of a record whose stamps changed")
 	if not moved then panic("a directory that gained a file and a file whose bytes changed did not move")
@@ -142,6 +150,7 @@ test 'a link retargeted inside a directory whose stamp agrees is seen'
 	var first = walkOver(DiskRecord.new(), moment: settledMoment())
 	_ = listedThrough(dir, walk: first)
 	let record = first.view.learning()
+	let kept = RestedPlaces.readBy(first.view)
 	table.removedLink(link)
 	table.plantedLink(link, target: two)
 	timesSet(dir, time: held)
@@ -150,7 +159,7 @@ test 'a link retargeted inside a directory whose stamp agrees is seen'
 	let reads = walk.view.reads.clone()
 	let named = listing.linkIdentity("linked")
 	let twoIdentity = walk.places.identityOf(absolutePath(two.path))
-	let moved = movedNow(record)
+	let moved = placesMovedNow(kept)
 	table.removedLink(link)
 	_ = Directory.removeTree(base)
 	if record.count() != 1 then panic("a settled view learned {record.count()} readings of one directory")
@@ -167,17 +176,17 @@ end 'a link retargeted inside a directory whose stamp agrees is seen'
 test 'a file whose bytes are the same under a new stamp has not moved, and one whose bytes changed has'
 	let base = linkScratch("diskrecord-same-bytes")
 	let file = base.join("A.maxon")
-	writtenFile(file, text: "let a = 1\n")
-	timesSet(file, time: fixedTime(1_600_000_000))
+	writtenAt(file, text: "let a = 1\n", time: fixedTime(1_600_000_000))
 	var first = walkOver(DiskRecord.new(), moment: settledMoment())
 	_ = digestThrough(file, walk: first)
 	let record = first.view.learning()
+	let kept = RestedPlaces.readBy(first.view)
 	timesSet(file, time: fixedTime(1_700_000_000))
 	var same = walkOver(record, moment: settledMoment())
-	let sameMoved = same.view.movedSince(record)
+	let sameMoved = kept.moved(same)
 	let sameReads = same.view.reads.clone()
 	writtenFile(file, text: "let a = 2\n")
-	let changedMoved = movedNow(record)
+	let changedMoved = placesMovedNow(kept)
 	_ = Directory.removeTree(base)
 	if record.count() != 1 then panic("a settled view learned {record.count()} readings of one file")
 	if sameMoved then panic("a file rewritten with the same bytes moved")
@@ -193,44 +202,90 @@ test 'a directory read for some names has not moved when an entry of another nam
 	let key = first.keyOf(base.path)
 	_ = first.view.entries(base.path, identity: Option.some(key), names: EntryNames.endingIn(".maxproj"))
 	let record = first.view.learning()
+	let kept = RestedPlaces.readBy(first.view)
 	writtenFile(base.join("B.maxon"), text: "let b = 1\n")
 	table.madeDirectory(base.join("sibling"))
-	let besideMoved = movedNow(record)
+	let besideMoved = placesMovedNow(kept)
 	writtenFile(base.join("other.maxproj"), text: "")
-	let namedMoved = movedNow(record)
+	let namedMoved = placesMovedNow(kept)
 	_ = Directory.removeTree(base)
 	if record.count() != 1 then panic("a settled view learned {record.count()} readings of one directory")
 	if besideMoved then panic("a directory read for its project files moved when a file and a directory of other names came")
 	if not namedMoved then panic("a directory read for its project files did not move when a project file came")
 end 'a directory read for some names has not moved when an entry of another name comes, and has when one of those names comes'
 
-// keptOf is the record of the file at path that a settled view keeps (DiskView.keepFile).
-function keptOf(file FilePath) returns DiskRecord
-	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
-	var kept = DiskRecord.new()
-	let key = walk.keyOf(file.path)
-	walk.view.keepFile(file.path, key: key, kept: kept)
-	return kept
-end 'keptOf'
-
 test 'a file kept absent has moved once it is present, and a file kept under the same bytes and a new stamp has not'
 	let base = linkScratch("diskrecord-kept")
 	let file = base.join("inputs.txt")
-	let absent = keptOf(file)
-	let stillAbsent = movedNow(absent)
-	writtenFile(file, text: "a\n")
-	timesSet(file, time: fixedTime(1_600_000_000))
-	let appeared = movedNow(absent)
-	let present = keptOf(file)
-	writtenFile(file, text: "a\n")
-	timesSet(file, time: fixedTime(1_700_000_000))
-	let sameBytes = movedNow(present)
+	let absent = readNow(file)
+	let stillAbsent = placesMovedNow(absent)
+	writtenAt(file, text: "a\n", time: fixedTime(1_600_000_000))
+	let appeared = placesMovedNow(absent)
+	let present = readNow(file)
+	writtenAt(file, text: "a\n", time: fixedTime(1_700_000_000))
+	let sameBytes = placesMovedNow(present)
 	_ = Directory.removeTree(base)
-	if absent.count() != 1 or present.count() != 1 then panic("a view kept {absent.count()} and {present.count()} readings of one file")
+	if absent.places.count() != 1 or present.places.count() != 1 then panic("a view kept {absent.places.count()} and {present.places.count()} readings of one file")
 	if stillAbsent then panic("a file kept absent that is still absent moved")
 	if not appeared then panic("a file kept absent that is present now did not move")
 	if sameBytes then panic("a file kept under the same bytes and a new stamp moved")
 end 'a file kept absent has moved once it is present, and a file kept under the same bytes and a new stamp has not'
+
+test 'a file kept absent has moved once a directory is there, and one kept where a directory is has moved once it is gone'
+	let base = linkScratch("diskrecord-occupied")
+	let place = base.join("inputs.txt")
+	let absent = readNow(place)
+	table.madeDirectory(place)
+	let came = placesMovedNow(absent)
+	let occupied = readNow(place)
+	let stays = placesMovedNow(occupied)
+	_ = Directory.removeTree(place)
+	let went = placesMovedNow(occupied)
+	_ = Directory.removeTree(base)
+	if not came then panic("a file kept absent did not move when a directory came there")
+	if stays then panic("a file kept where a directory is moved while the directory stayed")
+	if not went then panic("a file kept where a directory is did not move when the directory went")
+end 'a file kept absent has moved once a directory is there, and one kept where a directory is has moved once it is gone'
+
+test 'a record is moved by a later one that read other bytes, and not by the same bytes or by a place it does not hold'
+	let base = linkScratch("diskrecord-moved-by")
+	let file = base.join("A.maxon")
+	let other = base.join("B.maxon")
+	writtenAt(file, text: "let a = 1\n", time: fixedTime(1_600_000_000))
+	writtenFile(other, text: "let b = 1\n")
+	let was = readNow(file)
+	let elsewhere = readNow(other)
+	writtenAt(file, text: "let a = 1\n", time: fixedTime(1_700_000_000))
+	let same = readNow(file)
+	writtenFile(file, text: "let a = 2\n")
+	let changed = readNow(file)
+	_ = Directory.removeTree(base)
+	let gone = readNow(file)
+	if not was.otherwiseIn(same).isEmpty() then panic("a record is moved by one that read the same bytes")
+	if not was.otherwiseIn(elsewhere).isEmpty() then panic("a record is moved by one that holds none of its places")
+	if was.otherwiseIn(changed).isEmpty() then panic("a record is not moved by one that read other bytes")
+	if was.otherwiseIn(gone).isEmpty() then panic("a record is not moved by one that found the file gone")
+end 'a record is moved by a later one that read other bytes, and not by the same bytes or by a place it does not hold'
+
+test 'the readings of the runtime move with a file of it, and with one that comes, and not with a file no compile reads'
+	let base = linkScratch("diskrecord-runtime")
+	let runtime = base.join(runtimeDirName)
+	table.madeDirectory(runtime)
+	writtenFile(runtime.join("a.maxon"), text: "let a = 1\n")
+	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
+	let kept = runtimeReadings(homeFrom(base.path, executable: Option.none), walk: walk)
+	writtenFile(runtime.join("notes.txt"), text: "n\n")
+	let beside = placesMovedNow(kept)
+	writtenFile(runtime.join("b.maxon"), text: "let b = 1\n")
+	let came = placesMovedNow(kept)
+	try File.delete(runtime.join("b.maxon")) otherwise panic("the scratch file could not be deleted")
+	writtenFile(runtime.join("a.maxon"), text: "let a = 2\n")
+	let edited = placesMovedNow(kept)
+	_ = Directory.removeTree(base)
+	if beside then panic("a file no compile reads moved the runtime")
+	if not came then panic("a file that came to the runtime did not move it")
+	if not edited then panic("an edited file of the runtime did not move it")
+end 'the readings of the runtime move with a file of it, and with one that comes, and not with a file no compile reads'
 
 test 'a view of no record reads everything and learns nothing'
 	let base = linkScratch("diskrecord-empty")

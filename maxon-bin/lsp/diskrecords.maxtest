@@ -1,32 +1,39 @@
-// keptOf is what a view of an empty record used of the file at path: its reading, as a stored check keeps it.
-function keptOf(path FilePath) returns frozen with project.DiskRecord
+// keptOf is what a view of an empty record read of the file at path, as a stored check keeps it.
+function keptOf(path FilePath) returns frozen with project.RestedPlaces
 	var walk = project.Walk.over(project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none()))
 	if not walk.digest(path.path).isSome() then panic("the file {path.path} cannot be read")
-	return freeze(exchange(walk.view.used, value: project.DiskRecord.new()))
+	return freeze(project.RestedPlaces.readBy(walk.view))
 end 'keptOf'
 
-function movedIn(records DiskRecords.handle, kept frozen with project.DiskRecord, event Count) returns bool
+function movedIn(records DiskRecords.handle, kept frozen with project.RestedPlaces, event Count) returns bool
 	return await (try records.moved(share(kept), event: event) otherwise panic("the record of the disk ended before its question"))
 end 'movedIn'
+
+function recordsEnded(consumes records DiskRecords.owner)
+	records.handle.shutdown()
+	records.wait()
+end 'recordsEnded'
 
 function writtenFile(path FilePath, text String)
 	try File.writeText(path, content: text) otherwise panic("the file {path.path} cannot be written")
 end 'writtenFile'
 
+function fileIn(base FilePath, name String, text String) returns FilePath
+	let file = base.join(name)
+	writtenFile(file, text: text)
+	return file
+end 'fileIn'
+
 test 'the record reads a place once in an event, and again in the next'
-	let base = try ast.outputPathOf(try ast.temporaryPath("lsp-{Process.id()}-diskrecords")) otherwise panic("the scratch path is not a path")
-	_ = Directory.removeTree(base)
-	table.madeDirectory(base)
-	let file = base.join("kept.maxon")
-	writtenFile(file, text: "first")
+	let base = scratchRoot("diskrecords")
+	let file = fileIn(base, name: "kept.maxon", text: "first")
 	let kept = keptOf(file)
 	let records = spawn DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
 	let unchanged = movedIn(records.handle, kept: kept, event: 1)
 	writtenFile(file, text: "second, and longer")
 	let sameEvent = movedIn(records.handle, kept: kept, event: 1)
 	let nextEvent = movedIn(records.handle, kept: kept, event: 2)
-	records.handle.shutdown()
-	records.wait()
+	recordsEnded(records)
 	_ = Directory.removeTree(base)
 	if unchanged then panic("a file whose bytes are the ones kept moved")
 	if sameEvent then panic("a second question of one event read the file again, where the event's first reading stands")
@@ -64,9 +71,7 @@ function tierOf(climbs Climbs, uri String) returns bool
 end 'tierOf'
 
 test 'the parse tier of a document is read once in an event, and again in the next'
-	let base = try ast.outputPathOf(try ast.temporaryPath("lsp-{Process.id()}-tiers")) otherwise panic("the scratch path is not a path")
-	_ = Directory.removeTree(base)
-	table.madeDirectory(base)
+	let base = scratchRoot("tiers")
 	table.madeDirectory(base.join(project.runtimeDirName))
 	table.madeDirectory(base.join(project.libraryDirName))
 	table.madeDirectory(base.join(project.compilerDirName))
@@ -79,8 +84,7 @@ test 'the parse tier of a document is read once in an event, and again in the ne
 	table.plantedLink(link, target: base.join("elsewhere"))
 	let sameEvent = tiersOf(climbsIn(records.handle, base: base, event: 1))
 	let nextEvent = tiersOf(climbsIn(records.handle, base: base, event: 2))
-	records.handle.shutdown()
-	records.wait()
+	recordsEnded(records)
 	table.removedLink(link)
 	_ = Directory.removeTree(base)
 	if checkout != "true true false" then panic("the tiers of a checkout's documents are {checkout}")
@@ -89,8 +93,7 @@ test 'the parse tier of a document is read once in an event, and again in the ne
 end 'the parse tier of a document is read once in an event, and again in the next'
 
 test 'a runtime or library test file of a directory called tests outside the home is parsed as an ordinary file'
-	let base = try ast.outputPathOf(try ast.temporaryPath("lsp-{Process.id()}-scratch-tests")) otherwise panic("the scratch path is not a path")
-	_ = Directory.removeTree(base)
+	let base = scratchRoot("scratch-tests")
 	let home = base.join("checkout")
 	table.madeDirectory(home.join(project.runtimeDirName))
 	table.madeDirectory(home.join(project.libraryDirName))
@@ -106,9 +109,67 @@ test 'a runtime or library test file of a directory called tests outside the hom
 	asked.push(ClimbAsked.make("scratch-library-test", path: base.join("scratch").join(project.testsDirName).join(project.libraryTestsDirName).join("a.maxon").path.clone()))
 	let records = spawn DiskRecords.create(project.WorkGates.none(), home: project.homeFrom(home.path, executable: Option.none))
 	let climbs = await (try records.handle.climbs(asked, folders: Folders.create(0), event: 1) otherwise panic("the record of the disk ended before its question"))
-	records.handle.shutdown()
-	records.wait()
+	recordsEnded(records)
 	_ = Directory.removeTree(base)
 	let tiers = "{tierOf(climbs, uri: "home-runtime-test")} {tierOf(climbs, uri: "home-library-test")} {tierOf(climbs, uri: "scratch-runtime-test")} {tierOf(climbs, uri: "scratch-library-test")}"
 	if tiers != "true true false false" then panic("the parse tiers of the home's and a scratch directory's tests are {tiers}")
 end 'a runtime or library test file of a directory called tests outside the home is parsed as an ordinary file'
+
+let refusedOnceManifest = "export function build() returns ExitCode\n\treturn 0\nend 'build'\n"
+
+test 'a project file whose targets could not be read moves once it can be read, though the same event read it before and after'
+	let base = scratchRoot("refused-once")
+	let file = fileIn(base, name: "app.maxproj", text: refusedOnceManifest)
+	let records = spawn DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
+	let before = await (try records.handle.text(file.path.clone(), event: 1) otherwise panic("the record of the disk ended before its question"))
+	try File.delete(file) otherwise panic("the file {file.path} cannot be deleted")
+	let roster = await (try records.handle.roster(file.path.clone(), held: Option.none, conditions: projectfile.runnerConditions(), event: 1) otherwise panic("the record of the disk ended before its question"))
+	writtenFile(file, text: refusedOnceManifest)
+	let baseline = await (try records.handle.baseline(file.path.clone(), rested: freeze(project.RestedPlaces.new()), compiled: freeze(project.RestedPlaces.new()), event: 1) otherwise panic("the record of the disk ended before its question"))
+	let moved = movedIn(records.handle, kept: baseline.kept, event: 2)
+	recordsEnded(records)
+	_ = Directory.removeTree(base)
+	if not before.isSome() then panic("the project file could not be read while it was there")
+	match roster 'roster'
+		refused then break
+		declared or
+		noProjectFile panic("the targets of a project file that is gone were read")
+	end 'roster'
+	if not moved then panic("a project file that its roster could not read is kept as read, so nothing runs it again")
+end 'a project file whose targets could not be read moves once it can be read, though the same event read it before and after'
+
+// recordKeptIn are the places kept in event of the record at record of the project in projectDir.
+function recordKeptIn(records DiskRecords.handle, record Option with String, projectDir FilePath, event Count) returns frozen with project.RestedPlaces
+	let read = await (try records.keptRecord(record.clone(), projectDir: projectDir.path.clone(), event: event) otherwise panic("the record of the disk ended before its question"))
+	return share(read.kept)
+end 'recordKeptIn'
+
+test 'the record of a project moves once it is rewritten, and once the link the project is reached through leads to another, with or without a record'
+	let base = scratchRoot("record")
+	table.madeDirectory(base.join("first"))
+	table.madeDirectory(base.join("second"))
+	let link = base.join("link")
+	table.plantedLink(link, target: base.join("first"))
+	let record = base.join("kept.record")
+	writtenFile(record, text: "one")
+	let records = spawn DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
+	let kept = recordKeptIn(records.handle, record: Option.some(record.path.clone()), projectDir: link, event: 1)
+	let without = recordKeptIn(records.handle, record: Option.none, projectDir: link, event: 1)
+	let stayed = movedIn(records.handle, kept: kept, event: 2) or movedIn(records.handle, kept: without, event: 2)
+	writtenFile(record, text: "another")
+	let rewritten = movedIn(records.handle, kept: kept, event: 3)
+	let withoutRewritten = movedIn(records.handle, kept: without, event: 3)
+	writtenFile(record, text: "one")
+	table.removedLink(link)
+	table.plantedLink(link, target: base.join("second"))
+	let relinked = movedIn(records.handle, kept: kept, event: 4)
+	let withoutRelinked = movedIn(records.handle, kept: without, event: 4)
+	recordsEnded(records)
+	table.removedLink(link)
+	_ = Directory.removeTree(base)
+	if stayed then panic("the record of a project moved though nothing changed")
+	if not rewritten then panic("a rewritten record did not move")
+	if withoutRewritten then panic("a project with no record moved with another's")
+	if not relinked then panic("a record did not move once the link to its project led to another project")
+	if not withoutRelinked then panic("a project with no record did not move once the link to it led to another project")
+end 'the record of a project moves once it is rewritten, and once the link the project is reached through leads to another, with or without a record'

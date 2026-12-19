@@ -1,0 +1,210 @@
+// RestedPlaces are the places that something kept for a while rested on, a check, a resolution of a project file or a project's
+// record, each kept as it was asked about: a path, spelled as the project's files and descriptions lead to it, as a file or as a
+// directory listed. What a path leads to is a reading like any other, so a link along it that is pointed elsewhere moves the
+// place; and one path may be asked about both ways, where one reading answers only for itself.
+
+// RestedPlace is one such place: its absolute path, the identity that led to (Places), and what was read there. It is listed where
+// the record that keeps it holds the listing of its directory, which names it and no link: it leads elsewhere only where that
+// directory does or that listing moves, so its own identity, a system call, is not asked again.
+type RestedPlace
+	var path as String
+	// canonical is path as it is compared, and question the key of what was asked about it: both are made once, as each check
+	// keeps hundreds of places and compares them.
+	var canonical as String
+	var question as String
+	var identity as String
+	var reading as Reading
+	var listed as bool
+
+	static function make(consumes path String, consumes identity String, consumes reading Reading) returns RestedPlace
+		let canonical = FilePath.canonicalForCompare(path)
+		let question = searchOf(canonical) if reading.listingOf().isSome() else fileOf(canonical)
+		return RestedPlace{path: path, canonical: canonical, question: question, identity: identity, reading: reading, listed: false}
+	end 'make'
+
+	// movedIn is whether the path leads elsewhere now, or what it leads to has moved (DiskView.placeMoved), as walk reads them.
+	function movedIn(mutates walk Walk) returns bool
+		if not listed and not sameSpelling(walk.keyOf(path), b: identity) then return true
+		return walk.view.placeMoved(identity, was: reading.clone())
+	end 'movedIn'
+
+	// readOtherwise is whether now, a later reading of the place, is of another place or of one that moved (readingMoved).
+	function readOtherwise(now RestedPlace) returns bool
+		return not sameSpelling(identity, b: now.identity) or readingMoved(reading, now: now.reading)
+	end 'readOtherwise'
+end 'RestedPlace'
+
+typealias RestedPlaceList = Array with RestedPlace
+
+export type RestedPlaces
+	var places as RestedPlaceList
+	// index is each place's position by its question (fileQuestion, searchQuestion).
+	var index as table.StringMap with Count
+
+	export static function new() returns RestedPlaces
+		return RestedPlaces{places: RestedPlaceList.create(0), index: table.StringMap.new()}
+	end 'new'
+
+	// readBy are the places that view was asked to list or to read, each by every path that it was asked by, with what it read there.
+	export static function readBy(view DiskView) returns RestedPlaces
+		var read = RestedPlaces.new()
+		for place in view.asked 'asked'
+			match consumes view.used.readingOf(place.identity) 'reading'
+				some(reading) then read.putNew(RestedPlace.make(absolutePath(place.path), identity: place.identity.clone(), reading: reading))
+				none then continue 'asked'
+			end 'reading'
+		end 'asked'
+		return read
+	end 'readBy'
+
+	// keepFile keeps the reading now of the file at path, where the record holds none of it.
+	export function keepFile(mutates self, path String, mutates walk Walk)
+		if index.has(fileQuestion(path)) then return
+		let full = absolutePath(path)
+		let key = walk.keyOf(full)
+		let reading = walk.view.fileNow(full, key: key)
+		self.putNew(RestedPlace.make(full, identity: key, reading: reading))
+	end 'keepFile'
+
+	// keepSearched keeps the listing now of the project files in the directory dir, or that it cannot be listed, where the record
+	// holds none of it.
+	export function keepSearched(mutates self, dir String, mutates walk Walk)
+		self.keepListing(dir, names: projectFileNames(), walk: walk)
+	end 'keepSearched'
+
+	// keepListing is keepSearched for the entries that names admits.
+	function keepListing(mutates self, dir String, names EntryNames, mutates walk Walk)
+		if index.has(searchQuestion(dir)) then return
+		let full = absolutePath(dir)
+		let key = walk.keyOf(full)
+		let reading = walk.view.listingNow(full, key: key, names: names)
+		self.putNew(RestedPlace.make(full, identity: key, reading: reading))
+	end 'keepListing'
+
+	// keepAgain keeps the reading now of each place that was holds, where the record holds none of it.
+	export function keepAgain(mutates self, was RestedPlaces, mutates walk Walk)
+		for place in was.places 'places'
+			match place.reading.listingOf() 'listing'
+				some(names) then self.keepListing(place.path, names: names, walk: walk)
+				none then self.keepFile(place.path, walk: walk)
+			end 'listing'
+		end 'places'
+	end 'keepAgain'
+
+	// add keeps the reading that other holds of each place the record holds none of.
+	export function add(mutates self, other RestedPlaces)
+		for place in other.places 'places'
+			self.putNew(place.clone())
+		end 'places'
+	end 'add'
+
+	// addFile and addSearch keep, where the record holds none, the reading that other holds of the file at path, and of the search of
+	// the directory dir.
+	export function addFile(mutates self, path String, other RestedPlaces)
+		self.addOne(fileQuestion(path), other: other)
+	end 'addFile'
+
+	export function addSearch(mutates self, dir String, other RestedPlaces)
+		self.addOne(searchQuestion(dir), other: other)
+	end 'addSearch'
+
+	function addOne(mutates self, question String, other RestedPlaces)
+		if not index.has(question) then self.putNew(other.placeOf(question))
+	end 'addOne'
+
+	// holdsFile and holdsSearch are whether the record holds a reading of the file at path, and of the search of the directory dir.
+	export function holdsFile(path String) returns bool
+		return index.has(fileQuestion(path))
+	end 'holdsFile'
+
+	export function holdsSearch(dir String) returns bool
+		return index.has(searchQuestion(dir))
+	end 'holdsSearch'
+
+	// fileSettledBefore is whether the record's reading of the file at path shows it present and neither modified nor created at or
+	// after cutoff.
+	export function fileSettledBefore(path String, cutoff Timestamp) returns bool
+		return match self.placeOf(fileQuestion(path)).reading.asFile() 'file'
+			some(reading) gives reading.stamp.settledBefore(cutoff)
+			none gives false
+		end 'file'
+	end 'fileSettledBefore'
+
+	// searchFound is whether the record's listing of the directory searched is the one that the search found.
+	export function searchFound(searched DirectorySearched) returns bool
+		return match self.placeOf(searchQuestion(searched.path)).reading.asDirectory() 'listing'
+			some(reading) gives match searched.seen 'seen'
+				some(digest) gives entriesDigest(reading.entries).equals(digest)
+				none gives false
+			end 'seen'
+			none gives not searched.seen.isSome()
+		end 'listing'
+	end 'searchFound'
+
+	// moved is whether a place of the record has moved since, as walk reads the disk (RestedPlace.movedIn).
+	export function moved(mutates walk Walk) returns bool
+		for place in places 'places'
+			if place.movedIn(walk) then return true
+		end 'places'
+		return false
+	end 'moved'
+
+	export function isEmpty() returns bool
+		return places.isEmpty()
+	end 'isEmpty'
+
+	// otherwiseIn are the places of the record that later, a later record, read otherwise by the same path, which asks the disk
+	// nothing: a place that later does not hold says nothing.
+	export function otherwiseIn(later RestedPlaces) returns RestedPlaces
+		var otherwiseRead = RestedPlaces.new()
+		for place in places 'places'
+			var slot as Count
+			if not later.index.find(place.question, slot: slot) then continue 'places'
+			let now = try later.places.get(later.index.valueAt(slot)) otherwise panic("project: an indexed place past the places rested on")
+			if place.readOtherwise(now) then otherwiseRead.putNew(place.clone())
+		end 'places'
+		return otherwiseRead
+	end 'otherwiseIn'
+
+	function placeOf(question String) returns RestedPlace
+		var slot as Count
+		if not index.find(question, slot: slot) then panic("project: the places rested on hold no reading of {question}")
+		return (try places.get(index.valueAt(slot)) otherwise panic("project: an indexed place past the places rested on")).clone()
+	end 'placeOf'
+
+	// putNew adds place where the record holds none of its question.
+	function putNew(mutates self, consumes place RestedPlace)
+		if index.has(place.question) then return
+		var kept = place
+		kept.listed = self.listsPlace(kept)
+		index.insert(kept.question.clone(), value: places.count())
+		places.push(kept)
+	end 'putNew'
+
+	// listsPlace is whether the record holds the listing of the directory of place, under which its identity is its own name there.
+	function listsPlace(place RestedPlace) returns bool
+		var slot as Count
+		if not index.find(searchOf(parentDir(place.canonical)), slot: slot) then return false
+		let directory = try places.get(index.valueAt(slot)) otherwise panic("project: an indexed place past the places rested on")
+		let name = ast.lastComponent(place.path)
+		return directory.reading.listsName(name) and sameSpelling(FilePath.joinedSpelling(directory.identity, name: name), b: place.identity)
+	end 'listsPlace'
+end 'RestedPlaces'
+
+// fileQuestion and searchQuestion are the keys of the two ways one path is asked about.
+function fileQuestion(path String) returns String
+	return fileOf(FilePath.canonicalForCompare(absolutePath(path)))
+end 'fileQuestion'
+
+function searchQuestion(dir String) returns String
+	return searchOf(FilePath.canonicalForCompare(absolutePath(dir)))
+end 'searchQuestion'
+
+// fileOf and searchOf are those keys of an absolute path as it is compared.
+function fileOf(canonical String) returns String
+	return "file {canonical}"
+end 'fileOf'
+
+function searchOf(canonical String) returns String
+	return "search {canonical}"
+end 'searchOf'

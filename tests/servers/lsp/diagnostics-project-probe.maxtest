@@ -12,7 +12,14 @@
 
 union ProjectDiagnosticsProbe
 	published(items PublishedDiagnosticArray)
+	cleared
 	broke(detail String)
+
+	// of is what a publish on an open document says: the diagnostics of its text, or that it is in no project.
+	static function of(published PublishedDiagnostics) returns ProjectDiagnosticsProbe
+		if published.ofAVersion then return ProjectDiagnosticsProbe.published(published.items.clone())
+		return ProjectDiagnosticsProbe.cleared
+	end 'of'
 end 'ProjectDiagnosticsProbe'
 
 let ProjectDiagnosticsBuildFileContent = ""
@@ -128,11 +135,15 @@ end 'openedDocumentDiagnostics'
 
 typealias ProjectDiagnosticsProbeArray = Array with ProjectDiagnosticsProbe
 
-typealias ProjectPublishIndex = int(0 to 1)
+typealias ProjectPublishIndex = int(0 to 3)
 
 let ProjectDiagnosticsAtOpen = 0 as ProjectPublishIndex
 
 let ProjectDiagnosticsAfterTheEdit = 1 as ProjectPublishIndex
+
+let ProjectDiagnosticsAfterTheSecondEdit = 2 as ProjectPublishIndex
+
+let ProjectDiagnosticsAfterTheThirdEdit = 3 as ProjectPublishIndex
 
 let ProjectDiagnosticsEditedVersion = 2
 
@@ -188,24 +199,41 @@ end 'collectProjectCheckAcrossAnEdit'
 
 function projectCheckAcrossAnEdit(mutates client LspClient, root FilePath, uri String, content String, diskEdits CorpusDiskEditArray, editedContent String) returns ProjectDiagnosticsProbeArray throws LspClientError
 	var probes = ProjectDiagnosticsProbeArray.create(0)
-	_ = try client.initializeAtRoot(root)
-	try client.initialized()
-	try client.openDocument(uri, content: content)
-	let atOpen = try client.awaitProjectCheckPublish(uri)
-	probes.push(ProjectDiagnosticsProbe.published(atOpen.items))
-	applyCorpusDiskEdits(diskEdits)
-	try client.changeDocument(uri, content: editedContent, version: ProjectDiagnosticsEditedVersion)
-	let afterTheEdit = try client.awaitProjectCheckPublish(uri)
-	probes.push(ProjectDiagnosticsProbe.published(afterTheEdit.items))
+	probes.push(try projectCheckAtOpen(client, root: root, uri: uri, content: content))
+	probes.push(try projectCheckAfterAnEdit(client, uri: uri, diskEdits: diskEdits, content: editedContent, version: ProjectDiagnosticsEditedVersion))
 	return probes
 end 'projectCheckAcrossAnEdit'
 
+// projectCheckAtOpen begins the session at root, opens the document, and is its first publish.
+function projectCheckAtOpen(mutates client LspClient, root FilePath, uri String, content String) returns ProjectDiagnosticsProbe throws LspClientError
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: content)
+	return ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(uri))
+end 'projectCheckAtOpen'
+
+// projectCheckAfterAnEdit makes the disk edits, sends content as the version of the document, and is the publish that follows.
+function projectCheckAfterAnEdit(mutates client LspClient, uri String, diskEdits CorpusDiskEditArray, content String, version DocumentVersion) returns ProjectDiagnosticsProbe throws LspClientError
+	applyCorpusDiskEdits(diskEdits)
+	try client.changeDocument(uri, content: content, version: version)
+	return ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(uri))
+end 'projectCheckAfterAnEdit'
+
 function projectDiagnosticsPublish(probes ProjectDiagnosticsProbeArray, index ProjectPublishIndex) returns ProjectDiagnosticsProbe throws TestFailure
 	return try probes.get(index as ElementIndex).clone() otherwise 'missing'
-		try Expect.fail("the session was driven open → publish → didChange → publish, and this assertion needs publish {index}, of which only {probes.count()} arrived. ⛔ A SERVER THAT PANICS ENDS THE PROCESS, so a missing publish here is a DEAD SESSION rather than a wrong count.")
+		try Expect.fail("the session was driven open → publish and then didChange → publish for each edit, and this assertion needs publish {index}, of which only {probes.count()} arrived. ⛔ A SERVER THAT PANICS ENDS THE PROCESS, so a missing publish here is a DEAD SESSION rather than a wrong count.")
 		panic("projectDiagnosticsPublish: `Expect.fail` always throws")
 	end 'missing'
 end 'projectDiagnosticsPublish'
+
+// expectCleared expects the publish of a document that is in no project, as under a project file whose run was refused.
+function expectCleared(probe ProjectDiagnosticsProbe, note String) throws TestFailure
+	match probe 'probe'
+		cleared then return
+		published(items) then try Expect.fail("{note} The server checked the document, and published {items.count()}: {projectDiagnosticsRendering(items)}")
+		broke(detail) then try Expect.fail("{note} The session broke before a publish arrived: {detail}")
+	end 'probe'
+end 'expectCleared'
 
 function expectNoProjectDiagnostics(probe ProjectDiagnosticsProbe, note String) throws TestFailure
 	let items = try projectDiagnosticItems(probe, note: note)
@@ -294,7 +322,8 @@ end 'expectOneProjectCheckOutcome'
 function projectDiagnosticItems(probe ProjectDiagnosticsProbe, note String) returns PublishedDiagnosticArray throws TestFailure
 	match probe 'probe'
 		published(items) then return items.clone()
+		cleared then try Expect.fail("{note} The server cleared the document's diagnostics without checking its text, as it does for a document in no project: the run of its project file was refused, and the project file carries the refusal.")
 		broke(detail) then try Expect.fail("{note} The session broke before a publish arrived: {detail}. An editor learns about an error ONLY from this notification — there is no request it can send to ask.")
 	end 'probe'
-	panic("projectDiagnosticItems: the `broke` arm always throws, so this line is unreachable")
+	panic("projectDiagnosticItems: the `cleared` and `broke` arms always throw, so this line is unreachable")
 end 'projectDiagnosticItems'

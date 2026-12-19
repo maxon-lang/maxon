@@ -1,0 +1,21 @@
+test 'project diagnostics: a declared input deleted after a run that was refused re-resolves the project'
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndRefusable, plan: PlanFile.listing(DeclaredInputsSharedListing))
+	let steps = [planWrittenAs(staged, text: DeclaredInputsRefusedListing), planDeleted(staged)]
+	let probes = probeAcrossInputEdits(staged, steps: steps, environment: Environment.inherit)
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("`{DeclaredInputsPlanFileName}` names the directory as the root, so `main.maxon` sees `answer.maxon`."))
+	try expectCleared(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("`{DeclaredInputsPlanFileName}` makes the project file exit with no build described, so its run is refused."))
+	try expectSharedUndefined(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheSecondEdit), note: probes.noted("`{DeclaredInputsPlanFileName}` is gone. The refused run described nothing, so it declared no input, and the inputs of the run before it still decide when the project file runs again: the root is `main.maxon` alone."))
+end 'project diagnostics: a declared input deleted after a run that was refused re-resolves the project'
+
+test 'project diagnostics: a declared input deleted after the project file itself was refused and a run that was refused re-resolves the project'
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndRefusable, plan: PlanFile.listing(DeclaredInputsSharedListing))
+	let readable = manifestFor(InputDeclaration.declaredAndRefusable)
+	var repaired = wroteIn(staged.project, fileName: harness.StagedProjectFileName, content: readable)
+	repaired.append(planWrittenAs(staged, text: DeclaredInputsRefusedListing))
+	let steps = [wroteIn(staged.project, fileName: harness.StagedProjectFileName, content: DelegatedPlainUnlexableManifest), repaired, planDeleted(staged)]
+	let probes = probeAcrossInputEdits(staged, steps: steps, environment: Environment.inherit)
+	try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAtOpen), note: probes.noted("`{DeclaredInputsPlanFileName}` names the directory as the root, so `main.maxon` sees `answer.maxon`."))
+	try expectCleared(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheEdit), note: probes.noted("the project file does not lex, so none of its targets runs."))
+	try expectCleared(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheSecondEdit), note: probes.noted("the project file lexes again, and `{DeclaredInputsPlanFileName}` makes it exit with no build described, so its run is refused."))
+	try expectSharedUndefined(try projectDiagnosticsPublish(probes.publishes, index: ProjectDiagnosticsAfterTheThirdEdit), note: probes.noted("`{DeclaredInputsPlanFileName}` is gone. Neither refusal declared an input, so the inputs of the last run that described a build still decide when the project file runs again: the root is `main.maxon` alone."))
+end 'project diagnostics: a declared input deleted after the project file itself was refused and a run that was refused re-resolves the project'

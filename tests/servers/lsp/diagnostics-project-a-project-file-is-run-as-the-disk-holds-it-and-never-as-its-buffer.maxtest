@@ -1,0 +1,164 @@
+// What an open buffer of the project file adds to its disk text: a declaration that does not parse.
+let UnsavedBrokenTail = "\nfunction broken(\n"
+
+// What an unsaved edit of the project file adds to its disk text, and what the same edit saved holds: a line the run ignores.
+let UnsavedEditHead = "// edited\n"
+
+let ProjectFileBufferVersion = 2
+
+let SavedRerunBoundMs = 20000
+
+typealias RepublishedItems = Option with PublishedDiagnosticArray
+
+// OpenedRun is the first publish of a document under a project file that is open with a buffer, and how often the project file had
+// run when it came.
+type OpenedRun
+	export var atOpen as ProjectDiagnosticsProbe
+	export var runsAtOpen as ElementIndex
+
+	static function make(consumes atOpen ProjectDiagnosticsProbe, runsAtOpen ElementIndex) returns OpenedRun
+		return Self{atOpen: atOpen, runsAtOpen: runsAtOpen}
+	end 'make'
+end 'OpenedRun'
+
+// BrokenBufferRun is what the server did while the project file's buffer differed from the project file on disk and was then
+// repaired (bufferHeldBroken).
+type BrokenBufferRun
+	export var opened as OpenedRun
+	export var runsAfterRepair as ElementIndex
+	export var rerunAfterRepair as bool
+	export var republishAfterRepair as RepublishedItems
+
+	static function make(consumes opened OpenedRun, runsAfterRepair ElementIndex, rerunAfterRepair bool, consumes republishAfterRepair RepublishedItems) returns BrokenBufferRun
+		return Self{opened: opened, runsAfterRepair: runsAfterRepair, rerunAfterRepair: rerunAfterRepair, republishAfterRepair: republishAfterRepair}
+	end 'make'
+end 'BrokenBufferRun'
+
+// EditedBufferRun is what the server did around an edit of the project file's buffer that was not saved, and the same text saved
+// (bufferEditedThenSaved).
+type EditedBufferRun
+	export var runsBeforeTheEdit as ElementIndex
+	export var rerunAtTheEdit as bool
+	export var runsAfterTheEdit as ElementIndex
+	export var runsAfterTheSave as ElementIndex
+	export var rerunAtTheSave as bool
+
+	static function make(runsBeforeTheEdit ElementIndex, rerunAtTheEdit bool, runsAfterTheEdit ElementIndex, runsAfterTheSave ElementIndex, rerunAtTheSave bool) returns EditedBufferRun
+		return Self{runsBeforeTheEdit: runsBeforeTheEdit, rerunAtTheEdit: rerunAtTheEdit, runsAfterTheEdit: runsAfterTheEdit, runsAfterTheSave: runsAfterTheSave, rerunAtTheSave: rerunAtTheSave}
+	end 'make'
+end 'EditedBufferRun'
+
+test 'project diagnostics: a project file whose disk text is good is run though its open buffer has an error'
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndGated, plan: PlanFile.listing(DeclaredInputsSharedListing))
+	let probe = try brokenBufferRun(staged)
+	try expectNoProjectDiagnostics(probe.opened.atOpen, note: "the project file on disk is good and describes the directory as the project, so a document under it is checked there, whatever the buffer of the project file holds. It ran {probe.opened.runsAtOpen} time(s).")
+	try Expect.equal(probe.opened.runsAtOpen, expected: 1, message: "the run follows the disk, and the project file on disk is good, so it runs once at the open.")
+	try Expect.equal(probe.runsAfterRepair, expected: 1, message: "the buffer is repaired and nothing moved on disk, so the project file is not run again.")
+	try Expect.isFalse(probe.rerunAfterRepair, message: "repairing the buffer asks no run of the project file.")
+	match probe.republishAfterRepair 'republished'
+		some(items) then try expectNoProjectDiagnostics(ProjectDiagnosticsProbe.published(items.clone()), note: "the buffer is repaired and the document is still checked in the project the disk text describes.")
+		none then break
+	end 'republished'
+end 'project diagnostics: a project file whose disk text is good is run though its open buffer has an error'
+
+test 'project diagnostics: an unsaved edit of a project file does not run it again and saving it does'
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndGated, plan: PlanFile.listing(DeclaredInputsSharedListing))
+	let probe = try editedBufferRun(staged)
+	try Expect.equal(probe.runsBeforeTheEdit, expected: 1, message: "the project file runs once at the open.")
+	try Expect.isFalse(probe.rerunAtTheEdit, message: "an edit of the buffer that is not saved asks no run of the project file: the run follows the disk.")
+	try Expect.equal(probe.runsAfterTheEdit, expected: 1, message: "the project file has run {probe.runsAfterTheEdit} time(s) though its text on disk did not change.")
+	try Expect.equal(probe.runsAfterTheSave, expected: 2, message: "the edit saved moves the project file on disk, so it runs again. It has run {probe.runsAfterTheSave} time(s).")
+	try Expect.isTrue(probe.rerunAtTheSave, message: "the run that the save began was announced as a load, which is how the case sees a run begin.")
+end 'project diagnostics: an unsaved edit of a project file does not run it again and saving it does'
+
+function brokenBufferRun(staged DeclaredInputsProject) returns BrokenBufferRun throws TestFailure
+	var client = LspClient.start()
+	if let probe = try bufferHeldBroken(client, staged: staged) 'finished'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		return probe
+	end 'finished' else (e) 'failed'
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+	panic("brokenBufferRun: a failed session is reported by `abandonedInputsSession`, which always throws")
+end 'brokenBufferRun'
+
+function editedBufferRun(staged DeclaredInputsProject) returns EditedBufferRun throws TestFailure
+	var client = LspClient.start()
+	if let probe = try bufferEditedThenSaved(client, staged: staged) 'finished'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		return probe
+	end 'finished' else (e) 'failed'
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+	panic("editedBufferRun: a failed session is reported by `abandonedInputsSession`, which always throws")
+end 'editedBufferRun'
+
+function projectFileUriOf(staged DeclaredInputsProject) returns String
+	return fileUriOf(staged.project.join(harness.StagedProjectFileName))
+end 'projectFileUriOf'
+
+function sourceUriOf(staged DeclaredInputsProject) returns String
+	return fileUriOf(staged.project.join(harness.StagedProgramFileName))
+end 'sourceUriOf'
+
+// openedOverBuffer opens the project file with buffer as its text and a source under it, and waits for the source's first publish.
+// Its end is a request on the source, which the server answers after every event before it: the loads announced until then are taken.
+function openedOverBuffer(mutates client LspClient, staged DeclaredInputsProject, buffer String) returns OpenedRun throws LspClientError
+	_ = try client.initializeAtRoot(staged.project)
+	try client.initialized()
+	try client.openDocument(projectFileUriOf(staged), content: buffer)
+	try client.openDocument(sourceUriOf(staged), content: DeclaredInputsMainSource)
+	let atOpen = ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(sourceUriOf(staged)))
+	let runs = runsOf(staged.project)
+	_ = try client.documentSymbols(sourceUriOf(staged))
+	_ = try loadRequested(client)
+	return OpenedRun.make(atOpen, runsAtOpen: runs)
+end 'openedOverBuffer'
+
+// bufferSent sends content as the text of the project file's buffer, and is whether the server began a run for it: the server
+// announces a run as a load in the event that starts it, ahead of the answer to the request that follows.
+function bufferSent(mutates client LspClient, staged DeclaredInputsProject, content String) returns bool throws LspClientError
+	try client.changeDocument(projectFileUriOf(staged), content: content, version: ProjectFileBufferVersion)
+	_ = try client.documentSymbols(sourceUriOf(staged))
+	return try loadRequested(client)
+end 'bufferSent'
+
+// bufferHeldBroken opens the project file with a buffer that does not parse over a good disk text, and a source under it, then
+// repairs the buffer with nothing written on disk.
+function bufferHeldBroken(mutates client LspClient, staged DeclaredInputsProject) returns BrokenBufferRun throws LspClientError
+	let disk = manifestFor(InputDeclaration.declaredAndGated)
+	let opened = try openedOverBuffer(client, staged: staged, buffer: "{disk}{UnsavedBrokenTail}")
+	let rerun = try bufferSent(client, staged: staged, content: disk)
+	let last = try client.takeLastStashedPublish(sourceUriOf(staged))
+	let republished = match last 'last'
+		found(published) gives RepublishedItems.some(published.items.clone())
+		none gives RepublishedItems.none
+	end 'last'
+	return BrokenBufferRun.make(opened, runsAfterRepair: runsOf(staged.project), rerunAfterRepair: rerun, republishAfterRepair: republished)
+end 'bufferHeldBroken'
+
+// bufferEditedThenSaved opens the project file and a source under it, lets the first run settle, sends the project file's text
+// edited as a buffer, and then writes the same text on disk and tells the server the file changed.
+function bufferEditedThenSaved(mutates client LspClient, staged DeclaredInputsProject) returns EditedBufferRun throws LspClientError
+	let disk = manifestFor(InputDeclaration.declaredAndGated)
+	let edited = "{UnsavedEditHead}{disk}"
+	let opened = try openedOverBuffer(client, staged: staged, buffer: disk)
+	let rerun = try bufferSent(client, staged: staged, content: edited)
+	let runsAfterTheEdit = runsOf(staged.project)
+	harness.writeCorpusFile(staged.project, fileName: harness.StagedProjectFileName, content: edited)
+	try client.notifyWatchedFileChanged(projectFileUriOf(staged), change: WatchedFileChange.changed)
+	let runsAfterTheSave = try runsReached(client, uri: sourceUriOf(staged), project: staged.project, wanted: 2, boundMs: SavedRerunBoundMs)
+	let rerunAtTheSave = try loadRequested(client)
+	return EditedBufferRun.make(opened.runsAtOpen, rerunAtTheEdit: rerun, runsAfterTheEdit: runsAfterTheEdit, runsAfterTheSave: runsAfterTheSave, rerunAtTheSave: rerunAtTheSave)
+end 'bufferEditedThenSaved'
+
+// loadRequested is whether a project's load began since the notices were last taken.
+function loadRequested(mutates client LspClient) returns bool throws LspClientError
+	var began = false
+	for notice in try client.takeProjectLoadingNotices() 'eachNotice'
+		if notice.loading then began = true
+	end 'eachNotice'
+	return began
+end 'loadRequested'

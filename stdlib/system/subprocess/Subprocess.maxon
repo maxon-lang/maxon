@@ -105,7 +105,7 @@ public enum StreamingErrorOutput
 	inherit
 end 'StreamingErrorOutput'
 
-function streamingFlagsOf(traced bool, input StreamingInput, output StreamingOutput, errors StreamingErrorOutput, endsTreeAtExit bool) returns SpawnFlagsValue
+function streamingFlagsOf(traced bool, input StreamingInput, output StreamingOutput, errors StreamingErrorOutput, endsTreeAtExit bool, options PlatformOptions) returns SpawnFlagsValue
 	let tracedBit = (SpawnFlag.traced.rawValue if traced else 0) or exitEndFlag(endsTreeAtExit)
 	let inputBit = match input 'input'
 		pipe gives 0
@@ -121,7 +121,7 @@ function streamingFlagsOf(traced bool, input StreamingInput, output StreamingOut
 		ontoOutput gives SpawnFlag.errorsOntoOutput.rawValue
 		inherit gives SpawnFlag.errorsInherit.rawValue
 	end 'errors'
-	return (tracedBit or inputBit or outputBit or errorsBit) as SpawnFlagsValue
+	return (tracedBit or inputBit or outputBit or errorsBit or attachedFlagsFor(options)) as SpawnFlagsValue
 end 'streamingFlagsOf'
 
 // Result-struct status-kind discriminator. Matches the runtime's
@@ -1469,11 +1469,12 @@ public type StreamingSubprocess is noncopyable
 	/// two arrive in the order written. A stream that is not a pipe cannot be taken (`takeStdout`, `takeStderr`) and a
 	/// write to an input that is not one throws `ioFailed`. The options work on every host. `endsTreeAtExit` ends the child's whole
 	/// process tree the moment a `wait`, a `poll` or `release` sees the child exit, as `Configuration.endsTreeAtExit` does, and
-	/// `exitTreeEnd` answers what it ended.
-	public static function spawnTraceable(executable Executable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe, endsTreeAtExit bool = false) returns StreamingSubprocess throws MxSubprocessError
+	/// `exitTreeEnd` answers what it ended. `platformOptions` is `Configuration`'s: `windowsHideWindow`
+	/// gives the child a console of its own.
+	public static function spawnTraceable(executable Executable, arguments StringArray, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe, endsTreeAtExit bool = false, platformOptions PlatformOptions = PlatformOptions.defaults()) returns StreamingSubprocess throws MxSubprocessError
 		let operands = try SpawnOperands.prepare(executable, arguments: arguments, workingDirectory: workingDirectory, environment: environment)
 		// Streaming spawns never detach: the parent has to keep the pipes open.
-		let flags = streamingFlagsOf(traced, input: standardInput, output: standardOutput, errors: standardError, endsTreeAtExit: endsTreeAtExit)
+		let flags = streamingFlagsOf(traced, input: standardInput, output: standardOutput, errors: standardError, endsTreeAtExit: endsTreeAtExit, options: platformOptions)
 		let rawHandle = __Builtins.subprocessSpawnStreaming(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), flags, operands.environment.block.addressableBytes(), operands.environment.source)
 		if rawHandle == SpawnFailedAnswer or rawHandle == StartTreeNotEndedAnswer then throw startFailure(rawHandle, launchPath: operands.executablePath)
 		// rawHandle is the wide builtin return; -1 and -3 are excluded above, so the

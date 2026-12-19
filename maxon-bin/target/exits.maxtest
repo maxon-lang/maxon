@@ -1,0 +1,59 @@
+function exitedWith(code Count) returns TerminationStatus
+	return TerminationStatus.exited(try code as ExitInt otherwise panic("{code} is no exit code"))
+end 'exitedWith'
+
+function killedBy(number Count) returns TerminationStatus
+	return TerminationStatus.signalled(try number as ExitInt otherwise panic("{number} is no signal"))
+end 'killedBy'
+
+test 'an exit code below the sign bit is its number'
+	if exitCodeText(2) != "2" then panic("exit 2 reads {exitCodeText(2)}")
+end 'an exit code below the sign bit is its number'
+
+test 'a Windows exception exit code is signed, then its NTSTATUS and its name'
+	let text = exitCodeText(0xC0000005)
+	if text != "-1073741819 (0xc0000005 access violation)" then panic("an access violation reads {text}")
+	if exitCodeText(255) != "255" then panic("the largest exit code reads {exitCodeText(255)}")
+end 'a Windows exception exit code is signed, then its NTSTATUS and its name'
+
+test 'an exception code with no name is its NTSTATUS alone'
+	let text = exitCodeText(0xE0001234)
+	if text != "-536866252 (0xe0001234)" then panic("an unnamed exception reads {text}")
+	if exitCodeText(128) != "128" then panic("exit 128 reads {exitCodeText(128)}")
+end 'an exception code with no name is its NTSTATUS alone'
+
+test 'a process whose console failed it and one that Ctrl-C ended were ended from outside'
+	if endedBy(exitedWith(0xC0000142)) != EndedBy.outside then panic("STATUS_DLL_INIT_FAILED is the program's")
+	if endedBy(exitedWith(0xC000013A)) != EndedBy.outside then panic("STATUS_CONTROL_C_EXIT is the program's")
+end 'a process whose console failed it and one that Ctrl-C ended were ended from outside'
+
+test 'a crash and any other exit code are ends of the program itself'
+	for code in [0 as Count, 1, 3, 137, 255, 0xC0000005, 0xC00000FD, 0xC0000409, 0xC0000374, 0xC0000141, 0xC0000143] 'codes'
+		if endedBy(exitedWith(code)) != EndedBy.program then panic("exit {exitCodeText(code)} is ended from outside")
+	end 'codes'
+end 'a crash and any other exit code are ends of the program itself'
+
+test 'the signals that something else sends to end a process were ended from outside'
+	for number in [1 as Count, 2, 9, 15] 'signals'
+		if endedBy(killedBy(number)) != EndedBy.outside then panic("signal {number} is the program's")
+	end 'signals'
+end 'the signals that something else sends to end a process were ended from outside'
+
+test 'a signal that a fault raises or that stops a process is an end of the program itself'
+	for number in [3 as Count, 4, 6, 8, 11, 13] 'signals'
+		if endedBy(killedBy(number)) != EndedBy.program then panic("signal {number} is ended from outside")
+	end 'signals'
+end 'a signal that a fault raises or that stops a process is an end of the program itself'
+
+test 'the words of an end are its exit code or its signal, with its name'
+	table.assertEqStr(endWords(exitedWith(3)), expected: "exited 3", label: "an ordinary exit")
+	table.assertEqStr(endWords(exitedWith(0xC0000005)), expected: "exited -1073741819 (0xc0000005 access violation)", label: "a crash on Windows")
+	table.assertEqStr(endWords(killedBy(11)), expected: "was killed by signal 11 (segmentation violation)", label: "a crash on POSIX")
+	table.assertEqStr(outsideWords(exitedWith(0xC0000142)), expected: "exit code -1073741502 (0xc0000142 DLL initialization failed)", label: "an end from outside on Windows")
+	table.assertEqStr(outsideWords(killedBy(9)), expected: "signal 9 (kill)", label: "an end from outside on POSIX")
+end 'the words of an end are its exit code or its signal, with its name'
+
+test 'a signal ends with the exit code a POSIX shell reports for it'
+	if exitCodeOf(exitedWith(3)) != 3 then panic("exit 3 reads {exitCodeOf(exitedWith(3))}")
+	if exitCodeOf(killedBy(9)) != 137 then panic("signal 9 reads {exitCodeOf(killedBy(9))}")
+end 'a signal ends with the exit code a POSIX shell reports for it'
