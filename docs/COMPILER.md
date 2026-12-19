@@ -2540,19 +2540,19 @@ tool child's ordered exit (`scratch.Registry`), which prints a trace that its wr
 
 `build` and `test <module dir>` keep each module's code unit on disk under a key that holds everything the unit is made from
 (`maxon-bin/driver/cache.maxon`), so that a module whose key did not change is linked from what an earlier compile made. The cache is
-the directory `modules` of maxon's cache root, which is the first of these whose variable is set and not empty, and the only one
+the directory `compilers` of maxon's cache root, which is the first of these whose variable is set and not empty, and the only one
 every read and write of the cache takes (`cacheRoot`): `<MAXON_RUN_CACHE_ROOT>/maxon`, `<USERPROFILE>\.maxon\cache` on Windows and
 `<HOME>/.maxon/cache` elsewhere, `<LOCALAPPDATA>\maxon` on Windows, then `<TMP>\maxon` and `<TEMP>\maxon` on Windows and
 `<TMPDIR>/maxon` elsewhere, the variables `Directory.temporary()` reads, in its order (`cacheRootRows`, with the variables of each system
 from the target table, `maxon-bin/backend/targets.tsv`). Every row is a directory a variable names, never a
 default such as `/tmp`, which every user of the machine can write. maxon's own caches in that root are directories named for its
-commands and its library cache (`build`, `run`, `project`, `library`), so `modules` collides with none of them, and an entry starts with
+commands and its library cache (`build`, `run`, `project`, `library`), so `compilers` collides with none of them, and an entry starts with
 a magic of its own (`maxon module cache entry`) and its key holds the compiler's own identity, so neither compiler takes the other's files. A host where no row's
-variable is set, or whose `modules` cannot be made in the first root, compiles without the cache, as maxon's library cache does, and `maxon cache` names the variables to set.
+variable is set, or whose `compilers` cannot be made in the first root, compiles without the cache, as maxon's library cache does, and `maxon cache` names the variables to set.
 Which commands' programs take the cache is a column of the command roster (`commandline.takesBuildCache`: `build`, `check`, `fix`,
 `lsp`, `qualify`, `rename`, `run`, `selftest` and `test`), which the command's options carry to every compile it makes, a project
 file's runners included (`Options.usesCache`); a compile takes the cache only where they do and it makes a program (`withCache`),
-so `check`'s own compile takes none and the runners of the project file it reads do. Where the first root's `modules` cannot be
+so `check`'s own compile takes none and the runners of the project file it reads do. Where the first root's `compilers` cannot be
 made, a command whose options carry it says so once, as it starts (`warnOfUnmadeCache`), in one line on standard error, `warning: the build cache is off:
 cannot make <directory> (from <variable>): <reason>`, the reason naming the directory of the path that could not be made: one that is
 there and is not a directory, or one the system did not create. The builds, the record of the project's release and a language
@@ -2565,13 +2565,13 @@ the same words where a file is at the root or a directory above it.
 Every key holds the compiler's identity (its build ID, or the digest of its executable), so a compiler hits only what a compiler of
 its identity wrote, and each edit of `maxon-bin/` and each landing gives new identities (the gate's C1 and C2), each writing a full
 set of modules for each configuration. A compile therefore keeps its entries, checked states, summaries and names indexes, as
-records of the store (below), in `modules/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
-compiler's executable path: `modules/lineages/<digest of the path>.lineage` records the identity the compiler there last ran
+records of the store (below), in `compilers/<identity>/` (32 hexadecimal digits), and reads only its own compiler's directory (`takeIdentity`). A **lineage** is a
+compiler's executable path: `compilers/lineages/<digest of the path>.lineage` records the identity the compiler there last ran
 (`maxon compiler lineage 1`, the identity, the writer's clock in nanoseconds and the path, one a line), written again at most once
 an hour while it is used, so the lineages in use are the newest. A compile that starts with an identity its lineage's record does
 not name writes the record anew and sweeps: it keeps the 16 newest records, deletes the older ones, and then deletes the directory
 of every identity that no kept record names and no running process holds. A process holds its identity with an entry of
-`modules/holders/`, `<identity>-<space>-<pid>-held`, made through the pid space door (`ownEntryAfterSweep`), so a sweep never
+`compilers/holders/`, `<identity>-<space>-<pid>-held`, made through the pid space door (`ownEntryAfterSweep`), so a sweep never
 deletes the entries of a compiler another process still runs, of any lineage. The look and the deletion are one decision: a sweep
 marks the identity (`<identity>-<space>-<pid>-sweep`, made only where this process has no such mark) before it looks at the holds,
 and keeps the mark until the directory has left its name, by one rename to `<identity>-<space>-<pid>-swept`, which it then deletes;
@@ -2580,28 +2580,36 @@ sees the other, and no compile is given a directory a sweep then removes. A comp
 seconds, one a killed process of another pid space left, compiles without the cache. The process's own end removes its entry (`scratch.Registry`'s holds:
 its command's return, a build's exit as it finishes, an order's exit), and an entry a killed or crashed process left goes at the next
 look; a directory the system will not rename, or a file of it another process holds open, which the deletion asks again for two
-seconds, stays for the next sweep. A compiler that runs
-from the directory of temporary files, as the copy a run of `test` or `corpus` makes of its compiler, records no lineage: its
-identity is its original's. Go keys its cache by the toolchain's content ID as well and never drops a superseded toolchain's
+seconds, stays for the next sweep. A compiler that goes
+with the run that copied it records no lineage (`goesWithItsRun`): one in the directory of temporary files, in a build directory of
+`maxon test` (`.maxon/test`) or in a run's scratch directory (`maxon-test-...`), whatever directory of temporary files the compiler
+is itself given. Its identity is its original's. Go keys its cache by the toolchain's content ID as well and never drops a superseded toolchain's
 entries; maxon's compiler is rebuilt hundreds of times a day, so its cache drops them, as the old compiler's
 `discardSupersededLibraryCaches` dropped its library caches past 16 lineages.
 
 **The cache's directories are one table** (`cacheFolderRows`), each with the kinds of file the cache writes there and what a trim does
-to each: `modules` (`trim.txt`, the stamp of the trims, and the segments and indexes of a layout that kept every compiler's
-there), `modules/<identity>` (the store's segments, `.seg`, and their indexes, `.idx`), `modules/lineages`, `modules/holders`,
+to each: `compilers` (`trim.txt`, the stamp of the trims, alone: no compiler writes a segment in it),
+`compilers/<identity>` (the store's segments, `.seg`, and their indexes, `.idx`), `compilers/lineages`, `compilers/holders`,
 `projects/v1` (each project's record of the compiler release, `<hex>.mxpv`) and `builds` (the outputs' build records, `<hex>.mxbr`,
 which a build that finds its output up to date marks used), and in each the files beside another that a stopped write left
-(`besideOf`). A trim deletes every file of the root unused for five days, in whatever directory, and every file beside another
+(`besideOf`). A trim deletes every file of the root unused for five days, in whatever directory, a segment with the index beside it
+(the index follows its segment's time, so no fresh index is left beside a deleted segment and no segment that stays loses its
+index; an index with no segment beside it and a merged index go by their own), and every file beside another
 whose process, of the trim's pid space, has ended, however fresh (`endedBesideFiles`), and then each directory left empty, but the directories of the
 table, which a compile makes once as it starts: the table is its list of exceptions, and the only files it keeps are `trim.txt` and
-the projects' records, which a project keeps however long it goes unbuilt. A directory that no current compiler writes (`run`,
+the projects' records, which a project keeps however long it goes unbuilt. A directory that no current compiler writes (`run`, `modules`,
 `library`, another compiler's) empties itself within five days. `maxon cache clear` deletes every file of every kind the table
 names and keeps the directories, and every file the table does not name. No lock lives in the cache: a build's lock is its output's
-(`.staging-<hex>/lock`), so no trim, clear or bound of the records deletes one. Bare `maxon cache` prints one line, the root and the
-files and bytes of every kind over all three directories (`counted`), a link one file and none of the bytes of what it names; a
+(`.staging-<hex>/lock`), so no trim, clear or bound of the records deletes one. Bare `maxon cache` prints a first line, the root and the
+files and bytes of every kind over all the directories (`counted`), a link one file and none of the bytes of what it names, and then a
+line for each compiler's directory (`compilerReports`), `<identity>: <N> files, <B> bytes: <executable path>`: the files and bytes the
+cache wrote in `compilers/<identity>/`, and the executable path of every lineage that names the identity (`Lineage.executable`),
+separated by `, ` in sorted order, or `no lineage` where none does. A lineage whose identity has no directory has a line of 0 files and
+0 bytes. The lines go the most bytes first, then by identity. A
 clear deletes an entry as Go's `os.Remove` does, as a file and then as an empty directory, so a link goes and what it names stays.
 `cache trim` and `cache clear` name each file the system would not delete on standard error and exit 1 (`deleteAll` gives what it
-deleted and each path it kept with the reason), as Go's `clean -cache` does. `maxon cache records` lists a line for each record
+deleted and each path it kept with the reason), as Go's `clean -cache` does. `cache trim` then holds the store to its bound
+(`boundedStore`, under "Eviction" below) and counts the files that deleted in its `<N> files deleted`. `maxon cache records` lists a line for each record
 the indexes of each compiler's directory name that reads whole (`recordLines`), the door by which a test compares two caches
 or changes a record without naming the store's layout. None of the four makes a directory
 (`foundCacheRoot`): a directory that is not there holds nothing.
@@ -2797,13 +2805,22 @@ or changes a record without naming the store's layout. None of the four makes a 
   outside the store, are written again whole instead (`markUsed`). The end of a compile that used the cache, when `trim.txt` is
   a day old, writes `trim.txt` first and then deletes every file of the cache root unused for five days, segments, indexes,
   build records and whatever else lies there, and each directory it empties (`trimWhenDue`, which only a compile whose build
-  cache is the `modules` directory of the root does; the periods are named constants of `cache.maxon`), which takes the
-  records no compile uses any more: a deleted project, options no longer built, a moved or removed module. Every time is the
-  file system's own: a compile reads "now" as the time of a file it writes and deletes, so no clock of the machine is held
+  cache is the `compilers` directory of the root does; the periods are named constants of `cache.maxon`), which takes the
+  records no compile uses any more: a deleted project, options no longer built, a moved or removed module. A segment is
+  deleted whole with its index, by the segment's time (`trimmedFiles`).
+  **The store is bounded** at 10 GiB (`storeLimitBytes`) of segments and indexes, over every compiler's directory (`compilers/<identity>`). The end of every compile that wrote to the store sends the writer a
+  message, after its appends and so
+  before the settle that ends the process, that checks it (`SegmentStore.checkBound`, `boundWhenWritten`, which only a compile
+  whose build cache is the `compilers` directory of the root sends): the writer does nothing where no writer wrote since its last
+  check, and otherwise adds the size of each segment and index, each file read once for its time and size (`StoreScan`). Over
+  the bound, whole segments go with their indexes, the one last written longest ago first, until the rest hold no more than 80%
+  of it (`storeTargetBytes`, 8 GiB; `boundedStore`). The process's own segments never go. A segment the system refuses to delete
+  stays with its index, is not counted as freed and is tried again by the next check, and a merged index is left to the age trim
+  and to the next fold. Every time is the file system's own: a compile reads "now" as the time of a file it writes and deletes, so no clock of the machine is held
   against a file's. Several compilers at once are safe: each appends to segments of its own, every other write renames a whole
   file over the name (`replaceWhole`), every read of a whole file goes through `readCacheFile`, which reads again (the library's `BusyWait`) for up to two
   seconds a file that Windows refuses for a moment (busy or denied: a rename replacing it, as robustio does), and a delete that
-  meets a file another process holds open, or one that is gone, is left. `maxon cache` reports, `cache trim` trims now and
+  meets a file another process holds open, or one that is gone, is left. `maxon cache` reports, `cache trim` trims now, to the bound too, and
   `cache clear` deletes every file the cache wrote (the table above).
 - **The order decides** (`planModules`), in the modules' order: a module is *settled* when every module it names is and the
   cache holds an entry under its key, whose summary it then has. A module that is not settled, and every module it names,

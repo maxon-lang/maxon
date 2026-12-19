@@ -12,16 +12,16 @@ end 'fileAt'
 test 'a file of the cache unused for five days is trimmed, and nothing fresher is'
 	let now = 100 * day
 	var files = CacheFiles.create(0)
-	files.push(fileAt("modules/old.entry", written: now - 5 * day - 1))
-	files.push(fileAt("modules/recent.entry", written: now - 5 * day + 1))
-	files.push(fileAt("modules/old.summary", written: now - 6 * day))
-	files.push(fileAt("modules/old.names", written: now - 7 * day))
-	files.push(fileAt("modules/recent.names", written: now - day))
-	let clock = besideName("modules/clock", pid: endedPid)
+	files.push(fileAt("compilers/old.entry", written: now - 5 * day - 1))
+	files.push(fileAt("compilers/recent.entry", written: now - 5 * day + 1))
+	files.push(fileAt("compilers/old.summary", written: now - 6 * day))
+	files.push(fileAt("compilers/old.names", written: now - 7 * day))
+	files.push(fileAt("compilers/recent.names", written: now - day))
+	let clock = besideName("compilers/clock", pid: endedPid)
 	files.push(fileAt(clock, written: now - 9 * day))
-	files.push(fileAt("modules/notes.md", written: now - 9 * day))
-	files.push(fileAt("modules/future.entry", written: now + day))
-	expectTrimmed(files, now: now, names: ["modules/old.entry", "modules/old.summary", "modules/old.names", clock, "modules/notes.md"])
+	files.push(fileAt("compilers/notes.md", written: now - 9 * day))
+	files.push(fileAt("compilers/future.entry", written: now + day))
+	expectTrimmed(files, now: now, names: ["compilers/old.entry", "compilers/old.summary", "compilers/old.names", clock, "compilers/notes.md"])
 end 'a file of the cache unused for five days is trimmed, and nothing fresher is'
 
 // besideName is the name of the file that the process whose id is pid makes beside the file of the cache at path
@@ -34,12 +34,12 @@ end 'besideName'
 test 'a file an ended process left beside a file of the cache is trimmed however fresh, and one of a running process is kept'
 	let now = 100 * day
 	var files = CacheFiles.create(0)
-	let endedEntry = besideName("modules/a.entry", pid: endedPid)
+	let endedEntry = besideName("compilers/a.entry", pid: endedPid)
 	let endedRecord = besideName("projects/v1/a{recordExtension}", pid: endedPid)
 	let endedClock = besideName("clock", pid: endedPid)
-	files.push(fileAt("modules/a.entry", written: now - hour))
+	files.push(fileAt("compilers/a.entry", written: now - hour))
 	files.push(fileAt(endedEntry, written: now - hour))
-	files.push(fileAt(besideName("modules/a.entry", pid: Process.id()), written: now - hour))
+	files.push(fileAt(besideName("compilers/a.entry", pid: Process.id()), written: now - hour))
 	files.push(fileAt(endedRecord, written: now - hour))
 	files.push(fileAt(besideName("builds/a{buildRecordExtension}", pid: Process.id()), written: now - hour))
 	files.push(fileAt(endedClock, written: now - hour))
@@ -70,7 +70,7 @@ end 'a stale file in a directory no row of the cache names is trimmed, and a fre
 test 'a stale file of a kind a row keeps stays, and a stale build record or temporary file of the records goes'
 	let now = 100 * day
 	var files = CacheFiles.create(0)
-	files.push(fileAt("modules/trim.txt", written: now - 9 * day))
+	files.push(fileAt("compilers/trim.txt", written: now - 9 * day))
 	files.push(fileAt("projects/v1/old{recordExtension}", written: now - 9 * day))
 	let left = besideName("projects/v1/old{recordExtension}", pid: endedPid)
 	files.push(fileAt(left, written: now - 9 * day))
@@ -79,6 +79,18 @@ test 'a stale file of a kind a row keeps stays, and a stale build record or temp
 	files.push(fileAt("builds/old{recordExtension}", written: now - 9 * day))
 	expectTrimmed(files, now: now, names: [left, "builds/old{buildRecordExtension}", "trim.txt", "builds/old{recordExtension}"])
 end 'a stale file of a kind a row keeps stays, and a stale build record or temporary file of the records goes'
+
+test 'a segment unused for five days is trimmed with its index however fresh the index, and an index is kept with a segment that is kept however stale it is'
+	let now = 100 * day
+	let dir = "compilers/00112233445566778899aabbccddeeff"
+	let names = ["a-0.seg", "a-0.idx", "b-0.seg", "b-0.idx", "c-0.idx", "d-0.idx", "x-0000-merged0.idx", "x-0000-merged1.idx"]
+	let ages = [6 * day, hour, hour, 9 * day, 6 * day, hour, 6 * day, hour]
+	var files = CacheFiles.create(0)
+	for (n, name) in names.enumerated() 'names'
+		files.push(fileAt("{dir}/{name}", written: now - table.itemAt(ages, at: n as Count)))
+	end 'names'
+	expectTrimmed(files, now: now, names: ["{dir}/a-0.seg", "{dir}/a-0.idx", "{dir}/c-0.idx", "{dir}/x-0000-merged0.idx"])
+end 'a segment unused for five days is trimmed with its index however fresh the index, and an index is kept with a segment that is kept however stale it is'
 
 test 'a trim leaves the empty directory above a row of the cache, which a compile makes with the row, and deletes an empty one no row lies in'
 	let scratch = try TestScratch.outsideCheckout() otherwise panic("cache test: the test runs under no maxon test")
@@ -93,6 +105,46 @@ test 'a trim leaves the empty directory above a row of the cache, which a compil
 	if project.isDirectoryPath(project.parentDir(stray)) then panic("cache test: the trim left the empty directory {project.parentDir(stray)}")
 	_ = Directory.removeTree(root)
 end 'a trim leaves the empty directory above a row of the cache, which a compile makes with the row, and deletes an empty one no row lies in'
+
+let retiredFolder = "modules"
+
+// plantedAged makes in the directory dir, made, a file named each of names, written ageSeconds before now.
+function plantedAged(dir String, names StringArray, ageSeconds Count, now Count)
+	try project.makeDirectories(dir) otherwise panic("cache test: {dir} cannot be made")
+	for name in names 'names'
+		let written = try now - ageSeconds otherwise panic("cache test: a planted time before the epoch")
+		plantedFile(FilePath.joinedSpelling(dir, name: name), bytes: 1, written: written)
+	end 'names'
+end 'plantedAged'
+
+test 'a trim deletes the stale files of the directory the retired flat layout wrote, and of the directories of compilers in it, and the directories they empty, and keeps the fresh ones'
+	let root = storeDir("trim-retired")
+	let now = plantedBase + 10 * secondsInDay
+	let flat = FilePath.joinedSpelling(root, name: retiredFolder)
+	let emptied = FilePath.joinedSpelling(flat, name: identityOne)
+	let held = FilePath.joinedSpelling(flat, name: identityTwo)
+	let stale = ["a.entry", "a.checked", "a.summary", "a.seg"]
+	plantedAged(flat, names: stale, ageSeconds: 6 * secondsInDay, now: now)
+	plantedAged(emptied, names: stale, ageSeconds: 9 * secondsInDay, now: now)
+	plantedAged(held, names: stale, ageSeconds: 6 * secondsInDay, now: now)
+	plantedAged(held, names: ["b.seg", "b.idx"], ageSeconds: hour, now: now)
+	let first = trimTree(root, tree: cacheTree(root), now: now)
+	if first.deleted != 12 then panic("cache test: the trim deleted {first.deleted} files, not the twelve stale files of the retired layout")
+	if not first.kept.isEmpty() then panic("cache test: the trim kept {first.kept.count()} files")
+	if project.isOnDisk(emptied) then panic("cache test: the trim left {emptied}, whose every file was stale")
+	for name in stale 'stale'
+		if project.isOnDisk(FilePath.joinedSpelling(held, name: name)) then panic("cache test: the trim left the stale file {name} of {held}")
+	end 'stale'
+	for name in ["b.seg", "b.idx"] 'fresh'
+		if not project.isOnDisk(FilePath.joinedSpelling(held, name: name)) then panic("cache test: the trim deleted the fresh file {name} of {held}")
+	end 'fresh'
+	if not project.isDirectoryPath(flat) then panic("cache test: the trim deleted {flat}, which holds a fresh file")
+	let later = now + 10 * secondsInDay
+	let second = trimTree(root, tree: cacheTree(root), now: later)
+	if second.deleted != 2 then panic("cache test: the trim deleted {second.deleted} files, not the two that had gone stale")
+	if project.isOnDisk(flat) then panic("cache test: the trim left {flat}, whose every file had gone stale")
+	_ = Directory.removeTree(try FilePath.from(root) otherwise panic("cache test: {root} is not a path"))
+end 'a trim deletes the stale files of the directory the retired flat layout wrote, and of the directories of compilers in it, and the directories they empty, and keeps the fresh ones'
 
 test 'a trim is due once a day'
 	let now = 100 * day
@@ -1067,7 +1119,7 @@ type InsideCache
 	static function make(name String) returns InsideCache
 		let inside = try TestScratch.insideProject() otherwise panic("the test runs under no maxon test")
 		let root = inside.join(name)
-		let modules = root.join(moduleCacheFolder)
+		let modules = root.join(compilersFolder)
 		table.madeDirectory(modules)
 		return InsideCache{root: root, modules: modules.path.clone()}
 	end 'make'

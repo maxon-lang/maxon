@@ -193,27 +193,43 @@ function pushRecordPlace(mutates byName RecordPlaces, consumes name String, plac
 	byName.insert(name, value: places)
 end 'pushRecordPlace'
 
-// SegmentWritten is a segment that a store's records lie in, and when it was last written: one that is gone has no time.
+// StoredFile is a file of the store as one read of its information gives it: when it was last written and how many bytes it
+// holds. A directory is none.
+type StoredFile
+	var written as Timestamp
+	var bytes as Count
+
+	static function of(path String) returns Option with StoredFile
+		let at = try FilePath.from(path) otherwise return Option.none
+		let info = try File.info(at) otherwise return Option.none
+		if info.isDirectory then return Option.none
+		return Option.some(StoredFile{written: info.modifiedTime.clone(), bytes: info.size as Count})
+	end 'of'
+end 'StoredFile'
+
+// SegmentWritten is a segment that a store's records lie in, when it was last written and how many bytes it holds: one that is
+// gone has no time and no bytes.
 type SegmentWritten
 	var segment as String
 	var written as Option with Timestamp
+	var bytes as Count
 
 	static function of(consumes segment String) returns SegmentWritten
-		let written = segmentTime(segment)
-		return SegmentWritten{segment: segment, written: written}
+		return match consumes StoredFile.of(segment) 'file'
+			some(file) gives SegmentWritten{segment: segment, written: Option.some(file.written.clone()), bytes: file.bytes}
+			none gives SegmentWritten.gone(segment)
+		end 'file'
 	end 'of'
+
+	static function gone(consumes segment String) returns SegmentWritten
+		return SegmentWritten{segment: segment, written: Option.none, bytes: 0}
+	end 'gone'
 end 'SegmentWritten'
 
 typealias SegmentsWritten = Array with SegmentWritten
 
 // SegmentPlaces maps a segment's path to its place among a load's SegmentsWritten.
 typealias SegmentPlaces = table.StringMap with Count
-
-function segmentTime(path String) returns Option with Timestamp
-	let at = try FilePath.from(path) otherwise return Option.none
-	let info = try File.info(at) otherwise return Option.none
-	return Option.some(info.modifiedTime.clone())
-end 'segmentTime'
 
 // writtenOrder orders segment a of segments before segment b where it was written earlier, one that is gone before every other.
 // Two written at one moment go by their paths, so that every load orders them alike.
@@ -231,10 +247,16 @@ function writtenOrder(segments SegmentsWritten, a Count, b Count) returns Orderi
 	return first.segment.compare(second.segment)
 end 'writtenOrder'
 
-// writtenRanks are, for each of segments, its rank in the order they were written (writtenOrder), the oldest 0.
-function writtenRanks(segments SegmentsWritten) returns table.Places
+// writtenSequence is the places of segments in the order they were written (writtenOrder), the oldest first.
+function writtenSequence(segments SegmentsWritten) returns table.Places
 	var order = table.placesUpTo(segments.count())
 	order.sortBy(function(a Count, b Count) gives writtenOrder(segments, a: a, b: b))
+	return order
+end 'writtenSequence'
+
+// writtenRanks are, for each of segments, its rank in the order they were written (writtenOrder), the oldest 0.
+function writtenRanks(segments SegmentsWritten) returns table.Places
+	let order = writtenSequence(segments)
 	var rankOf = table.Places.create(order.count())
 	for rank in 0 upto order.count() 'ranks'
 		try rankOf.set(order.get(rank), value: rank) otherwise panic("driver: a segment of the store outside its load")
@@ -487,14 +509,178 @@ end 'storeHoldAsked'
 
 typealias SegmentWriters = Array with SegmentWriter
 
+// The store is held to storeLimitBytes, 10 GiB, of segments and indexes over every compiler's directory, and a check that finds it
+// over brings it down to storeTargetBytes, 80% of that, so that a store that grows does not pay for a check at each of its writes.
+let storeLimitBytes = 10737418240 as Count
+
+let storeTargetBytes = 8589934592 as Count
+
+type StoreBound
+	let limit as Count
+	let target as Count
+
+	static function make(limit Count, target Count) returns StoreBound
+		if target > limit then panic("driver: the bound of the cache's store, {limit} bytes, is below its target, {target}")
+		return StoreBound{limit: limit, target: target}
+	end 'make'
+
+	static function standard() returns StoreBound
+		return StoreBound.make(storeLimitBytes, target: storeTargetBytes)
+	end 'standard'
+end 'StoreBound'
+
+// StoreUnit is a segment of the store and the index beside it, which a bound deletes together. The segment is named, and has no
+// time, where it is gone: an index that no segment is beside is a unit of its own. own is whether the process that checks the
+// bound wrote it.
+type StoreUnit
+	var segment as SegmentWritten
+	var index as Option with Count
+	var own as bool
+
+	static function make(consumes segment SegmentWritten, consumes index Option with Count, own bool) returns StoreUnit
+		return StoreUnit{segment: segment, index: index, own: own}
+	end 'make'
+
+	function bytes() returns Count
+		let indexed = match index 'index'
+			some(held) gives held
+			none gives 0
+		end 'index'
+		return try segment.bytes + indexed otherwise panic("driver: a segment of the cache's store past memory")
+	end 'bytes'
+end 'StoreUnit'
+
+typealias StoreUnits = Array with StoreUnit
+
+function ownsSegment(owned StringArray, path String) returns bool
+	let name = FilePath.init(path).filename()
+	for prefix in owned 'prefixes'
+		if name.startsWith(prefix) then return true
+	end 'prefixes'
+	return false
+end 'ownsSegment'
+
+// StoreScan is what a bound reads of a store: its units, and the bytes of its merged indexes, which no unit holds and no bound
+// deletes.
+type StoreScan
+	var units as StoreUnits
+	var merged as Count
+
+	// of is the store of the cache root root: every compiler's directory. A file is read once, for its time and its size together.
+	static function of(root String, owned StringArray) returns StoreScan
+		var scan = StoreScan{units: StoreUnits.create(0), merged: 0}
+		for folder in identitiesFolderRow().folders(root) 'folders'
+			scan.read(folder, owned: owned)
+		end 'folders'
+		return scan
+	end 'of'
+
+	function read(mutates self, dir String, owned StringArray)
+		let listed = try Directory.list(FilePath.init(dir)) otherwise return
+		var places = SegmentPlaces.new()
+		for entry in listed 'segments'
+			if not entry.path.endsWith(segmentExtension) then continue 'segments'
+			let segment = SegmentWritten.of(entry.path.clone())
+			if not segment.written.isSome() then continue 'segments'
+			places.insert(entry.path.clone(), value: units.count())
+			units.push(StoreUnit.make(segment, index: Option.none, own: ownsSegment(owned, path: entry.path)))
+		end 'segments'
+		for entry in listed 'indexes'
+			if not entry.path.endsWith(segmentIndexExtension) then continue 'indexes'
+			var bytes as Count
+			match consumes StoredFile.of(entry.path) 'file'
+				some(file) then bytes = file.bytes
+				none then continue 'indexes'
+			end 'file'
+			if isMergedIndex(entry.path) 'merged'
+				merged = try merged + bytes otherwise panic("driver: the indexes of the cache's store past memory")
+				continue 'indexes'
+			end 'merged'
+			let segment = segmentOfIndex(entry.path)
+			var slot as Count
+			if places.find(segment, slot: slot) 'beside'
+				(try units.get(places.valueAt(slot)) otherwise panic("driver: a segment of the cache's store outside its scan")).index = Option.some(bytes)
+				continue 'indexes'
+			end 'beside'
+			units.push(StoreUnit.make(SegmentWritten.gone(segment), index: Option.some(bytes), own: ownsSegment(owned, path: entry.path)))
+		end 'indexes'
+	end 'read'
+
+	function bytes() returns Count
+		var held = merged
+		for unit in units 'units'
+			held = try held + unit.bytes() otherwise panic("driver: the cache's store past memory")
+		end 'units'
+		return held
+	end 'bytes'
+end 'StoreScan'
+
+// StoreRemoval deletes the file at a path as the system does (removalOf); a test gives it one that the system refuses.
+typealias StoreRemoval = function(String) returns EntryRemoval
+
+// removedFile deletes the file at path, which holds bytes, with remove, and is whether it is gone: counted in done where it was
+// deleted, and in freed, to which a file that was gone already adds too, and named in done where the system refused.
+function removedFile(path String, bytes Count, remove StoreRemoval, mutates done Deletion, mutates freed Count) returns bool
+	if not done.took(path, removal: remove(path)) then return false
+	freed = try freed + bytes otherwise panic("driver: the cache's store past memory")
+	return true
+end 'removedFile'
+
+// freedBy deletes unit's segment and then its index, and is the bytes that freed. A segment the system refuses stays, and its
+// index with it, and an index it refuses stays alone: the next check meets the unit again.
+function freedBy(unit StoreUnit, remove StoreRemoval, mutates done Deletion) returns Count
+	var freed = 0 as Count
+	if unit.segment.written.isSome() and not removedFile(unit.segment.segment, bytes: unit.segment.bytes, remove: remove, done: done, freed: freed) then return freed
+	match unit.index 'index'
+		some(held) then _ = removedFile(indexOfSegment(unit.segment.segment), bytes: held, remove: remove, done: done, freed: freed)
+		none then break
+	end 'index'
+	return freed
+end 'freedBy'
+
+// boundedStore holds the store of the cache root root to bound: where its segments and indexes hold more bytes than the limit,
+// whole segments go, with their indexes, the one written longest ago first (writtenOrder), until they hold no more than the target.
+// A segment whose name begins with a prefix of owned is the process's own and never goes; a merged index is left to the age trim
+// and to the next fold. It is what it deleted and what the system refused.
+function boundedStore(root String, bound StoreBound, owned StringArray, remove StoreRemoval) returns Deletion
+	let scan = StoreScan.of(root, owned: owned)
+	var bytes = scan.bytes()
+	var done = Deletion.empty()
+	if bytes <= bound.limit then return done
+	var segments = SegmentsWritten.create(0)
+	for unit in scan.units 'segments'
+		segments.push(unit.segment.clone())
+	end 'segments'
+	for place in writtenSequence(segments) 'oldest'
+		if bytes <= bound.target then return done
+		let unit = table.itemAt(scan.units, at: place)
+		if unit.own then continue 'oldest'
+		let freed = freedBy(unit, remove: remove, done: done)
+		bytes = try bytes - freed otherwise panic("driver: a segment of the cache's store freed more bytes than the store held")
+	end 'oldest'
+	return done
+end 'boundedStore'
+
 // SegmentStore is the process's one writer of the build cache: every append of the process's tasks is a message to it, so that
 // the appends to one segment never interleave, and every exit of the process waits for those it was sent (scratch.Settler).
 export service SegmentStore implements scratch.Settler
 	var writers as SegmentWriters
+	var wrote as bool
 
 	export static function create() returns Self
-		return Self{writers: SegmentWriters.create(0)}
+		return Self{writers: SegmentWriters.create(0), wrote: false}
 	end 'create'
+
+	// checkBound holds the store of the cache root root to the bound of limit and target bytes (boundedStore), once a writer has
+	// written since the last check, and is a message so that it runs after every append sent before it and before the settle that
+	// ends the process. A segment of any writer here is the process's own and stays.
+	export function checkBound(mutates self, consumes root String, limit Count, target Count)
+		if not self.wrote then return
+		self.wrote = false
+		// The process's writers differ in their directories alone: each has the stem of the process's entry (SegmentWriter.own).
+		let stem = (try self.writers.get(0) otherwise panic("driver: the store was written by no writer")).stem.clone()
+		_ = boundedStore(root, bound: StoreBound.make(limit, target: target), owned: ["{stem}{seqSeparator}"], remove: removalOf)
+	end 'checkBound'
 
 	// append takes kind as its word (kindWord), since a message names only what its module exports.
 	export function append(mutates self, consumes dir String, kind Count, consumes key table.Digest, consumes record ByteArray)
@@ -502,6 +688,7 @@ export service SegmentStore implements scratch.Settler
 			some(k) gives k
 			none panic("driver: the store's writer is sent the kind {kind}, which is none")
 		end 'kind'
+		self.wrote = true
 		let at = writerAt(self.writers, dir: dir)
 		var writer = (try self.writers.get(at) otherwise panic("driver: the store's writer {at} is gone")).clone()
 		// A record the file system refused is a miss for a later compile, which puts it again.

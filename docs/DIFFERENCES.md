@@ -63,7 +63,7 @@
   them all, which is the project's root, as a build of paths names it. A `build` of paths takes one path for the same reason:
   a second is refused (`error: unexpected extra argument: <path>`, naming that fix, and exit 1), where maxon compiles every path
   given as one program.
-- **The build cache is minimaxon's own.** A `build` keeps each module's code unit (see "Build cache" in COMPILER.md) in the directory `modules`
+- **The build cache is minimaxon's own.** A `build` keeps each module's code unit (see "Build cache" in COMPILER.md) in the directory `compilers`
   of maxon's cache root, from maxon's list (`MAXON_RUN_CACHE_ROOT`, the home directory's `.maxon/cache`, `LOCALAPPDATA` on
   Windows, then the directory of temporary files), where maxon keeps its run, build and library caches. The root is the first whose
   variable is set, where maxon takes the first it can make: a root that cannot be made is no cache, rather than one further down the

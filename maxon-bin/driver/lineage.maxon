@@ -38,16 +38,18 @@ let holderSeparator = "-"
 // identityDigits is the length of an identity's directory's name, the hexadecimal digits of a table.Digest.
 let identityDigits = 32 as Count
 
-// Lineage is a record of lineagesFolder: the identity its compiler last ran, and the record's file and when it was written, by
-// the file system's seconds and then by the clock's nanoseconds of the process that wrote it.
+// Lineage is a record of lineagesFolder: the identity its compiler last ran, the path of that compiler's executable, and the
+// record's file and when it was written, by the file system's seconds and then by the clock's nanoseconds of the process that
+// wrote it.
 type Lineage
 	let identity as String
+	let executable as String
 	let path as String
 	let written as Count
 	let stamp as Count
 
-	static function make(consumes identity String, consumes path String, written Count, stamp Count) returns Lineage
-		return Lineage{identity: identity, path: path, written: written, stamp: stamp}
+	static function make(consumes identity String, consumes executable String, consumes path String, written Count, stamp Count) returns Lineage
+		return Lineage{identity: identity, executable: executable, path: path, written: written, stamp: stamp}
 	end 'make'
 
 	// isNewerThan is whether this record was written after other, the record's path deciding a tie so the order is one.
@@ -60,23 +62,33 @@ end 'Lineage'
 
 typealias Lineages = Array with Lineage
 
-// takeIdentity is the directory of identity's entries in modules, the build cache's directory, made, with this process's hold on
+// takeIdentity is the directory of identity's entries in compilers, the build cache's directory, made, with this process's hold on
 // it and its lineage's record written (recordLineage), or none where it cannot be made or held, or where a sweep of it stays
 // marked past the wait for it. The hold is made before the marks of sweeps are looked for, and the directory only once none is
 // left (sweepIdentity), so a sweep that removes the directory has done so before the take makes it. The hold comes before the
-// record too, so that a process that sweeps between the two finds it held. A compiler whose executable lies in the directory
-// of temporary files, as the copy a run of `test` or `corpus` makes of its compiler, records no lineage: it goes with that
-// directory, and its identity is its original's.
-function takeIdentity(modules String, identity String, scratches scratch.Registry.handle) returns Option with String
-	let holders = FilePath.joinedSpelling(modules, name: holdersFolder)
+// record too, so that a process that sweeps between the two finds it held. A compiler that goes with the run that copied it
+// (goesWithItsRun) records no lineage: its identity is its original's.
+function takeIdentity(compilers String, identity String, scratches scratch.Registry.handle) returns Option with String
+	let holders = FilePath.joinedSpelling(compilers, name: holdersFolder)
 	if not holdIdentity(holders, identity: identity, scratches: scratches) then return Option.none
 	if not sweepsPassed(holders, identity: identity) then return Option.none
-	let dir = FilePath.joinedSpelling(modules, name: identity)
+	let dir = FilePath.joinedSpelling(compilers, name: identity)
 	try project.makeDirectories(dir) otherwise return Option.none
 	let image = checkout.runningImage().path.clone()
-	if not CacheKeeping.of(image).keepsAll then recordLineage(modules, image: image, identity: identity, now: fileSystemNow(modules), stamp: Clock.nowNanos() as Count)
+	if not goesWithItsRun(image) then recordLineage(compilers, image: image, identity: identity, now: fileSystemNow(compilers), stamp: Clock.nowNanos() as Count)
 	return Option.some(dir)
 end 'takeIdentity'
+
+// goesWithItsRun is whether the compiler at image lies where a run puts what it deletes as it ends: in the directory of temporary
+// files, in a build directory of `maxon test`, or in a run's scratch directory, which is known by its name, since a test may give
+// the compilers it starts another directory of temporary files than the one its run's scratch directory is in.
+function goesWithItsRun(image String) returns bool
+	if CacheKeeping.of(image).keepsAll or inTestBuild(image) then return true
+	for name in FilePath.toSlash(image).split("/") 'names'
+		if name.startsWith(outsideScratchDirPrefix) then return true
+	end 'names'
+	return false
+end 'goesWithItsRun'
 
 // holdIdentity makes this process's entry in holders for identity, where it has none yet, kept by scratches until the process
 // ends, and is whether the process holds identity. It is kept before it is made, so that no end of the process leaves it; an
@@ -129,8 +141,8 @@ end 'hasEntry'
 // recordLineage writes the record of the lineage of the compiler at image, which runs identity, at now on the file system's
 // clock and stamp on its process's: where the record names identity, only a use the refresh allows (markUsed), so that the
 // lineages in use stay the newest; where it names another or none, the record anew, then the sweep (sweepSuperseded).
-function recordLineage(modules String, image String, identity String, now Option with Count, stamp Count)
-	let lineages = FilePath.joinedSpelling(modules, name: lineagesFolder)
+function recordLineage(compilers String, image String, identity String, now Option with Count, stamp Count)
+	let lineages = FilePath.joinedSpelling(compilers, name: lineagesFolder)
 	try project.makeDirectories(lineages) otherwise return
 	let path = lineagePath(lineages, image: image)
 	let text = lineageText(identity, stamp: stamp, image: image)
@@ -143,7 +155,7 @@ function recordLineage(modules String, image String, identity String, now Option
 		return
 	end 'same'
 	replaceFile(path, bytes: text.toByteArray())
-	sweepSuperseded(modules)
+	sweepSuperseded(compilers)
 end 'recordLineage'
 
 // lineagePath is the record of the lineage of the compiler at image in the directory lineages, named by the digest of its path.
@@ -172,7 +184,7 @@ function readLineage(path String) returns Option with Lineage
 		some(t) then written = t
 		none then return Option.none
 	end 'time'
-	return Option.some(Lineage.make(identity.clone(), path: path.clone(), written: written, stamp: stamp as Count))
+	return Option.some(Lineage.make(identity.clone(), executable: lines.get(3).clone(), path: path.clone(), written: written, stamp: stamp as Count))
 end 'readLineage'
 
 // isIdentityName is whether name is the name of an identity's directory: identityDigits lowercase hexadecimal digits.
@@ -185,10 +197,10 @@ function isIdentityName(name String) returns bool
 	return true
 end 'isIdentityName'
 
-// lineagesIn are the records of modules, the newest first.
-function lineagesIn(modules String) returns Lineages
+// lineagesIn are the records of compilers, the newest first.
+function lineagesIn(compilers String) returns Lineages
 	var found = Lineages.create(0)
-	let lineages = FilePath.joinedSpelling(modules, name: lineagesFolder)
+	let lineages = FilePath.joinedSpelling(compilers, name: lineagesFolder)
 	let listed = try Directory.list(FilePath.init(lineages)) otherwise return found
 	for entry in listed 'entries'
 		if not entry.path.endsWith(lineageExtension) then continue 'entries'
@@ -208,12 +220,12 @@ function insertNewestFirst(mutates found Lineages, consumes record Lineage)
 	found.insert(at, value: record)
 end 'insertNewestFirst'
 
-// sweepSuperseded deletes the records past the mostLineages newest, then the directory of every identity of modules that no
+// sweepSuperseded deletes the records past the mostLineages newest, then the directory of every identity of compilers that no
 // record left names and no process holds (sweepIdentity), and every directory a sweep moved aside, which nothing reads. A file
 // another process holds open is asked again for as long as a read of the cache waits (Directory.afterRunWait); what stays then
 // is the next sweep's, which any process's new lineage starts.
-function sweepSuperseded(modules String)
-	let lineages = lineagesIn(modules)
+function sweepSuperseded(compilers String)
+	let lineages = lineagesIn(compilers)
 	var named = ast.StringList.create(0)
 	for i in 0 upto lineages.count() 'lineages'
 		if i < mostLineages 'kept'
@@ -222,7 +234,7 @@ function sweepSuperseded(modules String)
 		end 'kept'
 		_ = removalOf(lineages.get(i).path)
 	end 'lineages'
-	let listed = try Directory.list(FilePath.init(modules)) otherwise return
+	let listed = try Directory.list(FilePath.init(compilers)) otherwise return
 	for entry in listed 'entries'
 		let name = entry.filename()
 		if isSweptName(name) 'swept'
@@ -230,7 +242,7 @@ function sweepSuperseded(modules String)
 			continue 'entries'
 		end 'swept'
 		if not isIdentityName(name) or named.contains(name) then continue 'entries'
-		sweepIdentity(modules, identity: name, paused: unpaused)
+		sweepIdentity(compilers, identity: name, paused: unpaused)
 	end 'entries'
 end 'sweepSuperseded'
 
@@ -241,23 +253,23 @@ typealias SweepPause = function(String)
 function unpaused(dir String)
 end 'unpaused'
 
-// sweepIdentity deletes the directory of identity in modules, which no record names, where no process holds identity. Its mark
+// sweepIdentity deletes the directory of identity in compilers, which no record names, where no process holds identity. Its mark
 // in holdersFolder is made before it looks at the holds and stays until the directory has left its name, and a take makes its
 // hold before it looks for marks (takeIdentity): whichever looks last sees what the other made, so either the sweep finds the
 // hold and keeps the directory, or the take waits for the mark to go and makes the directory anew. A mark this process already
 // has is another of its sweeps of identity, which decides alone. The directory leaves its name whole, by one rename to an
 // entry of this process, and is deleted once the mark is gone, so a take waits no longer than a look and a rename; one the
 // system does not rename, as Windows does not while a file in it is open, stays for the next sweep.
-function sweepIdentity(modules String, identity String, paused SweepPause)
-	let holders = FilePath.joinedSpelling(modules, name: holdersFolder)
+function sweepIdentity(compilers String, identity String, paused SweepPause)
+	let holders = FilePath.joinedSpelling(compilers, name: holdersFolder)
 	try project.makeDirectories(holders) otherwise return
-	let aside = ownEntry(modules, identity: identity, tail: sweptTail)
+	let aside = ownEntry(compilers, identity: identity, tail: sweptTail)
 	let mark = ownEntry(holders, identity: identity, tail: sweepTail)
 	var marking = try FileWriter.openNew(mark.clone()) otherwise return
 	try marking.close() otherwise ignore
 	var moved = false
 	if not hasEntry(holders, identity: identity, ending: heldEnding) 'unheld'
-		let dir = FilePath.joinedSpelling(modules, name: identity)
+		let dir = FilePath.joinedSpelling(compilers, name: identity)
 		paused(dir)
 		moved = true
 		try File.renameNew(FilePath.init(dir), to: aside.clone()) otherwise 'unmoved'

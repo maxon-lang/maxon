@@ -31,10 +31,10 @@ let userFolder = ".maxon"
 
 let userCacheFolder = "cache"
 
-// moduleCacheFolder is the build cache's directory in that root: maxon-bin's caches there are directories named for its
-// commands and its library cache (build, run, project, library), none of them this name, and its entries begin with no
-// entryMagic, so neither compiler takes the other's files for its own.
-let moduleCacheFolder = "modules"
+// compilersFolder is the build cache's directory in that root: maxon-bin's caches there are directories named for its
+// commands and its library cache (build, run, project, library), none of them this name, and no other compiler writes in it, so
+// that the files of another compiler's layout are none of its and a trim ages them out.
+let compilersFolder = "compilers"
 
 // entryMagic and entryFormat begin every entry, so that a file of another kind, of another compiler or of an earlier layout is
 // no entry.
@@ -162,7 +162,7 @@ end 'madeFolder'
 // it starts: its builds, the record of its project's release and a language server's runners each take the directory again, and
 // each would find it unmade.
 function warnOfUnmadeCache()
-	match consumes cacheFolder(moduleCacheFolder, mode: CacheRootMode.make) 'folder'
+	match consumes cacheFolder(compilersFolder, mode: CacheRootMode.make) 'folder'
 		unmade(failure) then printError("warning: the build cache is off: {failure.text()}\n")
 		off or
 		absent or
@@ -1363,19 +1363,19 @@ function withCache(options Options, makesProgram bool) returns Options
 	var cached = options.clone()
 	if not options.usesCache or not makesProgram then return cached
 	cached.usesCache = false
-	let modules = match cacheFolder(moduleCacheFolder, mode: CacheRootMode.make) 'folder'
+	let compilers = match cacheFolder(compilersFolder, mode: CacheRootMode.make) 'folder'
 		at(made) gives made.clone()
 		off or
 		absent or
 		unmade gives ""
 	end 'folder'
-	cached.cacheDir = modules.clone()
+	cached.cacheDir = compilers.clone()
 	if not usesBuildCache(cached) 'unused'
 		cached.cacheDir = ""
 		return cached
 	end 'unused'
 	let compiler = compilerIdentity()
-	match consumes takeIdentity(modules, identity: compiler.hex(), scratches: options.scratches) 'identity'
+	match consumes takeIdentity(compilers, identity: compiler.hex(), scratches: options.scratches) 'identity'
 		some(dir) then takeCache(cached, dir: dir, compiler: compiler)
 		none then cached.cacheDir = ""
 	end 'identity'
@@ -1784,23 +1784,20 @@ end 'FolderSpread'
 // identity (lineage.maxon); the projects' records of the compiler release, which a project keeps however long it goes unbuilt
 // (releases.maxon bounds their count); and the outputs' build records (buildrecord.maxon), which a build that finds its output
 // up to date marks used (freshness), so that a trim deletes the record of an output nobody builds. Every directory may hold a
-// file beside another that a stopped write left. The build cache's own directory holds the trim's stamp, and the entries of a
-// layout that kept every compiler's there, which a clear deletes and a trim lets age out.
-function modulesFolderRow() returns CacheFolderRow
-	var kinds = moduleKinds()
+// file beside another that a stopped write left. The build cache's own directory holds the trim's stamp alone: its segments lie
+// in the directories of the compilers.
+function compilersFolderRow() returns CacheFolderRow
+	var kinds = CacheFileKinds.create(0)
 	kinds.push(CacheFileKind.make(CacheFileName.whole(trimStampName.clone()), trim: FileTrim.keeps))
-	return CacheFolderRow.make(moduleCacheFolder.clone(), kinds: kinds, spread: FolderSpread.own)
-end 'modulesFolderRow'
+	kinds.push(besideKind())
+	return CacheFolderRow.make(compilersFolder.clone(), kinds: kinds, spread: FolderSpread.own)
+end 'compilersFolderRow'
 
 function identitiesFolderRow() returns CacheFolderRow
-	return CacheFolderRow.make(moduleCacheFolder.clone(), kinds: moduleKinds(), spread: FolderSpread.perIdentity)
-end 'identitiesFolderRow'
-
-function moduleKinds() returns CacheFileKinds
 	var kinds = endingKinds([segmentExtension, segmentIndexExtension], trim: FileTrim.deletesStale)
 	kinds.push(besideKind())
-	return kinds
-end 'moduleKinds'
+	return CacheFolderRow.make(compilersFolder.clone(), kinds: kinds, spread: FolderSpread.perIdentity)
+end 'identitiesFolderRow'
 
 function recordsFolderName() returns String
 	return FilePath.joinedSpelling(projectRecordsFolder, name: recordFormatFolder)
@@ -1828,10 +1825,10 @@ end 'endingKinds'
 function cacheFolderRows() returns CacheFolderRows
 	let stale = FileTrim.deletesStale
 	var rows = CacheFolderRows.create(0)
-	rows.push(modulesFolderRow())
+	rows.push(compilersFolderRow())
 	rows.push(identitiesFolderRow())
-	rows.push(besideRow(FilePath.joinedSpelling(moduleCacheFolder, name: lineagesFolder), ending: lineageExtension, trim: stale))
-	rows.push(besideRow(FilePath.joinedSpelling(moduleCacheFolder, name: holdersFolder), ending: heldEnding, trim: stale))
+	rows.push(besideRow(FilePath.joinedSpelling(compilersFolder, name: lineagesFolder), ending: lineageExtension, trim: stale))
+	rows.push(besideRow(FilePath.joinedSpelling(compilersFolder, name: holdersFolder), ending: heldEnding, trim: stale))
 	rows.push(besideRow(recordsFolderName(), ending: recordExtension, trim: FileTrim.keeps))
 	rows.push(besideRow(buildRecordsFolder.clone(), ending: buildRecordExtension, trim: stale))
 	return rows
@@ -1848,22 +1845,36 @@ end 'isCacheFile'
 
 // trimmedFiles are the paths of the files of the cache root root, among files and in their order, that a trim deletes: those last
 // written longer than limit seconds before now that no row of cacheFolderRows keeps, and every file beside another whose process,
-// of this pid space, has ended (endedBesideFiles), however fresh, as no write of the cache sweeps them.
+// of this pid space, has ended (endedBesideFiles), however fresh, as no write of the cache sweeps them. A segment goes whole: its
+// index is judged by the segment's time, so that the segment's deletion leaves no index of a fresh time beside it and a segment
+// that stays keeps its index; only an index with no segment among files, and a merged index, is judged by its own.
 function trimmedFiles(files CacheFiles, root String, now Count, limit Count) returns ast.StringList
 	let rows = cacheFolderRows()
 	var paths = StringArray.create(0)
-	for file in files 'paths'
-		paths.push(file.path.clone())
+	var segments = SegmentPlaces.new()
+	for i in 0 upto files.count() 'paths'
+		paths.push(files.get(i).path.clone())
+		if files.get(i).path.endsWith(segmentExtension) then segments.insert(files.get(i).path.clone(), value: i)
 	end 'paths'
 	let ended = endedBesideFiles(paths)
 	var trimmed = ast.StringList.create(0)
 	for i in 0 upto files.count() 'files'
-		let written = files.get(i).written
+		let written = table.itemAt(files, at: judgedBy(files, at: i, segments: segments)).written
 		let stale = now > written and now - written > limit and not keptOnTrim(files.get(i).path, root: root, rows: rows)
 		if stale or ended.contains(files.get(i).path) then trimmed.push(files.get(i).path.clone())
 	end 'files'
 	return trimmed
 end 'trimmedFiles'
+
+// judgedBy is the place among files of the file whose time decides whether the file at place at is stale: the segment beside it
+// where it is a writer's index and its segment is among segments, by path, and else the file itself.
+function judgedBy(files CacheFiles, at Count, segments SegmentPlaces) returns Count
+	let path = table.itemAt(files, at: at).path.clone()
+	if not path.endsWith(segmentIndexExtension) or isMergedIndex(path) then return at
+	var slot as Count
+	if segments.find(segmentOfIndex(path), slot: slot) then return segments.valueAt(slot)
+	return at
+end 'judgedBy'
 
 function keptOnTrim(path String, root String, rows CacheFolderRows) returns bool
 	for row in rows 'rows'
@@ -1938,21 +1949,27 @@ function trimTree(root String, tree CacheTree, now Count) returns Deletion
 	return done
 end 'trimTree'
 
+// cachePathsIn are the paths of the files of the cache at dir, in the order the directory lists them, whose times are not read.
+function cachePathsIn(dir String) returns ast.StringList
+	var paths = ast.StringList.create(0)
+	let at = try FilePath.from(dir) otherwise return paths
+	let listed = try Directory.list(at) otherwise return paths
+	let rows = cacheFolderRows()
+	for entry in listed 'each'
+		if isCacheFile(entry.path, rows: rows) then paths.push(entry.path.clone())
+	end 'each'
+	return paths
+end 'cachePathsIn'
+
 // cacheFiles are the files of the cache at dir with their times, in the order the directory lists them.
 function cacheFiles(dir String) returns CacheFiles
 	var files = CacheFiles.create(0)
-	let at = try FilePath.from(dir) otherwise return files
-	let listed = try Directory.list(at) otherwise return files
-	let rows = cacheFolderRows()
-	for i in 0 upto listed.count() 'each'
-		let path = listed.get(i).path.clone()
-		if isCacheFile(path, rows: rows) 'cache'
-			match fileTime(path) 'time'
-				some(t) then files.push(CacheFile.make(path, written: t))
-				none then continue 'each'
-			end 'time'
-		end 'cache'
-	end 'each'
+	for path in cachePathsIn(dir) 'paths'
+		match fileTime(path) 'time'
+			some(t) then files.push(CacheFile.make(path.clone(), written: t))
+			none then continue 'paths'
+		end 'time'
+	end 'paths'
 	return files
 end 'cacheFiles'
 
@@ -1976,6 +1993,23 @@ type Deletion
 	static function empty() returns Deletion
 		return Deletion{deleted: 0, kept: KeptFiles.create(0)}
 	end 'empty'
+
+	// took counts what removal, the delete of the file at path, did, and is whether the file is gone: one that was gone already
+	// is neither counted nor kept, and a file the system refused is kept, named with its reason.
+	function took(mutates self, path String, consumes removal EntryRemoval) returns bool
+		let refused = self.kept.count()
+		match consumes removal 'removal'
+			removed then self.deleted = table.successor(self.deleted)
+			gone then break
+			kept(reason) then self.kept.push(KeptFile.make(path.clone(), reason: reason))
+		end 'removal'
+		return self.kept.count() == refused
+	end 'took'
+
+	function absorb(mutates self, consumes other Deletion)
+		self.deleted = try self.deleted + other.deleted otherwise panic("cache: more files deleted than memory")
+		self.kept.append(other.kept)
+	end 'absorb'
 end 'Deletion'
 
 // EntryRemoval is what a delete of one entry did: removed it, found it gone, or was refused, for a reason.
@@ -1993,11 +2027,7 @@ let filledDirectoryReason = "it is a directory that holds entries"
 function deleteAll(paths ast.StringList) returns Deletion
 	var done = Deletion.empty()
 	for path in paths 'each'
-		match consumes removalOf(path) 'removal'
-			removed then done.deleted = table.successor(done.deleted)
-			gone then continue 'each'
-			kept(reason) then done.kept.push(KeptFile.make(path.clone(), reason: reason))
-		end 'removal'
+		_ = done.took(path, removal: removalOf(path))
 	end 'each'
 	return done
 end 'deleteAll'
@@ -2030,7 +2060,7 @@ function trimWhenDue(setup CacheSetup)
 		none then return
 	end 'n'
 	var root as String
-	match consumes rootOfModules(setup.dir) 'root'
+	match consumes rootOfCompilers(setup.dir) 'root'
 		some(found) then root = found
 		none then return
 	end 'root'
@@ -2041,16 +2071,35 @@ function trimWhenDue(setup CacheSetup)
 	_ = trimTree(root, tree: cacheTree(root), now: now)
 end 'trimWhenDue'
 
-// rootOfModules is the cache root whose build cache holds dir as a compiler's directory (takeIdentity), or none where dir is no
+// boundWhenWritten asks the process's writer of the store, at the end of a compile that used the cache, to hold the store to its
+// bound where a writer has written since its last check (SegmentStore.checkBound). The ask is a message, so that it comes after
+// the appends of the compile and before the settle that ends the process. A compile whose cache directory is no root's (a run's
+// own, which that run deletes) bounds nothing.
+function boundWhenWritten(setup CacheSetup)
+	var writer as SegmentStore.handle
+	match setup.store 'store'
+		some(found) then writer = found.clone()
+		none then return
+	end 'store'
+	var root as String
+	match consumes rootOfCompilers(setup.dir) 'root'
+		some(found) then root = found
+		none then return
+	end 'root'
+	let bound = StoreBound.standard()
+	try writer.checkBound(root, limit: bound.limit, target: bound.target) otherwise panic("driver: the writer of the build cache ended before its compile did")
+end 'boundWhenWritten'
+
+// rootOfCompilers is the cache root whose build cache holds dir as a compiler's directory (takeIdentity), or none where dir is no
 // root's.
-function rootOfModules(dir String) returns Option with String
-	return match consumes cacheFolder(moduleCacheFolder, mode: CacheRootMode.find) 'modules'
-		at(modules) gives Option.some(project.parentDir(modules)) if modules == project.parentDir(dir) else Option.none
+function rootOfCompilers(dir String) returns Option with String
+	return match consumes cacheFolder(compilersFolder, mode: CacheRootMode.find) 'compilers'
+		at(compilers) gives Option.some(project.parentDir(compilers)) if compilers == project.parentDir(dir) else Option.none
 		off or
 		absent or
 		unmade gives Option.none
-	end 'modules'
-end 'rootOfModules'
+	end 'compilers'
+end 'rootOfCompilers'
 
 // cacheCommand is `cache`: with no verb it says where the cache is and what it holds over every directory of cacheFolderRows,
 // `cache trim` deletes what a trim would whether one is due or not, `cache clear` deletes every file the cache wrote, and `cache
@@ -2107,18 +2156,101 @@ function fileInTheWay(dir String) returns Option with String
 	panic("cache: the walk up from {dir} ends at a directory, a file or a root")
 end 'fileInTheWay'
 
+// reportCache is bare `cache`: the root with the files and bytes the cache wrote in every directory of it, then a line for the
+// directory of each compiler, the most bytes first (compilerReports).
 function reportCache(root String) returns ExitCode
 	var files = 0 as Count
 	var bytes = 0 as Count
 	for row in cacheFolderRows() 'rows'
-		for file in folderFiles(root, row: row) 'files'
-			files = table.successor(files)
-			bytes = try bytes + ownBytes(file.path) otherwise panic("cache: more bytes than memory")
-		end 'files'
+		let written = folderFiles(root, row: row)
+		files = try files + written.count() otherwise panic("cache: more files than memory")
+		bytes = try bytes + ownBytesOf(written) otherwise panic("cache: more bytes than memory")
 	end 'rows'
 	print("{root}: {counted(files, one: "file", many: "files")}, {counted(bytes, one: "byte", many: "bytes")}\n")
+	for report in compilerReports(root) 'compilers'
+		print("{report.line()}\n")
+	end 'compilers'
 	return 0
 end 'reportCache'
+
+let noLineageWords = "no lineage"
+
+let executableSeparator = ", "
+
+// CompilerReport is a compiler's directory as `cache` reports it: its identity, the files and bytes the cache wrote in it, and the
+// executables of the lineages that name the identity, in sorted order.
+type CompilerReport
+	var identity as String
+	var files as Count
+	var bytes as Count
+	var executables as StringArray
+
+	static function make(consumes identity String, files Count, bytes Count) returns CompilerReport
+		return CompilerReport{identity: identity, files: files, bytes: bytes, executables: StringArray.create(0)}
+	end 'make'
+
+	function line() returns String
+		let named = noLineageWords if executables.isEmpty() else executables.joined(separator: executableSeparator)
+		return "{identity}: {counted(files, one: "file", many: "files")}, {counted(bytes, one: "byte", many: "bytes")}: {named}"
+	end 'line'
+end 'CompilerReport'
+
+typealias CompilerReports = Array with CompilerReport
+
+// compilerReports are the reports of the compilers of the cache root root: each directory of a compiler's entries, and each
+// identity that a lineage names whose directory is not there, with no file. They go the most bytes first, then by identity.
+function compilerReports(root String) returns CompilerReports
+	var reports = CompilerReports.create(0)
+	let row = identitiesFolderRow()
+	for dir in row.folders(root) 'directories'
+		let written = rowFilesIn(dir, row: row)
+		reports.push(CompilerReport.make(FilePath.init(dir).filename(), files: written.count(), bytes: ownBytesOf(written)))
+	end 'directories'
+	for lineage in lineagesIn(FilePath.joinedSpelling(root, name: compilersFolder)) 'lineages'
+		let at = reportOf(reports, identity: lineage.identity)
+		(try reports.get(at) otherwise panic("cache: a report of a compiler outside its list")).executables.push(lineage.executable.clone())
+	end 'lineages'
+	for at in 0 upto reports.count() 'sorted'
+		reports.get(at).executables.sort()
+	end 'sorted'
+	return mostBytesFirst(reports)
+end 'compilerReports'
+
+function mostBytesFirst(reports CompilerReports) returns CompilerReports
+	var order = table.placesUpTo(reports.count())
+	order.sortBy(function(a Count, b Count) gives compilerReportOrder(reports, a: a, b: b))
+	var sorted = CompilerReports.create(0)
+	for place in order 'places'
+		sorted.push(table.itemAt(reports, at: place).clone())
+	end 'places'
+	return sorted
+end 'mostBytesFirst'
+
+// reportOf is the place among reports of the report of identity, which it adds, holding no file, where there is none.
+function reportOf(mutates reports CompilerReports, identity String) returns Count
+	for at in 0 upto reports.count() 'reports'
+		if reports.get(at).identity == identity then return at
+	end 'reports'
+	reports.push(CompilerReport.make(identity.clone(), files: 0, bytes: 0))
+	return reports.count() - 1
+end 'reportOf'
+
+// compilerReportOrder orders the report at place a of reports before the one at b where it holds more bytes, and by identity where
+// they hold as many.
+function compilerReportOrder(reports CompilerReports, a Count, b Count) returns Ordering
+	let first = table.itemAt(reports, at: a)
+	let second = table.itemAt(reports, at: b)
+	if first.bytes != second.bytes then return table.countOrder(second.bytes, b: first.bytes)
+	return first.identity.compare(second.identity)
+end 'compilerReportOrder'
+
+function ownBytesOf(files CacheFiles) returns Count
+	var bytes = 0 as Count
+	for file in files 'files'
+		bytes = try bytes + ownBytes(file.path) otherwise panic("cache: more bytes than memory")
+	end 'files'
+	return bytes
+end 'ownBytesOf'
 
 // ownBytes is the size of the file at path, and none for a link, which the report counts as one entry and never as what it names.
 function ownBytes(path String) returns Count
@@ -2133,12 +2265,18 @@ end 'ownBytes'
 function folderFiles(root String, row CacheFolderRow) returns CacheFiles
 	var files = CacheFiles.create(0)
 	for folder in row.folders(root) 'folders'
-		for file in cacheFiles(folder) 'files'
-			if row.wrote(file.path) then files.push(CacheFile.make(file.path.clone(), written: file.written))
-		end 'files'
+		files.append(rowFilesIn(folder, row: row))
 	end 'folders'
 	return files
 end 'folderFiles'
+
+function rowFilesIn(folder String, row CacheFolderRow) returns CacheFiles
+	var files = CacheFiles.create(0)
+	for file in cacheFiles(folder) 'files'
+		if row.wrote(file.path) then files.push(CacheFile.make(file.path.clone(), written: file.written))
+	end 'files'
+	return files
+end 'rowFilesIn'
 
 function trimCache(root String) returns ExitCode
 	let tree = cacheTree(root)
@@ -2149,8 +2287,16 @@ function trimCache(root String) returns ExitCode
 		some(t) then now = t
 		none then return failCacheCommand("cache: the file system's time cannot be read in {root}")
 	end 'n'
-	return reportDeletion(trimTree(root, tree: tree, now: now))
+	return reportDeletion(trimToBound(root, tree: tree, now: now, bound: StoreBound.standard()))
 end 'trimCache'
+
+// trimToBound is what `cache trim` does of the cache root root, whose tree is tree: the trim of the files unused for
+// trimLimitSeconds (trimTree) and then the bound of the store, none of whose segments is the process's own.
+function trimToBound(root String, tree CacheTree, now Count, bound StoreBound) returns Deletion
+	var done = trimTree(root, tree: tree, now: now)
+	done.absorb(boundedStore(root, bound: bound, owned: StringArray.create(0), remove: removalOf))
+	return done
+end 'trimToBound'
 
 function clearCache(root String) returns ExitCode
 	var paths = ast.StringList.create(0)

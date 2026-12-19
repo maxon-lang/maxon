@@ -486,7 +486,7 @@ end 'a put of a record that a fresh segment holds with the same bytes adds nothi
 // identityStoreDir is the directory of an identity's entries in the build cache of the cache root root, made, as takeIdentity
 // makes it.
 function identityStoreDir(root String) returns String
-	let dir = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: moduleCacheFolder), name: "00112233445566778899aabbccddeeff")
+	let dir = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: compilersFolder), name: "00112233445566778899aabbccddeeff")
 	try project.makeDirectories(dir) otherwise panic("segstore test: {dir} cannot be made")
 	return dir
 end 'identityStoreDir'
@@ -524,3 +524,258 @@ test 'a writer whose directory a trim removed with its stale segment makes it ag
 	expectLoadedMissAndHit(dir, missed: "before the trim", missedWhat: "a record whose segment the trim removed", kept: "after the trim", keptWhat: "a record put after a trim removed its directory")
 	_ = Directory.removeTree(try FilePath.from(root) otherwise panic("segstore test: {root} is not a path"))
 end 'a writer whose directory a trim removed with its stale segment makes it again, and its next record hits'
+
+// The bound's tests plant files that hold no records, since the bound reads a file's name, its time and its size alone.
+let identityOne = "00112233445566778899aabbccddeeff"
+
+let identityTwo = "ffeeddccbbaa99887766554433221100"
+
+// plantedBase is the second that the planted files' times are counted from.
+let plantedBase = 1_600_000_000 as Count
+
+let plantedSegmentBytes = 100 as Count
+
+let plantedIndexBytes = 10 as Count
+
+// plantedUnitBytes is the bytes of a planted segment and its index.
+let plantedUnitBytes = 110 as Count
+
+let secondsInDay = 86400 as Count
+
+function storeFolderOf(root String) returns String
+	let dir = FilePath.joinedSpelling(root, name: compilersFolder)
+	try project.makeDirectories(dir) otherwise panic("segstore test: {dir} cannot be made")
+	return dir
+end 'storeFolderOf'
+
+// compilerDirOf is the directory of identity in the build cache of the cache root root, made.
+function compilerDirOf(root String, identity String) returns String
+	let dir = FilePath.joinedSpelling(storeFolderOf(root), name: identity)
+	try project.makeDirectories(dir) otherwise panic("segstore test: {dir} cannot be made")
+	return dir
+end 'compilerDirOf'
+
+function setWritten(path String, seconds Count)
+	let at = try FilePath.from(path) otherwise panic("segstore test: {path} is not a path")
+	let time = Timestamp.fromUnixSeconds(try seconds as UnixSeconds otherwise panic("segstore test: {seconds} is no time"))
+	try File.setTimes(at, accessedTime: time.clone(), modifiedTime: time) otherwise panic("segstore test: the times of {path} cannot be set")
+end 'setWritten'
+
+function plantedFile(path String, bytes Count, written Count)
+	let at = try FilePath.from(path) otherwise panic("segstore test: {path} is not a path")
+	try File.writeBinary(at, content: ByteArray.create(bytes)) otherwise panic("segstore test: {path} cannot be written")
+	setWritten(path, seconds: written)
+end 'plantedFile'
+
+function noStems() returns StringArray
+	return StringArray.create(0)
+end 'noStems'
+
+function expectDeletedCount(done Deletion, count Count, what String)
+	if done.deleted != count then panic("segstore test: {what}: {done.deleted} files were deleted, not {count}")
+end 'expectDeletedCount'
+
+typealias PlantedPlaces = Array with Count
+
+let inFolder = 0 as Count
+
+let inOne = 1 as Count
+
+let inTwo = 2 as Count
+
+// PlantedStore is a cache root with the directories of two compilers and folder, the directory above them, in which no compiler
+// writes a segment.
+type PlantedStore
+	let root as String
+	let folder as String
+	let one as String
+	let two as String
+
+	static function make(name String) returns PlantedStore
+		let root = storeDir(name)
+		let folder = storeFolderOf(root)
+		let one = compilerDirOf(root, identity: identityOne)
+		let two = compilerDirOf(root, identity: identityTwo)
+		return PlantedStore{root: root, folder: folder, one: one, two: two}
+	end 'make'
+
+	function directoryAt(place Count) returns String
+		if place == inFolder then return folder.clone()
+		if place == inOne then return one.clone()
+		if place == inTwo then return two.clone()
+		panic("segstore test: {place} is no directory of the store")
+	end 'directoryAt'
+
+	// planted makes the segment of each of stems, and the index beside it, in the directory of places at its place, the first
+	// written at the second first and each after it step seconds later than the one before.
+	function planted(places PlantedPlaces, stems StringArray, first Count = plantedBase, step Count = 1)
+		for (n, stem) in stems.enumerated() 'stems'
+			let dir = self.directoryAt(table.itemAt(places, at: n as Count))
+			let written = try first + (n as Count) * step otherwise panic("segstore test: a planted time past memory")
+			plantedFile(FilePath.joinedSpelling(dir, name: "{stem}{segmentExtension}"), bytes: plantedSegmentBytes, written: written)
+			plantedFile(FilePath.joinedSpelling(dir, name: "{stem}{segmentIndexExtension}"), bytes: plantedIndexBytes, written: written)
+		end 'stems'
+	end 'planted'
+
+	// plantedIn is planted with every stem in the directory at place.
+	function plantedIn(place Count, stems StringArray, first Count = plantedBase, step Count = 1)
+		var places = PlantedPlaces.create(0)
+		for _ in stems 'stems'
+			places.push(place)
+		end 'stems'
+		self.planted(places, stems: stems, first: first, step: step)
+	end 'plantedIn'
+
+	// bounded holds the store to a bound of limit and target bytes, the segments whose names begin with a prefix of owned the
+	// process's own, deletes with remove, and holds it to have deleted deleting files.
+	function bounded(limit Count, target Count, owned StringArray, remove StoreRemoval, deleting Count, what String) returns Deletion
+		let done = boundedStore(root, bound: StoreBound.make(limit, target: target), owned: owned, remove: remove)
+		expectDeletedCount(done, count: deleting, what: what)
+		return done
+	end 'bounded'
+
+	// expectStems holds the segment of each of gone and the index beside it to be nowhere in the store, and those of each of kept to
+	// be in one directory of it.
+	function expectStems(gone StringArray, kept StringArray, what String)
+		for stem in gone 'gone'
+			if self.filesOf(stem) != 0 then panic("segstore test: {what}: the segment {stem} or its index is there")
+		end 'gone'
+		for stem in kept 'kept'
+			if self.filesOf(stem) != 2 then panic("segstore test: {what}: the segment {stem} or its index is gone")
+		end 'kept'
+	end 'expectStems'
+
+	// filesOf is how many of the segment of stem and its index are in a directory of the store.
+	function filesOf(stem String) returns Count
+		var found = 0 as Count
+		for dir in [folder.clone(), one.clone(), two.clone()] 'dirs'
+			for suffix in [segmentExtension, segmentIndexExtension] 'files'
+				if fileTime(FilePath.joinedSpelling(dir, name: "{stem}{suffix}")).isSome() then found = table.successor(found)
+			end 'files'
+		end 'dirs'
+		return found
+	end 'filesOf'
+
+	function discard(destructs self)
+		_ = Directory.removeTree(try FilePath.from(root) otherwise panic("segstore test: {root} is not a path"))
+	end 'discard'
+end 'PlantedStore'
+
+test 'a store over its bound loses whole segments, oldest last write first, each with its index, in every compiler directory, until it is at its target, and leaves a segment that lies beside their directories'
+	let store = PlantedStore.make("bound-oldest")
+	store.planted([inFolder, inOne, inTwo, inOne, inTwo, inOne], stems: ["m-0", "a-0", "b-0", "a-1", "b-1", "a-2"])
+	let target = 3 * plantedUnitBytes + plantedUnitBytes / 2
+	_ = store.bounded(5 * plantedUnitBytes - 1, target: target, owned: noStems(), remove: removalOf, deleting: 4, what: "the two oldest segments and their indexes")
+	store.expectStems(["a-0", "b-0"], kept: ["m-0", "a-1", "b-1", "a-2"], what: "a store over its bound")
+	store.discard()
+end 'a store over its bound loses whole segments, oldest last write first, each with its index, in every compiler directory, until it is at its target, and leaves a segment that lies beside their directories'
+
+test 'a store at its bound loses nothing, and one a byte over it is brought down to its target and no further'
+	let store = PlantedStore.make("bound-edge")
+	store.plantedIn(inOne, stems: ["a-0", "a-1", "a-2"])
+	let total = 3 * plantedUnitBytes
+	let target = 2 * plantedUnitBytes
+	_ = store.bounded(total, target: target, owned: noStems(), remove: removalOf, deleting: 0, what: "a store at its bound")
+	store.expectStems(noStems(), kept: ["a-0", "a-1", "a-2"], what: "a store at its bound")
+	_ = store.bounded(total - 1, target: target, owned: noStems(), remove: removalOf, deleting: 2, what: "a store a byte over its bound")
+	store.expectStems(["a-0"], kept: ["a-1", "a-2"], what: "a store a byte over its bound")
+	store.discard()
+end 'a store at its bound loses nothing, and one a byte over it is brought down to its target and no further'
+
+test 'a segment of the process stays however old it is, with its index, and every other one goes'
+	let store = PlantedStore.make("bound-own")
+	store.plantedIn(inOne, stems: ["mine-0", "mine-1", "other-0", "other-1"])
+	_ = store.bounded(1, target: 0, owned: ["mine-"], remove: removalOf, deleting: 4, what: "the segments of other processes")
+	store.expectStems(["other-0", "other-1"], kept: ["mine-0", "mine-1"], what: "a store over its bound that holds segments of the process")
+	store.discard()
+end 'a segment of the process stays however old it is, with its index, and every other one goes'
+
+let refusedStem = "stuck"
+
+// refusingStuck removes as the system does, but for the file of a segment named refusedStem, which the system refuses.
+function refusingStuck(path String) returns EntryRemoval
+	if path.contains(refusedStem) then return EntryRemoval.kept("the test holds it")
+	return removalOf(path)
+end 'refusingStuck'
+
+test 'a segment the system refuses to delete is kept with its index and not counted as freed, and the next check tries it again'
+	let store = PlantedStore.make("bound-refused")
+	store.plantedIn(inOne, stems: [refusedStem, "b-0", "b-1", "c-0"])
+	let first = store.bounded(4 * plantedUnitBytes - 1, target: 3 * plantedUnitBytes - 1, owned: noStems(), remove: refusingStuck, deleting: 4, what: "the two segments after the one the system refuses, which freed nothing")
+	if first.kept.count() != 1 then panic("segstore test: {first.kept.count()} files were reported kept, not the refused segment alone")
+	store.expectStems(["b-0", "b-1"], kept: [refusedStem, "c-0"], what: "a check that met a segment the system refuses")
+	_ = store.bounded(2 * plantedUnitBytes - 1, target: plantedUnitBytes, owned: noStems(), remove: removalOf, deleting: 2, what: "the segment the next check deleted")
+	store.expectStems([refusedStem], kept: ["c-0"], what: "the next check, which the system no longer refuses")
+	store.discard()
+end 'a segment the system refuses to delete is kept with its index and not counted as freed, and the next check tries it again'
+
+// bytesBelow is the bytes of the segments and indexes in dir.
+function bytesBelow(dir String) returns Count
+	var bytes = 0 as Count
+	for entry in (try Directory.list(FilePath.init(dir)) otherwise panic("segstore test: {dir} cannot be listed")) 'files'
+		let info = try File.info(entry.clone()) otherwise panic("segstore test: {entry.path} has no size")
+		bytes = try bytes + info.size as Count otherwise panic("segstore test: the files of {dir} past memory")
+	end 'files'
+	return bytes
+end 'bytesBelow'
+
+test 'the records of the segments a bound left still read, and those of the segment it deleted are misses'
+	let store = PlantedStore.make("bound-reads")
+	let dir = store.one.clone()
+	let stem = SegmentWriter.own(dir.clone()).stem.clone()
+	let texts = ["first", "second", "third", "fourth"]
+	for n in 0 upto texts.count() 'segments'
+		var writer = SegmentWriter.named(dir.clone(), stem: stem.clone(), seq: n)
+		let at = putText(writer, text: texts.get(n))
+		setWritten(at.segment, seconds: plantedBase + n)
+		setWritten(indexOfSegment(at.segment), seconds: plantedBase + n)
+	end 'segments'
+	let total = bytesBelow(dir)
+	_ = store.bounded(total - 1, target: total - 1, owned: noStems(), remove: removalOf, deleting: 2, what: "the oldest segment and its index")
+	let index = StoreIndex.load(dir)
+	expectMiss(index, text: "first", what: "the record of the segment the bound deleted")
+	for text in ["second", "third", "fourth"] 'kept'
+		expectHit(index, text: text, what: "a record of a segment the bound left")
+	end 'kept'
+	store.discard()
+end 'the records of the segments a bound left still read, and those of the segment it deleted are misses'
+
+// boundCheckedBy sends the check of the bound to the store's service and waits until it has made every check and append sent before.
+function boundCheckedBy(store Option with SegmentStore.handle, root String, limit Count, target Count)
+	match store 'store'
+		some(writer) then try writer.checkBound(root.clone(), limit: limit, target: target) otherwise panic("segstore test: the store's service ended before the test")
+		none then panic("segstore test: the test has no store")
+	end 'store'
+	settledStore(store)
+end 'boundCheckedBy'
+
+test 'a store service that wrote since its last check holds the store to its bound before it settles, keeping its own segments, and one that wrote nothing touches nothing'
+	let planted = PlantedStore.make("bound-service")
+	let dir = planted.one.clone()
+	planted.plantedIn(inOne, stems: ["old-0", "old-1"])
+	var process = TestProcess.start()
+	let store = process.writer()
+	boundCheckedBy(store, root: planted.root, limit: 1, target: 0)
+	planted.expectStems(noStems(), kept: ["old-0", "old-1"], what: "a check by a service that wrote nothing")
+	let key = keyOf("service")
+	storeAppend(store, dir: dir, kind: SealedKind.entry, key: key, record: sealedRecord(SealedKind.entry, key: key, unchecked: project.CountList.create(0), contents: contentsOf("service")))
+	boundCheckedBy(store, root: planted.root, limit: 1, target: 0)
+	planted.expectStems(["old-0", "old-1"], kept: noStems(), what: "a check by a service that wrote")
+	expectHit(StoreIndex.load(dir), text: "service", what: "the record the service wrote, in its own segment, which its check kept")
+	planted.plantedIn(inOne, stems: ["old-2"])
+	boundCheckedBy(store, root: planted.root, limit: 1, target: 0)
+	planted.expectStems(noStems(), kept: ["old-2"], what: "a check by a service that wrote nothing since its last check")
+	process.ended()
+	planted.discard()
+end 'a store service that wrote since its last check holds the store to its bound before it settles, keeping its own segments, and one that wrote nothing touches nothing'
+
+test 'a trim of the cache deletes the segments unused for five days with their indexes, and then the oldest over the bound, and counts every file it deleted'
+	let store = PlantedStore.make("bound-trim")
+	let now = plantedBase + 10 * secondsInDay
+	store.plantedIn(inOne, stems: ["stale-0"])
+	store.plantedIn(inOne, stems: ["a-0", "a-1", "a-2"], first: now - 3 * secondsInDay, step: secondsInDay)
+	let done = trimToBound(store.root, tree: cacheTree(store.root), now: now, bound: StoreBound.make(3 * plantedUnitBytes - 1, target: 2 * plantedUnitBytes))
+	expectDeletedCount(done, count: 4, what: "the stale segment, and the oldest of the rest, with their indexes")
+	store.expectStems(["stale-0", "a-0"], kept: ["a-1", "a-2"], what: "a trim of the cache")
+	store.discard()
+end 'a trim of the cache deletes the segments unused for five days with their indexes, and then the oldest over the bound, and counts every file it deleted'

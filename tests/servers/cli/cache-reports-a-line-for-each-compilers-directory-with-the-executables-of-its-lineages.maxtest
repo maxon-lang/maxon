@@ -1,0 +1,48 @@
+let CompilerLinesCaseDirName = "cli-cache-reports-a-line-for-each-compilers-directory"
+
+let CompilerOne = "11111111111111111111111111111111"
+
+let CompilerTwo = "22222222222222222222222222222222"
+
+let CompilerThree = "33333333333333333333333333333333"
+
+// CompilerGone is named by a lineage and has no directory.
+let CompilerGone = "44444444444444444444444444444444"
+
+// compilerLinesTree is a cache root whose build cache holds the directories of three compilers and the lineages of four: the first
+// compiler is named by two, the second by one, the third by none, and the fourth, which has no directory, by one. The first and the
+// third hold as many bytes as each other, and the second holds the most.
+function compilerLinesTree() returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	files.push(cacheFile("compilers/{CompilerOne}/c.seg", content: "aaaaaaaaaa"))
+	files.push(cacheFile("compilers/{CompilerOne}/c.idx", content: "bb"))
+	files.push(cacheFile("compilers/{CompilerTwo}/d.seg", content: "dddddddddddddddddddd"))
+	files.push(cacheFile("compilers/{CompilerThree}/e.seg", content: "eeeeeeeeeeee"))
+	files.push(lineageFile("one", identity: CompilerOne, executable: "/zeta/maxon"))
+	files.push(lineageFile("two", identity: CompilerOne, executable: "/alpha/maxon"))
+	files.push(lineageFile("solo", identity: CompilerTwo, executable: "/solo/maxon"))
+	files.push(lineageFile("gone", identity: CompilerGone, executable: "/gone/maxon"))
+	return files
+end 'compilerLinesTree'
+
+function treeBytes(files harness.TreeFileArray) returns Count
+	var bytes = 0 as Count
+	for file in files 'files'
+		bytes = try bytes + file.content.byteLength() otherwise panic("the tree holds more bytes than memory")
+	end 'files'
+	return bytes
+end 'treeBytes'
+
+test 'a bare cache says, after its first line, a line for the directory of each compiler and for each lineage whose compiler has none: its files, its bytes and the executables of the lineages that name it, most bytes first'
+	let files = compilerLinesTree()
+	let staged = stagedCacheCase(CompilerLinesCaseDirName, files: files)
+	var lines = reportLine(staged.cacheRoot, files: files.count(), bytes: treeBytes(files))
+	lines = "{lines}{compilerLine(CompilerTwo, files: 1, bytes: 20, executables: ["/solo/maxon"])}"
+	lines = "{lines}{compilerLine(CompilerOne, files: 2, bytes: 12, executables: ["/alpha/maxon", "/zeta/maxon"])}"
+	lines = "{lines}{compilerLine(CompilerThree, files: 1, bytes: 12, executables: StringArray.create(0))}"
+	lines = "{lines}{compilerLine(CompilerGone, files: 0, bytes: 0, executables: ["/gone/maxon"])}"
+	let what = "`maxon {CacheCommandName}` over the directories of three compilers and the lineages of four"
+	try staged.expectRun(staged.run([CacheCommandName]), exitCode: 0, stdout: lines, stderr: "", what: what)
+	harness.expectTree(staged.cacheRoot, tree: files, what: what)
+	staged.discard()
+end 'a bare cache says, after its first line, a line for the directory of each compiler and for each lineage whose compiler has none: its files, its bytes and the executables of the lineages that name it, most bytes first'
