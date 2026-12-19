@@ -4,7 +4,8 @@
 // comes no sooner than the deadline. The holder is silent, or writes without pause once the child has written, which the child says
 // by creating a gate file before it exits, so that the child's bytes come first in a stream and a chatty holder's later bytes are not
 // asserted on. The run's child starts the holder in the run's tree, holding the run's pipes it is to hold and none of the others, and
-// then is this program as the child (starterExecutable); the holder and the child are this program run again. A run whose child
+// then is this program as the child (starterExecutable); the holder and the child are this program run again. The child of a held
+// run exits once the holder has said who it is. A run whose child
 // leaves no holder is no error, and ends at the child's exit. Once the run has returned, the holder is released through a file and
 // has ended within a bound.
 // native-only: foreignProgram on macos
@@ -18,6 +19,8 @@
 //> chatty both held: held both at the deadline true, exited 7, stdout begins with the child's bytes true, stderr begins with the child's bytes true, holder released true
 
 let ChildRole = "child"
+
+let HeldChildRole = "held-child"
 
 let HolderRole = "holder"
 
@@ -111,6 +114,25 @@ function child(marker String) returns ExitCode
 	return ChildExitCode
 end 'child'
 
+// awaitHolder waits until the holder has said its identity whole. The child of a held run exits only then: the end of the run ends
+// its tree, the holder with it, and a holder ended before it said who it is leaves nobody to release.
+function awaitHolder(marker String)
+	let begun = Clock.nowMs()
+	while Clock.elapsedMs(begun) < HolderStartMs 'starting'
+		let text = try File.readText(idFile(marker)) otherwise ""
+		if text.endsWith(IdEnd) then return
+		sleep(PollMs)
+	end 'starting'
+	panic("the holder did not say its identity within {HolderStartMs} ms")
+end 'awaitHolder'
+
+// heldChild is the child of a run that has a holder.
+function heldChild(marker String) returns ExitCode
+	let code = child(marker)
+	awaitHolder(marker)
+	return code
+end 'heldChild'
+
 // starterExecutable is the child of a run that has a holder, which starts the holder in the run's tree and then this program as the
 // child. On macOS it is the system's shell, whose background job is of the group the run holds, which a detach would leave. Elsewhere
 // it is this program as the starter, which starts the holder through the library with exactly the streams it is to hold: a shell of
@@ -130,7 +152,7 @@ function starterArguments(me FilePath, holderRole String, holding Holding, marke
 			stderrOnly gives ">/dev/null </dev/null"
 			both gives "</dev/null"
 		end 'holding'
-		return ["-c".clone(), "\"$0\" {holderRole} \"$1\" {redirects} & exec \"$0\" {ChildRole} \"$1\"", me.path.clone(), marker.clone()]
+		return ["-c".clone(), "\"$0\" {holderRole} \"$1\" {redirects} & exec \"$0\" {HeldChildRole} \"$1\"", me.path.clone(), marker.clone()]
 	#else
 		return [StarterRole.clone(), marker.clone(), holderRole.clone(), holdingWord(holding)]
 	#endif
@@ -173,7 +195,7 @@ function starter(me FilePath, marker String, holderRole String, holding Holding)
 		panic("the holder did not start: {e.displayReason()}")
 	end 'unstarted'
 	started.close()
-	return child(marker)
+	return heldChild(marker)
 end 'starter'
 
 function removeStaged(marker String)
@@ -261,17 +283,10 @@ function endsWithinGrace(identity ProcessIdentity) returns bool
 	return gone
 end 'endsWithinGrace'
 
-// released says whether the holder, once it has said who it is, ends within a bound after it is told to.
+// released says whether the holder, which said who it is before the child exited, ends within a bound after it is told to.
 function released(marker String) returns bool
-	let begun = Clock.nowMs()
-	var text = ""
-	while Clock.elapsedMs(begun) < HolderStartMs 'starting'
-		text = try File.readText(idFile(marker)) otherwise ""
-		if text.endsWith(IdEnd) then break
-		sleep(PollMs)
-	end 'starting'
+	let text = try File.readText(idFile(marker)) otherwise panic("the holder said no identity before the run ended")
 	try File.writeText(releaseFile(marker), content: "") otherwise panic("the release cannot be written")
-	if not text.endsWith(IdEnd) then return false
 	return endsWithinGrace(try ProcessIdentity.fromString(text.trim()) otherwise panic("the holder named no process identity: {text}"))
 end 'released'
 
@@ -310,6 +325,7 @@ function main() returns ExitCode
 	let mode = (try CommandLine.args().get(1) otherwise "").clone()
 	let marker = (try CommandLine.args().get(2) otherwise "").clone()
 	if mode == ChildRole then return child(marker)
+	if mode == HeldChildRole then return heldChild(marker)
 	if mode == StarterRole then return starter(me, marker: marker, holderRole: (try CommandLine.args().get(3) otherwise "").clone(), holding: holdingOf(try CommandLine.args().get(4) otherwise ""))
 	if mode == HolderRole then return holder(marker, chatty: false)
 	if mode == ChattyHolderRole then return holder(marker, chatty: true)
