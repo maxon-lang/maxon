@@ -1045,6 +1045,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-18 | b646d53b | The interpreter's machine answers the misses of the paths its system's lookups try (#753 T5, main red at ec1ea1e6) | 287015 | 2992 | 2938 | 2966 | 12751660 | 1173.3 | — | joyces-macbook-pro.local arm64-macos |  | 1565 | 85899 | 1.5 | 0.8 | 2.4 |
 | 2026-12-18 | eb054323 | A violation report names its process, and the Windows unopenable-member case holds its premise on an elevated host (#768) | 287017 | 3119 | 3008 | 2991 | 12751660 | 1177.4 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1560 | 85899 | 1.8 | 1.3 | 1.8 |
 | 2026-12-18 | 8cc5a6e5 | lint costs a check on every core plus its audits, for each target (#746 C) | 287399 | 4252 | 4311 | 4316 | 13030628 | 1173.8 | 1225.6 | desky x64-windows |  | 2414 | 85956 | 2.0 | 4.3 | 1.5 | 11400 | 2.4 |
+| 2026-12-19 | 51708e98 | Every interpreter halt carries one reason from the runtime entries table, and every native-only marker names one that the runner checks (#753 T3) | 288070 | 2956 | 2972 | 2938 | 12786092 | 1175.4 | — | joyces-macbook-pro.local arm64-macos |  | 1557 | 85914 | 3.0 | 2.4 | 1.0 | 7542 | 1.6 |
 
 ## Growth with the size of a program
 
@@ -1248,6 +1249,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-18 | b646d53b | joyces-macbook-pro.local arm64-macos | 6 | 65581084 | 10424.3 | 5403 | 1137.3 | 1.999 | 2.19 | 1.90 | — | 168614425 | 2.015 |
 | 2026-12-18 | eb054323 | joyces-macbook-pro.local arm64-macos | 6 | 65581084 | 10424.3 | 14381 | 1132.2 | 1.999 | 2.31 | 1.98 | — | 168614425 | 2.015 |
 | 2026-12-18 | 8cc5a6e5 | desky x64-windows | 6 | 65927257 | 10416.5 | 8546 | 1126.6 | 1.999 | 2.01 | 1.82 | — | 47983404 | 2.000 |
+| 2026-12-19 | 51708e98 | joyces-macbook-pro.local arm64-macos | 6 | 65582891 | 10424.4 | 5367 | 1132.1 | 1.999 | 2.17 | 1.89 | — | 47981573 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
