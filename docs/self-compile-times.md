@@ -1043,7 +1043,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-18 | ec1ea1e6 | The interpreter runs a program's children as runs of its own on the machine it models (#753 T5) | 285362 | 3281 | 3604 | 3252 | 12662188 | 1176.2 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1626 | 85865 | 4.1 | 5.0 | 1.8 |
 | 2026-12-18 | 478ae042 | The fuzzer generates ownership shapes, judged by the interpreter and cross-checked by native --sanitize | 286972 | 4561 | 4436 | 4307 | 13007396 | 1172.0 | 1223.9 | desky x64-windows |  | 2389 | 85956 | 4.7 | 12.7 | 2.6 |
 | 2026-12-18 | b646d53b | The interpreter's machine answers the misses of the paths its system's lookups try (#753 T5, main red at ec1ea1e6) | 287015 | 2992 | 2938 | 2966 | 12751660 | 1173.3 | — | joyces-macbook-pro.local arm64-macos |  | 1565 | 85899 | 1.5 | 0.8 | 2.4 |
-| 2026-12-18 | eb054323 | A violation report names its process, and the Windows unopenable-member case holds its premise on an elevated host (#768) | 287017 | 11550 | 11286 | 11559 | 12751660 | 1181.2 | — | joyces-macbook-pro.local arm64-macos | C2 +290.0%, Cached +164.0% | 4250 | 85899 | 3.8 | 4.0 | 1.4 |
+| 2026-12-18 | eb054323 | A violation report names its process, and the Windows unopenable-member case holds its premise on an elevated host (#768) | 287017 | 3119 | 3008 | 2991 | 12751660 | 1177.4 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1560 | 85899 | 1.8 | 1.3 | 1.8 |
 
 ## Growth with the size of a program
 
