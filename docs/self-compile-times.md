@@ -1058,6 +1058,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | e5f8f9ac | The build cache is bounded, and maxon cache reports bytes per compiler (#725 T3) | 291882 | 4692 | 4670 | 4661 | 13194980 | 1193.7 | 1241.1 | desky x64-windows |  | 2618 | 86055 | 3.3 | 5.7 | 0.6 | 10167 | 3.7 |
 | 2026-12-19 | 79945b71 | A float value or range is a pattern in a match (#427) | 292029 | 3057 | 3110 | 3067 | 12939436 | 1198.7 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1654 | 85998 | 0.4 | 2.5 | 0.9 | 5739 | 5.3 |
 | 2026-12-19 | 28a40831 | A conditional try discards its result with `_`; the converter keeps a swap's label outside it (#428, #429) | 292051 | 3003 | 3121 | 3090 | 12939948 | 1200.5 | — | joyces-macbook-pro.local arm64-macos |  | 1616 | 85998 | 4.7 | 3.1 | 1.7 | 5651 | 1.7 |
+| 2026-12-19 | b404bddd | A denial the filesystem did not record is its own named cause in the directory specs (#174) | 292051 | 4314 | 4582 | 4716 | 13196132 | 1201.1 | 1249.5 | desky x64-windows | C2 +7.3% | 2537 | 86055 | 3.7 | 6.5 | 0.6 | 10341 | 7.6 |
 
 ## Growth with the size of a program
 
@@ -1274,6 +1275,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | e5f8f9ac | desky x64-windows | 6 | 68279438 | 10487.2 | 8890 | 1121.1 | 2.025 | 1.79 | 1.74 | — | 49934364 | 2.032 |
 | 2026-12-19 | 79945b71 | joyces-macbook-pro.local arm64-macos | 6 | 67916282 | 10485.6 | 5466 | 1129.3 | 2.026 | 1.83 | 1.80 | — | 49924340 | 2.032 |
 | 2026-12-19 | 28a40831 | joyces-macbook-pro.local arm64-macos | 6 | 67916282 | 10485.6 | 5430 | 1129.4 | 2.026 | 2.04 | 1.86 | — | 49924340 | 2.032 |
+| 2026-12-19 | b404bddd | desky x64-windows | 6 | 68279438 | 10487.2 | 9328 | 1115.8 | 2.025 | 2.32 | 1.96 | — | 49934364 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
