@@ -40,7 +40,8 @@ export function messageOf(failure: unknown): string {
 	return failure instanceof Error ? failure.message : String(failure);
 }
 
-async function runLister(command: string, args: string[], timeoutMs: number): Promise<string> {
+/** Runs one listing command and enforces the budget on it; exported so a test can hold the command and leave the budget to this code. */
+export async function runLister(command: string, args: string[], timeoutMs: number): Promise<string> {
 	try {
 		const { stdout } = await execFileAsync(command, args, { maxBuffer: ProcessListBufferBytes, timeout: timeoutMs });
 

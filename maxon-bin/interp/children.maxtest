@@ -557,11 +557,19 @@ function resolved(target ast.Target, name String) returns Outcome
 	return runMain(p, main: b.idle())
 end 'resolved'
 
+// resolvedProgramOf is the path that resolveOnPath answers for the machine's program named without an extension. On Windows it is
+// the name with the first extension of PATHEXT that finds the file, spelled as PATHEXT spells it, not as the file is: the lookup
+// matches case-insensitively and answers the path it tried, as CreateProcessW's search does.
+function resolvedProgramOf(system ast.TargetSystem) returns String
+	if system == ast.TargetSystem.windows then return "{programDirectory(system)}\\program.EXE"
+	return programOf(system)
+end 'resolvedProgramOf'
+
 test 'resolveOnPath answers the machine s program for its name, and a name that nothing holds ends the run'
 	for target in heldTargets() 'targets'
 		let found = resolved(target.clone(), name: "program")
 		expectEnded("resolve on {ast.systemName(target.system)}", out: found)
-		if found.stdout != programOf(target.system) then panic("resolve on {ast.systemName(target.system)}: {found.stdout}")
+		if found.stdout != resolvedProgramOf(target.system) then panic("resolve on {ast.systemName(target.system)}: {found.stdout}")
 		expectUnmodelled(resolved(target.clone(), name: "nothing-of-this-name"), fragment: "rt.subprocess.resolveOnPath starts or looks for a program that the machine does not hold")
 	end 'targets'
 end 'resolveOnPath answers the machine s program for its name, and a name that nothing holds ends the run'
@@ -577,7 +585,7 @@ test 'a rule that a child breaks is the run s violation, named with the child s 
 	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
 	_ = tree.parts.net.b.alloc(2)
 	let out = tree.outcome(0, stdin: "")
-	if out.violations.count() != 1 or not out.violations.get(0).startsWith("process 1001: ") then panic("violation: {out.violations.count()} violations {out.stdout} {out.stderr}")
+	if out.violations.count() != 1 or out.violations.get(0).process != 1001 then panic("violation: {out.violations.count()} violations {out.stdout} {out.stderr}")
 end 'a rule that a child breaks is the run s violation, named with the child s process'
 
 test 'a child spends the steps its parent has left, and the tree is cut where they end'

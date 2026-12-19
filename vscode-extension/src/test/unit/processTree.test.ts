@@ -3,7 +3,7 @@ import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { listProcesses, parsePsListing, ProcessRecord } from '../../processes';
+import { listProcesses, parsePsListing, ProcessRecord, runLister } from '../../processes';
 import { directoryNames, holdersOf, removeWhenReleased, waitForHoldersToExit } from '../processTree';
 
 const Directory = path.join(os.tmpdir(), 'maxon-e2e-user-data-Abc123');
@@ -258,7 +258,7 @@ suite('processTree', () => {
 		test('a listing that does not finish within its budget is an error saying so', async function () {
 			this.timeout(ListingTestTimeoutMs);
 
-			await assert.rejects(listProcesses(1), /did not finish within 1 ms/);
+			await assert.rejects(runLister(process.execPath, ['-e', SurvivorSource], ShortTimeoutMs), /did not finish within 50 ms/);
 		});
 
 		test('a directory a live process names is removed only after that process exits', async function () {

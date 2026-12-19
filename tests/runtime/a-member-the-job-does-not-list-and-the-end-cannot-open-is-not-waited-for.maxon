@@ -3,7 +3,8 @@
 // member that refuses its open still runs only while the job lists it. The program's child gives itself an empty DACL, so that its
 // id is one that this program cannot open, and is no process of the job; the trial makes the job's tree by hand, holds that id as a
 // member (it is withheld, since the open is refused), and ends the tree's members within a bound that a member that ran on would
-// take whole.
+// take whole. An empty DACL refuses every opener but one whose token has SeDebugPrivilege enabled, as an elevated CI runner's
+// programs can inherit it, so the trial first removes that privilege from its own token.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 //> the child refuses its open: true
 //> the id was held as a member that the open refused: true
@@ -39,6 +40,27 @@ let aclOffset = 40 as Count
 let aclWord = 0x80002 as Count
 
 let daclSecurityInformation = 4 as Count
+
+// A TOKEN_PRIVILEGES of one LUID_AND_ATTRIBUTES, which asks AdjustTokenPrivileges to remove SeDebugPrivilege (SE_DEBUG_PRIVILEGE,
+// whose LUID is fixed) from a token opened with TOKEN_ADJUST_PRIVILEGES: its count, the LUID's two halves and the attributes,
+// SE_PRIVILEGE_REMOVED, 32 bits each. A removed privilege cannot be enabled again in that token.
+let tokenAdjustPrivileges = 0x20 as Count
+
+let debugPrivilegeLuid = 20 as Count
+
+let privilegeRemoved = 4 as Count
+
+let removedPrivileges = 1 as Count
+
+let privilegeCountOffset = 0 as Count
+
+let privilegeLuidLowOffset = 4 as Count
+
+let privilegeLuidHighOffset = 8 as Count
+
+let privilegeAttributesOffset = 12 as Count
+
+let tokenPrivilegesBytes = 16 as Count
 
 function say(text String)
 	write(standardOutputStream, text: text)
@@ -131,9 +153,34 @@ end 'dropArguments'
 		return false
 	end 'refusesOpen'
 
+	// debugPrivilegeRemoved removes SeDebugPrivilege from this program's token; a token that does not hold it is left as it was
+	// (ERROR_NOT_ALL_ASSIGNED, with the call's success).
+	function debugPrivilegeRemoved()
+		let module = libraryLoaded(tokenLibrary)
+		let openToken = libraryFunction(module, name: "OpenProcessToken")
+		let adjust = libraryFunction(module, name: "AdjustTokenPrivileges")
+		if openToken == 0 or adjust == 0 then panic("the functions of a token are missing")
+		var token = 0 as Count
+		if dword(__Raw.callHost3(openToken, arg1: thisProcessHandle, arg2: tokenAdjustPrivileges, arg3: __Raw.addressOf(token))) == 0 'unopened'
+			let refused = win32Error()
+			panic("this program's token was not opened: error {refused}")
+		end 'unopened'
+		let privileges = allocUncounted(tokenPrivilegesBytes)
+		__Raw.storeWord32(privileges, offset: privilegeCountOffset, value: removedPrivileges)
+		__Raw.storeWord32(privileges, offset: privilegeLuidLowOffset, value: debugPrivilegeLuid)
+		__Raw.storeWord32(privileges, offset: privilegeLuidHighOffset, value: 0)
+		__Raw.storeWord32(privileges, offset: privilegeAttributesOffset, value: privilegeRemoved)
+		let adjusted = dword(__Raw.callHost6(adjust, arg1: token, arg2: 0, arg3: privileges, arg4: 0, arg5: 0, arg6: 0))
+		let error = win32Error()
+		freeUncounted(privileges)
+		closeHandle(token)
+		if adjusted == 0 then panic("SeDebugPrivilege was not removed from this program's token: error {error}")
+	end 'debugPrivilegeRemoved'
+
 	// trial starts the child, waits until it has said its id, which it refuses to be opened by, and ends the members of a job's tree
 	// that holds the id and that the job does not list.
 	function trial() returns ExitCode
+		debugPrivilegeRemoved()
 		let path = idFile()
 		let blob = bytesNew()
 		appendToken(blob, text: ownPath())
