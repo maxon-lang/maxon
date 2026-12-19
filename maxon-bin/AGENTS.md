@@ -105,6 +105,9 @@ release archive is, with the commit's `runtime/` and `stdlib/` beside it) and `t
 created, `tools/scripts/seed-tag` written); the pin is then committed. Every gate whose parts include `main` holds the host's
 seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identical to it).
 
+- **Under WSL**, on a checkout of a Windows drive, permission bits bind only where the mount records them (the `metadata` option of
+  `/etc/wsl.conf`). Without it the permission-denial cases of `specs/directory.md` pass without exercising a denial, and CI's native
+  Linux lane is the evidence for them.
 - **On Linux** (x64) and **on macOS** (arm64) the seed is `.bootstrap/maxon`, fetched the same way, and the gate is `./tools/gate.sh check`
   (arm64 Linux has no gate seed: CI runs its lanes with a compiler another job cross-built): every script runs `gate check` (`./tools/gate.sh check`, `.\tools\gate.ps1 check`), which
   holds the one list of steps (docs/COMPILER.md, "Building on Linux" and "Building on macOS"). A step is added or changed there, never

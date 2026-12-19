@@ -270,7 +270,8 @@ one it may not read cannot report the reason. The case denies itself the listing
 mode 000 elsewhere), asks the host's own lister whether the denial binds this process, lists the directory, then restores
 access and removes what it made. Whether a denial binds is the host's to say: a process holding the backup privilege lists
 a directory whatever its ACL says, so `Directory.list` must answer what the host's lister answered, and a denial that
-does not bind must be one the process's own token (the backup or restore privilege on Windows, uid 0 elsewhere) explains.
+does not bind must be one the process's own token (the backup or restore privilege on Windows, uid 0 elsewhere) explains, or
+one the filesystem did not record: the mode read back is not the mode that `chmod` reported it had set.
 ```maxon
 let toolTimeoutMs = 30000 as WaitDeadlineMs
 
@@ -324,6 +325,19 @@ function tokenBypassesDenial() returns bool
 	#endif
 end 'tokenBypassesDenial'
 
+let accessBits = 0o777
+
+let deniedMode = 0o000
+
+// The deny tool reported success, so a mode that reads back as another one was not recorded. Windows reports no mode.
+function filesystemDroppedDenial(directory FilePath) returns bool
+	let mode = try File.mode(directory) otherwise panic("the denied directory's mode was not read")
+	return match mode.permissions 'permissions'
+		bits(value) gives (value and accessBits) != deniedMode
+		notReported gives false
+	end 'permissions'
+end 'filesystemDroppedDenial'
+
 function denyListing(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	#if os(Windows)
@@ -362,6 +376,7 @@ function main() returns ExitCode
 		return 3
 	end 'denied'
 	let hostRefuses = hostRefusesListing(directory)
+	let denialExplained = hostRefuses or tokenBypassesDenial() or filesystemDroppedDenial(directory)
 	var verdict = "listed"
 	if let entries = try Directory.list(directory) 'listed'
 		verdict = "listed {entries.count()} entries"
@@ -373,9 +388,8 @@ function main() returns ExitCode
 	end 'restored'
 	try Directory.delete(directory) otherwise return 5
 	let expected = "accessDenied" if hostRefuses else "listed 0 entries"
-	let denialExplained = hostRefuses or tokenBypassesDenial()
 	print("list answered what the host's lister did {verdict == expected}\n")
-	print("a denial that did not bind is a privileged token's {denialExplained}\n")
+	print("a denial that did not bind is explained {denialExplained}\n")
 	if verdict != expected 'disagreed'
 		print("the host refuses listing {hostRefuses}, Directory.list answered {verdict}\n")
 	end 'disagreed'
@@ -387,7 +401,7 @@ end 'main'
 ```
 ```stdout
 list answered what the host's lister did true
-a denial that did not bind is a privileged token's true
+a denial that did not bind is explained true
 ```
 
 <!-- test: directory-exists -->
@@ -904,7 +918,8 @@ Windows, mode 000 elsewhere), asks the host's own lister whether the denial bind
 and removes what it made. Whether a denial binds is the host's to say: a process holding the backup privilege lists
 and removes a directory whatever its ACL says, so `removeTree` must report exactly what the host's lister refused, and a
 denial that does not bind must be one the process's own token (the backup or restore privilege on Windows, uid 0
-elsewhere) explains.
+elsewhere) explains, or one the filesystem did not record: the mode read back is not the mode that `chmod` reported it
+had set.
 ```maxon
 let accessToolTimeoutMs = 30000 as WaitDeadlineMs
 
@@ -956,6 +971,19 @@ function tokenBypassesDenial() returns bool
 	#endif
 end 'tokenBypassesDenial'
 
+let accessBits = 0o777
+
+let deniedMode = 0o000
+
+// The deny tool reported success, so a mode that reads back as another one was not recorded. Windows reports no mode.
+function filesystemDroppedDenial(directory FilePath) returns bool
+	let mode = try File.mode(directory) otherwise panic("the denied directory's mode was not read")
+	return match mode.permissions 'permissions'
+		bits(value) gives (value and accessBits) != deniedMode
+		notReported gives false
+	end 'permissions'
+end 'filesystemDroppedDenial'
+
 function denyListing(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	#if os(Windows)
@@ -996,6 +1024,7 @@ function main() returns ExitCode
 		return 4
 	end 'denied'
 	let hostRefuses = hostRefusesListing(locked)
+	let denialExplained = hostRefuses or tokenBypassesDenial() or filesystemDroppedDenial(locked)
 	let unremoved = Directory.removeTree(base)
 	var reportedLocked = false
 	for stuck in unremoved 'eachStuck'
@@ -1005,9 +1034,8 @@ function main() returns ExitCode
 	let baseStands = Directory.exists(base)
 	let expectedUnremoved = 1 if hostRefuses else 0
 	let matches = unremoved.count() == expectedUnremoved and reportedLocked == hostRefuses and looseGone and baseStands == hostRefuses
-	let denialExplained = hostRefuses or tokenBypassesDenial()
 	print("removeTree reported what the host refused {matches}\n")
-	print("a denial that did not bind is a privileged token's {denialExplained}\n")
+	print("a denial that did not bind is explained {denialExplained}\n")
 	if not matches 'disagreed'
 		print("the host refuses listing {hostRefuses}, unremoved {unremoved.count()}, locked reported {reportedLocked}, loose.txt gone {looseGone}, base stands {baseStands}\n")
 	end 'disagreed'
@@ -1030,7 +1058,7 @@ end 'main'
 ```
 ```stdout
 removeTree reported what the host refused true
-a denial that did not bind is a privileged token's true
+a denial that did not bind is explained true
 ```
 
 <!-- test: remove-tree-waiting-for-busy-reports-a-refusal-of-another-class-at-once -->
@@ -1039,7 +1067,7 @@ Only a file refused as busy is waited for. A directory the process may not list 
 given a minute to wait reports it and returns without spending the minute: the case fails if the call takes half of
 it. It denies itself the listing as `remove-tree-reports-what-it-cannot-remove` does, asks the host's own lister
 whether the denial binds this process, then restores access and removes what it made; a denial that does not bind
-must be one the process's own token explains.
+must be one the process's own token explains, or one the filesystem did not record.
 ```maxon
 let accessToolTimeoutMs = 30000 as WaitDeadlineMs
 
@@ -1093,6 +1121,19 @@ function tokenBypassesDenial() returns bool
 	#endif
 end 'tokenBypassesDenial'
 
+let accessBits = 0o777
+
+let deniedMode = 0o000
+
+// The deny tool reported success, so a mode that reads back as another one was not recorded. Windows reports no mode.
+function filesystemDroppedDenial(directory FilePath) returns bool
+	let mode = try File.mode(directory) otherwise panic("the denied directory's mode was not read")
+	return match mode.permissions 'permissions'
+		bits(value) gives (value and accessBits) != deniedMode
+		notReported gives false
+	end 'permissions'
+end 'filesystemDroppedDenial'
+
 function denyListing(directory FilePath) returns bool
 	var arguments = StringArray.create(0)
 	#if os(Windows)
@@ -1133,6 +1174,7 @@ function main() returns ExitCode
 		return 4
 	end 'denied'
 	let hostRefuses = hostRefusesListing(locked)
+	let denialExplained = hostRefuses or tokenBypassesDenial() or filesystemDroppedDenial(locked)
 	let started = Clock.nowMs()
 	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs as WaitDeadlineMs))
 	let tookMs = Clock.elapsedMs(started)
@@ -1145,10 +1187,9 @@ function main() returns ExitCode
 	let expectedUnremoved = 1 if hostRefuses else 0
 	let matches = unremoved.count() == expectedUnremoved and reportedLocked == hostRefuses and looseGone and baseStands == hostRefuses
 	let answeredAtOnce = tookMs < waitForBusyMs / 2
-	let denialExplained = hostRefuses or tokenBypassesDenial()
 	print("removeTree reported what the host refused {matches}\n")
 	print("it answered without spending the wait {answeredAtOnce}\n")
-	print("a denial that did not bind is a privileged token's {denialExplained}\n")
+	print("a denial that did not bind is explained {denialExplained}\n")
 	if not matches 'disagreed'
 		print("the host refuses listing {hostRefuses}, unremoved {unremoved.count()}, locked reported {reportedLocked}, loose.txt gone {looseGone}, base stands {baseStands}\n")
 	end 'disagreed'
@@ -1175,7 +1216,7 @@ end 'main'
 ```stdout
 removeTree reported what the host refused true
 it answered without spending the wait true
-a denial that did not bind is a privileged token's true
+a denial that did not bind is explained true
 ```
 
 A file another process holds open without sharing its deletion is waited for until it is released or the deadline
@@ -1577,7 +1618,8 @@ the holder ended cleanly true
 A symbolic link whose target is gone is an entry like any other: when the directory holding it denies the process
 the right to remove entries, `removeTree` reports the link by its own path. It never reads the link as already gone
 because nothing resolves through it. The case drops the directory's write permission, asks the host whether the
-denial binds this process, then restores access and removes what it made. A denial that does not bind must be uid 0's.
+denial binds this process, then restores access and removes what it made. A denial that does not bind must be uid 0's, or
+one the filesystem did not record: the mode read back is not the mode that `chmod` reported it had set.
 ```maxon
 let accessToolTimeoutMs = 30000 as WaitDeadlineMs
 
@@ -1622,6 +1664,19 @@ function isRoot() returns bool
 	return result.succeeded() and result.stdout.trim() == "0"
 end 'isRoot'
 
+let accessBits = 0o777
+
+let deniedMode = 0o555
+
+// chmod reported success, so a mode that reads back as another one was not recorded.
+function filesystemDroppedDenial(directory FilePath) returns bool
+	let mode = try File.mode(directory) otherwise panic("the denied directory's mode was not read")
+	return match mode.permissions 'permissions'
+		bits(value) gives (value and accessBits) != deniedMode
+		notReported gives false
+	end 'permissions'
+end 'filesystemDroppedDenial'
+
 function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_dangling_link_b41c")
 	let held = base.join("held")
@@ -1636,6 +1691,7 @@ function main() returns ExitCode
 		return 3
 	end 'denied'
 	let hostRefuses = hostRefusesWriting(held)
+	let denialExplained = hostRefuses or isRoot() or filesystemDroppedDenial(held)
 	let unremoved = Directory.removeTree(base)
 	var reportedTheLink = false
 	for stuck in unremoved 'eachStuck'
@@ -1643,9 +1699,8 @@ function main() returns ExitCode
 	end 'eachStuck'
 	let expectedUnremoved = 1 if hostRefuses else 0
 	let matches = unremoved.count() == expectedUnremoved and reportedTheLink == hostRefuses and Directory.exists(base) == hostRefuses
-	let denialExplained = hostRefuses or isRoot()
 	print("removeTree reported what the host refused {matches}\n")
-	print("a denial that did not bind is uid 0's {denialExplained}\n")
+	print("a denial that did not bind is explained {denialExplained}\n")
 	if not matches 'disagreed'
 		print("the host refuses writing {hostRefuses}, unremoved {unremoved.count()}, link reported {reportedTheLink}\n")
 	end 'disagreed'
@@ -1668,7 +1723,7 @@ end 'main'
 ```
 ```stdout
 removeTree reported what the host refused true
-a denial that did not bind is uid 0's true
+a denial that did not bind is explained true
 ```
 
 <!-- test: a-path-holding-a-nul-names-no-directory-not-its-prefix -->
