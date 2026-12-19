@@ -1047,6 +1047,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-18 | 8cc5a6e5 | lint costs a check on every core plus its audits, for each target (#746 C) | 287399 | 4252 | 4311 | 4316 | 13030628 | 1173.8 | 1225.6 | desky x64-windows |  | 2414 | 85956 | 2.0 | 4.3 | 1.5 | 11400 | 2.4 |
 | 2026-12-19 | 51708e98 | Every interpreter halt carries one reason from the runtime entries table, and every native-only marker names one that the runner checks (#753 T3) | 288070 | 2956 | 2972 | 2938 | 12786092 | 1175.4 | — | joyces-macbook-pro.local arm64-macos |  | 1557 | 85914 | 3.0 | 2.4 | 1.0 | 7542 | 1.6 |
 | 2026-12-19 | c1b2b152 | A value a lent try's fallback keeps on a pass that leaves its statement early has corpus cases, and the four leak detectors give one verdict on it (#756) | 288075 | 2967 | 2921 | 2927 | 12786092 | 1170.8 | — | joyces-macbook-pro.local arm64-macos |  | 1554 | 85914 | 3.9 | 0.9 | 0.8 | 7428 | 1.0 |
+| 2026-12-19 | 1b3b71d0 | Seven Windows native-only markers name what their runs halt for, and the interpreter refuses a child's working directory past MAX_PATH (main red at 51708e98) | 288098 | 2960 | 3016 | 2972 | 12786348 | 1183.5 | — | joyces-macbook-pro.local arm64-macos |  | 1556 | 85914 | 2.4 | 1.9 | 1.6 | 7729 | 20.3 |
 
 ## Growth with the size of a program
 
@@ -1252,6 +1253,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-18 | 8cc5a6e5 | desky x64-windows | 6 | 65927257 | 10416.5 | 8546 | 1126.6 | 1.999 | 2.01 | 1.82 | — | 47983404 | 2.000 |
 | 2026-12-19 | 51708e98 | joyces-macbook-pro.local arm64-macos | 6 | 65582891 | 10424.4 | 5367 | 1132.1 | 1.999 | 2.17 | 1.89 | — | 47981573 | 2.000 |
 | 2026-12-19 | c1b2b152 | joyces-macbook-pro.local arm64-macos | 6 | 65582891 | 10424.4 | 5385 | 1132.2 | 1.999 | 2.18 | 1.89 | — | 47981573 | 2.000 |
+| 2026-12-19 | 1b3b71d0 | joyces-macbook-pro.local arm64-macos | 6 | 65599284 | 10441.2 | 5374 | 1137.4 | 1.999 | 2.17 | 1.89 | — | 47992315 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
