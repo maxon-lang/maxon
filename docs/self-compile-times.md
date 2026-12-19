@@ -1048,6 +1048,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | 51708e98 | Every interpreter halt carries one reason from the runtime entries table, and every native-only marker names one that the runner checks (#753 T3) | 288070 | 2956 | 2972 | 2938 | 12786092 | 1175.4 | — | joyces-macbook-pro.local arm64-macos |  | 1557 | 85914 | 3.0 | 2.4 | 1.0 | 7542 | 1.6 |
 | 2026-12-19 | c1b2b152 | A value a lent try's fallback keeps on a pass that leaves its statement early has corpus cases, and the four leak detectors give one verdict on it (#756) | 288075 | 2967 | 2921 | 2927 | 12786092 | 1170.8 | — | joyces-macbook-pro.local arm64-macos |  | 1554 | 85914 | 3.9 | 0.9 | 0.8 | 7428 | 1.0 |
 | 2026-12-19 | 1b3b71d0 | Seven Windows native-only markers name what their runs halt for, and the interpreter refuses a child's working directory past MAX_PATH (main red at 51708e98) | 288098 | 2960 | 3016 | 2972 | 12786348 | 1183.5 | — | joyces-macbook-pro.local arm64-macos |  | 1556 | 85914 | 2.4 | 1.9 | 1.6 | 7729 | 20.3 |
+| 2026-12-19 | 55801f9c | A merged index of the store names each record of a live segment once | 288156 | 4356 | 4354 | 4389 | 13045988 | 1171.3 | 1223.3 | desky x64-windows |  | 2388 | 85971 | 3.0 | 1.6 | 1.1 | 11582 | 1.5 |
 
 ## Growth with the size of a program
 
@@ -1254,6 +1255,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | 51708e98 | joyces-macbook-pro.local arm64-macos | 6 | 65582891 | 10424.4 | 5367 | 1132.1 | 1.999 | 2.17 | 1.89 | — | 47981573 | 2.000 |
 | 2026-12-19 | c1b2b152 | joyces-macbook-pro.local arm64-macos | 6 | 65582891 | 10424.4 | 5385 | 1132.2 | 1.999 | 2.18 | 1.89 | — | 47981573 | 2.000 |
 | 2026-12-19 | 1b3b71d0 | joyces-macbook-pro.local arm64-macos | 6 | 65599284 | 10441.2 | 5374 | 1137.4 | 1.999 | 2.17 | 1.89 | — | 47992315 | 2.000 |
+| 2026-12-19 | 55801f9c | desky x64-windows | 6 | 65929120 | 10416.6 | 8687 | 1125.6 | 1.999 | 2.29 | 1.88 | — | 47983404 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
