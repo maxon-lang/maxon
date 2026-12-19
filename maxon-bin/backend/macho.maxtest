@@ -177,11 +177,11 @@ end 'machoRebasedImage'
 
 test 'mach o exit'
 	let file = machoExitImage("minimaxon_macho_exit", attachable: false)
-	#if os(Windows)
+	if table.onWindows() 'windows'
 		table.assertEqStr(target.machoIdentifierOf(try FilePath.from("C:\\out\\minimaxon_macho_exit") otherwise panic("not a path")), expected: "minimaxon_macho_exit", label: "identifier")
-	#else
+	end 'windows' else 'elsewhere'
 		table.assertEqStr(target.machoIdentifierOf(try FilePath.from("/out/minimaxon_macho_exit") otherwise panic("not a path")), expected: "minimaxon_macho_exit", label: "identifier")
-	#endif
+	end 'elsewhere'
 	table.assertEqStr(target.machoIdentifierOf(try FilePath.from("bin/hello.v2.out") otherwise panic("not a path")), expected: "hello.v2", label: "identifier")
 	expectValue(linkeditMemory(file) mod target.machoPageBytes, expected: 0, label: "__LINKEDIT's memory in pages")
 	expectValue(symbolTableWord(file, field: symtabCountField), expected: 0, label: "the symbols of an image with no signal trampoline")
@@ -209,12 +209,11 @@ test 'mach o names its signal trampoline'
 	for field in 0 upto dysymtabRangeWords 'ranges'
 		expectValue(target.readLittle(file, at: target.sum(dysymtab.start, b: target.sum(loadCommandHeaderSize, b: target.product(field, b: target.machoU32Bytes))), width: target.machoU32Bytes), expected: trampolineRanges.get(field), label: "LC_DYSYMTAB's range field {field}")
 	end 'ranges'
-	#if os(macOS)
-		let path = imageTempPath("minimaxon_macho_trampoline_run")
-		writeTestImage(image, path: path.clone(), attachable: false)
-		expectRun(Executable.path(path.clone()), arguments: Array.create(0), label: "the executable that names its trampoline")
-		if project.removeAfterRun(path).count() > 0 then panic("cannot delete the executable")
-	#endif
+	if ast.Target.host().system != ast.TargetSystem.macos then return
+	let path = imageTempPath("minimaxon_macho_trampoline_run")
+	writeTestImage(image, path: path.clone(), attachable: false)
+	expectRun(Executable.path(path.clone()), arguments: Array.create(0), label: "the executable that names its trampoline")
+	if project.removeAfterRun(path).count() > 0 then panic("cannot delete the executable")
 end 'mach o names its signal trampoline'
 
 // trampolineRanges are LC_DYSYMTAB's ranges of an image whose one symbol is local: the first local and their count, the first
@@ -247,25 +246,22 @@ end 'mach o rebased'
 
 // codesign removes and replaces only a signature that ends __LINKEDIT and the file, and the executable it signed again runs.
 test 'mach o signed again by codesign'
-	#if os(macOS)
-		let path = imageTempPath("minimaxon_macho_codesign")
-		writeTestImage(machoExitImageOf(machoExitCode()), path: path.clone(), attachable: false)
-		expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: ["--remove-signature", path.path.clone()], label: "codesign --remove-signature")
-		expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: ["--sign", "-", path.path.clone()], label: "codesign --sign -")
-		expectRun(Executable.path(path.clone()), arguments: Array.create(0), label: "the executable signed again")
-		if project.removeAfterRun(path).count() > 0 then panic("cannot delete the executable")
-	#endif
+	if ast.Target.host().system != ast.TargetSystem.macos then return
+	let path = imageTempPath("minimaxon_macho_codesign")
+	writeTestImage(machoExitImageOf(machoExitCode()), path: path.clone(), attachable: false)
+	expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: ["--remove-signature", path.path.clone()], label: "codesign --remove-signature")
+	expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: ["--sign", "-", path.path.clone()], label: "codesign --sign -")
+	expectRun(Executable.path(path.clone()), arguments: Array.create(0), label: "the executable signed again")
+	if project.removeAfterRun(path).count() > 0 then panic("cannot delete the executable")
 end 'mach o signed again by codesign'
 
-#if os(macOS)
-	let codesignTool = "/usr/bin/codesign"
+let codesignTool = "/usr/bin/codesign"
 
-	// expectRun runs a program to its end and fails unless it exits with 0.
-	function expectRun(program Executable, arguments StringArray, label String)
-		let out = try Subprocess.run(program, arguments: arguments, deadline: imageRunDeadlineMs) otherwise panic("{label}: cannot run it")
-		if out.exitCode() != 0 then panic("{label}: exit code {out.exitCode()}: {out.stderr}")
-	end 'expectRun'
-#endif
+// expectRun runs a program to its end and fails unless it exits with 0.
+function expectRun(program Executable, arguments StringArray, label String)
+	let out = try Subprocess.run(program, arguments: arguments, deadline: imageRunDeadlineMs) otherwise panic("{label}: cannot run it")
+	if out.exitCode() != 0 then panic("{label}: exit code {out.exitCode()}: {out.stderr}")
+end 'expectRun'
 
 // An image that is not attachable is linker-signed, with the CodeDirectory alone and no special slot. An attachable one
 // differs from it only in its signature, whose size LC_CODE_SIGNATURE and __LINKEDIT name: the signature is plain ad-hoc,

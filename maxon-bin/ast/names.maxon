@@ -2,9 +2,7 @@ export typealias ModuleIDList = Array with diag.ModuleID
 
 export typealias LibraryMemberMap = table.StringMap with ModuleIndexes
 
-typealias DeclRefsByName = table.StringMap with DeclRefList
-
-typealias HostsByName = table.StringMap with ModuleIDList
+typealias ModulesByName = table.StringMap with ModuleIDList
 
 typealias NameSet = table.StringMap with bool
 
@@ -15,18 +13,23 @@ typealias NameSet = table.StringMap with bool
 export type ProjectNames
 	// built is whether of made this: a read of an index never made is a fault of the compile's order (Project.names).
 	var built as bool
-	var library as DeclRefsByName
-	var scriptlib as DeclRefsByName
-	var program as DeclRefsByName
+	// library, scriptlib and program are the modules of each layer that declare a name, whose declaration a reader finds in the
+	// module as it reads it (declarationNamed): a task may read another module as an earlier compile left it, whose declarations
+	// stand at other ordinals than those the index was made of.
+	var library as ModulesByName
+	var scriptlib as ModulesByName
+	var program as ModulesByName
 	var libraryAliases as NameSet
-	var extensionHosts as HostsByName
+	var extensionHosts as ModulesByName
 	var libraryModules as table.StringMap with diag.ModuleID
+	// metMembers are the names by which one module finds a member of another's type that the other need not write: the
+	// requirements of every interface, and every member that an extension adds.
+	var metMembers as NameSet
 	export var members as LibraryMembers
-	var noRefs as DeclRefList
-	var noHosts as ModuleIDList
+	var noModules as ModuleIDList
 
 	export static function unbuilt() returns ProjectNames
-		return ProjectNames{built: false, library: DeclRefsByName.new(), scriptlib: DeclRefsByName.new(), program: DeclRefsByName.new(), libraryAliases: NameSet.new(), extensionHosts: HostsByName.new(), libraryModules: table.StringMap.new(), members: LibraryMembers.new(), noRefs: DeclRefList.create(0), noHosts: ModuleIDList.create(0)}
+		return ProjectNames{built: false, library: ModulesByName.new(), scriptlib: ModulesByName.new(), program: ModulesByName.new(), libraryAliases: NameSet.new(), extensionHosts: ModulesByName.new(), libraryModules: table.StringMap.new(), metMembers: NameSet.new(), members: LibraryMembers.new(), noModules: ModuleIDList.create(0)}
 	end 'unbuilt'
 
 	// of is the index of what the modules of p declare. The typealiases of the library are indexed before its members, which
@@ -35,6 +38,7 @@ export type ProjectNames
 	export static function of(p Project) returns ProjectNames
 		var names = ProjectNames.unbuilt()
 		names.built = true
+		names.addMetMembers(p.stdlib)
 		for m in 0 upto p.moduleCount() 'declared'
 			names.addModule(p.moduleAt(m))
 		end 'declared'
@@ -45,19 +49,52 @@ export type ProjectNames
 		return names
 	end 'of'
 
+	function addMetMembers(mutates self, module Module)
+		for decl in module.decls 'decls'
+			match decl 'decl'
+				interfaceDecl(ifd) then self.addRequirementNames(ifd)
+				extensionDecl(xd) then self.addExtensionNames(xd)
+				funcDecl(_) then continue 'decls'
+				constDecl(_) then continue 'decls'
+				typeDecl(_) then continue 'decls'
+				enumDecl(_) then continue 'decls'
+				unionDecl(_) then continue 'decls'
+				aliasDecl(_) then continue 'decls'
+			end 'decl'
+		end 'decls'
+	end 'addMetMembers'
+
+	function addRequirementNames(mutates self, ifd InterfaceDecl)
+		for method in ifd.methods 'methods'
+			metMembers.insert(method.name.clone(), value: true)
+		end 'methods'
+	end 'addRequirementNames'
+
+	function addExtensionNames(mutates self, xd ExtensionDecl)
+		for method in xd.methods 'methods'
+			metMembers.insert(method.name.clone(), value: true)
+		end 'methods'
+		for member in xd.statics 'statics'
+			metMembers.insert(member.name.clone(), value: true)
+		end 'statics'
+		for alias in xd.aliases 'aliases'
+			metMembers.insert(alias.name.clone(), value: true)
+		end 'aliases'
+	end 'addExtensionNames'
+
 	function addModule(mutates self, module Module)
+		self.addMetMembers(module)
 		let ofLibrary = module.tier.isLibrary
 		for slot in 0 upto module.names.capacity() 'names'
 			if not table.mapSlotOccupied(module.names.stateAt(slot)) then continue 'names'
 			let name = module.names.keyAt(slot)
-			let ordinal = module.names.valueAt(slot)
 			if ofLibrary 'library'
-				fileUnder(library, name: name, item: DeclRef.make(module.id, ordinal: ordinal))
-				if module.declAt(ordinal as Count).kind() == DeclKind.aliasDecl then libraryAliases.insert(name.clone(), value: true)
+				fileUnder(library, name: name, item: module.id)
+				if module.declAt(module.names.valueAt(slot) as Count).kind() == DeclKind.aliasDecl then libraryAliases.insert(name.clone(), value: true)
 			end 'library' else if module.tier.isScriptlib 'scriptlib'
-				fileUnder(scriptlib, name: name, item: DeclRef.make(module.id, ordinal: ordinal))
+				fileUnder(scriptlib, name: name, item: module.id)
 			end 'scriptlib' else 'program'
-				fileUnder(program, name: name, item: DeclRef.make(module.id, ordinal: ordinal))
+				fileUnder(program, name: name, item: module.id)
 			end 'program'
 		end 'names'
 		if not ofLibrary then return
@@ -74,20 +111,20 @@ export type ProjectNames
 		return built
 	end 'isBuilt'
 
-	// libraryDeclarations are the declarations of name in the modules of the library, in the modules' order.
-	export function libraryDeclarations(name String) returns borrowed DeclRefList
-		return library.getOr(name, fallback: noRefs)
-	end 'libraryDeclarations'
+	// libraryDeclarers are the modules of the library that declare name, in the modules' order.
+	export function libraryDeclarers(name String) returns borrowed ModuleIDList
+		return library.getOr(name, fallback: noModules)
+	end 'libraryDeclarers'
 
-	// scriptlibDeclarations are the declarations of name in the scriptlib's packages, in the modules' order.
-	export function scriptlibDeclarations(name String) returns borrowed DeclRefList
-		return scriptlib.getOr(name, fallback: noRefs)
-	end 'scriptlibDeclarations'
+	// scriptlibDeclarers are the scriptlib's packages that declare name, in the modules' order.
+	export function scriptlibDeclarers(name String) returns borrowed ModuleIDList
+		return scriptlib.getOr(name, fallback: noModules)
+	end 'scriptlibDeclarers'
 
-	// programDeclarations are the declarations of name in the modules of the program, in the modules' order.
-	export function programDeclarations(name String) returns borrowed DeclRefList
-		return program.getOr(name, fallback: noRefs)
-	end 'programDeclarations'
+	// programDeclarers are the modules of the program that declare name, in the modules' order.
+	export function programDeclarers(name String) returns borrowed ModuleIDList
+		return program.getOr(name, fallback: noModules)
+	end 'programDeclarers'
 
 	// declaresLibraryAlias is whether a module of the library declares a typealias of the name.
 	export function declaresLibraryAlias(name String) returns bool
@@ -96,8 +133,14 @@ export type ProjectNames
 
 	// extensionHostsOf are the modules of the library whose extensions add a member of the name, in the modules' order.
 	export function extensionHostsOf(name String) returns borrowed ModuleIDList
-		return extensionHosts.getOr(name, fallback: noHosts)
+		return extensionHosts.getOr(name, fallback: noModules)
 	end 'extensionHostsOf'
+
+	// metsMember is whether a module may find a member of the name of another module's type though that module's public text does
+	// not hold the name (metMembers).
+	export function metsMember(name String) returns bool
+		return metMembers.has(name)
+	end 'metsMember'
 
 	// libraryModuleAt is the module of the library at the path.
 	export function libraryModuleAt(path String) returns Option with diag.ModuleID

@@ -506,17 +506,23 @@ end 'nextWitness'
 // SystemBounds is the bounds an integer type has on each system.
 export typealias SystemBounds = function(TargetSystem) returns IntBounds
 
+// BoundsBySystem is the bounds of an integer type on each system, in the order of TargetSystem.allCases, or none for a type
+// whose bounds every system gives alike.
+export typealias BoundsBySystem = Array with IntBounds
+
 // TargetRange is the bounds of an integer type on the target the program is compiled for, and folded over every system:
-// everyTarget, the values it holds on every one, and someTarget, the values it holds on some one.
+// everyTarget, the values it holds on every one, and someTarget, the values it holds on some one. bySystem holds them on each
+// system where they are not the same on every one.
 export type TargetRange
 	export var target as IntBounds
 	export var everyTarget as IntBounds
 	export var someTarget as IntBounds
+	export var bySystem as BoundsBySystem
 
 	// single is a range that every system gives the type.
 	export static function single(consumes lo I128, consumes hi I128) returns TargetRange
 		let bounds = IntBounds.make(lo, hi: hi)
-		return TargetRange{target: bounds.clone(), everyTarget: bounds.clone(), someTarget: bounds}
+		return TargetRange{target: bounds.clone(), everyTarget: bounds.clone(), someTarget: bounds, bySystem: BoundsBySystem.create(0)}
 	end 'single'
 
 	// ofBits is the single range of a float type, whose bounds are the bits of the doubles that end it.
@@ -528,12 +534,17 @@ export type TargetRange
 		let onTarget = bounds(target.system)
 		var every = onTarget.clone()
 		var some = onTarget.clone()
+		var bySystem = BoundsBySystem.create(0)
+		var varies = false
 		for system in TargetSystem.allCases 'systems'
 			let each = bounds(system)
 			every = every.intersect(each)
 			some = some.hull(each)
+			if not each.same(onTarget) then varies = true
+			bySystem.push(each.clone())
 		end 'systems'
-		return TargetRange{target: onTarget, everyTarget: every, someTarget: some}
+		if not varies then bySystem = BoundsBySystem.create(0)
+		return TargetRange{target: onTarget, everyTarget: every, someTarget: some, bySystem: bySystem}
 	end 'over'
 end 'TargetRange'
 
@@ -552,6 +563,9 @@ export type TypeEntry
 	export var everyTargetMax as I128
 	export var someTargetMin as I128
 	export var someTargetMax as I128
+	// systemBounds are the bounds on each system, which a range read judges for every known target (noteRangeJudged): none
+	// for a type that every system bounds alike.
+	export var systemBounds as BoundsBySystem
 	// bitsWidth is the width of a bits(n) typealias, a raw bit pattern, and 0 for every other type.
 	export var bitsWidth as Count
 	export var hasDecl as bool
@@ -624,7 +638,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z.clone(), everyTargetMin: z.clone(), everyTargetMax: z.clone(), someTargetMin: z.clone(), someTargetMax: z, systemBounds: BoundsBySystem.create(0), bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, paramPlace: 0 as Count, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: MethodRefList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false, fieldRoster: MemberRoster.new(), caseRoster: MemberRoster.new(), methodRoster: MemberRoster.new(), sigRoster: MemberRoster.new()}
 	end 'make'
 
 	export function setRange(mutates self, range TargetRange)
@@ -634,7 +648,19 @@ export type TypeEntry
 		everyTargetMax = range.everyTarget.hi.clone()
 		someTargetMin = range.someTarget.lo.clone()
 		someTargetMax = range.someTarget.hi.clone()
+		systemBounds = range.bySystem.clone()
 	end 'setRange'
+
+	// boundsVary is whether the systems bound the type differently.
+	export function boundsVary() returns bool
+		return not systemBounds.isEmpty()
+	end 'boundsVary'
+
+	// boundsOn is the bounds the type has on a system.
+	export function boundsOn(system TargetSystem) returns IntBounds
+		if systemBounds.isEmpty() then return IntBounds.make(minVal.clone(), hi: maxVal.clone())
+		return (try systemBounds.get(system.ordinal) otherwise panic("TypeEntry.systemBounds: a system past the end")).clone()
+	end 'boundsOn'
 
 	export function hasRange(range TargetRange) returns bool
 		return minVal.eq(range.target.lo) and maxVal.eq(range.target.hi) and everyTargetMin.eq(range.everyTarget.lo) and everyTargetMax.eq(range.everyTarget.hi) and someTargetMin.eq(range.someTarget.lo) and someTargetMax.eq(range.someTarget.hi)
@@ -1421,10 +1447,9 @@ function visibleRefusal(reader String, slot Count, list Count, index Count, coun
 	return Option.some("{reader} reads entry {index} of list {list} of slot {slot}, which no product of a stage it waited on holds")
 end 'visibleRefusal'
 
-// requireVisible stops the compile where a task reads an entry that its view does not hold (visibleRefusal, --verify-reads).
+// requireVisible stops the compile where a task reads an entry that its view does not hold (visibleRefusal).
 function requireVisible(views TaskViews, slot Count, list Count, index Count, count Count)
-	let view = try views.get(0) otherwise panic("a read verified with no view of a task")
-	match consumes visibleRefusal(view.reader, slot: slot, list: list, index: index, count: count) 'unwaited'
+	match consumes visibleRefusal(viewOfTask(views).reader, slot: slot, list: list, index: index, count: count) 'unwaited'
 		some(why) then panic("{why}")
 		none then break
 	end 'unwaited'
@@ -1631,6 +1656,7 @@ end 'pushEntry'
 
 // allocShape makes the structural type of word in the shapes of the slot tt, which no slot it reads holds.
 function allocShape(mutates tt TypeSlot, consumes e TypeEntry, word Count) returns TypeID
+	requireSharedBounds(tt, e: e)
 	let segment = tt.phase
 	let open = openList(tt, segment: segment, kind: shapeTypes)
 	let place = openHandle(tt, open: open)
@@ -1648,9 +1674,17 @@ function adoptShape(mutates tt TypeSlot, reads TypeTable, place Count, word Coun
 	let open = openList(tt, segment: segment, kind: shapeTypes)
 	let own = openHandle(tt, open: open)
 	let e = entryAt(tt, reads: reads, place: place).clone()
+	requireSharedBounds(tt, e: e)
 	tt.listAt(open).push(e)
 	tt.shapeIndex.repoint(word, place: own)
 end 'adoptShape'
+
+// requireSharedBounds stops the compile where a slot other than sharedSlot would hold a type that the systems bound differently: its
+// entry holds the bounds of the target compiled for, and a later target's compile keeps the slots of modules checked for another
+// one, while sharedSlot is always its own.
+function requireSharedBounds(tt TypeSlot, e TypeEntry)
+	if tt.slot != sharedSlot and e.boundsVary() then panic("ast: slot {tt.slot} would hold '{e.name}', whose bounds the targets give differently: only the built-in types may have such bounds")
+end 'requireSharedBounds'
 
 // indexOwnShapes makes the index of the slot tt find the shapes its own segments from first on hold, which the build cache
 // restored, at the place their stages left them, as those stages' own made or adopted them (allocShape, adoptShape).
@@ -2702,8 +2736,13 @@ end 'isUnionError'
 export function isUnsignedInt(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	if t == noType then return false
 	if typeKind(tt, reads: reads, t: t) != TypeKind.intRange then return false
-	return not typeEntry(tt, reads: reads, t: t).minVal.isNeg() and not typeEntry(tt, reads: reads, t: t).maxVal.fitsI64()
+	return isUnsignedRange(typeEntry(tt, reads: reads, t: t).minVal, hi: typeEntry(tt, reads: reads, t: t).maxVal)
 end 'isUnsignedInt'
+
+// isUnsignedRange is whether an integer range lo to hi is held as an unsigned word: it has no negative value and goes past i64.
+export function isUnsignedRange(lo I128, hi I128) returns bool
+	return not lo.isNeg() and not hi.fitsI64()
+end 'isUnsignedRange'
 
 export function isSharedType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	if t == noType then return false
@@ -3147,8 +3186,20 @@ export function funcEntry(ft FuncSlot, funcReads FuncTable, f FuncID) returns bo
 	return funcReads.slotAt(s).entryIn(handleList(h), index: handleIndex(h))
 end 'funcEntry'
 
+// listedFuncEntry is funcEntry for a caller that goes through the methods of a type, or asks whether a module sees one: what it
+// asks (whether one is a destructor or a message, or names a policy) has for a static function that a surface hides the answer
+// it has where none stands, so the read is held to no surface.
+export function listedFuncEntry(ft FuncSlot, funcReads FuncTable, f FuncID) returns borrowed FuncEntry
+	let h = f as Count
+	let s = handleSlot(h)
+	if s == ft.slot then return ft.entryIn(handleList(h), index: handleIndex(h))
+	if verifiesReads(funcReads.views) then requireVisible(funcReads.views, slot: s, list: handleList(h), index: handleIndex(h), count: funcReads.slotAt(s).listLength(handleList(h)))
+	return funcReads.slotAt(s).entryIn(handleList(h), index: handleIndex(h))
+end 'listedFuncEntry'
+
 function verifiedFunc(read FuncSlot, views TaskViews, slot Count, list Count, index Count) returns borrowed FuncEntry
 	requireVisible(views, slot: slot, list: list, index: index, count: read.listLength(list))
+	holdToShown(views, entry: read.entryIn(list, index: index))
 	return read.entryIn(list, index: index)
 end 'verifiedFunc'
 
@@ -3418,14 +3469,14 @@ end 'enumZeroIsFirstCase'
 // has no destructor, of at least one field, each a let of a bool, a bits(n) typealias or an integer range from 0, whose
 // widths (packedFieldBits) sum to at most 64 bits. A slot of one that nothing wrote holds that zero, as maxon's word of
 // zero bits; minimaxon holds the record in place, so the slot is its words, each 0. It is the record's part of hasZero.
-function packedRecordHasZero(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+function packedRecordHasZero(tt TypeSlot, reads TypeTable, t TypeID, mutates targetReads TargetReads) returns bool
 	if typeKind(tt, reads: reads, t: t) != TypeKind.record or isTupleType(tt, reads: reads, t: t) then return false
 	let e = typeEntry(tt, reads: reads, t: t)
 	if e.isService or e.dropFunc != noFunc or not e.typeParams.isEmpty() or not e.typeArgs.isEmpty() or not e.bounds.isEmpty() or e.fields.isEmpty() then return false
 	var total = 0 as Count
 	for field in e.fields 'fields'
 		if field.isVar then return false
-		let bits = packedFieldBits(tt, reads: reads, t: field.ty)
+		let bits = packedFieldBits(tt, reads: reads, t: field.ty, targetReads: targetReads)
 		if bits == 0 then return false
 		total = try total + bits otherwise return false
 	end 'fields'
@@ -3441,20 +3492,57 @@ export function hasZero(tt TypeSlot, reads TypeTable, t TypeID, mutates targetRe
 	if t == noType then return false
 	let kind = typeKind(tt, reads: reads, t: t)
 	if kind == TypeKind.primBool then return true
-	if kind == TypeKind.record then return packedRecordHasZero(tt, reads: reads, t: t)
+	if kind == TypeKind.record then return packedRecordHasZero(tt, reads: reads, t: t, targetReads: targetReads)
 	if kind == TypeKind.floatRange then return floatRangeHolds(tt, reads: reads, t: t, bits: 0)
 	if kind == TypeKind.enumTy then return enumZeroIsFirstCase(tt, reads: reads, t: t)
 	if kind == TypeKind.intRange then return intRangeHolds(tt, reads: reads, dst: t, v: I128.zero(), targetReads: targetReads)
 	return false
 end 'hasZero'
 
-// intRangeHolds is whether the value v goes into the integer type dst: whether the range the target gives it holds v. Where the
-// range every target gives dst and the range some target does answer otherwise, another target may too: targetReads notes it
-// (TargetRead.range).
+// outsideRange is the sides on which the values from seenLo to seenHi lie outside the bounds lo to hi (failBelow and failAbove).
+export function outsideRange(seenLo I128, seenHi I128, lo I128, hi I128) returns Byte
+	var fails = failNone
+	if seenLo.lt(lo) then fails = fails or failBelow
+	if seenHi.gt(hi) then fails = fails or failAbove
+	return fails
+end 'outsideRange'
+
+// BoundsJudgment says whether two bounds of one integer type get the same answer from a judgment of the range.
+export typealias BoundsJudgment = function(IntBounds, IntBounds) returns bool
+
+// noteRangeJudged notes in targetReads (TargetRead.range) each known target whose bounds for the integer type e, one whose bounds
+// vary (boundsVary), alike says are judged otherwise than the bounds of the target compiled for. Every judgment of a range that
+// a target gives otherwise records through it.
+export function noteRangeJudged(e TypeEntry, mutates targetReads TargetReads, alike BoundsJudgment)
+	let here = IntBounds.make(e.minVal.clone(), hi: e.maxVal.clone())
+	var differing = TargetSet.none()
+	for other in knownTargets() 'targets'
+		if not alike(here, e.boundsOn(other.system)) then differing.add(other)
+	end 'targets'
+	targetReads.note(TargetRead.range, answering: differing)
+end 'noteRangeJudged'
+
+// rangeOutside is the sides on which the values from seenLo to seenHi lie outside the bounds the target compiled for gives the
+// integer type e.
+export function rangeOutside(e TypeEntry, seenLo I128, seenHi I128, mutates targetReads TargetReads) returns Byte
+	if e.boundsVary() 'varies'
+		noteRangeJudged(e, targetReads: targetReads, alike: function(here IntBounds, other IntBounds) gives outsideRange(seenLo, seenHi: seenHi, lo: here.lo, hi: here.hi) == outsideRange(seenLo, seenHi: seenHi, lo: other.lo, hi: other.hi))
+	end 'varies'
+	return outsideRange(seenLo, seenHi: seenHi, lo: e.minVal, hi: e.maxVal)
+end 'rangeOutside'
+
+// rangeOf is the bounds the target compiled for gives the integer type e, where the answer is the bounds themselves.
+export function rangeOf(e TypeEntry, mutates targetReads TargetReads) returns IntBounds
+	if e.boundsVary() 'varies'
+		noteRangeJudged(e, targetReads: targetReads, alike: function(here IntBounds, other IntBounds) gives here.same(other))
+	end 'varies'
+	return IntBounds.make(e.minVal.clone(), hi: e.maxVal.clone())
+end 'rangeOf'
+
+// intRangeHolds is whether the value v goes into the integer type dst: whether the range the target gives it holds v
+// (rangeOutside).
 export function intRangeHolds(tt TypeSlot, reads TypeTable, dst TypeID, v I128, mutates targetReads TargetReads) returns bool
-	let to = typeEntry(tt, reads: reads, t: dst)
-	if (v.ge(to.everyTargetMin) and v.le(to.everyTargetMax)) != (v.ge(to.someTargetMin) and v.le(to.someTargetMax)) then targetReads.note(TargetRead.range)
-	return v.ge(to.minVal) and v.le(to.maxVal)
+	return rangeOutside(typeEntry(tt, reads: reads, t: dst), seenLo: v, seenHi: v, targetReads: targetReads) == failNone
 end 'intRangeHolds'
 
 // packedRecordBits is the word an inline packed record of maxon's fits in.
@@ -3463,33 +3551,52 @@ let packedRecordBits = 64 as Count
 // packedFieldBits is the width of a field of the type t in maxon's inline packed record, its storage ladder: 1 for a bool
 // and for an integer range from 0 to at most 1, 2 to at most 3, 4 to at most 15, then the bytes that hold its maximum (8,
 // 16, 32 or 64 bits), and n for a bits(n) typealias; 0 for every other type, which keeps the record from packing.
-function packedFieldBits(tt TypeSlot, reads TypeTable, t TypeID) returns Count
+// A bound that a target gives otherwise is a read of the range (TargetRead.range).
+function packedFieldBits(tt TypeSlot, reads TypeTable, t TypeID, mutates targetReads TargetReads) returns Count
 	let kind = typeKind(tt, reads: reads, t: t)
 	if kind == TypeKind.primBool then return 1
-	let width = typeEntry(tt, reads: reads, t: t).bitsWidth
-	if width != 0 then return width
-	if kind != TypeKind.intRange or not typeEntry(tt, reads: reads, t: t).minVal.isZero() then return 0
-	let high = typeEntry(tt, reads: reads, t: t).maxVal.clone()
-	if high.le(I128.fromCount(1)) then return 1
-	if high.le(I128.fromCount(3)) then return 2
-	if high.le(I128.fromCount(15)) then return 4
-	if high.le(I128.fromCount(255)) then return 8
-	if high.le(I128.fromCount(65535)) then return 16
-	if high.le(I128.fromCount(4294967295)) then return 32
-	return 64
+	let e = typeEntry(tt, reads: reads, t: t)
+	if e.bitsWidth != 0 then return e.bitsWidth
+	if kind != TypeKind.intRange then return 0
+	if e.boundsVary() 'varies'
+		noteRangeJudged(e, targetReads: targetReads, alike: function(here IntBounds, other IntBounds) gives packedRangeBits(here.lo, hi: here.hi) == packedRangeBits(other.lo, hi: other.hi))
+	end 'varies'
+	return packedRangeBits(e.minVal, hi: e.maxVal)
 end 'packedFieldBits'
 
+// packedRangeBits is the width of an integer range lo to hi in the packed record, 0 for a range that does not start at 0.
+function packedRangeBits(lo I128, hi I128) returns Count
+	if not lo.isZero() then return 0
+	if hi.le(I128.fromCount(1)) then return 1
+	if hi.le(I128.fromCount(3)) then return 2
+	if hi.le(I128.fromCount(15)) then return 4
+	if hi.le(I128.fromCount(255)) then return 8
+	if hi.le(I128.fromCount(65535)) then return 16
+	if hi.le(I128.fromCount(4294967295)) then return 32
+	return 64
+end 'packedRangeBits'
+
 // packsByte is whether a collection of elements of type elem holds each in one byte (packsBytes): an array, and the
-// memory and cursors over its buffer.
-export function packsByte(tt TypeSlot, reads TypeTable, b Builtins, elem TypeID) returns bool
+// memory and cursors over its buffer. An integer range that a target bounds otherwise may pack on that target alone
+// (TargetRead.range).
+export function packsByte(tt TypeSlot, reads TypeTable, b Builtins, elem TypeID, mutates targetReads TargetReads) returns bool
 	let kind = typeKind(tt, reads: reads, t: elem)
 	if kind == TypeKind.enumTy 'enum'
 		return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: elem)).cases.count() <= byteEnumCases
 	end 'enum'
 	if kind != TypeKind.intRange then return false
-	let byteTy = b.byteTy
-	return typeEntry(tt, reads: reads, t: elem).minVal.ge(typeEntry(tt, reads: reads, t: byteTy).minVal) and typeEntry(tt, reads: reads, t: elem).maxVal.le(typeEntry(tt, reads: reads, t: byteTy).maxVal)
+	let byte = typeEntry(tt, reads: reads, t: b.byteTy)
+	let e = typeEntry(tt, reads: reads, t: elem)
+	if e.boundsVary() 'varies'
+		noteRangeJudged(e, targetReads: targetReads, alike: function(here IntBounds, other IntBounds) gives holdsInBounds(here, within: byte) == holdsInBounds(other, within: byte))
+	end 'varies'
+	return e.minVal.ge(byte.minVal) and e.maxVal.le(byte.maxVal)
 end 'packsByte'
+
+// holdsInBounds is whether the bounds lie inside the bounds of the type within.
+function holdsInBounds(bounds IntBounds, within TypeEntry) returns bool
+	return bounds.lo.ge(within.minVal) and bounds.hi.le(within.maxVal)
+end 'holdsInBounds'
 
 // comparesInPlace is whether the built-in methods of an array that compare its elements (equals, contains and
 // containsSequence) compare elements of type elem themselves: an integer, a bool or an enum by its word, a String by its
@@ -3720,9 +3827,6 @@ export let postMethodName = "post"
 export function rangeTypeName(inclusive bool) returns String
 	return libraryRangeName if inclusive else libraryOpenRangeName
 end 'rangeTypeName'
-
-// rangeCreateName is the static function of a range type that a range value calls with its two bounds, as maxon's does.
-export let rangeCreateName = "create"
 
 // lentTupleElements is how many elements the tuple has that a function lends, 0 for one that lends no tuple. A tuple it
 // lends is a box of borrows laid out as the tuple's own box, in the caller's frame: the caller passes its address after the

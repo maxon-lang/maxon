@@ -1,0 +1,293 @@
+// diagnostics-project-a-sessions-published-set-equals-a-fresh-sessions.maxtest — after a session's documents and files changed,
+// the diagnostics it last published on each file are those a session started fresh on the same files, with the same documents
+// open, publishes. A file no document holds is published on by the check of the project that reads it, and what that project
+// published stays shown until a later publish says otherwise: a project that leaves the session, whatever the way, says so.
+//
+// Every case waits on messages of the protocol (a check's outcome line, the answer of a request that waits for its project),
+// never on time.
+
+let PublishedSetDirName = "diagnostics-project-published-set"
+
+let PublishedSetFreshDirName = "diagnostics-project-published-set-fresh"
+
+let SetMainFileName = "main.maxon"
+
+let SetLibraryFileName = "a/a.maxon"
+
+let SetProjectFileName = "app.maxproj"
+
+let SetMainSource = "function main() returns ExitCode\n\tprint(\"\{a.go()\}\")\n\treturn 0\nend 'main'\n"
+
+// `Chan` is read only in its own directory, so `E3092` is shown on its declaration, in a file no document holds.
+let SetLibrarySource = "export let Chan = \"x\"\n\nexport function go() returns Count\n\tprint(Chan)\n\treturn 1\nend 'go'\n"
+
+let SetNoDefineProjectSource = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+// A define that names no constant is `E3149` of the whole program, shown at the start of every document of the project, and the
+// check stops there: no other file has a finding.
+let SetNoSuchDefineProjectSource = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\", defines: [\"a.Gone=y\"])\n\treturn 0\nend 'build'\n"
+
+// Its tokens declare no target, and it does not parse.
+let SetUnparsableProjectSource = "export function ("
+
+let SetUnusedExportCode = "E3092"
+
+let SetUnknownDefineCode = "E3149"
+
+let SetParseErrorCode = "E2010"
+
+let SetAwaitedPublishSize = 1 as ElementIndex
+
+let SetSecondVersion = 2 as DocumentVersion
+
+// ShownFile is what a client shows of a file it watches: the last diagnostics a session published on it, and nothing for a file
+// it published none on.
+type ShownFile
+	var name as String
+	var uri as String
+	var rendering as String
+
+	static function nothing(name String, uri String) returns ShownFile
+		return Self{name: name.clone(), uri: uri.clone(), rendering: ProjectDiagnosticsNothingRendering.clone()}
+	end 'nothing'
+end 'ShownFile'
+
+typealias ShownFiles = Array with ShownFile
+
+typealias ShownNames = Array with String
+
+// ShownDiagnostics is what a client shows of the files of one staged project, in the order SetWatchedNames gives.
+type ShownDiagnostics
+	var files as ShownFiles
+
+	static function watching(root FilePath) returns ShownDiagnostics
+		var files = ShownFiles.create(0)
+		for name in [SetMainFileName, SetLibraryFileName, SetProjectFileName] 'eachName'
+			files.push(ShownFile.nothing(name, uri: fileUriOf(setFile(root, name: name))))
+		end 'eachName'
+		return Self{files: files}
+	end 'watching'
+
+	// take reads every publish the client has stashed, which a reply to a request follows, and keeps the last of each file.
+	function take(mutates self, mutates client LspClient) throws LspClientError
+		for at in 0 upto files.count() 'eachFile'
+			match try client.takeLastStashedPublish(files.get(at).uri) 'last'
+				found(published) then files.get(at).rendering = projectDiagnosticsRendering(published.items)
+				none then continue 'eachFile'
+			end 'last'
+		end 'eachFile'
+	end 'take'
+
+	// awaitPublishesOn waits for the session to publish SetAwaitedPublishSize diagnostics on each file of names, and keeps what
+	// it published.
+	function awaitPublishesOn(mutates self, names ShownNames, mutates client LspClient) throws LspClientError
+		for name in names 'eachName'
+			var watched = false
+			for at in 0 upto files.count() 'eachFile'
+				if files.get(at).name != name then continue 'eachFile'
+				let published = try client.awaitPublishOfSize(files.get(at).uri.clone(), size: SetAwaitedPublishSize)
+				files.get(at).rendering = projectDiagnosticsRendering(published.items)
+				watched = true
+			end 'eachFile'
+			if not watched then panic("ShownDiagnostics.awaitPublishesOn: {name} is not watched")
+		end 'eachName'
+	end 'awaitPublishesOn'
+
+	function of(name String) returns String
+		for file in files 'eachFile'
+			if file.name == name then return file.rendering.clone()
+		end 'eachFile'
+		panic("ShownDiagnostics.of: {name} is not watched")
+	end 'of'
+end 'ShownDiagnostics'
+
+function setFile(root FilePath, name String) returns FilePath
+	return root.join(FilePath.fromSlash(name))
+end 'setFile'
+
+function stagedSetProject(dirName String, projectSource String) returns FilePath
+	let root = harness.freshOutsideCheckoutDir(dirName)
+	harness.stageTree(root, files: [harness.TreeFile.make(SetMainFileName, content: SetMainSource), harness.TreeFile.make(SetLibraryFileName, content: SetLibrarySource), harness.TreeFile.make(SetProjectFileName, content: projectSource)])
+	return root
+end 'stagedSetProject'
+
+// awaitSettledProject returns once the project of the document at uri is settled and every publish its check made is written:
+// a request on the document is parked until then, so its reply follows them.
+function awaitSettledProject(mutates client LspClient, uri String) throws LspClientError
+	_ = try client.hover(uri, line: DocumentStart as LspCoordinate, character: DocumentStart as LspCoordinate)
+end 'awaitSettledProject'
+
+// openedSetMain opens main.maxon of root in the session client has initialized, and takes what the session shows once its
+// project's first check has settled, which must hold the `E3092` the case then clears.
+function openedSetMain(mutates client LspClient, root FilePath) returns ShownDiagnostics throws LspClientError
+	let mainUri = fileUriOf(setFile(root, name: SetMainFileName))
+	try client.initialized()
+	try client.openDocument(mainUri, content: SetMainSource)
+	try awaitSettledProject(client, uri: mainUri)
+	var shown = ShownDiagnostics.watching(root)
+	try shown.take(client)
+	if not shown.of(SetLibraryFileName).contains(SetUnusedExportCode) 'control'
+		throw LspClientError.malformedResponse("before the case changed anything the session shows {shown.of(SetLibraryFileName)} on {SetLibraryFileName}, not the {SetUnusedExportCode} the case clears")
+	end 'control'
+	return shown
+end 'openedSetMain'
+
+// freshSessionShows is what a session shows that starts on the files of root, with main.maxon open, once its project's first
+// check has settled and the session published on each file of publishedOn.
+function freshSessionShows(root FilePath, publishedOn ShownNames) returns ShownDiagnostics throws LspClientError
+	var client = LspClient.start()
+	let mainUri = fileUriOf(setFile(root, name: SetMainFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(mainUri, content: SetMainSource)
+	try awaitSettledProject(client, uri: mainUri)
+	var shown = ShownDiagnostics.watching(root)
+	try shown.awaitPublishesOn(publishedOn, client: client)
+	try shown.take(client)
+	client.release()
+	return shown
+end 'freshSessionShows'
+
+// freshSessionOver is freshSessionShows of a staged copy of the project with projectSource as its project file.
+function freshSessionOver(projectSource String, publishedOn ShownNames) returns ShownDiagnostics throws LspClientError
+	let root = stagedSetProject(PublishedSetFreshDirName, projectSource: projectSource)
+	let shown = try freshSessionShows(root, publishedOn: publishedOn)
+	harness.discardStagedDir(root)
+	return shown
+end 'freshSessionOver'
+
+function expectShownAsFresh(running ShownDiagnostics, fresh ShownDiagnostics, what String) throws TestFailure
+	for file in running.files 'eachFile'
+		try Expect.equal(file.rendering, expected: fresh.of(file.name), message: "{what}: the running session shows {file.rendering} on {file.name}, and a session started fresh on the same files, with the same document open, shows {fresh.of(file.name)}.")
+	end 'eachFile'
+end 'expectShownAsFresh'
+
+function expectNothingShown(running ShownDiagnostics, what String) throws TestFailure
+	for file in running.files 'eachFile'
+		try Expect.equal(file.rendering, expected: ProjectDiagnosticsNothingRendering, message: "{what}, and the running session shows {file.rendering} on {file.name}.")
+	end 'eachFile'
+end 'expectNothingShown'
+
+test 'published set: a project file whose defines change leaves nothing of the project it replaced published'
+	let root = stagedSetProject(PublishedSetDirName, projectSource: SetNoDefineProjectSource)
+	var client = LspClient.start()
+	if let running = try definesChangedShow(client, root: root) 'answered'
+		client.release()
+		harness.discardStagedDir(root)
+		let fresh = try freshSessionOver(SetNoSuchDefineProjectSource, publishedOn: ShownNames.create(0))
+		try Expect.isTrue(fresh.of(SetMainFileName).contains(SetUnknownDefineCode), message: "the fresh session shows {fresh.of(SetMainFileName)} on the document: a define that names no constant is {SetUnknownDefineCode}, so the comparison would be vacuous.")
+		try expectShownAsFresh(running, fresh: fresh, what: "the project file's `defines` changed to name no constant, so its root is another project, checked with them")
+	end 'answered' else (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'published set: a project file whose defines change leaves nothing of the project it replaced published'
+
+function definesChangedShow(mutates client LspClient, root FilePath) returns ShownDiagnostics throws LspClientError
+	return try projectFileChangedShows(client, root: root, changedTo: SetNoSuchDefineProjectSource, publishedOn: ShownNames.create(0))
+end 'definesChangedShow'
+
+// projectFileChangedShows is what the session shows once the project file of root has changed to changedTo and the document that
+// lies under it has changed too, so that the session reads it: once the session published on each file of publishedOn, and, where
+// that is none, its project's check of the new version is published. A project file that is refused has no check of the document.
+function projectFileChangedShows(mutates client LspClient, root FilePath, changedTo String, publishedOn ShownNames) returns ShownDiagnostics throws LspClientError
+	let mainUri = fileUriOf(setFile(root, name: SetMainFileName))
+	_ = try client.initializeAtRoot(root)
+	var shown = try openedSetMain(client, root: root)
+	harness.writeCorpusFile(root, fileName: SetProjectFileName, content: changedTo)
+	try client.changeDocument(mainUri, content: SetMainSource, version: SetSecondVersion)
+	if publishedOn.isEmpty() then _ = try client.awaitProjectCheckReports(mainUri, through: SetSecondVersion)
+	try shown.awaitPublishesOn(publishedOn, client: client)
+	try awaitSettledProject(client, uri: mainUri)
+	try shown.take(client)
+	return shown
+end 'projectFileChangedShows'
+
+test 'published set: closing the last document of a project clears what its check published on the files no document holds'
+	let root = stagedSetProject(PublishedSetDirName, projectSource: SetNoDefineProjectSource)
+	var client = LspClient.start()
+	if let running = try lastDocumentClosedShows(client, root: root) 'answered'
+		client.release()
+		harness.discardStagedDir(root)
+		try expectNothingShown(running, what: "no document is open, so a session started fresh shows nothing")
+	end 'answered' else (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'published set: closing the last document of a project clears what its check published on the files no document holds'
+
+function lastDocumentClosedShows(mutates client LspClient, root FilePath) returns ShownDiagnostics throws LspClientError
+	_ = try client.initializeAtRoot(root)
+	var shown = try openedSetMain(client, root: root)
+	try client.closeDocument(fileUriOf(setFile(root, name: SetMainFileName)))
+	_ = try client.listProjects()
+	try shown.take(client)
+	return shown
+end 'lastDocumentClosedShows'
+
+test 'published set: granting trust leaves nothing published of the project that was held until then'
+	let root = stagedSetProject(PublishedSetDirName, projectSource: SetNoSuchDefineProjectSource)
+	var client = LspClient.start()
+	if let running = try trustGrantedShows(client, root: root) 'answered'
+		client.release()
+		harness.discardStagedDir(root)
+		let fresh = try freshSessionOver(SetNoSuchDefineProjectSource, publishedOn: ShownNames.create(0))
+		try expectShownAsFresh(running, fresh: fresh, what: "trust was granted to a workspace whose project file describes a root with a define that names no constant")
+	end 'answered' else (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'published set: granting trust leaves nothing published of the project that was held until then'
+
+function trustGrantedShows(mutates client LspClient, root FilePath) returns ShownDiagnostics throws LspClientError
+	let mainUri = fileUriOf(setFile(root, name: SetMainFileName))
+	_ = try client.initializeAtRootWithTrust(root, trusted: false)
+	var shown = try openedSetMain(client, root: root)
+	try client.grantWorkspaceTrust()
+	try awaitSettledProject(client, uri: mainUri)
+	try shown.take(client)
+	return shown
+end 'trustGrantedShows'
+
+test 'published set: removing the workspace folder of a project clears what its check published on the files no document holds'
+	let root = stagedSetProject(PublishedSetDirName, projectSource: SetNoDefineProjectSource)
+	let other = harness.freshOutsideCheckoutDir(PublishedSetFreshDirName)
+	var client = LspClient.start()
+	if let running = try folderRemovedShows(client, root: root, other: other) 'answered'
+		client.release()
+		harness.discardStagedDir(root)
+		harness.discardStagedDir(other)
+		try expectNothingShown(running, what: "the project the folder held is dropped with it")
+	end 'answered' else (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'published set: removing the workspace folder of a project clears what its check published on the files no document holds'
+
+function folderRemovedShows(mutates client LspClient, root FilePath, other FilePath) returns ShownDiagnostics throws LspClientError
+	_ = try client.initializeAtWorkspaceFolders([root.clone(), other.clone()])
+	var shown = try openedSetMain(client, root: root)
+	try client.changeWorkspaceFolders(WorkspaceFolderRootArray.create(0), removed: [root.clone()])
+	_ = try client.listProjects()
+	try shown.take(client)
+	return shown
+end 'folderRemovedShows'
+
+test 'published set: a project file that stops parsing is reported on itself, as a session that opens its project reports it'
+	let root = stagedSetProject(PublishedSetDirName, projectSource: SetNoDefineProjectSource)
+	var client = LspClient.start()
+	if let running = try projectFileBrokenShows(client, root: root) 'answered'
+		client.release()
+		harness.discardStagedDir(root)
+		let fresh = try freshSessionOver(SetUnparsableProjectSource, publishedOn: setUnparsableAwaited())
+		try Expect.isTrue(fresh.of(SetProjectFileName).contains(SetParseErrorCode), message: "a project file that does not parse governs the document, and a session that opens the project shows {fresh.of(SetProjectFileName)} on it: the author is told {SetParseErrorCode}, as the author who opens the file is.")
+		try expectShownAsFresh(running, fresh: fresh, what: "the project file changed to a text that does not parse")
+	end 'answered' else (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'published set: a project file that stops parsing is reported on itself, as a session that opens its project reports it'
+
+function projectFileBrokenShows(mutates client LspClient, root FilePath) returns ShownDiagnostics throws LspClientError
+	return try projectFileChangedShows(client, root: root, changedTo: SetUnparsableProjectSource, publishedOn: setUnparsableAwaited())
+end 'projectFileBrokenShows'
+
+// setUnparsableAwaited are the files a session publishes on where the project file that governs its documents does not parse.
+function setUnparsableAwaited() returns ShownNames
+	return [SetProjectFileName.clone()]
+end 'setUnparsableAwaited'

@@ -75,30 +75,30 @@ let targetRelaySource = "public function kind() returns kinds.Kind\n\treturn kin
 
 let targetRelayedProgram = "function main() returns ExitCode\n\tmatch kind() 'k'\n\t\tfirst then print(\"first\\n\")\n\tend 'k'\n\treturn 0\nend 'main'\n"
 
-test 'a conditional of the program checks every target'
-	requireSourceForced("conditional.maxon", text: targetConditionalProgram, kind: ast.TargetRead.conditional)
-end 'a conditional of the program checks every target'
+test 'a conditional of the program checks the targets that answer it otherwise'
+	requireSourceForced("conditional.maxon", text: targetConditionalProgram, kind: ast.TargetRead.conditional, targets: 2)
+end 'a conditional of the program checks the targets that answer it otherwise'
 
-test 'a range that differs between targets checks every target'
-	requireSourceForced("range.maxon", text: targetRangeProgram, kind: ast.TargetRead.range)
-end 'a range that differs between targets checks every target'
+test 'a range that differs between targets checks the targets that answer it otherwise'
+	requireSourceForced("range.maxon", text: targetRangeProgram, kind: ast.TargetRead.range, targets: 2)
+end 'a range that differs between targets checks the targets that answer it otherwise'
 
-test 'a table of systems that differs between targets checks every target'
+test 'a table of systems that differs between targets checks the targets that answer it otherwise'
 	var made = TestDirectory.make("fix-targets", of: "system")
 	let tests = made.madeBelow(project.testsDirName)
 	let path = FilePath.joinedSpelling(madeIn(tests, name: "runtime"), name: "system.maxon")
 	var home = checkoutHome()
 	home.tests = Option.some(tests.clone())
-	requireForcedIn(made, path: path, text: targetSystemProgram, home: home, shared: false, kind: ast.TargetRead.system)
-end 'a table of systems that differs between targets checks every target'
+	requireForcedIn(made, path: path, text: targetSystemProgram, home: home, shared: false, kind: ast.TargetRead.system, targets: 4)
+end 'a table of systems that differs between targets checks the targets that answer it otherwise'
 
-test 'a library module reached through another that varies checks every target'
+test 'a library module reached through another that varies checks the targets that answer it otherwise'
 	requireRelayedForced(false)
-end 'a library module reached through another that varies checks every target'
+end 'a library module reached through another that varies checks the targets that answer it otherwise'
 
-test 'a library module reached through another that varies checks every target on the shared library'
+test 'a library module reached through another that varies checks the targets that answer it otherwise on the shared library'
 	requireRelayedForced(true)
-end 'a library module reached through another that varies checks every target on the shared library'
+end 'a library module reached through another that varies checks the targets that answer it otherwise on the shared library'
 
 function requireRelayedForced(shared bool)
 	var made = TestDirectory.make("fix-targets", of: "relayed")
@@ -108,30 +108,141 @@ function requireRelayedForced(shared bool)
 	let path = FilePath.joinedSpelling(made.path, name: "relayed.maxon")
 	var home = checkoutHome()
 	home.scriptlib = Option.some(scriptlib.clone())
-	requireForcedIn(made, path: path, text: targetRelayedProgram, home: home, shared: shared, kind: ast.TargetRead.reachedLibrary)
+	requireForcedIn(made, path: path, text: targetRelayedProgram, home: home, shared: shared, kind: ast.TargetRead.reachedLibrary, targets: 2)
 end 'requireRelayedForced'
 
-// requireForcedIn holds the program text, written at path in made and checked with home, to a forced check of every target, and ends made.
-function requireForcedIn(consumes made TestDirectory, path String, text String, home ast.Home, shared bool, kind ast.TargetRead)
+// requireForcedIn holds the program text, written at path in made and checked with home, to requireForced's verdict with targets targets checked, and ends made.
+function requireForcedIn(consumes made TestDirectory, path String, text String, home ast.Home, shared bool, kind ast.TargetRead, targets Count)
 	var held = made
 	writeTestFile(path, text: text)
-	requirePathForced(path, options: held.process.options(home.clone()), shared: shared, kind: kind)
+	requirePathForced(path, options: held.process.options(home.clone()), shared: shared, kind: kind, targets: targets)
 	held.ended()
 end 'requireForcedIn'
 
-test 'a library module that reads the target checks every target on the shared library and without it'
+test 'a library module that reads the target checks the targets that answer it otherwise on the shared library and without it'
 	for shared in [false, true] 'paths'
-		let cheap = checkedProgram("filepath", text: targetFilePathProgram, shared: shared)
-		if not cheap.reads.holds(ast.TargetRead.reachedLibrary) or cheap.checks != ast.knownTargets().count() then panic("a program of FilePath (shared: {shared}) read {cheap.reads.text()} and was checked {cheap.checks} times")
+		let cheap = checkedProgram("filepath", text: targetFilePathProgram, shared: shared, checks: Checks.cheap)
+		if not cheap.reads.holds(ast.TargetRead.reachedLibrary) or cheap.targets.count() != 2 then panic("a program of FilePath (shared: {shared}) read {cheap.reads.text()} and was checked {cheap.targets.count()} times")
 	end 'paths'
-end 'a library module that reads the target checks every target on the shared library and without it'
+end 'a library module that reads the target checks the targets that answer it otherwise on the shared library and without it'
 
 test 'a program of types whose modules read nothing of the target is checked once'
-	for shared in [false, true] 'paths'
-		let cheap = checkedProgram("plain", text: targetlessProgram, shared: shared)
-		if cheap.reads.any() or cheap.checks != 1 or cheap.errs.count() > 0 then panic("a program of Array, String and Map (shared: {shared}) read {cheap.reads.text()}, was checked {cheap.checks} times and found {cheap.errs.count()} errors")
-	end 'paths'
+	requireCheckedOnce("plain", text: targetlessProgram)
 end 'a program of types whose modules read nothing of the target is checked once'
+
+// A conditional that every known target answers alike (each is x64 or arm64): its other branch is no target's, so it is not
+// judged, and no target answers otherwise than the first.
+let targetAlikeProgram = "function main() returns ExitCode\n\t#if arch(x64) or arch(arm64)\n\t\treturn 0\n\t#else\n\t\treturn \"none\"\n\t#endif\nend 'main'\n"
+
+// A conditional that three targets answer alike and Windows otherwise: one check of each answer.
+let targetNegatedProgram = "function main() returns ExitCode\n\t#if not os(Windows)\n\t\treturn \"posix\"\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+test 'a conditional that every target answers alike is checked once'
+	requireCheckedOnce("alike", text: targetAlikeProgram)
+end 'a conditional that every target answers alike is checked once'
+
+// A conditional that one target alone answers true: the check of it, and of the first target, are all the program needs.
+let targetConjunctionProgram = "function main() returns ExitCode\n\t#if os(Linux) and arch(arm64)\n\t\treturn \"arm64 linux\"\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+test 'a conditional that one target alone answers otherwise is checked for that target and the first'
+	requireConditionalNamed("conjunction", text: targetConjunctionProgram, targets: 2, refused: true, answering: function(target ast.Target) gives target.name() == "arm64-linux")
+end 'a conditional that one target alone answers otherwise is checked for that target and the first'
+
+// A conditional inside a branch that no known target takes (a flag every target answers alike, here off) is not evaluated on
+// any target, so it reads nothing and its branches are no target's.
+let targetUnreachedProgram = "function main() returns ExitCode\n\t#if bootstrap(true)\n\t\t#if os(Windows)\n\t\t\treturn \"windows\"\n\t\t#else\n\t\t\treturn \"elsewhere\"\n\t\t#endif\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+// A conditional inside a branch that Windows alone takes: the other targets answer otherwise through the outer one alone, which
+// the first target's check records, and the inner one, which Windows evaluates, adds none of them.
+let targetNestedOuterProgram = "function main() returns ExitCode\n\t#if os(Windows)\n\t\t#if arch(arm64)\n\t\t\treturn \"arm64 windows\"\n\t\t#else\n\t\t\treturn 0\n\t\t#endif\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+// A conditional inside a branch that every target takes: the inner one is evaluated on each, and answers otherwise on Linux.
+let targetNestedInnerProgram = "function main() returns ExitCode\n\t#if arch(x64) or arch(arm64)\n\t\t#if os(Linux)\n\t\t\treturn \"linux\"\n\t\t#else\n\t\t\treturn 0\n\t\t#endif\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+test 'a conditional inside a branch that no target takes is checked once'
+	requireCheckedOnce("unreached", text: targetUnreachedProgram)
+end 'a conditional inside a branch that no target takes is checked once'
+
+test 'a conditional inside a branch that one target takes answers otherwise through the outer one alone'
+	requireConditionalNamed("nested-outer", text: targetNestedOuterProgram, targets: 2, refused: false, answering: function(target ast.Target) gives target.system != ast.TargetSystem.windows)
+end 'a conditional inside a branch that one target takes answers otherwise through the outer one alone'
+
+test 'a conditional inside a branch that every target takes answers otherwise as it is written'
+	requireConditionalNamed("nested-inner", text: targetNestedInnerProgram, targets: 2, refused: true, answering: function(target ast.Target) gives target.system == ast.TargetSystem.linux)
+end 'a conditional inside a branch that every target takes answers otherwise as it is written'
+
+test 'a conditional that the targets answer in two ways is checked for one target of each'
+	requireConditionalNamed("negated", text: targetNegatedProgram, targets: 2, refused: true, answering: function(target ast.Target) gives target.system != ast.TargetSystem.windows)
+end 'a conditional that the targets answer in two ways is checked for one target of each'
+
+// TargetTest says whether a known target is one of a set a test names.
+typealias TargetTest = function(ast.Target) returns bool
+
+// requireCheckedOnce holds the program of text, checked on the shared library and without it, to one check, no read and no error.
+function requireCheckedOnce(of String, text String)
+	for shared in [false, true] 'paths'
+		let cheap = checkedProgram(of, text: text, shared: shared, checks: Checks.cheap)
+		if cheap.reads.any() or cheap.targets.count() != 1 or cheap.errs.count() > 0 then panic("the program {of} (shared: {shared}) read {cheap.reads.text()}, was checked {cheap.targets.count()} times and found {formattedErrors(cheap.errs)}")
+	end 'paths'
+end 'requireCheckedOnce'
+
+// requireConditionalNamed holds the program of text to targets checks, which find an error where refused says so and none
+// otherwise, and the check of its first target to a conditional that exactly the known targets that answering says are in the
+// set answer otherwise than it.
+function requireConditionalNamed(of String, text String, targets Count, refused bool, answering TargetTest)
+	let cheap = checkedProgram(of, text: text, shared: false, checks: Checks.cheap)
+	let named = checkedProgram(of, text: text, shared: false, checks: Checks.first).reads.answeringOtherwise(ast.TargetRead.conditional)
+	if cheap.targets.count() != targets then panic("the program {of} was checked {cheap.targets.count()} times, not {targets}")
+	if (cheap.errs.count() > 0) != refused then panic("the program {of} found {formattedErrors(cheap.errs)}, with refused {refused}")
+	for target in ast.knownTargets() 'known'
+		if named.holds(target) != answering(target) then panic("the program {of} noted {target.name()} as answering otherwise: {named.holds(target)}")
+	end 'known'
+end 'requireConditionalNamed'
+
+// A byte string is the array of an integer type that packs a byte each, which ExitCode does on POSIX (255) and not on Windows
+// (32 bits): Windows refuses to return it as Codes (E3005), and the check of Windows alone says the others answer otherwise.
+let targetBytesProgram = "typealias Codes = Array with ExitCode\n\nfunction codes() returns Codes\n\treturn b\"AB\"\nend 'codes'\n\nfunction main() returns ExitCode\n\t_ = codes()\n\treturn 0\nend 'main'\n"
+
+test 'a byte string adopted as an array of an integer type that packs on some targets alone records the range'
+	let first = checkedProgram("bytes", text: targetBytesProgram, shared: false, checks: Checks.first)
+	let named = first.reads.answeringOtherwise(ast.TargetRead.range)
+	if first.errs.count() == 0 then panic("Windows adopted a byte string as an Array of ExitCode")
+	for target in ast.knownTargets() 'known'
+		if named.holds(target) != (target.system != ast.TargetSystem.windows) then panic("the check of Windows noted {target.name()} as answering the packing of ExitCode otherwise: {named.holds(target)}")
+	end 'known'
+end 'a byte string adopted as an array of an integer type that packs on some targets alone records the range'
+
+// A record of three ExitCodes packs into a word where they are a byte each (POSIX's 255) and not where they are 32 bits
+// (Windows's), so the instance of FixedArray for it has a zero slot on the first alone: Windows refuses its create (E3106) and
+// the others do not.
+let targetPackedProgram = "type Triple\n\tlet a as ExitCode\n\tlet b as ExitCode\n\tlet c as ExitCode\nend 'Triple'\n\ntypealias Triples = FixedArray with 3 Triple\n\nfunction main() returns ExitCode\n\tlet slots = Triples.create()\n\treturn slots.count() as ExitCode\nend 'main'\n"
+
+test 'an instance of a library type for a record of ExitCodes records the range that packs it'
+	let tier = diag.CodeTier.build
+	var process = TestProcess.start()
+	let given = process.options(checkoutHome())
+	for lanes in [CheckLanes.everyCore, CheckLanes.ownLane] 'lanes'
+		let cheap = checkedSource("packed.maxon", text: targetPackedProgram, tier: tier, checks: Checks.cheap, lanes: lanes, given: given, libraries: noFixLibraries())
+		let every = checkedSource("packed.maxon", text: targetPackedProgram, tier: tier, checks: Checks.every, lanes: lanes, given: given, libraries: noFixLibraries())
+		if not cheap.reads.holds(ast.TargetRead.range) or cheap.targets.count() != 2 then panic("a FixedArray of three ExitCodes' record read {cheap.reads.text()} and was checked {cheap.targets.count()} times")
+		if cheap.errs.count() == 0 or cheap.errs.count() != every.errs.count() then panic("the check of a FixedArray of three ExitCodes' record found {formattedErrors(cheap.errs)}, and the check of every target {formattedErrors(every.errs)}")
+	end 'lanes'
+	process.ended()
+end 'an instance of a library type for a record of ExitCodes records the range that packs it'
+
+// A constant whose value is a cast that may not fit, which a function reads: a lint runs the lower past the error, and only of
+// what does not read the constant.
+let targetlessConstantProgram = "type Pair\n\tvar a as Count\n\n\tstatic function make() returns Pair\n\t\treturn Pair\{a: 3\}\n\tend 'make'\nend 'Pair'\n\ntypealias Few = int(0 to 9)\n\nlet small = Pair.make().a as Few\n\nfunction main() returns ExitCode\n\tprint(\"\{small\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a lint of a constant whose value may fail reports it alone and lowers no function that reads it'
+	var process = TestProcess.start()
+	let given = process.options(checkoutHome())
+	for lanes in [CheckLanes.everyCore, CheckLanes.ownLane] 'lanes'
+		let found = checkedSource("constant.maxon", text: targetlessConstantProgram, tier: diag.CodeTier.lint, checks: Checks.first, lanes: lanes, given: given, libraries: noFixLibraries())
+		if found.errs.count() != 1 or found.errs.get(0).code != diag.errUncheckedFailure then panic("the lint found {formattedErrors(found.errs)}")
+	end 'lanes'
+	process.ended()
+end 'a lint of a constant whose value may fail reports it alone and lowers no function that reads it'
 
 // The runtime's source holds conditionals of its own, so a lint of the runtime reads them as any program's.
 test 'a lint of the runtime checks every target'
@@ -143,17 +254,17 @@ test 'a lint of the runtime checks every target'
 	options.checkedTier = diag.CodeTier.lint
 	let cheap = checkedPath(runtime, options: options, shared: false, checks: Checks.cheap, lanes: CheckLanes.everyCore)
 	made.ended()
-	if not cheap.reads.holds(ast.TargetRead.conditional) or cheap.checks != ast.knownTargets().count() then panic("a lint of the runtime read {cheap.reads.text()} and was checked {cheap.checks} times")
+	if not cheap.reads.holds(ast.TargetRead.conditional) or cheap.targets.count() != ast.knownTargets().count() then panic("a lint of the runtime read {cheap.reads.text()} and was checked {cheap.targets.count()} times")
 end 'a lint of the runtime checks every target'
 
-// checkedProgram is the check fix makes of the program of text, written as a file called after of in a directory of its own.
-function checkedProgram(of String, text String, shared bool) returns FixCheck
+// checkedProgram is the check fix makes of the program of text for the targets that checks names, written as a file called after of in a directory of its own.
+function checkedProgram(of String, text String, shared bool, checks Checks) returns FixCheck
 	var made = TestDirectory.make("fix-targets", of: of)
 	let path = FilePath.joinedSpelling(made.path, name: "{of}.maxon")
 	writeTestFile(path, text: text)
 	let options = made.process.options(checkoutHome())
-	let found = checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.everyCore)
-	requireLanesAgree(path, everyCore: found, ownLane: checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.ownLane))
+	let found = checkedPath(path, options: options, shared: shared, checks: checks, lanes: CheckLanes.everyCore)
+	requireLanesAgree(path, everyCore: found, ownLane: checkedPath(path, options: options, shared: shared, checks: checks, lanes: CheckLanes.ownLane))
 	made.ended()
 	return found
 end 'checkedProgram'
@@ -258,21 +369,21 @@ function madeIn(dir String, name String) returns String
 	return below
 end 'madeIn'
 
-function requireSourceForced(path String, text String, kind ast.TargetRead)
+function requireSourceForced(path String, text String, kind ast.TargetRead, targets Count)
 	let tier = diag.CodeTier.build
 	var process = TestProcess.start()
 	let given = process.options(checkoutHome())
 	for lanes in [CheckLanes.everyCore, CheckLanes.ownLane] 'lanes'
 		let cheap = checkedSource(path, text: text, tier: tier, checks: Checks.cheap, lanes: lanes, given: given, libraries: noFixLibraries())
-		requireForced(cheap, first: checkedSource(path, text: text, tier: tier, checks: Checks.first, lanes: lanes, given: given, libraries: noFixLibraries()), kind: kind)
+		requireForced(cheap, first: checkedSource(path, text: text, tier: tier, checks: Checks.first, lanes: lanes, given: given, libraries: noFixLibraries()), kind: kind, targets: targets)
 	end 'lanes'
 	requireLanesAgree(path, everyCore: checkedSource(path, text: text, tier: tier, checks: Checks.cheap, lanes: CheckLanes.everyCore, given: given, libraries: noFixLibraries()), ownLane: checkedSource(path, text: text, tier: tier, checks: Checks.cheap, lanes: CheckLanes.ownLane, given: given, libraries: noFixLibraries()))
 	process.ended()
 end 'requireSourceForced'
 
-function requirePathForced(path String, options Options, shared bool, kind ast.TargetRead)
+function requirePathForced(path String, options Options, shared bool, kind ast.TargetRead, targets Count)
 	for lanes in [CheckLanes.everyCore, CheckLanes.ownLane] 'lanes'
-		requireForced(checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: lanes), first: checkedPath(path, options: options, shared: shared, checks: Checks.first, lanes: lanes), kind: kind)
+		requireForced(checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: lanes), first: checkedPath(path, options: options, shared: shared, checks: Checks.first, lanes: lanes), kind: kind, targets: targets)
 	end 'lanes'
 	requireLanesAgree(path, everyCore: checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.everyCore), ownLane: checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.ownLane))
 end 'requirePathForced'
@@ -287,14 +398,15 @@ function requireLanesAgree(name String, everyCore FixCheck, ownLane FixCheck)
 		if e.code != o.code or e.file != o.file or e.line != o.line or e.col != o.col or e.message != o.message then panic("{name}: error {i} is {e.format()} on every core and {o.format()} on its own lane")
 	end 'errors'
 	if everyCore.reads.text() != ownLane.reads.text() then panic("{name}: the check on every core read {everyCore.reads.text()} and the check on its own lane {ownLane.reads.text()}")
-	if everyCore.checks != ownLane.checks then panic("{name}: the check on every core checked {everyCore.checks} targets and the check on its own lane {ownLane.checks}")
+	if everyCore.targets.count() != ownLane.targets.count() then panic("{name}: the check on every core checked {everyCore.targets.count()} targets and the check on its own lane {ownLane.targets.count()}")
 end 'requireLanesAgree'
 
-// requireForced holds the cheap check to a read of kind and to a check of every target, which is every target's verdict, and
-// which holds an error that the first target's check alone does not find.
-function requireForced(cheap FixCheck, first FixCheck, kind ast.TargetRead)
+// requireForced holds the cheap check to a read of kind and to a check of the first target and of each other that answers
+// otherwise than the targets checked before it, targets of them in all, which holds an error that the first target's check alone
+// does not find.
+function requireForced(cheap FixCheck, first FixCheck, kind ast.TargetRead, targets Count)
 	if first.errs.count() > 0 then panic("the first target refused the program: {formattedErrors(first.errs)}")
 	if not cheap.reads.holds(kind) then panic("the first check read {cheap.reads.text()}, not {kind.name}, and found {formattedErrors(cheap.errs)}")
-	if cheap.checks != ast.knownTargets().count() then panic("the cheap check checked {cheap.checks} targets, not every one")
+	if cheap.targets.count() != targets then panic("the cheap check checked {cheap.targets.count()} targets, not {targets}")
 	if cheap.errs.count() == 0 then panic("no other target refused the program")
 end 'requireForced'

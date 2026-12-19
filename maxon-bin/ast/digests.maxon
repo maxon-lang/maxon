@@ -2,27 +2,58 @@
 // does not show: what its check inferred from bodies (FuncFacts, inferredParamFlags, CallFacts), each written by its generated
 // digest. It names each function and type by its link name, which no place among the modules enters, so every compile of the
 // same source makes the same digest.
-export function exportedFacts(p Project, ms ModuleState, typing Typing) returns table.Digest
-	var names = LinkNames.new()
+//
+// It leaves out what surface, the module's, hides, and what it infers alike of a function and its generic: the instances a
+// module holds are its own, which only its own bodies ask for, so an instance is in it only where the two differ.
+export function exportedFacts(p Project, ms ModuleState, typing Typing, surface Surface) returns table.Digest
+	var names = LinkNames.new(surface)
 	var own = FuncIDList.create(0)
 	for l in 0 upto ms.funcs.listCount() 'lists'
 		for i in 0 upto ms.funcs.listLength(l) 'functions'
-			own.push(try handleWord(ms.funcs.slot, list: l, index: i) as FuncID otherwise panic("a function handle past its bits"))
+			let fid = try handleWord(ms.funcs.slot, list: l, index: i) as FuncID otherwise panic("a function handle past its bits")
+			holdToSurface(p, ms: ms, surface: surface, fid: fid)
+			if names.shows(p, ms: ms, fid: fid) and not inferredAsOrigin(p, ms: ms, fid: fid) then own.push(fid)
 		end 'functions'
 	end 'lists'
 	var h = table.Hasher.new()
 	h.addCount(own.count())
 	for fid in names.inLinkOrder(p, ms: ms, fids: own) 'functions'
 		addFuncLinkName(h, p: p, ms: ms, names: names, fid: fid)
-		let f = funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
-		digestFuncFacts(h, v: f.facts)
-		for param in f.params 'params'
-			digestParamSpec(h, v: param)
-		end 'params'
+		addInferred(h, p: p, ms: ms, fid: fid)
 	end 'functions'
 	digestCallFacts(h, names: names, p: p, ms: ms, v: typing.facts)
 	return h.digest()
 end 'exportedFacts'
+
+// addInferred adds to h what the check infers of the function fid and its parameters, which its entry holds.
+function addInferred(mutates h table.Hasher, p Project, ms ModuleState, fid FuncID)
+	let f = funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	digestFuncFacts(h, v: f.facts)
+	for param in f.params 'params'
+		digestParamSpec(h, v: param)
+	end 'params'
+end 'addInferred'
+
+// inferredAsOrigin is whether fid is an instance of which the check infers what it does of its generic.
+function inferredAsOrigin(p Project, ms ModuleState, fid FuncID) returns bool
+	let origin = funcOrigin(ms.funcs, funcReads: p.funcs, f: fid)
+	if origin == fid then return false
+	var ofInstance = table.Hasher.new()
+	addInferred(ofInstance, p: p, ms: ms, fid: fid)
+	var ofGeneric = table.Hasher.new()
+	addInferred(ofGeneric, p: p, ms: ms, fid: origin)
+	return ofInstance.digest().equals(ofGeneric.digest())
+end 'inferredAsOrigin'
+
+// holdToSurface stops the compile where surface leaves out the body of the function fid of the module of ms though other
+// modules' stages read it (readsBodyAcross): the module's summary would not change with it.
+function holdToSurface(p Project, ms ModuleState, surface Surface, fid FuncID)
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	if entry.module != ms.module or entry.genericOrigin != noFunc or entry.isClosure or entry.bodyRef == 0 or entry.endNode == 0 then return
+	let tree = ms.tree()
+	if surface.hides(tree.startOf(entry.nodeID)) or not surface.leavesOut(tree.startOf(entry.endNode)) then return
+	if readsBodyAcross(entry, tree: tree, tt: ms.types, reads: p.types) then panic("ast: the public text of module {ms.module} leaves out the body of '{entry.name}', which other modules' stages read (readsBodyAcross, copiesBody)")
+end 'holdToSurface'
 
 // addFuncLinkName and addTypeLinkName are how a digest names a function or a type: by its link name, never its handle, which
 // names its module by its place among the compile's modules.
@@ -43,14 +74,16 @@ typealias PlacesByName = table.StringMap with Count
 
 typealias NamePlaces = Array with Count
 
-// LinkNames are the link names of the functions a digest named, each made once, and the names of the module's stored code.
+// LinkNames are the link names of the functions a digest named, each made once, and the names of the module's stored code. An
+// order of them leaves out what surface, the module's, hides.
 type LinkNames
+	var surface as Surface
 	var made as table.IntMap with String
 	var stored as table.IntMap with String
 	var storedNamed as bool
 
-	static function new() returns LinkNames
-		return LinkNames{made: table.IntMap.new(), stored: table.IntMap.new(), storedNamed: false}
+	static function new(surface Surface) returns LinkNames
+		return LinkNames{surface: surface.clone(), made: table.IntMap.new(), stored: table.IntMap.new(), storedNamed: false}
 	end 'new'
 
 	function of(mutates self, p Project, ms ModuleState, fid FuncID) returns String
@@ -58,39 +91,51 @@ type LinkNames
 		return made.expect(fid as Count, what: "link name").clone()
 	end 'of'
 
-	// inLinkOrder is fids in the byte order of their link names, which no two of them share.
+	// shows is whether another module can name the function fid, or the generic it is an instance of.
+	function shows(p Project, ms ModuleState, fid FuncID) returns bool
+		return not hidesFunction(p, ms: ms, module: ms.module, surface: surface, f: fid)
+	end 'shows'
+
+	// inLinkOrder is the functions of fids that show in the byte order of their link names, which no two of them share.
 	function inLinkOrder(mutates self, p Project, ms ModuleState, fids FuncIDList) returns FuncIDList
+		var shown = FuncIDList.create(0)
 		var names = StringList.create(0)
 		for fid in fids 'named'
+			if not self.shows(p, ms: ms, fid: fid) then continue 'named'
+			shown.push(fid)
 			names.push(self.of(p, ms: ms, fid: fid))
 		end 'named'
 		var ordered = FuncIDList.create(0)
 		for at in nameOrder(names, what: "functions") 'ordered'
-			ordered.push(try fids.get(at) otherwise panic("a place past the functions named"))
+			ordered.push(try shown.get(at) otherwise panic("a place past the functions named"))
 		end 'ordered'
 		return ordered
 	end 'inLinkOrder'
 
 	// storedName is the name of the expression node of stored code of the module of ms: the declaration that holds it, by its
-	// place among the module's declarations, and the place of the expression in it, which an edit of a body moves no more than
-	// it moves a link name.
+	// place among the module's declarations that show, and the place of the expression in it, which an edit of a body moves no
+	// more than it moves a link name.
 	function storedName(mutates self, p Project, ms ModuleState, node NodeID) returns String
 		if not self.storedNamed 'name'
-			nameStoredCode(p, module: ms.module, out: self.stored)
+			nameStoredCode(p, module: ms.module, surface: self.surface, out: self.stored)
 			self.storedNamed = true
 		end 'name'
 		return self.stored.expect(node as Count, what: "the name of stored code").clone()
 	end 'storedName'
 
-	// inStoredOrder is nodes, expressions of stored code of the module of ms, in the byte order of their names (storedName).
+	// inStoredOrder is those of nodes, expressions of stored code of the module of ms, that show in the byte order of their names
+	// (storedName).
 	function inStoredOrder(mutates self, p Project, ms ModuleState, nodes NodeIDList) returns NodeIDList
+		var shown = NodeIDList.create(0)
 		var names = StringList.create(0)
 		for node in nodes 'named'
+			if hidesNode(p, module: ms.module, surface: surface, node: node) then continue 'named'
+			shown.push(node)
 			names.push(self.storedName(p, ms: ms, node: node))
 		end 'named'
 		var ordered = NodeIDList.create(0)
 		for at in nameOrder(names, what: "stored code at nodes") 'ordered'
-			ordered.push(try nodes.get(at) otherwise panic("a place past the nodes named"))
+			ordered.push(try shown.get(at) otherwise panic("a place past the nodes named"))
 		end 'ordered'
 		return ordered
 	end 'inStoredOrder'
@@ -117,16 +162,20 @@ function nameOrder(names StringList, what String) returns NamePlaces
 	return ordered
 end 'nameOrder'
 
-// nameStoredCode names into out, by its node, each expression of stored code of the module (StoredCode): the default of a
-// parameter of a function or a method, the default of a field, and the value of a constant.
-function nameStoredCode(p Project, module diag.ModuleID, mutates out table.IntMap with String)
-	for (i, decl) in p.moduleAt(modIndex(module)).decls.enumerated() 'decls'
+// nameStoredCode names into out, by its node, each expression of stored code of the module (StoredCode) in a declaration that
+// its surface does not hide: the default of a parameter of a function or a method, the default of a field, and the value of a
+// constant.
+function nameStoredCode(p Project, module diag.ModuleID, surface Surface, mutates out table.IntMap with String)
+	var i = 0 as Count
+	for decl in p.moduleAt(modIndex(module)).decls 'decls'
+		if hidesNode(p, module: module, surface: surface, node: decl.nodeID()) then continue 'decls'
+		i = table.successor(i)
 		match decl 'decl'
 			funcDecl(f) then nameParamDefaults(f, prefix: "{i}", out: out)
-			typeDecl(td) then nameRecordDefaults(td, prefix: "{i}", out: out)
-			unionDecl(ud) then nameMethodDefaults(ud.methods, prefix: "{i}", out: out)
-			enumDecl(ed) then nameMethodDefaults(ed.methods, prefix: "{i}", out: out)
-			extensionDecl(xd) then nameMethodDefaults(xd.methods, prefix: "{i}", out: out)
+			typeDecl(td) then nameRecordDefaults(td, p: p, module: module, surface: surface, prefix: "{i}", out: out)
+			unionDecl(ud) then nameMethodDefaults(ud.methods, p: p, module: module, surface: surface, prefix: "{i}", out: out)
+			enumDecl(ed) then nameMethodDefaults(ed.methods, p: p, module: module, surface: surface, prefix: "{i}", out: out)
+			extensionDecl(xd) then nameMethodDefaults(xd.methods, p: p, module: module, surface: surface, prefix: "{i}", out: out)
 			constDecl(cd) then out.insert(cd.value as Count, value: "{i}")
 			aliasDecl(_) then continue 'decls'
 			interfaceDecl(_) then continue 'decls'
@@ -134,15 +183,18 @@ function nameStoredCode(p Project, module diag.ModuleID, mutates out table.IntMa
 	end 'decls'
 end 'nameStoredCode'
 
-function nameRecordDefaults(td TypeDecl, prefix String, mutates out table.IntMap with String)
+function nameRecordDefaults(td TypeDecl, p Project, module diag.ModuleID, surface Surface, prefix String, mutates out table.IntMap with String)
 	for field in td.fields 'fields'
 		if field.defaultRef != 0 then out.insert(field.defaultRef as Count, value: "{prefix}.{field.name}")
 	end 'fields'
-	nameMethodDefaults(td.methods, prefix: prefix, out: out)
+	nameMethodDefaults(td.methods, p: p, module: module, surface: surface, prefix: prefix, out: out)
 end 'nameRecordDefaults'
 
-function nameMethodDefaults(methods FuncDeclList, prefix String, mutates out table.IntMap with String)
-	for (k, method) in methods.enumerated() 'methods'
+function nameMethodDefaults(methods FuncDeclList, p Project, module diag.ModuleID, surface Surface, prefix String, mutates out table.IntMap with String)
+	var k = 0 as Count
+	for method in methods 'methods'
+		if hidesNode(p, module: module, surface: surface, node: method.id) then continue 'methods'
+		k = table.successor(k)
 		nameParamDefaults(method, prefix: "{prefix}.{k}", out: out)
 	end 'methods'
 end 'nameMethodDefaults'

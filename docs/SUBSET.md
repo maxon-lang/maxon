@@ -3164,7 +3164,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   A call of a requirement of such an interface, through a value of it or a bound `where T implements Route`, may sleep or do
   I/O and nothing more (`noteCall`): it adds no wait on another party and no send. The flag is part of the interface's
   declaration (`ast.TypeEntry.requiresService`), so a module that names the interface reads it from there, and of the public
-  text that the build cache's summary of a module digests (`publicDigest`), whose header line holds it. It holds for the
+  text that the build cache's summary of a module digests (`ast.Surface`), whose header line holds it. It holds for the
   requirements that the interface declares, and for those that an interface extending it inherits, but an interface that
   extends it holds the requirements it declares itself to it only by saying so. A generic type's conformance is judged once,
   at its declaration, where the methods of its type parameters are not seen: a requirement's method that calls one is
@@ -3611,7 +3611,7 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   no read reaches is dropped with the blocks nothing reaches, so an argument the callee does not read costs nothing; a
   `LazyArg`, `LazyRead` or `LazyRelease` that reaches a later pass, the interpreter or the back end is an internal error. The
   interpreter runs the expanded IR. The body of such a function crosses modules as its source does, as a generic's does: a
-  module's public text keeps it (`publicDigest`), so an edit of it rebuilds the modules that call it and no others. A
+  module's public text keeps it (`ast.Surface`), so an edit of it rebuilds the modules that call it and no others. A
   function with a lazy parameter that nothing calls is never lowered, so an error that only lowering finds in its body is
   reported at its first call, as a generic's is at its first instance.
 

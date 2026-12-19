@@ -68,7 +68,8 @@ running the project file's targets, so the project is the one source root a targ
 - **A trusted workspace** runs the targets of the project file in the order it declares them. Each distinct source root a
   target describes is a project; a document is in the first target's project whose root holds it, and a document under the
   project file's directory that no target's root holds is a program of its own. A project file that declares no target leaves the
-  project its directory.
+  project its directory, and its own code is checked all the same, so one that does not parse is shown its error as one that
+  declares a target is.
 - **An untrusted workspace** does not run the project file. The project is its directory, and the project file carries one
   diagnostic of severity Information at its first character, "this project's source list applies once the workspace is trusted;
   until then the project is its directory". An editor that offers workspace trust tells the server with `maxon/workspaceTrust`,
@@ -84,7 +85,7 @@ running the project file's targets, so the project is the one source root a targ
   of the target that was run, or at the first character where the whole file was refused; the documents it held have their
   diagnostics cleared. A target that describes no build, a project file that does not lex or compile, one that cannot be read
   (`E1904`) and one below another project's (`E2074`, at the start of the file) are refused. The project file's own code is
-  checked first, and no target runs while that finds an error.
+  checked first, whether or not it declares a target, and no target runs while that finds an error.
 - **The breaking changes since the compiler release that last built the project** are on the project file, each a
   diagnostic of severity Information at its first character, as `maxon build` reports them (see
   [Breaking changes since the last build](/docs/cli/project-structure/#breaking-changes-since-the-last-build)); a record that

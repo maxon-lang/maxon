@@ -1,12 +1,12 @@
 // repositoryRoot is the repository's root as the tests of this directory reach it: they run in their file's directory.
 let repositoryRoot = "../../.."
 
-// reading is a rung whose lint reported once for each of targets: its first report holds the share of the lint's allocations that
+// reading is a rung whose lint reported once for each of compiles: its first report holds the share of the lint's allocations that
 // one target's compile made (every target's alike), the last all of them.
-function reading(allocations Count, lint Count, targets Count, cpuMillis sys.Nanos) returns RungReading
+function reading(allocations Count, lint Count, compiles Count, cpuMillis sys.Nanos) returns RungReading
 	let cpu = try cpuMillis * sys.millisecond otherwise panic("a time past i64.max")
-	let share = try lint / targets otherwise panic("a lint of no targets")
-	let allocated = timings.Allocated.make(timings.Heap.make(lint, bytes: lint), first: timings.Heap.make(share, bytes: share), reports: targets)
+	let share = try lint / compiles otherwise panic("a lint of no compile")
+	let allocated = timings.Allocated.make(timings.Heap.make(lint, bytes: lint), first: timings.Heap.make(share, bytes: share), reports: compiles, sites: timings.Sites.create())
 	return RungReading.make(allocations, bytes: allocations, lint: allocated, cpu: cpu, peakBytes: 0, stages: timings.Stages.create(0))
 end 'reading'
 
@@ -17,11 +17,11 @@ let lintBelow = 50000
 // ladder is three rungs whose allocations grow by steps and then by next over a constant cost, at the processor times given, and
 // whose lint's allocations, of one target, grow by the same steps and then by lintNext over a constant cost lintBelow less.
 function ladder(constant Count, steps Count, next Count, lintNext Count, cpu Times) returns RungReadings
-	return weighed(constant, lintConstant: try constant - lintBelow otherwise panic("a constant below lintBelow"), targets: 1, steps: steps, next: next, lintNext: lintNext, cpu: cpu)
+	return weighed(constant, lintConstant: try constant - lintBelow otherwise panic("a constant below lintBelow"), compiles: 1, steps: steps, next: next, lintNext: lintNext, cpu: cpu)
 end 'ladder'
 
-// weighed is ladder with the lint's constant cost given, and its allocations those of targets compiles of the program.
-function weighed(constant Count, lintConstant Count, targets Count, steps Count, next Count, lintNext Count, cpu Times) returns RungReadings
+// weighed is ladder with the lint's constant cost given, and its allocations those of the program compiled as often as compiles says.
+function weighed(constant Count, lintConstant Count, compiles Count, steps Count, next Count, lintNext Count, cpu Times) returns RungReadings
 	var readings = RungReadings.create(0)
 	var allocations = constant
 	var lint = lintConstant
@@ -34,7 +34,7 @@ function weighed(constant Count, lintConstant Count, targets Count, steps Count,
 			allocations = try allocations + next otherwise panic("too many")
 			lint = try lint + lintNext otherwise panic("too many")
 		end 'third'
-		readings.push(reading(allocations, lint: lint, targets: targets, cpuMillis: millis))
+		readings.push(reading(allocations, lint: lint, compiles: compiles, cpuMillis: millis))
 	end 'rungs'
 	return readings
 end 'weighed'
@@ -45,7 +45,7 @@ typealias Times = Array with sys.Nanos
 function agreeing() returns Repeats
 	var repeats = Repeats.create(0)
 	for series in Series.allCases 'series'
-		repeats.push(Repeat.make(0, series: series, first: timings.Heap.make(5, bytes: 50), second: timings.Heap.make(5, bytes: 50)))
+		repeats.push(Repeat.make(0, series: series, first: timings.Allocated.unstaged(5, bytes: 50), second: timings.Allocated.unstaged(5, bytes: 50)))
 	end 'series'
 	return repeats
 end 'agreeing'
@@ -89,7 +89,7 @@ end 'verdictWith'
 // disagreeing is the repeats of a ladder whose two compiles of the series differ at rung 1 and whose other compiles agree.
 function disagreeing(series Series) returns Repeats
 	var repeats = agreeing()
-	repeats.push(Repeat.make(1, series: series, first: timings.Heap.make(7, bytes: 70), second: timings.Heap.make(8, bytes: 70)))
+	repeats.push(Repeat.make(1, series: series, first: timings.Allocated.unstaged(7, bytes: 70), second: timings.Allocated.unstaged(8, bytes: 70)))
 	return repeats
 end 'disagreeing'
 
@@ -117,39 +117,39 @@ test 'the lint series is judged as the builds are: a bend of it fails as lint BE
 	if both.failures().count() != 2 then panic("a bend of each series: {both.words()}")
 end 'the lint series is judged as the builds are: a bend of it fails as lint BENT, and two lints that disagree as lint NONDETERMINISTIC'
 
-// heavier is the verdict on a ladder whose builds start at 100000 allocations and whose lints, of targets compiles, start at lintConstant,
+// heavier is the verdict on a ladder whose builds start at 100000 allocations and whose lints, of so many compiles, start at lintConstant,
 // both growing by the steps of a linear program and the lints by lintNext at the top.
-function heavier(lintConstant Count, targets Count, lintNext Count) returns Verdict
-	return try verdictOf(weighed(100000, lintConstant: lintConstant, targets: targets, steps: 1000, next: linearNext, lintNext: lintNext, cpu: [100, 200, 400]), repeats: agreeing()) otherwise panic("judged")
+function heavier(lintConstant Count, compiles Count, lintNext Count) returns Verdict
+	return try verdictOf(weighed(100000, lintConstant: lintConstant, compiles: compiles, steps: 1000, next: linearNext, lintNext: lintNext, cpu: [100, 200, 400]), repeats: agreeing()) otherwise panic("judged")
 end 'heavier'
 
 let heavyReason = "a lint of a target makes no code, so it allocates no more than the build of the same program"
 
 test 'a lint that allocates more than the build of the same program is lint HEAVY, one that allocates as many passes, and the verdicts of g stay'
-	let equal = heavier(100000, targets: 1, lintNext: linearNext)
+	let equal = heavier(100000, compiles: 1, lintNext: linearNext)
 	if not equal.passes() then panic("a lint of as many allocations as the build: {equal.words()}")
-	if not equal.words().contains("lint weight: the lint (one target) made 103000 allocations at the top rung, 1.000 times the build's 103000, within 1.00") then panic("the words of a lint as heavy as the build are {equal.words()}")
-	let lighter = heavier(50000, targets: 1, lintNext: linearNext)
+	if not equal.words().contains("lint weight: the lint (one compile) made 103000 allocations at the top rung, 1.000 times the build's 103000, within 1.00") then panic("the words of a lint as heavy as the build are {equal.words()}")
+	let lighter = heavier(50000, compiles: 1, lintNext: linearNext)
 	if not lighter.passes() then panic("a lint of half the allocations of the build: {lighter.words()}")
-	if heavier(100001, targets: 1, lintNext: linearNext).passes() then panic("a lint of one allocation more than the build passes")
-	expectOnlyFailure(heavier(150000, targets: 1, lintNext: linearNext), start: "lint HEAVY: the lint (one target) made 153000 allocations at the top rung, 1.485 times the build's 103000, over 1.00: {heavyReason}")
-	let bentAndHeavy = heavier(150000, targets: 1, lintNext: bentNext)
+	if heavier(100001, compiles: 1, lintNext: linearNext).passes() then panic("a lint of one allocation more than the build passes")
+	expectOnlyFailure(heavier(150000, compiles: 1, lintNext: linearNext), start: "lint HEAVY: the lint (one compile) made 153000 allocations at the top rung, 1.485 times the build's 103000, over 1.00: {heavyReason}")
+	let bentAndHeavy = heavier(150000, compiles: 1, lintNext: bentNext)
 	let failures = bentAndHeavy.failures()
 	if failures.count() != 2 or not failures.get(0).startsWith("lint BENT: g of the lint allocations made at the top rungs is 2.150") or not failures.get(1).startsWith("lint HEAVY: ") then panic("a lint that bends and is heavy fails as {bentAndHeavy.words()}")
-	let linearAndHeavy = heavier(150000, targets: 1, lintNext: linearNext)
+	let linearAndHeavy = heavier(150000, compiles: 1, lintNext: linearNext)
 	if not linearAndHeavy.words().contains("lint linear: g of the lint allocations made at the top rungs is 2.000, within 2.05") then panic("the weight of a lint changed its g's verdict: {linearAndHeavy.words()}")
 end 'a lint that allocates more than the build of the same program is lint HEAVY, one that allocates as many passes, and the verdicts of g stay'
 
-test 'a lint of several targets is weighed by its first compile alone, and its words say how many targets it covers'
-	let covered = heavier(400000, targets: 4, lintNext: linearNext)
+test 'a lint of several compiles is weighed by its first one alone, and its words say how many it made'
+	let covered = heavier(400000, compiles: 4, lintNext: linearNext)
 	if not covered.passes() then panic("a lint whose four compiles allocate four times the build, each as much as it: {covered.words()}")
-	if not covered.words().contains("lint weight: the lint's first compile (one of its 4 targets) made 100750 allocations at the top rung, 0.978 times the build's 103000, within 1.00") then panic("the words of a lint of four targets are {covered.words()}")
-	expectOnlyFailure(heavier(800000, targets: 4, lintNext: linearNext), start: "lint HEAVY: the lint's first compile (one of its 4 targets) made 200750 allocations at the top rung, 1.949 times the build's 103000, over 1.00: {heavyReason}")
-end 'a lint of several targets is weighed by its first compile alone, and its words say how many targets it covers'
+	if not covered.words().contains("lint weight: the lint's first compile (of the 4 it made) made 100750 allocations at the top rung, 0.978 times the build's 103000, within 1.00") then panic("the words of a lint of four compiles are {covered.words()}")
+	expectOnlyFailure(heavier(800000, compiles: 4, lintNext: linearNext), start: "lint HEAVY: the lint's first compile (of the 4 it made) made 200750 allocations at the top rung, 1.949 times the build's 103000, over 1.00: {heavyReason}")
+end 'a lint of several compiles is weighed by its first one alone, and its words say how many it made'
 
 test 'a heavy lint is a row whose Watch cell says lint HEAVY, with the lint allocations of the whole lint'
-	let heavy = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(weighed(100000, lintConstant: 150000, targets: 1, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 400]))) otherwise panic("a row")
-	if not heavy.endsWith("| 2.00 | 2.00 | lint HEAVY: the lint (one target) made 153000 allocations at the top rung, 1.485 times the build's 103000, over 1.00: {heavyReason} | 153000 | 2.000 |") then panic("the heavy row is\n{heavy}")
+	let heavy = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(weighed(100000, lintConstant: 150000, compiles: 1, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 400]))) otherwise panic("a row")
+	if not heavy.endsWith("| 2.00 | 2.00 | lint HEAVY: the lint (one compile) made 153000 allocations at the top rung, 1.485 times the build's 103000, over 1.00: {heavyReason} | 153000 | 2.000 |") then panic("the heavy row is\n{heavy}")
 end 'a heavy lint is a row whose Watch cell says lint HEAVY, with the lint allocations of the whole lint'
 
 // judged is the ladder that measureLadder makes of readings whose repeats agree.
@@ -358,3 +358,62 @@ end 'hasWordAboveSignedRange'
 let Digit0 = 48
 
 let Digit9 = 57
+
+// staged is a compile that allocated outside its stages, besides the check and the emit stage, and what the stages' tasks allocated.
+function staged(outside Count, check Count, emit Count) returns timings.Allocated
+	var sites = timings.Sites.create()
+	sites.add("check", count: check)
+	sites.add("emit", count: emit)
+	return allocatedWith(outside, sites: sites)
+end 'staged'
+
+function allocatedWith(outside Count, sites timings.Sites) returns timings.Allocated
+	let total = try outside + sites.total() otherwise panic("a total past a word")
+	return timings.Allocated.make(timings.Heap.make(total, bytes: total), first: timings.Heap.make(total, bytes: total), reports: 1, sites: sites.clone())
+end 'allocatedWith'
+
+test 'two compiles name the stages that allocated differently, the widest gap first, with what each allocated'
+	let said = try differenceWords(staged(10, check: 100, emit: 50), second: staged(10, check: 103, emit: 60)) otherwise panic("compared")
+	if said != "allocations differ in emit 50 and 60, check 100 and 103" then panic("the stages that differ are named: {said}")
+end 'two compiles name the stages that allocated differently, the widest gap first, with what each allocated'
+
+test 'a stage that only one compile has tasks of allocated nothing in the other'
+	var more = timings.Sites.create()
+	more.add("check", count: 100)
+	more.add("emit", count: 50)
+	more.add("link", count: 4)
+	let said = try differenceWords(staged(10, check: 100, emit: 50), second: allocatedWith(10, sites: more)) otherwise panic("compared")
+	if said != "allocations differ in link 0 and 4" then panic("a stage of the second compile alone is named: {said}")
+	let reversed = try differenceWords(allocatedWith(10, sites: more), second: staged(10, check: 100, emit: 50)) otherwise panic("compared")
+	if reversed != "allocations differ in link 4 and 0" then panic("a stage of the first compile alone is named: {reversed}")
+end 'a stage that only one compile has tasks of allocated nothing in the other'
+
+test 'compiles whose stages allocated alike but whose totals differ say the count was read while another thread still allocated'
+	let said = try differenceWords(staged(10, check: 100, emit: 50), second: staged(20, check: 100, emit: 50)) otherwise panic("compared")
+	if said != "allocations differ in outside the stages 10 and 20: every stage allocated alike, so the count was read while another thread still allocated, or the process differed before its first task" then panic("a difference outside every stage is said so: {said}")
+end 'compiles whose stages allocated alike but whose totals differ say the count was read while another thread still allocated'
+
+test 'compiles that allocated alike everywhere differ in their bytes alone'
+	let said = try differenceWords(timings.Allocated.unstaged(5, bytes: 50), second: timings.Allocated.unstaged(5, bytes: 51)) otherwise panic("compared")
+	if said != "every stage and what lies outside them allocated alike, so the bytes alone differ" then panic("equal counts are said so: {said}")
+	let found = try stageDifferences(staged(10, check: 100, emit: 50), second: staged(10, check: 100, emit: 50)) otherwise panic("compared")
+	if found.count() != 0 then panic("equal tables differ in {found.count()} stages")
+end 'compiles that allocated alike everywhere differ in their bytes alone'
+
+test 'only the widest stages that differ are named, and the rest are counted'
+	var first = timings.Sites.create()
+	var second = timings.Sites.create()
+	for i in 0 upto 10 'stages'
+		first.add("s{i}", count: 100)
+		second.add("s{i}", count: 100 + i + 1)
+	end 'stages'
+	let said = try differenceWords(allocatedWith(0, sites: first), second: allocatedWith(0, sites: second)) otherwise panic("compared")
+	if said != "allocations differ in s9 100 and 110, s8 100 and 109, s7 100 and 108, s6 100 and 107, s5 100 and 106, s4 100 and 105, s3 100 and 104, s2 100 and 103, and in 2 more" then panic("the widest 8 are named: {said}")
+end 'only the widest stages that differ are named, and the rest are counted'
+
+test 'a nondeterministic rung says where its compiles differ'
+	let repeat = Repeat.make(2, series: Series.lint, first: staged(10, check: 100, emit: 50), second: staged(10, check: 101, emit: 50))
+	if repeat.agrees() then panic("compiles that allocated 160 and 161 agree")
+	let said = try repeat.words() otherwise panic("compared")
+	if said != "rung 2 is nondeterministic: its two lints made 160 and 161 allocations of 160 and 161 bytes; allocations differ in check 100 and 101" then panic("the words of the rung: {said}")
+end 'a nondeterministic rung says where its compiles differ'

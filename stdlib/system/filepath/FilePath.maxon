@@ -247,57 +247,6 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 		return false
 	end 'isAbsolute'
 
-	#if os(Windows)
-		/// Does `spelled` open with a drive letter, its colon and a separator (`C:\`)?
-		static function hasDriveRoot(spelled String) returns bool
-			return hasDrivePrefix(spelled) and spelled.byteLength() > DrivePrefixLength and isSeparator(spelled.byteAtOrPanic(DrivePrefixLength))
-		end 'hasDriveRoot'
-
-		/// Does `spelled` open with a drive letter and its colon (`C:`)?
-		static function hasDrivePrefix(spelled String) returns bool
-			if spelled.byteLength() < DrivePrefixLength then return false
-			return urlsyntax.urlIsAlpha(spelled.byteAtOrPanic(0)) and spelled.byteAtOrPanic(1) == DriveColonByte
-		end 'hasDrivePrefix'
-
-		/// Does `spelled` open with `\\?\` or `\\.\`, a separator of either kind in each place of the backslashes?
-		static function hasDevicePrefix(spelled String) returns bool
-			if spelled.byteLength() < DevicePrefixLength then return false
-			let marker = spelled.byteAtOrPanic(2)
-			return isSeparator(spelled.byteAtOrPanic(0)) and isSeparator(spelled.byteAtOrPanic(1)) and (marker == QuestionMarkByte or marker == DeviceDotByte) and isSeparator(spelled.byteAtOrPanic(3))
-		end 'hasDevicePrefix'
-
-		/// The root length of a device path: its prefix and its volume, the next name (`C:`, `Volume{…}`), with the separator
-		/// after it, as a drive's `C:\` is; where that name is `UNC` the volume is the network share that follows it.
-		static function deviceRootLength(spelling String) returns BytePos
-			let len = spelling.byteLength()
-			let volumeEnd = separatorAtOrEnd(spelling, from: DevicePrefixLength)
-			if volumeEnd == len then return len
-			let afterVolume = try volumeEnd + 1 otherwise panic("out of range")
-			if urlsyntax.urlByteRange(spelling, from: DevicePrefixLength, until: volumeEnd).toLower() == DeviceUncVolume then return uncRootLength(spelling, serverStart: afterVolume)
-			return afterVolume
-		end 'deviceRootLength'
-
-		/// The root length of a network share whose server name starts at `serverStart`: the server, the share and the
-		/// separator after it, or all of `spelling` where it ends first.
-		static function uncRootLength(spelling String, serverStart BytePos) returns BytePos
-			let len = spelling.byteLength()
-			let serverEnd = separatorAtOrEnd(spelling, from: serverStart)
-			if serverEnd == len then return len
-			let shareEnd = separatorAtOrEnd(spelling, from: try serverEnd + 1 otherwise panic("out of range"))
-			return len if shareEnd == len else (try shareEnd + 1 otherwise panic("out of range"))
-		end 'uncRootLength'
-
-		/// The offset of the first separator of `spelling` at or after `from`, or its length when there is none.
-		static function separatorAtOrEnd(spelling String, from BytePos) returns BytePos
-			let len = spelling.byteLength()
-			var at = from
-			while at < len and not isSeparator(spelling.byteAtOrPanic(at as Count)) 'scan'
-				at = at + 1
-			end 'scan'
-			return at
-		end 'separatorAtOrEnd'
-	#endif
-
 	public function isRelative() returns bool
 		return not isAbsolute()
 	end 'isRelative'
@@ -438,7 +387,7 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 	function joinedOnto(base FilePath) returns FilePath
 		if isAbsolute() then return FilePath{path: path.clone()}
 		#if os(Windows)
-			if hasDrivePrefix(path) then return joinedOntoItsDrive(base)
+			if hasDrivePrefix(path) then return joinedOntoItsDrive(path, base: base)
 		#endif
 		return base.join(path)
 	end 'joinedOnto'
@@ -470,39 +419,6 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 			return FilePath{path: spelled}
 		#endif
 	end 'resolvedPhysically'
-
-	#if os(Windows)
-		static function dosSpellingOf(extended String) returns String throws PathResolveError
-			if extended.startsWith(ExtendedUncPrefix) 'unc'
-				return "{UncRootPrefix}{textAfter(ExtendedUncPrefix.byteLength() as BytePos, text: extended)}"
-			end 'unc'
-			if extended.startsWith(ExtendedPathPrefix) 'extendedPrefix'
-				let dos = textAfter(ExtendedPathPrefix.byteLength() as BytePos, text: extended)
-				if hasDrivePrefix(dos) then return dos
-			end 'extendedPrefix'
-			throw PathResolveError.failed
-		end 'dosSpellingOf'
-
-		static function textAfter(prefixBytes BytePos, text String) returns String
-			let rest = try text.addressableBytes().slice(prefixBytes, text.byteLength()) otherwise panic("FilePath.textAfter: the prefix is a prefix of the text")
-			return String.init(rest)
-		end 'textAfter'
-	#endif
-
-	#if os(Windows)
-		function joinedOntoItsDrive(base FilePath) returns FilePath
-			if not hasDriveRoot(base.path) or canonicalForCompare(drivePrefix()) != canonicalForCompare(base.drivePrefix()) 'anotherDrivesDirectory'
-				return FilePath{path: path.clone()}
-			end 'anotherDrivesDirectory'
-			let rest = try path.addressableBytes().slice(DrivePrefixLength, path.byteLength()) otherwise panic("FilePath.joinedOntoItsDrive: a drive prefix is the path's first two bytes")
-			return base.join(String.init(rest))
-		end 'joinedOntoItsDrive'
-
-		function drivePrefix() returns String
-			let prefix = try path.addressableBytes().slice(0, DrivePrefixLength) otherwise panic("FilePath.drivePrefix: asked only of a path with a drive prefix")
-			return String.init(prefix)
-		end 'drivePrefix'
-	#endif
 
 	/// Compute this path relative to `base`. Returns the suffix of `self.path`
 	/// after stripping `base.path` and any trailing separator.
@@ -563,6 +479,89 @@ public type FilePath implements InitableFromStringLiteral, core.Equatable, core.
 		return isSeparator(selfStr.byteAtOrPanic(prefixLen))
 	end 'startsWith'
 end 'FilePath'
+
+// These are functions of the module, not of the type, whose hidden members other modules read the names of: what the module
+// shows is the same on every target.
+#if os(Windows)
+	// Does `spelled` open with a drive letter, its colon and a separator (`C:\`)?
+	function hasDriveRoot(spelled String) returns bool
+		return hasDrivePrefix(spelled) and spelled.byteLength() > DrivePrefixLength and FilePath.isSeparator(spelled.byteAtOrPanic(DrivePrefixLength))
+	end 'hasDriveRoot'
+
+	// Does `spelled` open with a drive letter and its colon (`C:`)?
+	function hasDrivePrefix(spelled String) returns bool
+		if spelled.byteLength() < DrivePrefixLength then return false
+		return urlsyntax.urlIsAlpha(spelled.byteAtOrPanic(0)) and spelled.byteAtOrPanic(1) == DriveColonByte
+	end 'hasDrivePrefix'
+
+	// Does `spelled` open with `\\?\` or `\\.\`, a separator of either kind in each place of the backslashes?
+	function hasDevicePrefix(spelled String) returns bool
+		if spelled.byteLength() < DevicePrefixLength then return false
+		let marker = spelled.byteAtOrPanic(2)
+		return FilePath.isSeparator(spelled.byteAtOrPanic(0)) and FilePath.isSeparator(spelled.byteAtOrPanic(1)) and (marker == QuestionMarkByte or marker == DeviceDotByte) and FilePath.isSeparator(spelled.byteAtOrPanic(3))
+	end 'hasDevicePrefix'
+
+	// The root length of a device path: its prefix and its volume, the next name (`C:`, `Volume{…}`), with the separator
+	// after it, as a drive's `C:\` is; where that name is `UNC` the volume is the network share that follows it.
+	function deviceRootLength(spelling String) returns BytePos
+		let len = spelling.byteLength()
+		let volumeEnd = separatorAtOrEnd(spelling, from: DevicePrefixLength)
+		if volumeEnd == len then return len
+		let afterVolume = try volumeEnd + 1 otherwise panic("out of range")
+		if urlsyntax.urlByteRange(spelling, from: DevicePrefixLength, until: volumeEnd).toLower() == DeviceUncVolume then return uncRootLength(spelling, serverStart: afterVolume)
+		return afterVolume
+	end 'deviceRootLength'
+
+	// The root length of a network share whose server name starts at `serverStart`: the server, the share and the
+	// separator after it, or all of `spelling` where it ends first.
+	function uncRootLength(spelling String, serverStart BytePos) returns BytePos
+		let len = spelling.byteLength()
+		let serverEnd = separatorAtOrEnd(spelling, from: serverStart)
+		if serverEnd == len then return len
+		let shareEnd = separatorAtOrEnd(spelling, from: try serverEnd + 1 otherwise panic("out of range"))
+		return len if shareEnd == len else (try shareEnd + 1 otherwise panic("out of range"))
+	end 'uncRootLength'
+
+	// The offset of the first separator of `spelling` at or after `from`, or its length when there is none.
+	function separatorAtOrEnd(spelling String, from BytePos) returns BytePos
+		let len = spelling.byteLength()
+		var at = from
+		while at < len and not FilePath.isSeparator(spelling.byteAtOrPanic(at as Count)) 'scan'
+			at = at + 1
+		end 'scan'
+		return at
+	end 'separatorAtOrEnd'
+
+	function dosSpellingOf(extended String) returns String throws PathResolveError
+		if extended.startsWith(ExtendedUncPrefix) 'unc'
+			return "{UncRootPrefix}{textAfter(ExtendedUncPrefix.byteLength() as BytePos, text: extended)}"
+		end 'unc'
+		if extended.startsWith(ExtendedPathPrefix) 'extendedPrefix'
+			let dos = textAfter(ExtendedPathPrefix.byteLength() as BytePos, text: extended)
+			if hasDrivePrefix(dos) then return dos
+		end 'extendedPrefix'
+		throw PathResolveError.failed
+	end 'dosSpellingOf'
+
+	function textAfter(prefixBytes BytePos, text String) returns String
+		let rest = try text.addressableBytes().slice(prefixBytes, text.byteLength()) otherwise panic("FilePath.textAfter: the prefix is a prefix of the text")
+		return String.init(rest)
+	end 'textAfter'
+
+	// joinedOntoItsDrive is path, which has a drive prefix, joined onto base where that is rooted on the same drive.
+	function joinedOntoItsDrive(path String, base FilePath) returns FilePath
+		if not hasDriveRoot(base.path) or FilePath.canonicalForCompare(drivePrefix(path)) != FilePath.canonicalForCompare(drivePrefix(base.path)) 'anotherDrivesDirectory'
+			return FilePath.spelledAs(path.clone())
+		end 'anotherDrivesDirectory'
+		let rest = try path.addressableBytes().slice(DrivePrefixLength, path.byteLength()) otherwise panic("FilePath.joinedOntoItsDrive: a drive prefix is the path's first two bytes")
+		return base.join(String.init(rest))
+	end 'joinedOntoItsDrive'
+
+	function drivePrefix(path String) returns String
+		let prefix = try path.addressableBytes().slice(0, DrivePrefixLength) otherwise panic("FilePath.drivePrefix: asked only of a path with a drive prefix")
+		return String.init(prefix)
+	end 'drivePrefix'
+#endif
 
 function stringAnchor(anchored string.GraphemeIndex)
 end 'stringAnchor'

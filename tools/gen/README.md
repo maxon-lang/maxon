@@ -153,7 +153,9 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
 - **The basis of a module's checked state** is a record the row `basis <module> <types>` names, whose `basis<Type>` is the
   digest of what its store writes: every field, every position as the word it is. A digest is an input of a key across
   compiles, at any place among their modules, so it refuses positions; a basis is compared only at one module's own places, in
-  a compile whose checked key fixed them, so positions are what it must hold.
+  a compile whose checked key fixed them, so positions are what it must hold. `ast.NameAnswers`, what a module's resolve
+  answered, is compared the same way between two compiles of one process: the positions it holds are of the module's one text, and
+  it names another module's declarations by their names wherever the two compiles hold two versions of the module.
 
 - **The text generator's classes and categories**, which the Go held as two slice literals, are `runtime/unicode.tsv`, beside
   the text operations of the runtime that read the tables: `class <name> <property>` and `category <name>`, each in the order

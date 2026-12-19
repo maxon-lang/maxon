@@ -695,6 +695,7 @@ end 'setNodeFunc'
 
 // declConst is the value of the constant ref, once the module that declares it has typed it.
 export function declConst(p Project, ms ModuleState, ref DeclRef) returns Option with ConstValue
+	if verifiesReads(p.views) then holdConstantToShown(p, ref: ref)
 	return tablesOf(p, ms: ms, module: ref.module).declConst(ref.ordinal)
 end 'declConst'
 
@@ -715,7 +716,7 @@ export type CompiledSet implements ReachFence
 	var places as SlotList
 	var modules as SlotList
 	// kept are the modules the compile does not compile, in order.
-	export var kept as ModuleIndexes
+	var kept as ModuleIndexes
 
 	export static function of(consumes marks Array with bool) returns CompiledSet
 		var places = SlotList.create(0)
@@ -797,6 +798,7 @@ end 'CompiledSet'
 // target names another declaration of the module, or the module extends a type or an interface it does not declare, which
 // code in m would see (docs/COMPILER.md, "The modules phase").
 export function stageReads(p Project, m Count, mutates reads ModuleIndexes, mutates shown ModuleIndexes)
+	requireOneView(p)
 	let res = p.resolutionAt(m)
 	for dep in res.deps 'deps'
 		let d = modIndex(dep.module)
@@ -844,12 +846,13 @@ function pushModule(mutates modules ModuleIndexes, m Count)
 	if not modules.contains(m) then modules.push(m)
 end 'pushModule'
 
-// moduleReads are the slots whose shapes the stages of module m read, of a compile of the modules compiled: those of the
-// compiled modules it names, directly or through others, whose stages its own wait on, and of the kept modules, which are
-// done, in the order of the modules, which is the order the index of its slot finds a shape in (importShapes).
-export function moduleReads(p Project, m Count, compiled CompiledSet) returns SlotList
-	var read = reachOf(p, m: m, fence: compiled)
-	read.append(compiled.kept.clone())
+// moduleReads are the slots whose shapes the stages of module m read: those of the modules it names, directly or through
+// others, kept or compiled, in the order of the modules, which is the order the index of its slot finds a shape in
+// (importShapes). A module that m does not reach is left out even where it is kept: one that reaches m may hold a shape of a type
+// of m as an earlier compile made it, whose handle may be another type's of m now.
+export function moduleReads(p Project, m Count) returns SlotList
+	requireOneView(p)
+	var read = reachOf(p, m: m, fence: EveryModule.new())
 	read.sort()
 	var slots = SlotList.create(0)
 	for d in read 'slots'
@@ -1161,24 +1164,22 @@ export type Project
 	end 'view'
 
 	// targetReadBy is the target the project is compiled for, read by the module whose record reads is, where the target is the
-	// answer itself (a name in a message, a choice of code): another target answers otherwise (TargetRead.system). Every read of
-	// the target goes through it or systemAnswerBy; a stage past the check passes a record nobody reads.
+	// answer itself (a name in a message, a choice of code): every other known target answers otherwise (TargetRead.system).
+	// Every read of the target goes through it or systemAnswerBy; a stage past the check passes a record nobody reads.
 	export function targetReadBy(mutates reads TargetReads) returns borrowed Target
-		reads.note(TargetRead.system)
+		reads.note(TargetRead.system, answering: TargetSet.except(target))
 		return target
 	end 'targetReadBy'
 
-	// systemAnswerBy is test's answer for the system of the target, read by the module whose record reads is: noted
-	// (TargetRead.system) only where the system of another known target answers otherwise, so that a table that answers every
-	// system alike forces no other target's check.
+	// systemAnswerBy is test's answer for the system of the target, read by the module whose record reads is: the known targets
+	// whose system answers otherwise are noted (TargetRead.system), so that a table that answers every system alike notes none.
 	export function systemAnswerBy(mutates reads TargetReads, test SystemTest) returns bool
 		let answer = test(target.system)
+		var differing = TargetSet.none()
 		for other in knownTargets() 'targets'
-			if test(other.system) != answer 'varies'
-				reads.note(TargetRead.system)
-				break 'targets'
-			end 'varies'
+			if test(other.system) != answer then differing.add(other)
 		end 'targets'
+		reads.note(TargetRead.system, answering: differing)
 		return answer
 	end 'systemAnswerBy'
 
@@ -1202,16 +1203,23 @@ export type Project
 		return modules.count()
 	end 'moduleCount'
 
-	// names is the index of what the modules declare (ProjectNames): a task's view reads the one its compile made at `parsed`,
-	// or before it began for a compile of modules parsed already, and a project that owns its modules the one indexNames made.
+	// names is the index of what the modules declare (ProjectNames), which the resolve looks names up in (requireNaming).
 	export function names() returns borrowed frozen with ProjectNames
+		requireNaming(self)
+		return heldNames()
+	end 'names'
+
+	// heldNames is the index that names gives: a task's view reads the one its compile made at `parsed`, or before it began for a
+	// compile of modules parsed already, and a project that owns its modules the one indexNames made. What it answers past the
+	// resolve must change no finding of a module that a compile for another target keeps.
+	function heldNames() returns borrowed frozen with ProjectNames
 		if views.count() > 0 'view'
 			if not views.get(0).names.isBuilt() then panic("Project.names: a task read the names of the modules before the task parsed made them")
 			return views.get(0).names
 		end 'view'
 		if not ownedNames.isBuilt() then panic("Project.names: the names of a project that owns its modules were read before indexNames made them")
 		return ownedNames
-	end 'names'
+	end 'heldNames'
 
 	// indexNames makes the index of what the modules declare, once they are parsed and before a lookup reads it.
 	export function indexNames(mutates self)
@@ -1418,8 +1426,17 @@ export function declaredIn(p Project, module diag.ModuleID, name String) returns
 	return p.moduleAt(modIndex(module)).names.copied(name)
 end 'declaredIn'
 
+// declarationNamed is declaredIn as a reference to the declaration.
+export function declarationNamed(p Project, module diag.ModuleID, name String) returns Option with DeclRef
+	return match consumes declaredIn(p, module: module, name: name) 'declared'
+		some(ordinal) gives Option.some(DeclRef.make(module, ordinal: ordinal))
+		none gives Option.none
+	end 'declared'
+end 'declarationNamed'
+
 // constValueNode is the expression that the constant ref is declared with.
 export function constValueNode(p Project, ref DeclRef) returns NodeID
+	if verifiesReads(p.views) then holdConstantToShown(p, ref: ref)
 	if ref.module == diag.stdlibID then return p.stdlib.declAt(ref.ordinal as Count).constValue()
 	return p.moduleAt(ref.module as Count).declAt(ref.ordinal as Count).constValue()
 end 'constValueNode'
@@ -1622,9 +1639,15 @@ function floatLinkName(tt TypeSlot, reads TypeTable, t TypeID) returns String
 	return "{typeEntry(tt, reads: reads, t: t).name}{intLinkAliasMark}{spelling}"
 end 'floatLinkName'
 
+// varyingBoundsMark stands for the bounds that each target gives a range (TypeEntry.boundsVary) in its link name, so that a module a later
+// target keeps names an instance over it as a module made for that target does. It spells no range, so an alias of that name that states
+// its own is told apart, and the mark before it tells the range from an interface and a type parameter, which go by their names alone.
+let varyingBoundsMark = "int"
+
 function intLinkName(tt TypeSlot, reads TypeTable, t TypeID) returns String
 	let spelling = intSpelling(tt, reads: reads, t: t)
 	if typeEntry(tt, reads: reads, t: t).name == "" then return spelling
+	if typeEntry(tt, reads: reads, t: t).boundsVary() then return "{typeEntry(tt, reads: reads, t: t).name}{intLinkAliasMark}{varyingBoundsMark}"
 	return "{typeEntry(tt, reads: reads, t: t).name}{intLinkAliasMark}{spelling}"
 end 'intLinkName'
 
@@ -1732,7 +1755,7 @@ end 'declVisibleFrom'
 
 // funcVisibleFrom is whether the module from can name the function f.
 export function funcVisibleFrom(p Project, ms ModuleState, f FuncID, from diag.ModuleID) returns bool
-	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
 	return isVisibleFrom(p, v: visibilityOf(entry.visibility), owner: entry.module, from: from)
 end 'funcVisibleFrom'
 
@@ -1740,8 +1763,9 @@ end 'funcVisibleFrom'
 // cannot see it. Such a declaration is never a candidate of a bare name: it only words the error of a name that nothing the
 // module sees has, as hidden (E3008), which the resolve reports, or in a type's body leaves to the check (Resolution.hiders).
 export function libraryHider(p Project, name String, from diag.ModuleID) returns Option with DeclRef
-	for ref in p.names().libraryDeclarations(name) 'each'
-		if not declVisibleFrom(p, ref: ref, from: from) then return Option.some(ref.clone())
+	for module in p.names().libraryDeclarers(name) 'each'
+		let declared = declarationNamed(p, module: module, name: name)
+		if declared.isSome() and not declVisibleFrom(p, ref: declared.clone().unwrap(), from: from) then return declared
 	end 'each'
 	return Option.none
 end 'libraryHider'

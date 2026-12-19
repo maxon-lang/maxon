@@ -140,11 +140,18 @@ function attachedProfile(request ProfileRequest, mutates program ProfiledProgram
 		if not exit.isSome() and Clock.remainingMs(launchedMs, deadlineMs: request.timeoutMs) == 0 then break
 	end 'ticks'
 	timer.close()
-	let billed = match ast.Target.host().system 'system'
-		windows gives sampler.billed()
-		linux or
-		macos gives program.child.billed.clone()
-	end 'system'
+	#if bootstrap(true)
+		let billed = match ast.Target.host().system 'system'
+			windows gives sampler.billed()
+			linux or
+			macos gives program.child.billed.clone()
+		end 'system'
+	#else
+		let billed = match consumes sampler.billed() 'billed'
+			some(nanos) gives Option.some(nanos)
+			none gives program.child.billed.clone()
+		end 'billed'
+	#endif
 	sampler.close()
 	let completed = exit.isSome()
 	if not completed then program.child.finish()
@@ -408,13 +415,23 @@ type ProcessSampler implements ThreadSampler
 	// billed is the CPU the system billed the process, which Windows alone reads through a handle: the cycles of every thread the
 	// process ran.
 	function billed(mutates self) returns Option with Count
-		#if os(Windows)
+		#if bootstrap(true)
+			#if os(Windows)
+				var process = self.processCell.take()
+				let cycles = process.billedCycles()
+				self.processCell.fill(process)
+				return Option.some(cpuNanosOf(cycles) as Count)
+			#else
+				panic("profile: only Windows bills a process through a handle of its own")
+			#endif
+		#else
 			var process = self.processCell.take()
 			let cycles = process.billedCycles()
 			self.processCell.fill(process)
-			return Option.some(cpuNanosOf(cycles) as Count)
-		#else
-			panic("profile: only Windows bills a process through a handle of its own")
+			return match consumes cycles 'cycles'
+				some(taken) gives Option.some(cpuNanosOf(taken) as Count)
+				none gives Option.none
+			end 'cycles'
 		#endif
 	end 'billed'
 

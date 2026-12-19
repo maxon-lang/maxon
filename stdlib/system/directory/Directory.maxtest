@@ -44,3 +44,50 @@ test 'a listing of the names that end in a suffix gives those entries alone, com
 	requireNames(ending, names: ["a.maxproj", "e.maxproj"], what: "the entries whose names end in .maxproj")
 	requireNames(every, names: ["a.maxproj", "b.txt", "c.maxproj.bak", "D.MAXPROJ", "maxproj", "e.maxproj"], what: "every entry")
 end 'a listing of the names that end in a suffix gives those entries alone, compared byte for byte'
+
+function noPause(pauseMs clock.DurationMs)
+end 'noPause'
+
+test 'a wait whose pauser does not sleep passes pauses that double from 1 ms to 100 ms and ends when they add up to its bound'
+	var wait = BusyWait.within(1000)
+	var pauses = 0 as Count
+	while wait.paused(noPause) 'pausing'
+		pauses = pauses + 1
+	end 'pausing'
+	// 1, 2, 4, 8, 16, 32 and 64 ms add up to 127; eight of 100 ms to 927; the last is cut to the 73 ms left.
+	if pauses != 16 then panic("a wait of 1000 ms passed {pauses} pauses, not 16")
+	if wait.paused(noPause) then panic("a wait that has ended passed another pause")
+end 'a wait whose pauser does not sleep passes pauses that double from 1 ms to 100 ms and ends when they add up to its bound'
+
+function neverPauses(pauseMs clock.DurationMs)
+	panic("a wait paused for {pauseMs} ms for a refusal that is not busy")
+end 'neverPauses'
+
+test 'a rename or a delete that the system refuses for any reason but busy is thrown at once, without a pause'
+	let root = try Directory.createTemporary("directory-not-busy-*") otherwise panic("no temporary directory")
+	if refusedRename(root) != FileRenameError.notFound then panic("the rename of a missing file was not refused as missing")
+	if refusedRenameNew(root) != FileRenameError.notFound then panic("the rename of a missing file to a new name was not refused as missing")
+	if refusedDelete(root) != FileAccessError.notFound then panic("the delete of a missing file was not refused as missing")
+	_ = Directory.removeTree(root)
+end 'a rename or a delete that the system refuses for any reason but busy is thrown at once, without a pause'
+
+function refusedRename(root filepath.FilePath) returns FileRenameError
+	try renameWhileBusy(root.join("missing"), to: root.join("elsewhere"), pausing: neverPauses) otherwise (e) 'refused'
+		return e
+	end 'refused'
+	panic("the rename of a missing file was made")
+end 'refusedRename'
+
+function refusedRenameNew(root filepath.FilePath) returns FileRenameError
+	try renameNewWhileBusy(root.join("missing"), to: root.join("elsewhere"), pausing: neverPauses) otherwise (e) 'refused'
+		return e
+	end 'refused'
+	panic("the rename of a missing file to a new name was made")
+end 'refusedRenameNew'
+
+function refusedDelete(root filepath.FilePath) returns FileAccessError
+	try deleteWhileBusy(root.join("missing"), pausing: neverPauses) otherwise (e) 'refused'
+		return e
+	end 'refused'
+	panic("the delete of a missing file was made")
+end 'refusedDelete'

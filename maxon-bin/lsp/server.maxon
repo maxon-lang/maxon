@@ -117,8 +117,10 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 		if ending.isSome() then return ending.unwrap()
 		if session.exited then break 'events'
 		// A run whose project file's check settled begins before the parked requests are answered again, so that a request on a
-		// document under it waits for that run; checks start last, of every project the two left due.
+		// document under it waits for that run; checks start last, of every project the two left due, and none of a project that
+		// nothing holds any more.
 		session.advanceRuns()
+		session.dropUnheldProjects()
 		reanswerParked(session, methods: methods)
 		session.startDue()
 	end 'events'
@@ -676,11 +678,11 @@ type Session
 	// awaitProjectFileCheck makes the run of the project file at `at`, which declares targets, wait for the store's check of it,
 	// and settles one that declares none on nothing.
 	function awaitProjectFileCheck(mutates self, at Count, declaresTargets bool)
+		if at >= projectFiles.count() then panic("Session.awaitProjectFileCheck: no project file is at the place")
 		if not declaresTargets 'none'
 			self.settleProjectFile(at, settled: Option.none, again: false)
 			return
 		end 'none'
-		if at >= projectFiles.count() then panic("Session.awaitProjectFileCheck: no project file is at the place")
 		// The store's check of the project file runs first, so that a project file whose code is refused is not built to run its
 		// targets: the build would refuse it again, as a refusal the check's diagnostics already show.
 		projectFiles.get(at).run = Option.some(ProjectFileRun.awaitingCheck)
@@ -711,7 +713,6 @@ type Session
 	// advanceRun begins the run of the project file at `at`, which awaits the store's check of it, where that check is settled.
 	function advanceRun(mutates self, at Count)
 		let path = (try projectFiles.get(at) otherwise panic("Session.advanceRun: no project file is at the place")).path.clone()
-		// Held again: a close of the project file's document drops the project of its check where nothing else holds it.
 		let checked = self.projectAtRoot(ProjectRoot.program(path.clone()))
 		if not self.settled(checked) then return
 		let built = match (try projects.get(checked) otherwise panic("Session.advanceRun: the project was just settled")).snapshot 'snapshot'
@@ -1007,12 +1008,13 @@ type Session
 	function answeringRootAt(mutates self, i Count) returns Option with ProjectRoot
 		self.ensureRunOf(i)
 		let path = (try documents.get(i) otherwise panic("Session.answeringRootAt: no document is at the place")).path.clone()
-		return match consumes self.placementAt(i) 'placement'
-			checked(root) gives Option.some(root)
-			projectFile(projectFile, _) gives Option.some(ProjectRoot.program(projectFile))
-			cleared gives Option.some(ProjectRoot.program(path))
-			waiting(projectFile) gives self.awaitedRun(projectFile)
-		end 'placement'
+		let placement = self.placementAt(i)
+		let answering = placement.answeringRoot(path)
+		if answering.isSome() then return answering
+		return match consumes placement.awaited() 'awaited'
+			some(projectFile) gives self.awaitedRun(projectFile)
+			none panic("Session.answeringRootAt: a document with no root waits for no project file")
+		end 'awaited'
 	end 'answeringRootAt'
 
 	// awaitedRun is no root, for a document that waits for the first run of the project file at path, whose run it makes sure
@@ -1227,12 +1229,27 @@ type Session
 			self.publishCheckedFile(snapshot, path: path)
 		end 'outside'
 		if at >= projects.count() then panic("Session.publishOutside: a publish dropped the project")
-		let previous = projects.get(at).outside.clone()
-		for path in previous 'previous'
-			if not places.holdsPlace(outside, path: path) and not isOpenPath(documents, path: path, places: places) then publishCleared(uriOfPath(path))
-		end 'previous'
-		projects.get(at).outside = outside
+		let previous = exchange(projects.get(at).outside, value: outside)
+		self.clearUnreached(previous)
 	end 'publishOutside'
+
+	// clearUnreached clears the diagnostics published on each of paths that no document holds and no project's last publish
+	// reached: what a project published on a file stays shown until a publish says otherwise, so every way a project's reach of a
+	// file ends comes here.
+	function clearUnreached(mutates self, paths ast.StringList)
+		for path in paths 'paths'
+			if isOpenPath(documents, path: path, places: places) or self.reachedOutside(path) then continue 'paths'
+			publishCleared(uriOfPath(path))
+		end 'paths'
+	end 'clearUnreached'
+
+	// reachedOutside is whether the last publish of a project held at present reached the file at path.
+	function reachedOutside(mutates self, path String) returns bool
+		for entry in projects 'projects'
+			if places.holdsPlace(entry.outside, path: path) then return true
+		end 'projects'
+		return false
+	end 'reachedOutside'
 
 	// awaitsRun is whether the document at i is, or lies under, a project file whose run is in progress or whose first run has
 	// not settled: it is checked and published once the run settles, since a check before would read a source list the run may
@@ -1466,28 +1483,64 @@ type Session
 		self.announceLoads()
 	end 'close'
 
-	// closedIn drops the project of root where no open document is in it now, and checks again every project that reads it.
+	// closedIn checks again every project that reads the root a closed document was placed in.
 	function closedIn(mutates self, consumes placed Option with ProjectRoot)
-		var root as ProjectRoot
 		match consumes placed 'placed'
-			some(held) then root = held
+			some(root) then self.supersedeReaders(root)
 			none then return
 		end 'placed'
-		match self.projectPlace(ProjectKey.root(root.clone())) 'held'
-			some(at) then self.dropUnheld(at)
-			none then break 'held'
-		end 'held'
-		self.supersedeReaders(root)
 	end 'closedIn'
 
-	function dropUnheld(mutates self, at Count)
-		if at >= projects.count() then panic("Session.dropUnheld: no project is at the place")
-		let root = projects.get(at).root.clone()
-		if self.holdsDocumentOf(root) then return
-		if at >= projects.count() then panic("Session.dropUnheld: a placement dropped the project")
+	// removeProject is where a project leaves the session, whichever way: its running check is asked to stop, whose end then
+	// finds no project, and what its last publish showed on the files no document holds is cleared (clearUnreached).
+	function removeProject(mutates self, at Count)
+		if at >= projects.count() then panic("Session.removeProject: no project is at the place")
 		projects.get(at).supersede()
-		_ = projects.remove(at)
-	end 'dropUnheld'
+		let gone = projects.remove(at)
+		self.clearUnreached(gone.outside)
+	end 'removeProject'
+
+	// dropUnheldProjects drops every project that nothing holds: no open document is placed in it or belongs to it, and no
+	// project file the session runs is the program it checks. A change of a project file's settings, a project file made or
+	// removed above a document and a closed document leave a project so, which would otherwise keep checking and publishing.
+	function dropUnheldProjects(mutates self)
+		if projects.isEmpty() then return
+		let held = self.heldRoots()
+		var at = 0 as Count
+		var dropped = false
+		while at < projects.count() 'projects'
+			if holdsRoot(held, root: projects.get(at).root.clone(), places: places) 'kept'
+				at = table.successor(at)
+				continue 'projects'
+			end 'kept'
+			self.removeProject(at)
+			dropped = true
+		end 'projects'
+		if dropped then self.announceLoads()
+	end 'dropUnheldProjects'
+
+	// heldRoots are the roots of the projects something holds: the one each open document is answered from and the one it belongs
+	// to, and the program of each project file the session runs, whose own check is a project of its own.
+	function heldRoots(mutates self) returns ProjectRoots
+		var held = ProjectRoots.create(0)
+		for i in 0 upto documents.count() 'documents'
+			if i >= documents.count() then panic("Session.heldRoots: a placement dropped a document")
+			let path = documents.get(i).path.clone()
+			let placement = self.placementAt(i)
+			match consumes placement.answeringRoot(path) 'answering'
+				some(root) then held.push(root)
+				none then break 'answering'
+			end 'answering'
+			match consumes placement.project() 'project'
+				some(root) then held.push(root)
+				none then break 'project'
+			end 'project'
+		end 'documents'
+		for entry in projectFiles 'files'
+			held.push(ProjectRoot.program(entry.path.clone()))
+		end 'files'
+		return held
+	end 'heldRoots'
 
 	// forgetProjects drops every project and every project file's resolution, which a change of the workspace's trust reads
 	// anew, and checks each open document again in the project it now belongs to.
@@ -1504,22 +1557,13 @@ type Session
 	// document's last publish was its dropped project's, so the first check of the project that holds it next publishes it
 	// even where the findings are the same.
 	function dropProjects(mutates self)
-		for mutates entry in projects 'projects'
-			entry.supersede()
+		while not projects.isEmpty() 'projects'
+			self.removeProject(projects.count() - 1)
 		end 'projects'
-		projects = ProjectEntries.create(0)
 		for mutates document in documents 'documents'
 			document.published = Option.none
 		end 'documents'
 	end 'dropProjects'
-
-	// holdsDocumentOf is whether an open document is checked in the project at root or belongs to it.
-	function holdsDocumentOf(mutates self, root ProjectRoot) returns bool
-		for i in 0 upto documents.count() 'documents'
-			if self.placementAt(i).holds(root, places: places) then return true
-		end 'documents'
-		return false
-	end 'holdsDocumentOf'
 
 	// dropOutsideFolders drops every project whose root lies in no workspace folder still held under any spelling, and forgets
 	// the last publish of each document now in no project the session holds, whose next check publishes it.
@@ -1531,8 +1575,7 @@ type Session
 				at = table.successor(at)
 				continue 'projects'
 			end 'held'
-			projects.get(at).supersede()
-			_ = projects.remove(at)
+			self.removeProject(at)
 		end 'projects'
 		for i in 0 upto documents.count() 'documents'
 			let held = match consumes self.placementAt(i).root() 'root'

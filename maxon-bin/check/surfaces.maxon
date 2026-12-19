@@ -13,6 +13,9 @@ enum Surface
 	cursor
 end 'Surface'
 
+// functionValueWord is what a refusal of a member of a function value, read or called, calls it: it has no members.
+let functionValueWord = "function"
+
 // surfaceOf is the surface that the compiler provides on the type t, or none for a type that is declared.
 function surfaceOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Surface
 	if t == p.builtins.stringTy then return Surface.string
@@ -75,8 +78,9 @@ end 'isLibraryOnlyStringMethod'
 
 // refuseMissingMethod refuses the call of a method that the receiver's type lacks, where it has none that the library or an
 // extension gives. A type with a surface of the compiler's is refused with the roster of its members (E2015), a number or
-// a bool with what every built-in supplies (E2015), and any other type, which declares its members, with the method it
-// lacks (E4006). fix is the change that would give the call a name, which the refusal offers whichever its code is.
+// a bool with what every built-in supplies (E2015), a function value as a member read of one is (E2015), and any other
+// type, which declares its members, with the method it lacks (E4006). fix is the change that would give the call a name,
+// which the refusal offers whichever its code is.
 function refuseMissingMethod(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, name String, consumes fix diag.Fix, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: call)
 	let surface = surfaceOf(p, ms: ms, t: content)
@@ -91,7 +95,10 @@ function refuseMissingMethod(c Checker, p ast.Project, ms ast.ModuleState, call 
 	end 'surfaced' else if isPrimitiveReceiver(p, ms: ms, t: content) 'primitive'
 		code = diag.errUnsupportedFeature
 		msg = diag.primitiveReceiverNoMethod(primitiveFamilyName(p, ms: ms, t: content), method: name)
-	end 'primitive'
+	end 'primitive' else if ast.typeKind(ms.types, reads: p.types, t: content) == ast.TypeKind.funcTy 'function'
+		code = diag.errUnsupportedFeature
+		msg = diag.memberOfNonStruct(name, kind: functionValueWord)
+	end 'function'
 	var refusal = diag.CompileError.atSite(code, message: msg, site: diag.Site.make(c.modID, offset: off))
 	refusal.fix = fix
 	refusal.cause = diag.rawSurfaceCause("{nameOfType(p, ms: ms, t: receiver)}.{name}")

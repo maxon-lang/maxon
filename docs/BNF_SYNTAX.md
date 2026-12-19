@@ -112,13 +112,13 @@ Block labels are character literals used as identifiers for block structures.
 
 ```
 LABEL         = "'" IDENTIFIER "'"
-TEST_NAME     = "'" { any character except "'" } "'"
+TEST_NAME     = "'" { any character except "'", "\" and newline | "\" any character except newline } "'"
 ```
 
 A `LABEL` names a block and is spelled as an identifier. A `TEST_NAME` is the same character
 literal token, but its content is PROSE — spaces, digits and punctuation are all allowed, and
-the lexer validates none of it. It appears only in `test_decl`, where the trailing `end` must
-repeat it verbatim.
+the lexer validates none of it, and a `\` passes the character after it, so `\'` writes an apostrophe.
+It appears only in `test_decl`, where the trailing `end` must repeat it verbatim, backslashes included.
 
 A block's `LABEL` differs from the label of every block that encloses it, and from the name of the
 function, method or type that holds it (E2081); sibling blocks may share one.

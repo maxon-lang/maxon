@@ -1,0 +1,210 @@
+// What a module that a later target keeps holds of another module is a handle or an ordinal of the version it was checked against: a
+// type, whose slot a later target's compile makes again, and a declaration, which another one before it moves. ExitCode's range, which
+// is the target's, is in the type of a value that a kept module gives, and a typealias is named by its ordinal. Each program is held
+// to whole compiles by requireLater.
+
+// probeSource is a module that reads nothing of the target itself and gives an ExitCode, and takes one.
+let probeSource = "export function probe() returns ExitCode\n\treturn 3\nend 'probe'\n\nexport function take(n ExitCode) returns Count\n\treturn n as Count\nend 'take'\n"
+
+// codeSource is a module that gives a constant of ExitCode.
+let codeSource = "export let Code = 5 as ExitCode\n"
+
+// doing is a main that runs the lines body.
+function doing(body String) returns String
+	return "function main() returns ExitCode\n{indented(body)}\treturn 0\nend 'main'\n"
+end 'doing'
+
+let printingOnLinux = "#if os(Linux)\n\tprint(\"x\")\n#endif\n"
+
+test 'an operator on a constant of ExitCode that a kept module gives'
+	let body = "print(\"\{pick.Code + 1\} \{10 - pick.Code\} \{pick.Code * 2\} \{pick.Code / 2\} \{pick.Code > 2\} \{pick.Code + 1 as ExitCode\}\\n\")\n"
+	requirePick("constant-operators", pick: codeSource, main: doing(body), remade: mainRemade, codes: noCodes())
+end 'an operator on a constant of ExitCode that a kept module gives'
+
+test 'a constant of ExitCode that a kept module gives is read as it is'
+	let side = "export function go() returns ExitCode\n\treturn pick.Code\nend 'go'\n"
+	let body = "let n = pick.Code\nprint(\"\{n\} \{pick.Code\} \{side.go()\}\\n\")\n"
+	requireLater("constant-reads", files: [LaterFile.of("pick", text: codeSource), LaterFile.of("side", text: side), LaterFile.of("", text: doing(body))], remade: firstAlone, codes: noCodes())
+end 'a constant of ExitCode that a kept module gives is read as it is'
+
+test 'an operator on an ExitCode that a function of a kept module returns'
+	requirePick("call-operator", pick: probeSource, main: printingAll(["pick.probe()", "pick.take(1)"]), remade: firstAlone, codes: noCodes())
+end 'an operator on an ExitCode that a function of a kept module returns'
+
+test 'a constant that a kept module folds over one of ExitCode'
+	requirePick("constant-folded", pick: "{codeSource}\nexport let Next = Code + 1\n", main: printingAll(["pick.Next", "pick.Code"]), remade: reachersRemade, codes: noCodes())
+end 'a constant that a kept module folds over one of ExitCode'
+
+test 'a constant of a range of its own beside a target conditional in its module'
+	let pick = "export typealias Small = int(0 to 300)\n\nexport let Code = 255 as Small\n"
+	requirePick("constant-ranged", pick: "{pick}\n{onLinuxAlone("let Never = 4\n")}", main: printing("pick.Code + 1"), remade: pickRemade, codes: ["E3219"])
+end 'a constant of a range of its own beside a target conditional in its module'
+
+test 'a main that reads the target returns the ExitCode of a kept module'
+	let main = doing(printingOnLinux).replace("return 0", with: "return pick.probe()")
+	requirePick("returned", pick: probeSource.split("\n\n").get(0), main: main, remade: mainRemade, codes: noCodes())
+end 'a main that reads the target returns the ExitCode of a kept module'
+
+test 'a module between reads the target and casts the ExitCode of a kept module'
+	let side = "export function go() returns Count\n{indented(printingOnLinux)}\tprint(\"\{pick.probe()\}\")\n\treturn pick.take(2)\nend 'go'\n"
+	requireLater("between", files: [LaterFile.of("pick", text: probeSource), LaterFile.of("side", text: side), LaterFile.of("", text: printing("side.go()"))], remade: "x64-linux: side", codes: noCodes())
+end 'a module between reads the target and casts the ExitCode of a kept module'
+
+test 'a composite type of ExitCode that a kept module gives'
+	let pick = "export typealias Codes = Array with ExitCode\n\nexport typealias Pair = (ExitCode, Count)\n\nexport typealias Maker = function(ExitCode) returns ExitCode\n\nexport function codes() returns Codes\n\treturn [3]\nend 'codes'\n\nexport function pair() returns Pair\n\treturn (3, 4)\nend 'pair'\n\nexport function maybe() returns Option with ExitCode\n\treturn Option.some(3)\nend 'maybe'\n\nexport function maker() returns Maker\n\treturn function(n ExitCode) gives n\nend 'maker'\n"
+	let body = "let codes = pick.codes()\nlet (a, b) = pick.pair()\nlet held = pick.maybe()\nlet made = pick.maker()\nif held.isSome() then print(\"\{codes.count()\} \{a\} \{b\} \{made(2)\}\\n\")\n"
+	requirePick("composite", pick: pick, main: doing(body), remade: firstAlone, codes: noCodes())
+end 'a composite type of ExitCode that a kept module gives'
+
+test 'a cast of an ExitCode of a kept module that the range of a later target alone always fits'
+	requirePick("cast-fits", pick: probeSource, main: doing("let b = try pick.probe() as Byte otherwise 0\nprint(\"\{b\} \{pick.take(1)\}\\n\")\n"), remade: mainRemade, codes: noCodes())
+end 'a cast of an ExitCode of a kept module that the range of a later target alone always fits'
+
+test 'a value for a parameter of ExitCode of a kept module that the range of a later target alone leaves out'
+	requirePick("argument-outside", pick: probeSource, main: printingAll(["pick.probe()", "pick.take(300)"]), remade: wholeAgain, codes: ["E3005"])
+end 'a value for a parameter of ExitCode of a kept module that the range of a later target alone leaves out'
+
+test 'a sum on an ExitCode of a kept module that the range of a later target alone leaves out'
+	requirePick("sum-outside", pick: probeSource, main: printing("pick.take((pick.probe() + 1) as ExitCode)"), remade: wholeAgain, codes: ["E3057"])
+end 'a sum on an ExitCode of a kept module that the range of a later target alone leaves out'
+
+// countsAlias is the typealias that castingMain casts to, and otherAlias one that takes its place among the declarations where it is
+// declared before it.
+let countsAlias = "export typealias Counts = Array with Count\n"
+
+let otherAlias = "export typealias Pair = int(0 to 9)\n"
+
+let castingMain = "function main() returns ExitCode\n\tlet n = [1, 2] as pick.Counts\n\tprint(\"\{n.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+function requireAlias(of String, pick String, remade String, codes ast.StringList)
+	requirePick(of, pick: pick, main: castingMain, remade: remade, codes: codes)
+end 'requireAlias'
+
+test 'a typealias that another one, declared before it on a later target alone, moves'
+	requireAlias("alias-moved", pick: "{onLinuxAlone(otherAlias)}\n{countsAlias}", remade: reachersRemade, codes: ["E3092"])
+end 'a typealias that another one, declared before it on a later target alone, moves'
+
+test 'a typealias that another one, declared before it on the first target alone, moves'
+	requireAlias("alias-moved-back", pick: "{onLinux("", other: otherAlias)}\n{countsAlias}", remade: reachersRemade, codes: ["E3092"])
+end 'a typealias that another one, declared before it on the first target alone, moves'
+
+test 'a typealias moved on a later target alone whose place another of its kind takes'
+	let pick = "{onLinuxAlone("export typealias Words = Array with String\n")}\n{countsAlias}\nexport typealias Names = Array with String\n"
+	let main = castingMain.replace("print(", with: "let names = [\"a\"] as pick.Names\n\tprint(\"\{names.count()\}\")\n\tprint(")
+	requirePick("alias-place-taken", pick: pick, main: main, remade: reachersRemade, codes: ["E3092"])
+end 'a typealias moved on a later target alone whose place another of its kind takes'
+
+test 'a typealias that a later target lacks'
+	requireAlias("alias-gone", pick: onLinux("", other: countsAlias), remade: wholeAgain, codes: ["E2073"])
+end 'a typealias that a later target lacks'
+
+test 'a typealias that is a range on a later target alone'
+	requireAlias("alias-range", pick: onLinux("export typealias Counts = int(0 to 5)\n", other: countsAlias), remade: wholeAgain, codes: ["E3009"])
+end 'a typealias that is a range on a later target alone'
+
+test 'a typealias whose name an enum has on a later target alone'
+	requireAlias("alias-enum", pick: onLinux("export enum Counts\n\tone\nend 'Counts'\n", other: countsAlias), remade: wholeAgain, codes: ["E"])
+end 'a typealias whose name an enum has on a later target alone'
+
+test 'a typealias over another one that a later target alone has'
+	requireAlias("alias-over", pick: onLinux("export typealias Low = int(0 to 9)\n\n{countsAlias.replace("with Count", with: "with Low")}", other: countsAlias), remade: reachersRemade, codes: noCodes())
+end 'a typealias over another one that a later target alone has'
+
+test 'a typealias that another one moves on a later target alone is read by a module between'
+	let mid = "export function go() returns Count\n\tlet n = [1, 2] as pick.Counts\n\treturn n.count()\nend 'go'\n"
+	requireLater("alias-between", files: [LaterFile.of("pick", text: "{onLinuxAlone(otherAlias)}\n{countsAlias}"), LaterFile.of("mid", text: mid), LaterFile.of("", text: printing("mid.go()"))], remade: "x64-linux: main, mid, pick", codes: ["E3092"])
+end 'a typealias that another one moves on a later target alone is read by a module between'
+
+test 'functions and a type that others, declared before them on a later target alone, move'
+	let hidden = "{countFunction("", name: "first", body: "return 1")}\n{hiddenKindSource("Early")}"
+	let shown = "export type Box\n\texport var n as Count\n\n\texport static function make() returns Box\n\t\treturn Box\{n: 1\}\n\tend 'make'\nend 'Box'\n\nexport enum Kind\n\tone\n\ttwo\nend 'Kind'\n\nexport let Width = 4\n\n{countFunction("export ", name: "word", body: "return 2")}"
+	requirePick("moved", pick: "{onLinuxAlone(hidden)}\n{shown}", main: printingAll(["pick.word()", "pick.Box.make().n", "pick.Width", "pick.Kind.two.ordinal"]), remade: reachersRemade, codes: ["E3219"])
+end 'functions and a type that others, declared before them on a later target alone, move'
+
+// crossingSource gives ExitCode, and typealiases of instances over it, in each form that another module can hold it in, and crossingBody
+// reads each one. A module between, crossingBetween, passes them on.
+let crossingSource = "export typealias Codes = Array with ExitCode\n\nexport typealias Rows = Array with Codes\n\nexport typealias Judge = function(ExitCode) returns ExitCode\n\nexport typealias Both = (ExitCode, Count)\n\nexport union Ended\n\tcode(value ExitCode)\n\tlost\nend 'Ended'\n\nexport type Box\n\texport var code as ExitCode\n\n\texport static function make() returns Box\n\t\treturn Box\{code: 3\}\n\tend 'make'\nend 'Box'\n\nexport type Holder uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Holder with T\n\t\treturn Holder\{held: held\}\n\tend 'of'\nend 'Holder'\n\nexport typealias CodeHolder = Holder with ExitCode\n\nexport let Code = 5 as ExitCode\n\nexport function rows() returns Rows\n\treturn [[1, 2], [3]]\nend 'rows'\n\nexport function judged(f Judge, n ExitCode = 4) returns ExitCode\n\treturn f(n)\nend 'judged'\n\nexport function both() returns Both\n\treturn (3, 4)\nend 'both'\n\nexport function ended() returns Ended\n\treturn Ended.code(3)\nend 'ended'\n\nexport function maybe() returns Option with ExitCode\n\treturn Option.some(3)\nend 'maybe'\n\nexport function holder() returns CodeHolder\n\treturn Holder.of(3 as ExitCode)\nend 'holder'\n\nexport function raise(mutates n ExitCode)\n\tn = 7\nend 'raise'\n"
+
+let crossingBody = "let rows = pick.rows()\nlet mine = [1, 2] as pick.Codes\nlet (a, b) = pick.both()\nvar box = pick.Box.make()\nbox.code = 9\nvar n = pick.Code\npick.raise(n)\nlet own = pick.Holder.of(pick.holder().held)\nmatch pick.ended() 'ended'\n\tcode(value) then print(\"\{value\}\")\n\tlost then print(\"lost\")\nend 'ended'\nprint(\"\{rows.count()\} \{mine.count()\} \{a\} \{b\} \{box.code\} \{n\} \{own.held\} \{pick.maybe().holds(3)\} \{pick.judged(function(k) gives k)\}\\n\")\n"
+
+function crossingBetween() returns String
+	return "export function go() returns Count\n{indented(crossingBody)}\treturn 1\nend 'go'\n"
+end 'crossingBetween'
+
+function requireCrossing(of String, pick String, main String, remade String, codes ast.StringList)
+	requireLater(of, files: [LaterFile.of("pick", text: pick), LaterFile.of("mid", text: crossingBetween()), LaterFile.of("", text: doing("{main}{crossingBody}print(\"\{mid.go()\}\\n\")\n"))], remade: remade, codes: codes)
+end 'requireCrossing'
+
+// hiddenCodes is an unexported typealias of an instance and a function over it, which move what is declared after them.
+let hiddenCodes = "typealias Hidden = Array with ExitCode\n\nfunction early(codes Hidden) returns Count\n\treturn codes.count()\nend 'early'\n"
+
+test 'each form of ExitCode that a kept module gives, read by a main that differs'
+	requireCrossing("crossing-kept", pick: crossingSource, main: printingOnLinux, remade: mainRemade, codes: noCodes())
+end 'each form of ExitCode that a kept module gives, read by a main that differs'
+
+test 'each form of ExitCode that a module gives whose body alone differs'
+	let pick = crossingSource.replace("\tn = 7\n", with: "{indented(printingOnLinux)}\tn = 7\n")
+	requireCrossing("crossing-body", pick: pick, main: "", remade: pickRemade, codes: noCodes())
+	requireCrossing("crossing-bodies", pick: pick, main: printingOnLinux, remade: reachersRemade, codes: noCodes())
+end 'each form of ExitCode that a module gives whose body alone differs'
+
+test 'each form of ExitCode that a module gives after unexported declarations of a later target alone'
+	requireCrossing("crossing-hidden", pick: "{onLinuxAlone(hiddenCodes)}\n{crossingSource}", main: "", remade: "x64-linux: main, mid, pick", codes: ["E3219"])
+end 'each form of ExitCode that a module gives after unexported declarations of a later target alone'
+
+test 'each form of ExitCode that a module gives after unexported declarations of the first target alone'
+	requireCrossing("crossing-hidden-back", pick: "{onLinux("", other: hiddenCodes)}\n{crossingSource}", main: printingOnLinux, remade: "x64-linux: main, mid, pick", codes: ["E3219"])
+end 'each form of ExitCode that a module gives after unexported declarations of the first target alone'
+
+// An instance is given the conformances by which its type arguments meet their bounds, which other modules declare: namesSource
+// gives an interface, meterSource a type, and boxesSource a generic type whose conformance carries the one of its argument.
+let namesSource = "export interface Namer\n\tfunction name() returns String\nend 'Namer'\n\nexport let Open = \"<\"\n"
+
+let meterSource = "export type Meter\n\texport var n as Count\n\n\texport static function make(n Count) returns Meter\n\t\treturn Meter\{n: n\}\n\tend 'make'\nend 'Meter'\n"
+
+let boxesSource = "export interface Labeled\n\tfunction label() returns String\nend 'Labeled'\n\nexport type Box uses Item where Item implements names.Namer\n\texport var item as Item\n\n\texport static function make(consumes item Item) returns Self\n\t\treturn Self\{item: item\}\n\tend 'make'\nend 'Box'\n\nextension Box implements Labeled where Item implements names.Namer\n\tfunction label() returns String\n\t\treturn \"box(\{item.name()\})\"\n\tend 'label'\nend 'Box'\n\nexport function show(x T) uses T returns String where T implements Labeled\n\treturn \"<\{x.label()\}>\"\nend 'show'\n"
+
+// namerFor is the extension that says the type called meter implements the interface called namer, by the body body.
+function namerFor(meter String, namer String, body String) returns String
+	return "extension {meter} implements {namer}\n\tfunction name() returns String\n\t\treturn {body}\n\tend 'name'\nend 'Meter'\n"
+end 'namerFor'
+
+let meterText = "\"meter \{n\}\""
+
+// requireCarried holds a program whose module mid, which begins with own, names the modules names and shapes, as given, and makes
+// the instance of boxes.Box for shapes.Meter.
+function requireCarried(of String, names String, shapes String, own String, remade String, codes ast.StringList)
+	let mid = "{own}\n{passing("names.Open\} \{boxes.show(boxes.Box.make(shapes.Meter.make(4)))")}"
+	requireLater(of, files: [LaterFile.of("names", text: names), LaterFile.of("shapes", text: shapes), LaterFile.of("boxes", text: boxesSource), LaterFile.of("mid", text: mid), LaterFile.of("", text: printing("mid.shown()"))], remade: remade, codes: codes)
+end 'requireCarried'
+
+test 'a conformance that an instance of a module between carries is of the first target alone'
+	requireCarried("carried-first", names: namesSource, shapes: "{meterSource}\n{onLinux("", other: namerFor("Meter", namer: "names.Namer", body: meterText))}", own: "", remade: wholeAgain, codes: ["E3017"])
+end 'a conformance that an instance of a module between carries is of the first target alone'
+
+test 'a conformance that an instance of a module between carries is one of another module on a later target'
+	let names = "{namesSource}\n{onLinuxAlone(namerFor("shapes.Meter", namer: "Namer", body: meterText))}"
+	let shapes = "{meterSource}\n{onLinux("", other: namerFor("Meter", namer: "names.Namer", body: meterText))}"
+	requireCarried("carried-moves", names: names, shapes: shapes, own: "", remade: wholeAgain, codes: noCodes())
+end 'a conformance that an instance of a module between carries is one of another module on a later target'
+
+test 'a second conformance on a later target alone leaves an instance of a module between with two'
+	let shapes = "{meterSource}\n{onLinuxAlone(namerFor("Meter", namer: "names.Namer", body: meterText))}"
+	requireCarried("carried-twice", names: namesSource, shapes: shapes, own: namerFor("shapes.Meter", namer: "names.Namer", body: meterText), remade: wholeAgain, codes: ["E3941"])
+end 'a second conformance on a later target alone leaves an instance of a module between with two'
+
+test 'a conformance that an instance of a module between carries calls what differs on a later target'
+	let tag = "function tag() returns String\n{indented(onLinux("return \"linux\"\n", other: "return \"other\"\n"))}end 'tag'\n"
+	let early = onLinuxAlone("typealias Early = Array with Count\n\nfunction early(counts Early) returns Count\n\treturn counts.count()\nend 'early'\n")
+	let shapes = "{meterSource}\n{namerFor("Meter", namer: "names.Namer", body: "tag()")}"
+	requireCarried("carried-callee", names: namesSource, shapes: "{shapes}\n{tag}", own: "", remade: "x64-linux: shapes", codes: noCodes())
+	requireCarried("carried-after", names: namesSource, shapes: "{early}\n{shapes}\n{tag}", own: "", remade: "x64-linux: main, mid, shapes", codes: ["E3219"])
+end 'a conformance that an instance of a module between carries calls what differs on a later target'
+
+test 'a conformance that a module given an instance by another one does not see is the only one on a later target'
+	let named = "\n\tfunction name() returns String\n\t\treturn {meterText}\n\tend 'name'\nend 'Meter'\n"
+	let own = meterSource.replace("export type Meter\n", with: "export type Meter implements names.Namer\n").replace("end 'Meter'\n", with: named)
+	let added = "{meterSource}\n{namerFor("Meter", namer: "names.Namer", body: meterText)}"
+	let mid = "export function made() returns boxes.Box with shapes.Meter\n\treturn boxes.Box.make(shapes.Meter.make(4))\nend 'made'\n"
+	requireLater("carried-unseen", files: [LaterFile.of("names", text: namesSource), LaterFile.of("shapes", text: onLinux(added, other: own)), LaterFile.of("boxes", text: boxesSource), LaterFile.of("mid", text: mid), LaterFile.of("", text: printing("boxes.show(mid.made())"))], remade: wholeAgain, codes: ["E3017"])
+end 'a conformance that a module given an instance by another one does not see is the only one on a later target'

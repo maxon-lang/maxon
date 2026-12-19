@@ -298,7 +298,7 @@ same way for each of them:
   part of the outer project.
 - It runs that project file's targets, in the order they are declared, as far as each describes its sources, and the root is
   the first source root they describe that holds the path. A project file that declares no target has its own directory as
-  the root.
+  the root; of its code the command reads only whether it parses, and one that does not is refused with the error.
 - A project file that does not compile, or a target that fails or is refused, refuses the command with its own error. A
   command that walks many programs (`fix`, `rewrite --owners`, `rewrite --services`) prints that error, goes on with the other
   programs and exits 1.
@@ -406,6 +406,10 @@ remove, as a program that runs holds its executable on Windows, stays in its pro
 removes the entries of processes that have ended, judged by whether the process runs, never by age, and never the lock;
 `--log=build:debug` names one it could not remove. `run`, `execute`, the runners and the language server build to names of
 their own process and take no lock.
+
+A rename or a delete of the placement that the system refuses as busy, a file that another program such as a virus scanner
+holds for a moment (on Windows), is asked again, after pauses that double from 1 ms to 100 ms, for up to 2 seconds; any other
+refusal, a running executable's included, is final at once. Clearing the staging directory's leftovers asks once.
 
 A build whose set cannot be placed fails with `E6002`, exit 1, and one line on standard error that names the output, the
 step the system refused and its reason. `E6002` covers every step of the placement under an output directory that is there; a

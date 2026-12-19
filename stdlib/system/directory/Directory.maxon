@@ -87,7 +87,7 @@ extension Directory
 	/// at once for any other reason. On Windows an ended process's image, and the directory it ran in, stay busy to a
 	/// delete for a moment, with no signal of their release, so removing the executable of a child that has just exited,
 	/// or its working directory, needs it; a POSIX host seldom does.
-	public static let afterRunWait = WaitDeadline.within(2000)
+	public static let afterRunWait = WaitDeadline.within(BusyBoundMs)
 
 	/// Whether `path` is an existing directory: a path that names an entry that is not a directory is not one.
 	public static function isDirectory(path filepath.FilePath) returns bool
@@ -257,18 +257,15 @@ extension Directory
 	end 'removeContentsOf'
 
 	static function removeWaitingForBusy(path filepath.FilePath, scope RemovalScope, deadlineMs Count) returns filepath.FilePathArray
-		let started = Clock.nowMs()
+		var wait = BusyWait.within(deadlineMs as clock.DurationMs)
 		var unremoved = Directory.removeOnce(path, scope: scope)
-		var pause = DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs)
 		while not unremoved.isEmpty() 'waiting'
 			let answer = Directory.reaskStuck(unremoved)
 			if answer == StuckAnswer.stuckOtherwise then return unremoved
 			// A re-ask that removed an entry leaves the list stale, a parent perhaps now removable, so
 			// the pass runs again before anything is returned.
 			if answer == StuckAnswer.gone then unremoved = Directory.removeOnce(path, scope: scope)
-			let remainingMs = Clock.remainingMs(started, deadlineMs: deadlineMs as clock.DurationMs)
-			if unremoved.isEmpty() or remainingMs == 0 then return unremoved
-			Directory.pauseForBusyFiles(pause.take(), remainingMs: remainingMs)
+			if unremoved.isEmpty() or not wait.paused() then return unremoved
 		end 'waiting'
 		return unremoved
 	end 'removeWaitingForBusy'
@@ -300,10 +297,6 @@ extension Directory
 			refused gives StuckAnswer.stuckOtherwise
 		end 'deletion'
 	end 'reaskEntry'
-
-	static function pauseForBusyFiles(pauseMs clock.DurationMs, remainingMs clock.DurationMs)
-		sleep.sleep((pauseMs if pauseMs < remainingMs else remainingMs) as sleep.Milliseconds)
-	end 'pauseForBusyFiles'
 
 	static function removeEntriesOf(directory filepath.FilePath, mutates unremoved filepath.FilePathArray)
 		if not Directory.removedListedEntries(directory, unremoved: unremoved) then unremoved.push(directory.clone())

@@ -14,6 +14,9 @@ let entryWordSeparatorByte = 45 as Byte
 
 let entryNameSeparatorByte = 95 as Byte
 
+// A driver file is parsed for its errors alone, as a module of its own.
+let driverFileModule = 0 as diag.ModuleID
+
 // The exit code of a build that maxon refuses before compiling anything, its OwnFailureExit.
 export let refusedExitCode = 1 as ExitCode
 
@@ -139,12 +142,21 @@ export function rosterOf(path String, consumes held Option with String, mutates 
 end 'rosterOf'
 
 // rosterOfText is the targets that the text of the project file at path declares under conditions; a text that does not lex,
-// or whose directives do not resolve, is refused with the compile's own diagnostic.
+// or whose directives do not resolve, is refused with the compile's own diagnostic, and so is one that declares no target and
+// does not parse: no run of a target compiles it, so nothing later would refuse it.
 function rosterOfText(consumes text String, path String, conditions syntax.BuildConditions) returns Roster
 	let src = syntax.sourceOf(text, path: path)
 	var errs = diag.ErrorList.create(0)
 	let resolved = try syntax.buildTokens(src, conditions: conditions, everyBranch: false, errs: errs) otherwise return Roster.refused(Refusal.coded(errs, text: ""))
-	return Roster.declared(path.clone(), targets: targetsAmong(resolved.toks, text: src.text))
+	let targets = targetsAmong(resolved.toks, text: src.text)
+	if targets.isEmpty() 'noTarget'
+		match consumes syntax.parseModuleFiles(driverFileModule, path: path.clone(), filePaths: [path.clone()], fileTexts: [src.text.clone()], conditions: conditions, order: ast.SourceOrder.forward, libraryTier: false, recovers: false, minted: ast.StringList.create(0)) 'parsed'
+			ok then break 'parsed'
+			err(_, refused) then return Roster.refused(Refusal.coded(refused, text: ""))
+			recovered panic("rosterOfText: a parse that does not recover from a syntax error recovered from one")
+		end 'parsed'
+	end 'noTarget'
+	return Roster.declared(path.clone(), targets: targets)
 end 'rosterOfText'
 
 // checkedEntryOf is the function a check under conditions of the program at path holds it to start in, its text read from

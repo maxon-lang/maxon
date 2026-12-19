@@ -2,8 +2,9 @@
 // only the modules whose freshness changed. A module is fresh when its reach part (addReach: the path, the index and the source
 // of it and of every module it reaches) is the one it was checked under, and its check ran whole. The compile keeps the fresh
 // modules (ast.CompiledSet): each of their tasks gives what it found when it last ran (KeptChecks), and the order holds each
-// kept module's order part (CheckInputs.orderPart) to the one it was checked under, ending the compile there where one changed,
-// which the store then checks once more with those modules, and every module that reaches them, compiled too.
+// kept module's order part (CheckInputs.orderPart) to the one it was checked under, and to the names that the modules it compiles
+// give otherwise now (renamedIn), ending the compile there where a part changed or a kept module writes such a name, which the store
+// then checks once more with those modules, and every module that reaches them, compiled too.
 
 // KeptTask is what a module's task of one stage found when it ran: what became of it, and its errors, as the task found them,
 // before the compile kept those of the earliest phase.
@@ -24,26 +25,58 @@ end 'KeptTask'
 // KeptStages are a module's tasks, by stage (Stage.ordinal), or none for a module that had no task.
 typealias KeptStages = Array with KeptTask
 
+// ModuleFacts are what the audits of a program judge of each module, by module: its effect facts, its references and those of its
+// inactive code.
+type ModuleFacts
+	var effects as opt.ModuleEffectsList
+	var references as check.ModuleReferencesList
+	var inactive as check.InactiveReferences
+
+	static function none() returns ModuleFacts
+		return ModuleFacts{effects: opt.ModuleEffectsList.create(0), references: check.ModuleReferencesList.create(0), inactive: check.InactiveReferences.create(0)}
+	end 'none'
+
+	// add adds the facts of the next module, and addNone those of module m, the next, where they name nothing.
+	function add(mutates self, consumes facts frozen with opt.ModuleEffects, consumes refs frozen with check.ModuleReferences, consumes leftOut frozen with check.TopRefList)
+		effects.push(facts)
+		references.push(refs)
+		inactive.push(leftOut)
+	end 'add'
+
+	function addNone(mutates self, m Count)
+		let id = try m as diag.ModuleID otherwise panic("driver: a module past the handles")
+		self.add(freeze(opt.ModuleEffects.empty(id)), refs: freeze(check.ModuleReferences.empty(id)), leftOut: freeze(check.TopRefList.create(0)))
+	end 'addNone'
+
+	// addOf adds the facts that others hold of module m, the next.
+	function addOf(mutates self, others ModuleFacts, m Count)
+		let facts = share(try others.effects.get(m) otherwise panic("driver: module {m} is past the effect facts kept"))
+		let refs = share(try others.references.get(m) otherwise panic("driver: module {m} is past the references kept"))
+		self.add(facts, refs: refs, leftOut: share(try others.inactive.get(m) otherwise panic("driver: module {m} is past the references of inactive code kept")))
+	end 'addOf'
+end 'ModuleFacts'
+
 // KeptChecks are what the tasks of a compile found, by module, the order part of each module whose check ran whole
-// (OrderParts) and the effect facts and the references of each module (everyModuleEffects, everyModuleReferences): what a later
-// compile that keeps a module gives in place of its tasks, holds its order part to, and judges the discards and the unused
-// declarations of the program by. A module is kept only while none
-// of the modules it reaches changed, so its facts, which name the functions it calls in them, still hold.
+// (OrderParts), and the facts of each module (everyModuleFacts): what a later compile that keeps a module gives in place of its tasks,
+// holds its order part to, and judges the discards and the unused declarations of the program by. A module is kept only while none of
+// the modules it reaches changed, so its facts, which name the functions it calls in them, still hold.
 type KeptChecks
 	var tasks as Array with KeptStages
 	var orderParts as OrderParts
-	var effects as opt.ModuleEffectsList
-	var references as check.ModuleReferencesList
+	var facts as ModuleFacts
+	// from is the project of the check they are of, in what a compile of another keeps (keeping): what the modules it compiles gave
+	// the others is read there (renamedIn).
+	var from as HeldProject
 
 	static function none() returns KeptChecks
 		var tasks as Array with KeptStages
 		tasks = Array.create(0)
-		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0), effects: opt.ModuleEffectsList.create(0), references: check.ModuleReferencesList.create(0)}
+		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0), facts: ModuleFacts.none(), from: Option.none}
 	end 'none'
 
 	// of is what the tasks of graph found, as states and errors hold them by task, of a project of the count modules, with the
 	// order parts the order decided.
-	static function of(graph TaskGraph, states TaskStates, errors ErrorLists, modules Count, consumes orderParts OrderParts, consumes effects opt.ModuleEffectsList, consumes references check.ModuleReferencesList) returns KeptChecks
+	static function of(graph TaskGraph, states TaskStates, errors ErrorLists, modules Count, consumes orderParts OrderParts, consumes facts ModuleFacts) returns KeptChecks
 		var tasks as Array with KeptStages
 		tasks = Array.create(0)
 		for _ in 0 upto modules 'modules'
@@ -61,7 +94,7 @@ type KeptChecks
 			end 'first'
 			try tasks.get(m).set(stage.ordinal, value: KeptTask.make(states.get(t), errors: (try errors.get(t) otherwise panic("errors: index out of range")).clone())) otherwise panic("driver: a stage past the stages")
 		end 'tasks'
-		return KeptChecks{tasks: tasks, orderParts: orderParts, effects: effects, references: references}
+		return KeptChecks{tasks: tasks, orderParts: orderParts, facts: facts, from: Option.none}
 	end 'of'
 
 	// holds is whether the tasks of module m are kept.
@@ -81,72 +114,92 @@ type KeptChecks
 		return task.errors.clone()
 	end 'errorsOf'
 
-	// factsOf are the effect facts of module m as the check that kept it last made them.
-	function factsOf(m Count) returns frozen with opt.ModuleEffects
-		return share(try effects.get(m) otherwise panic("driver: module {m} is past the effect facts kept"))
-	end 'factsOf'
-
-	// referencesOf are the references of module m as the check that kept it last made them.
-	function referencesOf(m Count) returns frozen with check.ModuleReferences
-		return share(try references.get(m) otherwise panic("driver: module {m} is past the references kept"))
-	end 'referencesOf'
-
 	function orderPartOf(m Count) returns table.Digest
 		if not ran(m) then panic("driver: module {m} is kept, and its check did not run whole")
 		return (try orderParts.get(m) otherwise panic("driver: module {m} is past the order parts")).clone()
 	end 'orderPartOf'
 
-	// keeping is what these hold of the modules kept, by module, alone.
-	function keeping(kept Placed) returns KeptChecks
+	// keeping is what these, found in project, hold of the modules kept, by module, alone.
+	function keeping(kept Placed, consumes project frozen with ast.Project) returns KeptChecks
 		var held as Array with KeptStages
 		held = Array.create(0)
 		var parts = OrderParts.create(0)
-		var facts = opt.ModuleEffectsList.create(0)
-		var refs = check.ModuleReferencesList.create(0)
+		var ofKept = ModuleFacts.none()
 		for (m, keeps) in kept.enumerated() 'modules'
 			if keeps 'kept'
 				held.push((try tasks.get(m as Count) otherwise panic("driver: a kept module with no tasks")).clone())
 				parts.push(orderPartOf(m as Count))
-				facts.push(factsOf(m as Count))
-				refs.push(referencesOf(m as Count))
+				ofKept.addOf(facts, m: m as Count)
 			end 'kept' else 'compiled'
 				held.push(KeptStages.create(0))
 				parts.push(table.Digest.none())
-				let id = try m as diag.ModuleID otherwise panic("driver: a module past the handles")
-				facts.push(freeze(opt.ModuleEffects.empty(id)))
-				refs.push(freeze(check.ModuleReferences.empty(id)))
+				ofKept.addNone(m as Count)
 			end 'compiled'
 		end 'modules'
-		return KeptChecks{tasks: held, orderParts: parts, effects: facts, references: refs}
+		return KeptChecks{tasks: held, orderParts: parts, facts: ofKept, from: Option.some(project)}
 	end 'keeping'
 end 'KeptChecks'
 
-// Recheck is what a check of the store asks of a compile (EndTaker.recheck): the version of the texts it checks, what the
-// tasks of the modules it keeps found when they last ran, and the request that stops it. It is the one value that makes a
+typealias HeldProject = Option with frozen with ast.Project
+
+// renamedIn are the names that the modules of p that compiled compiles give otherwise than when the modules kept were checked: a kept
+// module that writes one is checked again, though it names none of them.
+function renamedIn(p ast.Project, kept KeptChecks, compiled ast.CompiledSet) returns ast.RenamedNames
+	var renamed = ast.RenamedNames.none()
+	if not kept.from.isSome() then return renamed
+	let before = kept.from.clone().unwrap()
+	for slot in 0 upto compiled.count() 'compiled'
+		let m = compiled.moduleAt(slot)
+		renamed.note(p.moduleAt(m), before: before.moduleAt(m))
+	end 'compiled'
+	return renamed
+end 'renamedIn'
+
+// Recheck is what a check of the store asks of a compile (EndTaker.recheck): the version of the texts it checks, and the request
+// that stops it. It is the one value that makes a
 // compile stoppable: no other compile has a stop.
 type Recheck
 	var version as Count
-	var kept as KeptChecks
 	var stop as projectfile.StopRequest.handle
 
-	static function make(version Count, consumes kept KeptChecks, stop projectfile.StopRequest.handle) returns Recheck
-		return Recheck{version: version, kept: kept, stop: stop.clone()}
+	static function make(version Count, stop projectfile.StopRequest.handle) returns Recheck
+		return Recheck{version: version, stop: stop.clone()}
 	end 'make'
 end 'Recheck'
 
-// CheckedRun is what a check of the store ended with (CompileEnd.checked): the version it checked, the project as its last task
-// left it, its errors as `maxon lint` prints them, what each of its tasks found (KeptChecks), the kept modules whose order part
-// changed (Ordered.stale), where it ended at the order, and the modules it compiled.
-type CheckedRun
-	var version as Count
+// CheckedState is what a compile leaves that a later one may keep modules of: the project as its last task left it, what each of its
+// tasks found (KeptChecks), the kept modules whose order part changed (Ordered.stale), where it ended at the order, the modules it
+// compiled, those it reaches, what its stages made of each module it compiled, by slot (products), and whether it ran every task of
+// the check (ran): it did not end at its order, and skipped none.
+type CheckedState
 	var project as ast.Project
-	var errors as diag.ErrorList
 	var kept as KeptChecks
 	var stale as project.CountList
 	var compiled as ast.CompiledSet
+	var reached as ReachedModules
+	var products as KnownProducts
+	var ran as bool
 
-	static function make(version Count, consumes project ast.Project, consumes errors diag.ErrorList, consumes kept KeptChecks, consumes stale project.CountList, consumes compiled ast.CompiledSet) returns CheckedRun
-		return CheckedRun{version: version, project: project, errors: errors, kept: kept, stale: stale, compiled: compiled}
+	static function make(consumes project ast.Project, consumes kept KeptChecks, consumes stale project.CountList, consumes compiled ast.CompiledSet, consumes reached ReachedModules, consumes products KnownProducts, ran bool) returns CheckedState
+		return CheckedState{project: project, kept: kept, stale: stale, compiled: compiled, reached: reached, products: products, ran: ran}
+	end 'make'
+
+	// productOf is what the compile's stages made of module m, or none where it did not compile the module.
+	function productOf(m Count) returns Option with frozen with Product
+		if not compiled.compiles(m) then return Option.none
+		return Option.some(share(try products.get(compiled.slotOf(m)) otherwise panic("driver: module {m} is past the products kept")))
+	end 'productOf'
+end 'CheckedState'
+
+// CheckedRun is what a check of the store ended with (CompileEnd.checked): the version it checked, its errors as `maxon lint`
+// prints them, and what it left.
+type CheckedRun
+	var version as Count
+	var errors as diag.ErrorList
+	var state as CheckedState
+
+	static function make(version Count, consumes errors diag.ErrorList, consumes state CheckedState) returns CheckedRun
+		return CheckedRun{version: version, errors: errors, state: state}
 	end 'make'
 end 'CheckedRun'
 
@@ -176,12 +229,18 @@ type StoredCheck
 
 	// transplant puts into p the homes of the modules kept, as this check left them, and is what their tasks found.
 	function transplant(mutates p ast.Project, keeps Placed) returns KeptChecks
-		for (m, keepsModule) in keeps.enumerated() 'homes'
-			if keepsModule then ast.putHome(p, home: ast.copyHome(project, module: try m as diag.ModuleID otherwise panic("driver: a module past the handles")))
-		end 'homes'
-		return kept.keeping(keeps)
+		putKeptHomes(p, from: project, keeps: keeps)
+		return kept.keeping(keeps, project: share(project))
 	end 'transplant'
 end 'StoredCheck'
+
+// putKeptHomes puts into p a copy of the home that from, an earlier compile's project of the same modules, holds of each module that
+// keeps marks.
+function putKeptHomes(mutates p ast.Project, from ast.Project, keeps Placed)
+	for (m, keepsModule) in keeps.enumerated() 'homes'
+		if keepsModule then ast.putHome(p, home: ast.copyHome(from, module: try m as diag.ModuleID otherwise panic("driver: a module past the handles")))
+	end 'homes'
+end 'putKeptHomes'
 
 typealias HeldCheck = Option with StoredCheck
 
@@ -347,8 +406,8 @@ service StoreWork
 	end 'conclude'
 
 	// prepareCheck is the compile of the modules of p that compiled holds, of a lap's load, prepared (prepareCompile).
-	export function prepareCheck(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, options Options, consumes errs diag.ErrorList, consumes recheck Recheck) returns PreparedCompile
-		return prepareCompile(p, memory: memory, compiled: compiled, goal: goalOf("", options: options), makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs, trace: Trace.off(), taker: EndTaker.recheck(recheck))
+	export function prepareCheck(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, options Options, consumes errs diag.ErrorList, consumes recheck Recheck, consumes kept KeptChecks) returns PreparedCompile
+		return prepareCompile(p, memory: memory, compiled: compiled, goal: goalOf("", options: options), makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs, trace: Trace.off(), taker: EndTaker.recheck(recheck), keeping: Keeping.of(kept))
 	end 'prepareCheck'
 
 	function takeLap(mutates self) returns LoadLap
@@ -421,7 +480,7 @@ type CheckStore implements lsp.Checker
 			var runOptions = options.clone()
 			runOptions.reachesAlso = reaches.clone()
 			let keeps = exchange(load.keeps, value: KeptChecks.none())
-			let prepared = try work.prepareCheck(p, memory: load.files.clone(), compiled: ast.CompiledSet.of(load.marks.clone()), options: runOptions, errs: errs, recheck: Recheck.make(version, kept: keeps, stop: stop)) otherwise panic("driver: the store's service ended before its check")
+			let prepared = try work.prepareCheck(p, memory: load.files.clone(), compiled: ast.CompiledSet.of(load.marks.clone()), options: runOptions, errs: errs, recheck: Recheck.make(version, stop: stop), kept: keeps) otherwise panic("driver: the store's service ended before its check")
 			var ended = (await prepared).start()
 			if ended.wasStopped 'stoppedCompile'
 				stored = exchange(basis.held, value: HeldCheck.none)
@@ -438,14 +497,14 @@ type CheckStore implements lsp.Checker
 				some(checked) gives checked
 				none panic("driver: a check of the store ended with no checked state")
 			end 'checked'
-			if not run.stale.isEmpty() 'again'
-				stale = exchange(run.stale, value: project.CountList.create(0))
+			if not run.state.stale.isEmpty() 'again'
+				stale = exchange(run.state.stale, value: project.CountList.create(0))
 				continue 'runs'
 			end 'again'
-			let snapshotProject = freeze(exchange(run.project, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone())))
-			let rechecked = compiledModules(run.compiled)
+			let snapshotProject = freeze(exchange(run.state.project, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone())))
+			let rechecked = compiledModules(run.state.compiled)
 			if reaches.isEmpty() 'keep'
-				let concluded = try work.conclude(load, checked: share(snapshotProject), kept: exchange(run.kept, value: KeptChecks.none())) otherwise panic("driver: the store's service ended before its check")
+				let concluded = try work.conclude(load, checked: share(snapshotProject), kept: exchange(run.state.kept, value: KeptChecks.none())) otherwise panic("driver: the store's service ended before its check")
 				stored = Option.some(await concluded)
 			end 'keep'
 			return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: snapshotProject, errors: exchange(run.errors, value: diag.ErrorList.create(0)), rechecked: rechecked, absent: absent)))
@@ -532,30 +591,14 @@ function reachesOf(p ast.Project, sources ModuleSources) returns Array with tabl
 end 'reachesOf'
 
 // addReachers adds to added, in the order of the modules, the modules stale, whose order part changed, and every module that
-// reaches one of them, in the stored project, whose modules' resolutions are those of each kept module: one search back
-// through what names each, so the work is that of the project once, never once per module.
+// reaches one of them, in the stored project, whose modules' resolutions are those of each kept module.
 function addReachers(stored Option with StoredCheck, stale project.CountList, mutates added project.CountList)
 	if stale.isEmpty() then return
 	let p = match stored 's'
 		some(held) gives share(held.project)
 		none panic("driver: a kept module's order part changed in a check that kept none")
 	end 's'
-	let graph = project.newGraph(p)
-	var reaching = Placed.filled(p.moduleCount(), value: false)
-	var pending = stale.clone()
-	for s in stale 'stale'
-		try reaching.set(s, value: true) otherwise panic("reaching: index out of range")
-	end 'stale'
-	while pending.count() > 0 'reachers'
-		let at = pending.pop()
-		for dependent in (try graph.dependents.get(at) otherwise panic("dependents: index out of range")) 'dependents'
-			let d = ast.modIndex(dependent)
-			if not (try reaching.get(d) otherwise panic("reaching: index out of range")) 'new'
-				try reaching.set(d, value: true) otherwise panic("reaching: index out of range")
-				pending.push(d)
-			end 'new'
-		end 'dependents'
-	end 'reachers'
+	var reaching = reachersOf(stale, among: Graphs from [project.newGraph(p)], count: p.moduleCount())
 	for a in added 'added'
 		try reaching.set(a, value: false) otherwise panic("reaching: index out of range")
 	end 'added'
@@ -563,6 +606,32 @@ function addReachers(stored Option with StoredCheck, stale project.CountList, mu
 		if (try reaching.get(m) otherwise panic("reaching: index out of range")) then added.push(m)
 	end 'modules'
 end 'addReachers'
+
+typealias Graphs = Array with project.Graph
+
+// reachersOf is, by module of a project of the count modules, whether it is one of modules or reaches one through the names that
+// any of the graphs holds: one search back through what names each, so the work is that of the project once, never once per
+// module.
+function reachersOf(modules project.CountList, among Graphs, count Count) returns Placed
+	var reaching = Placed.filled(count, value: false)
+	var pending = modules.clone()
+	for m in modules 'modules'
+		try reaching.set(m, value: true) otherwise panic("reaching: index out of range")
+	end 'modules'
+	while pending.count() > 0 'reachers'
+		let at = pending.pop()
+		for graph in among 'graphs'
+			for dependent in (try graph.dependents.get(at) otherwise panic("dependents: index out of range")) 'dependents'
+				let d = ast.modIndex(dependent)
+				if not (try reaching.get(d) otherwise panic("reaching: index out of range")) 'new'
+					try reaching.set(d, value: true) otherwise panic("reaching: index out of range")
+					pending.push(d)
+				end 'new'
+			end 'dependents'
+		end 'graphs'
+	end 'reachers'
+	return reaching
+end 'reachersOf'
 
 // learnedOf is the lap, having handed records what its view of the record learned.
 function learnedOf(consumes lap LoadLap, records lsp.DiskRecords.handle) returns LoadLap

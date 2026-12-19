@@ -100,15 +100,24 @@ end 'Datum'
 
 export typealias DatumList = Array with Datum
 
+// addDatum adds d to h as the build cache stores it, which is the same in every compile: a datum names nothing by a handle.
+export function addDatum(mutates h table.Hasher, d Datum)
+	var w = table.CacheWriter.new()
+	storeDatum(w, v: d)
+	h.addBytes(w.finish())
+end 'addDatum'
+
 // DatumBuild is a datum being laid out, with the parameters of the literal factory whose body is being read bound to the
 // words of the call's arguments.
 type DatumBuild
 	var d as Datum
 	var params as ast.LocalIDList
 	var args as DatumWordList
+	// reads are what the datum's words read whose answer another target gives otherwise (ast.TargetRead), which datumOf hands on.
+	var reads as ast.TargetReads
 
 	static function make(consumes symbol String) returns DatumBuild
-		return DatumBuild{d: Datum.make(symbol), params: ast.LocalIDList.create(0), args: DatumWordList.create(0)}
+		return DatumBuild{d: Datum.make(symbol), params: ast.LocalIDList.create(0), args: DatumWordList.create(0), reads: ast.TargetReads.none()}
 	end 'make'
 
 	function argAt(at Count) returns borrowed DatumWord
@@ -129,9 +138,9 @@ end 'rawSymbol'
 
 // constantDatum is the datum of the constant a name stands for, or none when its form (ast.constantForm) is no box: a word is
 // a constant of the code or a literal, which the executable holds already, and any other value is built where it is read.
-function constantDatum(p ast.Project, ms ast.ModuleState, name ast.NameInfo) returns Option with Datum
+function constantDatum(p ast.Project, ms ast.ModuleState, name ast.NameInfo, mutates targetReads ast.TargetReads) returns Option with Datum
 	if ast.constantForm(p, ms: ms, ref: name.decl) != ast.ConstForm.box then return Option.none
-	return Option.some(datumOf(p, ms: ms, symbol: constantSymbol(p, ref: name.decl), e: constantExpr(p, name: name)))
+	return Option.some(datumOf(p, ms: ms, symbol: constantSymbol(p, ref: name.decl), e: constantExpr(p, name: name), targetReads: targetReads))
 end 'constantDatum'
 
 // rawInData is whether the raw values of the cases of an enum or a union are datums of the executable, each a box: else
@@ -147,23 +156,24 @@ end 'rawInData'
 
 // rawDatums are the datums of the raw values of the cases of an enum or a union whose raw values are in the data (rawInData),
 // in the order of the cases.
-function rawDatums(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns DatumList
+function rawDatums(p ast.Project, ms ast.ModuleState, origin ast.TypeID, mutates targetReads ast.TargetReads) returns DatumList
 	let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
 	var out = DatumList.create(0)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'each'
 		let e = ExprRef.make(module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr)
-		out.push(datumOf(p, ms: ms, symbol: rawSymbol(p, ms: ms, origin: origin, index: i), e: e))
+		out.push(datumOf(p, ms: ms, symbol: rawSymbol(p, ms: ms, origin: origin, index: i), e: e, targetReads: targetReads))
 	end 'each'
 	return out
 end 'rawDatums'
 
 // datumOf lays out the value of the constant expression e, whose form is a box (ast.ConstForm), as the datum symbol.
-function datumOf(p ast.Project, ms ast.ModuleState, consumes symbol String, e ExprRef) returns Datum
+function datumOf(p ast.Project, ms ast.ModuleState, consumes symbol String, e ExprRef, mutates targetReads ast.TargetReads) returns Datum
 	var b = DatumBuild.make(symbol)
 	var w = DatumWord.make(DatumPart.scalar, value: 0 as Word)
 	ast.enterExpr(p, module: e.module, node: e.node)
 	datumWord(b, p: p, ms: ms, module: e.module, e: e.node, w: w)
 	b.d.root = boxIndex(w)
+	targetReads.merge(b.reads)
 	return reachedOf(b.d)
 end 'datumOf'
 
@@ -604,8 +614,7 @@ end 'createArgument'
 function datumArrayOf(mutates b DatumBuild, p ast.Project, ms ast.ModuleState, module diag.ModuleID, ty ast.TypeID, count Count, value ast.NodeID, capacity Count, mutates w DatumWord)
 	let shape = datumArrayShape(p, ms: ms, ty: ty)
 	var n = count
-	var unrecorded = ast.TargetReads.none()
-	if value == 0 and not ast.hasZero(ms.types, reads: p.types, t: ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty), index: 0), targetReads: unrecorded) 'noZero'
+	if value == 0 and not ast.hasZero(ms.types, reads: p.types, t: ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty), index: 0), targetReads: b.reads) 'noZero'
 		n = 0
 	end 'noZero'
 	var parts = DatumWordList.create(0)

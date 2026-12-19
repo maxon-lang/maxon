@@ -1,0 +1,543 @@
+// A module's surface: what of its source another module can read, which the build cache digests as its public text. It is the
+// live text of the module's declarations without the body of each function that no other module copies, and without each
+// unexported constant and function that nothing another module reads names. One record says both what the public text leaves
+// out and which functions the digest of the facts skips (exportedFacts), so the two never disagree on what a module shows.
+//
+// A dependent reads an unexported declaration only through text of the module it reads itself, where the name is written, or
+// as a member of a type that it finds by a name the module's text need not hold: one of the compiler's own members (the names
+// that check.languageMembers lists), a requirement of an interface the type conforms to, or the name of a member that an
+// extension adds, which the type's own member of the name comes before (ProjectNames.metsMember).
+//
+// A hidden member of a type still shows its type, its name and whether it is a constant or a function: the check of a dependent
+// finds a member before it asks whether the dependent may name it, so a bare name in an extension of the type, or a qualified
+// name behind a local of the type, means the member and is refused where a type without one lets the name mean another
+// declaration. What the member's signature, value or body says is read of none that is refused. The hidden names of a module
+// itself are met by the resolve alone, which every compile runs.
+
+// Hideable is an unexported constant or function that a module's public text holds only where another module can read it: its
+// name, its text, the names it writes where its text is read, and what shows of it, where it is a member of a type, though its
+// text does not.
+type Hideable
+	var name as String
+	var extent as Extent
+	var names as StringList
+	var member as Option with String
+
+	static function make(name String, extent Extent, consumes member Option with String) returns Hideable
+		return Hideable{name: name.clone(), extent: extent.clone(), names: StringList.create(0), member: member}
+	end 'make'
+end 'Hideable'
+
+typealias Hideables = Array with Hideable
+
+// SurfaceDraft is what the parse of a module finds of its surface, which closed ends once every module of the compile is
+// parsed: omitted is the text no other module reads whatever names what (directives, the branches the build leaves out and the
+// bodies that stay in the module), placed the text whose place in its file another module's code holds (a body it copies, and
+// stored code that can panic), and named the names of the hideables that the rest of the text writes.
+export type SurfaceDraft
+	var omitted as Extents
+	var placed as Extents
+	var hideables as Hideables
+	var named as NameSet
+
+	export static function none() returns SurfaceDraft
+		return SurfaceDraft{omitted: Extents.create(0), placed: Extents.create(0), hideables: Hideables.create(0), named: NameSet.new()}
+	end 'none'
+
+	export static function of(m ParsedModule) returns SurfaceDraft
+		var draft = SurfaceDraft.none()
+		draft.omitted = m.leftOut.clone()
+		for decl in m.decls 'decls'
+			match decl 'decl'
+				funcDecl(f) then draft.addFunction(m.tree, f: f, copied: false, owner: Option.none)
+				constDecl(cd) then draft.addTopLevelConstant(m.tree, cd: cd)
+				typeDecl(td) then draft.addRecord(m.tree, td: td)
+				enumDecl(ed) then draft.addMembers(m.tree, owner: ed.name, statics: ed.statics, methods: ed.methods, copied: false)
+				unionDecl(ud) then draft.addMembers(m.tree, owner: ud.name, statics: ud.statics, methods: ud.methods, copied: ud.typeParams.count() > 0)
+				extensionDecl(xd) then draft.addExtension(m.tree, xd: xd)
+				interfaceDecl(ifd) then draft.addRequirements(m.tree, ifd: ifd)
+				aliasDecl(_) then continue 'decls'
+			end 'decl'
+		end 'decls'
+		draft.omitted = merged(draft.omitted)
+		draft.placed = merged(draft.placed)
+		draft.hideables.sortBy(function(a Hideable, b Hideable) gives table.countOrder(a.extent.begin as Count, b: b.extent.begin as Count))
+		draft.nameUses(m)
+		return draft
+	end 'of'
+
+	function addRecord(mutates self, t Tree, td TypeDecl)
+		for field in td.fields 'fields'
+			self.placeStored(t, value: field.defaultRef)
+		end 'fields'
+		self.addMembers(t, owner: td.name, statics: td.statics, methods: td.methods, copied: td.typeParams.count() > 0)
+	end 'addRecord'
+
+	function addMembers(mutates self, t Tree, owner String, statics ConstDeclList, methods FuncDeclList, copied bool)
+		for member in statics 'statics'
+			self.addConstant(t, cd: member, owner: Option.some(owner.clone()))
+		end 'statics'
+		for method in methods 'methods'
+			self.addFunction(t, f: method, copied: copied, owner: Option.some(owner.clone()))
+		end 'methods'
+	end 'addMembers'
+
+	// addExtension adds an extension, whose every member another module sees through the type it extends.
+	function addExtension(mutates self, t Tree, xd ExtensionDecl)
+		for member in xd.statics 'statics'
+			self.placeStored(t, value: member.value)
+		end 'statics'
+		for method in xd.methods 'methods'
+			self.placed.push(functionExtent(t, f: method))
+		end 'methods'
+	end 'addExtension'
+
+	function addRequirements(mutates self, t Tree, ifd InterfaceDecl)
+		for method in ifd.methods 'methods'
+			self.placeDefaults(t, params: method.params)
+		end 'methods'
+	end 'addRequirements'
+
+	// addFunction adds the function f, a member of the type owner or of none, whose body every other module that uses it copies
+	// where copied says so of its owner.
+	function addFunction(mutates self, t Tree, f FuncDecl, copied bool, consumes owner Option with String)
+		if copied or copiesBody(t, f: f) 'copied'
+			self.placed.push(functionExtent(t, f: f))
+		end 'copied' else 'stays'
+			self.leaveBody(t, f: f)
+			self.placeDefaults(t, params: f.params)
+		end 'stays'
+		// A test and a message's policy are read by what they are, not by a name.
+		if f.testName != "" or f.isAnnotated or f.endRef == 0 or owner.isSome() and not f.isStatic then return
+		if visibilityOf(f.visibility) == Visibility.unexported then self.hideables.push(Hideable.make(f.name, extent: functionExtent(t, f: f), member: shownMember("function", owner: owner, name: f.name)))
+	end 'addFunction'
+
+	// addTopLevelConstant adds the constant cd unless it is a type's static let, which the type adds.
+	function addTopLevelConstant(mutates self, t Tree, cd ConstDecl)
+		if not nestedOwnerLength(cd.name).isSome() then self.addConstant(t, cd: cd, owner: Option.none)
+	end 'addTopLevelConstant'
+
+	// addConstant adds a constant, a member of the type owner or of none; one whose value ends where the text does not say
+	// (exprEnd) always shows.
+	function addConstant(mutates self, t Tree, cd ConstDecl, consumes owner Option with String)
+		self.placeStored(t, value: cd.value)
+		if cd.value == 0 or visibilityOf(cd.visibility) != Visibility.unexported then return
+		let ends = exprEnd(t, e: cd.value)
+		if ends.isSome() then self.hideables.push(Hideable.make(cd.name, extent: Extent.make(t.startOf(cd.id), until: textOffset(ends.unwrap())), member: shownMember("let", owner: owner, name: cd.name)))
+	end 'addConstant'
+
+	// leaveBody omits the body of f but the preconditions it starts with, which its callers in other modules prove.
+	function leaveBody(mutates self, t Tree, f FuncDecl)
+		if f.endRef == 0 then return
+		var header = t.startOf(f.id) as Count
+		// An annotation stands on a line of its own above the header.
+		if f.isAnnotated then header = logicalLineAfter(t, at: header)
+		for i in 0 upto t.listLen(f.body) 'statements'
+			let statement = t.listAt(f.body, index: i) as NodeID
+			if t.kindOf(statement) != NodeKind.requiresStmt then break 'statements'
+			header = t.startOf(statement) as Count
+		end 'statements'
+		self.omitted.push(Extent.make(textOffset(logicalLineEnd(t, at: header)), until: textOffset(table.successor(t.startOf(f.endRef) as Count))))
+	end 'leaveBody'
+
+	function placeDefaults(mutates self, t Tree, params ParamList)
+		for param in params 'params'
+			self.placeStored(t, value: param.defaultRef)
+		end 'params'
+	end 'placeDefaults'
+
+	// placeStored places the stored code value (StoredCode), where running it can name its place in the text.
+	function placeStored(mutates self, t Tree, value NodeID)
+		if value == 0 or not namesPlace(t, id: value) then return
+		let begin = exprStart(t, e: value)
+		let ends = exprEnd(t, e: value)
+		self.placed.push(Extent.make(textOffset(begin), until: textOffset(ends.unwrap() if ends.isSome() else table.successor(begin))))
+	end 'placeStored'
+
+	// nameUses files each name that the module's code writes where another module may read it, and that a hideable has, under
+	// the hideable whose text writes it, or under named.
+	function nameUses(mutates self, m ParsedModule)
+		var hidden = NameSet.new()
+		var extents = Extents.create(0)
+		for hideable in self.hideables 'hideables'
+			hidden.insert(hideable.name.clone(), value: true)
+			extents.push(hideable.extent.clone())
+		end 'hideables'
+		for use in m.nameUses 'uses'
+			if holding(self.omitted, at: use.start as Count).isSome() then continue 'uses'
+			let name = m.tree.text.sliceBytes(use.start as Count, endPos: use.endOffset())
+			if not hidden.has(name) then continue 'uses'
+			match holding(extents, at: use.start as Count) 'holder'
+				some(i) then (try self.hideables.get(i) otherwise panic("hideables: index out of range")).names.push(name.clone())
+				none then self.named.insert(name.clone(), value: true)
+			end 'holder'
+		end 'uses'
+	end 'nameUses'
+
+	// closed is the surface of the module among the modules whose names are names, where language are the members that the
+	// compiler calls or answers without their names being written. A hideable another module can name shows, and with it each one
+	// that its text names.
+	export function closed(names ProjectNames, language StringList) returns Surface
+		var written = self.named.clone()
+		for hideable in hideables 'members'
+			if hideable.member.isSome() and (names.metsMember(hideable.name) or language.contains(hideable.name)) then written.insert(hideable.name.clone(), value: true)
+		end 'members'
+		var shown = KeptFlags.create(0)
+		shown.resize(hideables.count())
+		var grew = true
+		while grew 'rounds'
+			grew = false
+			for (i, hideable) in hideables.enumerated() 'hideables'
+				if flagAt(shown, at: i as Count) or not written.has(hideable.name) then continue 'hideables'
+				setFlag(shown, at: i as Count)
+				grew = true
+				for name in hideable.names 'names'
+					written.insert(name.clone(), value: true)
+				end 'names'
+			end 'hideables'
+		end 'rounds'
+		var hidden = Extents.create(0)
+		var members = StringList.create(0)
+		for (i, hideable) in hideables.enumerated() 'hidden'
+			if flagAt(shown, at: i as Count) then continue 'hidden'
+			hidden.push(hideable.extent.clone())
+			if hideable.member.isSome() then members.push(hideable.member.clone().unwrap())
+		end 'hidden'
+		members.sort()
+		return Surface.make(omitted, hidden: hidden, placed: placed, members: members)
+	end 'closed'
+end 'SurfaceDraft'
+
+// shownMember is what a module shows of its hidden member name of the type owner, whose declaration starts with keyword, or none
+// for a declaration of no type.
+function shownMember(keyword String, owner Option with String, name String) returns Option with String
+	return match owner 'owner'
+		some(of) gives Option.some("{keyword} {nestedAliasName(of, name: name)}")
+		none gives Option.none
+	end 'owner'
+end 'shownMember'
+
+// Surface is what a module shows the others: omitted is the text its public text leaves out, hidden the declarations among it
+// that no other module can name, placed the text whose place in its file another module's code holds, and members what shows of
+// each hidden member of a type (shownMember), in the order of their text, so that moving one shows nothing.
+export type Surface
+	var omitted as Extents
+	var hidden as Extents
+	var placed as Extents
+	var members as StringList
+
+	static function make(omitted Extents, consumes hidden Extents, placed Extents, consumes members StringList) returns Surface
+		var left = omitted.clone()
+		left.append(hidden.clone())
+		return Surface{omitted: merged(left), hidden: hidden, placed: placed.clone(), members: members}
+	end 'make'
+
+	// whole hides nothing: the surface of a module that the compile made none of.
+	export static function whole() returns Surface
+		return Surface{omitted: Extents.create(0), hidden: Extents.create(0), placed: Extents.create(0), members: StringList.create(0)}
+	end 'whole'
+
+	// hides is whether what stands at offset of the module's text belongs to a declaration that no other module can name.
+	export function hides(offset diag.U32) returns bool
+		return holding(hidden, at: offset as Count).isSome()
+	end 'hides'
+
+	// leavesOut is whether the public text leaves out what stands at offset of the module's text.
+	function leavesOut(offset diag.U32) returns bool
+		return holding(omitted, at: offset as Count).isSome()
+	end 'leavesOut'
+
+	// addText adds to h the public text of the module whose tree is t and whose files are files, with what shows of its hidden
+	// members and the place of each line that another module's code holds one of: its offset in the module's text where the compile
+	// keeps spans, and its place in its file otherwise, which a panic names.
+	export function addText(mutates h table.Hasher, t Tree, files FileSpanList, keepsSpans bool)
+		var left = 0 as Count
+		var copied = 0 as Count
+		var at = 0 as Count
+		h.addCount(members.count())
+		for member in members 'members'
+			h.addText(member)
+		end 'members'
+		for (f, file) in files.enumerated() 'files'
+			h.addText(lastComponent(file.path))
+			while at < t.lines.count() and t.lines.get(at).begin < file.endOff 'lines'
+				let begin = t.lines.get(at).begin as Count
+				let until = t.lines.get(at).until as Count
+				at = table.successor(at)
+				left = firstAfter(omitted, from: left, at: begin)
+				if meets(omitted, index: left, until: until) then continue 'lines'
+				h.addRange(t.text, begin: begin, finish: until)
+				copied = firstAfter(placed, from: copied, at: begin)
+				let holds = meets(placed, index: copied, until: until)
+				h.addBool(holds)
+				if holds then h.addCount(begin if keepsSpans else t.lineTable.placeInFile(f as Count, at: begin))
+			end 'lines'
+		end 'files'
+	end 'addText'
+end 'Surface'
+
+// hidesFunction is whether the function f, read through the tables of ms, is one of the module that no other module can name: one
+// whose declaration surface, the module's, hides, or a closure in it or an instance of it.
+export function hidesFunction(p Project, ms ModuleState, module diag.ModuleID, surface Surface, f FuncID) returns bool
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
+	return entry.module == module and entry.nodeID != 0 and hidesNode(p, module: module, surface: surface, node: entry.nodeID)
+end 'hidesFunction'
+
+// hidesNode is whether node of the module belongs to a declaration that surface, the module's, hides.
+function hidesNode(p Project, module diag.ModuleID, surface Surface, node NodeID) returns bool
+	return surface.hides(p.moduleAt(modIndex(module)).tree.startOf(node))
+end 'hidesNode'
+
+// holdToShown stops the compile where the task whose view is in views reads entry, the entry of a function of another module
+// that the surface of that module hides, and holdConstantToShown where it reads the constant ref of one: an edit of the hidden
+// declaration would leave the reader's units, its checked state and its findings in the cache as they were. A name that the
+// reader's text writes is not one of those reads: its check refuses the name as unexported (E3008), and a module with an error
+// keeps no entry. Only a task up to its module's lower reads by this rule (ReadRule.shown): a later one reads the functions that
+// the bodies it copies call, which the summaries answer for.
+function holdToShown(views TaskViews, entry FuncEntry)
+	if not readsShownOnly(views) then return
+	let view = viewOfTask(views)
+	if hidesEntry(view, entry: entry) and not writesName(view, name: entry.name) then stopAtHidden(view, name: entry.name, module: entry.module)
+end 'holdToShown'
+
+function holdConstantToShown(p Project, ref DeclRef)
+	if not readsShownOnly(p.views) then return
+	let view = viewOfTask(p.views)
+	if hidesNodeFrom(view, module: ref.module, node: declNodeID(p, ref: ref)) and not writesName(view, name: nestedAliasMember(declName(p, ref: ref))) then stopAtHidden(view, name: declName(p, ref: ref), module: ref.module)
+end 'holdConstantToShown'
+
+// requireShownFunction stops the compile where the surface of another module hides the function f from the task that reads p,
+// whatever the task's text writes: one that the check calls by a name of the language's or as a requirement, and refuses none of.
+export function requireShownFunction(p Project, ms ModuleState, f FuncID)
+	if not readsShownOnly(p.views) or not hidesAcross(p, ms: ms, f: f) then return
+	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
+	stopAtHidden(viewOfTask(p.views), name: entry.name, module: entry.module)
+end 'requireShownFunction'
+
+// requireFoundByText stops the compile where a check held to the surfaces finds a static member of a type of another module by a
+// name that neither the text it checks writes nor a surface shows for the members of types (ProjectNames.metsMember): a name of
+// the language's, which the lookup must take as a check.LanguageMember, so that every surface shows the members of the name. It
+// asks it of a member that the surface shows too, so that the first program to use such a name stops.
+// requireMethodFoundByText does so of the method f where it is static.
+function requireFoundByText(p Project, module diag.ModuleID, name String)
+	if not readsShownOnly(p.views) then return
+	let view = viewOfTask(p.views)
+	if view.held == noneSlot or module == diag.stdlibID or moduleSlot(module) == view.held or p.heldNames().metsMember(name) or writesName(view, name: name) then return
+	panic("ast: {view.reader} finds the static member '{name}' of a type of {view.moduleAt(modIndex(module)).display()} by a name that its text does not write: a name that the language calls is a check.LanguageMember, so that the surface of every module shows its members of that name")
+end 'requireFoundByText'
+
+export function requireMethodFoundByText(p Project, ms ModuleState, f FuncID)
+	if not readsShownOnly(p.views) then return
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	if entry.isStatic and entry.nodeID != 0 then requireFoundByText(p, module: entry.module, name: entry.name)
+end 'requireMethodFoundByText'
+
+// hidesAcross is whether the surface of another module hides the function f from the task that reads p.
+export function hidesAcross(p Project, ms ModuleState, f FuncID) returns bool
+	return hidesEntry(viewOfTask(p.views), entry: listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f))
+end 'hidesAcross'
+
+// hidesEntry is whether entry is of a function, or an instance or a closure of one, that the surface of another module hides from
+// the task of view.
+function hidesEntry(view TaskView, entry FuncEntry) returns bool
+	if entry.genericOrigin == noFunc then return entry.nodeID != 0 and hidesNodeFrom(view, module: entry.module, node: entry.nodeID)
+	let h = entry.genericOrigin as Count
+	return handleSlot(h) != view.held and hidesEntry(view, entry: view.funcSlotAt(handleSlot(h)).entryIn(handleList(h), index: handleIndex(h)))
+end 'hidesEntry'
+
+function hidesNodeFrom(view TaskView, module diag.ModuleID, node NodeID) returns bool
+	if not compilesBeside(view, module: module) then return false
+	let owner = view.moduleAt(modIndex(module))
+	return owner.surface.hides(owner.tree.startOf(node))
+end 'hidesNodeFrom'
+
+// compilesBeside is whether module is another module than the one whose task holds view, and one that the compile compiles. A
+// module kept from an earlier compile was given its surface among the names of that one, and no entry of the cache is made of it.
+function compilesBeside(view TaskView, module diag.ModuleID) returns bool
+	return view.held != noneSlot and module != diag.stdlibID and placeOf(view, slot: moduleSlot(module)).from == ViewSource.product
+end 'compilesBeside'
+
+// writesName is whether the module that the task of view holds has name as a whole word of its text.
+function writesName(view TaskView, name String) returns bool
+	return hasWord(view.heldModel().lent.tree.text, word: name)
+end 'writesName'
+
+function hasWord(text String, word String) returns bool
+	let last = try text.byteLength() - word.byteLength() otherwise return false
+	for at in 0 to last 'places'
+		let finish = at + word.byteLength()
+		let whole = (at == 0 or not isIdentByte(text.byteAt(at - 1))) and (finish >= text.byteLength() or not isIdentByte(text.byteAt(finish)))
+		if whole and text.sliceBytes(at, endPos: finish) == word then return true
+	end 'places'
+	return false
+end 'hasWord'
+
+function stopAtHidden(view TaskView, name String, module diag.ModuleID)
+	panic("ast: {view.reader} reads '{name}' of {view.moduleAt(modIndex(module)).display()}, which the surface of that module hides, so an edit of it would leave what the reader made in the cache as it was. The surface is to show what the name that found it finds: a name that the language calls is a check.LanguageMember, and a requirement's is in ProjectNames.metsMember")
+end 'stopAtHidden'
+
+// copiesBody is whether another module copies the body of f, which stands in no declaration whose every body it copies: what
+// readsBodyAcross says of the function's entry once it is declared. A function with a vector in its signature is copied into its
+// calls as well (expandedBy), but only the runtime's module names a vector, and no other module calls it by name.
+function copiesBody(t Tree, f FuncDecl) returns bool
+	if f.typeParams.count() > 0 or returnsLiteral(t, body: f.body) then return true
+	for param in f.params 'params'
+		if param.lazy != "" then return true
+	end 'params'
+	return false
+end 'copiesBody'
+
+// functionExtent is the text of f from its header to the label of its end.
+function functionExtent(t Tree, f FuncDecl) returns Extent
+	let begin = t.startOf(f.id)
+	let last = begin if f.endRef == 0 else t.startOf(f.endRef)
+	return Extent.make(begin, until: textOffset(table.successor(last as Count)))
+end 'functionExtent'
+
+// namesPlace is whether running the stored code at id can name a place in the text it stands in: one that is more than literals,
+// names and the operators and literals that join them, which run no statement and panic at no place of their own.
+function namesPlace(t Tree, id NodeID) returns bool
+	let kind = t.kindOf(id)
+	match kind 'kind'
+		nameExpr then return nameExprName(t, id: id) == callerLineName
+		none or
+		intLit or
+		floatLit or
+		boolLit or
+		charLit or
+		strLit or
+		byteStrLit or
+		selfExpr or
+		memberExpr or
+		unaryExpr or
+		castExpr or
+		binaryExpr or
+		rangeExpr or
+		condExpr or
+		tupleExpr or
+		structLitExpr or
+		structField or
+		collectionLitExpr or
+		typeQueryExpr or
+		typeRef or
+		typeCount or
+		funcType or
+		funcTypeParam then return childrenNamePlace(t, id: id)
+		callExpr or
+		arg or
+		fromExpr or
+		asyncExpr or
+		spawnExpr or
+		awaitExpr or
+		tryExpr or
+		panicExpr or
+		matchExpr or
+		closureExpr or
+		closureParam or
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		bound or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig or
+		endLabel or
+		letStmt or
+		destructStmt or
+		bindName or
+		tupleAssignStmt or
+		assignTarget or
+		discardStmt or
+		assignStmt or
+		exprStmt or
+		ifStmt or
+		ifTryStmt or
+		requiresStmt or
+		whileStmt or
+		forStmt or
+		loopSetting or
+		tryStmt or
+		handlerBlock or
+		throwStmt or
+		returnStmt or
+		breakStmt or
+		continueStmt or
+		matchStmt or
+		matchCore or
+		matchArm or
+		pattern then return true
+	end 'kind'
+end 'namesPlace'
+
+function childrenNamePlace(t Tree, id NodeID) returns bool
+	if t.kindOf(id) == NodeKind.none then return false
+	var children = ChildList.create(0)
+	childrenOf(t, id: id, out: children)
+	for child in children 'children'
+		let names = match child 'child'
+			node(n) gives namesPlace(t, id: n)
+			statements(_) gives true
+			nodes(ref) gives anyNamesPlace(t, ref: ref)
+		end 'child'
+		if names then return true
+	end 'children'
+	return false
+end 'childrenNamePlace'
+
+// anyNamesPlace is whether a node of the list at ref names a place (namesPlace).
+function anyNamesPlace(t Tree, ref diag.U32) returns bool
+	for i in 0 upto t.listLen(ref) 'nodes'
+		if namesPlace(t, id: t.listAt(ref, index: i) as NodeID) then return true
+	end 'nodes'
+	return false
+end 'anyNamesPlace'
+
+// merged are extents in the order of the text, those that touch made one.
+function merged(extents Extents) returns Extents
+	var sorted = extents.clone()
+	sorted.sortBy(function(a Extent, b Extent) gives table.countOrder(a.begin as Count, b: b.begin as Count))
+	var out = Extents.create(0)
+	for extent in sorted 'extents'
+		if out.isEmpty() or out.last().until < extent.begin 'apart'
+			out.push(extent.clone())
+			continue 'extents'
+		end 'apart'
+		if out.last().until >= extent.until then continue 'extents'
+		let begin = out.last().begin
+		_ = out.pop()
+		out.push(Extent.make(begin, until: extent.until))
+	end 'extents'
+	return out
+end 'merged'
+
+// holding is the place of the one of extents, in the order of the text and apart from one another, that holds at.
+function holding(extents Extents, at Count) returns Option with Count
+	let (after, _) = extents.binarySearchBy(function(e Extent) gives Ordering.lessThan if (e.begin as Count) <= at else Ordering.greaterThan)
+	if after == 0 then return Option.none
+	let last = table.predecessor(after as Count)
+	if ((try extents.get(last) otherwise panic("extents: index out of range")).until as Count) <= at then return Option.none
+	return Option.some(last)
+end 'holding'
+
+// firstAfter is the place of the first of extents, from the place from on, that ends after at.
+function firstAfter(extents Extents, from Count, at Count) returns Count
+	var i = from
+	while i < extents.count() and (extents.get(i).until as Count) <= at 'before'
+		i = i + 1
+	end 'before'
+	return i
+end 'firstAfter'
+
+// meets is whether the one of extents at index, which ends after a line starts, starts before that line ends, at until.
+function meets(extents Extents, index Count, until Count) returns bool
+	return index < extents.count() and (extents.get(index).begin as Count) < until
+end 'meets'

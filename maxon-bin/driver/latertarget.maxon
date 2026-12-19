@@ -1,0 +1,356 @@
+// The check of a program for a target after its first one, whose check compiled every module (CheckedState): one compile, whose
+// tasks parse the modules that the target parses otherwise, resolve the names of every module for the target, and then settle the
+// modules one after another, each after those it names (settleTask). A module is checked again where it reads the target otherwise or
+// a module it names moved, and every other one is the first target's. A module moved where what it shows changed, or where a module
+// it names did: those that name it read it as the target has it, and they read any other module as the first target left it. The
+// audits judge the facts of them all (docs/COMPILER.md, "Later targets").
+
+// TargetCheck is the check of a program for one target: what it found, what its reached modules read that another target answers
+// otherwise, whether it compiled every module (whole), the paths of the modules it checked and reached (remade), in the project's
+// order, and the facts its audits judged. A check on its own lane (CheckLanes.ownLane) keeps neither paths nor facts.
+type TargetCheck
+	var target as ast.Target
+	var errs as diag.ErrorList
+	var reads as ast.TargetReads
+	var whole as bool
+	var remade as ast.StringList
+	var facts as ModuleFacts
+
+	// ofWhole is the check that verdict, which compiled every module, gives.
+	static function ofWhole(target ast.Target, verdict CompileVerdict) returns TargetCheck
+		return match verdict.state 'state'
+			some(state) gives TargetCheck.ofState(target, verdict: verdict, state: state, remade: Option.none)
+			none gives TargetCheck{target: target.clone(), errs: verdict.errors.clone(), reads: verdict.reads.clone(), whole: true, remade: ast.StringList.create(0), facts: ModuleFacts.none()}
+		end 'state'
+	end 'ofWhole'
+
+	// ofState is the check that verdict gives, whose compile left state and checked the modules that remade marks, or every one.
+	static function ofState(target ast.Target, verdict CompileVerdict, state CheckedState, remade Option with Placed) returns TargetCheck
+		return TargetCheck{target: target.clone(), errs: verdict.errors.clone(), reads: verdict.reads.clone(), whole: not remade.isSome(), remade: pathsReached(state, marks: remade), facts: state.kept.facts.clone()}
+	end 'ofState'
+end 'TargetCheck'
+
+// LaterEnd is what a check of a later target gives, or none where the program must be compiled whole for the target.
+typealias LaterEnd = Option with TargetCheck
+
+// keptByLater is what the checks of later targets keep modules of: what verdict, the first target's, leaves, or none where it
+// refused something that a build refuses, which leaves facts out.
+function keptByLater(mutates verdict CompileVerdict) returns KeptByLater
+	if refusesBuild(verdict.errors) then return Option.none
+	return match consumes exchange(verdict.state, value: LeftState.none) 'state'
+		some(left) gives Option.some(freeze(left))
+		none gives Option.none
+	end 'state'
+end 'keptByLater'
+
+typealias KeptByLater = Option with frozen with CheckedState
+
+// refusesBuild is whether an error of errs is of another tier than the lint's, whose findings alone every module's facts outlive.
+function refusesBuild(errs diag.ErrorList) returns bool
+	for e in errs 'errors'
+		if diag.codeTier(e.code) != diag.CodeTier.lint then return true
+	end 'errors'
+	return false
+end 'refusesBuild'
+
+// laterCheck is the check of the program for the target of options, which keeps every module of first, the first target's check, that
+// the target leaves as it was. It is none where the program must be compiled whole: it is made of other modules for the target, or
+// reaches one that first did not parse; a name or anything else that a build refuses is refused; or the order or a settle ends the
+// compile (settleLater, settleTask).
+function laterCheck(prog FixProgram, libraries FixLibraries, options Options, first frozen with CheckedState, mutates timed TimingReports) returns LaterEnd
+	var errs = diag.ErrorList.create(0)
+	var p = fixProject(prog, libraries: libraries, options: options)
+	let memory = loadFixing(p, prog: prog, options: options, errs: errs)
+	if not errs.isEmpty() or not sameLines(ast.modulePaths(p), expected: ast.modulePaths(first.project)) then return Option.none
+	takeSharedHomes(p, first: first, target: options.target)
+	var compiled = Placed.create(0)
+	for m in 0 upto p.moduleCount() 'parsed'
+		compiled.push(heldParseOf(first, m: m).isSome())
+	end 'parsed'
+	var verdict = coresVerdict(p, memory: memory, compiled: ast.CompiledSet.of(compiled), options: options, errs: errs, keeping: Keeping.after(share(first)), compares: true)
+	timed.append(exchange(verdict.timed, value: TimingReports.create(0)))
+	if not verdict.reachesAlso.isEmpty() or refusesBuild(verdict.errors) then return Option.none
+	diag.sortErrors(verdict.errors)
+	return match verdict.state 'state'
+		some(state) gives Option.some(TargetCheck.ofState(options.target, verdict: verdict, state: state, remade: Option.some(remadeMarks(state.compiled, products: state.products)))) if state.ran else Option.none
+		none panic("driver: a compile on every core left no state")
+	end 'state'
+end 'laterCheck'
+
+// takeSharedHomes puts into p, the program loaded for target, what first holds of each module of the library that the run shares
+// (FixLibraries), which is compiled for each target before any program, where it is the same for both: it reads nothing that target
+// answers otherwise, and its names mean the same. Of any other, p keeps what the run compiled for target.
+function takeSharedHomes(mutates p ast.Project, first CheckedState, target ast.Target)
+	var alike = Placed.create(0)
+	for m in 0 upto p.moduleCount() 'shared'
+		alike.push(not first.compiled.compiles(m) and not first.project.moduleAt(m).readsOfTarget().answeredOtherwiseBy(target))
+	end 'shared'
+	if not alike.contains(true) then return
+	let names = freeze(ast.DeclNames.of(first.project, later: p))
+	for (m, same) in alike.clone().enumerated() 'answers'
+		if not same then continue 'answers'
+		let answered = ast.answersDigest(first.project, m: m as Count, names: names).equals(ast.answersDigest(p, m: m as Count, names: names))
+		try alike.set(m, value: answered) otherwise panic("alike: index out of range")
+	end 'answers'
+	putKeptHomes(p, from: first.project, keeps: alike)
+end 'takeSharedHomes'
+
+// heldParseOf is the parse that the compile which left state made of module m, or none where it parsed none of it.
+function heldParseOf(state CheckedState, m Count) returns HeldParse
+	return match state.productOf(m) 'product'
+		some(product) gives product.parse.clone()
+		none gives HeldParse.none
+	end 'product'
+end 'heldParseOf'
+
+// foundBefore are the errors that the task of stage of module m found in the first target's check.
+function foundBefore(c Compile, m Count, stage Stage) returns diag.ErrorList
+	return firstOf(c).kept.errorsOf(m, stage: stage)
+end 'foundBefore'
+
+// firstOf is the first target's check, which c, a later target's, keeps modules of.
+function firstOf(c Compile) returns frozen with CheckedState
+	return match c.keeping.first 'first'
+		some(first) gives share(first)
+		none panic("driver: a compile that no first target's check came before settles its modules by one")
+	end 'first'
+end 'firstOf'
+
+// Settling is what the order of a later target's check decides of one module (settleLater): whether its stages check it (checks),
+// and whether what it shows the others changed, by its text, its names or what the order decides of it (changed). names are the
+// declarations that stand at other places for the two targets.
+type Settling
+	var checks as bool
+	var changed as bool
+	var names as frozen with ast.DeclNames
+
+	static function of(checks bool, changed bool, consumes names frozen with ast.DeclNames) returns Settling
+		return Settling{checks: checks, changed: changed, names: names}
+	end 'of'
+end 'Settling'
+
+typealias HeldSettling = Option with Settling
+
+// settleLater decides, of the compile c for a later target than first's, whose modules' names view has resolved and ordered has
+// ordered, how each module is settled, and has the stages visit a module after every one that it names for either target, since a
+// module kept of the first target names those of that one. The compile ends at the order where the program reaches a module that
+// neither this compile nor first's took up the same (sharedStands), or where the modules of the two targets name one another.
+function settleLater(mutates ordered Ordered, c Compile, first CheckedState, view ast.Project, known Known)
+	let deps = depsOfBoth(ordered.deps, other: moduleDeps(first.project))
+	let order = orderedBy(deps)
+	ordered.endsHere = order.count() < view.moduleCount() or not sharedStands(c, first: first, view: view, reached: ordered.reached)
+	if ordered.endsHere then return
+	ordered.order = modulesMarked(order, marks: c.tasked, marked: true)
+	ordered.deps = deps
+	let names = freeze(ast.DeclNames.of(first.project, later: view))
+	for slot in 0 upto c.compiled.count() 'modules'
+		let m = c.compiled.moduleAt(slot)
+		let reached = try ordered.reached.get(m) otherwise panic("reached: index out of range")
+		let varies = first.project.moduleAt(m).readsOfTarget().answeredOtherwiseBy(c.options.target)
+		let ran = first.kept.ran(m)
+		var changed = false
+		if ran 'ran'
+			changed = not showsAlike(first, known: known.at(slot), m: m, target: c.options.target) if varies else not namedAlike(first, view: view, m: m, names: names)
+			if reached and not varies and not (try ordered.orderParts.get(m) otherwise panic("orderParts: index out of range")).equals(first.kept.orderPartOf(m)) then changed = true
+		end 'ran'
+		let checks = reached and (varies or changed or not ran)
+		(try ordered.starts.get(slot) otherwise panic("starts: index out of range")).settling = Option.some(Settling.of(checks, changed: changed, names: share(names)))
+	end 'modules'
+end 'settleLater'
+
+// depsOfBoth are the modules that each module names in deps or in other.
+function depsOfBoth(deps ModuleDeps, other ModuleDeps) returns ModuleDeps
+	var both = ModuleDeps.create(0)
+	for (m, named) in other.enumerated() 'modules'
+		var own = (try deps.get(m) otherwise panic("deps: index out of range")).clone()
+		for d in named 'named'
+			if not own.contains(d) then own.push(d)
+		end 'named'
+		both.push(own)
+	end 'modules'
+	return both
+end 'depsOfBoth'
+
+// orderedBy are the modules, each after those that deps has it name, without those that are on a cycle or name one that is.
+function orderedBy(deps ModuleDeps) returns check.ModuleOrder
+	var dependents = ModuleDeps.create(0)
+	var waits = project.CountList.create(0)
+	var order = check.ModuleOrder.create(0)
+	for named in deps 'modules'
+		dependents.push(TaskIDs.create(0))
+		waits.push(named.count())
+	end 'modules'
+	for (m, named) in deps.enumerated() 'named'
+		for d in named 'deps'
+			(try dependents.get(d) otherwise panic("dependents: index out of range")).push(m as Count)
+		end 'deps'
+		if named.isEmpty() then order.push(try m as diag.ModuleID otherwise panic("driver: a module past the handles"))
+	end 'named'
+	var next = 0 as Count
+	while next < order.count() 'placed'
+		for dependent in (try dependents.get(ast.modIndex(order.get(next))) otherwise panic("dependents: index out of range")) 'dependents'
+			let left = table.predecessor(try waits.get(dependent) otherwise panic("waits: index out of range"))
+			try waits.set(dependent, value: left) otherwise panic("waits: index out of range")
+			if left == 0 then order.push(try dependent as diag.ModuleID otherwise panic("driver: a module past the handles"))
+		end 'dependents'
+		next = table.successor(next)
+	end 'placed'
+	return order
+end 'orderedBy'
+
+// sharedStands is whether each module that the program reaches and c does not compile is one that view holds as first left it: the
+// library that the run shares where it is the same for both targets (takeSharedHomes), and no module that first's check did not parse.
+function sharedStands(c Compile, first CheckedState, view ast.Project, reached Placed) returns bool
+	for (m, reaches) in reached.enumerated() 'modules'
+		let at = m as Count
+		if not reaches or c.compiled.compiles(at) then continue 'modules'
+		if first.compiled.compiles(at) or not view.moduleAt(at).isVersionOf(first.project.moduleAt(at)) then return false
+	end 'modules'
+	for (m, reaches) in reached.enumerated() 'versions'
+		if reaches and not c.compiled.compiles(m as Count) then ast.requireVersionsOf(view, module: view.moduleAt(m as Count))
+	end 'versions'
+	return true
+end 'sharedStands'
+
+// showsAlike is whether module m, which reads target otherwise, shows the others the text that it shows in first, where known holds its
+// resolve's product for target, and made no declaration from what target answers otherwise (Module.declaredReads), which no text shows.
+function showsAlike(first CheckedState, known Product, m Count, target ast.Target) returns bool
+	return firstProductOf(first, m: m).digests.shown.equals(known.digests.shown) and not first.project.moduleAt(m).declaredReads.answeredOtherwiseBy(target)
+end 'showsAlike'
+
+function firstProductOf(first CheckedState, m Count) returns frozen with Product
+	return match first.productOf(m) 'product'
+		some(product) gives share(product)
+		none panic("driver: module {m} was checked for the first target and has no product")
+	end 'product'
+end 'firstProductOf'
+
+// namedAlike is whether the resolve of module m answered the same in view as in first.
+function namedAlike(first CheckedState, view ast.Project, m Count, names frozen with ast.DeclNames) returns bool
+	return ast.answersDigest(first.project, m: m, names: names).equals(ast.answersDigest(view, m: m, names: names))
+end 'namedAlike'
+
+// settleTask settles module m, once every module that it names for either target is. One that the program reaches and that reads the
+// target otherwise, or names a module that moved, is checked again (checkedAgain); any other is the first target's from here on, where
+// that target's check ran, and one that moved and that the program does not reach is what its resolve left.
+function settleTask(c Compile, mutates work ModuleWork, m Count, known Known, reader String) returns Option with frozen with Product
+	let first = firstOf(c)
+	let settling = settlingOf(work)
+	let view = taskView(c, known: known, reader: reader, held: ast.noneSlot, rule: readRule(c.options, stage: Stage.settle))
+	let moved = settling.changed or namesMoved(c, first: first, view: view, known: known, m: m)
+	if work.reach == Reach.whole and (settling.checks or moved) then return checkedAgain(c, work: work, settling: settling, m: m, known: known, reader: reader)
+	let own = known.at(c.compiled.slotOf(m))
+	if moved or not first.kept.ran(m) then return Option.some(freeze(own.settledAs(share(own.effects), refs: share(own.references), leftOut: share(own.inactive), isMoved: moved, isRemade: false)))
+	if work.reach == Reach.whole then work.reach = Reach.taken
+	work.home.noteTargetReads(first.project.moduleAt(m).targetReads)
+	let product = firstProductOf(first, m: m)
+	ast.requireNamedVersions(view, products: product.model)
+	return Option.some(freeze(product.settledAs(share(product.effects), refs: share(product.references), leftOut: share(own.inactive), isMoved: false, isRemade: false)))
+end 'settleTask'
+
+function settlingOf(work ModuleWork) returns Settling
+	return match work.settling 'settling'
+		some(decided) gives decided.clone()
+		none panic("driver: a module of a later target's check was started with no word of how it settles")
+	end 'settling'
+end 'settlingOf'
+
+// namesMoved is whether a module that module m names, in view or for the first target, moved.
+function namesMoved(c Compile, first CheckedState, view ast.Project, known Known, m Count) returns bool
+	return anyMoved(c, deps: view.resolutionAt(m).deps, known: known) or anyMoved(c, deps: first.project.resolutionAt(m).deps, known: known)
+end 'namesMoved'
+
+function anyMoved(c Compile, deps ast.ModuleDepList, known Known) returns bool
+	for dep in deps 'deps'
+		let d = ast.modIndex(dep.module)
+		if c.compiled.compiles(d) and known.at(c.compiled.slotOf(d)).moved then return true
+	end 'deps'
+	return false
+end 'anyMoved'
+
+// checkedAgain has the stages after the settle check module m, which read each module that did not move as the first target left it:
+// where the module's names stand at other places there, it is resolved again (resolvedAgain), and where that finds another answer the
+// compile ends (ModuleWork.cutsShort).
+function checkedAgain(c Compile, mutates work ModuleWork, settling Settling, m Count, known Known, reader String) returns Option with frozen with Product
+	work.remade = true
+	if not work.home.namesStandIn(taskView(c, known: known, reader: reader, held: ast.noneSlot, rule: readRule(c.options, stage: Stage.settle))) 'elsewhere'
+		if not resolvedAgain(c, work: work, m: m, known: known, names: settling.names, reader: reader) 'otherwise'
+			work.cutsShort = true
+			return Option.none
+		end 'otherwise'
+	end 'elsewhere'
+	let resolved = work.product(segmentsUpTo(Stage.resolve))
+	let view = taskView(c, known: knownWith(c, known: known, m: m, product: resolved), reader: reader, held: ast.moduleSlot(work.home.module), rule: readRule(c.options, stage: Stage.settle))
+	work.home.noteNamedAgain(view)
+	work.home.setShapeReads(ast.moduleReads(view, m: m))
+	return Option.some(work.product(segmentsUpTo(Stage.resolve)))
+end 'checkedAgain'
+
+// knownWith is known with product what it knows of module m, for one view: no task merges it, so its stamps meet no others.
+function knownWith(c Compile, known Known, m Count, consumes product frozen with Product) returns Known
+	var own = known.copy()
+	var stamps = KnownStamps.start()
+	own.put(c.compiled.slotOf(m), given: Option.some(product), stamps: stamps)
+	return own
+end 'knownWith'
+
+// resolvedAgain resolves module m from its parse among the modules that known holds, and is whether every name means what it meant
+// among those of the target, where its first resolve read it.
+function resolvedAgain(c Compile, mutates work ModuleWork, m Count, known Known, names frozen with ast.DeclNames, reader String) returns bool
+	let answered = work.home.answers(names)
+	let surface = work.home.surface()
+	work.home = match work.parse 'parse'
+		some(parse) gives parse.home.clone()
+		none panic("driver: module {m} is resolved again and kept no parse")
+	end 'parse'
+	work.home.setMadeFor(c.options.target)
+	var found = diag.ErrorList.create(0)
+	var view as ast.Project
+	var ms = lendTask(c, work: work, stage: Stage.resolve, lent: ast.Lent.resolution, known: knownWith(c, known: known, m: m, product: work.product(segmentsUpTo(Stage.parse))), reader: reader, view: view)
+	resolve.resolveModule(ms, p: view, errs: found)
+	work.home.noteNamed(view, resolved: ms.resolution)
+	ast.returnHome(work.home, ms: ms)
+	work.home.setSurface(surface)
+	return found.isEmpty() and work.home.answers(names).equals(answered)
+end 'resolvedAgain'
+
+// settledLower is the product that module m, whose lower gave lowered, gives the modules that name it. In a later target's check that
+// is the first target's, where neither what the module shows nor the facts that its check inferred changed and no module that it
+// names moved, with the facts that the audits read of it for this target.
+function settledLower(c Compile, work ModuleWork, m Count, known Known, consumes lowered frozen with Product) returns frozen with Product
+	let first = firstOf(c)
+	let view = taskView(c, known: known, reader: "the end of the check of module {m}", held: ast.noneSlot, rule: readRule(c.options, stage: Stage.settle))
+	var moved = settlingOf(work).changed or namesMoved(c, first: first, view: view, known: known, m: m)
+	var settled = share(lowered)
+	if first.kept.ran(m) and not moved 'ran'
+		let product = firstProductOf(first, m: m)
+		moved = not product.digests.facts.equals(lowered.digests.facts)
+		if not moved then settled = product
+	end 'ran'
+	ast.requireNamedVersions(view, products: settled.model)
+	return freeze(settled.settledAs(share(lowered.effects), refs: share(lowered.references), leftOut: share(lowered.inactive), isMoved: moved, isRemade: true))
+end 'settledLower'
+
+// remadeMarks are, by module, whether a later target's check that compiled compiled and left products checked it (ModuleWork.remade).
+function remadeMarks(compiled ast.CompiledSet, products KnownProducts) returns Placed
+	var marks = Placed.create(0)
+	for m in 0 upto compiled.moduleCount() 'modules'
+		marks.push(compiled.compiles(m) and (try products.get(compiled.slotOf(m)) otherwise panic("products: index out of range")).remade)
+	end 'modules'
+	return marks
+end 'remadeMarks'
+
+// pathsReached are the paths of the modules that the compile which left state compiled and reached, of those that marks marks, where
+// there are any.
+function pathsReached(state CheckedState, marks Option with Placed) returns ast.StringList
+	var paths = ast.StringList.create(0)
+	for m in 0 upto state.compiled.moduleCount() 'modules'
+		if not state.compiled.compiles(m) or not isReached(state.reached, m: m) then continue 'modules'
+		let marked = match marks 'marks'
+			some(marksOfAll) gives try marksOfAll.get(m) otherwise panic("driver: module {m} is past the marks")
+			none gives true
+		end 'marks'
+		if marked then paths.push(state.project.moduleAt(m).path.clone())
+	end 'modules'
+	return paths
+end 'pathsReached'

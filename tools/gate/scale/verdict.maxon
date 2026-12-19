@@ -77,23 +77,103 @@ export enum Series
 	end 'runs'
 end 'Series'
 
+// outsideStages names what a compile allocated that no stage's tasks did: before its first task and after its last, where the
+// process starts its services and reads its count.
+let outsideStages = "outside the stages"
+
+// stagesListed is the most stages that the words of a rung that differs name: the rest are counted.
+let stagesListed = 8 as Count
+
+// StageDifference is a stage that the two compiles of a rung allocated differently in, with what each allocated.
+type StageDifference
+	var name as String
+	var first as Count
+	var second as Count
+
+	static function make(name String, first Count, second Count) returns StageDifference
+		return StageDifference{name: name.clone(), first: first, second: second}
+	end 'make'
+
+	function gap() returns Count
+		if first >= second then return first - second
+		return second - first
+	end 'gap'
+
+	function words() returns String
+		return "{name} {first} and {second}"
+	end 'words'
+end 'StageDifference'
+
+typealias StageDifferences = Array with StageDifference
+
+// widest orders the stages that differ by their gap, the widest first, and by name among equals.
+function widest(a StageDifference, b StageDifference) returns Ordering
+	if a.gap() != b.gap() then return Ordering.lessThan if a.gap() > b.gap() else Ordering.greaterThan
+	return a.name.compare(b.name)
+end 'widest'
+
+// outsideOf is what a compile allocated beyond its stages: its total less what the stages' tasks allocated.
+function outsideOf(allocated timings.Allocated) returns Count throws sys.Failure
+	let staged = allocated.sites.total()
+	return try allocated.total.allocations - staged otherwise throw sys.fail("scale: the stages of a compile allocated {staged}, more than the {allocated.total.allocations} that the compile allocated")
+end 'outsideOf'
+
+// stageDifferences are the stages, and what lies outside them all, that two compiles of one program allocated differently in, the
+// widest gap first. A stage that one compile has no tasks of allocated nothing in it.
+function stageDifferences(first timings.Allocated, second timings.Allocated) returns StageDifferences throws sys.Failure
+	var found = StageDifferences.create(0)
+	for row in first.sites.rows 'first'
+		let other = second.sites.countOf(row.name)
+		if row.count != other then found.push(StageDifference.make(row.name, first: row.count, second: other))
+	end 'first'
+	for row in second.sites.rows 'second'
+		if first.sites.countOf(row.name) == 0 and row.count != 0 then found.push(StageDifference.make(row.name, first: 0, second: row.count))
+	end 'second'
+	let outside = StageDifference.make(outsideStages, first: try outsideOf(first), second: try outsideOf(second))
+	if outside.first != outside.second then found.push(outside)
+	found.sortBy(function(a, b) gives widest(a, b: b))
+	return found
+end 'stageDifferences'
+
+// differenceWords says where two compiles of one program allocated differently: the stages that differ, with what each compile
+// allocated in them and the widest gap first, at most stagesListed of them; and what it means when no stage does.
+function differenceWords(first timings.Allocated, second timings.Allocated) returns String throws sys.Failure
+	let found = try stageDifferences(first, second: second)
+	if found.count() == 0 then return "every stage and what lies outside them allocated alike, so the bytes alone differ"
+	var listed = StringArray.create(0)
+	var unlisted = 0 as Count
+	var onlyOutside = true
+	for difference in found 'found'
+		if difference.name != outsideStages then onlyOutside = false
+		if listed.count() < stagesListed 'room'
+			listed.push(difference.words())
+		end 'room' else 'rest'
+			unlisted = try unlisted + 1 otherwise panic("scale: more stages than memory")
+		end 'rest'
+	end 'found'
+	var text = "allocations differ in {listed.joined(separator: ", ")}"
+	if unlisted > 0 then text = "{text}, and in {unlisted} more"
+	if onlyOutside then text = "{text}: every stage allocated alike, so the count was read while another thread still allocated, or the process differed before its first task"
+	return text
+end 'differenceWords'
+
 // Repeat is the two compiles of one series of one rung, which must allocate alike.
 export type Repeat
 	export var rung as RungIndex
 	export var series as Series
-	export var first as timings.Heap
-	export var second as timings.Heap
+	export var first as timings.Allocated
+	export var second as timings.Allocated
 
-	export static function make(rung RungIndex, series Series, first timings.Heap, second timings.Heap) returns Repeat
-		return Repeat{rung: rung, series: series, first: timings.Heap.make(first.allocations, bytes: first.bytes), second: timings.Heap.make(second.allocations, bytes: second.bytes)}
+	export static function make(rung RungIndex, series Series, first timings.Allocated, second timings.Allocated) returns Repeat
+		return Repeat{rung: rung, series: series, first: first.clone(), second: second.clone()}
 	end 'make'
 
 	export function agrees() returns bool
-		return first.allocations == second.allocations and first.bytes == second.bytes
+		return first.total.allocations == second.total.allocations and first.total.bytes == second.total.bytes
 	end 'agrees'
 
-	export function words() returns String
-		return "rung {rung} is nondeterministic: its two {series.runs()} made {first.allocations} and {second.allocations} allocations of {first.bytes} and {second.bytes} bytes"
+	export function words() returns String throws sys.Failure
+		return "rung {rung} is nondeterministic: its two {series.runs()} made {first.total.allocations} and {second.total.allocations} allocations of {first.total.bytes} and {second.total.bytes} bytes; {try differenceWords(first, second: second)}"
 	end 'words'
 end 'Repeat'
 
@@ -122,28 +202,28 @@ union SeriesVerdict
 end 'SeriesVerdict'
 
 // LintWeight is what one target's compile in the lint of the top rung allocated against the build of the same program. A lint
-// that checks several targets reports once for each, so it is weighed by its first report's allocations and never by the whole
-// lint's, which is every target's together (timings.Allocated).
+// that checks several targets reports once for each compile it made, the first of which is the first target's, whole, so it is weighed
+// by that report's allocations and never by the whole lint's, which is every compile's together (timings.Allocated).
 type LintWeight
 	var lint as Count
 	var build as Count
-	var targets as Count
+	var compiles as Count
 	var ratio as FullRangeFloat
 
 	static function of(top RungReading) returns LintWeight throws sys.Failure
 		if top.allocations == 0 then throw sys.fail("scale: the build of the top rung allocated nothing to weigh its lint against")
 		let lint = top.lint.first.allocations
-		return LintWeight{lint: lint, build: top.allocations, targets: top.lint.reports, ratio: (lint as FullRangeFloat) / (top.allocations as FullRangeFloat)}
+		return LintWeight{lint: lint, build: top.allocations, compiles: top.lint.reports, ratio: (lint as FullRangeFloat) / (top.allocations as FullRangeFloat)}
 	end 'of'
 
 	function passes() returns bool
 		return ratio <= lintBound
 	end 'passes'
 
-	// whose says what the lint's figure is of, and so how many targets' compiles the lint covers.
+	// whose says what the lint's figure is of, and so how many compiles the lint covers.
 	function whose() returns String
-		if targets == 1 then return "the lint (one target)"
-		return "the lint's first compile (one of its {targets} targets)"
+		if compiles == 1 then return "the lint (one compile)"
+		return "the lint's first compile (of the {compiles} it made)"
 	end 'whose'
 
 	function words() returns String
@@ -215,7 +295,7 @@ end 'verdictOf'
 
 function judgedSeries(readings RungReadings, repeats Repeats, series Series) returns SeriesVerdict throws sys.Failure
 	for r in repeats 'repeats'
-		if r.series == series and not r.agrees() then return SeriesVerdict.nondeterministic(r.words())
+		if r.series == series and not r.agrees() then return SeriesVerdict.nondeterministic(try r.words())
 	end 'repeats'
 	let g = try topRatio(readings, figure: series.figure())
 	if g > linearBound then return SeriesVerdict.bent(g)

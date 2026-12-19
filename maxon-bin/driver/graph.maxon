@@ -17,6 +17,9 @@ enum Stage
 	resolve
 	// order (project) makes the module graph from what resolve recorded, refuses a cycle, and adds the tasks of the check.
 	order
+	// settle (in a later target's check) waits on every stage of the modules the module names: it keeps what the first target's
+	// check made of the module, or has the stages after it check the module for this target (latertarget.maxon).
+	settle
 	aliases
 	declare
 	// entry (project) is the part of the declare that is of no one module: a program in which no module declares main.
@@ -189,11 +192,7 @@ type TaskGraph
 			end 'previous' else 'project'
 				inputs.append(group.clone())
 			end 'project'
-			if readsNamedModules(stage) 'named'
-				for d in (try deps.get(m) otherwise panic("deps: index out of range")) 'deps'
-					if (try tasked.get(d) otherwise panic("tasked: index out of range")) then inputs.push(namedTask(stage, module: d, by: m))
-				end 'deps'
-			end 'named'
+			if readsNamedModules(stage) then inputs.append(namedTasks(stage, m: m, deps: deps, tasked: tasked))
 			added.push(placeTask(stage, module: m, firstInput: firstInput, inputCount: inputs.count() - firstInput))
 		end 'modules'
 		group = added
@@ -239,6 +238,40 @@ type TaskGraph
 		groupOfModules = true
 	end 'addTieredTasks'
 
+	// addSettledTasks adds the tasks of the check of a later target, module by module in order: the settle of each, which waits for
+	// the task of the project that the stage added before is and for every task of the modules that the module names (deps), which
+	// come first in order, and the stages of the check after it, each after the one before. The entry and the end of the check
+	// are then the project's, and the group the lowers.
+	function addSettledTasks(mutates self, order check.ModuleOrder, deps ModuleDeps, tasked Placed)
+		let ordered = group.clone()
+		let entry = addSideTask(Stage.entry, also: TaskIDs.create(0))
+		var verifies = TaskIDs.create(0)
+		var lowers = TaskIDs.create(0)
+		for module in order 'modules'
+			let m = ast.modIndex(module)
+			var last = pushTask(Stage.settle, module: m, before: ordered.clone(), also: namedTasks(Stage.lower, m: m, deps: deps, tasked: tasked))
+			for stage in settledStages 'stages'
+				last = pushTask(stage, module: m, before: TaskIDs from [last], also: TaskIDs.create(0))
+				if stage == Stage.verify then verifies.push(last)
+			end 'stages'
+			lowers.push(last)
+		end 'modules'
+		group = verifies
+		groupOfModules = true
+		let ended = addSideTask(Stage.endCheck, also: TaskIDs from [entry])
+		group = lowers
+		group.push(ended)
+	end 'addSettledTasks'
+
+	// namedTasks are the tasks of stage of the modules that module m names in deps, of those that tasked marks.
+	function namedTasks(stage Stage, m Count, deps ModuleDeps, tasked Placed) returns TaskIDs
+		var named = TaskIDs.create(0)
+		for d in (try deps.get(m) otherwise panic("deps: index out of range")) 'deps'
+			if (try tasked.get(d) otherwise panic("tasked: index out of range")) then named.push(namedTask(stage, module: d, by: m))
+		end 'deps'
+		return named
+	end 'namedTasks'
+
 	// namedTask is the task of stage of module, which module by names and which order put before it.
 	function namedTask(stage Stage, module Count, by Count) returns Count
 		let id = try moduleTask.get(module) otherwise panic("moduleTask: index out of range")
@@ -276,6 +309,9 @@ type TaskGraph
 	end 'taskAt'
 end 'TaskGraph'
 
+// settledStages are the stages that check a module once it is settled, the lower last, which what the modules that name it wait on.
+let settledStages = [Stage.aliases, Stage.declare, Stage.constantOrder, Stage.constants, Stage.bodies, Stage.verify, Stage.lower]
+
 // readsNamedModules is whether a module's stage reads what the same stage made of the modules the module names.
 function readsNamedModules(stage Stage) returns bool
 	return match stage 's'
@@ -284,6 +320,7 @@ function readsNamedModules(stage Stage) returns bool
 		parsed gives false
 		resolve gives false
 		order gives false
+		settle gives false
 		aliases gives true
 		declare gives true
 		entry gives false
@@ -425,6 +462,7 @@ function isModuleStage(stage Stage) returns bool
 		parsed gives false
 		resolve gives true
 		order gives false
+		settle gives true
 		aliases gives true
 		declare gives true
 		entry gives false
@@ -452,6 +490,7 @@ function phaseOfStage(stage Stage) returns ast.Phase
 		parsed then panic("driver: parsed is a stage of the project")
 		resolve then return ast.Phase.resolve
 		order then panic("driver: order is a stage of the project")
+		settle then return ast.Phase.resolve
 		aliases then return ast.Phase.aliases
 		declare then return ast.Phase.declare
 		entry then panic("driver: entry is a stage of the project")
@@ -515,7 +554,7 @@ type Run
 	// which the programs compiled after it judge their discarded results by (Ready.effects).
 	var effects as opt.ModuleEffectsList
 	// reached is, by module, whether the compile reaches it, as its order decided (Ordered.reached), and none before the order.
-	var reached as Option with Placed
+	var reached as ReachedModules
 
 	static function make(consumes compile Compile) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
@@ -555,27 +594,37 @@ end 'Run'
 
 // targetReadsOf are what the modules of p that a compile reached read whose answer another target may give otherwise: each
 // module's own reads, the runtime's included, and a module of the library or of the scriptlib packages that read any as
-// TargetRead.reachedLibrary. reached is, by module, what the compile's order decided (Ordered.reached); a compile that stopped
-// before its order counts every module it has, whose reach nothing decided.
-function targetReadsOf(p ast.Project, reached Option with Placed) returns ast.TargetReads
+// TargetRead.reachedLibrary. reached is what the compile's order decided.
+function targetReadsOf(p ast.Project, reached ReachedModules) returns ast.TargetReads
 	var reads = ast.TargetReads.none()
 	for m in 0 upto p.moduleCount() 'modules'
-		let counted = match reached 'reached'
-			some(placed) gives try placed.get(m) otherwise panic("targetReadsOf: an index past the end")
-			none gives true
-		end 'reached'
-		if not counted then continue 'modules'
-		let tier = p.moduleAt(m).tier.clone()
-		let own = p.moduleAt(m).readsOfTarget()
-		if not own.any() then continue 'modules'
-		if tier.isLibrary or tier.isScriptlib 'library'
-			reads.note(ast.TargetRead.reachedLibrary)
-		end 'library' else 'program'
-			reads.merge(own)
-		end 'program'
+		if isReached(reached, m: m) then noteModuleReads(reads, module: p.moduleAt(m))
 	end 'modules'
 	return reads
 end 'targetReadsOf'
+
+// noteModuleReads adds to reads what the module, which a compile reached, read of the target (targetReadsOf).
+function noteModuleReads(mutates reads ast.TargetReads, module ast.Module)
+	let own = module.readsOfTarget()
+	if not own.any() then return
+	if module.tier.isLibrary or module.tier.isScriptlib 'library'
+		reads.note(ast.TargetRead.reachedLibrary, answering: own.all())
+	end 'library' else 'program'
+		reads.merge(own)
+	end 'program'
+end 'noteModuleReads'
+
+// ReachedModules are, by module, whether a compile reaches it, as its order decided (Ordered.reached), and none before the order.
+typealias ReachedModules = Option with Placed
+
+// isReached is whether the compile reaches module m: one that stopped before its order counts every module it has, whose reach
+// nothing decided.
+function isReached(reached ReachedModules, m Count) returns bool
+	return match reached 'reached'
+		some(placed) gives try placed.get(m) otherwise panic("driver: module {m} is past the modules reached")
+		none gives true
+	end 'reached'
+end 'isReached'
 
 // lowersOrFinds is whether a compile goes on past the check to the instances.
 function lowersOrFinds(goal Goal) returns bool
@@ -591,9 +640,9 @@ function lowersOrFinds(goal Goal) returns bool
 end 'lowersOrFinds'
 
 // compileOf is the compile of the modules of p that compiled holds, from the stage from (parse, or resolve for
-// modules parsed already) as far as goal, which it seals what ran before (ast.sealProject), and, for a check of the store, gives
-// the tasks of the kept modules that taker's recheck holds what they found before.
-function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes taker EndTaker) returns Compile
+// modules parsed already) as far as goal, which it seals what ran before (ast.sealProject), and gives the tasks of the kept modules
+// of keeping what they found before.
+function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes taker EndTaker, consumes keeping Keeping) returns Compile
 	ast.sealProject(p, compiled: compiled)
 	var begun = 0 as Count
 	var names = freeze(ast.ProjectNames.unbuilt())
@@ -603,8 +652,9 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 	end 'parsed' else if from != Stage.parse 'from'
 		panic("driver: a compile starts at parse or resolve, not at {from}")
 	end 'from'
-	let tasked = taskedOf(compiled, taker: taker)
-	let libraryLater = libraryLaterOf(p, tasked: tasked, whole: takesLibraryWhole(p, goal: goal, options: options))
+	let mixes = keeping.first.isSome()
+	let tasked = taskedOf(compiled, checks: keeping.checks)
+	let libraryLater = libraryLaterOf(p, tasked: tasked, whole: mixes or takesLibraryWhole(p, goal: goal, options: options))
 	let cache = cacheSetupOf(p, compiled: compiled, options: options)
 	// A stopped compile skips tasks whose products a cache would keep as whole.
 	if taker.rechecks() and cache.enabled() then panic("driver: a compile that can be stopped uses the build cache")
@@ -617,7 +667,7 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 		indexSetup = indexSetupOf(p, files: libraryFiles, options: options, cache: cache)
 		index = readIndex(indexSetup, index: cache.index, store: cache.store)
 	end 'parsing'
-	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(ast.CompileBase.of(p, compiled: compiled, names: names)), cache: cache, taker: taker, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p))
+	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(ast.CompileBase.of(p, compiled: compiled, names: names, mixes: mixes)), cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p))
 end 'compileOf'
 
 // stagesInLibrary is whether a module of p is staged in the library tier, which only the modules of a program can be: one its
@@ -629,16 +679,11 @@ function stagesInLibrary(p ast.Project) returns bool
 	return false
 end 'stagesInLibrary'
 
-// taskedOf is Compile.tasked: by module, whether it is compiled or a kept module whose tasks the taker's recheck holds.
-function taskedOf(compiled ast.CompiledSet, taker EndTaker) returns Placed
+// taskedOf is Compile.tasked: by module, whether it is compiled or a kept module whose tasks checks holds.
+function taskedOf(compiled ast.CompiledSet, checks KeptChecks) returns Placed
 	var tasked = Placed.create(0)
 	for m in 0 upto compiled.moduleCount() 'modules'
-		let kept = match taker 'taker'
-			recheck(asked) gives asked.kept.holds(m)
-			build or
-			verdict gives false
-		end 'taker'
-		tasked.push(compiled.compiles(m) or kept)
+		tasked.push(compiled.compiles(m) or checks.holds(m))
 	end 'modules'
 	return tasked
 end 'taskedOf'
@@ -662,7 +707,7 @@ end 'startGraph'
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
 // not empty at the start. The run's timings are reported in its caller's time (reportTimings), as run.timed.
 function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList) returns Run
-	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: EndTaker.build))
+	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: EndTaker.build, keeping: Keeping.none()))
 	takeHomes(run, p: p)
 	run.started = Outcome.start(startedKnown(run.compile, works: run.work), earlier: errs)
 	run.earlierErrors = errs.count()
@@ -723,9 +768,9 @@ end 'reportTimings'
 // chargeTask adds what a task of stage of module took (timing) to timings.
 function chargeTask(mutates timings Timings, stage Stage, module Count, timing TaskTiming)
 	if isModuleStage(stage) 'ofModule'
-		timings.addModule(stage.ordinal, module: module, nanos: timing.nanos)
+		timings.addModule(stage.ordinal, module: module, nanos: timing.nanos, allocations: timing.allocations)
 	end 'ofModule' else 'ofProject'
-		timings.addProject(stage.ordinal, nanos: timing.nanos)
+		timings.addProject(stage.ordinal, nanos: timing.nanos, allocations: timing.allocations)
 	end 'ofProject'
 	timings.addTask(timing.lower, emitted: timing.emit, inlined: timing.inlined, ranged: timing.ranges, lowersModule: timing.lowered, lines: timing.lines, keptChecked: timing.kept)
 end 'chargeTask'
@@ -806,6 +851,7 @@ function projectStageOf(stage Stage) returns ProjectStage
 		scan or
 		parse or
 		resolve or
+		settle or
 		aliases or
 		declare or
 		constantOrder or
@@ -852,7 +898,7 @@ end 'startChecks'
 // programTask is holdProgram on the project, which holds the modules' homes while it runs.
 function programTask(mutates run Run, mutates p ast.Project, known Known, ready Ready, failedBefore bool, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
-	run.irText = holdProgram(run.compile, p: p, known: known, ready: ready, failedBefore: failedBefore, errs: errs)
+	run.irText = holdProgram(run.compile, p: p, known: known, reached: run.reached, ready: ready, failedBefore: failedBefore, errs: errs)
 	if run.compile.goal == Goal.units and freshReports(run.compile.options) then run.reported = known.products()
 	if run.compile.goal == Goal.units and run.compile.options.checksTier(diag.CodeTier.lint) then run.effects = effectsOf(known)
 	if not endsAtProgram(run.compile.goal) then takeHomes(run, p: p)

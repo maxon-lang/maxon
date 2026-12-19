@@ -146,9 +146,9 @@ let tabByte = 9 as Byte
 let stdoutMarkerBytes = 3 as Count
 
 // An exit code at or above this is a negative number to the system, and is printed as one.
-let signBit = 2147483648
+let signBit = 2147483648 as Count
 
-let exitCodeRange = 4294967296
+let exitCodeRange = 4294967296 as Count
 
 // Expectation is what the directives of a test program say.
 type Expectation
@@ -1156,6 +1156,7 @@ function testOptions(given Options) returns Options
 	var options = given.blank()
 	options.buildsToRun(RunImage.runner)
 	options.countAllocations = true
+	options.holdsTests = true
 	return options
 end 'testOptions'
 
@@ -1361,7 +1362,7 @@ function interpretedSchedule(compiled CompiledProgram, expect Expectation, pins 
 	let chain = checkDeadlockChain(out.stderr, expect: expect, run: deadlockRunInterpreted)
 	if chain.outcome != TestOutcome.testPassed then return ScheduleRun.departed(Departure.differed(chain.detail.clone()))
 	if code != expect.exit 'exit'
-		return ScheduleRun.departed(Departure.differed("the interpreter exited {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{atSeed}{streamsNote(out.stdout, stderr: out.stderr)}"))
+		return ScheduleRun.departed(Departure.differed("the interpreter exited {exitCodeText(code as Count)}, expected {exitCodeText(expect.exit as Count)}{atSeed}{streamsNote(out.stdout, stderr: out.stderr)}"))
 	end 'exit'
 	if out.stdout != expect.stdout 'stdout'
 		return ScheduleRun.departed(Departure.differed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}"))
@@ -1386,17 +1387,18 @@ end 'sameLines'
 
 // exitCodeText is an exit code as a signed number, as the system reports a crash, and one with the sign bit set, which only a
 // Windows process that dies of an exception exits with, as its NTSTATUS in hexadecimal and the exception's name.
-function exitCodeText(code ExitCode) returns String
+function exitCodeText(code Count) returns String
 	if code < signBit then return "{code}"
 	let status = "0x{code:08x}"
+	let magnitude = try exitCodeRange - code otherwise panic("test: an exit code past the 32 bits a process exits with")
 	return match exceptionName(code) 'name'
-		some(name) gives "-{exitCodeRange - code} ({status} {name})"
-		none gives "-{exitCodeRange - code} ({status})"
+		some(name) gives "-{magnitude} ({status} {name})"
+		none gives "-{magnitude} ({status})"
 	end 'name'
 end 'exitCodeText'
 
 // exceptionName is the name of a Windows exception code that a process dies of, none for a code not named here.
-function exceptionName(code ExitCode) returns Option with String
+function exceptionName(code Count) returns Option with String
 	if code == 0xC0000005 then return Option.some("access violation")
 	if code == 0xC00000FD then return Option.some("stack overflow")
 	if code == 0xC0000409 then return Option.some("stack buffer overrun or fast fail")
@@ -1643,7 +1645,7 @@ function checkNativeExit(out ProgramOutput, expect Expectation) returns TestResu
 		if expect.memoryLimitMB > 0 'limited'
 			limit = " (the program may have used more than its {expect.memoryLimitMB} MB, which fails an allocation and crashes it)"
 		end 'limited'
-		return TestResult.failed("exit {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{limit}{streamsNote(out.stdout, stderr: out.stderr)}")
+		return TestResult.failed("exit {exitCodeText(code as Count)}, expected {exitCodeText(expect.exit as Count)}{limit}{streamsNote(out.stdout, stderr: out.stderr)}")
 	end 'exit'
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkNativeExit'

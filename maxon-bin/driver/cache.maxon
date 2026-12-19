@@ -1,14 +1,16 @@
 // The build cache: a module's code unit, kept on disk under a key that holds everything the unit is made from, so that a
 // compile whose module has the same key links the kept unit and runs none of the module's stages after its constants.
 //
-// key(M)     = digest(base, M's path, M's source: every file's name and bytes, and the summary of each module M names)
-// summary(M) = digest(M's public text, the IR of M's leaves, and the summary of each module M names)
+// key(M)     = digest(base, M's path, M's source: every file's name and bytes, M's public text, and the summary of each module M
+//              names)
+// summary(M) = digest(M's public text, the facts M's check inferred, the IR of M's leaves, and the summary of each module M names)
 //
 // base is the compiler (its build ID, or the digest of its executable), the target, the options that change what a module compiles to and,
-// for a program, the runtime's source. A module's public text is its source with the body of each function that no other
-// module copies left out (publicDigest): what another module reads of M is its declarations, its constants, its generics'
-// and extensions' bodies and the IR of its leaves, which a caller inlines, so an edit of any other body changes M's key and
-// no summary, and the modules that name M keep their keys. A module whose stages found an error never gets an entry.
+// for a program, the runtime's source. A module's public text is what of its source another module can read (ast.Surface): its
+// declarations but the unexported ones that nothing it shows names, and the bodies other modules copy. So an edit of any other
+// body or declaration changes M's key and no summary, and the modules that name M keep their keys. What a module shows turns on
+// names of the other modules, which is why its key holds it beside its source. A module whose stages found an error never gets
+// an entry.
 //
 // An entry and a checked state are records of the store (segstore) under their key (CacheName): a compile after an edit puts
 // records under new keys, and a trim takes the segments no compile used for days.
@@ -389,9 +391,9 @@ function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) 
 	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir), store: options.store.clone())
 end 'cacheSetupOf'
 
-// ModuleDigests are what a module's key and summary are made from: its source, its public text and the place of its directory,
-// which its parse makes, the facts its check inferred from bodies (ast.exportedFacts), which its verify makes, and its summary,
-// which its lower makes or the entry it was compiled from holds.
+// ModuleDigests are what a module's key and summary are made from: its source and the place of its directory, which its parse
+// makes, its public text, which its resolve makes (closeSurface), the facts its check inferred from bodies (ast.exportedFacts),
+// which its verify makes, and its summary, which its lower makes or the entry it was compiled from holds.
 type ModuleDigests
 	var source as table.Digest
 	var shown as table.Digest
@@ -487,44 +489,14 @@ function inTestBuild(path String) returns bool
 	return false
 end 'inTestBuild'
 
-// publicDigest is the digest of a module's public text: its source without its comment lines and without the body of each
-// function, method or test that another module never copies: one that uses no type parameter and stands in no type that does,
-// in no interface and in no extension, and has no lazy parameter. The layout is part of the language, so a function's header is one line and its body the
-// lines below it up to the `end` at the header's indentation.
-function publicDigest(path String, text String, files ast.FileSpanList) returns table.Digest
+// publicDigest is the digest of the public text of the module m, whose surface is surface: its path and what it shows another
+// module (ast.Surface), with the places in the text that a compile keeps where it keeps spans.
+function publicDigest(path String, tree ast.Tree, files ast.FileSpanList, surface ast.Surface, keepsSpans bool) returns table.Digest
 	var h = table.Hasher.new()
 	h.addText(path)
-	for i in 0 upto files.count() 'files'
-		h.addText(ast.lastComponent(files.get(i).path))
-		addPublicText(h, text: text, begin: files.get(i).start as Count, finish: files.get(i).endOff as Count)
-	end 'files'
+	surface.addText(h, t: tree, files: files, keepsSpans: keepsSpans)
 	return h.digest()
 end 'publicDigest'
-
-// Indents are the indentations of the types, interfaces and extensions a line stands in.
-typealias Indents = Array with Count
-
-function addPublicText(mutates h table.Hasher, text String, begin Count, finish Count)
-	var scopes = Indents.create(0)
-	var copied = Placed.create(0)
-	var line = CodeLine.from(begin)
-	while line.advance(text, finish: finish) 'lines'
-		let tabs = line.indent
-		let lineEnd = line.lineEnd
-		h.addRange(text, begin: line.at, finish: lineEnd)
-		let content = afterModifiers(text, at: line.start, lineEnd: lineEnd)
-		if scopes.count() > 0 and tabs == (try scopes.get(table.predecessor(scopes.count())) otherwise panic("scopes: index out of range")) and startsWith(text, at: line.start, prefix: "end '") 'close'
-			_ = scopes.pop()
-			_ = try copied.pop() otherwise panic("driver: no scope to close")
-		end 'close' else if opensScope(text, at: content) 'open'
-			scopes.push(tabs)
-			copied.push(startsWith(text, at: content, prefix: "interface ") or startsWith(text, at: content, prefix: "extension ") or usesTypeParameters(text, at: content, lineEnd: lineEnd))
-		end 'open' else if isFunctionHeader(text, at: content) and not inCopiedScope(copied) and not usesTypeParameters(text, at: content, lineEnd: lineEnd) and not hasLazyParameter(text, at: content, lineEnd: lineEnd) 'function'
-			addLeadingRequires(h, text: text, at: line.next, finish: finish, tabs: tabs)
-			line.next = bodyEnd(text, after: line.next, finish: finish, tabs: tabs)
-		end 'function'
-	end 'lines'
-end 'addPublicText'
 
 // CodeLine is the walk over the lines of a module's text that hold code, neither blank nor a comment, from one line start: the
 // line it is at, where its code starts after its tabs, where its newline is, and where the next line starts, which a walk may
@@ -553,24 +525,6 @@ type CodeLine
 		return false
 	end 'advance'
 end 'CodeLine'
-
-function inCopiedScope(copied Placed) returns bool
-	for i in 0 upto copied.count() 'scopes'
-		if copied.get(i) then return true
-	end 'scopes'
-	return false
-end 'inCopiedScope'
-
-// addLeadingRequires adds the 'requires' lines that start the body after at of a function whose header is indented tabs: a
-// precondition is published with the function, which its callers in other modules prove.
-function addLeadingRequires(mutates h table.Hasher, text String, at Count, finish Count, tabs Count)
-	let inner = table.successor(tabs)
-	var line = CodeLine.from(at)
-	while line.advance(text, finish: finish) 'lines'
-		if line.indent != inner or not startsWith(text, at: line.start, prefix: "requires ") then return
-		h.addRange(text, begin: line.at, finish: line.lineEnd)
-	end 'lines'
-end 'addLeadingRequires'
 
 // bodyEnd is where the line of the end of a function whose header is indented tabs and whose body starts at after begins: the
 // first line below it that is indented no deeper. A header with no lines below it deeper has no body, and nothing is left out.
@@ -631,54 +585,143 @@ function afterModifiers(text String, at Count, lineEnd Count) returns Count
 	return i
 end 'afterModifiers'
 
-function opensScope(text String, at Count) returns bool
-	return startsWith(text, at: at, prefix: "type ") or startsWith(text, at: at, prefix: "service ") or startsWith(text, at: at, prefix: "union ") or startsWith(text, at: at, prefix: "enum ") or startsWith(text, at: at, prefix: "interface ") or startsWith(text, at: at, prefix: "extension ")
-end 'opensScope'
-
 function isFunctionHeader(text String, at Count) returns bool
 	return startsWith(text, at: at, prefix: "function ") or startsWith(text, at: at, prefix: "test '")
 end 'isFunctionHeader'
 
-// hasLazyParameter is whether the function whose header is the line from at to lineEnd has a lazy parameter, whose body every
-// call copies, in another module too (docs/SUBSET.md, "Lazy parameters"). A function with a vector in its signature is copied
-// into its calls as well (ast.expandedBy), but only the runtime's module names a vector, and no other module calls it by name.
-function hasLazyParameter(text String, at Count, lineEnd Count) returns bool
-	var i = at
-	while i < lineEnd 'scan'
-		if startsWith(text, at: i, prefix: "(lazy ") or startsWith(text, at: i, prefix: ", lazy ") then return true
-		i = i + 1
-	end 'scan'
-	return false
-end 'hasLazyParameter'
-
-// usesTypeParameters is whether the declaration on the line from at to lineEnd declares type parameters.
-function usesTypeParameters(text String, at Count, lineEnd Count) returns bool
-	var i = at
-	while i < lineEnd 'scan'
-		if startsWith(text, at: i, prefix: " uses ") then return true
-		i = i + 1
-	end 'scan'
-	return false
-end 'usesTypeParameters'
-
-// leafDigest is the digest of the IR of the leaves and the bodies another module may copy among fns, a module's functions as its lower ended, which a module that
-// names it copies into its own code: the IR's text names functions and types by their link names, never by a handle. The
-// parameters of each function that leave an array where it is are in it too, since a module that names it makes frame
-// areas of the arrays it passes them (opt.ParamFrames).
-function leafDigest(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves) returns table.Digest
+// leafDigest is the digest of the code another module may copy into its own of fns, a module's functions as its lower ended,
+// whose surface is surface: the IR of each leaf and each shared body (addCopied), and the parameters of each function that leave
+// an array where it is, since a module that names it makes frame areas of the arrays it passes them (opt.ParamFrames).
+//
+// A function that no other module can name, and an instance, which every other module that asks for one makes itself, is in it
+// only where a body that another module copies names it: the copy calls it, and copies it in its turn.
+function leafDigest(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, leaves opt.Leaves, surface ast.Surface) returns table.Digest
 	var h = table.Hasher.new()
-	for i in 0 upto fns.count() 'functions'
-		if leaves.holds(fns.get(i).decl) or leaves.holdsSharedBody(fns.get(i).decl) 'leaf'
-			h.addText(ir.irText(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fns.get(i)))
-			if p.keepsSpans then addLeafDebug(h, p: p, ms: ms, f: fns.get(i))
-		end 'leaf'
-	end 'functions'
-	for f in fns 'framed'
-		let mask = leaves.framedOf(f.decl)
-		if mask != 0 then h.addText("framed {f.name} {mask}")
-	end 'framed'
+	var named = NamedFunctions.new()
+	for f in fns 'shown'
+		if not waitsOnName(p, ms: ms, surface: surface, fid: f.decl) then named.add(f.decl)
+	end 'shown'
+	var places as table.IntMap with Count
+	places = table.IntMap.new()
+	for (i, f) in fns.enumerated() 'places'
+		places.insert(f.decl as Count, value: i as Count)
+	end 'places'
+	var at = 0 as Count
+	while at < named.list.count() 'named'
+		let fid = named.list.get(at)
+		at = table.successor(at)
+		if ast.hidesFunction(p, ms: ms, module: ms.module, surface: surface, f: fid) then addSignature(h, p: p, ms: ms, fid: fid)
+		let mask = leaves.framedOf(fid)
+		if mask != 0 then h.addText("framed {ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid)} {mask}")
+		if not (leaves.holds(fid) or leaves.holdsSharedBody(fid)) then continue 'named'
+		let place = places.expect(fid as Count, what: "a leaf of the module's functions")
+		if place >= fns.count() then panic("driver: a leaf past the module's functions")
+		addCopied(h, p: p, ms: ms, f: fns.get(place))
+		for callee in fns.get(place).callees 'callees'
+			if waitsOnName(p, ms: ms, surface: surface, fid: callee) then named.add(callee)
+		end 'callees'
+		for t in fns.get(place).tables 'tables'
+			for method in t.methods 'methods'
+				if waitsOnName(p, ms: ms, surface: surface, fid: method) then named.add(method)
+			end 'methods'
+		end 'tables'
+	end 'named'
 	return h.digest()
 end 'leafDigest'
+
+// holdToSurfaces stops the compile where the code fns of the module of ms, as its lower made it, names a function of another
+// module that the surface of that module hides: an edit of it would leave this module's unit as it was. It asks it of every
+// compile that writes to the cache, and one that verifies its reads asks it of each read (ast.ReadRule).
+function holdToSurfaces(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList)
+	for f in fns 'functions'
+		for callee in f.callees 'callees'
+			holdToShown(p, ms: ms, fid: callee)
+		end 'callees'
+		for t in f.tables 'tables'
+			for method in t.methods 'methods'
+				holdToShown(p, ms: ms, fid: method)
+			end 'methods'
+		end 'tables'
+		holdToSurfaces(p, ms: ms, fns: f.bodies)
+	end 'functions'
+end 'holdToSurfaces'
+
+function holdToShown(p ast.Project, ms ast.ModuleState, fid ast.FuncID)
+	if not ast.hidesAcross(p, ms: ms, f: fid) then return
+	// An instance is of the module that asked for it, and what its module shows is its generic.
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: fid))
+	if not ast.isVisibleFrom(p, v: ast.Visibility.unexported, owner: entry.module, from: ms.module) then panic("driver: module {ms.module} calls '{entry.name}' of module {entry.module}, which the surface of that module hides: the name that the check found it by is to be a check.LanguageMember")
+end 'holdToShown'
+
+// waitsOnName is whether another module reads the function fid, where it is of the module of ms, only through a body it copies
+// that names it (leafDigest).
+function waitsOnName(p ast.Project, ms ast.ModuleState, surface ast.Surface, fid ast.FuncID) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	return entry.module == ms.module and (entry.genericOrigin != ast.noFunc or ast.hidesFunction(p, ms: ms, module: ms.module, surface: surface, f: fid))
+end 'waitsOnName'
+
+// NamedFunctions are the functions a leaf digest has met, each once, in the order it met them.
+type NamedFunctions
+	var list as ast.FuncIDList
+	var met as table.IntMap with bool
+
+	static function new() returns NamedFunctions
+		return NamedFunctions{list: ast.FuncIDList.create(0), met: table.IntMap.new()}
+	end 'new'
+
+	function add(mutates self, fid ast.FuncID)
+		if met.has(fid as Count) then return
+		met.insert(fid as Count, value: true)
+		list.push(fid)
+	end 'add'
+end 'NamedFunctions'
+
+// addCopied adds to h what a module that copies f copies: its IR's text, which names functions and types by their link names,
+// never by a handle, and what that text leaves out, the kind of each register, whether a pass lengthened it, and the constants
+// and the tables that the text names by their places alone.
+function addCopied(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
+	h.addText(ir.irText(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f))
+	h.addCount(f.regs.count())
+	for kind in f.regs 'registers'
+		h.addCount(kind.ordinal)
+	end 'registers'
+	h.addCount(f.lengthened.count())
+	for lengthened in f.lengthened 'lengthened'
+		h.addBool(lengthened)
+	end 'lengthened'
+	h.addCount(f.datums.count())
+	for d in f.datums 'datums'
+		ir.addDatum(h, d: d)
+	end 'datums'
+	h.addCount(f.tables.count())
+	for t in f.tables 'tables'
+		h.addText(t.symbol)
+		h.addCount(t.methods.count())
+		for method in t.methods 'methods'
+			h.addText(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: method))
+		end 'methods'
+	end 'tables'
+	if p.keepsSpans then addLeafDebug(h, p: p, ms: ms, f: f)
+end 'addCopied'
+
+// addSignature adds to h how the function fid is called, which the code of a call in another module is made by and no public
+// text shows.
+function addSignature(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	h.addText(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid))
+	h.addBool(entry.hasReceiver)
+	h.addBool(entry.isClosure)
+	h.addBool(entry.facts.takesCount)
+	h.addCount(entry.selfConv.ordinal)
+	h.addCount(entry.result.ordinal)
+	h.addText(ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: entry.retTy))
+	h.addText(ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: entry.errTy))
+	h.addCount(entry.params.count())
+	for (i, param) in entry.params.enumerated() 'params'
+		h.addCount(param.conv.ordinal)
+		h.addText(ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: entry.paramTypeAt(i as Count)))
+	end 'params'
+end 'addSignature'
 
 // addLeafDebug adds to h what a module that copies the leaf f copies with it where the compile keeps spans, which its IR's text
 // does not print: the span of each instruction, an offset into its module's text that an edit moving the leaf alone changes;
@@ -772,6 +815,9 @@ function unitNameOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own Mod
 		speculation gives own.shown.clone()
 	end 'kind'
 	var names = unitNaming(c.cache.base, kind: kind, inputs: UnitKeyInputs.of(p.moduleAt(m), order: order), place: place, text: text)
+	// What a module shows turns on the names of the compile's other modules too (ast.SurfaceDraft.closed), which its source does
+	// not hold. The runtime's module, whose name is probed for before any stage, shows none.
+	if kind == UnitKeyKind.unit and not own.shown.equals(table.Digest.none()) then names.key.addDigest(own.shown)
 	addNamedSummaries(names.key, c: c, p: p, m: m, digests: digests)
 	return Option.some(names.name())
 end 'unitNameOf'
@@ -925,7 +971,8 @@ end 'unitNaming'
 
 // addNamedSummaries adds to h the summaries of the modules whose stages those of module m wait on, and the public text of each
 // module that m names by typealiases of instances alone (ast.stageReads), which is all m's code reads of it, shown holding
-// those of the modules the compile compiles.
+// those of the modules the compile compiles. A module that sees another's unexported declarations too, as one staged in it
+// does (ast.isVisibleFrom), reads all of that one's source.
 function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m Count, digests D) uses D where D implements NamedDigests
 	var reads = ast.ModuleIndexes.create(0)
 	var alone = ast.ModuleIndexes.create(0)
@@ -934,6 +981,7 @@ function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m C
 		if c.compiled.compiles(d) and d != m 'compiled'
 			h.addText(p.moduleAt(d).path)
 			h.addDigest(digests.summaryAt(c.compiled.slotOf(d)))
+			if ast.isVisibleFrom(p, v: ast.Visibility.unexported, owner: p.moduleAt(d).id, from: p.moduleAt(m).id) then h.addDigest(digests.sourceAt(c.compiled.slotOf(d)))
 		end 'compiled'
 	end 'deps'
 	if alone.isEmpty() then return
@@ -1455,31 +1503,31 @@ function replaceFile(path String, bytes ByteArray)
 	try replaceWhole(at, bytes: bytes, mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise ignore
 end 'replaceFile'
 
-// readRetryMilliseconds bounds a wait for what another process does to the cache (CacheWait), and firstReadPauseMilliseconds is
-// its first pause, each later one twice the last: the Go command's robustio, which retries for two seconds from a pause of a
-// millisecond.
-let readRetryMilliseconds = 2000 as Count
+#if bootstrap(true)
+	// The seed's library has no BusyWait: a build by the seed waits as the library's wait does, two seconds from a pause of a
+	// millisecond that doubles.
+	let readRetryMilliseconds = 2000 as Count
 
-let firstReadPauseMilliseconds = 1 as Count
+	let firstReadPauseMilliseconds = 1 as Count
 
-type CacheWait
-	var waited as Count
-	var pause as Count
+	type BusyWait
+		var waited as Count
+		var pause as Count
 
-	static function start() returns CacheWait
-		return CacheWait{waited: 0, pause: firstReadPauseMilliseconds}
-	end 'start'
+		static function momentary() returns BusyWait
+			return BusyWait{waited: 0, pause: firstReadPauseMilliseconds}
+		end 'momentary'
 
-	// paused is whether the wait had time left for its next pause, which it then took.
-	function paused(mutates self) returns bool
-		let after = try waited + pause otherwise return false
-		if after > readRetryMilliseconds then return false
-		sleep(pause as Milliseconds)
-		waited = after
-		pause = try pause + pause otherwise readRetryMilliseconds
-		return true
-	end 'paused'
-end 'CacheWait'
+		function paused(mutates self) returns bool
+			let after = try waited + pause otherwise return false
+			if after > readRetryMilliseconds then return false
+			sleep(pause as Milliseconds)
+			waited = after
+			pause = try pause + pause otherwise readRetryMilliseconds
+			return true
+		end 'paused'
+	end 'BusyWait'
+#endif
 
 // CacheRead is how much of a file of the cache a read takes: all of it, or its first bytes, which hold its head (headKeyOf).
 union CacheRead
@@ -1493,7 +1541,7 @@ end 'CacheRead'
 // is not there is not waited for, since it may never be.
 function readCacheFile(path String, extent CacheRead) returns Option with String
 	let at = try FilePath.from(path) otherwise return Option.none
-	var wait = CacheWait.start()
+	var wait = BusyWait.momentary()
 	while true 'attempts'
 		let text = try readExtent(at.clone(), extent: extent) otherwise (e) 'refused'
 			if e != FileAccessError.busy and e != FileAccessError.accessDenied then return Option.none

@@ -70,29 +70,31 @@ end 'Displaced'
 /// caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that, as Windows does over
 /// an executable that runs, is the file at `to` renamed to `aside` and the new file renamed in, on every host. A refused rename in
 /// after a move aside moves the file at `aside` back (`stranded` where that is refused too). A directory at `to` is never moved:
-/// its refusal is the rename's.
-public function renameInto(from filepath.FilePath, to filepath.FilePath, aside filepath.FilePath, keepsEarlier bool) returns Displaced throws ReplaceError
+/// its refusal is the rename's. Each of those renames that the system refuses as `busy`, a file another program holds for a
+/// moment, is asked again for as long as a `BusyWait` has time (`renameWhileBusy`), each pause passed by `pausing`, the one refused call and no other, so that no file
+/// is moved aside twice; any other refusal is the rename's at once.
+public function renameInto(from filepath.FilePath, to filepath.FilePath, aside filepath.FilePath, keepsEarlier bool, pausing directory.BusyPauser = directory.sleepsFor) returns Displaced throws ReplaceError
 	if keepsEarlier 'keeps'
-		if not holdsFile(to) then return try renamedAfter(from, to: to, displaced: Displaced.nothingThere)
-		try File.rename(to.clone(), to: aside.clone()) otherwise (e) 'unmoved'
+		if not holdsFile(to) then return try renamedAfter(from, to: to, displaced: Displaced.nothingThere, pausing: pausing)
+		try directory.renameWhileBusy(to.clone(), to: aside.clone(), pausing: pausing) otherwise (e) 'unmoved'
 			throw ReplaceError.unmovedAside(e)
 		end 'unmoved'
-		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()))
+		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()), pausing: pausing)
 	end 'keeps'
-	try File.rename(from.clone(), to: to.clone()) otherwise (e) 'refused'
+	try directory.renameWhileBusy(from.clone(), to: to.clone(), pausing: pausing) otherwise (e) 'refused'
 		if not holdsFile(to) then throw renameRefused(e, to: to)
-		try File.rename(to.clone(), to: aside.clone()) otherwise throw ReplaceError.unrenamed(e)
-		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()))
+		try directory.renameWhileBusy(to.clone(), to: aside.clone(), pausing: pausing) otherwise throw ReplaceError.unrenamed(e)
+		return try renamedAfter(from, to: to, displaced: Displaced.movedAside(aside.clone()), pausing: pausing)
 	end 'refused'
 	return Displaced.renamedOver
 end 'renameInto'
 
 // renamedAfter renames the new file at from to the path to, once what was there is displaced, and is displaced; a refusal moves
 // a file displaced aside back, or strands it there.
-function renamedAfter(from filepath.FilePath, to filepath.FilePath, consumes displaced Displaced) returns Displaced throws ReplaceError
-	try File.rename(from.clone(), to: to.clone()) otherwise (e) 'unplaced'
+function renamedAfter(from filepath.FilePath, to filepath.FilePath, consumes displaced Displaced, pausing directory.BusyPauser) returns Displaced throws ReplaceError
+	try directory.renameWhileBusy(from.clone(), to: to.clone(), pausing: pausing) otherwise (e) 'unplaced'
 		match displaced 'displaced'
-			movedAside(aside) then try File.rename(aside.clone(), to: to.clone()) otherwise throw ReplaceError.stranded(e, aside: aside.clone())
+			movedAside(aside) then try directory.renameWhileBusy(aside.clone(), to: to.clone(), pausing: pausing) otherwise throw ReplaceError.stranded(e, aside: aside.clone())
 			nothingThere or
 			renamedOver then break
 		end 'displaced'

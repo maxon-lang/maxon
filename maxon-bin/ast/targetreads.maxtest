@@ -1,5 +1,5 @@
-// A read of the project's target notes TargetRead.system where the target is the answer itself, and a table's answer for its
-// system notes it only where another known target's system answers otherwise, on a project of each known target.
+// A read of the project's target notes TargetRead.system with each other known target as one that answers otherwise, and a
+// table's answer for its system notes only the known targets whose system answers otherwise, on a project of each known target.
 
 test 'a read of the target that is the answer notes the system'
 	for target in knownTargets() 'targets'
@@ -7,6 +7,9 @@ test 'a read of the target that is the answer notes the system'
 		var reads = TargetReads.none()
 		if p.targetReadBy(reads).name() != target.name() then panic("targetReadBy on {target.name()} answered another target than the project's")
 		if not reads.holds(TargetRead.system) then panic("targetReadBy on {target.name()} read {reads.text()}")
+		for other in knownTargets() 'others'
+			if reads.answeringOtherwise(TargetRead.system).holds(other) == (other.name() == target.name()) then panic("targetReadBy on {target.name()} noted {other.name()}: {reads.answeringOtherwise(TargetRead.system).holds(other)}")
+		end 'others'
 	end 'targets'
 end 'a read of the target that is the answer notes the system'
 
@@ -20,5 +23,41 @@ test 'a table that answers every system alike notes nothing, and one that varies
 		var varies = TargetReads.none()
 		_ = p.systemAnswerBy(varies, test: function(system TargetSystem) gives system == first)
 		if not varies.holds(TargetRead.system) then panic("a table that answers the first target's system alone on {target.name()} read {varies.text()}")
+		for other in knownTargets() 'others'
+			let answersOtherwise = (other.system == first) != (target.system == first)
+			if varies.answeringOtherwise(TargetRead.system).holds(other) != answersOtherwise then panic("a table that answers the first target's system alone on {target.name()} noted {other.name()}: {varies.answeringOtherwise(TargetRead.system).holds(other)}")
+		end 'others'
 	end 'targets'
 end 'a table that answers every system alike notes nothing, and one that varies notes the system'
+
+test 'a set of targets holds the known targets it was given'
+	let known = knownTargets()
+	var set = TargetSet.none()
+	if not set.isEmpty() then panic("a set of no target is not empty")
+	set.add(known.get(1))
+	if not set.holds(known.get(1)) or set.holds(known.get(0)) or set.isEmpty() then panic("a set of the second known target holds {set.bits}")
+	let every = TargetSet.every()
+	for target in known 'targets'
+		if not every.holds(target) then panic("the set of every target lacks {target.name()}")
+		if TargetSet.except(target).holds(target) or not TargetSet.except(target).inverse().holds(target) then panic("the set of every target but {target.name()} holds it, or its inverse lacks it")
+	end 'targets'
+	if not every.inverse().isEmpty() or not TargetSet.none().inverse().common(every).holds(known.get(0)) then panic("the inverse of the set of every target is not empty")
+	var merged = TargetSet.of(known.get(0))
+	merged.merge(set)
+	if not merged.holds(known.get(0)) or not merged.holds(known.get(1)) or merged.holds(known.get(2)) then panic("the union of two sets holds {merged.bits}")
+end 'a set of targets holds the known targets it was given'
+
+test 'reads answer otherwise for the targets of their sets, whichever the kind'
+	let known = knownTargets()
+	var reads = TargetReads.none()
+	if reads.any() or reads.answeredOtherwiseBy(known.get(0)) then panic("a read of nothing answers otherwise")
+	reads.note(TargetRead.range, answering: TargetSet.of(known.get(1)))
+	reads.note(TargetRead.conditional, answering: TargetSet.of(known.get(2)))
+	if not reads.holds(TargetRead.range) or not reads.holds(TargetRead.conditional) or reads.holds(TargetRead.system) then panic("the reads of a range and a conditional are {reads.text()}")
+	if reads.answeredOtherwiseBy(known.get(0)) or not reads.answeredOtherwiseBy(known.get(1)) or not reads.answeredOtherwiseBy(known.get(2)) then panic("the reads of a range and a conditional name {reads.all().bits}")
+	var merged = TargetReads.none()
+	merged.note(TargetRead.range, answering: TargetSet.of(known.get(3)))
+	merged.merge(reads)
+	if not merged.answeringOtherwise(TargetRead.range).holds(known.get(1)) or not merged.answeringOtherwise(TargetRead.range).holds(known.get(3)) then panic("the union of two reads of a range names {merged.answeringOtherwise(TargetRead.range).bits}")
+	if merged.answeringOtherwise(TargetRead.conditional).holds(known.get(3)) then panic("the union of two reads moved a target between kinds")
+end 'reads answer otherwise for the targets of their sets, whichever the kind'

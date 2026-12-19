@@ -18,8 +18,8 @@ test 'adds two numbers'
 end 'adds two numbers'
 ```
 
-- The name may contain any character except `'`, and the `end` label repeats it exactly (**E2008** on a
-  mismatch). An empty name is **E2059**.
+- The name may contain any character except `'`, which it writes `\'` (a `\` passes the character after it), and the
+  `end` label repeats it exactly as written, backslashes included (**E2008** on a mismatch). An empty name is **E2059**.
 - A test takes no parameters and has no `returns` clause.
 - `test` is a contextual keyword: it opens a declaration only at the top level and only when a quoted name
   follows, so `test` remains usable as a variable or parameter name.

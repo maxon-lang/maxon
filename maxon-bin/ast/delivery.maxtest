@@ -37,14 +37,14 @@ function quietLog() returns Logger
 	return Logger.console(level: LogLevel.warn, stream: LogStream.standardError)
 end 'quietLog'
 
-function delivered(delivery Delivery, consumes contents DeliveredBytes)
-	try deliver(delivery, contents: contents, log: quietLog()) otherwise (e) 'refused'
+function delivered(delivery Delivery, consumes contents DeliveredBytes, pausing BusyPauser = sleepsFor)
+	try deliver(delivery, contents: contents, log: quietLog(), pausing: pausing) otherwise (e) 'refused'
 		panic("the delivery of {delivery.executable} was refused: {e.message()}")
 	end 'refused'
 end 'delivered'
 
-function refusalOfDelivery(delivery Delivery, consumes contents DeliveredBytes) returns DeliveryRefusal
-	if try deliver(delivery, contents: contents, log: quietLog()) 'placed'
+function refusalOfDelivery(delivery Delivery, consumes contents DeliveredBytes, pausing BusyPauser = sleepsFor) returns DeliveryRefusal
+	if try deliver(delivery, contents: contents, log: quietLog(), pausing: pausing) 'placed'
 		panic("the delivery of {delivery.executable} was placed")
 	end 'placed' else (e) 'refused'
 		match e 'why'
@@ -173,7 +173,7 @@ test 'a file a refusal names for recovery is moved out of its process entry, whe
 	try Directory.createAll(entry.clone()) otherwise panic("the entry cannot be made")
 	let left = entry.join("program.aside")
 	plant(left.path, text: "earlier")
-	let kept = strandedOutOf(left, staging: delivery.staging())
+	let kept = strandedOutOf(left, staging: delivery.staging(), pausing: sleepsFor)
 	if (try kept.parent() otherwise panic("no parent")).path != delivery.staging().path or not kept.filename().startsWith(strandedPrefix) then panic("the stranded file is at {kept.path}")
 	expectText(kept.path, expected: "earlier")
 	_ = Directory.removeTree(dir)
@@ -205,3 +205,157 @@ test 'a delivery sweeps the staging entries of processes that have ended and kee
 	if File.exists(ended) then panic("the door placed a set and left the entry of an ended process")
 	_ = Directory.removeTree(dir)
 end 'a delivery sweeps the staging entries of processes that have ended and keeps the entry of one that runs'
+
+// A file that another program keeps open without sharing its deletion is refused to a rename as busy, which Windows does while
+// a virus scanner or an indexer reads a file just written. Each case below holds one so, and lets go at the first pause of the
+// wait, which does not sleep: the program answers only once its file is closed, so no case waits on a clock.
+let heldWord = "held"
+
+let letGoWord = "go"
+
+// holdingScript is the PowerShell that opens the file at path for reading with the FileShare named sharing, says that it
+// holds it, and closes it and ends when a line comes in.
+function holdingScript(path FilePath, sharing String) returns String
+	return "$held = [IO.File]::Open('{path.path}', 'Open', 'Read', '{sharing}'); [Console]::Out.WriteLine('{heldWord}'); [Console]::Out.Flush(); $null = [Console]::In.ReadLine(); $held.Dispose()"
+end 'holdingScript'
+
+// Holder is a PowerShell that holds a file open until letGo.
+type Holder
+	var child as StreamingSubprocess
+
+	// over starts the holder of path, once it holds it; sharing is the FileShare that it opens the file with.
+	static function over(path FilePath, sharing String) returns Holder
+		var arguments = StringArray.create(0)
+		arguments.push("-NoProfile")
+		arguments.push("-NonInteractive")
+		arguments.push("-Command")
+		arguments.push(holdingScript(path, sharing: sharing))
+		var child = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: arguments) otherwise panic("the holder of {path.path} does not start")
+		var output = try child.takeStdout() otherwise panic("the holder of {path.path} has no output")
+		let line = said(output)
+		if line != heldWord then panic("the holder of {path.path} said \"{line}\", not that it holds the file")
+		return Holder{child: child}
+	end 'over'
+
+	// letGo closes the held file, returning once the holder has ended.
+	function letGo()
+		try self.child.writeStdinLine(letGoWord) otherwise panic("the holder cannot be told to let go")
+		_ = try self.child.wait() otherwise panic("the holder does not end")
+	end 'letGo'
+
+	function ended(mutates self)
+		self.child.release()
+	end 'ended'
+end 'Holder'
+
+// said is the next line the holder writes, without its line end.
+function said(mutates output ChildOutputReader) returns String
+	return match try output.readLine() otherwise panic("the holder cannot be read") 'line'
+		line(text) gives text.trim().clone()
+		ended panic("the holder ended without saying so")
+	end 'line'
+end 'said'
+
+// deliveredHeld delivers with a wait whose first pause lets holder go.
+function deliveredHeld(delivery Delivery, consumes contents DeliveredBytes, holder Holder)
+	delivered(delivery, contents: contents, pausing: function(pauseMs) gives holder.letGo())
+end 'deliveredHeld'
+
+// renamedHeld renames the file at from into place with a wait whose first pause lets holder go.
+function renamedHeld(from FilePath, to FilePath, aside FilePath, holder Holder)
+	_ = try renameInto(from.clone(), to: to.clone(), aside: aside.clone(), keepsEarlier: false, pausing: function(pauseMs) gives holder.letGo()) otherwise (e) 'refused'
+		panic("the rename of {from.path} was refused: {e}")
+	end 'refused'
+end 'renamedHeld'
+
+// heldSidecarOfEarlier plants an earlier set of delivery and holds its sidecar open without sharing its deletion.
+function heldSidecarOfEarlier(delivery Delivery) returns Holder
+	for path in delivery.files() 'earlier'
+		plant(path, text: "old")
+	end 'earlier'
+	return Holder.over(FilePath.init(besideAt(delivery.sidecar)), sharing: "Read")
+end 'heldSidecarOfEarlier'
+
+function noPause(pauseMs DurationMs)
+end 'noPause'
+
+function neverPaused(pauseMs DurationMs)
+	panic("a wait paused for {pauseMs} ms where the file is not held for a moment")
+end 'neverPaused'
+
+// A delivery's staged file has a name made as it is written, so the case of a held new file gives renameInto its own.
+test 'a new file that another program holds without sharing its rename is renamed into place once the program lets go at the first pause'
+	if not table.onWindows() then return
+	let dir = deliveryScratch("heldnew")
+	let staged = dir.join("staged")
+	let target = dir.join("target")
+	plant(staged.path, text: "new")
+	var holder = Holder.over(staged, sharing: "ReadWrite")
+	renamedHeld(staged, to: target, aside: dir.join("aside"), holder: holder)
+	holder.ended()
+	expectText(target.path, expected: "new")
+	_ = Directory.removeTree(dir)
+end 'a new file that another program holds without sharing its rename is renamed into place once the program lets go at the first pause'
+
+test 'an earlier file that another program holds without sharing its rename is moved aside and replaced once the program lets go at the first pause'
+	if not table.onWindows() then return
+	let dir = deliveryScratch("heldearlier")
+	let delivery = fullDelivery(dir)
+	var holder = heldSidecarOfEarlier(delivery)
+	deliveredHeld(delivery, contents: fullBytes("new"), holder: holder)
+	holder.ended()
+	expectText(delivery.executable, expected: "new program")
+	expectText(besideAt(delivery.sidecar), expected: "new sidecar")
+	expectText(besideAt(delivery.symbolMap), expected: "new map")
+	expectNoEntry(delivery)
+	_ = Directory.removeTree(dir)
+end 'an earlier file that another program holds without sharing its rename is moved aside and replaced once the program lets go at the first pause'
+
+test 'an earlier executable that another program holds without sharing its rename is replaced once the program lets go at the first pause'
+	if not table.onWindows() then return
+	let dir = deliveryScratch("heldexecutable")
+	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
+	plant(delivery.executable, text: "old")
+	var holder = Holder.over(FilePath.init(delivery.executable), sharing: "Read")
+	deliveredHeld(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.none, symbolMap: Option.none), holder: holder)
+	holder.ended()
+	expectText(delivery.executable, expected: "new")
+	expectNoEntry(delivery)
+	_ = Directory.removeTree(dir)
+end 'an earlier executable that another program holds without sharing its rename is replaced once the program lets go at the first pause'
+
+test 'a file that the other program never lets go refuses the delivery as before, with the earlier set whole and nothing stranded'
+	if not table.onWindows() then return
+	let dir = deliveryScratch("heldforever")
+	let delivery = fullDelivery(dir)
+	var holder = heldSidecarOfEarlier(delivery)
+	let refusal = refusalOfDelivery(delivery, contents: fullBytes("new"), pausing: noPause)
+	holder.letGo()
+	holder.ended()
+	expectRefused(refusal, step: "renaming")
+	for path in delivery.files() 'kept'
+		expectText(path, expected: "old")
+	end 'kept'
+	expectNoEntry(delivery)
+	_ = Directory.removeTree(dir)
+end 'a file that the other program never lets go refuses the delivery as before, with the earlier set whole and nothing stranded'
+
+// The system refuses a rename over the image of a program that runs as a denied access, not as busy, so the delivery moves the
+// earlier executable aside at once, and no wait is entered.
+test 'a program that runs at the target is moved aside at once and the delivery places the new one without a pause'
+	if not table.onWindows() then return
+	let dir = deliveryScratch("running")
+	let delivery = Delivery.of(dir.join("program.exe").path, debugInfo: false, mapsSymbols: false)
+	let shell = FilePath.init(try Process.environmentVariable("ComSpec") otherwise panic("the host names no shell"))
+	try File.writeBinary(FilePath.init(delivery.executable), content: try File.readBinary(shell) otherwise panic("the shell cannot be read"), mode: FilePermission.executable) otherwise panic("the running program cannot be written")
+	var arguments = StringArray.create(0)
+	arguments.push("/c")
+	arguments.push("set /p answer=")
+	var running = try StreamingSubprocess.spawn(Executable.path(FilePath.init(delivery.executable)), arguments: arguments) otherwise panic("the program at the target does not start")
+	delivered(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.none, symbolMap: Option.none), pausing: neverPaused)
+	running.closeStdin()
+	_ = try running.wait() otherwise panic("the program at the target does not end")
+	running.release()
+	expectText(delivery.executable, expected: "new")
+	_ = Directory.removeTree(dir, waitForBusy: Directory.afterRunWait)
+end 'a program that runs at the target is moved aside at once and the delivery places the new one without a pause'

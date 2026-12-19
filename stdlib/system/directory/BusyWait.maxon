@@ -1,0 +1,92 @@
+// How long a wait for a busy file lasts, in all.
+let BusyBoundMs = 2000
+
+/// How a wait passes a pause: `sleepsFor` by default, and a test's own to see each pause and to act at it.
+public typealias BusyPauser = function(clock.DurationMs)
+
+/// Sleeps for the pause, the default pauser of every wait.
+public function sleepsFor(pauseMs clock.DurationMs)
+	sleep.sleep(pauseMs as sleep.Milliseconds)
+end 'sleepsFor'
+
+/// A bounded wait for a file that another program holds for a moment, as a virus scanner or an indexer holds a file just
+/// written or an ended program's image on Windows: the system refuses it as `busy`, and the same call a moment later is
+/// not refused. A caller asks again after `paused` says there was time for a pause, and gives up when it says there was not.
+/// The pauses double from 1 ms to 100 ms, and the wait ends once it has lasted `boundMs`: the longer of the time that has
+/// passed and the pauses taken, so that a wait whose pauser does not sleep ends as one that does.
+public type BusyWait
+	let boundMs as clock.DurationMs
+	let started as InstantMs
+	var pause as DoublingPause
+	var pausedMs as clock.DurationMs
+
+	/// A wait of at most `boundMs`, begun now.
+	public static function within(boundMs clock.DurationMs) returns BusyWait
+		return Self{boundMs: boundMs, started: Clock.nowMs(), pause: DoublingPause.from(FirstBusyPauseMs, longestMs: LongestBusyPauseMs), pausedMs: 0}
+	end 'within'
+
+	/// A wait of two seconds, the one that every caller takes for a file that is busy for a moment.
+	public static function momentary() returns BusyWait
+		return BusyWait.within(BusyBoundMs)
+	end 'momentary'
+
+	/// Whether the wait had time for another pause, which `pausing` has passed then. The pause is cut to what is left of the bound.
+	public function paused(mutates self, pausing BusyPauser = sleepsFor) returns bool
+		let elapsed = Clock.elapsedMs(self.started)
+		let spent = elapsed if elapsed > self.pausedMs else self.pausedMs
+		if spent >= self.boundMs then return false
+		let left = self.boundMs - spent
+		let next = self.pause.take()
+		let pauseMs = next if next < left else left
+		pausing(pauseMs)
+		self.pausedMs = try self.pausedMs + pauseMs otherwise panic("BusyWait: the pauses are past the bound")
+		return true
+	end 'paused'
+
+	// asksAgain is whether a call refused as failure is asked again: it was busy and the wait had time for a pause.
+	function asksAgain(mutates self, failure file.FileFailure, pausing BusyPauser) returns bool
+		if failure != file.FileFailure.busy then return false
+		return self.paused(pausing)
+	end 'asksAgain'
+end 'BusyWait'
+
+/// `File.rename`, asked again while either file is `busy` for as long as a `BusyWait.momentary` has time, each pause passed
+/// by `pausing`: every other refusal is thrown at once.
+public function renameWhileBusy(from filepath.FilePath, to filepath.FilePath, pausing BusyPauser = sleepsFor) throws FileRenameError
+	var wait = BusyWait.momentary()
+	while true 'asking'
+		try File.rename(from.clone(), to: to.clone()) otherwise (e) 'refused'
+			if not wait.asksAgain(e.failure(), pausing: pausing) then throw e
+			continue 'asking'
+		end 'refused'
+		return
+	end 'asking'
+	panic("renameWhileBusy: the wait for a rename left its attempts")
+end 'renameWhileBusy'
+
+/// `File.renameNew`, asked again while busy as `renameWhileBusy` asks.
+public function renameNewWhileBusy(from filepath.FilePath, to filepath.FilePath, pausing BusyPauser = sleepsFor) throws FileRenameError
+	var wait = BusyWait.momentary()
+	while true 'asking'
+		try File.renameNew(from.clone(), to: to.clone()) otherwise (e) 'refused'
+			if not wait.asksAgain(e.failure(), pausing: pausing) then throw e
+			continue 'asking'
+		end 'refused'
+		return
+	end 'asking'
+	panic("renameNewWhileBusy: the wait for a rename left its attempts")
+end 'renameNewWhileBusy'
+
+/// `File.delete`, asked again while busy as `renameWhileBusy` asks. A file that a running program has mapped as its image
+/// is `busy` for as long as the program runs, so a caller whose file may be one asks once.
+public function deleteWhileBusy(path filepath.FilePath, pausing BusyPauser = sleepsFor) throws FileAccessError
+	var wait = BusyWait.momentary()
+	while true 'asking'
+		try File.delete(path.clone()) otherwise (e) 'refused'
+			if not wait.asksAgain(e.failure(), pausing: pausing) then throw e
+			continue 'asking'
+		end 'refused'
+		return
+	end 'asking'
+	panic("deleteWhileBusy: the wait for a delete left its attempts")
+end 'deleteWhileBusy'

@@ -1,0 +1,150 @@
+// What the resolve of a module answered, as two resolves of one text of it are compared: one for each of two targets, or two among
+// other versions of the modules it names.
+
+// DeclNames are the declarations of the modules that a later target parsed again, which stand at other places for each target, by
+// module and place: each by its keyword, its visibility, its name and how many before it are written alike. The declarations of every
+// other module stand at one place for both.
+export type DeclNames
+	var modules as Array with ParsedTwice
+
+	// of are the names of the declarations of each module that first and later, two projects of the same modules, hold two parses of.
+	export static function of(first Project, later Project) returns DeclNames
+		var modules as Array with ParsedTwice
+		modules = Array.create(0)
+		for m in 0 upto first.moduleCount() 'modules'
+			modules.push(ParsedTwice.of(first.moduleAt(m), later: later.moduleAt(m)))
+		end 'modules'
+		return DeclNames{modules: modules}
+	end 'of'
+
+	function moduleAt(m Count) returns borrowed ParsedTwice
+		return try modules.get(m) otherwise panic("DeclNames.modules: an index past the end")
+	end 'moduleAt'
+
+	// moves is whether the declarations of module stand at other places for each target. The reader's own stand where its one text
+	// puts them: its answers are compared only between resolves of one text of it.
+	function moves(module diag.ModuleID, reader diag.ModuleID) returns bool
+		return module != diag.stdlibID and module != reader and self.moduleAt(modIndex(module)).twice
+	end 'moves'
+end 'DeclNames'
+
+// ParsedTwice is a module that twice says two targets have a parse each of, with the names of the declarations of both, or none.
+type ParsedTwice
+	var twice as bool
+	var firstFor as MadeFor
+	var firstNames as StringList
+	var laterFor as MadeFor
+	var laterNames as StringList
+
+	static function of(first Module, later Module) returns ParsedTwice
+		if isSameTarget(first.parsedFor, other: later.parsedFor) then return ParsedTwice{twice: false, firstFor: MadeFor.none, firstNames: StringList.create(0), laterFor: MadeFor.none, laterNames: StringList.create(0)}
+		return ParsedTwice{twice: true, firstFor: first.parsedFor.clone(), firstNames: namesOfDecls(first), laterFor: later.parsedFor.clone(), laterNames: namesOfDecls(later)}
+	end 'of'
+
+	// nameAt is the name of the declaration at ord of the parse that version is of.
+	function nameAt(ord DeclOrdinal, version ModuleVersion) returns String
+		if isSameTarget(version.parsedFor, other: firstFor) then return (try firstNames.get(ord as Count) otherwise panic("ast: a declaration past its module's")).clone()
+		if isSameTarget(version.parsedFor, other: laterFor) then return (try laterNames.get(ord as Count) otherwise panic("ast: a declaration past its module's")).clone()
+		panic("ast: a name was resolved among the declarations of a third parse of a module")
+	end 'nameAt'
+end 'ParsedTwice'
+
+function namesOfDecls(module Module) returns StringList
+	var alike = table.StringMap.new() as table.StringMap with Count
+	var names = StringList.create(0)
+	for decl in module.decls 'decls'
+		let name = "{decl.kind().name} {decl.level().name} {decl.name()}"
+		let before = alike.getOr(name, fallback: 0)
+		alike.insert(name.clone(), value: table.successor(before))
+		names.push("{name} {before}")
+	end 'decls'
+	return names
+end 'namesOfDecls'
+
+// NameAnswers are a module's resolution, with each declaration that moves (DeclNames.moves) at the first place of its module, and
+// the names of those declarations, in the order of the resolution. Its digest is generated (cache.tsv) and writes every field of a
+// resolution, so that an answer added to it is compared without a word here.
+type NameAnswers
+	var resolution as Resolution
+	var named as StringList
+
+	static function of(consumes resolution Resolution) returns NameAnswers
+		return NameAnswers{resolution: resolution, named: StringList.create(0)}
+	end 'of'
+end 'NameAnswers'
+
+// Places are where the names of a module's resolution stand: the declarations that move (DeclNames.moves), the versions of the
+// modules that the resolve read, and the module itself.
+type Places
+	var names as frozen with DeclNames
+	var versions as VersionList
+	var reader as diag.ModuleID
+
+	static function of(consumes names frozen with DeclNames, versions VersionList, reader diag.ModuleID) returns Places
+		return Places{names: names, versions: versions.clone(), reader: reader}
+	end 'of'
+
+	function moves(module diag.ModuleID) returns bool
+		return names.moves(module, reader: reader)
+	end 'moves'
+
+	// placeless notes the declaration ref in named by its name, and gives it at the first place of its module.
+	function placeless(ref DeclRef, mutates named StringList) returns DeclRef
+		named.push(names.moduleAt(modIndex(ref.module)).nameAt(ref.ordinal, version: versionOf(versions, module: ref.module)))
+		return DeclRef.make(ref.module, ordinal: firstPlace)
+	end 'placeless'
+
+	// placeDecls gives each declaration of read that moves at the first place of its module, in placed, a copy of read.
+	function placeDecls(read NodeDeclMap, mutates placed NodeDeclMap, mutates named StringList)
+		for i in 0 upto read.capacity() 'decls'
+			if not table.mapSlotOccupied(read.stateAt(i)) or not moves(read.valueAt(i).module) then continue 'decls'
+			placed.insert(read.keyAt(i), value: placeless(read.valueAt(i), named: named))
+		end 'decls'
+	end 'placeDecls'
+
+	// placeMembers does the same of the owner of each member of read.
+	function placeMembers(read MemberRefList, mutates placed MemberRefList, mutates named StringList)
+		for (i, member) in read.enumerated() 'members'
+			if not moves(member.owner.module) then continue 'members'
+			let owner = placeless(member.owner, named: named)
+			try placed.set(i, value: MemberRef.make(member.node, owner: owner, member: member.member.clone())) otherwise panic("MemberRefList: an index past the end")
+		end 'members'
+	end 'placeMembers'
+end 'Places'
+
+let firstPlace = 0 as DeclOrdinal
+
+// versionOf is the version of module that versions, those that a module's resolve named, holds.
+function versionOf(versions VersionList, module diag.ModuleID) returns borrowed ModuleVersion
+	for (i, version) in versions.enumerated() 'versions'
+		if version.module == module then return try versions.get(i) otherwise panic("VersionList: an index past the end")
+	end 'versions'
+	panic("ast: a resolution refers to a declaration of module {module}, which it does not name")
+end 'versionOf'
+
+// answersDigest is answersOf of the resolution of module m that p holds.
+export function answersDigest(p Project, m Count, names frozen with DeclNames) returns table.Digest
+	return answersOf(p.resolutionAt(m), named: p.moduleAt(m).namedFor, names: names)
+end 'answersDigest'
+
+// answersOf is the digest of what read answers, which a module's resolve made among the versions named, where names names the
+// declarations it refers to: two resolves of one text of the module that make one digest gave every name of it the same meaning.
+function answersOf(read frozen with Resolution, named VersionList, names frozen with DeclNames) returns table.Digest
+	let places = Places.of(share(names), versions: named, reader: read.module)
+	var answers = NameAnswers.of(thaw(read))
+	places.placeDecls(read.decls, placed: answers.resolution.decls, named: answers.named)
+	places.placeDecls(read.hiders, placed: answers.resolution.hiders, named: answers.named)
+	places.placeMembers(read.memberRefs, placed: answers.resolution.memberRefs, named: answers.named)
+	places.placeMembers(read.sendErrorRefs, placed: answers.resolution.sendErrorRefs, named: answers.named)
+	for i in 0 upto read.aliasDeps.capacity() 'aliases'
+		if not table.mapSlotOccupied(read.aliasDeps.stateAt(i)) then continue 'aliases'
+		let dep = try read.aliasDeps.keyAt(i) as diag.ModuleID otherwise panic("ast: a module named by a key past the handles")
+		if not places.moves(dep) then continue 'aliases'
+		var ordinals = read.aliasDeps.valueAt(i).clone()
+		for at in 0 upto ordinals.count() 'ordinals'
+			ordinals.set(at, value: places.placeless(DeclRef.make(dep, ordinal: ordinals.get(at)), named: answers.named).ordinal)
+		end 'ordinals'
+		answers.resolution.aliasDeps.insert(read.aliasDeps.keyAt(i), value: ordinals)
+	end 'aliases'
+	return basisNameAnswers(answers)
+end 'answersOf'

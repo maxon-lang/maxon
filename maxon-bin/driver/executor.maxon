@@ -142,6 +142,7 @@ service Station
 			let given = moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: ctx.memory, timing: timing, errs: found)
 			outcome.known.put(slot, given: given, stamps: stamps)
 			timing.stopClock(task)
+			if work.cutsShort then outcome.skipped = true
 			// A module's aliases are the first tasks that the order adds.
 			if stage == Stage.aliases then addedTaskEnded(ctx.compile.options)
 			state = outcome.ended(found, stage: stage)
@@ -172,11 +173,11 @@ service ProjectStation
 	// homes is how many of the modules' homes the project holds.
 	var homes as Count
 	var timings as Timings
-	// orderParts, stale and reached are what the order kept of what it decided (Ordered): reached is, by module, whether the
-	// compile reaches it, and none before the order.
+	// orderParts, stale and reached are what the order kept of what it decided (Ordered), and endedAtOrder whether the compile ended there.
 	var orderParts as OrderParts
 	var stale as project.CountList
-	var reached as Option with Placed
+	var endedAtOrder as bool
+	var reached as ReachedModules
 	// ended is what the compile's last task gives the compile's caller (result), and answered whether it has given it.
 	var ended as CompileEnd
 	var answered as bool
@@ -193,7 +194,7 @@ service ProjectStation
 			units.push(backend.CodeUnit.new())
 		end 'modules'
 		let earlier = errs.count()
-		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), reached: Option.none, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none}
+		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: Option.none, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
@@ -290,7 +291,7 @@ service ProjectStation
 		if outcome.opens(stage, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
 			timing.startClock()
 			if isModuleStage(stage) 'kept'
-				appendErrors(found, found: ctx.compile.keptErrors(ctx.graph.taskAt(task).module, stage: stage))
+				appendErrors(found, found: ctx.compile.keeping.checks.errorsOf(ctx.graph.taskAt(task).module, stage: stage))
 			end 'kept' else if stage == Stage.order 'order'
 				next = orderProject(ctx, known: outcome.known, refused: outcome.recovered, starts: starts, found: found)
 				if ctx.compile.options.trace != "" then traceOrdered(ctx.compile.options, graph: next.graph, from: ctx.graph.tasks.count())
@@ -320,8 +321,8 @@ service ProjectStation
 	end 'runProject'
 
 	// orderProject runs the order on what the resolves made, and, unless a cycle stopped the compile, keeps the order part of
-	// each module and the kept modules whose order part changed, and, where none did, gives the context of the graph that the
-	// tasks of the check and after it extend, and sets starts to how each module's check starts.
+	// each module and the modules that end the compile there (Ordered.stale), and, where it goes on (Ordered.checks), gives the context
+	// of the graph that the tasks of the check and after it extend, and sets starts to how each module's check starts.
 	function orderProject(mutates self, ctx frozen with Context, known Known, refused bool, mutates starts Array with CheckStart, mutates found diag.ErrorList) returns frozen with Context
 		match consumes orderTask(ctx.compile, known: known, refused: refused, errs: found) 'ordered'
 			some(ordered) then return extendedBy(ctx, ordered: ordered, starts: starts)
@@ -330,13 +331,15 @@ service ProjectStation
 	end 'orderProject'
 
 	// extendedBy is the context of the graph that the order extends by what it decided (ordered), which sets starts to how each
-	// module's check starts and the project's entry plan; where a kept module's order part changed, the graph ends at the order.
+	// module's check starts and the project's entry plan; where the order goes on to no check (Ordered.checks), the graph ends at it.
 	function extendedBy(mutates self, ctx frozen with Context, consumes ordered Ordered, mutates starts Array with CheckStart) returns frozen with Context
 		var held = ordered
+		let checks = held.checks()
 		orderParts = exchange(held.orderParts, value: OrderParts.create(0))
 		stale = exchange(held.stale, value: project.CountList.create(0))
+		endedAtOrder = not checks
 		reached = Option.some(exchange(held.reached, value: Placed.create(0)))
-		if not stale.isEmpty() then return share(ctx)
+		if not checks then return share(ctx)
 		entryPlan = held.plan.clone()
 		var none as Array with CheckStart
 		none = Array.create(0)
@@ -353,7 +356,7 @@ service ProjectStation
 			order then panic("driver: the order is run by orderProject")
 			entry then check.projectEntry(entryPlan, errs: found)
 			endCheck then return
-			program then _ = holdProgram(ctx.compile, p: p, known: known, ready: ready, failedBefore: failedBefore, errs: found)
+			program then _ = holdProgram(ctx.compile, p: p, known: known, reached: reached, ready: ready, failedBefore: failedBefore, errs: found)
 			link then self.linkOrDrop(ctx.compile, known: known, found: found)
 			kept then return
 		end 's'
@@ -428,31 +431,39 @@ service ProjectStation
 			end 'again'
 		end 'retry'
 		var kept = KeptChecks.none()
-		if ctx.compile.taker.rechecks() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), effects: everyModuleEffects(ctx.compile, known: known), references: everyModuleReferences(ctx.compile, known: known))
+		if ctx.compile.taker.rechecks() or ctx.compile.taker.takesVerdict() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), facts: everyModuleFacts(ctx.compile, known: known, reached: reached))
 		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, options: ctx.compile.options, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options), errs: errs)
 		let undelivered = self.endedTimings(ctx, shown: true)
 		placeLinked(ctx.compile, pending: pending, errs: errs)
 		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 		locateAuthoredErrors(p, errs: errs)
 		match ctx.compile.taker 'taker'
-			verdict then self.answerVerdict(ctx, undelivered: undelivered)
+			verdict(_) then self.answerVerdict(ctx, undelivered: undelivered, kept: kept, products: known.products())
 			recheck(_) then self.answerCheck(ctx, kept: kept)
 			build then self.answerBuild(ctx, known: known)
 		end 'taker'
 	end 'finishCompile'
 
 	// answerVerdict answers the caller of a verdict with the compile's errors, what its reached modules read of the target, which
-	// the modules' homes in the project hold, and the reports of its timings that were not delivered.
-	function answerVerdict(mutates self, ctx frozen with Context, consumes undelivered TimingReports)
-		let verdict = CompileVerdict.of(exchange(errs, value: diag.ErrorList.create(0)), reads: targetReadsOf(p, reached: reached), timed: undelivered)
+	// the modules' homes in the project hold, the reports of its timings that were not delivered, and what it leaves.
+	function answerVerdict(mutates self, ctx frozen with Context, consumes undelivered TimingReports, consumes kept KeptChecks, consumes products KnownProducts)
+		var verdict = CompileVerdict.of(exchange(errs, value: diag.ErrorList.create(0)), reads: targetReadsOf(p, reached: reached), timed: undelivered)
+		verdict.state = Option.some(stateLeft(ctx, kept: kept, products: products))
 		answer(ctx, given: CompileEnd.ofVerdict(verdict))
 	end 'answerVerdict'
+
+	// stateLeft is what the compile leaves to its caller (CheckedState), taken out of the service.
+	function stateLeft(mutates self, ctx frozen with Context, consumes kept KeptChecks, consumes products KnownProducts) returns CheckedState
+		let left = exchange(p, value: ast.Project.new("", home: ast.Home.none(), target: ctx.compile.options.target.clone()))
+		return CheckedState.make(left, kept: kept, stale: exchange(stale, value: project.CountList.create(0)), compiled: ctx.compile.compiled.clone(), reached: exchange(reached, value: ReachedModules.none), products: products, ran: not endedAtOrder and not states.contains(TaskState.skipped))
+	end 'stateLeft'
 
 	// answerCheck answers a check of the store with its checked state, and with what the tasks that kept (kept) found.
 	function answerCheck(mutates self, ctx frozen with Context, consumes kept KeptChecks)
 		diag.sortErrors(errs)
 		let code = exitCodeOf(errs)
-		let run = CheckedRun.make(ctx.compile.version(), project: exchange(p, value: ast.Project.new("", home: ast.Home.none(), target: ctx.compile.options.target.clone())), errors: exchange(errs, value: diag.ErrorList.create(0)), kept: kept, stale: exchange(stale, value: project.CountList.create(0)), compiled: ctx.compile.compiled.clone())
+		let found = exchange(errs, value: diag.ErrorList.create(0))
+		let run = CheckedRun.make(ctx.compile.version(), errors: found, state: stateLeft(ctx, kept: kept, products: KnownProducts.create(0)))
 		answer(ctx, given: CompileEnd.ofCheck(code, run: run))
 	end 'answerCheck'
 
@@ -529,21 +540,25 @@ end 'Signal'
 // located and unprinted; what the modules it reached read whose answer another target may give otherwise (targetReadsOf); the
 // reports of its timings, which its caller delivers once its last compile has read its heap figures (TimingReport); and the
 // library modules that a failed compile is to be done again with (hiddenModules), where the compile of services found names
-// that modules it did not reach hide, and then no errors or reads: a compile of one thread does that itself.
+// that modules it did not reach hide, and then no errors or reads: a compile of one thread does that itself. state is what a
+// compile of services leaves for a check of another target, and none where it is to be done again or ran on one thread.
 type CompileVerdict
 	var errors as diag.ErrorList
 	var reads as ast.TargetReads
 	var timed as TimingReports
 	var reachesAlso as ast.StringList
+	var state as LeftState
 
 	static function of(consumes errors diag.ErrorList, consumes reads ast.TargetReads, consumes timed TimingReports) returns CompileVerdict
-		return CompileVerdict{errors: errors, reads: reads, timed: timed, reachesAlso: ast.StringList.create(0)}
+		return CompileVerdict{errors: errors, reads: reads, timed: timed, reachesAlso: ast.StringList.create(0), state: Option.none}
 	end 'of'
 
 	static function retrying(consumes reaches ast.StringList, consumes timed TimingReports) returns CompileVerdict
-		return CompileVerdict{errors: diag.ErrorList.create(0), reads: ast.TargetReads.none(), timed: timed, reachesAlso: reaches}
+		return CompileVerdict{errors: diag.ErrorList.create(0), reads: ast.TargetReads.none(), timed: timed, reachesAlso: reaches, state: Option.none}
 	end 'retrying'
 end 'CompileVerdict'
+
+typealias LeftState = Option with CheckedState
 
 // CompileEnd is what the end of a compile gives its caller: whether the compile is to be done again (doneAgain), else how
 // the build ended and how many tests the executable it made holds, which the caller runs where it runs tests.
@@ -683,15 +698,14 @@ end 'PreparedCompile'
 // prepareCompile prepares the compile of the modules of p that compiled holds, from their parse, as far as goal, as messages
 // of services (PreparedCompile.start). memory holds the files that the parse reads from memory rather than disk; ready are the
 // units the program is linked with, errs the errors found before, trace the timeline that --trace writes when the compile ends,
-// and taker, who takes the compile's end (EndTaker): for a check of the store, what the kept modules' tasks found when they last
-// ran, which the compile's end answers with the checked state.
-function prepareCompile(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, consumes taker EndTaker) returns PreparedCompile
+// taker who takes the compile's end (EndTaker), and keeping what it holds of the modules it does not compile.
+function prepareCompile(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, consumes taker EndTaker, consumes keeping Keeping) returns PreparedCompile
 	if not endsInProjectTask(goal) 'goal'
 		panic("driver: a compile of services ends in a task of the project, which the goal {goal} has none of at its end")
 	end 'goal'
 	var held = p
 	let stop = stopOf(taker)
-	let c = compileOf(held, from: Stage.parse, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: taker)
+	let c = compileOf(held, from: Stage.parse, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: taker, keeping: keeping)
 	var graph = TaskGraph.new(c.compiled)
 	startGraph(graph, c: c, from: Stage.parse)
 	var works as Array with ModuleWork
@@ -707,8 +721,8 @@ end 'prepareCompile'
 function stopOf(taker EndTaker) returns Option with projectfile.StopRequest.handle
 	return match taker 'taker'
 		recheck(asked) gives Option.some(asked.stop.clone())
-		build or
-		verdict gives Option.none
+		build gives Option.none
+		verdict(_) gives Option.none
 	end 'taker'
 end 'stopOf'
 
@@ -738,6 +752,7 @@ function moduleGives(ctx frozen with Context, mutates work ModuleWork, dependent
 		parsed then return Payload.none
 		resolve then return Payload.none
 		order then return Payload.none
+		settle then return Payload.none
 		aliases then return Payload.none
 		declare then return Payload.none
 		entry then return Payload.none

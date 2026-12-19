@@ -152,7 +152,7 @@ end 'refitConstant'
 // array or a map literal as one of its kind whose elements each can, a literal nested in another recursively. A nested
 // literal is built as it is written, its numbers each a word, so it cannot be an array that packs its elements in bytes,
 // nor a map, which is built by a call of its own.
-function fitsShape(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, want ast.TypeID, nested bool) returns bool
+function fitsShape(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, want ast.TypeID, nested bool) returns bool
 	if isConstInt(p, ms: ms, t: ast.nodeType(c.typing, node: node)) 'number'
 		return ast.typeKind(ms.types, reads: p.types, t: want) == ast.TypeKind.intRange
 	end 'number'
@@ -184,12 +184,12 @@ function fitsShape(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID
 	end 'map'
 	if ast.typeKind(ms.types, reads: p.types, t: want) != ast.TypeKind.builtinArray then return false
 	let element = ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0)
-	if nested and ast.packsByte(ms.types, reads: p.types, b: p.builtins, elem: element) then return false
+	if nested and ast.packsByte(ms.types, reads: p.types, b: p.builtins, elem: element, targetReads: c.reads) then return false
 	return columnFits(c, p: p, ms: ms, ref: elems, want: element)
 end 'fitsShape'
 
 // columnFits is fitsShape for each element of a column of a literal, the list ref, as an element nested in it.
-function columnFits(c Checker, p ast.Project, ms ast.ModuleState, ref diag.U32, want ast.TypeID) returns bool
+function columnFits(mutates c Checker, p ast.Project, ms ast.ModuleState, ref diag.U32, want ast.TypeID) returns bool
 	for i in 0 upto ms.tree().listLen(ref) 'each'
 		if not fitsShape(c, p: p, ms: ms, node: ms.tree().listAt(ref, index: i) as ast.NodeID, want: want, nested: true) 'element'
 			return false
@@ -244,7 +244,7 @@ end 'refusedInColumn'
 // recordMapInit records at the use node the call of the static init of the library's map t that builds the constant's map
 // literal again as t, as checkMapLit records it at a literal.
 function recordMapInit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, t ast.TypeID) returns bool
-	let init = methodNamed(p, ms: ms, t: t, name: mapInitName)
+	let init = languageMethod(p, ms: ms, t: t, member: LanguageMember.literalInit)
 	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic then return false
 	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs)
 	recordMapLitCall(c, p: p, ms: ms, e: ast.through(ms.tree(), e: node), init: init, args: args, off: at)

@@ -1,0 +1,166 @@
+// Which modules an edit of another one's declarations can give another resolve. The resolve looks a name up in modules that the
+// module writing it never comes to name: a declaration there may take the name, or refuse it, from the moment the module gives it.
+// So what reaches an edited module is not all that an edit touches: a module that writes a name which one of the edited modules
+// begins or ceases to give, or gives in another way, is resolved again.
+
+// GivenNames are the names that the declarations of a module give, their members' included, each with how each declaration of it
+// is written: by its keyword, its visibility and the type it is a member of.
+type GivenNames
+	var ways as table.StringMap with String
+
+	static function of(module Module) returns GivenNames
+		var names = GivenNames{ways: table.StringMap.new()}
+		for decl in module.decls 'decls'
+			names.giveDecl(decl)
+		end 'decls'
+		return names
+	end 'of'
+
+	function give(mutates self, name String, way String)
+		let given = ways.getOr(name, fallback: "").clone()
+		ways.insert(name.clone(), value: "{given}{way};")
+	end 'give'
+
+	// giveMembers gives the members that the declaration of owner, of any kind, writes in one of its lists.
+	function giveMembers(mutates self, statics ConstDeclList, methods FuncDeclList, owner String)
+		for member in statics 'statics'
+			self.give(member.name, way: "let {member.visibility} {owner}")
+		end 'statics'
+		for method in methods 'methods'
+			self.give(method.name, way: "{"static" if method.isStatic else "method"} {method.visibility} {owner}")
+		end 'methods'
+	end 'giveMembers'
+
+	function giveRecord(mutates self, td TypeDecl)
+		for field in td.fields 'fields'
+			self.give(field.name, way: "field {field.visibility} {td.name}")
+		end 'fields'
+		self.giveMembers(td.statics, methods: td.methods, owner: td.name)
+	end 'giveRecord'
+
+	function giveEnum(mutates self, ed EnumDecl)
+		for member in ed.cases 'cases'
+			self.give(member.name, way: "case {ed.name}")
+		end 'cases'
+		self.giveMembers(ed.statics, methods: ed.methods, owner: ed.name)
+	end 'giveEnum'
+
+	function giveUnion(mutates self, ud UnionDecl)
+		for member in ud.cases 'cases'
+			self.give(member.name, way: "case {ud.name}")
+		end 'cases'
+		self.giveMembers(ud.statics, methods: ud.methods, owner: ud.name)
+	end 'giveUnion'
+
+	function giveRequirements(mutates self, ifd InterfaceDecl)
+		for method in ifd.methods 'methods'
+			self.give(method.name, way: "requirement {ifd.name}")
+		end 'methods'
+	end 'giveRequirements'
+
+	function giveDecl(mutates self, decl Decl)
+		let name = decl.name()
+		self.give(unqualifiedName(name), way: "{decl.keyword()} {decl.visibility()} {name}")
+		match decl 'decl'
+			typeDecl(td) then self.giveRecord(td)
+			enumDecl(ed) then self.giveEnum(ed)
+			unionDecl(ud) then self.giveUnion(ud)
+			extensionDecl(xd) then self.giveMembers(xd.statics, methods: xd.methods, owner: name)
+			interfaceDecl(ifd) then self.giveRequirements(ifd)
+			funcDecl(_) then return
+			constDecl(_) then return
+			aliasDecl(_) then return
+		end 'decl'
+	end 'giveDecl'
+
+	// addMissing adds to names each name that these give otherwise than other does.
+	function addMissing(mutates names NameSet, other GivenNames)
+		for slot in 0 upto ways.capacity() 'names'
+			if not table.mapSlotOccupied(ways.stateAt(slot)) then continue 'names'
+			let name = ways.keyAt(slot)
+			if other.ways.getOr(name, fallback: "") != ways.valueAt(slot) then names.insert(name.clone(), value: true)
+		end 'names'
+	end 'addMissing'
+end 'GivenNames'
+
+// unqualifiedName is the last part of the name of a declaration, which a nested one has its owner's before.
+function unqualifiedName(name String) returns String
+	return match nestedOwnerLength(name) 'owner'
+		some(length) gives name.sliceBytes(table.successor(length), endPos: name.byteLength()).clone()
+		none gives name.clone()
+	end 'owner'
+end 'unqualifiedName'
+
+// RenamedNames are the names that modules give otherwise than they did in an earlier compile of the same modules, and those of them
+// that modules of the library give, which alone its modules look up.
+export type RenamedNames
+	var names as NameSet
+	var ofLibrary as NameSet
+
+	export static function none() returns RenamedNames
+		return RenamedNames{names: NameSet.new(), ofLibrary: NameSet.new()}
+	end 'none'
+
+	// note adds the names that module, which was before in the earlier compile, gives otherwise.
+	export function note(mutates self, module Module, before Module)
+		if module.tree.text == before.tree.text then return
+		let given = GivenNames.of(before)
+		let now = GivenNames.of(module)
+		given.addMissing(names, other: now)
+		now.addMissing(names, other: given)
+		if not module.tier.isLibrary then return
+		given.addMissing(ofLibrary, other: now)
+		now.addMissing(ofLibrary, other: given)
+	end 'note'
+
+	// writtenBy is whether the text of module uses one of the names that it may look up.
+	export function writtenBy(module Module) returns bool
+		if module.tier.isLibrary then return usesName(module.tree, names: ofLibrary)
+		return usesName(module.tree, names: names)
+	end 'writtenBy'
+end 'RenamedNames'
+
+// usesName is whether the code of t uses one of names: what its tokens write, in neither its comments nor its labels. Any word of a
+// string that interpolates counts as a use, which costs a check that changes nothing.
+function usesName(t Tree, names NameSet) returns bool
+	if names.isEmpty() then return false
+	var at = 0 as Count
+	var declares = false
+	while at < t.text.byteLength() 'tokens'
+		let first = t.text.byteAt(at)
+		let past = tokenEnd(t, at: at)
+		if first == quoteByte and holdsWord(t.text, from: at, until: past, names: names) then return true
+		if isWordByte(first) 'word'
+			let word = t.text.sliceBytes(at, endPos: past)
+			// The name after `function` is the declaration's own, which looks nothing up.
+			if not declares and names.has(word) then return true
+			declares = word == functionKeyword
+		end 'word' else 'between'
+			declares = declares and isSpaceByte(first)
+		end 'between'
+		at = past
+	end 'tokens'
+	return false
+end 'usesName'
+
+// holdsWord is whether the string of text from from until until interpolates, and one of names is a word of it.
+function holdsWord(text String, from Count, until Count, names NameSet) returns bool
+	var interpolates = false
+	for at in from upto until 'bytes'
+		if text.byteAt(at) == openBraceByte then interpolates = true
+	end 'bytes'
+	if not interpolates then return false
+	var at = from
+	while at < until 'words'
+		if text.byteAt(at) == backslashByte 'escape'
+			at = table.successor(table.successor(at))
+			continue 'words'
+		end 'escape'
+		let past = wordEnd(text, at: at)
+		if past > at and names.has(text.sliceBytes(at, endPos: past)) then return true
+		at = table.successor(past)
+	end 'words'
+	return false
+end 'holdsWord'
+
+let functionKeyword = "function"

@@ -40,6 +40,8 @@
 
 	let SampleWindowBytes = 65536
 
+	let NoCycleRate = 0.0 as FullRangeFloat
+
 	#if os(Windows) and arch(x64)
 		typealias UnitShift = int(0 to 48)
 
@@ -333,18 +335,16 @@
 
 	public typealias SampledThreadArray = Array with SampledThread
 
-	#if not os(Windows)
-		type ThreadWatch
-			export let id as SampledThreadId
-			var cycles as SampleCycles
+	type ThreadWatch
+		export let id as SampledThreadId
+		var cycles as SampleCycles
 
-			static function starting(id SampledThreadId, cycles SampleCycles) returns ThreadWatch
-				return Self{id: id, cycles: cycles}
-			end 'starting'
-		end 'ThreadWatch'
+		static function starting(id SampledThreadId, cycles SampleCycles) returns ThreadWatch
+			return Self{id: id, cycles: cycles}
+		end 'starting'
+	end 'ThreadWatch'
 
-		typealias ThreadWatchArray = Array with ThreadWatch
-	#endif
+	typealias ThreadWatchArray = Array with ThreadWatch
 
 	public type SampledModule
 		public let base as debuggee.RegisterWord
@@ -453,23 +453,21 @@
 	/// holds and release the handles and scratch regions it holds; on Linux the resume is a detach, and they also unpin the
 	/// green thread that opened it, so they happen on that green thread.
 	public type SampledProcess
-		#if not os(Linux)
-			export var process as debuggee.__ManagedHandle
-		#endif
+		export var process as debuggee.__ManagedHandle
 		export let pid as debuggee.RegisterWord
 		export var scratch as debuggee.ScratchPages
 		export var window as debuggee.ScratchPages
 		var openThreads as OpenThreadArray
 		var heldTable as debuggee.__ManagedHeldThreads
-		#if os(Windows) and arch(x64)
-			let cyclesPerNano as FullRangeFloat
-		#endif
-		#if not os(Windows)
-			var watches as ThreadWatchArray
-		#endif
-		#if os(Linux)
-			export var trace as debuggee.ProcessTrace
-		#endif
+		let cyclesPerNano as FullRangeFloat
+		var watches as ThreadWatchArray
+		export var trace as debuggee.ProcessTrace
+
+		// opened is the process every `open` builds: a piece the host has no use of is the empty one, no handle on Linux, no cycle
+		// rate off Windows, no trace off Linux.
+		static function opened(consumes process debuggee.__ManagedHandle, pid debuggee.RegisterWord, consumes scratch debuggee.ScratchPages, consumes window debuggee.ScratchPages, consumes heldTable debuggee.__ManagedHeldThreads, cyclesPerNano FullRangeFloat, consumes trace debuggee.ProcessTrace) returns SampledProcess
+			return Self{process: process, pid: pid, scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), heldTable: heldTable, cyclesPerNano: cyclesPerNano, watches: ThreadWatchArray.create(0), trace: trace}
+		end 'opened'
 
 		/// True where a frame-pointer walk may continue through code outside the sampled program (macOS,
 		/// Linux); false on Windows, where such code need not keep the chain.
@@ -505,7 +503,7 @@
 					process.release()
 					throw SamplerError.noSuchProcess
 				end 'ended'
-				var sampled = Self{process: process, pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), openThreads: OpenThreadArray.create(0), heldTable: debuggee.__ManagedHeldThreads.open(try pid as debuggee.RegisterWord otherwise panic("out of range"), pin: debuggee.HeldTableUnpinned), cyclesPerNano: cyclesPerNano}
+				var sampled = SampledProcess.opened(process, pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), heldTable: debuggee.__ManagedHeldThreads.open(try pid as debuggee.RegisterWord otherwise panic("out of range"), pin: debuggee.HeldTableUnpinned), cyclesPerNano: cyclesPerNano, trace: debuggee.ProcessTrace.unopened())
 				if not sampled.scratch.held() or not sampled.window.held() or not sampled.heldTable.opened() 'noPages'
 					sampled.close()
 					throw SamplerError.noScratch
@@ -527,7 +525,7 @@
 					if SampledProcess.noProcessRuns(pid) then throw SamplerError.noSuchProcess
 					throw SamplerError.notAttachable
 				end 'refused'
-				var sampled = Self{process: debuggee.__ManagedHandle.adopting(taken.unwrap() as FullRangeInt), pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), heldTable: debuggee.__ManagedHeldThreads.open(try pid as debuggee.RegisterWord otherwise panic("out of range"), pin: debuggee.HeldTableUnpinned), watches: ThreadWatchArray.create(0)}
+				var sampled = SampledProcess.opened(debuggee.__ManagedHandle.adopting(taken.unwrap() as FullRangeInt), pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: scratch, window: window, heldTable: debuggee.__ManagedHeldThreads.open(try pid as debuggee.RegisterWord otherwise panic("out of range"), pin: debuggee.HeldTableUnpinned), cyclesPerNano: NoCycleRate, trace: debuggee.ProcessTrace.unopened())
 				if not sampled.heldTable.opened() 'noTable'
 					sampled.close()
 					throw SamplerError.noScratch
@@ -543,7 +541,7 @@
 					pin.release()
 					throw SamplerError.threadNotPinned
 				end 'pinEnded4'
-				var sampled = Self{pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), openThreads: OpenThreadArray.create(0), heldTable: debuggee.__ManagedHeldThreads.open(try pid as debuggee.RegisterWord otherwise panic("out of range"), pin: try pin.surrender() as debuggee.RegisterWord otherwise panic("out of range")), watches: ThreadWatchArray.create(0), trace: debuggee.ProcessTrace.create()}
+				var sampled = SampledProcess.opened(debuggee.__ManagedHandle.adopting(0), pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: debuggee.ScratchPages.reserve(SampleProcessScratchBytes), window: debuggee.ScratchPages.reserve(SampleWindowBytes as debuggee.ScratchBytes), heldTable: debuggee.__ManagedHeldThreads.open(try pid as debuggee.RegisterWord otherwise panic("out of range"), pin: try pin.surrender() as debuggee.RegisterWord otherwise panic("out of range")), cyclesPerNano: NoCycleRate, trace: debuggee.ProcessTrace.create())
 				if not sampled.scratch.held() or not sampled.window.held() or not sampled.trace.isReady() or not sampled.heldTable.opened() 'noPages'
 					sampled.close()
 					throw SamplerError.noScratch
@@ -654,13 +652,15 @@
 			#endif
 		end 'cycles'
 
-		#if os(Windows) and arch(x64)
-			/// The CPU nanoseconds the system has billed the process, every thread it ran, ended ones included:
-			/// `QueryProcessCycleTime` over the cycle rate `open` measured.
-			public function billedCycles() returns SampleCycles
-				return self.nanosOfCycles(__Builtins.profileProcessCycles(self.process.handle() as debuggee.RegisterWord) as debuggee.RegisterWord)
-			end 'billedCycles'
-		#endif
+		/// The CPU nanoseconds the system has billed the process, every thread it ran, ended ones included: on Windows
+		/// `QueryProcessCycleTime` over the cycle rate `open` measured. None where the system bills no process through a handle.
+		public function billedCycles() returns core.Option with SampleCycles
+			#if os(Windows) and arch(x64)
+				return core.Option.some(self.nanosOfCycles(__Builtins.profileProcessCycles(self.process.handle() as debuggee.RegisterWord) as debuggee.RegisterWord))
+			#else
+				return core.Option.none
+			#endif
+		end 'billedCycles'
 
 		#if not os(Windows)
 			// readingOf is a reading of a thread's clock the host may leave behind while the thread runs: the clock moves when the
@@ -1221,14 +1221,10 @@
 				thread.release()
 			end 'eachThread'
 			self.openThreads.clear()
-			#if not os(Linux)
-				self.process.release()
-			#endif
+			self.process.release()
 			self.scratch.release()
 			self.window.release()
-			#if os(Linux)
-				self.trace.close()
-			#endif
+			self.trace.close()
 		end 'close'
 	end 'SampledProcess'
 

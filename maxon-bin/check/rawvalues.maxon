@@ -40,6 +40,7 @@ function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	var settled = ast.noType
 	var settledNoun = ""
 	var hasSettled = false
+	var untyped = false
 	for i in 0 upto cases.raws.count() 'each'
 		var noun = ""
 		var t = ast.noType
@@ -47,7 +48,10 @@ function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.Mod
 			noun = rawKindOf(p, ms: ms, raw: cases.raws.get(i)).noun()
 		end 'literal' else 'value'
 			t = checkRawValue(c, p: p, ms: ms, tid: tid, index: i, node: cases.nodeAt(i), raw: cases.raws.get(i), errs: errs)
-			if t == ast.noType then continue 'each'
+			if t == ast.noType 'none'
+				untyped = true
+				continue 'each'
+			end 'none'
 			noun = nameOfType(p, ms: ms, t: t)
 		end 'value'
 		if not hasSettled 'first'
@@ -58,7 +62,9 @@ function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.Mod
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: cases.nodeAt(i)), code: diag.errEnumRawValueTypeMismatch, msg: diag.rawValueTypeMismatch(settledNoun.clone(), got: noun), errs: errs)
 		end 'mismatch'
 	end 'each'
-	if failedSince(errs, mark: mark) 'refused'
+	// A case with no type may have reported nothing in this module: a call of a function that another module refused to
+	// declare gives none, and that module's error is the one reported.
+	if failedSince(errs, mark: mark) or untyped 'refused'
 		ast.refuseRaw(ms, t: tid)
 		return
 	end 'refused'

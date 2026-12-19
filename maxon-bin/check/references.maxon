@@ -61,6 +61,9 @@ end 'TopRef'
 
 export typealias TopRefList = Array with TopRef
 
+// InactiveReferences are, by module, the references that the module's inactive code holds (inactiveReferences).
+export typealias InactiveReferences = Array with frozen with TopRefList
+
 // UnreadLocal is a local `let` or `var` that nothing reads: where its name starts, the statement that binds it, where that
 // begins and where its value does, whether dropping the value there releases nothing (releasesNothing), which makes binding it
 // to `_` the one change keeping the program's meaning, and the lines from linesBegin until linesUntil that the statement
@@ -193,9 +196,15 @@ type ReferenceWalk
 	var extensionNames as table.IntMap with String
 	var scanned as table.IntMap with bool
 
-	static function new(module diag.ModuleID, consumes text String, consumes lines ast.LineTable) returns ReferenceWalk
-		return ReferenceWalk{module: module, starts: ast.U32List.create(0), ordinals: DeclOrdinals.create(0), refs: TopRefList.create(0), seen: table.StringMap.new(), walked: table.StringMap.new(), text: text, lines: lines, kinds: Array.create(0), extensionNames: table.IntMap.new(), scanned: table.IntMap.new()}
-	end 'new'
+	// over is the walk of the module, which knows where each of its declarations starts.
+	static function over(module ast.Module) returns ReferenceWalk
+		var walk = ReferenceWalk{module: module.id, starts: ast.U32List.create(0), ordinals: DeclOrdinals.create(0), refs: TopRefList.create(0), seen: table.StringMap.new(), walked: table.StringMap.new(), text: module.tree.text.clone(), lines: module.tree.lineTable.clone(), kinds: Array.create(0), extensionNames: table.IntMap.new(), scanned: table.IntMap.new()}
+		for (ordinal, decl) in module.decls.enumerated() 'decls'
+			if not nestedIn(decl.kind(), name: decl.name()) then insertStart(walk, at: module.tree.startOf(decl.nodeID()), ordinal: ordinal as Count)
+			walk.kinds.push(decl.kind())
+		end 'decls'
+		return walk
+	end 'over'
 
 	// enclosing is the declaration whose nodes hold node: the last of the module's declarations that starts at or before it.
 	function enclosing(at diag.U32) returns Option with Count
@@ -235,11 +244,10 @@ type ReferenceWalk
 		end 'owner'
 	end 'addNamed'
 
-	// addInactive names, from where it is written, what each name in a branch of `#if` the target leaves out may name, which
-	// no stage resolved, so that every target credits what any target's code names: a bare name names its own module's (path)
-	// declaration, and a qualified one the declaration the qualifier leads to as resolve finds it (ast.qualifiedDeclRef), or,
-	// where the qualifier is no module, its own module's member of that spelling, a type's or an extension's. Such a name
-	// demands nothing, as no signature of the program holds it.
+	// addInactive names, from where it is written, what each name in a branch of `#if` the target leaves out may name
+	// (inactiveReferences): a bare name names its own module's (path) declaration, and a qualified one the declaration the
+	// qualifier leads to as resolve finds it (ast.qualifiedDeclRef), or, where the qualifier is no module, its own module's
+	// member of that spelling, a type's or an extension's. Such a name demands nothing, as no signature of the program holds it.
 	function addInactive(mutates self, p ast.Project, names ast.NameUses, path String)
 		for name in names 'names'
 			let word = text.sliceBytes(name.start as Count, endPos: name.endOffset()).clone()
@@ -324,18 +332,27 @@ type ReferenceWalk
 	end 'addCall'
 end 'ReferenceWalk'
 
+// inactiveReferences are what the names that module m of p writes in the branches of `#if` the target leaves out may name, which no
+// stage resolved, so that every target credits what any target's code names. A task of the resolve makes them, since they look
+// names up among the modules as it does: they are no part of what the module's check found (ModuleReferences), and a later target
+// that keeps the check makes them again.
+export function inactiveReferences(p ast.Project, m Count) returns TopRefList
+	if p.moduleAt(m).tree.inactiveNames.isEmpty() then return TopRefList.create(0)
+	var walk = ReferenceWalk.over(p.moduleAt(m))
+	walk.addInactive(p, names: p.moduleAt(m).tree.inactiveNames, path: p.moduleAt(m).path)
+	return exchange(walk.refs, value: TopRefList.create(0))
+end 'inactiveReferences'
+
 // moduleReferences are the references of the module whose lowered state is ms (ModuleReferences): every name of a top-level
 // declaration that its resolve and its check bound, read from every map of them, each once from the declaration it is
 // written in.
 export function moduleReferences(p ast.Project, ms ast.ModuleState) returns ModuleReferences
 	let m = ast.modIndex(ms.module)
 	let module = p.moduleAt(m)
-	var walk = ReferenceWalk.new(ms.module, text: module.tree.text.clone(), lines: module.tree.lineTable.clone())
+	var walk = ReferenceWalk.over(module)
 	var decls = TopDeclList.create(0)
-	for (ordinal, decl) in module.decls.enumerated() 'decls'
+	for decl in module.decls 'decls'
 		decls.push(topDecl(p, t: module.tree, decl: decl, inLibrary: module.tier.isLibrary))
-		if not nestedIn(decl.kind(), name: decl.name()) then insertStart(walk, at: module.tree.startOf(decl.nodeID()), ordinal: ordinal as Count)
-		walk.kinds.push(decl.kind())
 	end 'decls'
 	for decl in module.decls 'extensions'
 		match consumes extensionOf(decl) 'extension'
@@ -343,7 +360,6 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 			none then continue 'extensions'
 		end 'extension'
 	end 'extensions'
-	walk.addInactive(p, names: module.tree.inactiveNames, path: module.path)
 	let resolution = p.resolutionAt(m)
 	for i in 0 upto resolution.decls.capacity() 'resolved'
 		if table.mapSlotOccupied(resolution.decls.stateAt(i)) then walk.addDecl(p, site: walk.siteAt(keyStart(module.tree, key: resolution.decls.keyAt(i)), demands: true), ref: resolution.decls.valueAt(i))
@@ -839,15 +855,32 @@ function declKey(path String, name String) returns String
 	return "{path}{keySeparator}{name}"
 end 'declKey'
 
-// judgeReferences gives the findings of the audits of unused declarations on the program whose modules' references are facts,
-// of the modules that judged marks: E3092 on an export that nothing outside its module's directory names, and only where there
-// is none, E3219 on an unexported declaration that nothing live names and on a local that nothing reads, whose repair verdicts
-// chooses.
-export function judgeReferences(facts ModuleReferencesList, judged Marks, verdicts UnreadVerdicts, mutates errs diag.ErrorList)
+// judgeReferences gives the findings of the audits of unused declarations on the program whose modules' references are found, with
+// inactive, by module (inactiveReferences), of the modules that judged marks: E3092 on an export that nothing outside its module's
+// directory names, and only where there is none, E3219 on an unexported declaration that nothing live names and on a local that
+// nothing reads, whose repair verdicts chooses.
+export function judgeReferences(found ModuleReferencesList, inactive InactiveReferences, judged Marks, verdicts UnreadVerdicts, mutates errs diag.ErrorList)
+	let facts = withInactive(found, inactive: inactive)
 	let index = ReferenceIndex.of(facts)
 	if reportUnusedExports(facts, judged: judged, index: index, errs: errs) then return
 	reportUnusedDeclarations(facts, judged: judged, index: index, verdicts: verdicts, errs: errs)
 end 'judgeReferences'
+
+// withInactive is facts with the references that inactive holds of each module among the module's own.
+function withInactive(facts ModuleReferencesList, inactive InactiveReferences) returns ModuleReferencesList
+	var joined = ModuleReferencesList.create(0)
+	for (m, module) in facts.enumerated() 'modules'
+		let refs = try inactive.get(m) otherwise panic("check: a module past the references of inactive code")
+		if refs.isEmpty() 'none'
+			joined.push(share(module))
+			continue 'modules'
+		end 'none'
+		var held = thaw(module)
+		held.refs.append(thaw(refs))
+		joined.push(freeze(held))
+	end 'modules'
+	return joined
+end 'withInactive'
 
 // reportUnusedExports reports E3092 and is whether it reported any: an export is credited by a name of it written in a
 // module outside its own's directory.

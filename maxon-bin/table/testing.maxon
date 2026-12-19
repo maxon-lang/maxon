@@ -6,97 +6,124 @@ export function assertEqStr(got String, expected String, label String)
 	if got != expected then panic("{label}: expected '{expected}', got '{got}'")
 end 'assertEqStr'
 
+// onWindows is whether the host is Windows, whose paths, separators and tools a test expects otherwise than the others'.
+export function onWindows() returns bool
+	return host.system() == host.System.windows
+end 'onWindows'
+
 // madeDirectory makes the directory at path and the ones above it that are not there.
 export function madeDirectory(path FilePath)
 	try Directory.createAll(path) otherwise panic("the directory {path.path} cannot be made")
 end 'madeDirectory'
 
-#if os(Windows)
-	let linkToolName = "cmd"
+let windowsLinkTool = "cmd"
 
-	let linkToolArguments = ["/c", "mklink", "/J"]
+let windowsJunctionArguments = ["/c", "mklink", "/J"]
 
-	let fileLinkToolArguments = ["/c", "mklink"]
-#else
-	let linkToolName = "ln"
+let windowsFileLinkArguments = ["/c", "mklink"]
 
-	let linkToolArguments = ["-s"]
+let posixLinkTool = "ln"
 
-	let fileLinkToolArguments = ["-s"]
-#endif
+let posixLinkArguments = ["-s"]
 
 // plantedLink makes link name the directory target: a junction on Windows, which needs no elevation, and a symbolic link elsewhere.
 export function plantedLink(link FilePath, target FilePath)
-	plantedWith(linkToolArguments.clone(), link: link, target: target)
+	plantedWith(junctionArguments(), link: link, target: target)
 end 'plantedLink'
 
 // plantedFileLink makes link name the file target: a symbolic link, which Windows lets a process make only with developer mode
 // or elevation.
 export function plantedFileLink(link FilePath, target FilePath)
-	plantedWith(fileLinkToolArguments.clone(), link: link, target: target)
+	plantedWith(fileLinkArguments(), link: link, target: target)
 end 'plantedFileLink'
+
+function linkTool() returns String
+	return windowsLinkTool if onWindows() else posixLinkTool
+end 'linkTool'
+
+function junctionArguments() returns StringArray
+	if onWindows() then return windowsJunctionArguments.clone()
+	return posixLinkArguments.clone()
+end 'junctionArguments'
+
+function fileLinkArguments() returns StringArray
+	if onWindows() then return windowsFileLinkArguments.clone()
+	return posixLinkArguments.clone()
+end 'fileLinkArguments'
 
 function plantedWith(consumes tool Array with String, link FilePath, target FilePath)
 	var arguments = tool
-	#if os(Windows)
+	if onWindows() 'windows'
 		arguments.push(link.path.clone())
 		arguments.push(target.path.clone())
-	#else
+	end 'windows' else 'elsewhere'
 		arguments.push(target.path.clone())
 		arguments.push(link.path.clone())
-	#endif
-	let made = try runTool(linkToolName, arguments: arguments) otherwise panic("{linkToolName} could not be run to link {link.path} to {target.path}")
-	if not made.succeeded() then panic("{linkToolName} could not link {link.path} to {target.path}: {made.stderr}")
+	end 'elsewhere'
+	let made = try runTool(linkTool(), arguments: arguments) otherwise panic("{linkTool()} could not be run to link {link.path} to {target.path}")
+	if not made.succeeded() then panic("{linkTool()} could not link {link.path} to {target.path}: {made.stderr}")
 end 'plantedWith'
 
 // removedLink removes the link that plantedLink made, and not what it names.
 export function removedLink(link FilePath)
-	#if os(Windows)
+	if onWindows() 'windows'
 		try Directory.delete(link) otherwise panic("the junction {link.path} cannot be removed")
-	#else
+	end 'windows' else 'elsewhere'
 		try File.delete(link) otherwise panic("the link {link.path} cannot be removed")
-	#endif
+	end 'elsewhere'
 end 'removedLink'
 
-#if os(Windows)
-	let aclTool = "icacls"
+let aclTool = "icacls"
 
-	let aclDenyFlag = "/deny"
+let aclDenyFlag = "/deny"
 
-	let aclRemoveDenyFlag = "/remove:d"
+let aclRemoveDenyFlag = "/remove:d"
 
-	let aclEveryoneSid = "*S-1-1-0"
+let aclEveryoneSid = "*S-1-1-0"
 
-	let aclDeniedChildRemoval = "*S-1-1-0:(DC)"
+let aclDeniedChildRemoval = "*S-1-1-0:(DC)"
 
-	let aclDeniedInheritedDelete = "*S-1-1-0:(OI)(IO)(D)"
-#else
-	let userIdTool = "id"
+let aclDeniedInheritedDelete = "*S-1-1-0:(OI)(IO)(D)"
 
-	let userIdFlag = "-u"
+let userIdTool = "id"
 
-	let superuserId = "0"
+let userIdFlag = "-u"
 
-	let permissionTool = "chmod"
+let superuserId = "0"
 
-	let writeRemovedWords = "a-w"
+let permissionTool = "chmod"
 
-	let writeRestoredWords = "u+w"
+let writeRemovedWords = "a-w"
 
-	#if os(macOS)
-		let flagTool = "chflags"
+let writeRestoredWords = "u+w"
 
-		let flagSetWord = "uchg"
+let macosFlagTool = "chflags"
 
-		let flagClearWord = "nouchg"
-	#else
-		let flagTool = "chattr"
+let macosFlagSetWord = "uchg"
 
-		let flagSetWord = "+i"
+let macosFlagClearWord = "nouchg"
 
-		let flagClearWord = "-i"
-	#endif
-#endif
+let linuxFlagTool = "chattr"
+
+let linuxFlagSetWord = "+i"
+
+let linuxFlagClearWord = "-i"
+
+// ImmutableFlag is the tool and the words that set and clear the flag no user may remove a file under, which a superuser does not
+// ignore: user-immutable on macOS, immutable on Linux.
+type ImmutableFlag
+	let tool as String
+	let setWord as String
+	let clearWord as String
+
+	static function ofHost() returns ImmutableFlag
+		return match host.system() 'system'
+			macos gives ImmutableFlag{tool: macosFlagTool, setWord: macosFlagSetWord, clearWord: macosFlagClearWord}
+			linux gives ImmutableFlag{tool: linuxFlagTool, setWord: linuxFlagSetWord, clearWord: linuxFlagClearWord}
+			windows gives panic("table: Windows holds an entry through its access list, which has no flag")
+		end 'system'
+	end 'ofHost'
+end 'ImmutableFlag'
 
 // RemovalHold is a file that the host refuses to remove while it is held. On Windows the hold is two deny entries for everyone on
 // the file's directory: no removal of what it holds, which a delete of the file is also allowed by, and a delete that only the
@@ -119,19 +146,20 @@ end 'RemovalHold'
 
 function setHold(entry FilePath, held bool)
 	let inside = try entry.parent() otherwise panic("{entry.path} has no directory to hold")
-	#if os(Windows)
+	if onWindows() 'windows'
 		if held 'denied'
 			_ = holdTool(aclTool, arguments: [inside.path, aclDenyFlag, aclDeniedChildRemoval, aclDeniedInheritedDelete])
 		end 'denied' else 'allowed'
 			_ = holdTool(aclTool, arguments: [inside.path, aclRemoveDenyFlag, aclEveryoneSid])
 		end 'allowed'
-	#else
+	end 'windows' else 'elsewhere'
 		if runsAsSuperuser() 'flagged'
-			_ = holdTool(flagTool, arguments: [flagSetWord if held else flagClearWord, entry.path.clone()])
+			let flag = ImmutableFlag.ofHost()
+			_ = holdTool(flag.tool, arguments: [flag.setWord if held else flag.clearWord, entry.path.clone()])
 		end 'flagged' else 'directory'
 			_ = holdTool(permissionTool, arguments: [writeRemovedWords if held else writeRestoredWords, inside.path])
 		end 'directory'
-	#endif
+	end 'elsewhere'
 end 'setHold'
 
 function holdTool(tool String, arguments StringArray) returns String
@@ -140,11 +168,9 @@ function holdTool(tool String, arguments StringArray) returns String
 	return ran.stdout.clone()
 end 'holdTool'
 
-#if not os(Windows)
-	function runsAsSuperuser() returns bool
-		return holdTool(userIdTool, arguments: [userIdFlag]).trim() == superuserId
-	end 'runsAsSuperuser'
-#endif
+function runsAsSuperuser() returns bool
+	return holdTool(userIdTool, arguments: [userIdFlag]).trim() == superuserId
+end 'runsAsSuperuser'
 
 // contains is whether text has fragment in it.
 export function contains(text String, fragment String) returns bool

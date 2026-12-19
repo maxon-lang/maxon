@@ -128,11 +128,11 @@ that is no leaf may still be copied where its call makes the copy cheap. The bui
 compiled and explained; `--emit-ir` likewise.
 `--verify-ir` checks the IR of every function with the IR verifier (see "The IR" in COMPILER.md) as lowered and again in SSA form, before code is made, and holds
 the register allocation of every function to its invariants (spilling's to `verifyPressure`, colouring's to `checkColouring`), and stops the compile
-with an internal error naming the rules the first broken function breaks. `--timings` (on `build`, `run`, `execute`, `check` and `lint`; `lint` reports each compile it made of the program, once the last has ended: one for its first target, and one for each other target when the first read what another target may answer otherwise) prints on standard error, once the stages have run, a table with one line for
+with an internal error naming the rules the first broken function breaks. `--timings` (on `build`, `run`, `execute`, `check` and `lint`; `lint` reports each compile it made of the program, once the last has ended: one for its first target, and, for each other target that answers a read of the first one's otherwise, one that checks the modules the target changes, followed by one of the whole program where that one finds an error) prints on standard error, once the stages have run, a table with one line for
 each stage of the task graph: the wall time its tasks took, in milliseconds, and its share of the total, a `ranges` line for the part of the `verify` stage that the range analysis took, how many modules a `lower` task lowered the functions of (`modules lowered: <n>`, 0 for a build that found every module's unit in the build cache, whose `lower` line still holds the time of the tasks that lowered nothing), the lines that are not blank of those modules (`lines compiled: <n>`: the input the compile's time is per line of, every module it compiled whole, which `gate selftime` divides its figures by), how many checked states the build wrote to the build cache (`checked states kept: <n>`: the state of a module it checked and lowered whole, which a later build whose edit leaves that module settled loads instead of checking it again; a report counts on from those the compiles of the same build before it kept, one done again or retried, so a build's last report counts the whole build's, and the gate's step `cache` holds a build after an edit to it), the five modules whose
 tasks took longest, and, for a `build`'s link, the instance copies it dropped and their share of the code; a `build` prints it for the runtime's compile, which every build does first, and for the program's, once for each time a compile done again ran. A
 `build` or `check` runs its tasks on every core, so the stages' times add up to the work the compile did, which is more than
-its wall time. The clock is read twice per task and only when the flag is on. After the `total` row it prints `heap: <n> allocations made, <n> bytes allocated`, the whole process's count read from the heap's statistics when the compile's stages end, which `gate scale` reads; every report's text is made after the program's figure is read, the runtime's too, so no heap line counts the text of a report.
+its wall time. The clock is read twice per task and only when the flag is on. After the `total` row it prints `heap: <n> allocations made, <n> bytes allocated`, the whole process's count read from the heap's statistics when the compile's stages end, which `gate scale` reads; every report's text is made after the program's figure is read, the runtime's too, so no heap line counts the text of a report. The `heap:` line is followed by `allocations by stage` and a row for each stage, `<stage> <n>`: the allocations that every thread made while the stage's tasks ran, so that what the heap line holds beside them (before the first task, after the last) is its total less theirs; `gate scale` reads the rows to say in which stage two compiles of one program allocated differently.
 Beneath the stages, a compile that optimized code splits the lower and inline stages by phase (`opt.OptPhase`): the lowering itself, then
 each pass of the optimizer (SSA construction, jump threading, the folds, the expansion, inlining, the analyses the passes after
 inlining share, rotation, LICM, CSE and copy elision) and the cache's summary, each by its share of the stage. A compile that
@@ -223,7 +223,8 @@ in another order that still puts each after the modules it names: the modules th
 reverse of their usual order. The executable must be byte for byte the one a plain build makes, since nothing a module
 makes depends on when it runs. `--verify-reads` (development only) names the task, in the internal error, that reads a type or
 function entry its view of the project does not hold (each task of a module always runs in a view that holds only the
-products of the stages it waited on, as the executor of services gives it); the output must be the same as without it
+products of the stages it waited on, as the executor of services gives it), or a declaration of another module that the
+module's surface leaves out of its key (see "Build cache" in COMPILER.md); the output must be the same as without it
 (`tools/gate.ps1 check` checks `maxon-bin` with it). `--update-positions` makes `test` rewrite the `at L:C` of an
 `expect-error` whose code was reported at another place, and count the test as passed: each such directive takes the next error
 of its code that no other directive has taken.
@@ -285,7 +286,7 @@ for all of its open documents.
   declared, beside the session, and the project is the one source root that the build describes, not the directory: every distinct
   root a target describes is a project, a document is in the first target's project, in declaration order, whose root holds it, and
   a document under the project file's directory that no target's root holds is a program of its own. A project file that declares no
-  target leaves the project its directory. A project whose root a target describes is checked with that target's settings, its `defines`
+  target leaves the project its directory, unless it does not parse, which refuses it. A project whose root a target describes is checked with that target's settings, its `defines`
   among them, as `check` of the root compiles it (see `check` above), so a define that names no constant is `E3149` there; a change of those
   settings makes the root another project, checked afresh.
 - **The server runs a project file only in a trusted workspace.** `maxon/workspaceTrust` (`{ "trusted": true }`) changes the trust for
@@ -313,7 +314,7 @@ directory. The project file's
 own code is checked first, and no target runs while that check finds an error. A refused run publishes its refusal on the project
 file, at the name of the target that was run, or at the start of the file where the whole file was refused, with no code and severity
 Error, and the diagnostics of the documents it held are cleared; a refusal that has a code of the compiler (a project file that does
-not lex, the runner's compile errors, `E2074` for a project file below another project's, `E1904` for one that cannot be read) is
+not lex, or that declares no target and does not parse, the runner's compile errors, `E2074` for a project file below another project's, `E1904` for one that cannot be read) is
 published with it. A target that describes no build is a refusal. The program a target starts runs with its standard input none,
 its standard output dropped and its standard error retained for the refusal, and it is ended when the session ends.
 
@@ -321,7 +322,9 @@ its standard output dropped and its standard error retained for the refusal, and
 `didClose` and for a document that no project holds. Each has the error code (for example `E3005`) as `code`, `source: "maxon"`
 and severity Error, and is placed at the place `maxon check` names, to the end of the token there; the untrusted-workspace note
 above has severity Information and no code, and a refusal of a project file has none. A diagnostic that lies in a file no document
-holds is published for that file, placed in the text the check read of it; a refusal in a file the check read no text of (a
+holds is published for that file, placed in the text the check read of it, and cleared once no project's check finds one there, which a
+project leaving the session ends (its last document closed, its project file's settings or the workspace's trust changed, its
+workspace folder removed); a refusal in a file the check read no text of (a
 project file below the project) is placed at the file's start with an empty range. A diagnostic of a directory is shown at the start
 of each source below it, published for it when no document holds it. A diagnostic at a place where nothing is on disk (a link
 whose target is gone, a link that leads back into itself) is shown at the start of every document of the project, as no document

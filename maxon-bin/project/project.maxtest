@@ -231,11 +231,11 @@ end 'a directory lies at itself however it is spelled, and a path whose name onl
 test 'paths that differ only in the case of their letters are one place where the host folds the case of its paths'
 	let held = FilePath.joinedSpelling("Case", name: "Held")
 	let below = pathBelow(FilePath.joinedSpelling(held, name: "File.maxon"), dir: "case")
-	#if os(Windows)
+	if table.onWindows() 'windows'
 		if not below.isSome() or not samePlace(held, b: "case/held") then panic("Windows folds the case of paths: Case/Held is case/held")
-	#else
+	end 'windows' else 'elsewhere'
 		if below.isSome() or samePlace(held, b: "case/held") then panic("this host compares paths exactly: Case/Held is not case/held")
-	#endif
+	end 'elsewhere'
 end 'paths that differ only in the case of their letters are one place where the host folds the case of its paths'
 
 // requireModulesFound panics unless the project at root, held in memory as the files at app and util, has the modules app and util.
@@ -289,12 +289,12 @@ end 'a home directory reached through a link is the home: the compiler loaded th
 test 'a name joined to a root stays under the root'
 	table.assertEqStr(FilePath.joinedSpelling("/", name: "stdlib"), expected: "/stdlib", label: "joinedSpelling(\"/\")")
 	table.assertEqStr(FilePath.joinedSpelling("/tmp/", name: "stdlib"), expected: "/tmp{FilePath.separator()}stdlib", label: "joinedSpelling(\"/tmp/\")")
-	#if os(Windows)
+	if table.onWindows() 'windows'
 		table.assertEqStr(FilePath.joinedSpelling("C:\\", name: "stdlib"), expected: "C:\\stdlib", label: "joinedSpelling(\"C:\\\\\")")
-	#else
+	end 'windows' else 'elsewhere'
 		// Off Windows `C:\` is a name and no root, so the name is joined below it.
 		table.assertEqStr(FilePath.joinedSpelling("C:\\", name: "stdlib"), expected: "C:\\/stdlib", label: "joinedSpelling(\"C:\\\\\")")
-	#endif
+	end 'elsewhere'
 end 'a name joined to a root stays under the root'
 
 test 'a source a generator writes is known by its header alone'
@@ -577,13 +577,13 @@ test 'a path is cut, joined and made absolute by the separators and roots of the
 	table.assertEqStr(withoutExtension(FilePath.fromSlash("dir.v2/app.maxon")), expected: FilePath.fromSlash("dir.v2/app"), label: "withoutExtension(\"dir.v2/app.maxon\")")
 	table.assertEqStr(withoutExtension(FilePath.fromSlash("dir.v2/app")), expected: FilePath.fromSlash("dir.v2/app"), label: "withoutExtension(\"dir.v2/app\")")
 	table.assertEqStr(withoutExtension(".hidden"), expected: ".hidden", label: "withoutExtension(\".hidden\")")
-	#if os(Windows)
+	if table.onWindows() 'windows'
 		table.assertEqStr(parentDir("C:\\x"), expected: "C:\\", label: "parentDir(\"C:\\\\x\")")
 		table.assertEqStr(parentDir("C:\\"), expected: "C:\\", label: "parentDir(\"C:\\\\\")")
 		table.assertEqStr(parentDir("a\\b"), expected: "a", label: "parentDir(\"a\\\\b\")")
 		if not isAbsolutePath("c:x") or not isAbsolutePath("C:\\x") then panic("a drive is a root on Windows")
 		table.assertEqStr(absolutePath("C:/a\\..\\.."), expected: "C:\\", label: "absolutePath(\"C:/a\\\\..\\\\..\")")
-	#else
+	end 'windows' else 'elsewhere'
 		// Off Windows a backslash is a byte of a name and a drive's colon is too.
 		table.assertEqStr(parentDir("a\\b"), expected: ".", label: "parentDir(\"a\\\\b\")")
 		table.assertEqStr(parentDir("/r\\oot/x"), expected: "/r\\oot", label: "parentDir(\"/r\\\\oot/x\")")
@@ -591,7 +591,7 @@ test 'a path is cut, joined and made absolute by the separators and roots of the
 		table.assertEqStr(absolutePath("/r\\oot/./x\\..\\y"), expected: "/r\\oot/x\\..\\y", label: "absolutePath(\"/r\\\\oot/./x\\\\..\\\\y\")")
 		table.assertEqStr(withoutExtension("d.v\\app"), expected: "d", label: "withoutExtension(\"d.v\\\\app\")")
 		if pathBelow("shape\\held/x.maxon", dir: "shape").isSome() then panic("shape\\held lies below shape")
-	#endif
+	end 'elsewhere'
 end 'a path is cut, joined and made absolute by the separators and roots of the host'
 
 // backslashScratch is a scratch directory holding the directory called rootName, which holds a source file called fileName.
@@ -605,34 +605,32 @@ function backslashScratch(scratch String, rootName String, fileName String) retu
 end 'backslashScratch'
 
 test 'a root directory and a source whose names hold a backslash load where a backslash is a byte of a name'
-	#if not os(Windows)
-		let base = backslashScratch("backslash-root", rootName: "r\\oot", fileName: "x\\y.maxon")
-		let root = base.join("r\\oot")
-		var errs = diag.ErrorList.create(0)
-		let loaded = loadProject(root.path, home: ast.Home.none(), target: ast.Target.host(), errs: errs)
-		_ = Directory.removeTree(base)
-		if errs.count() > 0 then panic("{root.path} reported {errs.get(0).format()}")
-		if not loaded.isSome() then panic("{root.path} did not load")
-		let p = loaded.unwrap()
-		let source = root.join("x\\y.maxon").path.clone()
-		let below = pathBelow(source, dir: root.path)
-		if not below.isSome() or below.unwrap() != "x\\y.maxon" then panic("{source} does not lie below {root.path} as x\\y.maxon")
-		if samePlace(root.join("x\\y.maxon").path, b: root.join("x").join("y.maxon").path) then panic("x\\y.maxon is taken for x/y.maxon")
-		for m in 0 upto p.moduleCount() 'modules'
-			if p.moduleAt(m).filePaths.contains(source) then return
-		end 'modules'
-		panic("no module of {root.path} holds {source}")
-	#endif
+	if table.onWindows() then return
+	let base = backslashScratch("backslash-root", rootName: "r\\oot", fileName: "x\\y.maxon")
+	let root = base.join("r\\oot")
+	var errs = diag.ErrorList.create(0)
+	let loaded = loadProject(root.path, home: ast.Home.none(), target: ast.Target.host(), errs: errs)
+	_ = Directory.removeTree(base)
+	if errs.count() > 0 then panic("{root.path} reported {errs.get(0).format()}")
+	if not loaded.isSome() then panic("{root.path} did not load")
+	let p = loaded.unwrap()
+	let source = root.join("x\\y.maxon").path.clone()
+	let below = pathBelow(source, dir: root.path)
+	if not below.isSome() or below.unwrap() != "x\\y.maxon" then panic("{source} does not lie below {root.path} as x\\y.maxon")
+	if samePlace(root.join("x\\y.maxon").path, b: root.join("x").join("y.maxon").path) then panic("x\\y.maxon is taken for x/y.maxon")
+	for m in 0 upto p.moduleCount() 'modules'
+		if p.moduleAt(m).filePaths.contains(source) then return
+	end 'modules'
+	panic("no module of {root.path} holds {source}")
 end 'a root directory and a source whose names hold a backslash load where a backslash is a byte of a name'
 
 test 'a module directory whose name holds a backslash is refused as no qualifier'
-	#if not os(Windows)
-		let base = backslashScratch("backslash-module", rootName: "a\\b", fileName: "B.maxon")
-		var errs = diag.ErrorList.create(0)
-		_ = discoveredOnDisk(base, errs: errs)
-		_ = Directory.removeTree(base)
-		requireOneError(errs, code: "E3182", at: "a\\b")
-	#endif
+	if table.onWindows() then return
+	let base = backslashScratch("backslash-module", rootName: "a\\b", fileName: "B.maxon")
+	var errs = diag.ErrorList.create(0)
+	_ = discoveredOnDisk(base, errs: errs)
+	_ = Directory.removeTree(base)
+	requireOneError(errs, code: "E3182", at: "a\\b")
 end 'a module directory whose name holds a backslash is refused as no qualifier'
 
 let denyEveryone = "*S-1-1-0:(RD)"

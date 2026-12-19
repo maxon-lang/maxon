@@ -361,8 +361,7 @@ end 'literalValues'
 // its count of zero elements, the count its type states or the one the check found for its own Self (countAt). An instance
 // whose element has no zero value is refused (E3106), in maxon's words for a create of slots of a type parameter.
 function fixedArrayLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, box ArrayBox) returns Reg
-	var unrecorded = ast.TargetReads.none()
-	if not ast.hasZero(ms.types, reads: p.types, t: arrayElem(p, ms: ms, box: box), targetReads: unrecorded) 'noZero'
+	if not ast.hasZero(ms.types, reads: p.types, t: arrayElem(p, ms: ms, box: box), targetReads: l.instances.reads) 'noZero'
 		let name = ast.typeName(ms.types, reads: p.types, t: box.ty)
 		refuse(l, site: siteOf(l, p: p, node: e), code: diag.errZeroOutsideElement, message: "'FixedArray.create' cannot publish slots of a type parameter: '{name}' is instantiated with a type that has no zero value (a managed type, an enum or union whose raw values include no 0, or a ranged alias that excludes 0), and every slot is zero. Instantiate it only with types that admit zero, or hold the elements in an 'Array' and append with 'push(value)'")
 		return arrayNew(l, p: p, ms: ms, box: box)
@@ -663,7 +662,7 @@ function visitNameExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 			let instance = p.typingAt(l.mi).staticInstances.valueAt(instanceSlot)
 			return lowerInstanceConstant(l, p: p, ms: ms, name: name, instance: instance)
 		end 'foundInstance'
-		match consumes constantDatum(p, ms: ms, name: name) 'datum'
+		match consumes constantDatum(p, ms: ms, name: name, targetReads: l.instances.reads) 'datum'
 			some(d) then return datumReg(l, d: d)
 			none then break
 		end 'datum'
@@ -1735,7 +1734,10 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let kind = ast.typeEntry(ms.types, reads: p.types, t: origin).rawKind
 	if kind == ast.RawKind.value 'value'
-		if rawInData(p, ms: ms, origin: origin) then return datumSelect(l, index: index, ds: rawDatums(p, ms: ms, origin: origin))
+		if rawInData(p, ms: ms, origin: origin) 'datums'
+			let datums = rawDatums(p, ms: ms, origin: origin, targetReads: l.instances.reads)
+			return datumSelect(l, index: index, ds: datums)
+		end 'datums'
 		return builtRawValue(l, p: p, ms: ms, origin: origin, index: index)
 	end 'value'
 	if kind == ast.RawKind.string 'string'
@@ -2197,43 +2199,87 @@ function rangeCheck(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg,
 end 'rangeCheck'
 
 // fit checks that a value of the type source is in the range of target, which goes to fail when it is not. It checks only
-// the bounds that fails says the value may be past, below or above: the range analysis proved the others.
+// the bounds that fails says the value may be past, below or above: the range analysis proved the others. A known target that
+// gives the type other bounds and so needs other guards answers otherwise (ast.TargetRead.range).
 function fit(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, target ast.TypeID, source ast.TypeID, fails Byte, fail BlockID)
 	if ast.typeKind(ms.types, reads: p.types, t: source) == ast.TypeKind.constInt then return
 	requireInt(p, ms: ms, t: source)
-	let tMin = ast.typeEntry(ms.types, reads: p.types, t: target).minVal.clone()
-	let tMax = ast.typeEntry(ms.types, reads: p.types, t: target).maxVal.clone()
-	let sMin = ast.typeEntry(ms.types, reads: p.types, t: source).minVal.clone()
-	let sMax = ast.typeEntry(ms.types, reads: p.types, t: source).maxVal.clone()
-	let targetUnsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: target)
-	let sourceUnsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: source)
-	if tMin.le(sMin) and tMax.ge(sMax) and targetUnsigned == sourceUnsigned then return
-	let below = hasFail(fails, flag: ast.failBelow)
-	let above = hasFail(fails, flag: ast.failAbove)
-	if targetUnsigned 'toUnsigned'
-		if below and not sourceUnsigned and sMin.isNeg() 'negative'
-			emit(l, i: newGuard(v, kind: GuardKind.guardNonNegative, bound: 0 as Word, fail: fail))
-		end 'negative'
-		let floor = ast.maxI128(sMin, b: ast.I128.zero())
-		guardRange(l, v: v, below: below, above: above, tMin: tMin, tMax: tMax, floor: floor, ceiling: sMax, unsigned: true, fail: fail)
-		return
-	end 'toUnsigned'
-	var srcMax = sMax.clone()
-	if sourceUnsigned and sMax.gt(ast.I128.i64Max()) 'wide'
-		// A value past i64.max reads as negative in a signed word.
-		if above then emit(l, i: newGuard(v, kind: GuardKind.guardNonNegative, bound: 0 as Word, fail: fail))
-		srcMax = ast.I128.i64Max()
-	end 'wide'
-	guardRange(l, v: v, below: below, above: above, tMin: tMin, tMax: tMax, floor: sMin, ceiling: srcMax, unsigned: false, fail: fail)
+	let to = ast.typeEntry(ms.types, reads: p.types, t: target)
+	let from = ast.typeEntry(ms.types, reads: p.types, t: source)
+	let toBounds = ast.IntBounds.make(to.minVal.clone(), hi: to.maxVal.clone())
+	let fromBounds = ast.IntBounds.make(from.minVal.clone(), hi: from.maxVal.clone())
+	noteFitJudged(l, e: to, fixed: fromBounds, isTarget: true, fails: fails)
+	noteFitJudged(l, e: from, fixed: toBounds, isTarget: false, fails: fails)
+	let guards = fitGuards(toBounds, from: fromBounds, fails: fails)
+	if guards.negative then emit(l, i: newGuard(v, kind: GuardKind.guardNonNegative, bound: 0 as Word, fail: fail))
+	if guards.atLeast 'atLeast'
+		emit(l, i: newGuard(v, kind: GuardKind.guardUnsignedAtLeast if guards.unsigned else GuardKind.guardSignedAtLeast, bound: wordOf(guards.least), fail: fail))
+	end 'atLeast'
+	if guards.atMost 'atMost'
+		emit(l, i: newGuard(v, kind: GuardKind.guardUnsignedAtMost if guards.unsigned else GuardKind.guardSignedAtMost, bound: wordOf(guards.most), fail: fail))
+	end 'atMost'
 end 'fit'
 
-// guardRange goes to fail where v, a word read as unsigned or signed, is below tMin, when it may be (below) and the least
-// value it holds, floor, is below tMin; and where it is above tMax by the same rule with ceiling, the most it holds.
-function guardRange(mutates l Lowerer, v Reg, below bool, above bool, tMin ast.I128, tMax ast.I128, floor ast.I128, ceiling ast.I128, unsigned bool, fail BlockID)
-	if below and tMin.gt(floor) 'atLeast'
-		emit(l, i: newGuard(v, kind: GuardKind.guardUnsignedAtLeast if unsigned else GuardKind.guardSignedAtLeast, bound: wordOf(tMin), fail: fail))
-	end 'atLeast'
-	if above and tMax.lt(ceiling) 'atMost'
-		emit(l, i: newGuard(v, kind: GuardKind.guardUnsignedAtMost if unsigned else GuardKind.guardSignedAtMost, bound: wordOf(tMax), fail: fail))
-	end 'atMost'
-end 'guardRange'
+// noteFitJudged notes the known targets that bound e, one end of a conversion, otherwise and so need other guards: e is the
+// conversion's target where isTarget says so and its source otherwise, and fixed the bounds of the other end.
+function noteFitJudged(mutates l Lowerer, e ast.TypeEntry, fixed ast.IntBounds, isTarget bool, fails Byte)
+	if not e.boundsVary() then return
+	ast.noteRangeJudged(e, targetReads: l.instances.reads, alike: function(here ast.IntBounds, other ast.IntBounds) gives fitGuardsWith(here, fixed: fixed, isTarget: isTarget, fails: fails).same(fitGuardsWith(other, fixed: fixed, isTarget: isTarget, fails: fails)))
+end 'noteFitJudged'
+
+// fitGuardsWith is fitGuards where varied is the bounds of the conversion's target, or of its source where isTarget is false.
+function fitGuardsWith(varied ast.IntBounds, fixed ast.IntBounds, isTarget bool, fails Byte) returns FitGuards
+	if isTarget then return fitGuards(varied, from: fixed, fails: fails)
+	return fitGuards(fixed, from: varied, fails: fails)
+end 'fitGuardsWith'
+
+// FitGuards are the guards that a conversion of a value of one integer type into the bounds of another needs, in the order they
+// are emitted: that it is not negative, that it is at least the least value of the bounds and at most the greatest, as a word
+// read as unsigned or as signed. least and most are the bounds that a guard checks, zero for one that is not.
+type FitGuards
+	var negative as bool
+	var atLeast as bool
+	var atMost as bool
+	var unsigned as bool
+	var least as ast.I128
+	var most as ast.I128
+
+	static function none() returns FitGuards
+		return FitGuards{negative: false, atLeast: false, atMost: false, unsigned: false, least: ast.I128.zero(), most: ast.I128.zero()}
+	end 'none'
+
+	// same is whether the guards stand alike: the bound a guard checks is the target's own and no diagnostic depends on it.
+	function same(other FitGuards) returns bool
+		return negative == other.negative and atLeast == other.atLeast and atMost == other.atMost and unsigned == other.unsigned
+	end 'same'
+end 'FitGuards'
+
+// fitGuards are the guards for the values of from to go into bounds. fails says on which side the value may be past, which the
+// range analysis left unproved: a guard of a bound stands only where its side is unproved and the bound lies inside the source's
+// values (the least, floor, or the greatest, ceiling, that the word holds).
+function fitGuards(bounds ast.IntBounds, from ast.IntBounds, fails Byte) returns FitGuards
+	var guards = FitGuards.none()
+	let targetUnsigned = ast.isUnsignedRange(bounds.lo, hi: bounds.hi)
+	let sourceUnsigned = ast.isUnsignedRange(from.lo, hi: from.hi)
+	if bounds.lo.le(from.lo) and bounds.hi.ge(from.hi) and targetUnsigned == sourceUnsigned then return guards
+	let below = hasFail(fails, flag: ast.failBelow)
+	let above = hasFail(fails, flag: ast.failAbove)
+	var ceiling = from.hi.clone()
+	var floor = from.lo.clone()
+	if targetUnsigned 'toUnsigned'
+		guards.negative = below and not sourceUnsigned and from.lo.isNeg()
+		floor = ast.maxI128(from.lo, b: ast.I128.zero())
+	end 'toUnsigned' else 'toSigned'
+		if sourceUnsigned and from.hi.gt(ast.I128.i64Max()) 'wide'
+			// A value past i64.max reads as negative in a signed word.
+			guards.negative = above
+			ceiling = ast.I128.i64Max()
+		end 'wide'
+	end 'toSigned'
+	guards.atLeast = below and bounds.lo.gt(floor)
+	guards.atMost = above and bounds.hi.lt(ceiling)
+	if guards.atLeast then guards.least = bounds.lo.clone()
+	if guards.atMost then guards.most = bounds.hi.clone()
+	guards.unsigned = targetUnsigned and (guards.atLeast or guards.atMost)
+	return guards
+end 'fitGuards'

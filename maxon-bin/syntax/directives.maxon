@@ -33,19 +33,60 @@ let hashEndifText = "#endif"
 
 // Resolved is the tokens of a module once its directives are resolved, the text of each directive line in the order of
 // the source, which a formatting parser writes back, the names written in the branches the target leaves out (inactive), and
-// the code lines the lexer read, of every branch (codeLines), and where each directive whose condition read the target stands
-// (targetConditionals).
+// the code lines the lexer read, of every branch (codeLines), and the known targets that choose the branch of some directive
+// otherwise than the target compiled for does (conditionalOtherwise).
 export type Resolved
 	export var toks as Tokens
 	export var lines as ast.StringList
 	export var inactive as ast.NameUses
+	// leftOut is the text of the directives and of the branches that the target leaves out, in the order of the text.
+	export var leftOut as ast.Extents
 	export var codeLines as ast.LineSpans
-	export var targetConditionals as ast.U32List
+	export var conditionalOtherwise as ast.TargetSet
 
 	export static function make(consumes toks Tokens, consumes lines ast.StringList) returns Resolved
-		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0), codeLines: ast.LineSpans.create(0), targetConditionals: ast.U32List.create(0)}
+		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), codeLines: ast.LineSpans.create(0), conditionalOtherwise: ast.TargetSet.none()}
 	end 'make'
 end 'Resolved'
+
+// TargetTest is a predicate of a target, which a condition of a directive judges on the target compiled for and on each known one.
+typealias TargetTest = function(ast.Target) returns bool
+
+// Answer is the value of a condition on the target compiled for (here) and on each known target (known). The condition is read
+// once, so that a directive that every target answers alike is told from one that some answer otherwise.
+type Answer
+	var here as bool
+	var known as ast.TargetSet
+
+	static function make(here bool, consumes known ast.TargetSet) returns Answer
+		return Answer{here: here, known: known}
+	end 'make'
+
+	// alike is the answer of a condition that no target changes: a flag of the build.
+	static function alike(holds bool) returns Answer
+		return Answer{here: holds, known: ast.TargetSet.every() if holds else ast.TargetSet.none()}
+	end 'alike'
+
+	function both(other Answer) returns Answer
+		return Answer{here: here and other.here, known: known.common(other.known)}
+	end 'both'
+
+	function either(other Answer) returns Answer
+		var joined = known.clone()
+		joined.merge(other.known)
+		return Answer{here: here or other.here, known: joined}
+	end 'either'
+
+	function negated() returns Answer
+		return Answer{here: not here, known: known.inverse()}
+	end 'negated'
+
+	// differing is the known targets whose answer is not here's.
+	function differing() returns ast.TargetSet
+		if here then return known.inverse()
+		return known.clone()
+	end 'differing'
+end 'Answer'
 
 // DirectiveFrame is a `#if` that is open: whether the branch being read is part of the program, which includes every `#if`
 // around it, and whether a branch of it has been taken.
@@ -95,7 +136,8 @@ type DirectiveWalker
 	var out as Tokens
 	var lines as ast.StringList
 	var inactive as ast.NameUses
-	var targetConditionals as ast.U32List
+	var leftOut as ast.Extents
+	var conditionalOtherwise as ast.TargetSet
 	var frames as DirectiveFrames
 	var pos as Count
 	var file as Count
@@ -104,16 +146,8 @@ type DirectiveWalker
 	var errors as diag.ErrorList
 
 	static function make(src Source, consumes raw Tokens, conditions BuildConditions, formatting bool) returns DirectiveWalker
-		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), targetConditionals: ast.U32List.create(0), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0)}
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0)}
 	end 'make'
-
-	// targetReadAt is the target the build compiles for, read by the predicate at the token at: the directive's branches may be
-	// chosen otherwise on another target (ast.TargetRead.conditional), which the check of a program reads of the module's tree.
-	function targetReadAt(mutates self, at Count) returns borrowed ast.Target
-		let offset = (try raw.get(at) otherwise panic("raw: index out of range")).start
-		if targetConditionals.isEmpty() or targetConditionals.get(targetConditionals.count() - 1) != offset then targetConditionals.push(offset)
-		return conditions.target
-	end 'targetReadAt'
 
 	function kindAt(at Count) returns TokenKind
 		return (try raw.get(at) otherwise panic("raw: index out of range")).kind
@@ -162,6 +196,7 @@ type DirectiveWalker
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("the end of the line", got: self.describeAt(newline)), at: newline)
 		end 'text'
 		if formatting then lines.push(self.lineText(first, until: newline))
+		self.leaveOut(first, until: newline)
 		pos = table.successor(newline)
 		if not opens then return
 		if self.kindAt(pos) == TokenKind.indent 'branch'
@@ -173,6 +208,11 @@ type DirectiveWalker
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("an indented line, one tab deeper than the directive", got: self.describeAt(here)), at: here)
 		end 'flat'
 	end 'endLine'
+
+	// leaveOut records that the program holds none of the text from the token at first until the one at until starts.
+	function leaveOut(mutates self, first Count, until Count)
+		leftOut.push(ast.Extent.make((try raw.get(first) otherwise panic("raw: index out of range")).start, until: (try raw.get(until) otherwise panic("raw: index out of range")).start))
+	end 'leaveOut'
 
 	// endsBranch is whether the token at at ends a branch that holds no code, which an opening directive line is followed by.
 	function endsBranch(at Count) returns bool
@@ -226,6 +266,7 @@ type DirectiveWalker
 				end 'live' else 'inactive'
 					let token = raw.get(here).clone()
 					try self.addInactive(token)
+					if table.successor(here) < raw.count() then self.leaveOut(here, until: table.successor(here))
 				end 'inactive'
 				if kind == TokenKind.fileEnd 'file'
 					if frames.count() > 0 'unterminated'
@@ -272,7 +313,9 @@ type DirectiveWalker
 		pos = table.successor(pos)
 		var holds = false
 		if parentLive and not formatting 'evaluate'
-			holds = try self.condition()
+			let answer = try self.condition()
+			holds = answer.here
+			conditionalOtherwise.merge(answer.differing())
 			if self.kindAt(pos) != TokenKind.newline 'trailing'
 				let here = pos
 				throw self.refuse(diag.errDirectiveMalformedCondition, message: diag.directiveTrailingText(), at: here)
@@ -309,31 +352,31 @@ type DirectiveWalker
 
 	// condition is the value of a condition, which reads from the token at pos on: or binds looser than and, and and looser
 	// than not. Both sides of and and or are read, so the end of the condition is the same whatever it holds.
-	function condition(mutates self) returns bool throws SyntaxError
+	function condition(mutates self) returns Answer throws SyntaxError
 		var result = try self.conjunction()
 		while self.kindAt(pos) == TokenKind.kw_or 'or'
 			pos = table.successor(pos)
 			let right = try self.conjunction()
-			result = result or right
+			result = result.either(right)
 		end 'or'
 		return result
 	end 'condition'
 
-	function conjunction(mutates self) returns bool throws SyntaxError
+	function conjunction(mutates self) returns Answer throws SyntaxError
 		var result = try self.negation()
 		while self.kindAt(pos) == TokenKind.kw_and 'and'
 			pos = table.successor(pos)
 			let right = try self.negation()
-			result = result and right
+			result = result.both(right)
 		end 'and'
 		return result
 	end 'conjunction'
 
-	function negation(mutates self) returns bool throws SyntaxError
+	function negation(mutates self) returns Answer throws SyntaxError
 		if self.kindAt(pos) == TokenKind.kw_not 'not'
 			pos = table.successor(pos)
 			let inner = try self.negation()
-			return not inner
+			return inner.negated()
 		end 'not'
 		return try self.predicate()
 	end 'negation'
@@ -343,7 +386,16 @@ type DirectiveWalker
 		return self.refuse(diag.errDirectiveMalformedCondition, message: diag.directiveMalformedCondition(), at: here)
 	end 'malformed'
 
-	function predicate(mutates self) returns bool throws SyntaxError
+	// answerOn is the answer of a predicate of the target, which test judges: on the target compiled for, and on each known one.
+	function answerOn(test TargetTest) returns Answer
+		var known = ast.TargetSet.none()
+		for other in ast.knownTargets() 'targets'
+			if test(other) then known.add(other)
+		end 'targets'
+		return Answer.make(test(conditions.target), known: known)
+	end 'answerOn'
+
+	function predicate(mutates self) returns Answer throws SyntaxError
 		if self.kindAt(pos) == TokenKind.lParen 'group'
 			pos = table.successor(pos)
 			let inner = try self.condition()
@@ -366,16 +418,16 @@ type DirectiveWalker
 		pos = table.successor(pos)
 		let name = self.textOf(nameAt)
 		if name == predicateOs 'os'
-			return equalsIgnoringCase(argument, b: self.targetReadAt(nameAt).os())
+			return self.answerOn(function(target ast.Target) gives equalsIgnoringCase(argument, b: target.os()))
 		end 'os' else if name == predicateArch 'arch'
-			return equalsIgnoringCase(argument, b: self.targetReadAt(nameAt).archText())
+			return self.answerOn(function(target ast.Target) gives equalsIgnoringCase(argument, b: target.archText()))
 		end 'arch' else if name == predicateDebugstream 'debugstream'
 			// A flag this compiler has: debugstream(true) holds in a build given --debugstream, and debugstream(false) in any other.
-			return equalsIgnoringCase(argument, b: flagOn if conditions.debugStream else flagOff)
+			return Answer.alike(equalsIgnoringCase(argument, b: flagOn if conditions.debugStream else flagOff))
 		end 'debugstream' else if name == predicateBootstrap 'bootstrap'
-			return equalsIgnoringCase(argument, b: flagOn if conditions.bootstrap else flagOff)
+			return Answer.alike(equalsIgnoringCase(argument, b: flagOn if conditions.bootstrap else flagOff))
 		end 'bootstrap' else if name == predicateTesting or name == predicateRcSanitize or name == predicateLeakReport 'flag'
-			return equalsIgnoringCase(argument, b: flagOff)
+			return Answer.alike(equalsIgnoringCase(argument, b: flagOff))
 		end 'flag'
 		throw self.refuse(diag.errDirectiveUnknownPredicate, message: diag.directiveUnknownPredicate(name), at: nameAt)
 	end 'predicate'
@@ -426,6 +478,7 @@ function resolveBuildDirectives(src Source, consumes toks Tokens, conditions Bui
 	if failed then throw SyntaxError.refused
 	var resolved = Resolved.make(exchange(w.out, value: Tokens.create(0)), lines: exchange(w.lines, value: ast.StringList.create(0)))
 	resolved.inactive = exchange(w.inactive, value: ast.NameUses.create(0))
-	resolved.targetConditionals = exchange(w.targetConditionals, value: ast.U32List.create(0))
+	resolved.leftOut = exchange(w.leftOut, value: ast.Extents.create(0))
+	resolved.conditionalOtherwise = w.conditionalOtherwise.clone()
 	return resolved
 end 'resolveBuildDirectives'

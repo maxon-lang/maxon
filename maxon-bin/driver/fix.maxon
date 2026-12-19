@@ -429,11 +429,10 @@ end 'prepareFixLibraries'
 
 // knownTargetIndex is the place of a target among the compiler's.
 function knownTargetIndex(target ast.Target) returns Count
-	let known = ast.knownTargets()
-	for i in 0 upto known.count() 'targets'
-		if known.get(i).name() == target.name() then return i
-	end 'targets'
-	panic("fix: {target.name()} is no target of the compiler")
+	return match ast.knownTargetIndex(target) 'known'
+		some(at) gives at
+		none gives panic("fix: {target.name()} is no target of the compiler")
+	end 'known'
 end 'knownTargetIndex'
 
 // FixTargets is which of a program's targets checkFixing checks it for.
@@ -457,37 +456,62 @@ enum CheckLanes
 end 'CheckLanes'
 
 // FixCheck is what the checks of a program found: its diagnostics, located in its files, each once and in order; what the
-// modules its checks reached read whose answer another target may give otherwise (targetReadsOf); and how many of its
-// targets it was checked for.
+// modules its checks reached read whose answer another target may give otherwise (targetReadsOf); and the check for each target it
+// was checked for, in their order.
 type FixCheck
 	var errs as diag.ErrorList
 	var reads as ast.TargetReads
-	var checks as Count
+	var targets as TargetChecks
 
-	static function of(consumes errs diag.ErrorList, consumes reads ast.TargetReads, checks Count) returns FixCheck
-		return FixCheck{errs: errs, reads: reads, checks: checks}
+	static function of(consumes errs diag.ErrorList, consumes reads ast.TargetReads, consumes targets TargetChecks) returns FixCheck
+		return FixCheck{errs: errs, reads: reads, targets: targets}
 	end 'of'
 end 'FixCheck'
 
+typealias TargetChecks = Array with TargetCheck
+
 // checkFixing is the check of the program for each of its targets that checked tells it to check: the verdict of the program on
-// every target it may run on. The timings of each check are reported once the last has read its heap figures (TimingReport).
+// every target it may run on. On every core, the first compiles every module and each later one keeps of it what its target leaves
+// as it was (laterCheck). The timings of each check are reported once the last has read its heap figures (TimingReport).
 function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, checked FixTargets) returns FixCheck
 	var all = diag.ErrorList.create(0)
 	var reads = ast.TargetReads.none()
 	var timed = TimingReports.create(0)
-	var checks = 0 as Count
-	for t in 0 upto prog.targets.count() 'targets'
-		if t > 0 and checked == FixTargets.whereVerdictsDiffer and not reads.any() then break 'targets'
-		let errs = checkFixingFor(prog, libraries: libraries, lanes: lanes, target: prog.targets.get(t), reads: reads, timed: timed)
-		checks = table.successor(checks)
-		for e in errs 'errors'
+	var found = TargetChecks.create(0)
+	var first = KeptByLater.none
+	for target in prog.targets 'targets'
+		if checked == FixTargets.whereVerdictsDiffer and answersAlike(found, target: target) then continue 'targets'
+		let options = fixOptions(prog, target: target)
+		var ended = match first 'first'
+			some(state) gives laterCheck(prog, libraries: libraries, options: options, first: state, timed: timed)
+			none gives LaterEnd.none
+		end 'first'
+		if not ended.isSome() 'whole'
+			let compares = checked == FixTargets.whereVerdictsDiffer and lanes == CheckLanes.everyCore and found.isEmpty() and prog.targets.count() > 1
+			var verdict = checkFixingFor(prog, libraries: libraries, lanes: lanes, options: options, compares: compares, timed: timed)
+			ended = Option.some(TargetCheck.ofWhole(target, verdict: verdict))
+			if compares then first = keptByLater(verdict)
+		end 'whole'
+		let own = ended.unwrap()
+		reads.merge(own.reads)
+		for e in own.errs 'errors'
 			if not holdsError(all, e: e) then all.push(e.clone())
 		end 'errors'
+		found.push(own)
 	end 'targets'
 	reportTimings(timed, errs: all)
 	diag.sortErrors(all)
-	return FixCheck.of(all, reads: reads, checks: checks)
+	return FixCheck.of(all, reads: reads, targets: found)
 end 'checkFixing'
+
+// answersAlike is whether target answers every read of some check in seen as the target that check was made for did, so that
+// its check gives that check's diagnostics.
+function answersAlike(seen TargetChecks, target ast.Target) returns bool
+	for done in seen 'checks'
+		if not done.reads.answeredOtherwiseBy(target) then return true
+	end 'checks'
+	return false
+end 'answersAlike'
 
 // holdsError is whether the list has an error of the same code, place and message, which another target's check found.
 function holdsError(errs diag.ErrorList, e diag.CompileError) returns bool
@@ -499,57 +523,37 @@ function holdsError(errs diag.ErrorList, e diag.CompileError) returns bool
 	return false
 end 'holdsError'
 
-// checkFixingFor is the diagnostics of the program compiled for a target, located in its files, on the library the run shares
-// for the target when there is one and the program gets the library. reads takes what the modules the compile reached read
-// whose answer another target may give otherwise, and timed the reports of its timings. A compile of every core that failed on
-// names that modules it did not reach hide is made again with them, once, as a build does (hiddenModules).
-function checkFixingFor(prog FixProgram, libraries FixLibraries, lanes CheckLanes, target ast.Target, mutates reads ast.TargetReads, mutates timed TimingReports) returns diag.ErrorList
-	var options = fixOptions(prog, target: target)
-	var verdict = fixedVerdict(prog, libraries: libraries, lanes: lanes, options: options)
+// checkFixingFor is the verdict of the program compiled whole with options, its errors in order, on the library the run shares
+// for the target when there is one and the program gets the library. timed takes the reports of its timings, and compares is whether
+// the checks of later targets may keep modules of it (EndTaker.verdict). A compile of every core that failed on
+// names that modules it did not reach hide is made again with them, once, as a build does (hiddenModules), and leaves nothing to keep.
+function checkFixingFor(prog FixProgram, libraries FixLibraries, lanes CheckLanes, options Options, compares bool, mutates timed TimingReports) returns CompileVerdict
+	var verdict = fixedVerdict(prog, libraries: libraries, lanes: lanes, options: options, compares: compares)
 	timed.append(exchange(verdict.timed, value: TimingReports.create(0)))
 	if not verdict.reachesAlso.isEmpty() 'again'
-		options.reachesAlso = verdict.reachesAlso.clone()
-		verdict = fixedVerdict(prog, libraries: libraries, lanes: lanes, options: options)
+		var retried = options.clone()
+		retried.reachesAlso = verdict.reachesAlso.clone()
+		verdict = fixedVerdict(prog, libraries: libraries, lanes: lanes, options: retried, compares: false)
+		verdict.state = Option.none
 		timed.append(exchange(verdict.timed, value: TimingReports.create(0)))
 	end 'again'
-	reads.merge(verdict.reads)
 	diag.sortErrors(verdict.errors)
-	return exchange(verdict.errors, value: diag.ErrorList.create(0))
+	return verdict
 end 'checkFixingFor'
 
 // fixedVerdict is the verdict of one compile of the program, loaded for the target that options name, from its parse, on the
 // cores that lanes says it may use.
-function fixedVerdict(prog FixProgram, libraries FixLibraries, lanes CheckLanes, options Options) returns CompileVerdict
+function fixedVerdict(prog FixProgram, libraries FixLibraries, lanes CheckLanes, options Options, compares bool) returns CompileVerdict
 	var errs = diag.ErrorList.create(0)
-	var loaded = loadedForFixing(prog, libraries: libraries, options: options, errs: errs)
-	let first = loaded.first
-	var p = exchange(loaded.project, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone()))
-	let memory = exchange(loaded.memory, value: project.SourceFiles.disk())
-	return match lanes 'lanes'
-		everyCore gives coresVerdict(p, memory: memory, first: first, options: options, errs: errs)
-		ownLane gives laneVerdict(p, memory: memory, first: first, options: options, errs: errs)
-	end 'lanes'
-end 'fixedVerdict'
-
-// LoadedFix is a program loaded for a target to be fixed: the project, the index of its first own module, and the files that
-// its parse reads from memory.
-type LoadedFix
-	var project as ast.Project
-	var first as Count
-	var memory as project.SourceFiles
-
-	static function of(consumes project ast.Project, first Count, consumes memory project.SourceFiles) returns LoadedFix
-		return LoadedFix{project: project, first: first, memory: memory}
-	end 'of'
-end 'LoadedFix'
-
-// loadedForFixing is the program discovered and staged, not parsed, for the compile that options name (loadFixing).
-function loadedForFixing(prog FixProgram, libraries FixLibraries, options Options, mutates errs diag.ErrorList) returns LoadedFix
 	var p = fixProject(prog, libraries: libraries, options: options)
 	let first = p.moduleCount()
 	let memory = loadFixing(p, prog: prog, options: options, errs: errs)
-	return LoadedFix.of(p, first: first, memory: memory)
-end 'loadedForFixing'
+	let compiled = ast.CompiledSet.from(first, count: p.moduleCount())
+	return match lanes 'lanes'
+		everyCore gives coresVerdict(p, memory: memory, compiled: compiled, options: options, errs: errs, keeping: Keeping.none(), compares: compares)
+		ownLane gives laneVerdict(p, memory: memory, first: first, options: options, errs: errs)
+	end 'lanes'
+end 'fixedVerdict'
 
 // fixOptions are the options that the program is checked under for a target.
 function fixOptions(prog FixProgram, target ast.Target) returns Options
@@ -617,10 +621,13 @@ function qualifyFirst(prog FixProgram, libraries FixLibraries) returns Choice
 	var choice = Choice.new()
 	var errs = diag.ErrorList.create(0)
 	let target = try prog.targets.get(0) otherwise panic("fix: a program with no target")
-	var loaded = loadedForFixing(prog, libraries: libraries, options: fixOptions(prog, target: target), errs: errs)
-	project.parseModules(loaded.project, first: loaded.first, memory: loaded.memory, errs: errs)
+	let options = fixOptions(prog, target: target)
+	var p = fixProject(prog, libraries: libraries, options: options)
+	let first = p.moduleCount()
+	let memory = loadFixing(p, prog: prog, options: options, errs: errs)
+	project.parseModules(p, first: first, memory: memory, errs: errs)
 	if not allRecovered(errs) then return choice
-	let found = loadedQualifications(loaded.project, first: loaded.first)
+	let found = loadedQualifications(p, first: first)
 	for file in found.slots.files 'files'
 		for q in orderedByOffset(found.ofFile(file)) 'names'
 			var edit = diag.FixEdit.make(0 as diag.ModuleID, begin: 0 as diag.U32, until: 0 as diag.U32, text: "{q.qualifier}.")

@@ -57,3 +57,26 @@ test 'the heap line of every report is kept in order, each the process total at 
 	let unexpected = try none.allocated() otherwise return
 	panic("a report with no heap line has {unexpected.reports} reports allocated")
 end 'the heap line of every report is kept in order, each the process total at its report, and the first is the first compile alone'
+
+test 'the allocations of each stage are added over every report, and a report without the rows has none'
+	var lines = StringArray.create(0)
+	for rows in [["parse 5", "bodies 7"], ["parse 3", "link 2"]] 'reports'
+		lines.push("compile timings, goal linted: total 10.0 ms")
+		lines.push("  stage                            ms       %")
+		lines.push("  parse                          10.0  100.0%")
+		lines.push("  total                          10.0  100.0%")
+		lines.push("heap: 100 allocations made, 1000 bytes allocated")
+		lines.push("allocations by stage")
+		for row in rows 'rows'
+			lines.push("  {row}")
+		end 'rows'
+		lines.push("")
+		lines.push("modules lowered: 1")
+	end 'reports'
+	let report = try read(lines.joined(separator: "\n")) otherwise panic("the report was refused")
+	let sites = (try report.allocated() otherwise panic("the reports have heap lines")).sites.clone()
+	if sites.countOf("parse") != 8 or sites.countOf("bodies") != 7 or sites.countOf("link") != 2 or sites.countOf("emit") != 0 then panic("the stages' allocations are not added by name: {sites.countOf("parse")} {sites.countOf("bodies")} {sites.countOf("link")}")
+	if sites.total() != 17 or sites.rows.count() != 3 then panic("the stages hold {sites.total()} allocations in {sites.rows.count()} rows")
+	let none = try read("compile timings: total 1.0 ms\n  parse 1.0 100.0%\n  total 1.0 100.0%\nheap: 5 allocations made, 50 bytes allocated\n") otherwise panic("the report was refused")
+	if (try none.allocated() otherwise panic("the report has a heap line")).sites.rows.count() != 0 then panic("a report with no rows has stages' allocations")
+end 'the allocations of each stage are added over every report, and a report without the rows has none'

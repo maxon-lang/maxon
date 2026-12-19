@@ -418,6 +418,29 @@ again after pauses that start at 1 ms and double up to 100 ms.
 | `DoublingPause.from(firstMs DurationMs, longestMs DurationMs)` | `DoublingPause` | A pause whose first take is `firstMs`, or `longestMs` where that is shorter. |
 | `take(mutates self)` | `DurationMs` | The pause to make now, and doubles the next one, capped at `longestMs`. |
 
+### BusyWait
+
+A bounded wait for a file that another program holds for a moment, as a virus scanner or an indexer holds a file just written
+on Windows: the system refuses it as `busy`, and the same call a moment later is not. A caller asks again while `paused` says
+there was time for a pause and gives up when it says there was not. The pauses are those of a `DoublingPause`, 1 ms doubling
+to 100 ms, and the wait ends once it has lasted its bound, counted as the longer of the time that has passed and the pauses
+taken, so that a wait whose pauser does not sleep ends as one that does. `Directory.removeTree(waitForBusy:)`, the build
+cache's reads and the placing of a build's output wait this way.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `BusyWait.within(boundMs DurationMs)` | `BusyWait` | A wait of at most `boundMs`, begun now. |
+| `BusyWait.momentary()` | `BusyWait` | A wait of 2 seconds, the bound every caller takes for a file that is busy for a moment. |
+| `paused(mutates self, pausing BusyPauser = sleepsFor)` | `bool` | Whether the wait had time for another pause; `pausing` has been called with it then, and the pause is cut to what is left of the bound. |
+| `renameWhileBusy(from FilePath, to FilePath, pausing BusyPauser = sleepsFor)` | — | `File.rename`, asked again while it is refused as `busy` for as long as a `BusyWait.momentary()` has time. Throws the `FileRenameError` of any other refusal at once, and that of a refusal still `busy` once the wait is over. |
+| `renameNewWhileBusy(from FilePath, to FilePath, pausing BusyPauser = sleepsFor)` | — | `File.renameNew`, asked again as `renameWhileBusy` asks. |
+| `deleteWhileBusy(path FilePath, pausing BusyPauser = sleepsFor)` | — | `File.delete`, asked again as `renameWhileBusy` asks. A file that a running program has mapped as its image is `busy` for as long as the program runs, so a caller whose file may be one asks once. |
+| `sleepsFor(pauseMs DurationMs)` | — | Sleeps for `pauseMs`, the default `BusyPauser` of every wait. |
+
+| Type | Definition |
+|------|------------|
+| `BusyPauser` | `function(DurationMs)` — how a wait passes a pause: `sleepsFor`, or a test's own, which sees each pause and may act at it |
+
 ### Paths with a NUL byte
 
 On every target a path holding a NUL byte is a missing directory: `Directory.createAll` throws `createFailed`, and the
@@ -2201,10 +2224,10 @@ either.
 | `besideOf(target FilePath, sweep BesideSweep)` | `Beside` | — | This process's files beside `target`, `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`. With `BesideSweep.byWriter` it first lists the target's directory once and removes the files beside `target` that ended processes of this space left. |
 | `endedBesideFiles(paths StringArray)` | `StringArray` | — | The paths among `paths`, in their order, of files beside a target whose process, of this pid space, has ended: what the owner of a directory whose writers say `BesideSweep.byDirectoryOwner` removes. |
 | `namesBesideFile(path String)` | `bool` | — | Whether `path` names a file beside a target, made by `besideOf` in a process of any pid space. |
-| `replaceWhole(path FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep)` | — | `ReplaceError` | Write `bytes` to a file beside `path` and rename it over `path`, never writing `path` in place. Where the system refuses the rename, as Windows does over an executable that runs, the file at `path` is moved aside first and deleted after. A refused write or rename deletes the new file and leaves `path` as it was. |
+| `replaceWhole(path FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep)` | — | `ReplaceError` | Write `bytes` to a file beside `path` and rename it over `path`, never writing `path` in place. Where the system refuses the rename, as Windows does over an executable that runs, the file at `path` is moved aside first and deleted after. A rename refused as `busy` is asked again as `renameInto` asks. A refused write or rename deletes the new file and leaves `path` as it was. |
 | `copyWhole(from FilePath, to FilePath, mode FilePermission, sweep BesideSweep)` | — | `CopyError` | Read `from` and replace `to` with its bytes as `replaceWhole` does. |
 | `writeNewFile(path FilePath, bytes ByteArray, mode FilePermission)` | — | `ReplaceError` | Write `bytes` to a new file at `path` that no reader knows yet; a refused write deletes what it made. |
-| `renameInto(from FilePath, to FilePath, aside FilePath, keepsEarlier bool)` | `Displaced` | `ReplaceError` | Rename the new file at `from` to `to`. With `keepsEarlier` a file at `to` is first renamed to `aside`, so the caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that is the file at `to` moved to `aside` first. A refused rename after a move aside moves the file back. A directory at `to` is never moved. |
+| `renameInto(from FilePath, to FilePath, aside FilePath, keepsEarlier bool, pausing BusyPauser = sleepsFor)` | `Displaced` | `ReplaceError` | Rename the new file at `from` to `to`. With `keepsEarlier` a file at `to` is first renamed to `aside`, so the caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that is the file at `to` moved to `aside` first. A refused rename after a move aside moves the file back. A directory at `to` is never moved. A rename that the system refuses as `busy`, a file that another program holds for a moment, is asked again as `renameWhileBusy` asks, each pause passed by `pausing`: only that one call, so a file moved aside is never moved twice and the step that was refused is the one reported. Any other refusal, a running executable at `to` included, is reported at once. |
 
 | Type | Definition |
 |------|------------|
@@ -2422,6 +2445,7 @@ end 'DebugPortEvent'
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `ProcessTrace.create()` | `ProcessTrace` | — | A tracer with its scratch region reserved. |
+| `ProcessTrace.unopened()` | `ProcessTrace` | — | A tracer with no scratch region, for a holder that traces on Linux alone: `isReady()` is false and `close()` releases nothing. |
 | `isReady()` | `bool` | — | True while the scratch region is held. |
 | `close()` | — | — | Release the scratch region. |
 | `configure(process DebuggeeProcessId)` | `bool` | — | Trace new threads of `process` too, and kill it when the tracer exits. |
@@ -2692,7 +2716,7 @@ port on `arm64-macos`, and `ptrace` on `arm64-linux` and `x64-linux`. A walk of 
 | `threads()` | `SampledThreadArray` | — | Open every thread the process has now. Each stays open until `release` or `close`. |
 | `release(thread SampledThread)` | — | — | Close one thread this sampler opened, resuming it first where it is held. |
 | `cycles(thread SampledThread)` | `SampleReading` | `SamplerError.unknownThread` | The CPU nanoseconds the thread has run, read without stopping it: `thread_info` on macOS, the thread's `/proc` `schedstat` on Linux, and on Windows `QueryThreadCycleTime` over the cycle rate `open` measured against the clock of `Clock.nowNanos()`. `settled` on Windows, whose counter is live, and for a thread that is not running; `running` with the least the thread has run where macOS reports it running (`TH_STATE_RUNNING`) or Linux in state `R`, since each moves a running thread's clock only when it leaves its processor. A held thread is read the same way, reads `settled` and stays held. A reading never falls below the thread's last one. |
-| `billedCycles()` | `SampleCycles` | — | On Windows only: the CPU nanoseconds the system has billed the process, every thread it ran, ended ones included: `QueryProcessCycleTime` over the cycle rate `open` measured. |
+| `billedCycles()` | `Option with SampleCycles` | — | The CPU nanoseconds the system has billed the process, every thread it ran, ended ones included: on Windows `QueryProcessCycleTime` over the cycle rate `open` measured; none on Linux and macOS, which bill no process through a handle. |
 | `hold(thread SampledThread)` | `SampleHold` | `SamplerError.unknownThread`, `.alreadyHeld`, `.ownProcess` | Stop the thread and keep it stopped until `resume`, reading its registers at the stop. `unknownThread` refuses a thread `threads()` did not hand out or `release` let go; `alreadyHeld` one this sampler holds; `ownProcess` every thread of the caller's own process, since the held thread could hold a lock the caller's next step takes. On Linux a thread in uninterruptible sleep answers `unreadable`, and a thread that is exiting, or exits before its stop or while it stands in it, answers `threadGone`: the kernel stops no exiting thread for its tracer. On Windows a thread whose exit has begun, as the exit of its process begins every thread's, answers `threadGone`: it runs none of its code again, though a suspend and its registers still answer. |
 | `read(held HeldThread, address RegisterWord, count RegisterWord)` | `Option with ByteArray` | `SamplerError.unknownThread`, `.notHeld`, `.outOfWindow` | The `count` bytes of the process's memory at `address`, read while `held` is held; none where any of them is unreadable. The bytes are the caller's copy. `notHeld` once the thread is resumed; `outOfWindow` for more than `readLimit()` bytes. |
 | `base(held HeldThread)` | `Option with RegisterWord` | `SamplerError.unknownThread`, `.notHeld` | The base the held thread's runtime keys its thread-local slots from: its TEB on Windows, and its pthread's TSD on macOS; none where the system reports none, and on Linux. |

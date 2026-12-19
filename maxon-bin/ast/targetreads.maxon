@@ -1,11 +1,12 @@
 // TargetRead is a kind of fact that a stage of a module read and whose answer another target may give otherwise: a check whose
-// reached modules read none of them gives the same verdict on every target (driver.checkFixing).
+// reached modules read none that a target answers otherwise gives that target's verdict on the first target's run
+// (driver.checkFixing).
 export enum TargetRead
 	// conditional is a directive of the module whose condition read the target (`#if os(...)`), whose branches it chooses
-	// (Tree.targetConditionals).
+	// (Tree.conditionalOtherwise).
 	conditional
-	// range is a judgment of an integer type's range whose answer differs between the range every target gives the type and
-	// the range some target does (intRangeHolds, check's spans).
+	// range is a judgment of an integer type's range whose answer differs between the ranges the targets give the type
+	// (noteRangeJudged).
 	range
 	// system is a read of the project's target: its name or its system where they are the answer itself (Project.targetReadBy),
 	// or a table's answer for its system that the system of another known target answers otherwise (Project.systemAnswerBy).
@@ -15,48 +16,157 @@ export enum TargetRead
 	reachedLibrary
 end 'TargetRead'
 
-// TargetReads are the kinds of TargetRead that a module's stages made, each once.
-export type TargetReads
-	var conditional as bool
-	var range as bool
-	var system as bool
-	var reachedLibrary as bool
+// targetSetWidth is how many known targets a TargetSet holds: one bit of a word each.
+let targetSetWidth = 64 as Count
 
-	export static function none() returns TargetReads
-		return TargetReads{conditional: false, range: false, system: false, reachedLibrary: false}
+// targetBit is the bit of a TargetSet that stands for the known target at the place at.
+function targetBit(at Count) returns Count
+	return try 1 as Count shl at otherwise panic("TargetSet: the known target {at} is past the {targetSetWidth} that a set holds")
+end 'targetBit'
+
+// TargetSet is a set of the compiler's known targets (knownTargets), each by its place there. A target that the compiler does
+// not know is in no set.
+export type TargetSet
+	var bits as Count
+
+	export static function none() returns TargetSet
+		return TargetSet{bits: 0}
 	end 'none'
 
-	export function note(mutates self, kind TargetRead)
+	// every is each known target.
+	export static function every() returns TargetSet
+		let known = knownTargets()
+		if known.count() > targetSetWidth then panic("TargetSet: the compiler knows {known.count()} targets, more than a set holds")
+		var bits = 0 as Count
+		for i in 0 upto known.count() 'targets'
+			bits = bits or targetBit(i)
+		end 'targets'
+		return TargetSet{bits: bits}
+	end 'every'
+
+	// except is each known target but target.
+	export static function except(target Target) returns TargetSet
+		var set = TargetSet.every()
+		set.bits = set.bits xor TargetSet.of(target).bits
+		return set
+	end 'except'
+
+	// of is the set of target alone, or none for a target the compiler does not know.
+	export static function of(target Target) returns TargetSet
+		var set = TargetSet.none()
+		set.add(target)
+		return set
+	end 'of'
+
+	export function add(mutates self, target Target)
+		match knownTargetIndex(target) 'known'
+			some(at) then bits = bits or targetBit(at)
+			none then break
+		end 'known'
+	end 'add'
+
+	export function holds(target Target) returns bool
+		match knownTargetIndex(target) 'known'
+			some(at) then return (bits and targetBit(at)) != 0
+			none then return false
+		end 'known'
+	end 'holds'
+
+	export function isEmpty() returns bool
+		return bits == 0
+	end 'isEmpty'
+
+	export function merge(mutates self, other TargetSet)
+		bits = bits or other.bits
+	end 'merge'
+
+	export function common(other TargetSet) returns TargetSet
+		return TargetSet{bits: bits and other.bits}
+	end 'common'
+
+	// inverse is the known targets that are not in the set.
+	export function inverse() returns TargetSet
+		return TargetSet{bits: TargetSet.every().bits xor bits}
+	end 'inverse'
+end 'TargetSet'
+
+// knownTargetIndex is the place of a target among knownTargets, or none for a target the compiler does not know.
+export function knownTargetIndex(target Target) returns Option with Count
+	let known = knownTargets()
+	for i in 0 upto known.count() 'targets'
+		if known.get(i).arch == target.arch and known.get(i).system == target.system then return Option.some(i)
+	end 'targets'
+	return Option.none
+end 'knownTargetIndex'
+
+// TargetReads are, for each kind of TargetRead that a module's stages made, the known targets that answer a read of that kind
+// otherwise than the target the module was compiled for did. A target in none of the sets answers every read of the module as
+// the compiled one did, so that the module is the same there.
+export type TargetReads
+	var conditional as TargetSet
+	var range as TargetSet
+	var system as TargetSet
+	var reachedLibrary as TargetSet
+
+	export static function none() returns TargetReads
+		return TargetReads{conditional: TargetSet.none(), range: TargetSet.none(), system: TargetSet.none(), reachedLibrary: TargetSet.none()}
+	end 'none'
+
+	// note adds the targets that answered a read of kind otherwise.
+	export function note(mutates self, kind TargetRead, answering TargetSet)
 		match kind 'kind'
-			conditional then conditional = true
-			range then range = true
-			system then system = true
-			reachedLibrary then reachedLibrary = true
+			conditional then conditional.merge(answering)
+			range then range.merge(answering)
+			system then system.merge(answering)
+			reachedLibrary then reachedLibrary.merge(answering)
 		end 'kind'
 	end 'note'
 
-	export function holds(kind TargetRead) returns bool
+	// answeringOtherwise are the targets that answered a read of kind otherwise.
+	export function answeringOtherwise(kind TargetRead) returns TargetSet
 		return match kind 'kind'
-			conditional gives conditional
-			range gives range
-			system gives system
-			reachedLibrary gives reachedLibrary
+			conditional gives conditional.clone()
+			range gives range.clone()
+			system gives system.clone()
+			reachedLibrary gives reachedLibrary.clone()
 		end 'kind'
+	end 'answeringOtherwise'
+
+	// holds is whether a target answered a read of kind otherwise.
+	export function holds(kind TargetRead) returns bool
+		return not self.answeringOtherwise(kind).isEmpty()
 	end 'holds'
 
 	export function merge(mutates self, other TargetReads)
 		for kind in TargetRead.allCases 'kinds'
-			if other.holds(kind) then self.note(kind)
+			self.note(kind, answering: other.answeringOtherwise(kind))
 		end 'kinds'
 	end 'merge'
 
-	// any is whether anything was read whose answer another target may give otherwise.
+	// any is whether any target answered any read otherwise.
 	export function any() returns bool
 		for kind in TargetRead.allCases 'kinds'
 			if self.holds(kind) then return true
 		end 'kinds'
 		return false
 	end 'any'
+
+	// answeredOtherwiseBy is whether target answered any read otherwise than the compiled target did.
+	export function answeredOtherwiseBy(target Target) returns bool
+		for kind in TargetRead.allCases 'kinds'
+			if self.answeringOtherwise(kind).holds(target) then return true
+		end 'kinds'
+		return false
+	end 'answeredOtherwiseBy'
+
+	// all are the targets that answered any read otherwise.
+	export function all() returns TargetSet
+		var set = TargetSet.none()
+		for kind in TargetRead.allCases 'kinds'
+			set.merge(self.answeringOtherwise(kind))
+		end 'kinds'
+		return set
+	end 'all'
 
 	// text names the kinds read, for a report.
 	export function text() returns String

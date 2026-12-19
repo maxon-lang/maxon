@@ -1,0 +1,52 @@
+// A field written with a default the declaration cannot type (here `let rr3 = 4`, which the parser refuses) has no type, and the
+// walks that ask whether a value of its type crosses between threads skip it: the error that refused it is the one reported.
+interface Shape
+	function area() returns Count
+end 'Shape'
+
+type Cfg implements Shape
+	public var a as Count
+	let rr3 = 4
+	public var b as Count
+
+	public static function make() returns Cfg
+		return Self{a: 1, b: 2}
+	end 'make'
+
+	function area() returns Count
+		return 1
+	end 'area'
+end 'Cfg'
+
+service Holder
+	var held as Count
+
+	static function create() returns Self
+		return Self{held: 0}
+	end 'create'
+
+	export function give(mutates self, consumes cfg Cfg)
+		self.held = cfg.a
+	end 'give'
+end 'Holder'
+
+function look(cfg Cfg) returns Count
+	return cfg.a
+end 'look'
+
+function boxed() returns Shape
+	return Cfg.make()
+end 'boxed'
+
+function main() returns ExitCode
+	let frozen = freeze(Cfg.make())
+	let seen = async look(Cfg.make())
+	let holder = spawn Holder.create()
+	try holder.give(Cfg.make()) otherwise panic("give")
+	holder.handle.shutdown()
+	holder.wait()
+	print("{frozen.a} {await seen}\n")
+	return 0
+end 'main'
+
+// expect-error: E2004 at 9:12

@@ -674,11 +674,11 @@ that it linted the rung, fails the run naming the rung and its output.
 `g(r) = (f(r) - f(r-1)) / (f(r-1) - f(r-2))` is the difference ratio of a figure f by rung, which cancels what the build costs at every size (the runtime, the library, the start of
 the process): a build linear in the program gives g = 2.00 exactly, and a cost that grows faster bends it. The run fails when g of the allocations made at the top pair of rungs exceeds
 `linearBound`, 2.05 (`tools/gate/scale/verdict.maxon`), which refuses n log n (about 2.15 at these sizes) and a quadratic stage from about 2.5% of the growth. The two builds of a rung must give
-identical allocations and bytes, or the run fails as nondeterministic. The lints are a second series judged by the same code: the allocations of a whole lint (the `heap:` line of `maxon lint --timings`,
+identical allocations and bytes, or the run fails as nondeterministic, its words naming the stages whose allocations (the `allocations by stage` rows of `--timings`, added over a lint's reports) differ between the two compiles with what each made, the widest gap first and at most eight, the rest counted; when no stage differs the difference was made outside them, which is the count read while another thread still allocated, or a process that differed before its first task. The lints are a second series judged by the same code: the allocations of a whole lint (the `heap:` line of `maxon lint --timings`,
 one figure for the lint, never one per phase) must also have g at the top pair within `linearBound`, and a rung's two lints must agree exactly; the words of a series that fails begin `lint`
 (`lint BENT`, `lint NONDETERMINISTIC`). **A lint of one target allocates no more than the build of the same program:** at the top rung, `lint HEAVY` when the allocations of the lint divided by those of the build are over `lintBound`, 1.00
-(`tools/gate/scale/verdict.maxon`); a lint of a target makes no code, so the bound is a rule and no tuned number, and it sees the constant-factor cost that g, which cancels it, cannot. A lint that checks several targets reports once for each, and each report's `heap:` line is the process's total at that report
-(`tools/gate/timings`, `Report.allocated`), so the lint is weighed by the first report's, the first target's compile, and never by the whole, which g still reads; the verdict's words say how many targets the lint covers (`the lint (one target)`, `the lint's first compile (one of its 4 targets)`).
+(`tools/gate/scale/verdict.maxon`); a lint of a target makes no code, so the bound is a rule and no tuned number, and it sees the constant-factor cost that g, which cancels it, cannot. A lint that checks several targets reports once for each compile it made ("Later targets"), and each report's `heap:` line is the process's total at that report
+(`tools/gate/timings`, `Report.allocated`), so the lint is weighed by the first report's, the first target's compile, and never by the whole, which g still reads; the verdict's words say how many compiles the lint made (`the lint (one compile)`, `the lint's first compile (of the 4 it made)`).
 The verdict passes only when both series and the weight do. The bound is not tuned to pass: a build or a lint that exceeds it has a stage that grows faster than the program, and the
 fix is in that stage. **Never a verdict:** bytes allocated, the processor time and peak memory of the faster build of each rung, and the time of each stage are recorded and printed. The
 processor time says `WATCH`, in words, when its plain top ratio f(top) / f(top-1) exceeds 2.30, read inside the quiet-machine check (`tools/gate/quiet`) that `selftime` holds its timings to, since the
@@ -1459,10 +1459,11 @@ without the library. Such a module must compile with the seed, which builds C1 f
 
 | Module | Holds | Imports |
 |---|---|---|
-| `table` | `StringMap` and `IntMap` (open addressing, their values in a `__SlotArray`) (the compiler's `Option` is the library's core one); `arrange` (`arrange.maxon`), which puts a list in a new order by swaps; the checked item reads and writes, `reverse` and the steps of a count, `successor` and `predecessor` (`items.maxon`), which every module's flat lists go through; `Digest`, `Hasher`, `ByteWriter` and `ByteReader` (`digest.maxon`), which the build cache names its entries by and stores them with, and `CacheWriter` and `CacheReader` (`cache.maxon`), which the generated functions store a module's checked state with | — |
+| `host` | the system and the architecture the compiler was built for (`host.maxon`: `System`, `Arch`, `system()`, `arch()`), the one module of `maxon-bin/` that tells them apart with `#if os(...)` and `#if arch(...)` (but for the spelling kept for the seed under `#if bootstrap(true)`), so that a check for another target remakes it alone; every other site asks it as an ordinary `if` (`ast.Target.host()` for the target the compiler runs on, `table.onWindows()` in a test) | — |
+| `table` | `StringMap` and `IntMap` (open addressing, their values in a `__SlotArray`) (the compiler's `Option` is the library's core one); `arrange` (`arrange.maxon`), which puts a list in a new order by swaps; the checked item reads and writes, `reverse` and the steps of a count, `successor` and `predecessor` (`items.maxon`), which every module's flat lists go through; `Digest`, `Hasher`, `ByteWriter` and `ByteReader` (`digest.maxon`), which the build cache names its entries by and stores them with, and `CacheWriter` and `CacheReader` (`cache.maxon`), which the generated functions store a module's checked state with | `host` |
 | `diag` | `CompileError` (a code, a message and a place: a `Site`, a module handle and an offset, until the error is located, then file, line and column), `ErrorList`, `sortErrors`, the error codes (generated from `codes.tsv`) and the message functions (from `messages.tsv`) | `table` |
 | `mxdbg` | the `.mxdbg` sidecar's format, maxon's (`format.maxon`), its writer (`MxdbgWriter`), its reader (`MxdbgReader`), the one pair that names a file of the program or of a tier of the library and reads it back, over the one directory a root's names are from (`names.maxon`: `MxdbgSourcePlaces`, `rootDirectory`), the `.mxcov` counts of a coverage build (`mxcov.maxon`) and the `.mxheap` file of a heap profile, read by the layout its build's sidecar carries (`mxheap.maxon`), and the figures of the runtime's records that a debugger reads (`contract_gen.maxon`, generated from `maxon-bin/backend/abi.tsv`), which the backend writes and the `debug` command reads (see "Debug info") | `table` |
-| `ast` | the program model: `Tree`, a module's nodes as flat `Record`s, the generated node kinds, accessors and declaration structs, `Module` and `Project`, the project's `TypeTable` and `FuncTable` of per-module slots and the accessors every read of an entry goes through (`typeEntry`, `funcEntry`), the `ModuleState` a module's task writes, which holds its module's slots (`state.maxon`), the built-in types and functions (generated), `Resolution` and `Typing`, the per-module tables the phases fill in (see "The AST"), link names, locating an error, `I128`, the forms of values that the layout table builds on and the argument words of an async call (`holding.maxon`, see "The layout table"), what a type's kind and declaration say of `Copyable` and `Droppable`, which the checker and the lowering both read (`capabilities.maxon`), the ABI table's rows those need (`layout_gen.maxon`), and the door that places a build's executable and the files beside it (`delivery.maxon`, `Delivery`, `deliver`) with the whole-file writes it shares (`outputs.maxon`) | `diag`, `mxdbg`, `table`; the library's `crypto/sha2` |
+| `ast` | the program model: `Tree`, a module's nodes as flat `Record`s, the generated node kinds, accessors and declaration structs, `Module` and `Project`, the project's `TypeTable` and `FuncTable` of per-module slots and the accessors every read of an entry goes through (`typeEntry`, `funcEntry`), the `ModuleState` a module's task writes, which holds its module's slots (`state.maxon`), the built-in types and functions (generated), `Resolution` and `Typing`, the per-module tables the phases fill in (see "The AST"), link names, locating an error, `I128`, the forms of values that the layout table builds on and the argument words of an async call (`holding.maxon`, see "The layout table"), what a type's kind and declaration say of `Copyable` and `Droppable`, which the checker and the lowering both read (`capabilities.maxon`), the ABI table's rows those need (`layout_gen.maxon`), and the door that places a build's executable and the files beside it (`delivery.maxon`, `Delivery`, `deliver`) with the whole-file writes it shares (`outputs.maxon`) | `diag`, `host`, `mxdbg`, `table`; the library's `crypto/sha2` |
 | `syntax` | the grammar (`Maxon.g4`), the generated tokens and parser, the lexer loop, the layout rules, the formatter (the parser in a mode that writes the layout), the edits that rename a keyword, and the formatter's view of a Markdown document (`markdown.maxon`, `scanMarkdown`: the Maxon of its fenced blocks and inline code spans, over the blocks that the library's `MarkdownDocument.scan` finds, which the spec runner reads too) | `ast`, `diag`, `table`; the library's `text/markdown` |
 | `project` | loading a project: discovery, finding the runtime's source (see "The runtime") and the standard library's (see "Modules"), reading and parsing each module, the declaration tables, the module graph and its import-cycle check, and the removal of what a program that has just ended may have run from (`removeAfterRun`, which waits for a file Windows still holds as the ended process's image, and gives an entry that a test denied itself its access back once) | `ast`, `diag`, `syntax`, `table` |
 | `resolve` | name resolution, into the module's `Resolution`: which declaration each name and type reference names, which type parameter each constraint binds, which modules the module depends on, visibility | `ast`, `diag`, `table` |
@@ -1958,7 +1959,7 @@ does. A task is a stage of one module (`Task`: the stage, the module and a range
 stage of the project as a whole: in a program's compile each library module's `scan` (words that reach it, modules it may name; no segment) runs beside the parses, which the library's parses wait on, `parsed` joins the parses, since resolve may read the declaration table of any module that a
 qualified name passes through, and in a program's compile the resolve of each module of the standard library waits for the
 program's resolves too, and runs only for a library module the program reaches (`resolvesModule`); `order` makes the module graph and refuses a cycle, and only then adds the tasks of the check
-and after it, since a module's dependencies are known once it is resolved; `entry` reports a program with no `main`;
+and after it, since a module's dependencies are known once it is resolved; `settle`, a stage of each module between the order and `aliases`, has tasks only in the check of a later target (see "Later targets"), where it waits for the lower of every module the module names; `entry` reports a program with no `main`;
 `endCheck` waits on every module's verify and on `entry`, and the program waits on it, so that no code is made of a program
 whose check failed, while no module's lower waits for the check of a module it does not reach;
 `program` holds the runtime and reports refusals; `link` links the units; in a compile that uses the build cache, each module's
@@ -2095,7 +2096,7 @@ through others, at the cost of what they find, and a key reads the digests of th
 products in its view (`Inputs.of`, `TaskView.segmentsOf`); its slot's index of shapes takes in the
 shapes of those segments when the task is lent its slot (`importShapes`), so a read is one probe. `--verify-reads` names the
 reader of an entry of the tables of types or functions that its view does not hold, where a read past the view stops the
-compile anyway. A module's home is written only by its tasks;
+compile anyway, and stops a read of a declaration that its module's surface hides (see "Build cache"). A module's home is written only by its tasks;
 the project tasks `order`, `endCheck`, `program`, `link` and `kept` run after every task they read (barriers), and the link's drop and
 copy routines make their shapes in a segment of slot 0 of their own.
 
@@ -2106,7 +2107,7 @@ tests run at once, each its own execute) and the tools that read what a compile 
 they go on from the compile's result. The `build`,
 `check`, `lint` and `fix` commands run the tasks as messages of services (`maxon-bin/driver/executor.maxon`), on every core; a `lint` or a
 `fix` of programs takes the end of the compile as a verdict (`driver.CompileVerdict`: the errors located in the files, what the compile read
-of the target, and the timings it did not yet report), where a build takes the errors to settle them and a check answers its state. The
+of the target, the timings it did not yet report, and the state that the checks of later targets keep modules of, see "Later targets"), where a build takes the errors to settle them and a check answers its state. The
 `fix` of spec files and of the corpus runs each check as an `execute` on its own lane, since it runs on lanes already (`driver.CheckLanes`). The compile is
 prepared first (`prepareCompile`: `compileOf`, the task graph, and each compiled module's work taken out of the project), which
 blocks and never waits, so a message of a service makes it (`BuildWork.prepare` for a build, `StoreWork.prepareCheck` for the
@@ -2215,19 +2216,67 @@ first operand or the arrays it is given, aborts, or does anything else, and the 
 may be an operand's own. The repair of E3064 deletes the statement's lines only where every operation it lowered is free of effects and
 cannot fail; the repair of E3065 writes `_ = ` before the statement.
 
+### Later targets
+
 `fix` and `lint` give a program the verdict of each target it may run on by checking it for its first target, and for each of the others
-only when that check read what another target may answer otherwise (`driver.checkFixing`, `driver.FixTargets.whereVerdictsDiffer`). A
-module's stages record each such read in one place, `ast.TargetReads` (`ast.Module.readsOfTarget`): the branch of an `#if` that the
-directives took (`syntax.DirectiveWalker.targetReadAt`, kept as `ast.Tree.targetConditionals`); a range judgment whose answer on the ranges every target
-holds differs from the one some target holds (`ast.intRangeHolds` and the judgments of `maxon-bin/check/spans.maxon`, the range of `ExitCode` among
-them); and a read of the target's system, which only `ast.Project.targetReadBy` and `ast.Project.systemAnswerBy` give and which the
-latter records only when a target of `ast.knownTargets` answers otherwise (an intrinsic's system, a host import, a missing facility, a
-type bound to its thread). A compile's reads (`driver.targetReadsOf`) are those of the modules its order reached, a module of the
-library or of a scriptlib package among them, whether checked by this compile or prepared in a library that the run shares, and the runtime's
-source where the compile holds it (a lint of the runtime, a test of the runtime). The build cache keeps the reads with a module's tree, entry and checked state
-(`ast.ModuleLater.targetReads`, `driver.loadedReads`), so a module it loads holds what its check read; a read is never a field the cache derives. The test
-`fixtargets.manual.maxtest` holds the first target's check to every target's over the fix corpus, `tests/check` and the cases of
-`ExitCode`'s range.
+only when no check already made answers alike for it: a check's reads name, for each kind of read, the known targets that answer otherwise
+than the target it was made for, and a later target that none of them names is given that check's diagnostics
+(`driver.checkFixing`, `driver.FixTargets.whereVerdictsDiffer`). A module's stages record each such read in one place, `ast.TargetReads`
+(`ast.Module.readsOfTarget`), a set of known targets (`ast.TargetSet`, a bit for each of `ast.knownTargets`) for each kind of read, whose
+union is a compile's: the targets for which an `#if` the directives evaluated is true or false otherwise than for the compiled one (an `#if`
+that every known target answers alike, or that stands in a branch no target takes, records none; `syntax.Answer`, kept as
+`ast.Tree.conditionalOtherwise`); the targets that judge a range otherwise (`ast.noteRangeJudged`, which `ast.rangeOutside`, `ast.rangeOf`,
+`ast.packsByte` and the lowering's guards go through, the range of `ExitCode` among them); and the targets that answer a read of the target's
+system otherwise, which only `ast.Project.targetReadBy` (every other target) and `ast.Project.systemAnswerBy` (the targets whose system
+a table answers otherwise: an intrinsic's system, a host import, a missing facility, a type bound to its thread) give. A compile's reads
+(`driver.targetReadsOf`) are those of the modules its order reached, with the lowering's own (`ir.InstanceSet.reads`) among them, and a
+module of the library or of a scriptlib package among them whether checked by this compile or prepared in a library that the run shares,
+noted as a kind of its own (`ast.TargetRead.reachedLibrary`) that names every target any of its reads names; the runtime's source where the compile holds it (a lint of the runtime, a test of the
+runtime) is read too. The build cache keeps the reads with a module's tree, entry and checked state
+(`ast.ModuleLater.targetReads`, `driver.loadedReads`), so a module it loads holds what its check read; a read is never a field the cache derives.
+
+The check of the first target compiles every module the program reaches. The check of a later one (`driver.laterCheck`,
+`maxon-bin/driver/latertarget.maxon`) is one compile that starts from what the first left (`driver.CheckedState`, in the compile's
+`driver.Keeping`) and checks again only the modules that the target changes:
+
+- **Parse and names.** A module that reads the target otherwise is parsed for it, and the parse of every other one is the first
+  target's. Every module is then resolved for the target. A module whose resolve answers otherwise than it did for the first target
+  (`ast.answersDigest`: what each name of it means, in the branches that no target takes too, each declaration named by its module, its
+  kind and its name) is checked again. Nothing predicts which names a declaration changes the meaning of, so a lookup the resolve gains
+  is compared with the rest. The references that the untaken branches of every module hold come from this resolve.
+- **Settling.** The stage `settle` then takes the modules one after another, each after the modules that it names for either target
+  (`settleLater`, `settleTask`). A module is checked again where it reads the target otherwise, its names or what the order decides of it
+  changed, the first target's check did not check it, or a module it names *moved*. Any other is the first target's from there on, and its
+  stages after `settle` do nothing.
+- **What moved.** A module that is checked again moved where what it shows the others changed, or where a module it names moved. What it
+  shows is its *surface*, the two digests that its summary is made of in the build cache: the text of it that another module can read,
+  with the branches the target takes, and the facts its check inferred (see "Build cache"), with what its declarations read of the target
+  (`ast.Module.declaredReads`), which no text shows. So a branch in the body of a function that no other module copies costs its own module,
+  and a field or a signature its readers. The modules that name a moved one read it as the target has it. They read every other module as the
+  first target left it, with the facts of its functions, its references and its untaken branches as this target has them (`settledLower`).
+
+A module that is checked again is resolved once more where it names a module that the target parsed otherwise and that did not move, since
+the places of that module's declarations are then those of the first target's parse (`resolvedAgain`). The words by which the program
+reaches the library take in the names of the branches that a target leaves out (`programWords`), so every target parses the same modules of it.
+
+What a module holds of another (a type, a function, the ordinal of a declaration) is a place in the version of it that the module was
+checked against. A module's record says which target's compile parsed it, which made it and which versions its resolve named
+(`ast.Module.parsedFor`, `madeFor`, `namedFor`), and a compile stops where a module it hands out names another version of a module than
+the one its readers hold (`ast.requireNamedVersions`, `ast.requireOneVersion`). Only the tasks of the project meet two versions of one, and
+they ask for the view of a module before they read across modules (`ast.requireOneView`). Under `--verify-reads` a stage past the order that
+looks a name up among the modules stops the compile too (`ast.requireNaming`), since no comparison holds its answer.
+
+The discards and the unused declarations of the later target's program are judged over the facts of every module, the first target's and
+those made again, which name a function by its link name and a declaration by its module's path, never by a handle. A link name
+spells a range whose bounds are the target's without them (`ExitCode=int`), so a module of either target names an instance over it alike. The
+program is compiled whole for the target where the first target's check or this one found what a build refuses, since an error leaves facts
+out; where resolving a module once more gives a name another meaning; where the modules of the two targets name one another; where the program
+is not made of the same modules for it; and where a module of the library that the run prepared for each target (`driver.FixLibraries`)
+differs between the two. A check on its caller's own lane (`driver.CheckLanes.ownLane`) compiles the program whole for each target it checks.
+
+`driver.FixCheck` holds, for each target checked, the modules compiled for it and the facts it judged. `latertarget.maxtest`, `laternames.maxtest` and `laterhandles.maxtest` hold, for each way that what a module shows reaches another, a small
+program to the findings and the facts of a whole compile of each target and to the modules it compiles again; `fixtargets.manual.maxtest` holds to them the fix corpus,
+`tests/check`, the cases of `ExitCode`'s range and the repository's trees.
 
 ### Reading a module
 
@@ -2389,7 +2438,8 @@ other:
 | a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
 | a runtime entry or global | `runtime::alloc` (the link name of the runtime function that defines the entry), `rt.entry` and `g.heap` (what the entry stub and the linker define) |
 
-An integer type is named by its alias and its range, since the code for it depends on nothing else. The kinds of symbol cannot
+An integer type is named by its alias and its range, since the code for it depends on nothing else. The built-in `ExitCode`, whose
+range each target gives, is `ExitCode=int`, which no alias that states its range and no other type of that name is called. The kinds of symbol cannot
 meet: a function's name has `::` before any space, and a routine's starts with `drop ` or `copy `, a table's with `table `,
 the name of a type with `type ` and a constant's with `const ` or `raw `. The text of a function in
 the IR (`--emit-ir`) and in a message is its plain symbol (`ir.funcSymbol`).
@@ -2561,12 +2611,53 @@ or changes a record without naming the store's layout. None of the four makes a 
   made to collide, two of n entries share a digest with a chance of about n² / 2^129, so a digest is taken for what it stands for.
   It is the compiler's own because no hasher of the library is both stable across processes and as fast: the library's map
   hash is seeded per process, and its SHA-256 made a cached rebuild of `maxon-bin/` 4 to 5% slower.
-- **A module's digests** are made by its parse (`ModuleDigests`): its *source* (`project.sourceDigest`, which the module keeps as
+- **A module's digests** (`ModuleDigests`) are, made by its parse, its *source* (`project.sourceDigest`, which the module keeps as
   `Module.sourceDigest`, so that a program's compile holds the runtime's source in its base after the runtime's body was
   taken), its path and each file's name and bytes; and its
-  *shown text*, the same without its comment lines and without the body of each function, method or test that no other module
-  copies (`publicDigest`): one that has no `uses` and stands in no `uses` type, no `interface` and no `extension`. The layout is
-  part of the language, so a header is one line and its body the lines below it to the `end` at the header's indentation.
+  *shown text*, made by its resolve: its path and the lines of its surface (`publicDigest`).
+- **A module's surface** (`ast.Surface`) is what of its source another module can read, so an edit of anything else changes the
+  module's source and nothing that a module that names it is keyed by. It leaves out:
+  - the comments, the directives and the branches that the build does not compile;
+  - the body of each function, method or test that no other module copies, but for the preconditions the body starts with.
+    A body is copied (`copiesBody`, which says of the text what `ast.readsBodyAcross` says of the declared function) where the
+    function or the type it stands in has `uses`, where it stands in an `interface` or an `extension`, where it has a lazy
+    parameter, and where it is one `return` of a record literal, which a constant of another module may fold;
+  - each unexported constant, top-level function, static function and static `let` whose name stands nowhere in the rest of the
+    shown text, taken to a fixpoint, so that a constant that only another hidden function names is hidden with it. A name in a
+    comment or in the text of a string does not count, and one in an interpolation does.
+
+  Everything else shows: types, fields, cases, instance methods, extensions, interfaces, tests and annotated functions. A name in
+  no shown text can still lead another module to a *member* of a type, so a static function or `let` shows under any name that is
+  a requirement of an interface of the compile, a member that an extension of the compile adds (`ProjectNames.metsMember`), or
+  one that the language calls by a name of its own: `init`, which a literal calls, and `create`, which a range value calls. Those
+  are the cases of one enum, `check.LanguageMember`, which the check's lookups take and the surface lists
+  (`check.languageMembers`). The names are the whole compile's, so the surface is made after every module is parsed, and a
+  module's key holds its shown text beside its source.
+
+  Of a hidden member of a type its name shows, with its type and whether it is a function or a `let` (`shownMember`): the check of
+  another module finds a member before it asks whether the module may name it, so adding, removing or renaming one can change what
+  a name of that module means. In an extension of `base.Box`, a bare `helper(1)` is the extending module's own function until
+  `Box` declares a `helper`, and is refused then (E3008); behind a parameter `geo` of type `base.Box`, `geo.Point.parse(4)` names
+  the module `geo` until `Box` has a member `Point` (E3964). An edit of the member's signature, value or body shows nothing, since
+  the module that meets it is refused. The hidden names of a module itself need not show: the resolve alone meets one, and every
+  compile runs the resolve of every module.
+
+  A line of a body that other modules copy, or of a stored value that can panic, goes in with its line number, since a copy's
+  panic names it, and with its offset in the module's text in a build that keeps spans, so an edit that only moves such a body
+  remakes the modules that copy it. The verify of a module stops the compile with an internal error where its surface leaves out
+  a body that other modules' stages read (`holdToSurface`), and, in a compile that uses the cache, so does the lower of a module
+  whose code calls a function that the surface of another module hides (`holdToSurfaces`).
+
+  A compile with `--verify-reads`, `--verify-cache` or `--verify-ir`, and every program that the runners of the corpora and of
+  the spec files compile, also holds each read (`Options.holdsReads`, `readRule`): a task of a module up to its lower that reads
+  the entry of a function of another module (`ast.funcEntry`) or the value of a constant of one (`ast.declConst`,
+  `ast.constValueNode`) which that module's surface hides stops the compile with an internal error that names the declaration,
+  unless the reader's text writes the name, which its check then refuses as unexported (E3008). A hidden function that the check
+  calls as a requirement or by a name of the language's stops the compile whatever the text writes (`ast.requireShownFunction`),
+  and so does a lookup that finds any static member of another module's type by a name that the text does not write and the
+  surface has no rule for (`ast.requireFoundByText`): a new name of the language is a case of `check.LanguageMember` before a
+  program can use it. A module kept from an earlier compile is held to nothing, since its surface was made among that compile's
+  names.
 - **The facts** of a module, made at the end of its verify (`ast.exportedFacts`), are the digest of what the check of a module
   that names it reads of it that its shown text leaves out, because its check infers them from bodies: each function's
   `FuncFacts` (whether it diverges or only throws, whether its receiver keeps its tables and stores no keys, its CPU level,
@@ -2574,7 +2665,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   `CallFacts` (the places its functions lend, what they wait on, their bound and parameter calls, the calls the check cannot
   see, the kinds they send that have no policy). A digest names a function or a type by its link name, never by its handle,
   which counts the modules: the functions in the byte order of their link names, and each map as its count and its entries
-  in that order, so every compile of the same source makes the same digest at any place among the modules. Two functions of
+  in that order, so every compile of the same source makes the same digest at any place among the modules. A function that the
+  surface hides is in none of it, its closures and instances with it, and an instance only where its facts differ from its
+  generic's: what a hidden function does reaches another module through the facts of the shown functions that call it. Two functions of
   one module with one link name stop the compile. Each of those records is written by its generated digest (`digestFuncFacts`,
   `digestParamSpec`, `digestCallFacts`), which `tools/gen/cache` writes from their declarations and the `digest`, `only` and
   `keys` rows of `maxon-bin/driver/cache.tsv`, so a fact added to one is in the digest, or generation fails naming it. A
@@ -2582,7 +2675,8 @@ or changes a record without naming the store's layout. None of the four makes a 
   the modules; a `basis` row's digest (`basisModuleBasis`, the basis of a checked state, below) is of what the record's store
   writes, every position as its word, since it is compared only at one module's own places, which its checked key fixed.
 - **The summary** of a module, made by its inline, is the digest of its shown text, of its facts, of the IR of its leaves (`opt.Leaves`; the
-  IR printer's text, which names functions and types by link name) and of the summaries of the modules its stages wait on
+  IR printer's text, which names functions and types by link name, with the constants, the tables and the kinds of the registers
+  that the text leaves out, `addCopied`) and of the summaries of the modules its stages wait on
   (`ast.stageReads`, below in "The modules phase"), with the shown text of each module it names by typealiases of instances alone: what another
   module copies of it, its declarations, layouts, constants, generic and extension bodies and the leaves it inlines, and,
   folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
@@ -2590,7 +2684,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   fold in). In a build that keeps spans the leaves' part also holds what a module that copies a leaf copies with it and the IR's
   text does not print (`addLeafDebug`): the span of each instruction, the module of each of their origins by its path, and the
   debug list, a type by its debug key (below, "Debug info"), so an edit that only moves a leaf in its file changes the summary.
-  Editing any other body changes the module's key, and its summary only where the edit changes its facts.
+  A leaf of a function that the surface hides, or of an instance, is in the summary only where a leaf that another module copies
+  names it, itself or through others, and such a hidden function's signature with it, which a call in the copy is made by
+  (`leafDigest`). Editing any other body changes the module's key, and its summary only where the edit changes its facts.
 - **The key** of a module (`unitNameOf`) is the digest of the compile's base (`CompileKeyInputs`: the compiler's identity, the
   target, the options that change what a module compiles to, whether the compile keeps spans, which a build that writes debug
   info does and whose IR and units then carry them, the order the parse reads each module's files and declarations in
@@ -2598,10 +2694,11 @@ or changes a record without naming the store's layout. None of the four makes a 
   runtime's source), the module's own inputs
   (`UnitKeyInputs`: its path, its tier, which its parse and check read, and what the order decided for it, `OrderInputs`), the
   physical identity of its directory (its place, `cachePlaceOf`, as a project's record is found by, since one cache serves every project
-  of a user and a module's path, as `main`, is not one per project), its source and the summaries and shown texts the summary
-  holds of other modules. Both are records whose digests `tools/gen/cache` generates (`digest` rows), so a field added to one is
-  in every key, and `unitNaming` is the one place a name of a module's unit begins. One hasher makes every key of one list of its
-  inputs (`NameHasher`). Handles, the
+  of a user and a module's path, as `main`, is not one per project), its source, its shown text, and the summaries and shown
+  texts the summary holds of other modules, with the source of each that shows the module its unexported declarations
+  (`ast.isVisibleFrom`), as a module of the library does one staged in it. Both inputs are records whose digests
+  `tools/gen/cache` generates (`digest` rows), so a field added to one is in every key, and `unitNaming` is the one place a name
+  of a module's unit begins. One hasher makes every key of one list of its inputs (`NameHasher`). Handles, the
   schedule and the number of workers are in no key. Every compile asks one
   predicate whether it uses the cache (`usesBuildCache`): a compile that keeps what a module taken from the cache does not make
   again (its IR, every error or every finding of the owner analysis) uses none. A module whose key found an entry
@@ -2704,7 +2801,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   records no compile uses any more: a deleted project, options no longer built, a moved or removed module. Every time is the
   file system's own: a compile reads "now" as the time of a file it writes and deletes, so no clock of the machine is held
   against a file's. Several compilers at once are safe: each appends to segments of its own, every other write renames a whole
-  file over the name (`replaceWhole`), every read of a whole file goes through `readCacheFile`, which reads again for up to two
+  file over the name (`replaceWhole`), every read of a whole file goes through `readCacheFile`, which reads again (the library's `BusyWait`) for up to two
   seconds a file that Windows refuses for a moment (busy or denied: a rename replacing it, as robustio does), and a delete that
   meets a file another process holds open, or one that is gone, is left. `maxon cache` reports, `cache trim` trims now and
   `cache clear` deletes every file the cache wrote (the table above).
@@ -2813,7 +2910,9 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   source digest of the module and of every module it reaches) is the one it was checked under, and its check ran whole. The
   next check compiles a `ast.CompiledSet` of the fresh modules, whose tasks give what each found when it last ran
   (`KeptChecks`) instead of running again, and it holds each kept module's order part (`CheckInputs.orderPart`: what the
-  modules before it in the order made of it) to the one it was checked under. Where one changed, the compile ends at that
+  modules before it in the order made of it) to the one it was checked under. A kept module must also write none of the names that a
+  compiled one gives otherwise than when the module was checked (`ast.RenamedNames`): a declaration may take a name from another
+  module that its writer never came to name, so reach does not tell. Where either fails, the compile ends at that
   order and the store checks once more with those modules, and every module that reaches them, compiled too: a re-check is
   one compile, or two. A module's tables are indexed by `NodeID`, which depends only on its text, so a kept module's results
   stay valid beside a compiled neighbour's. The modules that a check of a library it judges whole adds for the uses it reads

@@ -113,10 +113,69 @@ export type ModuleHome
 		record.targetReads.merge(reads)
 	end 'noteTargetReads'
 
+	// endDeclarations records what the module's stages read of the target up to here, where its constants ended, as what its
+	// declarations were made from (Module.declaredReads).
+	export function endDeclarations(mutates self)
+		record.declaredReads = record.targetReads.clone()
+	end 'endDeclarations'
+
 	// targetReads is what the module's stages read whose answer another target may give otherwise (Module.targetReads).
 	export function targetReads() returns TargetReads
 		return record.targetReads.clone()
 	end 'targetReads'
+
+	// readsOfTarget is Module.readsOfTarget of the module.
+	export function readsOfTarget() returns TargetReads
+		return record.readsOfTarget()
+	end 'readsOfTarget'
+
+	// setParsedFor makes target the target that the module's parse, which made the record, was made for, and the record with it
+	// (Module.parsedFor).
+	export function setParsedFor(mutates self, target Target)
+		record.parsedFor = knownTargetIndex(target)
+		record.madeFor = record.parsedFor.clone()
+	end 'setParsedFor'
+
+	// setMadeFor makes target the target that the stages after the module's parse are made for (Module.madeFor).
+	export function setMadeFor(mutates self, target Target)
+		record.madeFor = knownTargetIndex(target)
+	end 'setMadeFor'
+
+	// noteNamed records which version of each module that resolved names the module's resolve read in p (Module.namedFor).
+	export function noteNamed(mutates self, p Project, resolved Resolution)
+		record.namedFor = freeze(versionsNamed(p, resolved: resolved))
+	end 'noteNamed'
+
+	// noteNamedAgain records which versions p, which its check reads, holds of the modules that the module's resolution names, where
+	// each stands as the one its resolve read does (namesStandIn).
+	export function noteNamedAgain(mutates self, p Project)
+		if not namesStandIn(p) then panic("ast: module {module} ({path()}) is checked with the names that its resolve found among other declarations")
+		record.namedFor = freeze(versionsNamed(p, resolved: resolution))
+	end 'noteNamedAgain'
+
+	// namesStandIn is whether the declarations of every module that the module's resolution names stand in p where its resolve read them.
+	export function namesStandIn(p Project) returns bool
+		for named in record.namedFor 'named'
+			if not named.isParseOf(p.moduleAt(modIndex(named.module))) then return false
+		end 'named'
+		return true
+	end 'namesStandIn'
+
+	// answers is the digest of what the module's resolve answered, where names names the declarations that stand at other places for
+	// each target (answersOf).
+	export function answers(names frozen with DeclNames) returns table.Digest
+		return answersOf(resolution, named: record.namedFor, names: names)
+	end 'answers'
+
+	// surface is what the module shows the others (Module.surface).
+	export function surface() returns frozen with Surface
+		return share(record.surface)
+	end 'surface'
+
+	// setSurface makes surface, which the module's resolve made, what the module shows the others.
+	export function setSurface(mutates self, consumes surface frozen with Surface)
+		record.surface = surface
+	end 'setSurface'
 
 	// setTyping makes typing, which the module's check ended with, its typing: the product of its verify.
 	export function setTyping(mutates self, consumes ended frozen with Typing)
@@ -459,11 +518,12 @@ export function publish(home ModuleHome, segments Count) returns ModuleProducts
 	return ModuleProducts.make(segments, types: types, funcs: funcs, record: record, lent: lent, resolution: resolution, typing: typing)
 end 'publish'
 
-// placeProducts makes the record of the module of products, as its stages made it, the project's: what places a diagnostic
-// in the module's files reads.
+// placeProducts makes the record of the module of products, as its stages made it, and its resolution the project's: what places a
+// diagnostic in the module's files reads, and what a compile that ended at the order answers a later one.
 export function placeProducts(mutates p Project, products ModuleProducts)
 	let m = modIndex(products.record.id)
 	try p.modules.set(m, value: products.record.clone()) otherwise panic("Project.modules: an index past the end")
+	try p.resolutions.set(m, value: share(products.resolution)) otherwise panic("Project.resolutions: an index past the end")
 end 'placeProducts'
 
 // CompileBase is what every task of a compile reads of the work before it (baseOf) and which modules the compile compiles,
@@ -475,14 +535,20 @@ export type CompileBase
 	// decides a slot's place with one get and is made in constant time.
 	var places as ViewPlaces
 	var heldPlace as ViewPlace
+	// mixes is whether the modules of the compile may name two versions of one, as those of a later target's compile do until each is
+	// settled: a module kept of the first target names the version that its check made, and the compile makes its own. A task of the
+	// project reads what each module's products say of the module alone there, and the rest in the view of a module (requireOneView).
+	var mixes as bool
 	// noTypes and noFuncs answer a read of the slot the task holds, which it reads in its own state: they hold nothing.
 	var noTypes as TypeSlot
 	var noFuncs as FuncSlot
 	// names are the names of a compile of modules parsed already (ProjectNames); a compile that parses makes them at `parsed`.
 	export var names as frozen with ProjectNames
 
-	export static function of(p Project, compiled CompiledSet, consumes names frozen with ProjectNames) returns CompileBase
-		return CompileBase{project: baseOf(p, compiled: compiled), compiled: compiled.clone(), places: viewPlaces(compiled), heldPlace: ViewPlace.make(ViewSource.held, at: noneSlot), noTypes: TypeSlot.none(), noFuncs: FuncSlot.none(), names: names}
+	// of is the base whose compiled modules are read from their products, where mixes says whether it may hold two versions of one.
+	export static function of(p Project, compiled CompiledSet, consumes names frozen with ProjectNames, mixes bool) returns CompileBase
+		if not mixes then requireOneVersion(p, compiled: compiled)
+		return CompileBase{project: baseOf(p, compiled: compiled), compiled: compiled.clone(), places: viewPlaces(compiled), heldPlace: ViewPlace.make(ViewSource.held, at: noneSlot), mixes: mixes, noTypes: TypeSlot.none(), noFuncs: FuncSlot.none(), names: names}
 	end 'of'
 
 	function placeAt(slot Count) returns borrowed ViewPlace
@@ -490,18 +556,88 @@ export type CompileBase
 	end 'placeAt'
 end 'CompileBase'
 
-// viewPlaces are where the compile holds each slot: sharedSlot and a kept module's in the base tables, a compiled module's
-// products at its place in what a task knows.
+// versionsNamed are the versions that p holds of the modules that resolved names.
+function versionsNamed(p Project, resolved Resolution) returns VersionList
+	var named = VersionList.create(0)
+	for dep in resolved.deps 'deps'
+		named.push(versionIn(p, module: dep.module, hides: false))
+	end 'deps'
+	for i in 0 upto resolved.hiders.capacity() 'hiders'
+		if table.mapSlotOccupied(resolved.hiders.stateAt(i)) and resolved.hiders.valueAt(i).module != diag.stdlibID then named.push(versionIn(p, module: resolved.hiders.valueAt(i).module, hides: true))
+	end 'hiders'
+	return named
+end 'versionsNamed'
+
+function versionIn(p Project, module diag.ModuleID, hides bool) returns ModuleVersion
+	let held = p.moduleAt(modIndex(module))
+	return ModuleVersion.make(module, parsedFor: held.parsedFor.clone(), madeFor: held.madeFor.clone(), hides: hides)
+end 'versionIn'
+
+// requireNamedVersions stops the compile where p, which a task reads that takes the module of products as settled, holds another version
+// of a module that it names than the one it was made against (requireOneVersion).
+export function requireNamedVersions(p Project, products ModuleProducts)
+	requireVersionsOf(p, module: products.record)
+end 'requireNamedVersions'
+
+// requireVersionsOf is requireNamedVersions of module, a module of p.
+export function requireVersionsOf(p Project, module Module)
+	let other = otherVersionIn(p, module: module)
+	if other.isSome() then panic("ast: {other.unwrap()}")
+end 'requireVersionsOf'
+
+// otherVersionIn is the first module of which p holds another version than the one module names, in words, or none.
+function otherVersionIn(p Project, module Module) returns Option with String
+	for named in module.namedFor 'named'
+		let held = p.moduleAt(modIndex(named.module))
+		if not named.stands(held) then return Option.some("{module.display()} is kept, and the compile reads another version of {held.display()} than the one it names")
+	end 'named'
+	return Option.none
+end 'otherVersionIn'
+
+// requireOneVersion stops the compile where a module of p that compiled does not hold names another that compiled holds, or a version of it
+// that p does not hold (Module.namedFor). What such a module holds are places in the version it named, and one that was looked up in
+// another may stand for another declaration there, which no check would notice.
+function requireOneVersion(p Project, compiled CompiledSet)
+	let mixed = mixedVersions(p, compiled: compiled)
+	if mixed.isSome() then panic("ast: {mixed.unwrap()}")
+end 'requireOneVersion'
+
+// mixedVersions is the first module that requireOneVersion stops the compile for, with the other it names, in words, or none.
+function mixedVersions(p Project, compiled CompiledSet) returns Option with String
+	for m in 0 upto p.moduleCount() 'modules'
+		if compiled.compiles(m) then continue 'modules'
+		for named in p.moduleAt(m).namedFor 'named'
+			let d = modIndex(named.module)
+			if compiled.compiles(d) and not named.hides then return Option.some("{p.moduleAt(m).display()} is kept, and the compile makes {p.moduleAt(d).display()}, which it names, again")
+		end 'named'
+		let other = otherVersionIn(p, module: p.moduleAt(m))
+		if other.isSome() then return other
+	end 'modules'
+	return Option.none
+end 'mixedVersions'
+
+// requireOneView stops the compile where a task of the project looks up what one module's products say of another in a base that
+// may hold another version of it (CompileBase.mixes): it asks for the view of the module instead (viewFrom with the module held).
+function requireOneView(p Project)
+	if mixesVersions(p.views) then panic("ast: {viewOfTask(p.views).reader} reads across the modules of a compile that holds two versions of one")
+end 'requireOneView'
+
+// mixesVersions is whether views is the view of a task of a project that may hold two versions of a module.
+function mixesVersions(views TaskViews) returns bool
+	return views.count() > 0 and views.get(0).mixesVersions()
+end 'mixesVersions'
+
+// viewPlaces are where a view of the compile of the modules compiled reads each slot: their products at their places in what a task
+// knows, and sharedSlot and every other module in the base tables, which hold it (baseOf).
 function viewPlaces(compiled CompiledSet) returns ViewPlaces
 	var places = ViewPlaces.create(0)
 	places.reserve(viewSlots(compiled))
 	places.push(ViewPlace.make(ViewSource.kept, at: sharedSlot))
 	for m in 0 upto compiled.moduleCount() 'modules'
-		let at = compiled.placeAt(m)
 		if compiled.compiles(m) 'compiled'
-			places.push(ViewPlace.make(ViewSource.product, at: at))
+			places.push(ViewPlace.make(ViewSource.product, at: compiled.slotOf(m)))
 		end 'compiled' else 'kept'
-			places.push(ViewPlace.make(ViewSource.kept, at: keptBaseSlot(at)))
+			places.push(ViewPlace.make(ViewSource.kept, at: keptBaseSlot(compiled.placeAt(m))))
 		end 'kept'
 	end 'modules'
 	return places
@@ -579,7 +715,7 @@ end 'ProductTrie'
 // slot of the compile), shared, as an executor of behaviours gives a task what it captured. A read answers from where
 // placeOf finds the slot, so making a view copies nothing of a module. The tables of the held module are read in the task's
 // state, so the view refuses a read of them. reader names the task, for a read that a view that verifies its reads
-// (--verify-reads) refuses.
+// (ReadRule) refuses.
 type TaskView
 	var base as frozen with CompileBase
 	var models as ProductTrie
@@ -588,22 +724,24 @@ type TaskView
 	// them, and a match binding is not a place a function may lend.
 	var held as Count
 	var heldProducts as ModelList
-	var verifies as bool
+	var rule as ReadRule
 	var reader as String
 	var names as frozen with ProjectNames
 
-	static function of(consumes base frozen with CompileBase, consumes models ProductTrie, held Count, verifies bool, consumes reader String, consumes names frozen with ProjectNames) returns TaskView
+	static function of(consumes base frozen with CompileBase, consumes models ProductTrie, held Count, rule ReadRule, consumes reader String, consumes names frozen with ProjectNames) returns TaskView
 		var heldProducts = ModelList.create(0)
 		var direct = noneSlot
-		if held != noneSlot 'held'
-			let place = base.placeAt(held)
-			if place.from == ViewSource.product 'compiled'
-				heldProducts.push(share(models.modelAt(place.at)))
-				direct = held
-			end 'compiled'
-		end 'held'
-		return TaskView{base: base, models: models, held: direct, heldProducts: heldProducts, verifies: verifies, reader: reader, names: names}
+		if held != noneSlot and base.compiled.compiles(table.predecessor(held)) 'compiled'
+			heldProducts.push(share(models.modelAt(base.compiled.slotOf(table.predecessor(held)))))
+			direct = held
+		end 'compiled'
+		return TaskView{base: base, models: models, held: direct, heldProducts: heldProducts, rule: rule, reader: reader, names: names}
 	end 'of'
+
+	// mixesVersions is whether the view is one of the project that may hold two versions of a module.
+	function mixesVersions() returns bool
+		return base.mixes and held == noneSlot
+	end 'mixesVersions'
 
 	function moduleAt(at Count) returns borrowed Module
 		let place = placeOf(self, slot: table.successor(at))
@@ -624,6 +762,7 @@ type TaskView
 	end 'resolutionAt'
 
 	function typingAt(at Count) returns borrowed frozen with Typing
+		if mixesVersions() then panic("ast: {reader} reads a typing of a compile that holds two versions of a module")
 		let place = placeOf(self, slot: table.successor(at))
 		match place.from 'from'
 			kept then return base.project.typingAt(table.predecessor(place.at))
@@ -633,6 +772,7 @@ type TaskView
 	end 'typingAt'
 
 	function typeSlotAt(slot Count) returns borrowed TypeSlot
+		if mixesVersions() then panic("ast: {reader} reads a type of a compile that holds two versions of a module")
 		let place = placeOf(self, slot: slot)
 		match place.from 'from'
 			kept then return base.project.types.slotAt(place.at)
@@ -642,6 +782,7 @@ type TaskView
 	end 'typeSlotAt'
 
 	function funcSlotAt(slot Count) returns borrowed FuncSlot
+		if mixesVersions() then panic("ast: {reader} reads a function of a compile that holds two versions of a module")
 		let place = placeOf(self, slot: slot)
 		match place.from 'from'
 			kept then return base.project.funcs.slotAt(place.at)
@@ -668,6 +809,16 @@ type TaskView
 end 'TaskView'
 
 typealias TaskViews = Array with frozen with TaskView
+
+// ReadRule is what a task's view holds a read of another module's declarations to: nothing (free), that a stage the task waited on
+// made what it reads (waited), that and that the other module's surface shows the declaration (shown, holdToShown), or as shown of a
+// task that may also look a name up among the modules (naming, requireNaming).
+export enum ReadRule
+	free
+	waited
+	shown
+	naming
+end 'ReadRule'
 
 // ViewSource is where a task's view answers a slot from: the base tables, the products of the compiled module the task
 // holds, or the products of another compiled module, in what it knows.
@@ -697,14 +848,48 @@ function placeOf(view TaskView, slot Count) returns borrowed ViewPlace
 	return view.base.placeAt(slot)
 end 'placeOf'
 
-// verifiesReads is whether views is a task's view that stops the compile at a read of an entry it does not hold.
+// verifiesReads is whether views is a task's view that holds its reads to a rule.
 function verifiesReads(views TaskViews) returns bool
-	return views.count() > 0 and views.get(0).verifies
+	return views.count() > 0 and views.get(0).rule != ReadRule.free
 end 'verifiesReads'
 
+// readsShownOnly is whether views is a task's view that holds its reads to the surfaces of the modules.
+function readsShownOnly(views TaskViews) returns bool
+	if views.count() == 0 then return false
+	return match views.get(0).rule 'rule'
+		shown or
+		naming gives true
+		free or
+		waited gives false
+	end 'rule'
+end 'readsShownOnly'
+
+// requireNaming stops the compile where a task whose reads are held to a rule looks a name up among the modules past the order. What
+// a name of a module means is the resolve's answer alone, which a later target's compile compares (answersDigest): a lookup
+// that a later stage makes would be in no comparison, and the module kept though its answer changed.
+function requireNaming(p Project)
+	if not mayName(p.views) then panic("ast: {viewOfTask(p.views).reader} looks a name up among the modules, which the resolve alone may (requireNaming)")
+end 'requireNaming'
+
+// mayName is whether views lets its reader look a name up among the modules (requireNaming).
+function mayName(views TaskViews) returns bool
+	if views.count() == 0 then return true
+	return match views.get(0).rule 'rule'
+		free or
+		naming gives true
+		waited or
+		shown gives false
+	end 'rule'
+end 'mayName'
+
+// viewOfTask is the one view of views, those of a project that a task reads (verifiesReads).
+function viewOfTask(views TaskViews) returns borrowed frozen with TaskView
+	return try views.get(0) otherwise panic("a read held to a rule with no view of a task")
+end 'viewOfTask'
+
 // viewFrom is the project as a task reads it (TaskView): made in constant time, whatever the count of modules.
-export function viewFrom(consumes base frozen with CompileBase, consumes models ProductTrie, held Count, consumes reader String, verifies bool, consumes names frozen with ProjectNames) returns Project
-	let view = freeze(TaskView.of(base, models: models, held: held, verifies: verifies, reader: reader, names: names))
+export function viewFrom(consumes base frozen with CompileBase, consumes models ProductTrie, held Count, consumes reader String, rule ReadRule, consumes names frozen with ProjectNames) returns Project
+	let view = freeze(TaskView.of(base, models: models, held: held, rule: rule, reader: reader, names: names))
 	var views = TaskViews.create(0)
 	views.push(share(view))
 	return Project.view(view.base.project.root.clone(), home: view.base.project.home.clone(), minted: view.base.project.minted.clone(), stagedFrom: view.base.project.stagedFrom.clone(), target: view.base.project.target.clone(), entry: view.base.project.entry.clone(), checksStrings: view.base.project.checksStrings, countsBoundsTests: view.base.project.countsBoundsTests, coverage: view.base.project.coverage, switches: view.base.project.switches.clone(), debugStream: view.base.project.debugStream, bootstrap: view.base.project.bootstrap, sourceOrder: view.base.project.sourceOrder, keepsSpans: view.base.project.keepsSpans, reportsReach: view.base.project.reportsReach, rootModule: view.base.project.rootModule, library: view.base.project.library.clone(), scriptlib: view.base.project.scriptlib.clone(), stdlib: view.base.project.stdlib.clone(), types: TypeTable.view(TypeSlots.create(0), views: views.clone()), funcs: FuncTable.view(FuncSlots.create(0), views: views.clone()), builtins: share(view.base.project.builtins), views: views)

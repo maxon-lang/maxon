@@ -23,6 +23,14 @@ let heapAllocationsAt = 1
 
 let heapBytesAt = 4
 
+// allocationsTitle starts the rows, one for each stage and after the heap line, of what the stage's tasks allocated: `<stage> <n>`,
+// with the count at allocationCountAt.
+let allocationsTitle = "allocations by stage"
+
+let allocationColumns = 2
+
+let allocationCountAt = 1
+
 // linesPrefix starts the line of the lines a compile compiled, `lines compiled: <n>`, which a build prints once for each of its
 // compiles: the runtime's, when it is not cached, and the program's.
 let linesPrefix = "lines compiled:"
@@ -51,16 +59,74 @@ end 'Heap'
 
 export typealias Heaps = Array with Heap
 
+// Site is what the tasks of one stage allocated, or of one place outside the stages.
+export type Site
+	export var name as String
+	export var count as Count
+
+	export static function make(name String, count Count) returns Site
+		return Site{name: name.clone(), count: count}
+	end 'make'
+end 'Site'
+
+export typealias SiteRows = Array with Site
+
+// Sites is the allocations that a text's compiles made, by the stage that made them, in the order the stages first appear, the
+// reports of a lint's targets added together.
+export type Sites
+	export var rows as SiteRows
+
+	export static function create() returns Sites
+		return Sites{rows: SiteRows.create(0)}
+	end 'create'
+
+	// add counts allocations more to the stage called name.
+	export function add(mutates self, name String, count Count)
+		for i in 0 upto rows.count() 'rows'
+			let row = rows.get(i)
+			if row.name == name 'found'
+				rows.set(i, value: Site.make(name, count: try row.count + count otherwise panic("timings: the allocations of a stage pass a word")))
+				return
+			end 'found'
+		end 'rows'
+		rows.push(Site.make(name, count: count))
+	end 'add'
+
+	// countOf is what the stage called name allocated, none where no report has the stage.
+	export function countOf(name String) returns Count
+		for row in rows 'rows'
+			if row.name == name then return row.count
+		end 'rows'
+		return 0
+	end 'countOf'
+
+	// total is what every stage allocated.
+	export function total() returns Count
+		var sum = 0 as Count
+		for row in rows 'rows'
+			sum = try sum + row.count otherwise panic("timings: the allocations of the stages pass a word")
+		end 'rows'
+		return sum
+	end 'total'
+end 'Sites'
+
 // Allocated is what the compiles of a text allocated. A lint reports once for each target it checks, each report's heap line being
 // the process's total at that report, so the first report's line is the first target's compile alone and the last is all of them.
+// sites are the stages' allocations of every report together, which the total holds besides what was allocated outside the stages.
 export type Allocated
 	export var total as Heap
 	export var first as Heap
 	export var reports as Count
+	export var sites as Sites
 
-	export static function make(consumes total Heap, consumes first Heap, reports Count) returns Allocated
-		return Allocated{total: total, first: first, reports: reports}
+	export static function make(consumes total Heap, consumes first Heap, reports Count, consumes sites Sites) returns Allocated
+		return Allocated{total: total, first: first, reports: reports, sites: sites}
 	end 'make'
+
+	// unstaged is one report of a compile whose stages' tasks allocated nothing: whatever it allocated lies outside them.
+	export static function unstaged(allocations Count, bytes Count) returns Allocated
+		return Allocated{total: Heap.make(allocations, bytes: bytes), first: Heap.make(allocations, bytes: bytes), reports: 1, sites: Sites.create()}
+	end 'unstaged'
 end 'Allocated'
 
 // Report is a report's table of stages and its total in milliseconds, and the line of the heap, which a compiler built before the
@@ -72,10 +138,11 @@ export type Report
 	export var total as FullRangeFloat
 	export var heap as Option with Heap
 	export var heaps as Heaps
+	export var sites as Sites
 	export var lines as Option with Count
 
 	static function empty() returns Report
-		return Report{stages: Stages.create(0), total: 0.0, heap: Option.none, heaps: Heaps.create(0), lines: Option.none}
+		return Report{stages: Stages.create(0), total: 0.0, heap: Option.none, heaps: Heaps.create(0), sites: Sites.create(), lines: Option.none}
 	end 'empty'
 
 	// millisOf is the milliseconds of the stage.
@@ -97,7 +164,7 @@ export type Report
 	// allocated is what the text's compiles allocated: the last report's heap line and the first's.
 	export function allocated() returns Allocated throws sys.Failure
 		let first = try heaps.get(0) otherwise throw sys.fail("--timings: the report has no line \"{heapPrefix} ...\" of what the compiler allocated")
-		return Allocated.make(try self.heapUse(), first: first.clone(), reports: heaps.count())
+		return Allocated.make(try self.heapUse(), first: first.clone(), reports: heaps.count(), sites: sites.clone())
 	end 'allocated'
 
 	// linesCompiled are the lines that are not blank of every module that the build's compiles compiled, the runtime's among them
@@ -114,6 +181,8 @@ end 'Report'
 export function read(text String) returns Report throws sys.Failure
 	var report = Report.empty()
 	var heaps = Heaps.create(0)
+	var sites = Sites.create()
+	var inAllocations = false
 	var inTable = false
 	var ended = false
 	var lines = 0 as Count
@@ -138,6 +207,15 @@ export function read(text String) returns Report throws sys.Failure
 			report.heap = Option.some(heap)
 			continue 'lines'
 		end 'heap'
+		if ended and line == allocationsTitle 'title'
+			inAllocations = true
+			continue 'lines'
+		end 'title'
+		if inAllocations and fields.count() == allocationColumns 'allocations'
+			sites.add(fields.get(0), count: try countIn(fields, at: allocationCountAt, line: line))
+			continue 'lines'
+		end 'allocations'
+		inAllocations = false
 		if not inTable or fields.count() != stageColumns then continue 'lines'
 		let stage = fields.get(0)
 		let time = fields.get(1)
@@ -153,6 +231,7 @@ export function read(text String) returns Report throws sys.Failure
 	end 'lines'
 	if not ended then throw sys.fail("--timings: no table of stages ended by a \"{totalStage}\" row in\n{text}")
 	report.heaps = heaps
+	report.sites = sites
 	if linesRead then report.lines = Option.some(lines)
 	return report
 end 'read'

@@ -3,6 +3,8 @@
 
 typealias TimeTotals = Array with Count
 
+typealias AllocationTotals = Array with Count
+
 typealias TimingNames = Array with String
 
 // timingsTopModules is how many of the slowest modules the report lists.
@@ -21,6 +23,11 @@ let nameColumnWidth = 26 as Count
 let timeColumnWidth = 11 as Count
 
 let shareColumnWidth = 8 as Count
+
+let allocationColumnWidth = 12 as Count
+
+// allocationsTitle is the line that starts the rows of what each stage allocated, which gate scale reads.
+let allocationsTitle = "allocations by stage"
 
 let nameIndent = "  "
 
@@ -60,6 +67,9 @@ type Timings
 	// stageNanos is by stage, and moduleNanos by module, of the tasks of a stage of one module.
 	var stageNanos as TimeTotals
 	var moduleNanos as TimeTotals
+	// stageAllocations is by stage what every thread allocated while its tasks ran, so that two compiles of one program that
+	// allocate differently show in which stage, or outside them all.
+	var stageAllocations as AllocationTotals
 	// lower and emit are charged the time of each phase of the lower and the emit stage, which the stages' own times hold.
 	var lower as table.PhaseClock
 	var emit as backend.EmitClock
@@ -83,32 +93,36 @@ type Timings
 	var started as MetricsMark
 
 	static function off() returns Timings
-		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, checkedKept: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none()}
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), stageAllocations: AllocationTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, checkedKept: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none()}
 	end 'off'
 
 	// start is a table for the stages named, in order, and for modules modules, whose count of checked states kept starts at
 	// checkedKeptBefore.
 	static function start(consumes stageNames TimingNames, modules Count, checkedKeptBefore Count) returns Timings
 		var stageNanos = TimeTotals.create(0)
+		var stageAllocations = AllocationTotals.create(0)
 		for _ in 0 upto stageNames.count() 'stages'
 			stageNanos.push(0)
+			stageAllocations.push(0)
 		end 'stages'
 		var moduleNanos = TimeTotals.create(0)
 		for _ in 0 upto modules 'modules'
 			moduleNanos.push(0)
 		end 'modules'
-		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, checkedKept: checkedKeptBefore, copies: backend.InstanceCopies.make(false), started: MetricsMark.now()}
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, stageAllocations: stageAllocations, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, checkedKept: checkedKeptBefore, copies: backend.InstanceCopies.make(false), started: MetricsMark.now()}
 	end 'start'
 
 	// addProject charges a task of a stage of the project as a whole.
-	function addProject(mutates self, stage Count, nanos Count)
+	function addProject(mutates self, stage Count, nanos Count, allocations Count)
 		let before = try stageNanos.get(stage) otherwise panic("stageNanos: index out of range")
 		try stageNanos.set(stage, value: try before + nanos otherwise panic("driver: the time of a stage passes a word of nanoseconds")) otherwise panic("stageNanos: index out of range")
+		let allocated = try stageAllocations.get(stage) otherwise panic("stageAllocations: index out of range")
+		try stageAllocations.set(stage, value: try allocated + allocations otherwise panic("driver: the allocations of a stage pass a word")) otherwise panic("stageAllocations: index out of range")
 	end 'addProject'
 
 	// addModule charges a task of a stage of one module, to the stage and to the module.
-	function addModule(mutates self, stage Count, module Count, nanos Count)
-		addProject(stage, nanos: nanos)
+	function addModule(mutates self, stage Count, module Count, nanos Count, allocations Count)
+		addProject(stage, nanos: nanos, allocations: allocations)
 		let before = try moduleNanos.get(module) otherwise panic("moduleNanos: index out of range")
 		try moduleNanos.set(module, value: try before + nanos otherwise panic("driver: the time of a module passes a word of nanoseconds")) otherwise panic("moduleNanos: index out of range")
 	end 'addModule'
@@ -143,8 +157,8 @@ type Timings
 		return sum
 	end 'total'
 
-	// report is the table of the stages, what the process allocated (heap), and the slowest modules among those compiled, which
-	// names holds by module.
+	// report is the table of the stages, what the process allocated (heap), what each stage's tasks allocated, and the slowest
+	// modules among those compiled, which names holds by module.
 	function report(title String, names TimingNames, compiled ast.CompiledSet, heap HeapUse) returns String
 		let whole = total()
 		var text = "{copies.report()}{title}: total {millisText(whole)} ms\n"
@@ -152,7 +166,7 @@ type Timings
 		for i in 0 upto stageNanos.count() 'stages'
 			text = "{text}{row(try stageNames.get(i) otherwise panic("stageNames: index out of range"), time: millisText(stageNanos.get(i)), share: shareText(stageNanos.get(i), whole: whole))}"
 		end 'stages'
-		text = "{text}{rule()}{row("total", time: millisText(whole), share: shareText(whole, whole: whole))}{heap.line()}"
+		text = "{text}{rule()}{row("total", time: millisText(whole), share: shareText(whole, whole: whole))}{heap.line()}{allocationsReport()}"
 		text = "{text}{rangesReport(ranges.total(), whole: whole)}"
 		text = "{text}{phasesReport("lower phases", clock: lower, names: opt.OptPhase.allCaseNames)}"
 		text = "{text}{phasesReport("emit phases", clock: emit.phases, names: backend.EmitPhase.allCaseNames)}"
@@ -180,6 +194,16 @@ type Timings
 		end 'ranks'
 		return text
 	end 'report'
+
+	// allocationsReport is the allocations that each stage's tasks made, one row for each stage, which gate scale reads to say where
+	// two compiles of one program that allocated differently differ.
+	function allocationsReport() returns String
+		var text = "{allocationsTitle}\n"
+		for i in 0 upto stageAllocations.count() 'stages'
+			text = "{text}{padRight("{nameIndent}{try stageNames.get(i) otherwise panic("stageNames: index out of range")}", width: nameColumnWidth)}{padLeft("{stageAllocations.get(i)}", width: allocationColumnWidth)}\n"
+		end 'stages'
+		return text
+	end 'allocationsReport'
 
 	// metrics is the block of rows that --metrics= appends for a compile whose stages ended at ended, as its compile row and the
 	// rows that belong to it. Every number is a whole one, the times in nanoseconds; the task time is the sum of the tasks' wall

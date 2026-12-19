@@ -61,8 +61,8 @@ test 'a view reads sharedSlot and a kept module in the base, the held module in 
 	models.push(freeze(publish(heldHome, segments: Phase.bodies.ordinal)))
 	models.push(freeze(publish(otherHome, segments: Phase.bodies.ordinal)))
 	let known = ProductTrie.of(freeze(ProductNode.leaf(models)), bits: productBits, slots: compiled.count())
-	let base = freeze(CompileBase.of(p, compiled: compiled, names: freeze(ProjectNames.unbuilt())))
-	let view = viewFrom(base, models: known, held: moduleSlot(held), reader: "the check of held", verifies: true, names: freeze(ProjectNames.unbuilt()))
+	let base = freeze(CompileBase.of(p, compiled: compiled, names: freeze(ProjectNames.unbuilt()), mixes: false))
+	let view = viewFrom(base, models: known, held: moduleSlot(held), reader: "the check of held", rule: ReadRule.waited, names: freeze(ProjectNames.unbuilt()))
 	let shared = p.types.slotAt(sharedSlot).listLength(nominalTypes)
 	if shared == 0 then panic("the project's sharedSlot holds no types")
 	expectCount(view.types.slotAt(sharedSlot).listLength(nominalTypes), expected: shared, label: "the types of sharedSlot the view reads")
@@ -77,3 +77,72 @@ test 'a view reads sharedSlot and a kept module in the base, the held module in 
 	expectCompiled(view, module: other, path: otherPath, lent: false)
 	expectCount(viewInputs(view).of(moduleSlot(kept), present: 3), expected: 3, label: "the segments of a kept module, read whole")
 end 'a view reads sharedSlot and a kept module in the base, the held module in its task, and another compiled one in its products'
+
+// marksOf are the marks of two modules, the one at keptPath and the one at otherPath.
+function marksOf(kept bool, other bool) returns CompiledSet
+	var marks = Reached.create(0)
+	marks.push(kept)
+	marks.push(other)
+	return CompiledSet.of(marks)
+end 'marksOf'
+
+// versionsProject is a project whose module at keptPath names the module at otherPath as a compile for named made it, or, where hides, meets
+// only what that module hides, where the project holds it as one for held did.
+function versionsProject(named Target, held Target, hides bool) returns Project
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	var kept = pathModule(keptPath)
+	var versions = VersionList.create(0)
+	versions.push(ModuleVersion.make(1 as diag.ModuleID, parsedFor: knownTargetIndex(named), madeFor: knownTargetIndex(named), hides: hides))
+	kept.namedFor = freeze(versions)
+	var other = pathModule(otherPath)
+	other.madeFor = knownTargetIndex(held)
+	_ = addModule(p, m: kept)
+	_ = addModule(p, m: other)
+	return p
+end 'versionsProject'
+
+test 'a kept module stands beside the one version of a module that it names'
+	let targets = knownTargets()
+	let first = targets.get(0)
+	let later = targets.get(1)
+	let same = versionsProject(first, held: first, hides: false)
+	if mixedVersions(same, compiled: marksOf(false, other: false)).isSome() then panic("the version that a kept module names is refused")
+	if not mixedVersions(same, compiled: marksOf(false, other: true)).isSome() then panic("a module that the compile makes again is taken for the version a kept one names")
+	if mixedVersions(same, compiled: marksOf(true, other: true)).isSome() then panic("a module that the compile makes is held to the version it named before")
+	if not mixedVersions(versionsProject(first, held: later, hides: false), compiled: marksOf(false, other: false)).isSome() then panic("another target's version of a module is taken for the one a kept module names")
+	for other in [false, true] 'hidden'
+		if mixedVersions(versionsProject(first, held: later, hides: true), compiled: marksOf(false, other: other)).isSome() then panic("a module that hides a name from a kept one is held to the version its resolve met")
+	end 'hidden'
+end 'a kept module stands beside the one version of a module that it names'
+
+// projectView is the view of two modules, both compiled, that a task holding the slot held reads under rule, where mixes says whether
+// the compile may hold two versions of one.
+function projectView(held Count, rule ReadRule, mixes bool) returns Project
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let compiled = marksOf(true, other: true)
+	var models = ModelList.create(0)
+	for path in [keptPath, otherPath] 'modules'
+		let module = addModule(p, m: pathModule(path))
+		var made as TypeID
+		models.push(freeze(publish(compiledHome(module, path: path, name: "Made", made: made), segments: Phase.bodies.ordinal)))
+	end 'modules'
+	sealProject(p, compiled: compiled)
+	let known = ProductTrie.of(freeze(ProductNode.leaf(models)), bits: productBits, slots: compiled.count())
+	return viewFrom(freeze(CompileBase.of(p, compiled: compiled, names: freeze(ProjectNames.unbuilt()), mixes: mixes)), models: known, held: held, reader: "a task", rule: rule, names: freeze(ProjectNames.unbuilt()))
+end 'projectView'
+
+test 'a task of the project alone may meet two versions of a module'
+	let own = moduleSlot(0 as diag.ModuleID)
+	if not mixesVersions(projectView(noneSlot, rule: ReadRule.waited, mixes: true).views) then panic("a task of the project reads across two versions of a module")
+	if mixesVersions(projectView(own, rule: ReadRule.waited, mixes: true).views) then panic("the view of a module is taken for one that holds two versions of another")
+	if mixesVersions(projectView(noneSlot, rule: ReadRule.waited, mixes: false).views) then panic("a compile that holds one version of each module is taken for one that holds two")
+end 'a task of the project alone may meet two versions of a module'
+
+test 'a name is looked up among the modules up to the order alone'
+	for rule in [ReadRule.free, ReadRule.naming] 'may'
+		if not mayName(projectView(noneSlot, rule: rule, mixes: false).views) then panic("the rule {rule.name} keeps a name from being looked up")
+	end 'may'
+	for rule in [ReadRule.waited, ReadRule.shown] 'mayNot'
+		if mayName(projectView(noneSlot, rule: rule, mixes: false).views) then panic("the rule {rule.name} lets a stage past the order look a name up")
+	end 'mayNot'
+end 'a name is looked up among the modules up to the order alone'

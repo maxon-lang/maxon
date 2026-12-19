@@ -164,13 +164,13 @@ type Strand
 
 	// keptIn is the strand with each of its files that lies in a process's entry of staging moved out of it to a name of
 	// strandedPrefix, which no sweep removes; a file the system will not move stays where it is.
-	function keptIn(staging FilePath) returns Strand
+	function keptIn(staging FilePath, pausing BusyPauser) returns Strand
 		var earlierKept = Option.none as Option with FilePath
 		match earlier 'earlier'
-			some(path) then earlierKept = Option.some(strandedOutOf(path, staging: staging))
+			some(path) then earlierKept = Option.some(strandedOutOf(path, staging: staging, pausing: pausing))
 			none then break
 		end 'earlier'
-		return Strand.make(earlierKept, fresh: strandedOutOf(fresh, staging: staging), reason: reason.clone())
+		return Strand.make(earlierKept, fresh: strandedOutOf(fresh, staging: staging, pausing: pausing), reason: reason.clone())
 	end 'keptIn'
 
 	// earlierText is where the earlier file is, as E6002 names it.
@@ -205,8 +205,9 @@ end 'Placed'
 // but those a refusal names, which are moved out of the entry so that no sweep removes them (strandedPrefix); one the system will
 // not remove, as Windows will not an executable a program runs, stays in the entry for the sweep of a build after this process
 // has ended. The counts a run of the earlier executable left are deleted once the set is placed. Every delivery first sweeps the
-// staging directory (ownEntry).
-export function deliver(delivery Delivery, consumes contents DeliveredBytes, log Logger) throws OutputRefusal
+// staging directory (ownEntry). A rename or a delete of the set that the system refuses as busy, a file another program holds for
+// a moment, is asked again for as long as a BusyWait has time, each pause passed by pausing, by renameInto and by the steps that put back and keep files.
+export function deliver(delivery Delivery, consumes contents DeliveredBytes, log Logger, pausing BusyPauser = sleepsFor) throws OutputRefusal
 	let staging = delivery.staging()
 	let entry = ownEntry(staging, log: log)
 	let placings = placingsOf(delivery, contents: contents, entry: entry)
@@ -218,9 +219,9 @@ export function deliver(delivery Delivery, consumes contents DeliveredBytes, log
 	end 'unstaged'
 	var earliers = Earliers.create(0)
 	for (at, placing) in placings.enumerated() 'files'
-		match consumes placeOne(placing, last: table.successor(at as Count) == placings.count(), entry: entry, asides: asides) 'placed'
+		match consumes placeOne(placing, last: table.successor(at as Count) == placings.count(), entry: entry, asides: asides, pausing: pausing) 'placed'
 			placed(earlier) then earliers.push(earlier)
-			refused(failure) then throw OutputRefusal.delivery(undone(delivery, failure: failure, placings: placings, earliers: earliers, asides: asides, entry: entry))
+			refused(failure) then throw OutputRefusal.delivery(undone(delivery, failure: failure, placings: placings, earliers: earliers, asides: asides, entry: entry, pausing: pausing))
 		end 'placed'
 	end 'files'
 	leave(placings, asides: asides, keep: StringList.create(0), entry: entry)
@@ -245,13 +246,13 @@ end 'ownEntry'
 
 // undone is the refusal of delivery by failure, once it has put back what was placed (putBack) and removed what it made but the
 // files the refusal names.
-function undone(delivery Delivery, consumes failure Failure, placings Placings, earliers Earliers, asides FilePathArray, entry FilePath) returns DeliveryRefusal
+function undone(delivery Delivery, consumes failure Failure, placings Placings, earliers Earliers, asides FilePathArray, entry FilePath, pausing BusyPauser) returns DeliveryRefusal
 	var unplaced = failure
-	unplaced.strands.append(putBack(placings, earliers: earliers))
+	unplaced.strands.append(putBack(placings, earliers: earliers, pausing: pausing))
 	let staging = delivery.staging()
 	var kept = Strands.create(0)
 	for strand in unplaced.strands 'strands'
-		kept.push(strand.keptIn(staging))
+		kept.push(strand.keptIn(staging, pausing: pausing))
 	end 'strands'
 	unplaced.strands = kept
 	leave(placings, asides: asides, keep: strandedPaths(unplaced.strands), entry: entry)
@@ -345,12 +346,18 @@ end 'stagingRefusal'
 
 // placeOne renames placing into place (renameInto), keeping its earlier file aside unless it is the last of its set; each path a
 // file was moved aside to is added to asides.
-function placeOne(placing Placing, last bool, entry FilePath, mutates asides FilePathArray) returns Placed
+function placeOne(placing Placing, last bool, entry FilePath, mutates asides FilePathArray, pausing BusyPauser) returns Placed
 	let target = placing.target.clone()
 	let staged = placing.staged.clone()
-	let displaced = try renameInto(staged.clone(), to: target.clone(), aside: asideIn(entry, target: target), keepsEarlier: not last) otherwise (e) 'unplaced'
-		return Placed.refused(placingRefusal(e, staged: staged, target: target))
-	end 'unplaced'
+	#if bootstrap(true)
+		let displaced = try renameInto(staged.clone(), to: target.clone(), aside: asideIn(entry, target: target), keepsEarlier: not last) otherwise (e) 'unplaced'
+			return Placed.refused(placingRefusal(e, staged: staged, target: target))
+		end 'unplaced'
+	#else
+		let displaced = try renameInto(staged.clone(), to: target.clone(), aside: asideIn(entry, target: target), keepsEarlier: not last, pausing: pausing) otherwise (e) 'unplaced'
+			return Placed.refused(placingRefusal(e, staged: staged, target: target))
+		end 'unplaced'
+	#endif
 	return match consumes displaced 'displaced'
 		nothingThere gives Placed.placed(Earlier.nothing)
 		renamedOver gives Placed.placed(Earlier.renamedOver)
@@ -384,15 +391,15 @@ function asideIn(entry FilePath, target FilePath) returns FilePath
 end 'asideIn'
 
 // putBack puts back what was at the target of each placed file, last placed first, and is the files it could not.
-function putBack(placings Placings, earliers Earliers) returns Strands
+function putBack(placings Placings, earliers Earliers, pausing BusyPauser) returns Strands
 	var strands = Strands.create(0)
 	var at = earliers.count()
 	while at > 0 'placed'
 		at = table.predecessor(at)
 		let target = (try placings.get(at) otherwise panic("ast: a placed file past the placings")).target.clone()
 		match try earliers.get(at) otherwise panic("ast: a placed file past its earlier files") 'earlier'
-			nothing then deleteNew(target, strands: strands)
-			movedAside(aside) then moveBack(aside, target: target, strands: strands)
+			nothing then deleteNew(target, strands: strands, pausing: pausing)
+			movedAside(aside) then moveBack(aside, target: target, strands: strands, pausing: pausing)
 			renamedOver then panic("ast: a file renamed over its target is the last of its set, which no refusal follows")
 		end 'earlier'
 	end 'placed'
@@ -400,15 +407,15 @@ function putBack(placings Placings, earliers Earliers) returns Strands
 end 'putBack'
 
 // deleteNew deletes the new file placed at target, where nothing was before it; a refusal is added to strands.
-function deleteNew(target FilePath, mutates strands Strands)
-	try File.delete(target.clone()) otherwise (e) 'undeleted'
+function deleteNew(target FilePath, mutates strands Strands, pausing BusyPauser)
+	try deleteWhileBusy(target.clone(), pausing: pausing) otherwise (e) 'undeleted'
 		strands.push(Strand.make(Option.none, fresh: target, reason: "deleting the new {target.path}: {deleteRefusal(e)}"))
 	end 'undeleted'
 end 'deleteNew'
 
 // moveBack renames the earlier file at aside back over the new one at target; a refusal is added to strands.
-function moveBack(aside FilePath, target FilePath, mutates strands Strands)
-	try File.rename(aside.clone(), to: target.clone()) otherwise (e) 'unmoved'
+function moveBack(aside FilePath, target FilePath, mutates strands Strands, pausing BusyPauser)
+	try renameWhileBusy(aside.clone(), to: target.clone(), pausing: pausing) otherwise (e) 'unmoved'
 		strands.push(Strand.make(Option.some(aside.clone()), fresh: target, reason: "moving {aside.path} back to {target.path}: {renameRefusal(e)}"))
 	end 'unmoved'
 end 'moveBack'
@@ -452,7 +459,8 @@ let strandedPrefix = "stranded-"
 // leave removes the staged files of placings and the files in asides, all but those keep names, then entry where it is empty, as
 // another delivery of this process may still work in it. What the system will not remove stays for the sweep
 // (stagingEntryPrefix), as an executable that a program runs does on Windows. The staging directory stays, as it holds the
-// output's lock (outputLockOf).
+// output's lock (outputLockOf). Its deletes ask once, where the others wait for a busy file: the file of an executable that
+// runs is busy for as long as it runs, so a wait would cost every build that replaced one the whole bound.
 function leave(placings Placings, asides FilePathArray, keep StringList, entry FilePath)
 	for placing in placings 'staged'
 		if not keep.contains(placing.staged.path) then try File.delete(placing.staged.clone()) otherwise ignore
@@ -465,12 +473,12 @@ end 'leave'
 
 // strandedOutOf is path, moved out of a process's entry of staging to a name of strandedPrefix where it lies in one, or path
 // where it does not or the system will not move it.
-function strandedOutOf(path FilePath, staging FilePath) returns FilePath
+function strandedOutOf(path FilePath, staging FilePath, pausing BusyPauser) returns FilePath
 	let entry = try path.parent() otherwise return path.clone()
 	let parent = try entry.parent() otherwise return path.clone()
 	if parent.path != staging.path or not entry.filename().startsWith(stagingEntryPrefix) then return path.clone()
 	let kept = staging.join("{strandedPrefix}{path.filename()}")
-	try File.renameNew(path.clone(), to: kept.clone()) otherwise return path.clone()
+	try renameNewWhileBusy(path.clone(), to: kept.clone(), pausing: pausing) otherwise return path.clone()
 	return kept
 end 'strandedOutOf'
 
@@ -564,3 +572,24 @@ export function createRefusal(e DirectoryCreateError) returns String
 		createFailed(path) gives "the system refused to make {path.path}"
 	end 'why'
 end 'createRefusal'
+
+#if bootstrap(true)
+	// The seed's library has no BusyPauser and no waiting rename or delete, so a build by the seed makes each call once.
+	export typealias BusyPauser = function(DurationMs)
+
+	function sleepsFor(pauseMs DurationMs)
+		sleep(pauseMs as Milliseconds)
+	end 'sleepsFor'
+
+	function renameWhileBusy(from FilePath, to FilePath, pausing BusyPauser) throws FileRenameError
+		try File.rename(from, to: to)
+	end 'renameWhileBusy'
+
+	function renameNewWhileBusy(from FilePath, to FilePath, pausing BusyPauser) throws FileRenameError
+		try File.renameNew(from, to: to)
+	end 'renameNewWhileBusy'
+
+	function deleteWhileBusy(path FilePath, pausing BusyPauser) throws FileAccessError
+		try File.delete(path)
+	end 'deleteWhileBusy'
+#endif

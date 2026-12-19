@@ -1,0 +1,42 @@
+// A declaration that an edit adds to a module can take a name that another module writes and that meant something else: a module below
+// its own, a field, a declaration of the library. The module that writes the name is checked again, though it named nothing of the
+// edited one. Each step is held to a fresh check (EditSequence.step).
+
+// requireTaken checks the program of main, pick and the module other, which holds text, then adds taking to pick, and holds the modules
+// checked again to rechecked, and then takes it out again, which checks undone again: every module where the name refused the program.
+function requireTaken(what String, main String, other String, text String, taking String, rechecked String, undone String)
+	let word = countFunction("export ", name: "word", body: "return 1")
+	var s = EditSequence.empty()
+	s.put("", file: "main.maxon", text: main)
+	s.put("pick", file: "pick.maxon", text: word)
+	s.put(other, file: "other.maxon", text: text)
+	s.step("{what}, before", rechecked: ["", "pick", other.replace("/", with: ".")])
+	s.put("pick", file: "pick.maxon", text: "{word}\n{taking}")
+	s.step(what, rechecked: rechecked.split(commaText))
+	s.put("pick", file: "pick.maxon", text: word)
+	s.step("{what}, undone", rechecked: undone.split(commaText))
+	s.ended()
+end 'requireTaken'
+
+let mainAndPick = ",pick"
+
+let pickAndOther = "pick,side"
+
+test 'an unexported type added to a module takes the name of a module below its own'
+	requireTaken("child type", main: printing(childCall), other: "pick/Kind", text: childSource(), taking: hiddenKindSource("Kind"), rechecked: mainAndPick, undone: mainAndPick)
+end 'an unexported type added to a module takes the name of a module below its own'
+
+test 'an unexported function added to a module takes the name of a module below its own'
+	requireTaken("child function", main: printing(childCall), other: "pick/Kind", text: childSource(), taking: countFunction("", name: "Kind", body: "return 1"), rechecked: mainAndPick, undone: ",pick,pick.Kind")
+end 'an unexported function added to a module takes the name of a module below its own'
+
+test 'an exported type added to a module takes a bare name from the library'
+	let side = "typealias Names = Set with String\n\nexport function counted() returns Count\n\tlet names = Names from [\"a\"]\n\treturn names.count()\nend 'counted'\n"
+	requireTaken("bare type", main: printing("1"), other: "side", text: side, taking: "export type Set\n\texport var held as Count\nend 'Set'\n", rechecked: pickAndOther, undone: ",pick,side")
+end 'an exported type added to a module takes a bare name from the library'
+
+test 'a type added to a module has the name of a field that heads a chain elsewhere'
+	let side = "export type Inner\n\texport var n as Count\nend 'Inner'\n\nexport type Box\n\texport var held as Inner\nend 'Box'\n\nextension Box\n\texport function got() returns Count\n\t\treturn held.n\n\tend 'got'\nend 'Box'\n"
+	requireTaken("head type", main: printing("1"), other: "side", text: side, taking: hiddenKindSource("held"), rechecked: pickAndOther, undone: pickAndOther)
+	requireTaken("head exported type", main: printing("1"), other: "side", text: side, taking: "export {hiddenKindSource("held")}", rechecked: pickAndOther, undone: pickAndOther)
+end 'a type added to a module has the name of a field that heads a chain elsewhere'

@@ -1,0 +1,212 @@
+// What a name of a module means for a later target, where the module reads nothing of the target itself: a declaration that a module
+// gives for that target alone, whatever its level, changes where a qualified name or the head of a chain leads, in a branch that no
+// target takes as in a live one. Each program is held to whole compiles by requireLater.
+
+// countFunction is a function that level declares, called name, which returns a Count by the one statement body.
+function countFunction(level String, name String, body String) returns String
+	return "{level}function {name}() returns Count\n\t{body}\nend '{name}'\n"
+end 'countFunction'
+
+// onWasiAlone is a main that prints live, and in a branch that no target of the compiler takes, unreached.
+function onWasiAlone(live String, unreached String) returns String
+	return "function main() returns ExitCode\n\tprint(\"\{{live}\}\\n\")\n\t#if os(Wasi)\n\t\tprint(\"\{{unreached}\}\\n\")\n\t#endif\n\treturn 0\nend 'main'\n"
+end 'onWasiAlone'
+
+// childCall is a main that calls the function go of the module pick.Kind, which the module pick may take the name of.
+let childCall = "pick.Kind.go()"
+
+// childSource is the module pick.Kind with its function go.
+function childSource() returns String
+	return countFunction("public ", name: "go", body: "return 1")
+end 'childSource'
+
+// hiddenKindSource is an unexported type called name, and the function used, which reads it.
+function hiddenKindSource(name String) returns String
+	return "type {name}\n\tvar n as Count\n\n\tstatic function make() returns {name}\n\t\treturn {name}\{n: 1\}\n\tend 'make'\nend '{name}'\n\n{countFunction("", name: "used", body: "return {name}.make().n")}"
+end 'hiddenKindSource'
+
+// hiddenForLinux is a pick whose function word calls a function that, on Linux alone, reads an unexported type called name.
+function hiddenForLinux(name String) returns String
+	return "{onLinux(hiddenKindSource(name), other: countFunction("", name: "used", body: "return 2"))}\n{countFunction("export ", name: "word", body: "return used()")}"
+end 'hiddenForLinux'
+
+// requireNamed holds the program of main and pick, with the module pick.Kind where child holds its source, to requireLater.
+function requireNamed(of String, main String, pick String, child String, remade String, codes ast.StringList)
+	var files = LaterFiles from [LaterFile.of("pick", text: pick), LaterFile.of("", text: main)]
+	if not child.isEmpty() then files.push(LaterFile.of("pick/Kind", text: child))
+	requireLater(of, files: files, remade: remade, codes: codes)
+end 'requireNamed'
+
+// hiddenWord is a pick that gives the unexported declarations hidden on Linux alone, and the function word on every target.
+function hiddenWord(hidden String) returns String
+	return "{onLinuxAlone(hidden)}\n{countFunction("export ", name: "word", body: "return 1")}"
+end 'hiddenWord'
+
+test 'a name in an untaken branch refers to an unexported function of a later target alone'
+	requireNamed("untaken-function", main: onWasiAlone("pick.word()", unreached: "pick.foo()"), pick: hiddenWord(countFunction("", name: "foo", body: "return 1")), child: "", remade: pickRemade, codes: noCodes())
+end 'a name in an untaken branch refers to an unexported function of a later target alone'
+
+test 'a name in an untaken branch refers to an unexported constant of a later target alone'
+	requireNamed("untaken-constant", main: onWasiAlone("pick.word()", unreached: "pick.hid"), pick: hiddenWord("let hid = 3\n"), child: "", remade: pickRemade, codes: noCodes())
+end 'a name in an untaken branch refers to an unexported constant of a later target alone'
+
+test 'a member in an untaken branch refers to an unexported type of a later target alone'
+	let kind = "type Kind\n\tvar n as Count\n\n\tstatic function make() returns Kind\n\t\treturn Kind\{n: 1\}\n\tend 'make'\nend 'Kind'\n"
+	requireNamed("untaken-member", main: onWasiAlone("pick.word()", unreached: "pick.Kind.make().n"), pick: hiddenWord(kind), child: "", remade: reachersRemade, codes: noCodes())
+end 'a member in an untaken branch refers to an unexported type of a later target alone'
+
+test 'a bare name in an untaken branch refers to an exported function of a later target alone'
+	requireNamed("untaken-bare", main: onWasiAlone("pick.word()", unreached: "foo()"), pick: hiddenWord(countFunction("export ", name: "foo", body: "return 1")), child: "", remade: reachersRemade, codes: ["E3092"])
+end 'a bare name in an untaken branch refers to an exported function of a later target alone'
+
+test 'a name in a branch of another target refers to an unexported function of a later one'
+	let main = onWasiAlone("pick.word()", unreached: "pick.foo()").replace("os(Wasi)", with: "arch(arm64) and os(Windows)")
+	requireNamed("untaken-arm", main: main, pick: hiddenWord(countFunction("", name: "foo", body: "return 1")), child: "", remade: pickRemade, codes: noCodes())
+end 'a name in a branch of another target refers to an unexported function of a later one'
+
+test 'the fix of a lint keeps a function that an untaken branch names'
+	var files = project.SourceFileList.create(0)
+	files.push(project.SourceFile.make("main.maxon", text: onWasiAlone("pick.word()", unreached: "pick.foo()")))
+	files.push(project.SourceFile.make("pick/pick.maxon", text: hiddenWord(countFunction("", name: "foo", body: "return 1"))))
+	var process = TestProcess.start()
+	var prog = FixProgram.make("", name: "program", single: false, files: files, candidates: ast.knownTargets(), given: process.options(checkoutHome()))
+	prog.checkedTier = diag.CodeTier.lint
+	let outcome = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.everyCore, expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: false)
+	process.ended()
+	if outcome.anyChanged() or outcome.left.isSome() then panic("the fix changed the program, or left {outcome.leftReport()}")
+end 'the fix of a lint keeps a function that an untaken branch names'
+
+// baseSource is the type Box, which holds an Inner, and sideSource an extension of it whose method reads the field by its bare name.
+let baseSource = "export type Inner\n\texport var n as Count\n\n\texport static function make() returns Inner\n\t\treturn Inner\{n: 3\}\n\tend 'make'\nend 'Inner'\n\nexport type Box\n\texport var held as Inner\n\n\texport static function make() returns Box\n\t\treturn Box\{held: Inner.make()\}\n\tend 'make'\nend 'Box'\n"
+
+let sideSource = "extension base.Box\n\texport function got() returns Count\n\t\treturn held.n\n\tend 'got'\nend 'Box'\n\nexport function go() returns Count\n\treturn base.Box.make().got()\nend 'go'\n"
+
+function requireHead(of String, pick String, remade String, codes ast.StringList)
+	requireLater(of, files: [LaterFile.of("base", text: baseSource), LaterFile.of("side", text: sideSource), LaterFile.of("pick", text: pick), LaterFile.of("", text: printingAll(["pick.word()", "side.go()"]))], remade: remade, codes: codes)
+end 'requireHead'
+
+// rangeHead is a pick that calls a range held on Linux and other elsewhere, at level.
+function rangeHead(level String) returns String
+	let cast = onLinux("let n = 1 as held\n", other: "let n = 1 as other\n")
+	return "{onLinux("{level}typealias held = int(0 to 9)\n", other: "{level}typealias other = int(0 to 9)\n")}\nexport function word() returns Count\n{indented(cast)}\treturn n as Count\nend 'word'\n"
+end 'rangeHead'
+
+test 'an unexported type of a later target alone has the name of a field that heads a chain elsewhere'
+	requireHead("head-type", pick: hiddenForLinux("held"), remade: reachersRemade, codes: ["E3092"])
+end 'an unexported type of a later target alone has the name of a field that heads a chain elsewhere'
+
+test 'an unexported range of a later target alone has the name of a field that heads a chain elsewhere'
+	requireHead("head-range", pick: rangeHead(""), remade: reachersRemade, codes: ["E3092"])
+end 'an unexported range of a later target alone has the name of a field that heads a chain elsewhere'
+
+test 'an exported range of a later target alone has the name of a field that heads a chain elsewhere'
+	requireHead("head-exported", pick: rangeHead("export "), remade: reachersRemade, codes: ["E3092"])
+end 'an exported range of a later target alone has the name of a field that heads a chain elsewhere'
+
+test 'an unexported type of a later target alone has the name of a static member that an extension gives'
+	let ext = "extension base.Inner\n\texport static let one = \"abc\"\nend 'Inner'\n\n{countFunction("export ", name: "e", body: "return base.Inner.one.byteLength()")}"
+	let side = "extension base.Inner\n\tfunction got() returns Count\n\t\treturn one.byteLength() + ext.e()\n\tend 'got'\nend 'Inner'\n\n{countFunction("export ", name: "go", body: "return base.Inner.make().got()")}"
+	requireLater("head-static", files: [LaterFile.of("base", text: baseSource), LaterFile.of("ext", text: ext), LaterFile.of("side", text: side), LaterFile.of("pick", text: hiddenForLinux("one")), LaterFile.of("", text: printingAll(["pick.word()", "side.go()", "ext.e()"]))], remade: wholeAgain, codes: ["E2004", "E3008"])
+end 'an unexported type of a later target alone has the name of a static member that an extension gives'
+
+test 'an unexported type of a later target alone has the name of a module below its own'
+	requireNamed("child-type", main: printingAll([childCall, "pick.word()"]), pick: hiddenForLinux("Kind"), child: childSource(), remade: reachersRemade, codes: noCodes())
+end 'an unexported type of a later target alone has the name of a module below its own'
+
+// takenByFunction is a pick with an unexported function called Kind on Linux alone.
+function takenByFunction() returns String
+	let called = onLinux("return Kind()\n", other: "return Other()\n")
+	return "{onLinux(countFunction("", name: "Kind", body: "return 2"), other: countFunction("", name: "Other", body: "return 2"))}\nexport function word() returns Count\n{indented(called)}end 'word'\n"
+end 'takenByFunction'
+
+test 'an unexported function of a later target alone takes the name of a module below its own'
+	requireNamed("child-function", main: printingAll([childCall, "pick.word()"]), pick: takenByFunction(), child: childSource(), remade: wholeAgain, codes: ["E3008"])
+end 'an unexported function of a later target alone takes the name of a module below its own'
+
+test 'an unexported function that nothing calls takes the name of a module below its own on a later target alone'
+	let inner = hiddenWord(countFunction("", name: "Kind", body: "return 1"))
+	requireNamed("child-uncalled", main: printingAll([childCall, "pick.word()"]), pick: inner, child: childSource(), remade: wholeAgain, codes: ["E3008"])
+end 'an unexported function that nothing calls takes the name of a module below its own on a later target alone'
+
+test 'a field that nothing reads on a later target alone has the name of a function of a module that its type hides'
+	let made = onLinux("let k = Kind\{n: 1, go: 2\}\nreturn Kind\{n: k.go, go: 2\}\n", other: "return Kind\{n: 1\}\n")
+	let pick = "export type Kind\n\texport var n as Count\n{indented(onLinuxAlone("var go as Count\n"))}\n\texport static function make() returns Kind\n{indented(indented(made))}\tend 'make'\nend 'Kind'\n"
+	requireNamed("child-field", main: printingAll([childCall, "pick.Kind.make().n"]), pick: pick, child: childSource(), remade: wholeAgain, codes: ["E4006"])
+end 'a field that nothing reads on a later target alone has the name of a function of a module that its type hides'
+
+// kindOf is a public declaration Kind of the kind word, with the members members.
+function kindOf(word String, members String) returns String
+	return "public {word} Kind\n{indented(members)}end 'Kind'\n"
+end 'kindOf'
+
+// requireQualified holds a program whose call of pick.Kind.go is refused with code on Linux, where a member of pick's own Kind, of the kind
+// word, with the members shared everywhere and member there alone, takes the name.
+function requireQualified(of String, word String, shared String, member String, code String)
+	requireNamed(of, main: printing(childCall), pick: kindOf(word, members: "{shared}{onLinuxAlone(member)}"), child: childSource(), remade: wholeAgain, codes: [code.clone()])
+end 'requireQualified'
+
+test 'a case of a later target alone takes a qualified name from a module below its own'
+	requireQualified("child-case", word: "enum", shared: "one\n", member: "go\n", code: "E4006")
+end 'a case of a later target alone takes a qualified name from a module below its own'
+
+test 'a case with a value of a later target alone takes a qualified name from a module below its own'
+	requireQualified("child-union", word: "union", shared: "one\n", member: "go(n Count)\n", code: "E3086")
+end 'a case with a value of a later target alone takes a qualified name from a module below its own'
+
+test 'a field of a later target alone takes a qualified name from a module below its own'
+	requireQualified("child-public-field", word: "type", shared: "public var n as Count\n", member: "public var go as Count\n", code: "E4006")
+end 'a field of a later target alone takes a qualified name from a module below its own'
+
+test 'a method of a later target alone takes a qualified name from a module below its own'
+	requireQualified("child-method", word: "type", shared: "public var n as Count\n", member: "\n{countFunction("public ", name: "go", body: "return n")}", code: "E3193")
+end 'a method of a later target alone takes a qualified name from a module below its own'
+
+test 'a static function of a later target alone leaves a qualified name to a module below its own'
+	requireNamed("child-static", main: printing(childCall), pick: kindOf("enum", members: "one\n{onLinuxAlone("\n{countFunction("public static ", name: "go", body: "return 3")}")}"), child: childSource(), remade: pickRemade, codes: noCodes())
+end 'a static function of a later target alone leaves a qualified name to a module below its own'
+
+// kindWithGo is a pick whose enum Kind gives a static function go.
+function kindWithGo() returns String
+	return kindOf("enum", members: "one\n\n{countFunction("public static ", name: "go", body: "return 3")}")
+end 'kindWithGo'
+
+test 'an unexported function of a module takes, on a later target alone, the name of a static function of a type that the module above it declares'
+	let called = onLinux("return go()\n", other: "return 1\n")
+	let child = "{onLinuxAlone(countFunction("", name: "go", body: "return 1"))}\npublic function other() returns Count\n{indented(called)}end 'other'\n"
+	requireNamed("child-takes", main: printing(childCall), pick: kindWithGo(), child: child, remade: wholeAgain, codes: ["E3008"])
+end 'an unexported function of a module takes, on a later target alone, the name of a static function of a type that the module above it declares'
+
+test 'a public function of a module takes, on a later target alone, the name of a static function of a type that the module above it declares'
+	let child = "{onLinuxAlone(countFunction("public ", name: "go", body: "return 1"))}\n{countFunction("public ", name: "other", body: "return 1")}"
+	requireNamed("child-takes-public", main: printing(childCall), pick: kindWithGo(), child: child, remade: "x64-linux: main, pick.Kind", codes: noCodes())
+end 'a public function of a module takes, on a later target alone, the name of a static function of a type that the module above it declares'
+
+// requireUntakenChild holds a program whose untaken branch names a function of pick.Kind at level, which a case of pick's enum Kind
+// takes the name of on Linux alone.
+function requireUntakenChild(of String, level String, codes ast.StringList)
+	requireNamed(of, main: onWasiAlone("1", unreached: childCall), pick: kindOf("enum", members: "one\n{onLinuxAlone("go\n")}"), child: countFunction(level, name: "go", body: "return 1"), remade: pickRemade, codes: codes)
+end 'requireUntakenChild'
+
+test 'a case of a later target alone takes a name in an untaken branch from an unexported function of a module below its own'
+	requireUntakenChild("untaken-child", level: "", codes: ["E3219"])
+end 'a case of a later target alone takes a name in an untaken branch from an unexported function of a module below its own'
+
+test 'a case of a later target alone takes a name in an untaken branch from an exported function of a module below its own'
+	requireUntakenChild("untaken-child-exported", level: "export ", codes: ["E3092"])
+end 'a case of a later target alone takes a name in an untaken branch from an exported function of a module below its own'
+
+// enumGo is an enum named go with a static function foo, and functionGo a function named go.
+let enumGo = "export enum go\n\tone\n\n\texport static function foo() returns Count\n\t\treturn 3\n\tend 'foo'\nend 'go'\n"
+
+let functionGo = "export function go() returns Count\n\treturn 0\nend 'go'\n"
+
+test 'a name of a function is the name of an enum on a later target alone, whose member the lines of that target call'
+	let main = doing(onLinux("print(\"\{pick.go.foo()\}\\n\")\n", other: "print(\"\{pick.go()\}\\n\")\n"))
+	requirePick("enum-for-function", pick: onLinux(enumGo, other: functionGo), main: main, remade: reachersRemade, codes: noCodes())
+end 'a name of a function is the name of an enum on a later target alone, whose member the lines of that target call'
+
+test 'an unexported function of the first target alone has the name of a module below its own, which lines of a later one alone call'
+	let pick = "{onLinux("", other: countFunction("", name: "Kind", body: "return 1"))}\n{countFunction("export ", name: "word", body: "return 1")}"
+	let main = doing("print(\"\{pick.word()\}\\n\")\n{onLinuxAlone("print(\"\{{childCall}\}\\n\")\n")}")
+	requireNamed("child-first", main: main, pick: pick, child: childSource(), remade: wholeAgain, codes: noCodes())
+end 'an unexported function of the first target alone has the name of a module below its own, which lines of a later one alone call'

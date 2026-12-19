@@ -534,6 +534,43 @@ export type ModuleTier
 	end 'inLibraryTier'
 end 'ModuleTier'
 
+// ModuleVersion is the version of a module that a resolve read: the one that the parse for the target at parsedFor and the compile
+// for the target at madeFor made (Module.parsedFor, Module.madeFor). hides is whether the resolve met only a declaration of the
+// module that its reader cannot see (Resolution.hiders), so that nothing the reader made holds a place in what the module's check
+// made.
+type ModuleVersion
+	var module as diag.ModuleID
+	var parsedFor as MadeFor
+	var madeFor as MadeFor
+	var hides as bool
+
+	static function make(module diag.ModuleID, consumes parsedFor MadeFor, consumes madeFor MadeFor, hides bool) returns ModuleVersion
+		return ModuleVersion{module: module, parsedFor: parsedFor, madeFor: madeFor, hides: hides}
+	end 'make'
+
+	// isParseOf is whether the version's declarations stand where those of held, a version of the same module, do.
+	function isParseOf(held Module) returns bool
+		return isSameTarget(parsedFor, other: held.parsedFor)
+	end 'isParseOf'
+
+	// stands is whether what its reader made of the version may be read beside held, a version of the same module.
+	function stands(held Module) returns bool
+		return hides or isSameTarget(madeFor, other: held.madeFor)
+	end 'stands'
+end 'ModuleVersion'
+
+typealias VersionList = Array with ModuleVersion
+
+// MadeFor is a target by its place among the compiler's, or none for a module that no compile parsed.
+typealias MadeFor = Option with Count
+
+function isSameTarget(target MadeFor, other MadeFor) returns bool
+	return match target 'target'
+		some(at) gives other.holds(at)
+		none gives not other.isSome()
+	end 'target'
+end 'isSameTarget'
+
 // Module is a module of the project: where it is and the modules under it, and the products of its parse (its files,
 // declarations, their names and the typealiases its types nest) and of its resolve or its bodies (its tree), frozen when the
 // stage that made them ended, so that a task that waited on the stage shares them.
@@ -548,6 +585,17 @@ export type Module
 	// targetReads are what the module's stages read whose answer another target may give otherwise (TargetRead), which the
 	// build cache keeps with its checked state (ModuleLater.targetReads).
 	export var targetReads as TargetReads
+	// declaredReads are those of targetReads that the stages that made its declarations read, its constants' the last
+	// (ModuleHome.endDeclarations): what they decided, as a type that the check infers of a constant, stands in declarations that
+	// other modules read and in no text of the module.
+	export var declaredReads as TargetReads
+	// parsedFor is the target of the compile that parsed the module, whose parse decides where its declarations stand, madeFor that of
+	// the compile that made its record and what its stages made, which may have taken that parse, and namedFor the version of each
+	// module that its resolution names: what its stages made holds places among those versions' declarations, types and functions, so
+	// a project that a task reads holds no other version of one (requireOneVersion, requireNamedVersions).
+	var parsedFor as MadeFor
+	var madeFor as MadeFor
+	var namedFor as frozen with VersionList
 	export var filePaths as StringList
 	export var childNames as StringList
 	export var childIDs as Array with diag.ModuleID
@@ -566,16 +614,19 @@ export type Module
 	export var tables as ModuleTables
 	// points are the coverage points of a module that is counted (ModuleTier.isCounted), which its parse mints, and none otherwise.
 	export var points as frozen with PointTable
+	// surface is what the module shows the others, which its resolve made where the compile asks for it; one that hides nothing
+	// otherwise.
+	export var surface as frozen with Surface
 
 	export static function new(id diag.ModuleID, consumes path String, consumes files FileSpanList) returns Module
-		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), targetReads: TargetReads.none(), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty())}
+		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), targetReads: TargetReads.none(), declaredReads: TargetReads.none(), parsedFor: MadeFor.none, madeFor: MadeFor.none, namedFor: freeze(VersionList.create(0)), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty()), surface: freeze(Surface.whole())}
 	end 'new'
 
-	// readsOfTarget is what the module's stages read whose answer another target may give otherwise: its
-	// stages' targetReads, and a conditional where a directive of its tree read the target.
+	// readsOfTarget is what the module's stages read whose answer another target gives otherwise: its stages' targetReads, and
+	// as a conditional the targets that choose a directive of its tree otherwise.
 	export function readsOfTarget() returns TargetReads
 		var reads = targetReads.clone()
-		if not tree.targetConditionals.isEmpty() then reads.note(TargetRead.conditional)
+		reads.note(TargetRead.conditional, answering: tree.conditionalOtherwise.clone())
 		return reads
 	end 'readsOfTarget'
 
@@ -584,6 +635,11 @@ export type Module
 		if path == "" then return "root module"
 		return path.clone()
 	end 'display'
+
+	// isVersionOf is whether the module and other, two versions of one module, were made for one target.
+	export function isVersionOf(other Module) returns bool
+		return isSameTarget(madeFor, other: other.madeFor)
+	end 'isVersionOf'
 
 	// isQualifierRoot is whether the module is the root that its qualified names start from, which `export` names: the
 	// project's root, or the library's or the scriptlib's, which hold no file.
@@ -603,7 +659,7 @@ export type Module
 	// viewOf is the module as a task sees it that waited on the stages that made tree and, where parsed, on its parse: where it
 	// is, and those products, shared, with tables, a view of its tables.
 	export function viewOf(consumes viewTree frozen with Tree, parsed bool, consumes viewTables ModuleTables) returns Module
-		var view = Module{id: id, path: path.clone(), targetReads: targetReads.clone(), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nested: share(nested), fileScopeMembers: share(fileScopeMembers), tables: viewTables, points: share(points)}
+		var view = Module{id: id, path: path.clone(), targetReads: targetReads.clone(), declaredReads: declaredReads.clone(), parsedFor: parsedFor.clone(), madeFor: madeFor.clone(), namedFor: share(namedFor), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nested: share(nested), fileScopeMembers: share(fileScopeMembers), tables: viewTables, points: share(points), surface: share(surface)}
 		if not parsed 'unparsed'
 			view.files = freeze(FileSpanList.create(0))
 			view.decls = freeze(DeclList.create(0))
@@ -673,11 +729,15 @@ export type ParsedModule
 	// sourceDigest is the digest of the module's source (project.sourceDigest) when the parse was asked for it, and none otherwise.
 	export var sourceDigest as table.Digest
 	// nameUses are the names that the module's code writes, its interpolations included, in neither its comments nor the text of
-	// its strings, which the driver reads the module's words of the library from (libindex.maxon) and lets go.
+	// its strings, which the driver reads the module's words of the library from (libindex.maxon), and what the module's shown text
+	// names (SurfaceDraft), and lets go.
 	export var nameUses as NameUses
+	// leftOut is the text of the module that the build compiles none of, in the order of the text: its directives and the branches
+	// the build leaves out, which its surface is made without (SurfaceDraft).
+	export var leftOut as Extents
 
 	export static function new(id diag.ModuleID, consumes files FileSpanList) returns ParsedModule
-		return ParsedModule{files: files, tree: Tree.new(id, text: "", lineTable: LineTable.empty()), decls: DeclList.create(0), names: DeclIndex.new(), nested: NestedAliasList.create(0), fileScopeMembers: DeclIndex.new(), sourceDigest: table.Digest.none(), nameUses: NameUses.create(0)}
+		return ParsedModule{files: files, tree: Tree.new(id, text: "", lineTable: LineTable.empty()), decls: DeclList.create(0), names: DeclIndex.new(), nested: NestedAliasList.create(0), fileScopeMembers: DeclIndex.new(), sourceDigest: table.Digest.none(), nameUses: NameUses.create(0), leftOut: Extents.create(0)}
 	end 'new'
 
 	export function appendRawDecl(mutates self, consumes d Decl)

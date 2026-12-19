@@ -323,10 +323,13 @@ end 'an error sited in a module whose key found an entry is a fault of the key, 
 
 // publicOf is the digest of the public text of one file of text, as a module's shown text is made.
 function publicOf(text String) returns table.Digest
-	var files = ast.FileSpanList.create(0)
-	let size = try text.byteLength() as diag.U32 otherwise panic("a test file past the range of an offset")
-	files.push(ast.FileSpan.make("m.maxon", start: 0 as diag.U32, endOff: size, place: 0))
-	return publicDigest("m", text: text, files: files)
+	let parsed = match consumes syntax.parseFile(0 as diag.ModuleID, path: "m.maxon", text: text.clone(), everyBranch: false) 'parsed'
+		ok(m) gives m
+		recovered gives panic("a module of the test has a syntax error:\n{text}")
+		err gives panic("a module of the test has a syntax error:\n{text}")
+	end 'parsed'
+	let surface = ast.SurfaceDraft.of(parsed).closed(ast.ProjectNames.unbuilt(), language: check.languageMembers())
+	return publicDigest("m", tree: parsed.tree, files: parsed.files, surface: surface, keepsSpans: false)
 end 'publicOf'
 
 test 'the clause of an interface that requires service is part of the public text of its module'
@@ -353,6 +356,70 @@ test 'the parameters of a message are part of the public text of its module, whi
 		panic("the summary of a module changes with the body of a message that no other module copies")
 	end 'bodies'
 end 'the parameters of a message are part of the public text of its module, which makes the error of its send'
+
+// ShownEdit is an edit of one file of a module, what it does, and whether it changes what another module can read of the module.
+type ShownEdit
+	let what as String
+	let before as String
+	let after as String
+	let shows as bool
+
+	static function hidden(what String, before String, after String) returns ShownEdit
+		return ShownEdit{what: what.clone(), before: before.clone(), after: after.clone(), shows: false}
+	end 'hidden'
+
+	static function shown(what String, before String, after String) returns ShownEdit
+		return ShownEdit{what: what.clone(), before: before.clone(), after: after.clone(), shows: true}
+	end 'shown'
+end 'ShownEdit'
+
+// wrongEdits are what the edits of edits that the public text of their module answers wrongly do.
+function wrongEdits(edits Array with ShownEdit) returns String
+	var wrong = ast.StringList.create(0)
+	for edit in edits 'edits'
+		let changed = not publicOf(edit.before).equals(publicOf(edit.after))
+		if changed and not edit.shows then wrong.push("{edit.what}: the public text changes, and no other module can read what did")
+		if edit.shows and not changed then wrong.push("{edit.what}: the public text stays, and another module reads what changed")
+	end 'edits'
+	return wrong.joined(separator: "\n")
+end 'wrongEdits'
+
+// limitOf is a module whose unexported constant `limit` is value and whose other text is rest.
+function limitOf(value Count, rest String) returns String
+	return "let limit = {value}\n\n{rest}"
+end 'limitOf'
+
+// limitNamed is an edit of the unexported constant `limit`, which rest names where another module reads it.
+function limitNamed(what String, rest String) returns ShownEdit
+	return ShownEdit.shown("the value of an unexported constant that {what} names", before: limitOf(3, rest: rest), after: limitOf(4, rest: rest))
+end 'limitNamed'
+
+let plainReader = "export function one() returns Count\n\treturn limit\nend 'one'\n"
+
+let copiedReader = "export function same(x T) uses T returns Count\n\treturn limit\nend 'same'\n"
+
+test 'a declaration that no other module can name is no part of the public text of its module'
+	let helper = "function helper(n Count) returns Count\n\treturn n + limit\nend 'helper'\n\n"
+	let wider = "function helper(n Count, m Count) returns Count\n\treturn n + m\nend 'helper'\n\n"
+	let looped = "function loops(n Count) returns Count\n\treturn loops(n)\nend 'loops'\n\n"
+	let owner = "export type Box\n\tstatic function probe(n Count) returns Count\n\t\treturn n\n\tend 'probe'\n\n\tstatic let room = 3\n\n\texport static function make() returns Box\n\t\treturn other()\n\tend 'make'\nend 'Box'\n"
+	let branches = "#if debugstream(true)\n\tlet trace = 1\n#else\n\tlet trace = 2\n#endif\n\n{copiedReader}"
+	let wrong = wrongEdits([ShownEdit.hidden("the value of an unexported constant that a function's body names", before: limitOf(3, rest: plainReader), after: limitOf(4, rest: plainReader)), ShownEdit.hidden("an unexported constant taken out", before: limitOf(3, rest: plainReader), after: plainReader), ShownEdit.hidden("the value of an unexported constant that an unexported function names", before: limitOf(3, rest: "{helper}{plainReader}"), after: limitOf(4, rest: "{helper}{plainReader}")), ShownEdit.hidden("the header of an unexported function", before: "{helper}{plainReader}", after: "{wider}{plainReader}"), ShownEdit.hidden("an unexported function that names itself alone", before: plainReader, after: "{looped}{plainReader}"), ShownEdit.hidden("an unexported static function of an exported type", before: owner, after: owner.replace("probe(n Count)", with: "probe(n Count, m Count)")), ShownEdit.hidden("an unexported static let of an exported type", before: owner, after: owner.replace("room = 3", with: "room = 4")), ShownEdit.hidden("a constant of a branch that the build leaves out", before: branches, after: branches.replace("trace = 1", with: "trace = 5")), ShownEdit.hidden("a condition whose branch stays the one compiled", before: branches, after: branches.replace("debugstream(true)", with: "testing(true)")), ShownEdit.hidden("a comment above a function whose body no other module copies", before: plainReader, after: "// above\n{plainReader}"), ShownEdit.hidden("a comment above an exported constant", before: "export let two = 2\n", after: "// above\nexport let two = 2\n")])
+	if wrong != "" then panic("{wrong}")
+end 'a declaration that no other module can name is no part of the public text of its module'
+
+test 'a declaration that what another module reads names is part of the public text of its module'
+	let through = "let width = limit\n\nfunction narrow(x T) uses T returns Count\n\treturn width\nend 'narrow'\n\nexport function wide(x T) uses T returns Count\n\treturn narrow(x)\nend 'wide'\n"
+	let factory = "export type Pair\n\texport var a as Count\n\n\texport static function make() returns Pair\n\t\treturn Pair\{a: 3\}\n\tend 'make'\nend 'Pair'\n"
+	let broken = "export function long(a Count,\n\t\tb Count) returns Count\n\treturn a\nend 'long'\n"
+	let lazily = "export function later(a Count,\n\t\tlazy b Count) returns Count\n\treturn b\nend 'later'\n"
+	let initial = "export type Word\n\tstatic function init(n Count) returns Count\n\t\treturn n\n\tend 'init'\nend 'Word'\n"
+	let quiet = "export type Box\n\tstatic function probe() returns Count\n\t\treturn 3\n\tend 'probe'\nend 'Box'\n"
+	let branches = "#if debugstream(true)\n\tlet trace = 1\n#else\n\tlet trace = 2\n#endif\n\n{copiedReader.replace("limit", with: "trace")}"
+	let stopped = "export let two = 2 if 1 < 2 else panic(\"stopped\")\n"
+	let wrong = wrongEdits([limitNamed("the body of a generic function", rest: copiedReader), limitNamed("the text of a string in the body of a generic function", rest: copiedReader.replace("return limit", with: "print(\"\{limit\}\")")), limitNamed("the default of a parameter", rest: "export function one(n Count = limit) returns Count\n\treturn n\nend 'one'\n"), limitNamed("the default of a field", rest: "export type Box\n\texport var room = limit\nend 'Box'\n"), limitNamed("an exported constant", rest: "export let double = limit + limit\n"), limitNamed("the precondition of a function", rest: "export function one(n Count) returns Count\n\trequires n < limit\n\treturn n\nend 'one'\n"), limitNamed("the body of an extension's method", rest: "extension String\n\texport function one() returns Count\n\t\treturn limit\n\tend 'one'\nend 'String'\n"), limitNamed("another unexported constant, and a generic function through an unexported one,", rest: through), ShownEdit.shown("the header of an unexported function that a generic body names", before: "function helper() returns Count\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}", after: "function helper() returns bool\n\treturn 1\nend 'helper'\n\n{copiedReader.replace("limit", with: "helper()")}"), ShownEdit.shown("the body of a function that a constant of another module folds", before: factory, after: factory.replace("a: 3", with: "a: 4")), ShownEdit.shown("a parameter on the second line of a header", before: broken, after: broken.replace("b Count", with: "b bool")), ShownEdit.shown("the body of a function with a lazy parameter on the second line of its header", before: lazily, after: lazily.replace("return b", with: "return a")), ShownEdit.shown("an unexported static function that a literal of its type calls", before: initial, after: initial.replace("n Count", with: "n bool")), ShownEdit.shown("the name of an unexported static function of an exported type", before: quiet, after: quiet.replace("probe", with: "prove")), ShownEdit.shown("an unexported static function that becomes a static let of its name", before: quiet, after: "export type Box\n\tstatic let probe = 3\nend 'Box'\n"), ShownEdit.shown("a constant of the branch that the build compiles", before: branches, after: branches.replace("trace = 2", with: "trace = 5")), ShownEdit.shown("the line of a body that another module copies, which names it in a panic", before: copiedReader, after: "// above\n{copiedReader}"), ShownEdit.shown("the line of a constant whose value panics", before: stopped, after: "// above\n{stopped}")])
+	if wrong != "" then panic("{wrong}")
+end 'a declaration that what another module reads names is part of the public text of its module'
 
 // bytesOf is the bytes of text, behind a word that is no part of a field.
 function bytesOf(text String) returns ByteArray
@@ -411,6 +478,32 @@ test 'a build that judges a given library whole keeps its staged spec cases in t
 	if afterSecond != afterFirst then panic("a build with nothing changed left {afterSecond} files in the build cache, where the one before left {afterFirst}: it checked what the cache held")
 	if not joinErrors(third.errors).contains("missing") then panic("the build after the staged case was changed to call {erringCaseText} reports nothing: it reused the case's stale entry")
 end 'a build that judges a given library whole keeps its staged spec cases in the build cache as any module, and checks a changed one again'
+
+// hiddenLibraryText is a module of a library whose unexported function answers a value of the type called of.
+function hiddenLibraryText(of String, value String) returns String
+	return "{stagedLibraryText}\nfunction hidden() returns {of}\n\treturn {value}\nend 'hidden'\n"
+end 'hiddenLibraryText'
+
+test 'a spec case staged in a module of the library is checked again after an edit of an unexported function that it calls'
+	var made = TestDirectory.make("cache-staged-hidden", of: "staged")
+	let home = stagedHome(made)
+	let library = made.root.join("stdlib").join("core").join("Core.maxon")
+	try File.writeText(made.root.join("specs").join("first.md"), content: stagedSpecText("first").replace("one()", with: "hidden()")) otherwise panic("the spec file cannot be written")
+	try File.writeText(library, content: hiddenLibraryText("Count", value: "1")) otherwise panic("the library cannot be written")
+	let program = made.madeBelow("program")
+	try File.writeText(made.root.join("program").join("main.maxon"), content: returnsZero) otherwise panic("the program cannot be written")
+	var options = made.process.options(home)
+	options.answersErrors = true
+	options.checkedTier = diag.CodeTier.lint
+	takeCache(options, dir: made.madeBelow("cache"), compiler: compilerIdentity())
+	let exe = stagedExecutable(made.path, name: "staged", target: hostTarget())
+	let sound = settledBuild(program, output: exe, options: options)
+	try File.writeText(library, content: hiddenLibraryText("bool", value: "true")) otherwise panic("the library cannot be written")
+	let broken = settledBuild(program, output: exe, options: options)
+	made.ended()
+	if sound.errors.count() > 0 then panic("the build of a program on a library whose staged case is sound reports {joinErrors(sound.errors)}")
+	if broken.errors.isEmpty() then panic("the build after the unexported function that the staged case compares with 1 was made to answer a bool reports nothing: it reused the case's stale entry")
+end 'a spec case staged in a module of the library is checked again after an edit of an unexported function that it calls'
 
 // LayeredProgram is a program of three modules, main naming top and top naming base, written below a test's directory, with
 // the file of --metrics= that each of its builds writes and the executable it builds.
@@ -474,13 +567,25 @@ type LayeredProgram
 	// lowered builds the program with options and is the count of the modules its compiles lowered, as their rows of the
 	// metrics say.
 	function lowered(options Options, what String) returns Count
-		try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
-		var measured = options.clone()
-		measured.metrics = metrics.path.clone()
-		let built = settledBuild(root.path, output: exe, options: measured)
+		let built = settledBuild(root.path, output: exe, options: measured(options))
 		if built.errors.count() > 0 then panic("the {what} reports {joinErrors(built.errors)}")
 		return loweredIn(metrics)
 	end 'lowered'
+
+	// measured are options with the file of the program's metrics, emptied for the next build.
+	function measured(options Options) returns Options
+		try File.writeText(metrics, content: "") otherwise panic("the metrics cannot be emptied")
+		var measured = options.clone()
+		measured.metrics = metrics.path.clone()
+		return measured
+	end 'measured'
+
+	// answerOf is what built, a build of the program, answers: its errors, or what the executable it left prints and exits with.
+	function answerOf(built PathBuild) returns String
+		if built.errors.count() > 0 then return joinErrors(built.errors)
+		let ran = ranProgram(exe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "the program")
+		return "exit {programExitCode(ran)}: {ran.stdout}{ran.stderr}"
+	end 'answerOf'
 
 	// stagedCopy is a copy of the program in the staged tree of the run called run in the program's build directory of tests, as
 	// `maxon test` stages a project (RunScratch.stagedTree), which builds to the program's executable and metrics.
@@ -525,6 +630,14 @@ let layeredMain = "main"
 function layeredText(name String, calls String) returns String
 	return "export function {name}() returns Count\n\treturn {calls}\nend '{name}'\n"
 end 'layeredText'
+
+// uncachedOptions are cachedOptions without the cache, whose build holds its reads to the surfaces (readRule).
+function uncachedOptions(made TestDirectory) returns Options
+	var options = cachedOptions(made, name: "cache")
+	options.cacheDir = ""
+	options.verifiesReads = true
+	return options
+end 'uncachedOptions'
 
 // cachedOptions are the options of a build of a test's program on the build cache called name below its directory.
 function cachedOptions(made TestDirectory, name String) returns Options
@@ -1039,3 +1152,216 @@ test 'a delivered build to an output in the directory of temporary files keeps a
 	if outsideRecords != 0 then panic("a build to an output in the directory of temporary files kept {outsideRecords} records under a cache root outside it")
 	if insideRecords != 1 then panic("a build to an output in the directory of temporary files kept {insideRecords} records under a cache root in it, not one")
 end 'a delivered build to an output in the directory of temporary files keeps a record only where the cache root lies in it too'
+
+// BaseEdit is an edit of the program's module base, what it does, and whether it changes what top reads of base, so that the
+// build after it lowers top again.
+type BaseEdit
+	let what as String
+	let before as String
+	let after as String
+	let remakesTop as bool
+
+	static function make(what String, before String, after String, remakesTop bool) returns BaseEdit
+		return BaseEdit{what: what.clone(), before: before.clone(), after: after.clone(), remakesTop: remakesTop}
+	end 'make'
+end 'BaseEdit'
+
+// faultOf is how the build after the edit, in place, differs from what it is to be: the modules it lowers, and the errors, the
+// output and the failure of the program, which are answer, those of a build of the same source that keeps nothing. It is "" for
+// none.
+function faultOf(program LayeredProgram, edit BaseEdit, options Options, answer String) returns String
+	let built = settledBuild(program.root.path, output: program.exe, options: program.measured(options))
+	let lowered = loweredIn(program.metrics)
+	let kept = program.answerOf(built)
+	if kept != answer then return "{edit.what}: the build from the cache gives\n{kept}\nand one that keeps nothing\n{answer}"
+	if built.errors.isEmpty() and edit.remakesTop != (lowered > 1) then return "{edit.what}: the build lowered {lowered} modules, where top {"reads" if edit.remakesTop else "does not read"} what changed"
+	return ""
+end 'faultOf'
+
+// expectEdits builds the program of base and top, whose main is main, then for each edit the program with that edit alone, with
+// and without debug info, and stops the test with what faultOf says of each. The build that keeps nothing holds what each task
+// reads to the surfaces of the modules (readRule).
+function expectEdits(use String, base String, top String, main String, edits Array with BaseEdit)
+	var made = TestDirectory.make(use, of: "layered")
+	var program = LayeredProgram.make(made)
+	program.write("top", text: top)
+	program.write(layeredMain, text: main)
+	let anew = uncachedOptions(made)
+	var answers = ast.StringList.create(0)
+	for edit in edits 'answers'
+		program.write("base", text: base)
+		program.edit("base", before: edit.before, after: edit.after)
+		answers.push(program.answerOf(settledBuild(program.root.path, output: program.exe, options: anew)))
+	end 'answers'
+	var faults = ast.StringList.create(0)
+	for debugInfo in [true, false] 'spans'
+		var options = cachedOptions(made, name: "cache")
+		options.debugInfo = debugInfo
+		program.write("base", text: base)
+		_ = program.lowered(options, what: "cold build")
+		for (at, edit) in edits.enumerated() 'edits'
+			program.write("base", text: base)
+			program.edit("base", before: edit.before, after: edit.after)
+			let fault = faultOf(program, edit: edit, options: options, answer: try answers.get(at) otherwise panic("an edit with no answer"))
+			if fault != "" then faults.push("{fault} ({"with" if debugInfo else "without"} debug info)")
+		end 'edits'
+	end 'spans'
+	made.ended()
+	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
+end 'expectEdits'
+
+// manyFields are the fields after the first of a record that is too large for its factory to be a leaf, and manyValues their
+// values in its literal.
+function manyFields() returns String
+	var fields = ast.StringList.create(0)
+	for i in 0 upto 600 'fields'
+		fields.push("\texport var f{i} as Count\n")
+	end 'fields'
+	return fields.joined(separator: "")
+end 'manyFields'
+
+function manyValues() returns String
+	var values = ast.StringList.create(0)
+	for i in 0 upto 600 'values'
+		values.push(", f{i}: 1")
+	end 'values'
+	return values.joined(separator: "")
+end 'manyValues'
+
+// manySteps are the statements of a body that is too large for another module to copy.
+function manySteps() returns String
+	var steps = ast.StringList.create(0)
+	for _ in 0 upto 400 'steps'
+		steps.push("\tnote()\n")
+	end 'steps'
+	return steps.joined(separator: "")
+end 'manySteps'
+
+test 'an edit of what no other module can name lowers its module alone, and one of what another reads remakes what reads it'
+	let looped = "function steps(n Count) returns Count\n\tvar total = 0 as Count\n\tfor i in 0 upto n 'each'\n\t\ttotal = try total + i otherwise panic(\"past a word\")\n\tend 'each'\n\treturn total\nend 'steps'\n\n"
+	let hidden = "let seven = 7\n\nfunction small(n Count) returns bool\n\treturn n == seven\nend 'small'\n\n{looped}function note()\n\tprint(\"\")\nend 'note'\n\n"
+	let generic = "export function stopped(x T, n Count) uses T returns Count\n\tif n > 2 then panic(\"stopped\")\n\treturn n\nend 'stopped'\n\n"
+	let reader = "typealias Few = Array with Count\n\nlet few = [11, 20] as Few\n\nlet more = [12, 20] as Few\n\nexport function pick() returns Count\n\treturn try few.get(0) otherwise 0\nend 'pick'\n\n"
+	let factory = "export type Big\n\texport var first as Count\n{manyFields()}\n\texport static function make() returns Big\n\t\treturn Big\{first: 5{manyValues()}\}\n\tend 'make'\nend 'Big'\n\n"
+	let long = "export function one(n Count) returns Count\n\tif small(n) then print(\"seven\\n\")\n\tprint(\"one\\n\")\n{manySteps()}\treturn steps(n)\nend 'one'\n"
+	let top = "let held = base.Big.make()\n\nexport function two() returns Count\n\tprint(\"\{held.first\} \{base.pick()\}\\n\")\n\t_ = base.one(7)\n\treturn base.stopped(true, n: held.first)\nend 'two'\n"
+	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
+	expectEdits("cache-surface", base: "{generic}{factory}{reader}{hidden}{long}", top: top, main: main, edits: [BaseEdit.make("an edit of an unexported constant", before: "seven = 7", after: "seven = 8", remakesTop: false), BaseEdit.make("an edit of the body of an unexported function that is a leaf", before: "return n == seven", after: "return n != seven", remakesTop: false), BaseEdit.make("an unexported function more", before: "end 'small'\n", after: "end 'small'\n\nfunction more(n Count) returns Count\n\treturn steps(n)\nend 'more'\n", remakesTop: false), BaseEdit.make("an edit of the body of a function that a constant of top folds", before: "first: 5", after: "first: 6", remakesTop: true), BaseEdit.make("an edit of which constant a leaf reads", before: "try few.get", after: "try more.get", remakesTop: true), BaseEdit.make("an edit of an unexported constant that a leaf reads", before: "few = [11", after: "few = [13", remakesTop: true), BaseEdit.make("a comment above a generic function that top has an instance of", before: "export function stopped", after: "// above\n// it\nexport function stopped", remakesTop: true)])
+end 'an edit of what no other module can name lowers its module alone, and one of what another reads remakes what reads it'
+
+test 'an unexported member that the conformance or the extension of another module meets is read by that module'
+	let base = "export type Box\n\texport var held as Count\n\n\texport static function of(n Count) returns Box\n\t\treturn Box\{held: n\}\n\tend 'of'\n\n\tstatic function fresh() returns Count\n\t\treturn 4\n\tend 'fresh'\n\n\texport function worth() returns Count\n\t\treturn held\n\tend 'worth'\nend 'Box'\n"
+	let top = "interface Maker\n\tstatic function fresh() returns Count\nend 'Maker'\n\nextension base.Box implements Maker\n\texport static function spare() returns Count\n\t\treturn 9\n\tend 'spare'\nend 'Box'\n\nfunction madeBy(x T) uses T returns Count where T implements Maker\n\treturn 5\nend 'madeBy'\n\nexport function two() returns Count\n\tprint(\"\{madeBy(base.Box.of(2))\} \{base.Box.spare()\}\\n\")\n\treturn 1\nend 'two'\n"
+	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
+	expectEdits("cache-members", base: base, top: top, main: main, edits: [BaseEdit.make("another result of a static function that meets a requirement", before: "fresh() returns Count\n\t\treturn 4", after: "fresh() returns bool\n\t\treturn true", remakesTop: true), BaseEdit.make("a static function of the name that top's extension adds", before: "\texport function worth()", after: "\tstatic function spare() returns Count\n\t\treturn 8\n\tend 'spare'\n\n\texport function worth()", remakesTop: true)])
+end 'an unexported member that the conformance or the extension of another module meets is read by that module'
+
+// LanguageRead is a program whose module top uses a type of its module base so that the language reads a static member of the name
+// member, by calling it or by answering the name where the type declares none, and an edit of base that changes the member.
+type LanguageRead
+	let member as String
+	let base as String
+	let top as String
+	let before as String
+	let after as String
+
+	static function make(member String, base String, top String, before String, after String) returns LanguageRead
+		return LanguageRead{member: member.clone(), base: base.clone(), top: top.clone(), before: before.clone(), after: after.clone()}
+	end 'make'
+end 'LanguageRead'
+
+typealias LanguageReads = Array with LanguageRead
+
+// shadowed is a read of the member of a type of base, which the type does not declare, that the edit has it declare, unexported,
+// as a static let in the body labelled label.
+function shadowed(member String, base String, label String, top String) returns LanguageRead
+	return LanguageRead.make(member, base: base, top: top, before: "end '{label}'", after: "\n\tstatic let {member} = 3\nend '{label}'")
+end 'shadowed'
+
+// languageReads are a read of each member of check.languageMembers but the one that the library's ranges have, and of each member
+// that the compiler answers.
+function languageReads() returns LanguageReads
+	let box = "export interface InitableFromArrayLiteral uses Element\nend 'InitableFromArrayLiteral'\n\nexport type Box implements InitableFromArrayLiteral with Count\n\texport var held as Count\n\n\tstatic function init(all Array with Count) returns Box\n\t\treturn Box\{held: all.count()\}\n\tend 'init'\nend 'Box'\n"
+	let boxed = "export function two() returns Count\n\tlet made = base.Box from [4, 5, 6]\n\tprint(\"\{made.held\}\\n\")\n\treturn 1\nend 'two'\n"
+	let hue = "export enum Hue\n\tred\n\tgreen\nend 'Hue'\n"
+	let gauge = "export service Gauge\n\tvar level as Count\n\n\texport static function make() returns Gauge\n\t\treturn Gauge\{level: 0\}\n\tend 'make'\n\n\texport function set(mutates self, to Count)\n\t\tlevel = to\n\tend 'set'\nend 'Gauge'\n"
+	let asked = "function named(r base.Gauge.request) returns String\n\treturn r.name.clone()\nend 'named'\n\nexport function two() returns Count\n\tprint(\"\{named(base.Gauge.request.set(3))\}\\n\")\n\treturn 1\nend 'two'\n"
+	let counted = "export function two() returns Count\n\tprint(\"\{base.Hue.LIST.count()\}\\n\")\n\treturn 1\nend 'two'\n"
+	return [LanguageRead.make("init", base: box, top: boxed, before: "held: all.count()", after: "held: 40"), shadowed("allCases", base: hue, label: "Hue", top: counted.replace("LIST", with: "allCases")), shadowed("allCaseNames", base: hue, label: "Hue", top: counted.replace("LIST", with: "allCaseNames")), shadowed("request", base: gauge, label: "Gauge", top: asked)]
+end 'languageReads'
+
+test 'an unexported member that the language finds by its own name is read by the module that uses the type'
+	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
+	var read = [rangeMember]
+	for program in languageReads() 'reads'
+		read.push(program.member.clone())
+		expectEdits("cache-language", base: program.base, top: program.top, main: main, edits: [BaseEdit.make("an edit of the member '{program.member}'", before: program.before, after: program.after, remakesTop: true)])
+	end 'reads'
+	for member in check.languageMembers() 'members'
+		if not read.contains(member) then panic("no program of the test reads the member '{member}' of the language: give languageReads one")
+	end 'members'
+end 'an unexported member that the language finds by its own name is read by the module that uses the type'
+
+// rangeMember is the static function of the library's ranges that a range value calls.
+let rangeMember = "create"
+
+// rangeLibrary is a module of a library whose half-open range starts as start says, through an unexported create.
+function rangeLibrary(start String) returns String
+	return "public type OpenRange\n\tpublic let start as Count\n\tpublic let finish as Count\n\n\tstatic function {rangeMember}(start Count, finish Count) returns OpenRange\n\t\treturn OpenRange\{start: {start}, finish: finish\}\n\tend '{rangeMember}'\nend 'OpenRange'\n"
+end 'rangeLibrary'
+
+test 'an unexported function that the library makes a range with is read by the module that writes the range'
+	var made = TestDirectory.make("cache-range", of: "layered")
+	let program = LayeredProgram.make(made)
+	program.write("top", text: "export function two() returns Count\n\tlet span = 3 upto 9\n\tprint(\"\{span.start\}\\n\")\n\treturn 1\nend 'two'\n")
+	let options = cachedOptions(made, name: "cache")
+	let anew = uncachedOptions(made)
+	let range = made.root.join("stdlib").join("range")
+	table.madeDirectory(range)
+	var answers = ast.StringList.create(0)
+	for start in ["start", "finish"] 'libraries'
+		try File.writeText(range.join("Range.maxon"), content: rangeLibrary(start)) otherwise panic("the library cannot be written")
+		for build in [options.clone(), anew.clone()] 'builds'
+			answers.push(program.answerOf(settledBuild(program.root.path, output: program.exe, options: build)))
+		end 'builds'
+	end 'libraries'
+	made.ended()
+	if answers != ["exit 0: 3\n", "exit 0: 3\n", "exit 0: 9\n", "exit 0: 9\n"] then panic("the builds with the cache and without, before an edit of the range's create and after, answer\n{answers.joined(separator: "\n")}")
+end 'an unexported function that the library makes a range with is read by the module that writes the range'
+
+test 'a member that no other module may name shows its name, which a name that another module writes may meet'
+	let base = "export type Box\n\texport var held as Count\n\n\texport static function of(n Count) returns Box\n\t\treturn Box\{held: n\}\n\tend 'of'\n\n\tstatic let helper = 3\n\n\tstatic function quiet(n Count) returns Count\n\t\treturn n\n\tend 'quiet'\nend 'Box'\n\nexport enum Hue\n\tred\n\tgreen\nend 'Hue'\n\nexport union Shape\n\tdot\n\tline(n Count)\nend 'Shape'\n"
+	let top = "type Spot\n\tlet x as Count\n\n\tstatic function parse(n Count) returns Spot\n\t\treturn Spot\{x: n\}\n\tend 'parse'\nend 'Spot'\n\nfunction helper(n Count) returns Count\n\treturn n\nend 'helper'\n\nextension base.Box\n\texport function more() returns Count\n\t\treturn helper(held)\n\tend 'more'\nend 'Box'\n\nextension base.Hue\n\texport function most() returns Count\n\t\treturn helper(5)\n\tend 'most'\nend 'Hue'\n\nfunction inBox(top base.Box) returns Count\n\treturn top.Spot.parse(6).x\nend 'inBox'\n\nfunction inShape(top base.Shape) returns Count\n\treturn top.Spot.parse(7).x\nend 'inShape'\n\nexport function two() returns Count\n\tprint(\"\{base.Box.of(4).more()\} \{base.Hue.red.most()\} \{inBox(base.Box.of(1))\} \{inShape(base.Shape.dot)\}\\n\")\n\treturn 1\nend 'two'\n"
+	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
+	expectEdits("cache-names", base: base, top: top, main: main, edits: [BaseEdit.make("another value of an unexported static let", before: "helper = 3", after: "helper = 4", remakesTop: false), BaseEdit.make("another signature of an unexported static function", before: "quiet(n Count)", after: "quiet(n Count, m bool)", remakesTop: false), BaseEdit.make("a static function of the name that a bare call in the extension of a record writes", before: "static let helper = 3", after: "static function helper(n Count) returns Count\n\t\treturn n\n\tend 'helper'", remakesTop: true), BaseEdit.make("a static function of the name that the extension of an enum writes", before: "end 'Hue'", after: "\n\tstatic function helper(n Count) returns Count\n\t\treturn n\n\tend 'helper'\nend 'Hue'", remakesTop: true), BaseEdit.make("a static function of the name of a type that a name behind a parameter of a record writes", before: "static function quiet(n Count) returns Count\n\t\treturn n\n\tend 'quiet'", after: "static function Spot(n Count) returns Count\n\t\treturn n\n\tend 'Spot'", remakesTop: true), BaseEdit.make("a static function of the name of a type that a name behind a parameter of a union writes", before: "end 'Shape'", after: "\n\tstatic function Spot(n Count) returns Count\n\t\treturn n\n\tend 'Spot'\nend 'Shape'", remakesTop: true)])
+end 'a member that no other module may name shows its name, which a name that another module writes may meet'
+
+test 'a module kept while no interface required its unexported member is not taken for one that shows it'
+	let fresh = "fresh() returns Count\n\t\treturn 4"
+	let other = "fresh() returns bool\n\t\treturn true"
+	let base = "export type Box\n\texport var held as Count\n\n\texport static function of(n Count) returns Box\n\t\treturn Box\{held: n\}\n\tend 'of'\n\n\tstatic function {fresh}\n\tend 'fresh'\nend 'Box'\n"
+	let alone = "export function two() returns Count\n\treturn base.Box.of(1).held\nend 'two'\n"
+	let requiring = "interface Maker\n\tstatic function fresh() returns Count\nend 'Maker'\n\nextension base.Box implements Maker\n\texport function spare() returns Count\n\t\treturn held\n\tend 'spare'\nend 'Box'\n\nexport function two() returns Count\n\treturn base.Box.of(1).spare()\nend 'two'\n"
+	var made = TestDirectory.make("cache-required", of: "layered")
+	let options = cachedOptions(made, name: "cache")
+	let program = LayeredProgram.make(made)
+	program.write("top", text: alone)
+	for text in [base.clone(), base.replace(fresh, with: other)] 'kept'
+		program.write("base", text: text)
+		_ = program.lowered(options, what: "build of a program with no interface")
+	end 'kept'
+	program.write("top", text: requiring)
+	program.write("base", text: base)
+	_ = program.lowered(options, what: "build of a program whose interface requires the member")
+	program.edit("base", before: fresh, after: other)
+	let built = settledBuild(program.root.path, output: program.exe, options: program.measured(options))
+	made.ended()
+	if built.errors.isEmpty() then panic("the build after the member that meets a requirement was made to return a bool reports nothing: top was taken from what an entry of base, made while nothing required the member, says of base")
+end 'a module kept while no interface required its unexported member is not taken for one that shows it'
+
+test 'a conformance that an instance of a module carries is read by that module and by those that call the instance'
+	let base = "export interface Namer\n\tfunction name() returns String\nend 'Namer'\n\nexport interface Other\n\tfunction name() returns String\nend 'Other'\n\nexport type Meter implements Namer\n\texport var n as Count\n\n\texport static function make(n Count) returns Meter\n\t\treturn Meter\{n: n\}\n\tend 'make'\n\n\tfunction name() returns String\n\t\treturn \"meter \{n\}\"\n\tend 'name'\nend 'Meter'\n\nexport interface Labeled\n\tfunction label() returns String\nend 'Labeled'\n\nexport type Box uses Item where Item implements Namer\n\texport var item as Item\n\n\texport static function make(consumes item Item) returns Self\n\t\treturn Self\{item: item\}\n\tend 'make'\n\n\texport function text() returns String\n\t\treturn item.name()\n\tend 'text'\nend 'Box'\n\nextension Box implements Labeled where Item implements Namer\n\texport function label() returns String\n\t\treturn \"box(\{item.name()\})\"\n\tend 'label'\nend 'Box'\n\nexport function show(x T) uses T returns String where T implements Labeled\n\treturn \"<\{x.label()\}>\"\nend 'show'\n"
+	let top = "export function made() returns base.Box with base.Meter\n\treturn base.Box.make(base.Meter.make(4))\nend 'made'\n\nexport function two() returns Count\n\tprint(\"\{base.show(made())\}\\n\")\n\treturn 1\nend 'two'\n"
+	let main = "function main() returns ExitCode\n\tprint(\"\{top.made().text()\}\\n\")\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
+	expectEdits("cache-carried", base: base, top: top, main: main, edits: [BaseEdit.make("the body of the method of the conformance", before: "return \"meter \{n\}\"", after: "return \"own \{n\}\"", remakesTop: true), BaseEdit.make("the conformance in an extension, which main does not see", before: "export type Meter implements Namer", after: "extension Meter implements Namer\nend 'Meter'\n\nexport type Meter", remakesTop: true), BaseEdit.make("no conformance", before: "export type Meter implements Namer", after: "export type Meter", remakesTop: true), BaseEdit.make("the conformance to another interface", before: "export type Meter implements Namer", after: "export type Meter implements Other", remakesTop: true), BaseEdit.make("another condition of the conformance that carries it", before: "Labeled where Item implements Namer", after: "Labeled where Item implements Namer and Item implements Other", remakesTop: true), BaseEdit.make("no bound of the generic type", before: "uses Item where Item implements Namer", after: "uses Item", remakesTop: true)])
+end 'a conformance that an instance of a module carries is read by that module and by those that call the instance'

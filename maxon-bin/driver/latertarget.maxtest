@@ -1,0 +1,349 @@
+// A check of a later target keeps the modules that read nothing it answers otherwise (laterCheck), and gives what a whole compile of
+// the target gives (FixTargets.every): the same findings, and the same facts for the audits. Each program here holds one way for
+// what a module shows on one target to reach another module, with the modules that the later target compiles again.
+
+// LaterFile is the one file of a module of a program, whose directory is module, with a slash between its names, or of its root module
+// for "".
+type LaterFile
+	let module as String
+	let text as String
+
+	static function of(module String, text String) returns LaterFile
+		return LaterFile{module: module.clone(), text: text.clone()}
+	end 'of'
+
+	// writeIn writes the file in the program at root, with the directories of its module.
+	function writeIn(root String)
+		var dir = root.clone()
+		var name = "main"
+		for part in module.split("/") 'parts'
+			if part == "" then continue 'parts'
+			dir = madeIn(dir, name: part)
+			name = part.clone()
+		end 'parts'
+		writeTestFile(FilePath.joinedSpelling(dir, name: "{name}.maxon"), text: text)
+	end 'writeIn'
+end 'LaterFile'
+
+typealias LaterFiles = Array with LaterFile
+
+// indented is text a tab deeper.
+function indented(text String) returns String
+	var lines = ast.StringList.create(0)
+	for line in text.split("\n") 'lines'
+		lines.push("{"" if line == "" else "\t"}{line}")
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'indented'
+
+// onLinux is the lines linux where the target is Linux and other on every other, the first target's system (Windows) among them.
+function onLinux(linux String, other String) returns String
+	return "#if os(Linux)\n{indented(linux)}#else\n{indented(other)}#endif\n"
+end 'onLinux'
+
+// onLinuxAlone is the lines linux where the target is Linux, and nothing on any other.
+function onLinuxAlone(linux String) returns String
+	return "#if os(Linux)\n{indented(linux)}#endif\n"
+end 'onLinuxAlone'
+
+// printing is a main that prints value, which names the modules it reaches, and printingAll one that prints each of values.
+function printing(value String) returns String
+	return printingAll([value.clone()])
+end 'printing'
+
+function printingAll(values ast.StringList) returns String
+	var shown = ast.StringList.create(0)
+	for value in values 'values'
+		shown.push("\{{value}\}")
+	end 'values'
+	return "function main() returns ExitCode\n\tprint(\"{shown.joined(separator: " ")}\\n\")\n\treturn 0\nend 'main'\n"
+end 'printingAll'
+
+// remadeText is what each check after the first compiled again: whole, or the paths of the modules, a line each.
+function remadeText(found FixCheck) returns String
+	var lines = ast.StringList.create(0)
+	for (at, done) in found.targets.enumerated() 'targets'
+		if at == 0 then continue 'targets'
+		var names = ast.StringList.create(0)
+		for path in done.remade 'paths'
+			names.push("main" if path == "" else path.clone())
+		end 'paths'
+		lines.push("{done.target.name()}: {"whole" if done.whole else names.joined(separator: ", ")}")
+	end 'targets'
+	return lines.joined(separator: "\n")
+end 'remadeText'
+
+// effectBytes and referenceBytes are the facts of one module as the build cache writes them, which hold no handle.
+function effectBytes(facts opt.ModuleEffects) returns ByteArray
+	var w = table.CacheWriter.new()
+	opt.storeModuleEffects(w, v: facts)
+	return w.finish()
+end 'effectBytes'
+
+function referenceBytes(facts check.ModuleReferences) returns ByteArray
+	var w = table.CacheWriter.new()
+	check.storeModuleReferences(w, v: facts)
+	return w.finish()
+end 'referenceBytes'
+
+// inactiveText is the references of one module's untaken branches, a line each.
+function inactiveText(refs check.TopRefList) returns String
+	var lines = ast.StringList.create(0)
+	for r in refs 'refs'
+		lines.push("{r.hasFrom} {r.from} {r.module} {r.name} {r.surface.name}")
+	end 'refs'
+	return lines.joined(separator: "\n")
+end 'inactiveText'
+
+// factFaults are the modules whose facts the audits judged otherwise in kept than in whole, two checks of one target.
+function factFaults(kept TargetCheck, whole TargetCheck) returns ast.StringList
+	var faults = ast.StringList.create(0)
+	if kept.facts.effects.count() != whole.facts.effects.count() or kept.facts.references.count() != whole.facts.references.count() 'counts'
+		faults.push("{kept.target.name()}: {kept.facts.effects.count()} modules with effects and {kept.facts.references.count()} with references, and a whole compile {whole.facts.effects.count()} and {whole.facts.references.count()}")
+		return faults
+	end 'counts'
+	for (at, facts) in whole.facts.effects.enumerated() 'effects'
+		let own = try kept.facts.effects.get(at) otherwise panic("effects: index out of range")
+		if own.module != facts.module or effectBytes(own) != effectBytes(facts) then faults.push("{kept.target.name()}: the effects of module {facts.module} differ from a whole compile's")
+	end 'effects'
+	for (at, facts) in whole.facts.references.enumerated() 'references'
+		let own = try kept.facts.references.get(at) otherwise panic("references: index out of range")
+		if own.module != facts.module or referenceBytes(own) != referenceBytes(facts) then faults.push("{kept.target.name()}: the references of {facts.path} differ from a whole compile's")
+	end 'references'
+	if kept.facts.inactive.count() != whole.facts.inactive.count() 'inactiveCounts'
+		faults.push("{kept.target.name()}: {kept.facts.inactive.count()} modules with references of untaken branches, and a whole compile {whole.facts.inactive.count()}")
+		return faults
+	end 'inactiveCounts'
+	for (at, refs) in whole.facts.inactive.enumerated() 'inactive'
+		let own = try kept.facts.inactive.get(at) otherwise panic("inactive: index out of range")
+		if inactiveText(own) != inactiveText(refs) then faults.push("{kept.target.name()}: the references of the untaken branches of module {at} differ from a whole compile's")
+	end 'inactive'
+	return faults
+end 'factFaults'
+
+// targetFaults is how the check of each target of cheap differs from that of the same target in every, which compiled each target whole.
+function targetFaults(cheap FixCheck, every FixCheck) returns ast.StringList
+	var faults = ast.StringList.create(0)
+	for done in cheap.targets 'targets'
+		for whole in every.targets 'same'
+			if whole.target.name() != done.target.name() then continue 'same'
+			if formattedErrors(done.errs) != formattedErrors(whole.errs) then faults.push("{done.target.name()}: found\n{formattedErrors(done.errs)}\nand a whole compile\n{formattedErrors(whole.errs)}")
+			if done.reads.text() != whole.reads.text() then faults.push("{done.target.name()}: read {done.reads.text()}, and a whole compile {whole.reads.text()}")
+			faults.append(factFaults(done, whole: whole))
+		end 'same'
+	end 'targets'
+	if formattedErrors(cheap.errs) != formattedErrors(every.errs) then faults.push("in all: found\n{formattedErrors(cheap.errs)}\nand whole compiles\n{formattedErrors(every.errs)}")
+	return faults
+end 'targetFaults'
+
+// requireLater holds the check of the program of files, at the lint tier, to what whole compiles of every target give, to the modules
+// remade says the later targets compile again (remadeText), and to whether it finds a diagnostic with each of codes, and none for no code.
+function requireLater(of String, files LaterFiles, remade String, codes ast.StringList)
+	var made = TestDirectory.make("later-target", of: of)
+	let root = madeIn(made.path, name: "program")
+	for file in files 'files'
+		file.writeIn(root)
+	end 'files'
+	var options = made.process.options(checkoutHome())
+	options.checkedTier = diag.CodeTier.lint
+	let cheap = checkedPath(root, options: options, shared: false, checks: Checks.cheap, lanes: CheckLanes.everyCore)
+	let every = checkedPath(root, options: options, shared: false, checks: Checks.every, lanes: CheckLanes.everyCore)
+	made.ended()
+	var faults = targetFaults(cheap, every: every)
+	if remadeText(cheap) != remade then faults.push("compiled again\n{remadeText(cheap)}\nand not\n{remade}")
+	let found = formattedErrors(every.errs)
+	for code in codes 'codes'
+		if not found.contains(code) then faults.push("whole compiles found no {code}, but\n{found}")
+	end 'codes'
+	if codes.isEmpty() and not every.errs.isEmpty() then faults.push("whole compiles found\n{found}")
+	if not faults.isEmpty() then panic("{of}:\n{faults.joined(separator: "\n")}\nand whole compiles found\n{found}")
+end 'requireLater'
+
+// requirePick is requireLater of the program of main and the module pick.
+function requirePick(of String, pick String, main String, remade String, codes ast.StringList)
+	requireLater(of, files: [LaterFile.of("pick", text: pick), LaterFile.of("", text: main)], remade: remade, codes: codes)
+end 'requirePick'
+
+function noCodes() returns ast.StringList
+	return ast.StringList.create(0)
+end 'noCodes'
+
+let reachersRemade = "x64-linux: main, pick"
+
+let pickRemade = "x64-linux: pick"
+
+let mainRemade = "x64-linux: main"
+
+// firstAlone is the modules of a program whose first target's check gives every target's verdict.
+let firstAlone = ""
+
+let wholeAgain = "x64-linux: whole"
+
+test 'an exported signature that differs on a later target remakes what calls the function'
+	let pick = onLinux("export function word(n Count = 2) returns Count\n\treturn n\nend 'word'\n", other: "export function word() returns Count\n\treturn 1\nend 'word'\n")
+	requirePick("signature", pick: pick, main: printing("pick.word()"), remade: reachersRemade, codes: noCodes())
+end 'an exported signature that differs on a later target remakes what calls the function'
+
+// boxSource is a record whose field is a String on Linux and a Count on every other target.
+function boxSource() returns String
+	let linux = "export type Box\n\texport var held as String\n\n\texport static function make() returns Box\n\t\treturn Box\{held: \"a\"\}\n\tend 'make'\nend 'Box'\n"
+	return onLinux(linux, other: linux.replace("as String", with: "as Count").replace("\"a\"", with: "1"))
+end 'boxSource'
+
+test 'a field that differs on a later target remakes what reads it and nothing else'
+	let side = "export function word() returns Count\n\treturn 1\nend 'word'\n"
+	let main = "function main() returns ExitCode\n\tprint(\"\{pick.Box.make().held\} \{side.word()\}\\n\")\n\treturn 0\nend 'main'\n"
+	requireLater("field", files: [LaterFile.of("pick", text: boxSource()), LaterFile.of("side", text: side), LaterFile.of("", text: main)], remade: reachersRemade, codes: noCodes())
+end 'a field that differs on a later target remakes what reads it and nothing else'
+
+test 'a case of an enum on a later target alone is missed by the match of a module that reads nothing of the target'
+	let pick = "export enum Kind\n\tfirst\n{indented(onLinuxAlone("second\n"))}end 'Kind'\n\nexport function kind() returns Kind\n\treturn Kind.first\nend 'kind'\n"
+	let main = "function main() returns ExitCode\n\tmatch pick.kind() 'k'\n\t\tfirst then print(\"first\\n\")\n\tend 'k'\n\treturn 0\nend 'main'\n"
+	requirePick("case", pick: pick, main: main, remade: wholeAgain, codes: ["E2026"])
+end 'a case of an enum on a later target alone is missed by the match of a module that reads nothing of the target'
+
+test 'an exported constant that differs on a later target remakes what reads it'
+	let pick = onLinux("export let width = \"3\"\n", other: "export let width = 3\n")
+	requirePick("constant", pick: pick, main: printing("pick.width"), remade: reachersRemade, codes: noCodes())
+end 'an exported constant that differs on a later target remakes what reads it'
+
+test 'the default of a parameter that differs on a later target remakes what leaves the argument out'
+	let quiet = "export function word(n Count = quiet()) returns Count\n\treturn n\nend 'word'\n"
+	let pick = "function quiet() returns Count\n\treturn 1\nend 'quiet'\n\nfunction loud() returns Count\n\tprint(\"loud\\n\")\n\treturn quiet()\nend 'loud'\n\n{onLinux(quiet.replace("quiet()", with: "loud()"), other: quiet)}"
+	requirePick("default", pick: pick, main: printing("pick.word()"), remade: reachersRemade, codes: ["E3219"])
+end 'the default of a parameter that differs on a later target remakes what leaves the argument out'
+
+test 'the body of a generic function that differs on a later target remakes what holds its instance'
+	let pick = "export function same(x T) uses T returns Count\n{indented(onLinuxAlone("print(\"same\\n\")\n"))}\treturn 1\nend 'same'\n"
+	let main = "function main() returns ExitCode\n\tlet n = pick.same(true)\n\treturn 0\nend 'main'\n"
+	requirePick("generic", pick: pick, main: main, remade: reachersRemade, codes: ["E3219"])
+end 'the body of a generic function that differs on a later target remakes what holds its instance'
+
+test 'the body of a function with a lazy parameter that differs on a later target remakes what calls it'
+	let pick = "export function later(lazy b Count) returns Count\n{indented(onLinuxAlone("print(\"later\\n\")\n"))}\treturn b\nend 'later'\n"
+	let main = "function main() returns ExitCode\n\tlet n = pick.later(2)\n\treturn 0\nend 'main'\n"
+	requirePick("lazy", pick: pick, main: main, remade: reachersRemade, codes: ["E3219"])
+end 'the body of a function with a lazy parameter that differs on a later target remakes what calls it'
+
+test 'the body of a factory that a constant folds and that differs on a later target remakes the module of the constant'
+	let made = onLinux("return Pair\{a: 400\}\n", other: "return Pair\{a: 3\}\n")
+	let pick = "export type Pair\n\texport var a as Count\n\n\texport static function make() returns Pair\n{indented(indented(made))}\tend 'make'\nend 'Pair'\n"
+	let main = "let held = pick.Pair.make()\n\n{printing("held.a")}"
+	requirePick("factory", pick: pick, main: main, remade: reachersRemade, codes: noCodes())
+end 'the body of a factory that a constant folds and that differs on a later target remakes the module of the constant'
+
+test 'a function that comes back on a later target alone leaves its caller without a return there'
+	let pick = "export function stop()\n{indented(onLinux("print(\"go\\n\")\n", other: "panic(\"stop\")\n"))}end 'stop'\n"
+	let main = "function word(n Count) returns Count\n\tif n == 1 then return 2\n\tpick.stop()\nend 'word'\n\n{printing("word(1)")}"
+	requirePick("diverges", pick: pick, main: main, remade: wholeAgain, codes: ["E3"])
+end 'a function that comes back on a later target alone leaves its caller without a return there'
+
+test 'a function that only throws on the first target alone leaves its caller without a return on a later one'
+	let pick = "export enum Fault implements Error\n\tbad\nend 'Fault'\n\nexport function fail() throws Fault\n{indented(onLinuxAlone("if \"a\".isEmpty() then return\n"))}\tthrow Fault.bad\nend 'fail'\n"
+	let main = "function word(n Count) returns Count throws pick.Fault\n\tif n == 1 then return 2\n\ttry pick.fail()\nend 'word'\n\n{printing("try word(1) otherwise 0")}"
+	requirePick("throws", pick: pick, main: main, remade: wholeAgain, codes: ["E3"])
+end 'a function that only throws on the first target alone leaves its caller without a return on a later one'
+
+test 'a function that waits on a later target alone is refused in a message there'
+	let pick = "service Echo\n\tvar n as Count\n\n\tstatic function create() returns Echo\n\t\treturn Echo\{n: 1\}\n\tend 'create'\n\n\texport function told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Echo'\n\nexport function fetch() returns Count\n\tlet echo = spawn Echo.create()\n{indented(onLinux("let told = try await echo.told() otherwise 0\n", other: "let told = 3\n"))}\techo.shutdown()\n\treturn told\nend 'fetch'\n"
+	let main = "service Desk\n\tvar n as Count\n\n\tstatic function create() returns Desk\n\t\treturn Desk\{n: 1\}\n\tend 'create'\n\n\texport function ask() returns Count\n\t\treturn pick.fetch()\n\tend 'ask'\nend 'Desk'\n\nfunction main() returns ExitCode\n\tlet desk = spawn Desk.create()\n\tprint(\"\{try await desk.ask() otherwise 0\}\\n\")\n\tdesk.shutdown()\n\treturn 0\nend 'main'\n"
+	requirePick("waits", pick: pick, main: main, remade: wholeAgain, codes: ["E3221"])
+end 'a function that waits on a later target alone is refused in a message there'
+
+let unreadMain = "function main() returns ExitCode\n\tlet n = pick.word()\n\treturn 0\nend 'main'\n"
+
+test 'an effect that a private function has on a later target alone is judged there with its callers kept'
+	let pick = "function noise()\n{indented(onLinuxAlone("print(\"noise\\n\")\n"))}end 'noise'\n\nexport function word() returns Count\n\tnoise()\n\treturn 1\nend 'word'\n"
+	requirePick("effect", pick: pick, main: unreadMain, remade: pickRemade, codes: ["E3219"])
+end 'an effect that a private function has on a later target alone is judged there with its callers kept'
+
+test 'a private declaration that only a private body names and that differs on a later target remakes its module alone'
+	let pick = "{onLinux("let mark = \"linux\"\n", other: "let mark = 4\n")}\nfunction marked() returns String\n\treturn \"\{mark\}\"\nend 'marked'\n\nexport function word() returns String\n\treturn marked()\nend 'word'\n"
+	requirePick("private", pick: pick, main: printing("pick.word()"), remade: pickRemade, codes: noCodes())
+end 'a private declaration that only a private body names and that differs on a later target remakes its module alone'
+
+test 'a library module that a later target alone names is compiled for it'
+	let main = "function main() returns ExitCode\n{indented(onLinuxAlone("print(\"\{Base64.encode(\"a\".toByteArray())\}\\n\")\n"))}\treturn 0\nend 'main'\n"
+	requireLater("library", files: [LaterFile.of("", text: main)], remade: "x64-linux: main, stdlib.text.base64", codes: noCodes())
+end 'a library module that a later target alone names is compiled for it'
+
+test 'an exported function that each target uses in its own lines is judged by the lines of each'
+	let pick = "export function word() returns Count\n\treturn 1\nend 'word'\n\nexport function other() returns Count\n\treturn 2\nend 'other'\n"
+	let main = "function main() returns ExitCode\n\tprint(\"\{pick.other()\}\\n\")\n{indented(onLinux("let n = pick.word()\n", other: "print(\"\{pick.word()\}\\n\")\n"))}\treturn 0\nend 'main'\n"
+	requirePick("used", pick: pick, main: main, remade: "x64-linux: main", codes: ["E3219"])
+end 'an exported function that each target uses in its own lines is judged by the lines of each'
+
+test 'an error on a later target alone compiles the program whole for it'
+	let pick = "export function word() returns Count\n{indented(onLinux("return \"linux\"\n", other: "return 1\n"))}end 'word'\n"
+	requirePick("refused", pick: pick, main: unreadMain, remade: wholeAgain, codes: ["E3005", "E3219"])
+end 'an error on a later target alone compiles the program whole for it'
+
+// The module top reads pick, main reads top, and both pick and top read the target.
+function topSource() returns String
+	return "function noise()\n{indented(onLinuxAlone("print(\"noise\\n\")\n"))}end 'noise'\n\nexport function shown() returns String\n\tnoise()\n\treturn \"\{pick.word()\}\"\nend 'shown'\n"
+end 'topSource'
+
+test 'two modules that differ on a later target, one reading the other, are remade apart where the lower one shows the same'
+	let pick = "export function word() returns Count\n{indented(onLinuxAlone("print(\"word\\n\")\n"))}\treturn 1\nend 'word'\n"
+	requireLater("apart", files: [LaterFile.of("pick", text: pick), LaterFile.of("top", text: topSource()), LaterFile.of("", text: printing("top.shown()"))], remade: "x64-linux: pick, top", codes: noCodes())
+end 'two modules that differ on a later target, one reading the other, are remade apart where the lower one shows the same'
+
+test 'two modules that differ on a later target, one reading the other, are remade together where the lower one shows another surface'
+	requireLater("together", files: [LaterFile.of("pick", text: boxSource()), LaterFile.of("top", text: topSource().replace("pick.word()", with: "pick.Box.make().held")), LaterFile.of("", text: printing("top.shown()"))], remade: "x64-linux: main, pick, top", codes: noCodes())
+end 'two modules that differ on a later target, one reading the other, are remade together where the lower one shows another surface'
+
+test 'a name that a module gives on a later target alone is met by a module that writes it bare and names no more of it'
+	let pick = "{onLinuxAlone("export type Set\n\texport var held as Count\nend 'Set'\n")}\nexport function word() returns Count\n\treturn 1\nend 'word'\n"
+	let side = "typealias Names = Set with String\n\nexport function counted() returns Count\n\tlet names = Names from [\"a\"]\n\treturn names.count()\nend 'counted'\n"
+	let main = "function main() returns ExitCode\n\tprint(\"\{side.counted()\} \{pick.word()\}\\n\")\n\treturn 0\nend 'main'\n"
+	requireLater("bare", files: [LaterFile.of("pick", text: pick), LaterFile.of("side", text: side), LaterFile.of("", text: main)], remade: wholeAgain, codes: ["E2055"])
+end 'a name that a module gives on a later target alone is met by a module that writes it bare and names no more of it'
+
+// effectSource is a module whose function word prints on Linux alone, which changes nothing that another module reads of it.
+let effectSource = "export function word() returns Count\n\t#if os(Linux)\n\t\tprint(\"word\\n\")\n\t#endif\n\treturn 1\nend 'word'\n"
+
+// passing is a module whose function shown gives value as text, and reads nothing of the target itself.
+function passing(value String) returns String
+	return "export function shown() returns String\n\treturn \"\{{value}\}\"\nend 'shown'\n"
+end 'passing'
+
+// requireChain holds a program whose modules main, top, mid and pick each name the next, with pick and top as given and pick read by
+// the value of.
+function requireChain(of String, pick String, value String, top String, remade String)
+	requireLater(of, files: [LaterFile.of("pick", text: pick), LaterFile.of("mid", text: passing(value)), LaterFile.of("top", text: top), LaterFile.of("", text: printing("top.shown()"))], remade: remade, codes: noCodes())
+end 'requireChain'
+
+let chainRemade = "x64-linux: main, mid, pick, top"
+
+test 'a chain of modules whose lowest alone differs on a later target, and shows the same, is kept above it'
+	requireChain("chain-same", pick: effectSource, value: "pick.word()", top: passing("mid.shown()"), remade: pickRemade)
+end 'a chain of modules whose lowest alone differs on a later target, and shows the same, is kept above it'
+
+test 'a chain of modules whose lowest alone differs on a later target, and shows another surface, is remade whole'
+	requireChain("chain-other", pick: boxSource(), value: "pick.Box.make().held", top: passing("mid.shown()"), remade: chainRemade)
+end 'a chain of modules whose lowest alone differs on a later target, and shows another surface, is remade whole'
+
+test 'a module between two that differ on a later target is kept where the lower one shows the same'
+	requireChain("between-same", pick: effectSource, value: "pick.word()", top: topSource().replace("pick.word()", with: "mid.shown()"), remade: "x64-linux: pick, top")
+end 'a module between two that differ on a later target is kept where the lower one shows the same'
+
+test 'a module between two that differ on a later target is remade where the lower one shows another surface'
+	requireChain("between-other", pick: boxSource(), value: "pick.Box.make().held", top: topSource().replace("pick.word()", with: "mid.shown()"), remade: chainRemade)
+end 'a module between two that differ on a later target is remade where the lower one shows another surface'
+
+test 'a module that reads a changed one directly and through a module that shows the same is remade against both'
+	let mid = "export function held() returns pick.Box\n\treturn pick.Box.make()\nend 'held'\n"
+	requireLater("both-ways", files: [LaterFile.of("pick", text: boxSource()), LaterFile.of("mid", text: mid), LaterFile.of("", text: printingAll(["mid.held().held", "pick.Box.make().held"]))], remade: "x64-linux: main, mid, pick", codes: noCodes())
+end 'a module that reads a changed one directly and through a module that shows the same is remade against both'
+
+// requireFirstNames holds a program whose module mid names the module pick, which shows Linux another surface, in the lines first of
+// every target but that one.
+function requireFirstNames(of String, pick String, first String)
+	let mid = "export function shown() returns Count\n{indented(onLinux("return 1\n", other: first))}end 'shown'\n"
+	requireLater(of, files: [LaterFile.of("pick", text: pick), LaterFile.of("mid", text: mid), LaterFile.of("", text: printing("mid.shown()"))], remade: "x64-linux: main, mid, pick", codes: noCodes())
+end 'requireFirstNames'
+
+test 'a module that names a changed one on the first target alone is remade without it'
+	requireFirstNames("first-call", pick: boxSource(), first: "return pick.Box.make().held\n")
+	requireFirstNames("first-type", pick: onLinux("export typealias Few = int(0 to 5)\n", other: "export typealias Few = int(0 to 9)\n"), first: "let n = 1 as pick.Few\nreturn n as Count\n")
+end 'a module that names a changed one on the first target alone is remade without it'

@@ -1,8 +1,9 @@
 // The check that fix and lint make of a program for its first target, and of the others only where that check read what another
 // target may answer otherwise, gives the verdict of every target: over the corpus of fix (tests/fix) at both tiers, the programs
 // that must compile clean (tests/check) at the lint tier, and the cases of ExitCode's range (specs/exit-code-range.md), whose
-// range is the target's. The checks share each target's library, as a run of fix over several programs does. It checks each
-// program four times or more, so it is run by hand.
+// range is the target's. The checks share each target's library, as a run of fix over several programs does. The check of each
+// target, which keeps what it may of the first one's (laterCheck), also gives the findings and the facts of a whole compile of the
+// target, over those programs and the repository's trees. It checks each program four times or more, so it is run by hand.
 
 test 'a check of the first target alone where nothing varies gives every target verdict over the corpus'
 	let fixFiles = filesEndingIn(corpusPath(checkoutHome().tests, name: "fix"), suffix: ".fix")
@@ -50,9 +51,80 @@ function compareVerdicts(name String, text String, tier diag.CodeTier, given Opt
 	for e in every.errs 'errors'
 		if not holdsError(cheap.errs, e: e) then panic("{name} ({tier}): every target's check found {e.format()}, which the first target's check, which read {cheap.reads.text()}, did not")
 	end 'errors'
-	if cheap.checks > 1 then return 1
+	let faults = targetFaults(cheap, every: every)
+	if not faults.isEmpty() then panic("{name} ({tier}), with later targets\n{remadeText(cheap)}\n{faults.joined(separator: "\n")}")
+	if cheap.targets.count() > 1 then return 1
 	return 0
 end 'compareVerdicts'
+
+// treeAt is the path of a tree of the checkout, which a test runs at no fixed place of.
+function treeAt(path String) returns String
+	let library = checkoutHome().library.clone()
+	if not library.isSome() then panic("the checkout has no library")
+	let root = try (try FilePath.from(library.unwrap()) otherwise panic("the library has no path")).parent() otherwise panic("the library has no directory")
+	return FilePath.joinedSpelling(root.path, name: path)
+end 'treeAt'
+
+// CheckedTree is a tree of the repository that the gate lints, by its path in the checkout, and whether its lint reads its files of tests.
+type CheckedTree
+	let path as String
+	let tests as bool
+
+	static function of(path String, tests bool) returns CheckedTree
+		return CheckedTree{path: path.clone(), tests: tests}
+	end 'of'
+
+	// check is the lint's check of the tree for the targets that checks names.
+	function check(checks Checks) returns FixCheck
+		var process = TestProcess.start()
+		var options = process.options(checkoutHome())
+		options.checkedTier = diag.CodeTier.lint
+		options.checksTests = tests
+		var prog = match consumes placedProgramAt(treeAt(path), options: options, readsTests: tests) 'program'
+			read(found) gives found
+			refused(_) panic("the tree {path} was refused")
+		end 'program'
+		prog.checkedTier = options.checkedTier
+		let found = checkedAs(prog, libraries: noFixLibraries(), checks: checks, lanes: CheckLanes.everyCore)
+		process.ended()
+		return found
+	end 'check'
+end 'CheckedTree'
+
+// requireTree holds the later targets of tree to whole compiles, and is the modules that each of them checked again.
+function requireTree(tree CheckedTree) returns String
+	let cheap = tree.check(Checks.cheap)
+	let faults = targetFaults(cheap, every: tree.check(Checks.every))
+	if not faults.isEmpty() then panic("{tree.path}:\n{faults.joined(separator: "\n")}")
+	return remadeText(cheap)
+end 'requireTree'
+
+// compilerRemade are the modules of a lint of the compiler that each later target checks again: those that read the target, and
+// those that name one that shows it another surface. A module that joins them costs each lint of the compiler.
+function compilerRemade() returns String
+	let afterSockets = "stdlib.net.tls, stdlib.system.debuggee, stdlib.system.filepath, stdlib.system.pidspace, stdlib.system.process, stdlib.system.sampler, stdlib.system.subprocess"
+	let program = "main, debugger, driver, host, mcp"
+	return "x64-linux: {program}, stdlib.net.net, {afterSockets}\narm64-linux: {program}, stdlib.net.net, {afterSockets}\narm64-macos: {program}, {afterSockets}"
+end 'compilerRemade'
+
+test 'the later targets of a lint of the compiler give what whole compiles give, and check again the modules that the targets differ in'
+	let remade = requireTree(CheckedTree.of("maxon-bin", tests: true))
+	if remade != compilerRemade() then panic("compiled again\n{remade}\nand not\n{compilerRemade()}")
+end 'the later targets of a lint of the compiler give what whole compiles give, and check again the modules that the targets differ in'
+
+test 'the later targets of a lint of the library give what whole compiles give'
+	print("{requireTree(CheckedTree.of("stdlib", tests: true))}\n")
+end 'the later targets of a lint of the library give what whole compiles give'
+
+test 'the later targets of a lint of the runtime give what whole compiles give'
+	print("{requireTree(CheckedTree.of("runtime", tests: false))}\n")
+end 'the later targets of a lint of the runtime give what whole compiles give'
+
+test 'the later targets of a lint of each tool give what whole compiles give'
+	for tree in [CheckedTree.of("tools/convert", tests: true), CheckedTree.of("tools/gen", tests: true), CheckedTree.of("tools/gate", tests: true), CheckedTree.of("tools/fuzzshards", tests: false), CheckedTree.of("tools/benchrun", tests: false)] 'tools'
+		print("{tree.path}\n{requireTree(tree)}\n")
+	end 'tools'
+end 'the later targets of a lint of each tool give what whole compiles give'
 
 // corpusPath is the path of name in place, a directory of the checkout's home.
 function corpusPath(place Option with String, name String) returns String

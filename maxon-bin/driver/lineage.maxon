@@ -91,10 +91,10 @@ function holdIdentity(holders String, identity String, scratches scratch.Registr
 end 'holdIdentity'
 
 // sweepsPassed is whether holders marks no sweep of identity, waiting for as long as a read of the cache waits for a refused
-// file (CacheWait) while one does: a sweep's mark stands for a look and a rename, but one that a process of another pid space
+// file (BusyWait) while one does: a sweep's mark stands for a look and a rename, but one that a process of another pid space
 // left when it was killed stays where this process cannot judge it.
 function sweepsPassed(holders String, identity String) returns bool
-	var wait = CacheWait.start()
+	var wait = BusyWait.momentary()
 	while hasEntry(holders, identity: identity, ending: sweepEnding) 'marked'
 		if not wait.paused() then return false
 	end 'marked'
@@ -210,7 +210,7 @@ end 'insertNewestFirst'
 
 // sweepSuperseded deletes the records past the mostLineages newest, then the directory of every identity of modules that no
 // record left names and no process holds (sweepIdentity), and every directory a sweep moved aside, which nothing reads. A file
-// another process holds open is asked again for as long as a read of the cache waits (readRetryMilliseconds); what stays then
+// another process holds open is asked again for as long as a read of the cache waits (Directory.afterRunWait); what stays then
 // is the next sweep's, which any process's new lineage starts.
 function sweepSuperseded(modules String)
 	let lineages = lineagesIn(modules)
@@ -226,7 +226,7 @@ function sweepSuperseded(modules String)
 	for entry in listed 'entries'
 		let name = entry.filename()
 		if isSweptName(name) 'swept'
-			_ = Directory.removeTree(entry.clone(), waitForBusy: busyRemovalWait())
+			_ = Directory.removeTree(entry.clone(), waitForBusy: Directory.afterRunWait)
 			continue 'entries'
 		end 'swept'
 		if not isIdentityName(name) or named.contains(name) then continue 'entries'
@@ -265,16 +265,8 @@ function sweepIdentity(modules String, identity String, paused SweepPause)
 		end 'unmoved'
 	end 'unheld'
 	try File.delete(mark) otherwise ignore
-	if moved then _ = Directory.removeTree(aside, waitForBusy: busyRemovalWait())
+	if moved then _ = Directory.removeTree(aside, waitForBusy: Directory.afterRunWait)
 end 'sweepIdentity'
-
-function busyRemovalWait() returns WaitDeadline
-	#if bootstrap(true)
-		return WaitDeadline.within(readRetryMilliseconds)
-	#else
-		return WaitDeadline.within(readRetryMilliseconds as WaitDeadlineMs)
-	#endif
-end 'busyRemovalWait'
 
 // isSweptName is whether name is that of a directory a sweep moved an identity's directory to (sweepIdentity).
 function isSweptName(name String) returns bool

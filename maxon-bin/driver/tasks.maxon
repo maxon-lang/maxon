@@ -6,30 +6,79 @@
 // EndTaker is who takes the end of a compile of services (finishCompile): a build, whose caller settles the errors, prints them and
 // may exit; a check of the store, which asks what its tasks found (Recheck) and answers with its checked state; or the caller
 // of a verdict (CompileVerdict), which takes the errors, located and unprinted, what the compile read of the target and the
-// reports of its timings, and has nothing printed, written or exited for it.
+// reports of its timings, and has nothing printed, written or exited for it. compares is whether the checks of the program for several
+// targets are compared, and so need to know what each module shows the others (ModuleDigests.shown, ModuleDigests.facts).
 union EndTaker
 	build
 	recheck(asked Recheck)
-	verdict
+	verdict(compares bool)
 
 	// rechecks is whether the end is a check of the store's.
 	function rechecks() returns bool
 		return match self 'taker'
 			recheck(_) gives true
-			build or
-			verdict gives false
+			build gives false
+			verdict(_) gives false
 		end 'taker'
 	end 'rechecks'
 
 	// takesVerdict is whether the end is the caller of a verdict.
 	function takesVerdict() returns bool
 		return match self 'taker'
-			verdict gives true
+			verdict(_) gives true
 			build gives false
 			recheck(_) gives false
 		end 'taker'
 	end 'takesVerdict'
+
+	// compares is whether the end is a verdict whose caller compares what the modules show.
+	function compares() returns bool
+		return match self 'taker'
+			verdict(asked) gives asked
+			build gives false
+			recheck(_) gives false
+		end 'taker'
+	end 'compares'
 end 'EndTaker'
+
+// Keeping is what a compile holds of an earlier one: in a check of the store, what the tasks of the modules that it does not compile
+// found when they last ran (checks); in the check of a later target, the first target's check (first), which every module that this one
+// compiles is settled by (latertarget.maxon).
+type Keeping
+	var checks as KeptChecks
+	var first as KeptByLater
+
+	static function of(consumes checks KeptChecks) returns Keeping
+		return Keeping{checks: checks, first: Option.none}
+	end 'of'
+
+	static function after(consumes first frozen with CheckedState) returns Keeping
+		return Keeping{checks: KeptChecks.none(), first: Option.some(first)}
+	end 'after'
+
+	static function none() returns Keeping
+		return Keeping.of(KeptChecks.none())
+	end 'none'
+end 'Keeping'
+
+// KeptParse is what the parse of a module left of it: its home, what the parse found of its surface, the defines its constants
+// claim, its lines and its errors. The check of a later target takes it in place of the parse where the parse read nothing of the target
+// that this one answers otherwise (takenParse), and resolves the module again from it (resolvedAgain).
+type KeptParse
+	var home as ast.ModuleHome
+	var draft as ast.SurfaceDraft
+	var claims as DefineClaims
+	var lines as Count
+	var errors as diag.ErrorList
+
+	// of is what the parse of the module of work left, with the errors it found.
+	static function of(work ModuleWork, errs diag.ErrorList) returns KeptParse
+		return KeptParse{home: work.home.clone(), draft: work.draft.clone(), claims: work.claims.clone(), lines: work.lines, errors: errs.clone()}
+	end 'of'
+end 'KeptParse'
+
+// HeldParse is the parse of one module, or none where no compile kept one.
+typealias HeldParse = Option with frozen with KeptParse
 
 // Compile is what every task of one compile reads and none writes: how far it goes and how, the modules it compiles
 // (compiled), and what it reads of the work that ran before it (base).
@@ -44,10 +93,10 @@ type Compile
 	var output as String
 	var base as frozen with ast.CompileBase
 	var cache as CacheSetup
-	// taker is who takes the compile's end. Where it is a check of the store it holds the kept modules whose tasks give what
-	// they found when they last ran (KeptChecks), and the version of the texts it checks. tasked is, by module, whether the
-	// compile has tasks of it: every module it compiles, and every kept module that the taker's recheck holds the tasks of.
 	var taker as EndTaker
+	var keeping as Keeping
+	// tasked is, by module, whether the compile has tasks of it: every module it compiles, and every kept module whose tasks
+	// keeping holds.
 	var tasked as Placed
 	// libraryLater is, by module, whether the module has tasks and is the standard library's in a program's compile, whose
 	// resolve waits for the program's (resolvesModule).
@@ -66,8 +115,8 @@ type Compile
 	// text may then reach the library's exports to the library alone (writesAny).
 	var stagedInLibrary as bool
 
-	static function make(goal Goal, consumes compiled ast.CompiledSet, begun Count, makesProgram bool, consumes options Options, consumes output String, consumes base frozen with ast.CompileBase, consumes cache CacheSetup, consumes taker EndTaker, consumes tasked Placed, consumes libraryLater Placed, consumes heads project.LibraryHeads, consumes libraryFiles LibraryFiles, consumes indexSetup IndexSetup, consumes index LibraryIndex, stagedInLibrary bool) returns Compile
-		return Compile{goal: goal, compiled: compiled, begun: begun, makesProgram: makesProgram, options: options, output: output, base: base, cache: cache, taker: taker, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagedInLibrary}
+	static function make(goal Goal, consumes compiled ast.CompiledSet, begun Count, makesProgram bool, consumes options Options, consumes output String, consumes base frozen with ast.CompileBase, consumes cache CacheSetup, consumes taker EndTaker, consumes keeping Keeping, consumes tasked Placed, consumes libraryLater Placed, consumes heads project.LibraryHeads, consumes libraryFiles LibraryFiles, consumes indexSetup IndexSetup, consumes index LibraryIndex, stagedInLibrary bool) returns Compile
+		return Compile{goal: goal, compiled: compiled, begun: begun, makesProgram: makesProgram, options: options, output: output, base: base, cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagedInLibrary}
 	end 'make'
 
 	// hasTasks is whether the compile has tasks of module m (tasked).
@@ -75,31 +124,13 @@ type Compile
 		return try tasked.get(m) otherwise panic("driver: module {m} is past the compile's")
 	end 'hasTasks'
 
-	// keptErrors are the errors that the task of stage of the kept module m found when it last ran, which its task gives again.
-	function keptErrors(m Count, stage Stage) returns diag.ErrorList
-		return match taker 'taker'
-			recheck(asked) gives asked.kept.errorsOf(m, stage: stage)
-			build or
-			verdict panic("driver: module {m} is kept by a compile that holds no kept module's tasks")
-		end 'taker'
-	end 'keptErrors'
-
 	function version() returns Count
 		return match taker 'taker'
 			recheck(asked) gives asked.version
-			build or
-			verdict panic("driver: a compile that is no check of the store has no version")
+			build panic("driver: a build has no version of the store's")
+			verdict(_) panic("driver: a verdict has no version of the store's")
 		end 'taker'
 	end 'version'
-
-	// keptOrderPart is the order part of the kept module m when it last ran (KeptChecks.orderParts).
-	function keptOrderPart(m Count) returns table.Digest
-		return match taker 'taker'
-			recheck(asked) gives asked.kept.orderPartOf(m)
-			build or
-			verdict panic("driver: module {m} is kept by a compile that holds no kept module's tasks")
-		end 'taker'
-	end 'keptOrderPart'
 
 	// hasLibrary is whether the compile is a program's with the standard library.
 	function hasLibrary() returns bool
@@ -193,12 +224,24 @@ type ModuleWork
 	var claims as DefineClaims
 	// order are the module's order inputs, which its keys hold.
 	var order as OrderInputs
+	// draft is what the module's parse found of its surface, which its resolve closes (closeSurface).
+	var draft as ast.SurfaceDraft
 	// lines are the lines of the module's source that are not blank, counted by its parse for a compile that is measured.
 	var lines as Count
+	// parse is the module's parse where a check of another target may take it (takenParse).
+	var parse as HeldParse
+	// inactive are the references of the code that the target leaves out, which its resolve made in a compile that checks the lint
+	// tier (check.inactiveReferences).
+	var inactive as frozen with check.TopRefList
+	// settling is what the order of a later target's check decided of the module, remade whether the module is checked for that target,
+	// and cutsShort whether its settle ends the compile (settleTask).
+	var settling as HeldSettling
+	var remade as bool
+	var cutsShort as bool
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, speculated: false, mispredicted: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), lines: 0}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, speculated: false, mispredicted: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, cutsShort: false}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -219,6 +262,7 @@ type ModuleWork
 		order = exchange(held.inputs.order, value: OrderInputs.none())
 		checkState.checker.nameIds = order.nameIds.clone()
 		checkState.checker.tables = held.inputs.tables
+		settling = exchange(held.settling, value: HeldSettling.none)
 	end 'startCheck'
 
 	// endCheck ends the module's check, whose last stage ran with p, and gives its typing; a compile of tests keeps the
@@ -245,19 +289,22 @@ type ModuleWork
 
 	// product is what the module's stages made, up to the first segments, which a task that waits on the last of them reads.
 	function product(segments Count) returns frozen with Product
-		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone()))
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), inlineSource: share(inlineSource), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), references: share(references), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), doneAgain: doneAgain(), named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: share(inactive), moved: false, remade: remade))
 	end 'product'
 end 'ModuleWork'
 
 // Reach is how far the stages of a module run: every one; none after the constants, for a module whose unit the cache holds
 // that no module the compile checks reaches, whose emit links that unit; the same for one that such a module reaches and
-// whose checked state the cache holds, whose bodies, verify and lower give what that state holds instead (restored); or none
-// after the resolve, for a module that a compile of tests compiles no test of and that none of the modules it tests names.
+// whose checked state the cache holds, whose bodies, verify and lower give what that state holds instead (restored); none
+// after the resolve, for a module that a compile of tests compiles no test of and that none of the modules it tests names; or none
+// after the settle, for one that a later target's check keeps of the first one's (settleTask), each of whose stages found what it
+// found there (taken).
 enum Reach
 	whole
 	loaded
 	restored
 	resolved
+	taken
 end 'Reach'
 
 // runs is whether a module whose stages reach as far as reach runs its stage. A module that is loaded ends its check where its
@@ -267,7 +314,8 @@ function runs(reach Reach, stage Stage) returns bool
 		whole gives true
 		loaded or
 		restored gives stage.ordinal <= Stage.constants.ordinal or stage == Stage.emit or stage == Stage.keep
-		resolved gives stage.ordinal <= Stage.resolve.ordinal
+		resolved or
+		taken gives stage.ordinal <= Stage.settle.ordinal
 	end 'r'
 end 'runs'
 
@@ -310,9 +358,11 @@ type CheckStart
 	var summary as table.Digest
 	var checkedName as CacheName
 	var checked as FoundChecked
+	// settling is what the order of a later target's check decided of the module besides (settleLater), and none in any other compile.
+	var settling as HeldSettling
 
 	static function make(consumes reads ast.SlotList, consumes inputs CheckInputs) returns CheckStart
-		return CheckStart{reads: reads, inputs: inputs, entryName: CacheName.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), checkedName: CacheName.none(), checked: FoundChecked.none}
+		return CheckStart{reads: reads, inputs: inputs, entryName: CacheName.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), checkedName: CacheName.none(), checked: FoundChecked.none, settling: Option.none}
 	end 'make'
 
 	// none is the start of no check, which a start taken out of a list leaves in its place.
@@ -371,10 +421,23 @@ type Product
 	var qualifiers as ast.StringList
 	var statics as ast.StringList
 	var claims as DefineClaims
+	var parse as HeldParse
+	var inactive as frozen with check.TopRefList
+	// moved is whether a module that names this one may read it otherwise than the first target's check did, in the check of a later
+	// target, which settled it (settleTask, settledLower).
+	var moved as bool
+	// remade is ModuleWork's.
+	var remade as bool
 
-	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims) returns Product
-		return Product{model: model, inlineSource: inlineSource, code: code, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, entry: entry, tests: tests, digests: digests, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims}
+	static function make(consumes model frozen with ast.ModuleProducts, consumes inlineSource frozen with ir.IrFunctionList, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, consumes references frozen with check.ModuleReferences, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, doneAgain bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims, consumes parse HeldParse, consumes inactive frozen with check.TopRefList, moved bool, remade bool) returns Product
+		return Product{model: model, inlineSource: inlineSource, code: code, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, references: references, entry: entry, tests: tests, digests: digests, doneAgain: doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims, parse: parse, inactive: inactive, moved: moved, remade: remade}
 	end 'make'
+
+	// settledAs is this, which a module that a later target's check settles gives the others, with the facts that the audits read of
+	// the module for that target.
+	function settledAs(consumes facts frozen with opt.ModuleEffects, consumes refs frozen with check.ModuleReferences, consumes leftOut frozen with check.TopRefList, isMoved bool, isRemade bool) returns Product
+		return Product.make(share(model), inlineSource: share(inlineSource), code: share(code), restored: restored, leaves: share(leaves), verdicts: share(verdicts), effects: facts, references: refs, entry: entry, tests: tests.clone(), digests: digests.clone(), doneAgain: doneAgain, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone(), parse: parse.clone(), inactive: leftOut, moved: isMoved, remade: isRemade)
+	end 'settledAs'
 
 	function segments() returns Count
 		return model.segments
@@ -383,15 +446,16 @@ end 'Product'
 
 // judgeLint gives the findings of the lint's rules that read the whole program, in a compile that checks their codes. The
 // verdicts on discarded results judge the modules that LintScope judges, by the effect facts of every module
-// (everyModuleEffects) and the settled summaries of the modules the earlier compiles' units were made of (Ready.effects). The audits of unused
-// declarations judge the same modules but the runtime's by the references of every module (everyModuleReferences), and only
-// where the program has no other diagnostic (refused, or one this gave), as maxon judges them.
-function judgeLint(c Compile, p ast.Project, known Known, earlier frozen with opt.SettledEffects, refused bool, mutates errs diag.ErrorList)
+// (everyModuleFacts) and the settled summaries of the modules the earlier compiles' units were made of (Ready.effects). The audits of unused
+// declarations judge the same modules but the runtime's by the references of every module, and only
+// where the program has no other diagnostic (refused, or one this gave), as maxon judges them. reached is what the order decided.
+function judgeLint(c Compile, p ast.Project, known Known, reached ReachedModules, earlier frozen with opt.SettledEffects, refused bool, mutates errs diag.ErrorList)
 	if not judgesDiscards(c.goal, options: c.options) then return
 	var judged = opt.ModuleEffectsList.create(0)
 	var read = opt.ModuleEffectsList.create(0)
 	let scope = LintScope.of(p)
-	for facts in everyModuleEffects(c, known: known) 'modules'
+	let every = everyModuleFacts(c, known: known, reached: reached)
+	for facts in every.effects 'modules'
 		if scope.judges(p, module: facts.module) 'program'
 			judged.push(share(facts))
 		end 'program' else 'library'
@@ -404,12 +468,11 @@ function judgeLint(c Compile, p ast.Project, known Known, earlier frozen with op
 	var unread = check.UnreadVerdicts.create(0)
 	opt.judgeDiscards(judged, earlier: read, library: earlier, unread: unread, errs: errs)
 	if refused or errs.count() > mark then return
-	let references = everyModuleReferences(c, known: known)
 	var audited = check.Marks.create(0)
-	for facts in references 'modules'
+	for facts in every.references 'modules'
 		audited.push(scope.judges(p, module: facts.module) and not p.moduleAt(ast.modIndex(facts.module)).tier.isRuntime)
 	end 'modules'
-	check.judgeReferences(references, judged: audited, verdicts: unread, errs: errs)
+	check.judgeReferences(every.references, inactive: every.inactive, judged: audited, verdicts: unread, errs: errs)
 end 'judgeLint'
 
 // LintScope is the modules whose findings a lint gives: those of the root module's layer (ast.ModuleTier.sharesLayer), the
@@ -434,49 +497,23 @@ type LintScope
 	end 'judgesLibrary'
 end 'LintScope'
 
-// everyModuleReferences are the references of every module of the project, by module, as everyModuleEffects gives their effect facts.
-function everyModuleReferences(c Compile, known Known) returns check.ModuleReferencesList
-	var references = check.ModuleReferencesList.create(0)
+// everyModuleFacts are the facts of every module of the project: of a module the compile compiles, those known holds; of a kept one,
+// those the check that kept it made (KeptChecks.facts), as this one runs no lower of it; and of any other, as of one that the
+// program does not reach, whose calls and references are none of the program's, facts that name nothing.
+function everyModuleFacts(c Compile, known Known, reached ReachedModules) returns ModuleFacts
+	var facts = ModuleFacts.none()
 	for m in 0 upto c.compiled.moduleCount() 'modules'
-		if c.compiled.compiles(m) 'compiled'
-			references.push(share(known.at(c.compiled.slotOf(m)).references))
-			continue 'modules'
-		end 'compiled'
-		let id = try m as diag.ModuleID otherwise panic("driver: a module past the handles")
-		let kept = match c.taker 'taker'
-			recheck(asked) gives asked.kept.referencesOf(m) if asked.kept.holds(m) else freeze(check.ModuleReferences.empty(id))
-			build or
-			verdict gives freeze(check.ModuleReferences.empty(id))
-		end 'taker'
-		references.push(kept)
-	end 'modules'
-	return references
-end 'everyModuleReferences'
-
-// everyModuleEffects are the effect facts of every module of the project, by module: of a module the compile compiles, those
-// known holds; of a kept one, those the check that kept it made (KeptChecks.factsOf), as a recheck runs no lower of it; and of
-// any other, whose stages the compile runs none of, facts that name nothing.
-function everyModuleEffects(c Compile, known Known) returns opt.ModuleEffectsList
-	var facts = opt.ModuleEffectsList.create(0)
-	for m in 0 upto c.compiled.moduleCount() 'modules'
-		if c.compiled.compiles(m) 'compiled'
-			facts.push(share(known.at(c.compiled.slotOf(m)).effects))
-			continue 'modules'
-		end 'compiled'
-		facts.push(uncompiledFacts(c, m: m))
+		if isReached(reached, m: m) and c.compiled.compiles(m) 'compiled'
+			let product = known.at(c.compiled.slotOf(m))
+			facts.add(share(product.effects), refs: share(product.references), leftOut: share(product.inactive))
+		end 'compiled' else if isReached(reached, m: m) and c.keeping.checks.holds(m) 'kept'
+			facts.addOf(c.keeping.checks.facts, m: m)
+		end 'kept' else 'none'
+			facts.addNone(m)
+		end 'none'
 	end 'modules'
 	return facts
-end 'everyModuleEffects'
-
-// uncompiledFacts are the effect facts of the module m that the compile does not compile (everyModuleEffects).
-function uncompiledFacts(c Compile, m Count) returns frozen with opt.ModuleEffects
-	let id = try m as diag.ModuleID otherwise panic("driver: a module past the handles")
-	return match c.taker 'taker'
-		recheck(asked) gives asked.kept.factsOf(m) if asked.kept.holds(m) else freeze(opt.ModuleEffects.empty(id))
-		build or
-		verdict gives freeze(opt.ModuleEffects.empty(id))
-	end 'taker'
-end 'uncompiledFacts'
+end 'everyModuleFacts'
 
 function effectsOf(products Known) returns opt.ModuleEffectsList
 	var facts = opt.ModuleEffectsList.create(0)
@@ -603,8 +640,8 @@ type Outcome
 	end 'refusedEarlier'
 end 'Outcome'
 
-// TaskTiming is what a task times: its wall time, where the compile reads the clock around each task (walled), when it started
-// and how long it ran, and what --timings reports besides: the phases of a lower and of an emit, the calls an inline replaced,
+// TaskTiming is what a task times: its wall time and the allocations made while it ran, where the compile reads the clock around each
+// task (walled), when it started and how long it ran, and what --timings reports besides: the phases of a lower and of an emit, the calls an inline replaced,
 // the range analysis of a verify, and whether a keep task wrote its module's checked state. Where --trace is on (traced), the
 // task records its span in the run log as it ends.
 type TaskTiming
@@ -612,6 +649,9 @@ type TaskTiming
 	var traced as bool
 	var started as Count
 	var nanos as Count
+	// allocatedAt is what the process had allocated as the task started, and allocations what every thread allocated while it ran.
+	var allocatedAt as Count
+	var allocations as Count
 	var lower as table.PhaseClock
 	var emit as backend.EmitClock
 	var inlined as Count
@@ -626,19 +666,25 @@ type TaskTiming
 		let walled = options.timesTasks()
 		let traced = options.trace != ""
 		if options.measuresCompile() 'on'
-			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false}
+			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false}
 		end 'on'
-		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false}
+		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false}
 	end 'of'
 
 	// startClock reads the clock as the task starts, where its wall time is timed.
 	function startClock(mutates self)
-		if walled then started = Clock.nowNanos() as Count
+		if walled 'timed'
+			started = Clock.nowNanos() as Count
+			allocatedAt = HeapStats.allocationsMade() as Count
+		end 'timed'
 	end 'startClock'
 
 	// stopClock reads the clock as task ends, where its wall time is timed, and records its span where it is traced.
 	function stopClock(mutates self, task Count)
-		if walled then nanos = try (Clock.nowNanos() as Count) - started otherwise panic("driver: the clock went backwards")
+		if walled 'timed'
+			nanos = try (Clock.nowNanos() as Count) - started otherwise panic("driver: the clock went backwards")
+			allocations = try (HeapStats.allocationsMade() as Count) - allocatedAt otherwise panic("driver: the heap's allocations went backwards")
+		end 'timed'
 		if traced then __Builtins.schedRunLogTask(task, started, try started + nanos otherwise panic("driver: a task ends past the clock"))
 	end 'stopClock'
 end 'TaskTiming'
@@ -657,10 +703,42 @@ function startedKnown(c Compile, works Array with ModuleWork) returns Known
 end 'startedKnown'
 
 // taskView is the project as a task reads it that knows known and holds the slot held, or none: what every task reads of the
-// work before the compile (base), and of each module the products of its stages that the task waited on (ast.viewFrom).
-function taskView(c Compile, known Known, reader String, held Count) returns ast.Project
-	return ast.viewFrom(share(c.base), models: known.trie(), held: held, reader: reader.clone(), verifies: c.options.verifiesReads, names: share(known.names))
+// work before the compile (base), and of each module the products of its stages that the task
+// waited on (ast.viewFrom).
+// Its reads are held to rule.
+function taskView(c Compile, known Known, reader String, held Count, rule ast.ReadRule) returns ast.Project
+	return ast.viewFrom(share(c.base), models: known.trie(), held: held, reader: reader.clone(), rule: rule, names: share(known.names))
 end 'taskView'
+
+// readRule is what the reads of a task of stage are held to: in a compile that holds them (Options.holdsReads), that the stages it
+// waited on made what it reads, and up to the lower that the surfaces of the modules show it, where only the stages up to the order
+// look a name up among the modules. The stages after the lower read the code that the summaries answer for.
+function readRule(options Options, stage Stage) returns ast.ReadRule
+	if not options.holdsReads() then return ast.ReadRule.free
+	return match stage 'stage'
+		scan or
+		parse or
+		parsed or
+		resolve or
+		order or
+		settle gives ast.ReadRule.naming
+		aliases or
+		declare or
+		entry or
+		constantOrder or
+		constants or
+		bodies or
+		verify or
+		lower gives ast.ReadRule.shown
+		endCheck or
+		inline or
+		program or
+		emit or
+		link or
+		keep or
+		kept gives ast.ReadRule.waited
+	end 'stage'
+end 'readRule'
 
 // entryOf is the program's entry function as the products known hold it: the one the check of the module that checks it
 // found.
@@ -688,6 +766,7 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 	if stage == Stage.bodies and (work.reach == Reach.restored or keepsChecked(c, work: work)) then work.basis = work.home.basisDigest()
 	if work.reach == Reach.restored and stage == Stage.bodies and not restoreChecked(work) then work.reach = Reach.whole
 	if not runs(work.reach, stage: stage) 'beyond'
+		if work.reach == Reach.taken then appendErrors(errs, found: foundBefore(c, m: m, stage: stage))
 		if work.reach == Reach.loaded and stage == Stage.bodies then return Option.some(endLoadedCheck(c, work: work, known: known))
 		if work.reach == Reach.restored then return Option.some(restoredTask(c, work: work, stage: stage))
 		return Option.none
@@ -700,6 +779,7 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 		parsed panic("driver: parsed is a stage of the project")
 		resolve gives Option.some(resolveTask(c, work: work, known: known, reader: reader, errs: errs))
 		order panic("driver: order is a stage of the project")
+		settle gives settleTask(c, work: work, m: m, known: known, reader: reader)
 		aliases or
 		declare or
 		constantOrder or
@@ -719,6 +799,7 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 	try holdErrorsToEntry(work, errs: errs, mark: mark) otherwise (fault) 'erred'
 		panic("driver: {fault.text()}")
 	end 'erred'
+	if stage == Stage.lower and c.keeping.first.isSome() then return Option.some(settledLower(c, work: work, m: m, known: known, lowered: product.unwrap()))
 	return product
 end 'moduleTask'
 
@@ -730,11 +811,29 @@ function noteEarlySites(mutates work ModuleWork, errs diag.ErrorList)
 	end 'errors'
 end 'noteEarlySites'
 
-// parseTask parses the module into the module the task is lent, which it gives the module's home when it ends.
+// takenParse is the parse that the first target's check made of module m, where it read nothing of the target that this compile's
+// answers otherwise.
+function takenParse(c Compile, m Count) returns HeldParse
+	let parse = match c.keeping.first 'first'
+		some(first) gives heldParseOf(first, m: m)
+		none gives HeldParse.none
+	end 'first'
+	return match parse 'parse'
+		some(kept) gives Option.none if kept.home.readsOfTarget().answeredOtherwiseBy(c.options.target) else Option.some(share(kept))
+		none gives Option.none
+	end 'parse'
+end 'takenParse'
+
+// parseTask parses the module into the module the task is lent, which it gives the module's home when it ends, or takes the parse of
+// an earlier compile (takenParse).
 function parseTask(c Compile, mutates work ModuleWork, known Known, reader String, memory project.SourceFiles, mutates errs diag.ErrorList) returns frozen with Product
+	let m = ast.modIndex(work.home.module)
+	match takenParse(c, m: m) 'taken'
+		some(kept) then return takeParse(c, work: work, kept: kept, errs: errs)
+		none then break
+	end 'taken'
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.parse, lent: ast.Lent.source, known: known, reader: reader, view: view)
-	let m = ast.modIndex(work.home.module)
 	let ofLibrary = c.laterOf(m)
 	if ofLibrary and not c.heads.coreModule().holds(m) and not reachedByProgram(c, known: known, m: m) 'unreached'
 		work.texts = project.SourceFileList.create(0)
@@ -753,20 +852,36 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	let ofProgram = not view.moduleAt(m).tier.isLibrary and not view.moduleAt(m).tier.isRuntime
 	if ofProgram and not c.options.defines.isEmpty() then work.claims = bindDefines(c.options.defines, parsed: ms.parsed, path: ms.source.path)
 	if not ofLibrary and c.hasLibrary() 'program'
-		work.words = programWords(ms.parsed, library: libraryWords(c, known: known))
+		work.words = programWords(ms.parsed, library: libraryWords(c, known: known), everyTarget: c.options.reportsAll)
 	end 'program'
+	if makesSurface(c, tree: ms.parsed.tree) and not view.moduleAt(m).tier.isRuntime then work.draft = ast.SurfaceDraft.of(ms.parsed)
 	ms.parsed.nameUses = ast.NameUses.create(0)
+	ms.parsed.leftOut = ast.Extents.create(0)
 	if c.cache.enabled() 'digests'
 		ms.parsed.sourceDigest = definedDigest(ms.parsed.sourceDigest, claims: work.claims, defines: c.options.defines)
 		work.digests.source = ms.parsed.sourceDigest.clone()
 		work.digests.place = cachePlaceOf(view, dir: view.moduleAt(m).dir, keeping: c.cache.keeping)
 		work.digests.files = sourceReadsOf(ms.source.filePaths, digests: fileDigests)
-		if not view.moduleAt(m).tier.isRuntime 'shown'
-			work.digests.shown = definedDigest(publicDigest(ms.source.path, text: ms.parsed.tree.text, files: ms.parsed.files), claims: work.claims, defines: c.options.defines)
-		end 'shown'
 	end 'digests'
-	return giveTask(work, ms: ms, stage: Stage.parse)
+	ast.returnHome(work.home, ms: ms)
+	work.home.setParsedFor(c.options.target)
+	if not c.taker.compares() then return work.product(segmentsUpTo(Stage.parse))
+	work.parse = Option.some(freeze(KeptParse.of(work, errs: errs)))
+	return work.product(segmentsUpTo(Stage.parse))
 end 'parseTask'
+
+// takeParse makes kept the parse of the module of work, with its errors, as one made for the compile's target.
+function takeParse(c Compile, mutates work ModuleWork, kept frozen with KeptParse, mutates errs diag.ErrorList) returns frozen with Product
+	work.home = kept.home.clone()
+	work.home.setMadeFor(c.options.target)
+	work.draft = kept.draft.clone()
+	work.claims = kept.claims.clone()
+	work.lines = kept.lines
+	work.parse = Option.some(share(kept))
+	appendErrors(errs, found: kept.errors)
+	noteEarlySites(work, errs: errs)
+	return work.product(segmentsUpTo(Stage.parse))
+end 'takeParse'
 
 // scanTask scans a module of the library: the words that reach it and the library modules its source may name, read from the
 // text of its files, or taken from the library's names index where the cache held one. It parses nothing and lends nothing of
@@ -1014,7 +1129,7 @@ function restoredTask(c Compile, mutates work ModuleWork, stage Stage) returns f
 	end 'lower' else if stage != Stage.bodies and stage != Stage.inline 'other'
 		panic("driver: the {stage} of a restored module runs as it always does")
 	end 'other'
-	return work.product(table.successor(phaseOfStage(stage).ordinal))
+	return work.product(segmentsUpTo(stage))
 end 'restoredTask'
 
 // resolveTask resolves the module, whose tree and resolution it is lent. The words that the module gave the reach of the library
@@ -1024,15 +1139,35 @@ function resolveTask(c Compile, mutates work ModuleWork, known Known, reader Str
 	var ms = lendTask(c, work: work, stage: Stage.resolve, lent: ast.Lent.resolution, known: known, reader: reader, view: view)
 	if resolvesModule(c, p: view, known: known, m: ast.modIndex(work.home.module)) 'named'
 		resolve.resolveModule(ms, p: view, errs: errs)
+		work.home.noteNamed(view, resolved: ms.resolution)
+		if c.options.checksTier(diag.CodeTier.lint) then work.inactive = freeze(check.inactiveReferences(view, m: ast.modIndex(work.home.module)))
 	end 'named'
 	noteEarlySites(work, errs: errs)
 	work.words = ast.StringList.create(0)
 	work.qualifiers = ast.StringList.create(0)
+	if makesSurface(c, tree: view.moduleAt(ast.modIndex(work.home.module)).tree) then closeSurface(c, work: work, p: view, known: known)
 	return giveTask(work, ms: ms, stage: Stage.resolve)
 end 'resolveTask'
 
-// libraryLaterOf is Compile.libraryLater for the compile of p that has tasks of the modules tasked, which takes the library
-// whole or not (takesLibraryWhole).
+// makesSurface is whether the compile makes the surface of the module of tree: the build cache digests it, the reads of a compile
+// that verifies them are held to it, and a check of other targets after this one compares it where they choose other text of the
+// module (laterCheck).
+function makesSurface(c Compile, tree ast.Tree) returns bool
+	return c.cache.enabled() or c.options.holdsReads() or (c.taker.compares() and not tree.conditionalOtherwise.isEmpty())
+end 'makesSurface'
+
+// closeSurface makes the surface of the module of work, which waits on the names of every module of the compile, and the digest
+// of the text it shows. The runtime's module has neither: its compile names no module, and no module is keyed by it.
+function closeSurface(c Compile, mutates work ModuleWork, p ast.Project, known Known)
+	let m = ast.modIndex(work.home.module)
+	if p.moduleAt(m).tier.isRuntime then return
+	let surface = freeze(exchange(work.draft, value: ast.SurfaceDraft.none()).closed(known.names, language: check.languageMembers()))
+	if c.cache.enabled() or c.taker.compares() then work.digests.shown = definedDigest(publicDigest(p.moduleAt(m).path, tree: p.moduleAt(m).tree, files: p.moduleAt(m).files, surface: surface, keepsSpans: p.keepsSpans), claims: work.claims, defines: c.options.defines)
+	work.home.setSurface(surface)
+end 'closeSurface'
+
+// libraryLaterOf is Compile.libraryLater for the compile of p that has tasks of the modules tasked, which takes whole every
+// module of the library that it compiles (takesLibraryWhole), or takes the modules that the first target's check reached, or not.
 function libraryLaterOf(p ast.Project, tasked Placed, whole bool) returns Placed
 	var later = Placed.create(0)
 	for (m, has) in tasked.enumerated() 'modules'
@@ -1091,7 +1226,7 @@ end 'resolvesModule'
 // lendTask lends a task of stage what its stage writes of the module's home, with what lent says of the module, and sets view
 // to its view of the project (taskView). giveTask ends it.
 function lendTask(c Compile, mutates work ModuleWork, stage Stage, lent ast.Lent, known Known, reader String, sets view ast.Project) returns ast.ModuleState
-	view = taskView(c, known: known, reader: reader, held: ast.moduleSlot(work.home.module))
+	view = taskView(c, known: known, reader: reader, held: ast.moduleSlot(work.home.module), rule: readRule(c.options, stage: stage))
 	return ast.lendHome(work.home, reads: view, lent: lent, phase: phaseOfStage(stage), inputs: ast.viewInputs(view))
 end 'lendTask'
 
@@ -1099,8 +1234,13 @@ end 'lendTask'
 // product.
 function giveTask(mutates work ModuleWork, consumes ms ast.ModuleState, stage Stage) returns frozen with Product
 	ast.returnHome(work.home, ms: ms)
-	return work.product(table.successor(phaseOfStage(stage).ordinal))
+	return work.product(segmentsUpTo(stage))
 end 'giveTask'
+
+// segmentsUpTo is how many segments of a module its stages up to stage made.
+function segmentsUpTo(stage Stage) returns Count
+	return table.successor(phaseOfStage(stage).ordinal)
+end 'segmentsUpTo'
 
 // checkTask runs a stage of the check of the module: the module's state, to which the module's home lends what the stage
 // writes, is what the stage writes, and the task's view of the project is what it reads of the modules it waited on. The
@@ -1119,6 +1259,7 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 		parsed then panic("driver: parsed is no stage of the check")
 		resolve then panic("driver: the resolve is no stage of the check")
 		order then panic("driver: order is no stage of the check")
+		settle then panic("driver: the settle is no stage of the check")
 		aliases then check.moduleAliases(work.checkState, p: view, errs: errs)
 		declare then check.moduleDeclare(work.checkState, p: view, errs: errs)
 		entry then panic("driver: entry is a stage of the project")
@@ -1141,14 +1282,23 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 		let typing = work.endCheck(view, keepsTests: c.options.runsTests)
 		// A refused module may hold two functions of one link name, and its facts are read only by a summary, which a compile
 		// that refused anything never makes.
-		if c.cache.enabled() and not failedBefore and errs.count() == 0 then work.digests.facts = ast.exportedFacts(view, ms: work.checkState.unit, typing: typing)
+		if digestsFacts(c, work: work, tree: view.moduleAt(ast.modIndex(module)).tree) and not failedBefore and errs.count() == 0 then work.digests.facts = ast.exportedFacts(view, ms: work.checkState.unit, typing: typing, surface: view.moduleAt(ast.modIndex(work.home.module)).surface)
 		work.home.setTyping(freeze(typing))
 	end 'typed'
 	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
 	let product = giveTask(work, ms: ended, stage: stage)
 	work.home.noteTargetReads(work.checkState.checker.reads)
+	if stage == Stage.constants then work.home.endDeclarations()
 	return product
 end 'checkTask'
+
+// digestsFacts is whether the verify of the module of work digests the facts its check inferred: for the build cache, and for a
+// check of other targets after this one (laterCheck) where the module's stages read what another target answers otherwise.
+function digestsFacts(c Compile, work ModuleWork, tree ast.Tree) returns bool
+	if c.cache.enabled() then return true
+	if not c.taker.compares() then return false
+	return not tree.conditionalOtherwise.isEmpty() or work.home.targetReads().any() or work.checkState.checker.reads.any()
+end 'digestsFacts'
 
 // lowerModule finds the instances of generic functions that the module needs and, for a compile that lowers, lowers the
 // module's functions and those instances; for a compile that makes code, the passes of the optimizer that read only the
@@ -1177,6 +1327,7 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 	timing.lowered = true
 	timing.lines = work.lines
 	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, soundOnly: failedBefore, recordsCalls: lints, calls: calls, copies: copies, errs: found)
+	if c.cache.enabled() and found.count() == 0 and not failedBefore then holdToSurfaces(view, ms: ms, fns: lowered)
 	// The facts are of the functions as lowered, before any expansion or pass changed them.
 	if lints and found.count() == 0 'facts'
 		work.effects = freeze(opt.moduleEffects(view, ms: ms, fns: lowered, calls: calls, discards: view.typingAt(ast.modIndex(work.home.module)).discards, errorSites: work.checkState.checker.errorSites))
@@ -1239,7 +1390,7 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
 	inlineModule(c, work: work, p: view, ms: ms, m: m, known: known, fns: fns, optimizer: optimizer, timing: timing)
 	if c.cache.enabled() 'summary'
-		let summary = summaryOf(c, p: view, m: m, own: work.digests, leaves: leafDigest(view, ms: ms, fns: fns, leaves: work.leaves), digests: known)
+		let summary = summaryOf(c, p: view, m: m, own: work.digests, leaves: leafDigest(view, ms: ms, fns: fns, leaves: work.leaves, surface: view.moduleAt(m).surface), digests: known)
 		if (work.found.isSome() or work.speculated) and not summary.equals(work.digests.summary) 'differs'
 			if not c.cache.speculates 'fault'
 				panic("driver: module {m} ({work.home.path()}) makes another summary than the build cache's entry under its key holds, so its key leaves out something its summary reads")
@@ -1416,7 +1567,8 @@ end 'Relowering'
 // (ast.stageReads), what the declarations of every module decide about the program's entry function, and how each
 // module's check starts, by its place among the modules the compile compiles; and the order part of each module whose check
 // runs whole (CheckInputs.orderPart), by module, none for any other, and the kept modules whose order part is not the one they
-// were checked under (stale), where the compile ends at the order, with no check begun.
+// were checked under (stale), where the compile ends at the order, with no check begun, as it does where a later target's check must
+// compile the program whole (endsHere, settleLater).
 type Ordered
 	var order as check.ModuleOrder
 	var deps as ModuleDeps
@@ -1425,20 +1577,21 @@ type Ordered
 	var starts as Array with CheckStart
 	var orderParts as OrderParts
 	var stale as project.CountList
+	var endsHere as bool
 	// reached is, by module, whether the compile reaches it (reachedModules).
 	var reached as Placed
 
 	static function make(consumes order check.ModuleOrder, consumes deps ModuleDeps, consumes reads ModuleDeps, consumes plan check.EntryPlan, consumes starts Array with CheckStart, consumes orderParts OrderParts, consumes stale project.CountList, consumes reached Placed) returns Ordered
-		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts, orderParts: orderParts, stale: stale, reached: reached}
+		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts, orderParts: orderParts, stale: stale, endsHere: false, reached: reached}
 	end 'make'
 
 	function startAt(at Count) returns borrowed CheckStart
 		return try starts.get(at) otherwise panic("Ordered.starts: an index past the end")
 	end 'startAt'
 
-	// checks is whether the compile goes on to the check: no kept module's order part changed.
+	// checks is whether the compile goes on to the check.
 	function checks() returns bool
-		return stale.isEmpty()
+		return not endsHere and stale.isEmpty()
 	end 'checks'
 end 'Ordered'
 
@@ -1448,7 +1601,7 @@ typealias OrderParts = Array with table.Digest
 // orderTask sorts the modules by what they name, each after the modules it names, from what their resolve recorded, which
 // it knows, and whether a task before it went on past an error (refused). A cycle stops the compile here, with nothing ordered.
 function orderTask(c Compile, known Known, refused bool, mutates errs diag.ErrorList) returns Option with Ordered
-	let view = taskView(c, known: known, reader: "the order", held: ast.noneSlot)
+	let view = taskView(c, known: known, reader: "the order", held: ast.noneSlot, rule: readRule(c.options, stage: Stage.order))
 	let graph = project.newGraph(view)
 	match project.checkAcyclic(graph, p: view) 'cycle'
 		some(cycleError) then errs.push(cycleError.clone())
@@ -1480,6 +1633,7 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 	let tables = tablesReached(view)
 	var parts = OrderParts.create(0)
 	var stale = project.CountList.create(0)
+	let renamed = renamedIn(view, kept: c.keeping.checks, compiled: c.compiled)
 	for m in 0 upto view.moduleCount() 'modules'
 		parts.push(table.Digest.none())
 		if not c.hasTasks(m) then continue 'modules'
@@ -1488,16 +1642,27 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 		let checkInputs = CheckInputs.make(exchange(try orders.get(m) otherwise panic("orders: index out of range"), value: OrderInputs.none()), reach: reach, tables: try tables.get(m) otherwise panic("tables: index out of range"))
 		let part = checkInputs.orderPart()
 		if not c.compiled.compiles(m) 'kept'
-			if not part.equals(c.keptOrderPart(m)) then stale.push(m)
+			if not part.equals(c.keeping.checks.orderPartOf(m)) or renamed.writtenBy(view.moduleAt(m)) then stale.push(m)
 		end 'kept' else 'compiled'
 			let slot = c.compiled.slotOf(m)
 			if slot >= plans.count() then panic("plans: index out of range")
-			starts.push(plannedStart(ast.moduleReads(view, m: m, compiled: c.compiled), inputs: checkInputs, plan: plans.get(slot)))
+			starts.push(plannedStart(ast.moduleReads(orderView(c, known: known, module: view.moduleAt(m).id), m: m), inputs: checkInputs, plan: plans.get(slot)))
 		end 'compiled'
 		if reach == Reach.whole then try parts.set(m, value: part) otherwise panic("parts: index out of range")
 	end 'modules'
-	return Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(view), plan: plan, starts: starts, orderParts: parts, stale: stale, reached: reached)
+	var ordered = Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(c, known: known), plan: plan, starts: starts, orderParts: parts, stale: stale, reached: reached)
+	match c.keeping.first 'first'
+		some(first) then settleLater(ordered, c: c, first: first, view: view, known: known)
+		none then break
+	end 'first'
+	return ordered
 end 'orderedOf'
+
+// orderView is the project as the order reads it for module: as the module's own tasks read it, or, for a kept one, as the tasks
+// of the others do.
+function orderView(c Compile, known Known, module diag.ModuleID) returns ast.Project
+	return taskView(c, known: known, reader: "the order", held: ast.moduleSlot(module), rule: readRule(c.options, stage: Stage.order))
+end 'orderView'
 
 // tablesReached is, by module of p, whether the module may hold a table: whether it or a module it names, directly or through
 // others, writes a type of tables (ast.Resolution.namesTables). A type that holds a table is written by a module that writes
@@ -1608,13 +1773,19 @@ function moduleDeps(p ast.Project) returns ModuleDeps
 	return deps
 end 'moduleDeps'
 
-// moduleStageReads are the modules whose stages each module's stages from the declare on wait on, by module (ast.stageReads).
-function moduleStageReads(p ast.Project) returns ModuleDeps
+// moduleStageReads are the modules whose stages each module's stages from the declare on wait on, by module (ast.stageReads), and none
+// of a module that the compile has no tasks of.
+function moduleStageReads(c Compile, known Known) returns ModuleDeps
 	var reads = ModuleDeps.create(0)
-	for m in 0 upto p.moduleCount() 'modules'
+	for m in 0 upto c.compiled.moduleCount() 'modules'
+		if not c.hasTasks(m) 'untasked'
+			reads.push(TaskIDs.create(0))
+			continue 'modules'
+		end 'untasked'
 		var stage = ast.ModuleIndexes.create(0)
 		var shown = ast.ModuleIndexes.create(0)
-		ast.stageReads(p, m: m, reads: stage, shown: shown)
+		let module = try m as diag.ModuleID otherwise panic("driver: a module past the handles")
+		ast.stageReads(orderView(c, known: known, module: module), m: m, reads: stage, shown: shown)
 		var waited = TaskIDs.create(0)
 		for d in stage 'reads'
 			waited.push(d)
@@ -1626,6 +1797,12 @@ end 'moduleStageReads'
 
 // addCheckTasks adds the tasks of the check and of what the goal makes after it, in that order, to graph.
 function addCheckTasks(mutates graph TaskGraph, c Compile, ordered Ordered)
+	if c.keeping.first.isSome() 'later'
+		if not endsAtProgram(c.goal) then panic("driver: a later target's check goes on past the program")
+		graph.addSettledTasks(ordered.order, deps: ordered.deps, tasked: c.tasked)
+		graph.addProjectTask(Stage.program, also: TaskIDs.create(0))
+		return
+	end 'later'
 	graph.addModuleTasks(Stage.aliases, order: ordered.order, deps: ordered.deps, tasked: c.tasked)
 	graph.addModuleTasks(Stage.declare, order: ordered.order, deps: ordered.reads, tasked: c.tasked)
 	let entry = graph.addSideTask(Stage.entry, also: TaskIDs.create(0))
@@ -1719,12 +1896,12 @@ end 'modulesMarked'
 // runs, and the code of each module, which it knows, but a restored module's: its emit links the unit the cache holds, made
 // and verified with its code, which the cache keeps the leaves of alone. It gives the text of the IR when the options keep it
 // (keepsIrText), and nothing otherwise. The reports of every function (freshReports) write ready's reported, the runtime's
-// products, before the program's.
-function holdProgram(c Compile, p ast.Project, known Known, ready Ready, failedBefore bool, mutates errs diag.ErrorList) returns String
+// products, before the program's. reached is what the order decided.
+function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModules, ready Ready, failedBefore bool, mutates errs diag.ErrorList) returns String
 	let mark = errs.count()
-	if not failedBefore then checkRuntimeFunctions(p, compiled: c.compiled, errs: errs)
+	if not failedBefore then checkRuntimeFunctions(p, compiled: remadeModules(c, known: known), errs: errs)
 	let refused = failedBefore or errs.count() > mark
-	judgeLint(c, p: p, known: known, earlier: ready.effects, refused: refused, errs: errs)
+	judgeLint(c, p: p, known: known, reached: reached, earlier: ready.effects, refused: refused, errs: errs)
 	if endsAtProgram(c.goal) or refused then return ""
 	let lowered = madeCode(known.products())
 	var irText = ""
@@ -1744,6 +1921,13 @@ function holdProgram(c Compile, p ast.Project, known Known, ready Ready, failedB
 	end 'refused'
 	return irText
 end 'holdProgram'
+
+// remadeModules are the modules of the compile whose check ran in it: every one that it compiles but those that a later target's check
+// keeps of the first one's.
+function remadeModules(c Compile, known Known) returns ast.CompiledSet
+	if not c.keeping.first.isSome() then return c.compiled.clone()
+	return ast.CompiledSet.of(remadeMarks(c.compiled, products: known.products()))
+end 'remadeModules'
 
 // madeCode is the code of each module of known, in order, and nothing for a module restored from the build cache, whose unit
 // the cache holds without its code.
