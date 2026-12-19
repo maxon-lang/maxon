@@ -874,9 +874,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3124: specs/if-try/error.if-try-discards-a-result.maxon:15:5: 'if try' discards the result of 'answer': only a call that returns nothing may be tested bare — bind the result with 'if let'
-```
-```Maxoncstderr:arm64-macos
 error E3124: specs/if-try/error.if-try-discards-a-result.maxon:15:5: 'if try' discards the result of 'answer': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
 ```
 
@@ -908,9 +905,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3124: specs/if-try/error.if-try-discards-a-non-bool-result.maxon:17:5: 'if try' discards the result of 'mayFail': only a call that returns nothing may be tested bare — bind the result with 'if let'
-```
-```Maxoncstderr:arm64-macos
 error E3124: specs/if-try/error.if-try-discards-a-non-bool-result.maxon:17:5: 'if try' discards the result of 'mayFail': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
 ```
 
