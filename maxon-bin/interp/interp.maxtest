@@ -140,10 +140,32 @@ type Fn
 		args.push(self.konst(0))
 		args.push(self.konst(0))
 		let text = self.runtime(ir.Rt.rtFmtInt, kind: ir.IrKind.kindManaged, args: args)
-		let handle = self.konst(ir.standardOutputStream as ir.Word)
-		_ = self.runtime(ir.Rt.rtWrite, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: text))
+		self.writeTo(ir.standardOutputStream as ir.Word, text: text)
 		self.drop(text)
 	end 'writeNumber'
+
+	// binary is the register that holds the result of the operation on two registers, which goes to the block fail when it fails.
+	function binary(mutates self, op ir.BinOp, left ir.Reg, right ir.Reg, fail ir.BlockID) returns ir.Reg
+		let result = self.reg(ir.IrKind.kindScalar)
+		self.emit(ir.newBin(result, op: op, left: left, right: right, unsigned: false, fail: fail))
+		return result
+	end 'binary'
+
+	// writeBytes writes each of the first count bytes of the byte array in decimal, each followed by the separator.
+	function writeBytes(mutates self, bytes ir.Reg, count ir.Word, separator String)
+		for i in 0 upto count 'bytes'
+			let at = self.konst(i)
+			let byte = self.runtime(ir.Rt.rtBytesGet, kind: ir.IrKind.kindScalar, args: ir.regs2(bytes, b: at))
+			self.writeNumber(byte)
+			self.write(separator)
+		end 'bytes'
+	end 'writeBytes'
+
+	// writeTo writes the managed text in text to the standard stream whose handle is the word stream.
+	function writeTo(mutates self, stream ir.Word, text ir.Reg)
+		let handle = self.konst(stream)
+		_ = self.runtime(ir.Rt.rtWrite, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: text))
+	end 'writeTo'
 
 	// writeAnswer writes the word in n in decimal and a space after it.
 	function writeAnswer(mutates self, n ir.Reg)
@@ -913,9 +935,8 @@ test 'a checked add that overflows goes to its failure block'
 	var b = Fn.main(p)
 	let failed = b.b.newBlock()
 	let max = b.konst(9223372036854775807)
-	let sum = b.reg(ir.IrKind.kindScalar)
 	let one = b.konst(1)
-	b.emit(ir.newBin(sum, op: ir.BinOp.binAdd, left: max, right: one, unsigned: false, fail: failed))
+	let sum = b.binary(ir.BinOp.binAdd, left: max, right: one, fail: failed)
 	b.b.terminate(b.cur, t: ir.newRet(sum))
 	b.cur = failed
 	let seven = b.konst(7)
@@ -1390,33 +1411,3 @@ test 'a working directory whose name holds a backslash is one directory of the r
 		if isPath("a\\b") or isPath("c:b") then panic("a name that holds a backslash or a colon is taken for a path")
 	#endif
 end 'a working directory whose name holds a backslash is one directory of the run'
-
-// A command line that writes to both streams and exits with 3.
-function commandLineOfThreeExit() returns String
-	#if os(Windows)
-		return "cmd /c exit 3"
-	#else
-		return "echo hello; echo oops >&2; exit 3"
-	#endif
-end 'commandLineOfThreeExit'
-
-test 'a command line run by runProcess gives the run its child output on both streams and the exit code, with no bound'
-	var p = ir.irProject()
-	var b = Fn.main(p)
-	let line = b.text(commandLineOfThreeExit())
-	let errorSlot = b.slot(ir.IrKind.kindScalar)
-	let none = b.konst(0)
-	b.store(errorSlot, v: none)
-	let errorAddress = b.addr(errorSlot)
-	let arguments = ir.regs2(line, b: errorAddress)
-	let code = b.runtime(ir.Rt.rtOsRunCommandLine, kind: ir.IrKind.kindScalar, args: arguments)
-	let main = b.ret(code)
-	let out = runMain(p, main: main)
-	#if os(Windows)
-		if out.exitCode != 3 or out.violations.count() != 0 then panic("exit {out.exitCode}, {out.violations.count()} violations")
-	#else
-		if out.exitCode != 3 or out.stdout != "hello\n" or out.stderr != "oops\n" or out.violations.count() != 0 'wrong'
-			panic("exit {out.exitCode}, stdout {out.stdout}, stderr {out.stderr}, {out.violations.count()} violations")
-		end 'wrong'
-	#endif
-end 'a command line run by runProcess gives the run its child output on both streams and the exit code, with no bound'

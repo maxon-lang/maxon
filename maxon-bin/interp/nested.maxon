@@ -1,0 +1,228 @@
+// The nested run of a child. A thread that collects a child parks (children.maxon), and the scheduler, which holds the project the
+// run executes, runs the child at the top of its next turn, before any thread takes a step, so that the whole run of the child is
+// one instant of its parent's. The child holds the machine and the decoded program while it runs, borrowed from its parent, runs
+// the same program from main under a seed of its own, and gives them back with what it left: its output, how it ended, what its
+// oracles and its rules of the memory model found, and the steps it took.
+
+// stopReached is whether the stop that ends the process has come while main has not returned.
+function stopReached(vm Vm) returns bool
+	if vm.stopAt == noTimer then return false
+	return vm.clockNanos >= vm.stopAt and not mainEnded(vm)
+end 'stopReached'
+
+// runCollectedChildren runs each child that a thread has asked the end of and the scheduler has not run yet.
+function runCollectedChildren(mutates job Interp, p ast.Project, modules backend.FunctionLists, paths CountLists)
+	var row = 1 as Count
+	while row < job.m.vm.children.rows.count() and job.m.vm.fatal == fatalNone 'rows'
+		if job.m.vm.children.childAt(row).phase == ChildPhase.collecting then runChildProcess(job, p: p, modules: modules, paths: paths, row: row)
+		row = table.successor(row)
+	end 'rows'
+end 'runCollectedChildren'
+
+function runChildProcess(mutates job Interp, p ast.Project, modules backend.FunctionLists, paths CountLists, row Count)
+	var nested = Interp.new(startedProcess(job.m.vm, row: row))
+	executeProcess(nested, p: p, modules: modules, paths: paths)
+	finishProcess(nested.m.vm)
+	closeProcessSockets(nested.m.vm)
+	joinProcess(job.m.vm, row: row, ended: nested.m.vm)
+end 'runChildProcess'
+
+// executeProcess runs a process that is made: its hash state first where its run is pinned, as a compiled program that reads
+// the pins makes it before main, so that a bad value ends it before main runs.
+function executeProcess(mutates job Interp, p ast.Project, modules backend.FunctionLists, paths CountLists)
+	if job.m.vm.hash.pinning.honoured() and programHashes(job.m.vm.prog, paths: paths, modules: modules) then try makeHash(job.m.vm) otherwise ignore
+	if job.m.vm.fatal == fatalNone then runScheduler(job, p: p, modules: modules, paths: paths)
+end 'executeProcess'
+
+// finishProcess is the end of a process that ran to its end: what it started and never collected ends the run, since only the
+// host's processes answer a process that no collect ran, and then what it left live or unanswered is the checks of a run's end.
+function finishProcess(mutates vm Vm)
+	if vm.fatal != fatalNone then return
+	let unrun = vm.children.unrun()
+	if unrun.isSome() 'unrun'
+		_ = haltProcessRow(vm, row: vm.children.childAt(unrun.unwrap()).row.clone(), why: ProcessReason.manages)
+		return
+	end 'unrun'
+	if waitsOn(vm) 'live'
+		liveAtMainEnd(vm)
+		return
+	end 'live'
+	leaks(vm)
+	checkEnded(vm)
+end 'finishProcess'
+
+// seedOf is the seed of a process of the machine: a stream of the root run's seed that its process id names.
+function childSeedOf(machine Machine, pid ir.Word) returns ir.Word
+	var stream = Rng.stream(machine.rootSeed, lo: ir.wrapAdd(childStream, b: ir.bitsOfWord(pid)))
+	return ir.wordOfBits(stream.uint64())
+end 'childSeedOf'
+
+// pinningOf is the hash pins of a child: where its parent's run is pinned, the values its own environment gives.
+function pinningOf(parent HashPinning, environment MachineEnvironment) returns HashPinning
+	if not parent.honoured() then return HashPinning.drawn
+	var seed = ""
+	var tier = ""
+	let pinned = environment.valueOf(ir.hashSeedVariable)
+	if pinned.isSome() then seed = pinned.clone().unwrap()
+	let named = environment.valueOf(ir.hashTierVariable)
+	if named.isSome() then tier = named.clone().unwrap()
+	return HashPinning.pinned(seed, tier: tier)
+end 'pinningOf'
+
+// startedProcess makes the process of the child of a row: it takes the machine and the decoded program from its parent while it
+// runs, starts its clock at the instant it was spawned, gives it the budget of steps that its parent has left, and its input.
+function startedProcess(mutates vm Vm, row Count) returns Vm
+	let system = vm.machine.files.system
+	let pid = vm.children.childAt(row).pid
+	let prog = exchange(vm.prog, value: Program.new())
+	let machine = exchange(vm.machine, value: Machine.starting(system, rootSeed: 0))
+	let remaining = try vm.limit - vm.steps otherwise 0
+	let seed = childSeedOf(machine, pid: pid)
+	var stdin = vm.children.childAt(row).inputBytes.clone()
+	var held = vm.children.childAt(row).input == InputKind.hold
+	if vm.children.childAt(row).input == InputKind.inherit 'inherit'
+		stdin = copiedBytes(vm.stdin, start: vm.stdinRead, stop: vm.stdin.count())
+		held = vm.stdinHeld
+	end 'inherit'
+	let argv = vm.children.childAt(row).argv.clone()
+	var made = Vm.new(prog, limit: remaining, argv: argv, seed: seed, stdin: stdin, machine: machine)
+	made.pid = pid
+	made.depth = try vm.depth + 1 otherwise panic("interp: a depth past memory")
+	made.startNanos = vm.children.childAt(row).spawnedAt
+	made.clockNanos = vm.children.childAt(row).spawnedAt
+	made.working = vm.children.childAt(row).working
+	made.workingText = vm.children.childAt(row).workingText.clone()
+	made.environment = vm.children.childAt(row).environment.copied()
+	made.stopAt = vm.children.childAt(row).stopAt
+	made.stdinHeld = held
+	made.race.enabled = vm.race.enabled
+	made.hash.pinning = pinningOf(vm.hash.pinning, environment: made.environment)
+	return made
+end 'startedProcess'
+
+// joinProcess takes back from the process that ended what it borrowed and what it left, and makes the child's end what its
+// collector wakes to, at the instant it ended.
+function joinProcess(mutates vm Vm, row Count, mutates ended Vm)
+	let system = vm.machine.files.system
+	let windows = vm.machine.files.windowsMachine()
+	vm.prog = exchange(ended.prog, value: Program.new())
+	vm.machine = exchange(ended.machine, value: Machine.starting(system, rootSeed: 0))
+	settleSocketEdges(vm)
+	releaseProcessLocks(vm, process: ended.pid)
+	vm.steps = try vm.steps + ended.steps otherwise panic("interp: the steps of the run are past a word")
+	vm.scheduled = try vm.scheduled + ended.scheduled otherwise panic("interp: the behaviours of the run are past a word")
+	vm.choices = try vm.choices + ended.choices otherwise panic("interp: the choices of the run are past a word")
+	if vm.children.childAt(row).input == InputKind.inherit then vm.stdinRead = try vm.stdinRead + ended.stdinRead otherwise panic("interp: the input read is past a word")
+	joinFindings(vm, ended: ended)
+	if ended.fatal == fatalUnmodelled 'halted'
+		let text = ended.halted.clone().unwrap()
+		_ = unmodelled(vm, what: "{text} (in process {ended.pid}, which {vm.children.childAt(row).row} started)")
+		return
+	end 'halted'
+	if ended.fatal == fatalTimeout 'steps'
+		_ = timeout(vm)
+		return
+	end 'steps'
+	if ended.fatal == fatalViolation 'violated'
+		vm.fatal = fatalViolation
+		return
+	end 'violated'
+	if ended.fatal == fatalCut and vm.children.childAt(row).dumpGrace != 0 'dumping'
+		_ = haltProcessRow(vm, row: "rt.subprocess.waitCollect", why: ProcessReason.manages)
+		return
+	end 'dumping'
+	endedWith(vm, row: row, ended: ended, windows: windows)
+	deliverOutput(vm, row: row, ended: ended)
+	vm.children.childAt(row).phase = ChildPhase.ended
+	armCollector(vm, row: row)
+end 'joinProcess'
+
+// joinFindings adds what the rules of the memory model and the oracles found in the process that ended to its parent's, each
+// marked with the process it was found in.
+function joinFindings(mutates vm Vm, ended Vm)
+	for violation in ended.violations 'violations'
+		var found = violation.clone()
+		if found.process == 0 then found.process = ended.pid
+		vm.violations.push(found)
+	end 'violations'
+	for failure in ended.oracleFailures 'failures'
+		var found = failure.clone()
+		if found.process == 0 then found.process = ended.pid
+		vm.oracleFailures.push(found)
+	end 'failures'
+end 'joinFindings'
+
+// The low bits of a code that a POSIX status keeps: an exit code is a byte. A Windows status is the whole code, of 32 bits.
+let posixExitMask = 255 as Count
+
+let windowsExitMask = 4294967295 as Count
+
+// codeOf is the exit code that a system's status keeps of a process's.
+function codeOf(code ir.Word, windows bool) returns ir.Word
+	let mask = windowsExitMask if windows else posixExitMask
+	return ir.wordOfBits(ir.bitsOfWord(code) and mask)
+end 'codeOf'
+
+// endedWith records how the process of a child ended, as the runtime's statusKindOf and statusCodeOf read the status of the wait
+// of the child: an exit with its code, a signal that a POSIX system ended it by with the signal's number, and a stop that cut it
+// with the kill's code on every system.
+function endedWith(mutates vm Vm, row Count, ended Vm, windows bool)
+	var at = ended.clockNanos
+	var kind = resultExited
+	var code = ended.exitCode
+	if ended.fatal == fatalCut 'cut'
+		at = ended.stopAt
+		kind = resultTimedOut
+		code = killedExitCode
+	end 'cut' else if ended.fatal == fatalSignalled and not windows 'signalled'
+		kind = resultSignalled
+	end 'signalled' else if ended.fatal == fatalNone 'main'
+		code = codeOf(ended.mainExit, windows: windows)
+		if ended.setExit then code = codeOf(ended.setExitValue, windows: windows)
+	end 'main' else 'exited'
+		code = codeOf(ended.exitCode, windows: windows)
+	end 'exited'
+	vm.children.childAt(row).statusKind = kind
+	vm.children.childAt(row).statusCode = code
+	vm.children.childAt(row).endedAt = at
+	vm.children.childAt(row).userNanos = try at - vm.children.childAt(row).spawnedAt - ended.idleNanos otherwise 0
+end 'endedWith'
+
+// deliverOutput hands what the process wrote to the destinations of its streams, in the order it wrote it.
+function deliverOutput(mutates vm Vm, row Count, ended Vm)
+	var output = 0 as Count
+	var errors = 0 as Count
+	for run in ended.writeOrder.runs 'runs'
+		if run.stream == ir.standardOutputStream 'output'
+			let stop = try output + run.length otherwise panic("interp: a write past memory")
+			deliver(vm, row: row, stream: run.stream, bytes: copiedBytes(ended.stdout, start: output, stop: stop))
+			output = stop
+		end 'output' else 'errors'
+			let stop = try errors + run.length otherwise panic("interp: a write past memory")
+			deliver(vm, row: row, stream: run.stream, bytes: copiedBytes(ended.stderr, start: errors, stop: stop))
+			errors = stop
+		end 'errors'
+	end 'runs'
+end 'deliverOutput'
+
+// deliver gives the bytes the child wrote to a standard stream to that stream's destination: the output's own, and the error's
+// where it is onto the output.
+function deliver(mutates vm Vm, row Count, stream Count, consumes bytes ByteArray)
+	var taken = Taken.dropped
+	if stream == ir.standardOutputStream or vm.children.childAt(row).errors.kind == StreamKind.ontoOutput 'output'
+		taken = vm.children.childAt(row).output.take(bytes)
+	end 'output' else 'errors'
+		taken = vm.children.childAt(row).errors.take(bytes)
+	end 'errors'
+	match taken 'taken'
+		dropped then break
+		toStream(to, data) then vm.appendStandard(to, bytes: data.clone())
+		toFile(node, position, data) then writeToFile(vm, node: node, position: position, bytes: data.clone())
+	end 'taken'
+end 'deliver'
+
+// writeToFile writes the bytes into the file of a stream's destination at the offset the destination was at.
+function writeToFile(mutates vm Vm, node Count, position Count, consumes bytes ByteArray)
+	let time = calendarReading(vm)
+	vm.machine.files.writeAt(node, position: position, bytes: bytes, at: time)
+end 'writeToFile'

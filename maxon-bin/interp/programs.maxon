@@ -1,0 +1,212 @@
+// The programs of the machine: what a name or a path that a row starts or resolves names, found over the machine's files as the
+// system's own lookup finds it. The machine holds one program, its own executable, and a run of the interpreter is that program,
+// so a name that resolves to it starts a nested run (children.maxon). A file, a name or a directory of the host that the machine
+// does not hold ends the run at the row (ProcessReason.foreignProgram), since the host's answer is not one the interpreter has.
+
+let pathVariable = "PATH"
+
+let pathExtensionsVariable = "PATHEXT"
+
+let noCurrentDirectoryVariable = "NoDefaultCurrentDirectoryInExePath"
+
+let defaultPathExtensions = ".COM;.EXE;.BAT;.CMD"
+
+let posixListSeparator = 58 as Byte
+
+let windowsListSeparator = 59 as Byte
+
+let extensionDot = 46 as Byte
+
+let driveColon = 58 as Byte
+
+// executableBits are the permission bits that make a POSIX file a program the search of PATH takes.
+let executableBits = 0x49 as Count
+
+// ProgramAt is what a program's name or path names on the machine: its executable, with the path the lookup gives for it, or a
+// refusal of a path that an open directory holds nothing at or does not allow.
+union ProgramAt
+	runs(path String)
+	refused(refusal Refusal)
+end 'ProgramAt'
+
+// isPath is whether the text of a program says where it is, rather than naming it for the system to search for.
+function isPath(text String) returns bool
+	if FilePath.rootLengthOf(text) > 0 then return true
+	for i in 0 upto text.byteLength() 'each'
+		if FilePath.isSeparator(text.byteAt(i)) then return true
+	end 'each'
+	return false
+end 'isPath'
+
+// The ways a node of the machine can answer a lookup of a program.
+enum Held
+	executable
+	foreign
+	directory
+	other
+end 'Held'
+
+// heldAs is how a node answers a lookup: the machine's executable runs, a directory is no program and a file of the machine is
+// one the interpreter cannot run where the system would take it, which is any file on Windows and one with an executable bit
+// elsewhere.
+function heldAs(files MachineFiles, n Count) returns Held
+	return match files.nodeAt(n).kind 'kind'
+		executable gives Held.executable
+		directory gives Held.directory
+		file gives Held.foreign if files.windowsMachine() or (files.nodeAt(n).permissions and executableBits) != 0 else Held.other
+	end 'kind'
+end 'heldAs'
+
+function foreignProgram(mutates vm Vm, row String) returns Halt
+	return haltProcessRow(vm, row: row, why: ProcessReason.foreignProgram)
+end 'foreignProgram'
+
+// carriesPath is whether a name says where its program is, which the system then tries in that one place.
+function carriesPath(name String, windows bool) returns bool
+	if isPath(name) then return true
+	return windows and name.byteLength() > 1 and name.byteAt(1) == driveColon
+end 'carriesPath'
+
+// listOf is the entries of a variable that holds a list, the empty ones left out: PATH and PATHEXT.
+function listOf(value String, separator Byte) returns ast.StringList
+	var entries = ast.StringList.create(0)
+	var start = 0 as Count
+	for at in 0 to value.byteLength() 'bytes'
+		if at < value.byteLength() and value.byteAt(at) != separator then continue 'bytes'
+		if at > start then entries.push(value.sliceBytes(start, endPos: at).clone())
+		start = table.successor(at)
+	end 'bytes'
+	return entries
+end 'listOf'
+
+// variantsOf is the texts that the system tries for a program named in a directory: on POSIX the name, and on Windows the name as
+// given where its last component has an extension, and otherwise the name with each extension of PATHEXT in turn, as CreateProcessW
+// tries it.
+function variantsOf(vm Vm, name String) returns ast.StringList
+	var variants = ast.StringList.create(0)
+	if not vm.machine.files.windowsMachine() 'posix'
+		variants.push(name.clone())
+		return variants
+	end 'posix'
+	if lastComponentHasExtension(name) 'given'
+		variants.push(name.clone())
+		return variants
+	end 'given'
+	let set = vm.environment.valueOf(pathExtensionsVariable)
+	var extensions = defaultPathExtensions.clone()
+	if set.isSome() then extensions = set.unwrap()
+	let listed = listOf(extensions, separator: windowsListSeparator)
+	for suffix in listed 'extensions'
+		variants.push("{name}{suffix}")
+	end 'extensions'
+	return variants
+end 'variantsOf'
+
+function lastComponentHasExtension(name String) returns bool
+	var dotted = false
+	for i in 0 upto name.byteLength() 'bytes'
+		let b = name.byteAt(i)
+		if b == extensionDot then dotted = true
+		if FilePath.isSeparator(b) then dotted = false
+	end 'bytes'
+	return dotted
+end 'lastComponentHasExtension'
+
+// searchDirectories are the directories that a program named without a path is looked for in, in the order of the system's lookup:
+// on Windows the directory of this program, the working directory unless NoDefaultCurrentDirectoryInExePath is set and then those
+// of PATH, and on POSIX those of PATH, none where it is unset. The directories the machine does not model (Windows' system and
+// Windows directories) are not among them: a name that only they hold is not found, and ends the run.
+function searchDirectories(vm Vm) returns ast.StringList
+	var directories = ast.StringList.create(0)
+	let windows = vm.machine.files.windowsMachine()
+	if windows 'program'
+		let executable = vm.machine.files.executableText.clone()
+		var stop = executable.byteLength()
+		while stop > 0 and not FilePath.isSeparator(executable.byteAt(table.predecessor(stop))) 'trim'
+			stop = table.predecessor(stop)
+		end 'trim'
+		if stop > 1 then directories.push(executable.sliceBytes(0, endPos: table.predecessor(stop)).clone())
+		if not vm.environment.valueOf(noCurrentDirectoryVariable).isSome() then directories.push(vm.workingText.clone())
+	end 'program'
+	let path = vm.environment.valueOf(pathVariable)
+	if not path.isSome() then return directories
+	let separator = windowsListSeparator if windows else posixListSeparator
+	for directory in listOf(path.unwrap(), separator: separator) 'path'
+		directories.push(directory.clone())
+	end 'path'
+	return directories
+end 'searchDirectories'
+
+// A Probe is what one text of a lookup names on the machine: its executable, with the path that the lookup gives for it, a
+// directory or a file that is no program, or nothing, with the refusal of the path.
+union Probe
+	runs(path String)
+	directory
+	other
+	absent(refusal Refusal)
+end 'Probe'
+
+function probeOf(mutates vm Vm, row String, n Count, text String) returns Probe throws Halt
+	match heldAs(vm.machine.files, n: n) 'held'
+		executable then return Probe.runs(anchored(vm.workingText, text: text))
+		foreign then throw foreignProgram(vm, row: row)
+		directory then return Probe.directory
+		other then return Probe.other
+	end 'held'
+end 'probeOf'
+
+// probed is what a text names on the machine: a node that holds a file the system would start ends the run, as it is a program of
+// the host's that the interpreter cannot run.
+function probed(mutates vm Vm, row String, text String) returns Probe throws Halt
+	match consumes try reached(vm, row: row, text: text) 'reach'
+		node(n) then return try probeOf(vm, row: row, n: n, text: text)
+		refused(refusal) then return Probe.absent(refusal)
+	end 'reach'
+end 'probed'
+
+// programNamed is the program that a name or a path asks for, as the system's lookup finds it over the machine's files (resolveProgram
+// of the runtime): a path is tried in place and a name in each directory of the search. A name that nothing finds ends the run, as
+// does a file of the machine that the system would start.
+function programNamed(mutates vm Vm, row String, name String) returns ProgramAt throws Halt
+	let windows = vm.machine.files.windowsMachine()
+	if carriesPath(name, windows: windows) then return try programAtPath(vm, row: row, name: name)
+	for directory in searchDirectories(vm) 'directories'
+		for variant in variantsOf(vm, name: name) 'variants'
+			match try probed(vm, row: row, text: FilePath.joinedSpelling(directory, name: variant)) 'probe'
+				runs(path) then return ProgramAt.runs(path.clone())
+				directory or
+				other then break
+				absent(_) then break
+			end 'probe'
+		end 'variants'
+	end 'directories'
+	throw foreignProgram(vm, row: row)
+end 'programNamed'
+
+// programAtPath is the program at a path that the program's text carries, tried in place: the executable runs, a directory is
+// refused as the system refuses to start one, a file that is no program is refused as access is denied, and a path nothing holds is
+// refused as an open directory refuses it.
+function programAtPath(mutates vm Vm, row String, name String) returns ProgramAt throws Halt
+	var refusal = Refusal.noEntry
+	for variant in variantsOf(vm, name: name) 'variants'
+		match try probed(vm, row: row, text: variant) 'probe'
+			runs(path) then return ProgramAt.runs(path.clone())
+			directory then refusal = Refusal.isDirectory
+			other then refusal = refusalAfterFile(refusal)
+			absent(found) then refusal = refusalAfterAbsent(refusal, found: found)
+		end 'probe'
+	end 'variants'
+	return ProgramAt.refused(refusal)
+end 'programAtPath'
+
+// refusalAfterFile is the refusal that holds once a variant names a file that is no program: a directory named earlier still
+// says why nothing starts.
+function refusalAfterFile(before Refusal) returns Refusal
+	if before == Refusal.isDirectory then return before
+	return Refusal.denied
+end 'refusalAfterFile'
+
+function refusalAfterAbsent(before Refusal, found Refusal) returns Refusal
+	if before == Refusal.isDirectory or before == Refusal.denied then return before
+	return found
+end 'refusalAfterAbsent'

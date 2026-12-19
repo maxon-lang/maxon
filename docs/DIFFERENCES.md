@@ -5,8 +5,8 @@
   (`Scheduler.processorCount`), and a service takes their results in and prints each file's report once every file before it has
   been printed, as maxon's ordered report, so the output is the same at any width. A process that crashed is run again within its
   file's turn. A file of tests with a line `// runs: alone`, the corpus's spelling, runs after the others, one process at a time, for
-  a test that needs the machine to itself. There is no `--workers`, as maxon has none; `--bail` is judged as each process is about to
-  start, and the timeout stays per process. `selftest` takes 11 s where one process for all the tests took 16. A run's scratch
+  a test that needs the machine to itself, and so does a file of tests that is run by hand (`<name>.manual.maxtest`). There is no
+  `--workers`, as maxon has none; `--bail` is judged as each process is about to start, and the timeout stays per process. `selftest` takes 11 s where one process for all the tests took 16. A run's scratch
   directories are maxon's, named by the runner's pid space and process id (`<temporary area>/maxon-test-<space>-<pid>`, `<build directory>/scratch-<space>-<pid>`),
   so that a later run removes those of a run that has ended, and since processes run at once each launch has a numbered directory
   of its own in each, which the variables name and which alone its leftovers are read from and removed with.
@@ -956,8 +956,8 @@
   such figure of a child that has ended, so it is `unsupported` there. `MxCollectedOutput.usage` and `StreamingSubprocess.usage()` give what the reap of the child measured (`wait4`, whose
   `ru_maxrss` is in KiB on Linux and in bytes on macOS; Linux's resident figures are approximate where the kernel counts pages per processor and gathers them lazily (measured: that `ru_maxrss` read 49.9 MiB for a child that held 50.2 MiB in 1 of 600 runs, and the resident memory of `Process.list`, which reads the `rss` of `/proc/<pid>/stat`, read 0 for the listing's own live process in 1 of 300 runs, where the details of a process read the sum that `VmRSS` of `/proc/<pid>/status` gives and never read 0 in 800 runs); `GetProcessTimes` and `PeakWorkingSetSize` on Windows), converted to
   bytes and nanoseconds: for a streaming child it is known once `wait`, `pollExit` or `pollTermination` has taken its status, and every
-  figure is `unsupported` before that, after `release()`, and where the system gave none. The interpreter halts on the rows, so
-  a program that asks is `// native-only`.
+  figure is `unsupported` before that, after `release()`, and where the system gave none. The interpreter gives the user time of a child (its
+  run less the time it waited) and no other figure.
 - **`Process.list()` and `Process.entry(pid)` are minimaxon's, additions beyond maxon, which cannot list the processes of the host.**
   They give `ProcessEntry` values (id and parent as fields; the name, as a view that `.clone()` keeps, and `Reading`s of the start, the processor time and the resident memory as functions of the entry) and
   throw the library's `ProcessError`: `list()` throws `failed` where the host cannot list (or gave what the runtime's row does not), and
@@ -1526,14 +1526,14 @@
   both come through: a child that has exited is not asked, since its id may be another's by then) and look every millisecond, with a
   green sleep, for up to `ms` for it to exit, and only then end its tree; the run stays one that the deadline ended. The streams of
   the run read until the deadline and the grace (`streamDeadline`), so the dump the child writes is collected. 0 is no grace, and a
-  word that names no live child is skipped. The interpreter halts on the row.
+  word that names no live child is skipped. The interpreter keeps the grace, and ends the run at the collect of a child it cuts under one.
 - **`__Builtins.subprocessLauncherRoute(handle, argv, argc)` gives a child a launcher route**, an addition beyond maxon: the `argc`
   NUL-ended tokens of the `argv` blob, a program and its arguments, for a child whose own process is only the transport to where its
   program runs (`wsl.exe`). The dump that a deadline or `subprocessEndTree` asks for (`askedForDump`) and the end of the child's tree
   (`routeEnded`) first run the route as a run of its own with the verb `dump` or `end` as one more argument, which reaches the program
   and its tree where the child's id and job reach nothing of them. The `dump` run is bounded by the dump grace, which starts once it has
   exited; the `end` run is bounded by twice the tree's end bound; a route whose program exits other than 0 is a dump not asked, and an
-  end that was not complete (`TreeEnd.survived`). A word that names no live child is skipped, and the interpreter halts on the row.
+  end that was not complete (`TreeEnd.survived`). A word that names no live child is skipped, and the interpreter halts on the row of a child that has not been collected.
 - **`__Builtins.subprocessResultUsage` and `subprocessChildUsage` give the most memory a child had committed** (figure 4, bit 2 of
   figure 0) where the system keeps it of a process that has ended: Windows' peak pagefile usage. Linux and macOS do not (a reaped
   Linux child has no address space to read `VmPeak` from, `wait4` gives no such figure, and macOS's footprint peak is read from a live
@@ -2411,8 +2411,8 @@
   never waits (EAGAIN is blocked on Linux and macOS; Windows keeps one overlapped write in flight) and gives how many bytes are not
   written, closing the input once all are, and `subprocessAwaitStdinWritable` waits for the input entry's write readiness where a
   push was blocked; nothing is written before a push, and no green thread holds the payload. A child is the same record for both spawns, so
-  `subprocessEndTree`, `subprocessGetPid` and `subprocessReleaseHandle` serve either. The interpreter halts at each row
-  (`// native-only`). maxon's `Subprocess.maxon` is converted over them (`stdlib/system/subprocess`, next bullet).
+  `subprocessEndTree`, `subprocessGetPid` and `subprocessReleaseHandle` serve either. The interpreter halts at each streaming row and runs the others over nested runs of the machine's own program.
+  maxon's `Subprocess.maxon` is converted over them (`stdlib/system/subprocess`, next bullet).
   `subprocessResultUsage` (a collected run's result) and `subprocessChildUsage` (a streaming child) are minimaxon's, an addition
   beyond maxon: what the reap of the child measured of it, one figure by number (0 which of the others the system gave, 1 the peak
   memory in bytes, 2 the user and 3 the system CPU time in nanoseconds, 4 the most memory it had committed in bytes, Windows only), 0 where it is not known. Every reap of a child that has a wait
@@ -2450,6 +2450,7 @@
   to `/bin/sh -c`, with this process's standard streams, whose wait parks the green thread and whose error is the built-in `RunProcessError`.
   The interpreter takes the line the same way, with the Windows line split into its words by the C runtime's rules and run through the
   built-in `Subprocess`, which quotes the words again, so that a line whose words need no quoting reaches the child as written.
+  A POSIX line is `/bin/sh -c`, whose shell the machine does not hold, so the interpreter halts at the row.
   maxon's bare-name process builtins (`spawnReadLine` and the seven `subp*`, which each take a command line) are not
   provided: a streaming child is `StreamingSubprocess`. It also gives `runDetached` (`SubprocessError.detachRefused` when the job refuses the breakaway),
   `InputSource.hold`, and the streaming child: `StreamingSubprocess` (`spawn`, `spawnWithCwd`, `spawnWithEnvironment`,

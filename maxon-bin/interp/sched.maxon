@@ -295,10 +295,10 @@ end 'withNested'
 
 // Interp is a run: the Vm, with the machine that runs its operations.
 type Interp implements FunctionJob
-	var m as Machine
+	var m as Executor
 
 	static function new(consumes vm Vm) returns Interp
-		return Interp{m: Machine.new(vm)}
+		return Interp{m: Executor.new(vm)}
 	end 'new'
 
 	function run(mutates self, p ast.Project, f ir.IrFunction)
@@ -441,7 +441,13 @@ end 'resumeThread'
 function runScheduler(mutates job Interp, p ast.Project, modules backend.FunctionLists, paths CountLists)
 	_ = job.m.vm.addThread(Thread.new(job.m.vm.prog.mainFn, behaviour: 0))
 	while job.m.vm.fatal == fatalNone 'turns'
+		runCollectedChildren(job, p: p, modules: modules, paths: paths)
+		if job.m.vm.fatal != fatalNone then break 'turns'
 		let ended = mainEnded(job.m.vm)
+		if stopReached(job.m.vm) 'stop'
+			job.m.vm.fatal = fatalCut
+			break 'turns'
+		end 'stop'
 		if timersSet(job.m.vm) and not ended then wakeDue(job.m.vm)
 		if not ended then hubTurn(job.m.vm)
 		// The threads that can take the next step: every one that has not finished and waits for nothing and holds its strand,
@@ -474,6 +480,7 @@ function runScheduler(mutates job Interp, p ast.Project, modules backend.Functio
 				continue 'turns'
 			end 'quiet'
 			if waitsOn(job.m.vm) 'stuck'
+				if haltAtOtherProcessWait(job.m.vm) then break 'turns'
 				checkStalled(job.m.vm)
 				endDeadlocked(job.m.vm)
 			end 'stuck'

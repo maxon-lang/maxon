@@ -1,0 +1,66 @@
+// The machine a run models, which every process of the run shares. The root run owns it and the nested run of a child holds it
+// while that runs (children.maxon), so a file a child writes is the file its parent reads, a pid is given once across the tree, and
+// a socket of one process is on the network of all, and a lock of a file that one holds keeps out the lock of another. What a
+// process keeps to itself (its variables, its working directory, its descriptors, its clock) is the Vm's.
+
+// firstChildProcessId is the id of the first process that a process of the machine starts: the program's own is
+// interpretedProcessId.
+let firstChildProcessId = 1001 as ir.Word
+
+type Machine
+	var files as MachineFiles
+	var loopback as Loopback
+	var locks as FileLocks
+	var nextPid as ir.Word
+	// rootSeed is the seed of the run that made the machine, which the seed of each process of it comes from.
+	var rootSeed as ir.Word
+
+	static function starting(system ast.TargetSystem, rootSeed ir.Word) returns Machine
+		return Machine{files: MachineFiles.starting(system), loopback: Loopback.new(), locks: FileLocks.new(), nextPid: firstChildProcessId, rootSeed: rootSeed}
+	end 'starting'
+
+	// takePid gives the id of a new process.
+	function takePid(mutates self) returns ir.Word
+		let pid = nextPid
+		nextPid = try pid + 1 otherwise panic("interp: a process id past a word")
+		return pid
+	end 'takePid'
+end 'Machine'
+
+// An OutputRun is how many bytes of one standard stream a process wrote at a stretch with no write to the other stream between.
+type OutputRun
+	var stream as Count
+	var length as Count
+
+	static function make(stream Count, length Count) returns OutputRun
+		return OutputRun{stream: stream, length: length}
+	end 'make'
+end 'OutputRun'
+
+typealias OutputRunList = Array with OutputRun
+
+// OutputRuns are a process's writes to its two standard streams in the order they were made.
+type OutputRuns
+	var runs as OutputRunList
+
+	static function create() returns OutputRuns
+		return OutputRuns{runs: OutputRunList.create(0)}
+	end 'create'
+
+	// note adds a write of length bytes to a stream, which joins the stretch before it where that was of the same stream.
+	function note(mutates self, stream Count, length Count)
+		if length == 0 then return
+		if runs.count() > 0 'any'
+			let last = table.predecessor(runs.count())
+			if self.runAt(last).stream == stream 'joined'
+				self.runAt(last).length = try self.runAt(last).length + length otherwise panic("interp: a write past memory")
+				return
+			end 'joined'
+		end 'any'
+		runs.push(OutputRun.make(stream, length: length))
+	end 'note'
+
+	function runAt(at Count) returns borrowed OutputRun
+		return try runs.get(at) otherwise panic("OutputRuns.runs: an index past the end")
+	end 'runAt'
+end 'OutputRuns'

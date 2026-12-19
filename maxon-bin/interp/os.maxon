@@ -99,7 +99,7 @@ function entryOsRemoveEnvironmentVariable(mutates vm Vm, f ir.IrFunction, x ir.I
 end 'entryOsRemoveEnvironmentVariable'
 
 function entryOsExecutablePath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try giveFoundText(vm, f: f, x: x, text: vm.fileSystem.executableText.clone())
+	try giveFoundText(vm, f: f, x: x, text: vm.machine.files.executableText.clone())
 end 'entryOsExecutablePath'
 
 function entryOsTemporaryPath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -108,7 +108,7 @@ function entryOsTemporaryPath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws
 end 'entryOsTemporaryPath'
 
 function entryOsExecutablePathBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let made = newBytes(vm, buf: vm.fileSystem.executableText.toByteArray())
+	let made = newBytes(vm, buf: vm.machine.files.executableText.toByteArray())
 	giveRef(vm, x: x, o: made)
 end 'entryOsExecutablePathBytes'
 
@@ -141,11 +141,11 @@ function putWord(mutates vm Vm, b Count, at Count, word Count)
 end 'putWord'
 
 function entryOsCurrentPath(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	giveText(vm, x: x, text: vm.fileSystem.workingText.clone())
+	giveText(vm, x: x, text: vm.workingText.clone())
 end 'entryOsCurrentPath'
 
 function entryOsProcessId(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	giveNum(vm, x: x, n: interpretedProcessId)
+	giveNum(vm, x: x, n: vm.pid)
 end 'entryOsProcessId'
 
 // The interpreter runs one thread at a time, so its scheduler has one worker.
@@ -191,7 +191,7 @@ let nanosPerSecond = 1000000000 as ir.Word
 // time every time: 2027-01-01T00:00:00Z.
 let interpretedEpochSeconds = 1798761600 as ir.Word
 
-// interpretedProcessId is the program's process id on every run, as its machine's files (files.maxon) are its own.
+// interpretedProcessId is the id of the process a run starts with, on every run, as its machine's files (files.maxon) are its own.
 let interpretedProcessId = 1000 as ir.Word
 
 // The IMF-fixdate of a server's Date field, as runtime/httpdate.maxon writes it: its length, the three-byte names of the days of
@@ -311,12 +311,12 @@ function readFile(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, binary
 	let found = try pathNode(vm, f: f, x: x, row: row)
 	if not found.isSome() then return
 	let n = found.unwrap()
-	if vm.fileSystem.isDirectory(n) 'directory'
+	if vm.machine.files.isDirectory(n) 'directory'
 		try errorWord(vm, f: f, x: x, word: accessCases().word(Option.some(Refusal.isDirectory)))
 		return
 	end 'directory'
 	try contentOf(vm, row: row, n: n)
-	let content = vm.fileSystem.nodeAt(n).bytes.clone()
+	let content = vm.machine.files.nodeAt(n).bytes.clone()
 	let made = newBytes(vm, buf: content) if binary else newString(vm, text: String.from(content))
 	giveRef(vm, x: x, o: made)
 end 'readFile'
@@ -451,14 +451,14 @@ function entryOsFileStat(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let n = found.unwrap()
 	try contentOf(vm, row: row, n: n)
 	var flags = 0 as ir.Word
-	let made = vm.fileSystem.nodeAt(n).created.clone()
-	var size = vm.fileSystem.nodeAt(n).bytes.count()
-	if vm.fileSystem.isDirectory(n) 'directory'
+	let made = vm.machine.files.nodeAt(n).created.clone()
+	var size = vm.machine.files.nodeAt(n).bytes.count()
+	if vm.machine.files.isDirectory(n) 'directory'
 		flags = flags or infoDirectoryFlag
 		size = 0
 	end 'directory'
-	let accessed = vm.fileSystem.nodeAt(n).accessed.clone()
-	let modified = vm.fileSystem.nodeAt(n).modified.clone()
+	let accessed = vm.machine.files.nodeAt(n).accessed.clone()
+	let modified = vm.machine.files.nodeAt(n).modified.clone()
 	try storeNumber(vm, f: f, x: x, index: infoSizeArg, n: wordOf(size), what: storedWord)
 	try storeTime(vm, f: f, x: x, secondsArg: infoCreatedArg, nanosArg: infoCreatedNanosArg, time: made)
 	try storeTime(vm, f: f, x: x, secondsArg: infoAccessedArg, nanosArg: infoAccessedNanosArg, time: accessed)
@@ -472,7 +472,7 @@ end 'entryOsFileStat'
 function entryOsFileMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let found = try pathNode(vm, f: f, x: x, row: "rt.os.fileMode")
 	if not found.isSome() then return
-	giveNum(vm, x: x, n: vm.fileSystem.modeWord(found.unwrap()))
+	giveNum(vm, x: x, n: vm.machine.files.modeWord(found.unwrap()))
 end 'entryOsFileMode'
 
 // entryOsReadLink is the text a symbolic link holds: no node of the machine is one, so a node there is notALink, as readlink's
@@ -518,7 +518,7 @@ end 'entryOsExists'
 function entryOsIsDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try pathArg(vm, f: f, x: x, index: 0)
 	match consumes try reached(vm, row: "rt.os.isDirectory", text: path) 'reached'
-		node(n) then giveFlag(vm, x: x, b: vm.fileSystem.isDirectory(n))
+		node(n) then giveFlag(vm, x: x, b: vm.machine.files.isDirectory(n))
 		refused(_) then giveFlag(vm, x: x, b: false)
 	end 'reached'
 end 'entryOsIsDirectory'
@@ -551,55 +551,6 @@ function entryOsList(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveRef(vm, x: x, o: made)
 end 'entryOsList'
 
-// The arguments of rt.os.run that are the child's deadline, at least 1 ms, and the addresses its output is stored at; rt.os.runIn
-// has the directory the child starts in at runDirectoryArg, before them.
-let runDeadlineArg = 2 as Count
-
-let runStdoutArg = 3 as Count
-
-let runStderrArg = 4 as Count
-
-let runDirectoryArg = 2 as Count
-
-// runInShift is how far the arguments of rt.os.runIn after its directory are from where rt.os.run has them.
-let runInShift = 1 as Count
-
-// childOutput runs the child that an executable's name names in the interpreter's own working directory, through the __Builtins
-// that Subprocess's runs are.
-function childOutput(executable String, arguments StringArray, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
-	#if bootstrap(true)
-		return try __Builtins.subprocessRunWithDeadline(executable, arguments, WaitDeadline.within(deadline as Count))
-	#else
-		return try __Builtins.subprocessRun(executable, arguments, deadline)
-	#endif
-end 'childOutput'
-
-// childStartWord is the error word of a child that the machine's files refuse to start, or 0 for one the host may start: its
-// working directory first, which the child enters before it runs its program, as the runtime's spawn does, and then its program
-// where the text is a path. A directory or a program that the machine holds halts the run, since the host has no file of it.
-function childStartWord(mutates vm Vm, row String, program String, directory String) returns ir.Word throws Halt
-	if directory != "" and (try childPathRefusal(vm, row: row, text: directory)).isSome() then return caseWord(ast.errorSpawnFailed)
-	if not isPath(program) then return 0
-	return spawnCases().word(try childPathRefusal(vm, row: row, text: program))
-end 'childStartWord'
-
-function childPathRefusal(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
-	match consumes try reached(vm, row: row, text: text) 'reached'
-		node(_) then throw unmodelled(vm, what: "{row} starts a child at {text}, which only the machine the interpreter models holds: mark the program native-only")
-		refused(refusal) then return Option.some(refusal)
-	end 'reached'
-end 'childPathRefusal'
-
-// runArg is the index of an argument of rt.os.run in an entry whose arguments are shift past rt.os.run's.
-function runArg(index Count, shift Count) returns Count
-	return try index + shift otherwise panic("interp: an argument of rt.os.run past memory")
-end 'runArg'
-
-// deadlineOf is the deadline that the milliseconds of rt.os.run name.
-function deadlineOf(ms ir.Word) returns WaitDeadlineMs
-	return try ms as WaitDeadlineMs otherwise panic("interp: a deadline of no time or past a count")
-end 'deadlineOf'
-
 // output stores what the child wrote to a stream at the address the argument at index gives.
 function output(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, consumes text String) throws Halt
 	let cell = try target(vm, addr: ir.callRuntimeArg(f, x: x, i: index), what: "a child's output")
@@ -607,49 +558,6 @@ function output(mutates vm Vm, f ir.IrFunction, x ir.Instr, index Count, consume
 	let o = newString(vm, text: text)
 	try adopt(vm, c: cell, o: o, what: "a child's output")
 end 'output'
-
-// isPath is whether the text of an executable says where it is, rather than naming it for the system to search for.
-function isPath(text String) returns bool
-	if FilePath.rootLengthOf(text) > 0 then return true
-	for i in 0 upto text.byteLength() 'each'
-		if FilePath.isSeparator(text.byteAt(i)) then return true
-	end 'each'
-	return false
-end 'isPath'
-
-function entryOsRunIn(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let directoryAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: runDirectoryArg), what: "a working directory")
-	let directory = vm.h.textAt(directoryAt).clone()
-	try runChild(vm, f: f, x: x, row: "rt.os.runIn", directory: directory, shift: runInShift)
-end 'entryOsRunIn'
-
-// runChild runs the child of rt.os.run, or of rt.os.runIn, whose arguments past the directory are shift from rt.os.run's: one
-// the machine's files let start (childStartWord) runs on the host, by its name, in the interpreter's own working directory.
-function runChild(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, directory String, shift Count) throws Halt
-	let exeAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an executable")
-	let exeText = vm.h.textAt(exeAt).clone()
-	let argsObj = try collection(vm, o: argRef(vm, f: f, x: x, i: 1), kind: kindArray, what: "the arguments")
-	var args = StringArray.create(0)
-	for i in 0 upto vm.h.elementAt(vm.h.oDataAt(argsObj)).count() 'args'
-		let element = try vm.h.elementAt(vm.h.oDataAt(argsObj)).get(i) otherwise panic("elementAt: index out of range")
-		let textAt = try textIndex(vm, o: vm.h.refOf(element), what: "an argument")
-		args.push(vm.h.textAt(textAt).clone())
-	end 'args'
-	let refused = try childStartWord(vm, row: row, program: exeText, directory: directory)
-	if refused != 0 'refused'
-		try errorWord(vm, f: f, x: x, word: refused)
-		return
-	end 'refused'
-	let deadline = deadlineOf(argNum(vm, f: f, x: x, i: runArg(runDeadlineArg, shift: shift)))
-	let out = try childOutput(exeText, arguments: args, deadline: deadline) otherwise (e) 'failed'
-		try errorWord(vm, f: f, x: x, word: subprocessErrorWord(e))
-		return
-	end 'failed'
-	try errorWord(vm, f: f, x: x, word: 0)
-	try output(vm, f: f, x: x, index: runArg(runStdoutArg, shift: shift), text: out.stdout.clone())
-	try output(vm, f: f, x: x, index: runArg(runStderrArg, shift: shift), text: out.stderr.clone())
-	giveNum(vm, x: x, n: out.exitCode() as ir.Word)
-end 'runChild'
 
 let quoteByte = 34 as Byte
 
@@ -660,8 +568,8 @@ let tabByte = 9 as Byte
 // splitCommandLine is the words of a Windows command line by the C runtime's rules: a space or a tab outside quotes ends a word, a
 // quote begins or ends a quoted part, 2n backslashes before a quote are n and the quote begins or ends a part, 2n+1 are n and a
 // literal quote, and backslashes anywhere else stand for themselves.
-function splitCommandLine(line String) returns StringArray
-	var words = StringArray.create(0)
+function splitCommandLine(line String) returns ast.StringList
+	var words = ast.StringList.create(0)
 	var word = ByteArray.create(0)
 	var started = false
 	var quoted = false
@@ -710,147 +618,17 @@ function splitCommandLine(line String) returns StringArray
 	return words
 end 'splitCommandLine'
 
-let posixShell = "/bin/sh"
-
-// A CommandLineChild is the program and the arguments that take a command line on the host, and whether the program is the host's
-// shell rather than one the line names itself.
-type CommandLineChild
-	var program as String
-	var arguments as StringArray
-	var shell as bool
-
-	static function make(consumes program String, consumes arguments StringArray, shell bool) returns Self
-		return Self{program: program, arguments: arguments, shell: shell}
-	end 'make'
-end 'CommandLineChild'
-
-// commandLineChild is /bin/sh -c and the line where a shell takes it, and on Windows, where the runtime hands the line to
-// CreateProcessW with no shell, its first word and the others, or none where the line names no program.
-function commandLineChild(line String) returns Option with CommandLineChild
-	if ast.Target.host().os() != "Windows" 'posix'
-		var args = StringArray.create(0)
-		args.push("-c")
-		args.push(line.clone())
-		return Option.some(CommandLineChild.make(posixShell.clone(), arguments: args, shell: true))
-	end 'posix'
-	var words = splitCommandLine(line)
-	if words.count() == 0 then return Option.none
-	let first = words.get(0).clone()
-	var rest = StringArray.create(0)
-	for i in 1 upto words.count() 'rest'
-		rest.push(words.get(i).clone())
-	end 'rest'
-	return Option.some(CommandLineChild.make(first, arguments: rest, shell: false))
-end 'commandLineChild'
-
-// lineStartWord is the error word of a command line's child that cannot start, or 0: a line that names no program, or a program
-// of the line's own that the machine's files refuse (childStartWord).
-function lineStartWord(mutates vm Vm, child Option with CommandLineChild) returns ir.Word throws Halt
-	if not child.isSome() then return caseWord(ast.errorRunProcessSpawnFailed)
-	let named = child.clone().unwrap()
-	if named.shell then return 0
-	if (try childStartWord(vm, row: "rt.os.runCommandLine", program: named.program, directory: "")) == 0 then return 0
-	return caseWord(ast.errorRunProcessSpawnFailed)
-end 'lineStartWord'
-
-// childExecutable is the Executable that the text of a program names: a path where the text says where the program is, else a
-// name for the system to search for.
-function childExecutable(text String) returns Executable throws MxSubprocessError
-	if not isPath(text) then return Executable.name(text.clone())
-	let path = try FilePath.from(text) otherwise throw MxSubprocessError.spawnFailed("the program is not a path")
-	return Executable.path(path)
-end 'childExecutable'
-
-let streamedReadChunk = 65536 as Count
-
-// readToEnd is everything that a child's output stream gives, up to its end.
-function readToEnd(consumes reader ChildOutputReader) returns String
-	var owned = reader
-	var bytes = ByteArray.create(0)
-	while true 'draining'
-		let chunk = try owned.readBytes(streamedReadChunk as BytePos) otherwise break 'draining'
-		if chunk.count() == 0 then break 'draining'
-		bytes.append(chunk)
-	end 'draining'
-	return String.from(bytes)
-end 'readToEnd'
-
-// streamedRun runs the program as a process handle, as runProcess's own run is: both its streams are read at once to their end,
-// and only then is it waited for, with no deadline, so a child that blocks on a full pipe or runs long is neither cut off nor
-// left unread. It runs in the interpreter's own working directory.
-function streamedRun(mutates vm Vm, program String, arguments StringArray) returns ir.Word throws MxSubprocessError
-	var child = try StreamingSubprocess.spawnWithEnvironment(try childExecutable(program), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit)
-	child.closeStdin()
-	let output = try child.takeStdout() otherwise panic("interp: the output of a child just spawned is taken")
-	let errors = try child.takeStderr() otherwise panic("interp: the error output of a child just spawned is taken")
-	let writtenOutput = async readToEnd(output)
-	let writtenErrors = async readToEnd(errors)
-	let stdout = await writtenOutput
-	let stderr = await writtenErrors
-	let code = try child.wait() otherwise (e) 'unwaited'
-		child.release()
-		throw e
-	end 'unwaited'
-	child.release()
-	vm.stdout.append(stdout.toByteArray())
-	vm.stderr.append(stderr.toByteArray())
-	return code as ir.Word
-end 'streamedRun'
-
-// entryOsRunCommandLine runs rt.os.runCommandLine's line as the host's runtime takes it (commandLineChild), and passes on what the
-// child wrote to the program's own streams once it has exited: a native child shares the program's, so only the order of the
-// child's writes against the program's own can differ.
-function entryOsRunCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let lineAt = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a command line")
-	let line = vm.h.textAt(lineAt).clone()
-	let child = commandLineChild(line)
-	let refused = try lineStartWord(vm, child: child)
-	if refused != 0 'refused'
-		try errorWord(vm, f: f, x: x, word: refused)
-		return
-	end 'refused'
-	let named = child.unwrap()
-	var word = 0 as ir.Word
-	var code = 0 as ir.Word
-	try 'run'
-		code = try streamedRun(vm, program: named.program, arguments: named.arguments)
-	end 'run' otherwise (e) 'failed'
-		#if bootstrap(true)
-			let errorCase = match e 'kind'
-				treeNotEnded gives ast.errorRunProcessTreeNotEnded
-				statusLost gives ast.errorRunProcessStatusLost
-				executableNotFound or
-				spawnFailed or
-				busy or
-				ioFailed or
-				timeout or
-				detachRefused or
-				inputTooLarge gives ast.errorRunProcessSpawnFailed
-			end 'kind'
-		#else
-			let errorCase = match e 'kind'
-				treeNotEnded gives ast.errorRunProcessTreeNotEnded
-				statusLost gives ast.errorRunProcessStatusLost
-				executableNotFound or
-				spawnFailed or
-				busy or
-				ioFailed or
-				timeout or
-				detachRefused or
-				inputTooLarge or
-				outputHeld gives ast.errorRunProcessSpawnFailed
-			end 'kind'
-		#endif
-		word = caseWord(errorCase)
-	end 'failed'
-	try errorWord(vm, f: f, x: x, word: word)
-	if word == 0 then giveNum(vm, x: x, n: code)
-end 'entryOsRunCommandLine'
-
-// entryOsReadStdin gives up to the count asked of the standard input the run was given, and nothing at its end.
-function entryOsReadStdin(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+// entryOsReadStdin gives up to the count asked of the standard input the run was given, and nothing at its end. A held input never
+// ends: the read waits for the stop that ends the process, which is the only thing a process the interpreter runs can wait for,
+// and where there is none it waits on a process that no one runs.
+function entryOsReadStdin(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let most = try argNum(vm, f: f, x: x, i: 0) as Count otherwise panic("interp: a read's count past a count")
 	let left = try vm.stdin.count() - vm.stdinRead otherwise panic("interp: the standard input was read past its end")
+	if left == 0 and most > 0 and vm.stdinHeld 'held'
+		if vm.stopAt == noTimer then throw haltProcessRow(vm, row: "rt.os.readStdin", why: ProcessReason.otherProcess)
+		sleepTill(vm, wake: vm.stopAt)
+		return
+	end 'held'
 	let taken = most if most < left else left
 	let stop = try vm.stdinRead + taken otherwise panic("interp: the standard input past a count")
 	let bytes = copiedBytes(vm.stdin, start: vm.stdinRead, stop: stop)
@@ -924,7 +702,7 @@ let pinOtherThreadMessage = "fatal error: a machine pin was released by a green 
 function entrySchedUnpin(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let pins = vm.threadAt(vm.cur).pins
 	if pins == 0 'unheld'
-		vm.stderr.append("{pinNotHeldMessage}\n".toByteArray())
+		vm.writeError("{pinNotHeldMessage}\n")
 		throw exitWith(vm, code: fatalExitCode)
 	end 'unheld'
 	vm.threadAt(vm.cur).pins = pins - 1
@@ -933,7 +711,7 @@ end 'entrySchedUnpin'
 // entrySchedUnpinToken is entrySchedUnpin for the release of a pin that a thread's token names, which only that thread may make.
 function entrySchedUnpinToken(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if argNum(vm, f: f, x: x, i: 0) != runningPinToken(vm) 'other'
-		vm.stderr.append("{pinOtherThreadMessage}\n".toByteArray())
+		vm.writeError("{pinOtherThreadMessage}\n")
 		throw exitWith(vm, code: fatalExitCode)
 	end 'other'
 	try entrySchedUnpin(vm, f: f, x: x)
@@ -1004,7 +782,7 @@ end 'entryOsPriority'
 
 function entryOsSetPriority(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let asked = argNum(vm, f: f, x: x, i: 0)
-	let answer = match vm.fileSystem.system 'system'
+	let answer = match vm.machine.files.system 'system'
 		windows gives setWindowsClass(vm, asked: asked)
 		linux gives setNice(vm, asked: asked, highest: linuxHighestNice)
 		macos gives setNice(vm, asked: asked, highest: macosHighestNice)

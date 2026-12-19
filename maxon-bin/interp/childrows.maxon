@@ -1,0 +1,553 @@
+// The rows that start a child, wait for its end and read what became of it (rt.subprocess.*, rt.os.run*). A row that starts one
+// does what the runtime's does up to its program (children.maxon), the rows that ask for its end park the thread until the
+// scheduler has run it (nested.maxon), and the rest read the record of the child and its result.
+
+// The arguments of rt.subprocess.spawn.
+let spawnArgvArg = 0 as Count
+
+let spawnArgcArg = 1 as Count
+
+let spawnDirectoryArg = 2 as Count
+
+let spawnEnvironmentArg = 3 as Count
+
+let spawnEnvironmentSourceArg = 4 as Count
+
+let spawnInputKindArg = 5 as Count
+
+let spawnInputDataArg = 6 as Count
+
+let spawnOutputKindArg = 7 as Count
+
+let spawnOutputDataArg = 8 as Count
+
+let spawnOutputLimitArg = 9 as Count
+
+let spawnErrorKindArg = 10 as Count
+
+let spawnErrorDataArg = 11 as Count
+
+let spawnErrorLimitArg = 12 as Count
+
+let spawnFlagsArg = 13 as Count
+
+let spawnInputLengthArg = 14 as Count
+
+// envInherit's values: a block that the caller made, and the caller's own environment.
+let spawnEnvironmentBlock = 0 as Count
+
+let spawnEnvironmentParent = 1 as Count
+
+// The most that a stream that a start reads the kind of may be: an output is no more than a file, and only the error may be onto
+// the output.
+let spawnOutputFile = 3 as Count
+
+let spawnFlagsDetached = spawnFlagDetach or spawnFlagDetachInTree
+
+// The words rt.subprocess.waitCollect and the figures rt.subprocess.resultUsage answer.
+let usageFigureKnown = 0 as Count
+
+let usageFigureUserNanos = 2 as Count
+
+let usageHasTimes = 2 as ir.Word
+
+// The words that rt.subprocess.leftRunning answers in place of the length of a report.
+let leftNotAskedAnswer = -3 as ir.Word
+
+let leftNoSuchChildAnswer = -4 as ir.Word
+
+let leftEmptyReport = 0 as ir.Word
+
+// The exit code that a POSIX status of a signalled child reads as: 128 and the signal.
+let signalledExitBase = 128 as ir.Word
+
+let errorMessagePrefix = "os error "
+
+// SpawnWords are the words of an rt.subprocess.spawn call.
+type SpawnWords
+	var blob as ByteArray
+	var argc as Count
+	var directory as String
+	var environment as ByteArray
+	var environmentSource as Count
+	var inputKind as Count
+	var inputData as String
+	var outputKind as Count
+	var outputData as String
+	var outputLimit as Count
+	var errorKind as Count
+	var errorData as String
+	var errorLimit as Count
+	var flags as Count
+	var inputLength as Count
+
+	static function make(consumes blob ByteArray, argc Count, consumes directory String, consumes environment ByteArray, environmentSource Count, inputKind Count, consumes inputData String, outputKind Count, consumes outputData String, outputLimit Count, errorKind Count, consumes errorData String, errorLimit Count, flags Count, inputLength Count) returns SpawnWords
+		return SpawnWords{blob: blob, argc: argc, directory: directory, environment: environment, environmentSource: environmentSource, inputKind: inputKind, inputData: inputData, outputKind: outputKind, outputData: outputData, outputLimit: outputLimit, errorKind: errorKind, errorData: errorData, errorLimit: errorLimit, flags: flags, inputLength: inputLength}
+	end 'make'
+end 'SpawnWords'
+
+function readSpawnWords(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns SpawnWords throws Halt
+	let blob = try bytesOf(vm, f: f, x: x, index: spawnArgvArg, what: "an argument vector")
+	let directory = try stringArg(vm, f: f, x: x, i: spawnDirectoryArg, what: "a working directory")
+	let environment = try bytesOf(vm, f: f, x: x, index: spawnEnvironmentArg, what: "an environment")
+	let inputData = try stringArg(vm, f: f, x: x, i: spawnInputDataArg, what: "the input")
+	let outputData = try stringArg(vm, f: f, x: x, i: spawnOutputDataArg, what: "the output's file")
+	let errorData = try stringArg(vm, f: f, x: x, i: spawnErrorDataArg, what: "the error's file")
+	return SpawnWords.make(blob, argc: countArg(vm, f: f, x: x, i: spawnArgcArg), directory: directory, environment: environment, environmentSource: countArg(vm, f: f, x: x, i: spawnEnvironmentSourceArg), inputKind: countArg(vm, f: f, x: x, i: spawnInputKindArg), inputData: inputData, outputKind: countArg(vm, f: f, x: x, i: spawnOutputKindArg), outputData: outputData, outputLimit: countArg(vm, f: f, x: x, i: spawnOutputLimitArg), errorKind: countArg(vm, f: f, x: x, i: spawnErrorKindArg), errorData: errorData, errorLimit: countArg(vm, f: f, x: x, i: spawnErrorLimitArg), flags: countArg(vm, f: f, x: x, i: spawnFlagsArg), inputLength: countArg(vm, f: f, x: x, i: spawnInputLengthArg))
+end 'readSpawnWords'
+
+// unservedFlags are the flags that a start of a system does not serve.
+function unservedFlags(system ast.TargetSystem) returns Count
+	return match system 'system'
+		windows gives 0
+		macos gives spawnFlagDetachInTree
+		linux gives spawnFlagTraced or spawnFlagDetachInTree
+	end 'system'
+end 'unservedFlags'
+
+// blockIsWhole is whether an environment block is empty or ends in the NUL that ends its last entry.
+function blockIsWhole(block ByteArray) returns bool
+	if block.count() == 0 then return true
+	return (try block.get(table.predecessor(block.count())) otherwise panic("interp: a byte past a block")) == 0
+end 'blockIsWhole'
+
+function holdsNul(text String) returns bool
+	return text.contains("\0")
+end 'holdsNul'
+
+// spawnRefusal is the failure of a spawn that the system does not serve or whose words are malformed, which the runtime refuses
+// before it starts anything, in its order, or none for one that is neither.
+function spawnRefusal(words SpawnWords, system ast.TargetSystem) returns Option with Count
+	let input = InputKind.ofWord(words.inputKind)
+	let output = StreamKind.ofWord(words.outputKind)
+	let errors = StreamKind.ofWord(words.errorKind)
+	if words.environmentSource > spawnEnvironmentParent or (words.environmentSource == spawnEnvironmentBlock and not blockIsWhole(words.environment)) then return Option.some(codeInvalidParameter)
+	if not input.isSome() or not output.isSome() or not errors.isSome() then return Option.some(codeInvalidParameter)
+	if words.outputKind > spawnOutputFile then return Option.some(codeInvalidParameter)
+	if (words.flags and spawnFlagsKnown) != words.flags then return Option.some(codeInvalidParameter)
+	if (words.flags and unservedFlags(system)) != 0 then return Option.some(codeNotSupported)
+	let detached = (words.flags and spawnFlagsDetached) != 0
+	if detached and (words.flags and spawnFlagEndsTreeAtExit) != 0 then return Option.some(codeInvalidParameter)
+	let piped = input.clone().unwrap() == InputKind.bytes or input.clone().unwrap() == InputKind.hold or output.clone().unwrap() == StreamKind.collect or errors.clone().unwrap() == StreamKind.collect
+	if detached and piped then return Option.some(codeInvalidParameter)
+	if not blobHoldsTokens(words.blob, argc: words.argc) then return Option.some(codeInvalidParameter)
+	let inputFile = input.clone().unwrap() == InputKind.file
+	let outputFile = output.clone().unwrap() == StreamKind.file
+	let errorFile = errors.clone().unwrap() == StreamKind.file
+	if holdsNul(words.directory) or (inputFile and holdsNul(words.inputData)) or (outputFile and holdsNul(words.outputData)) or (errorFile and holdsNul(words.errorData)) then return Option.some(codeInvalidParameter)
+	if input.clone().unwrap() == InputKind.bytes and words.inputLength > words.inputData.byteLength() then return Option.some(codeInvalidParameter)
+	return Option.none
+end 'spawnRefusal'
+
+// spawnOf is the request that the words of a spawn that is not refused make.
+function spawnOf(words SpawnWords, row String) returns Spawn
+	let input = InputKind.ofWord(words.inputKind).unwrap()
+	let output = StreamAsk.make(StreamKind.ofWord(words.outputKind).unwrap(), data: words.outputData.clone(), limit: words.outputLimit, stream: ir.standardOutputStream)
+	let errors = StreamAsk.make(StreamKind.ofWord(words.errorKind).unwrap(), data: words.errorData.clone(), limit: words.errorLimit, stream: ir.standardErrorStream)
+	return Spawn.spawned(row.clone(), argv: textsOfBlock(words.blob), directory: words.directory.clone(), inherits: words.environmentSource == spawnEnvironmentParent, block: textsOfBlock(words.environment), input: input, inputData: words.inputData.clone(), inputLength: words.inputLength, output: output, errors: errors, flags: words.flags)
+end 'spawnOf'
+
+// failedWith records the failure of a start as the word rt.subprocess.lastErrorCode answers.
+function failedWith(mutates vm Vm, word ir.Word)
+	vm.spawnFailure = word
+end 'failedWith'
+
+// invalidHandle records the failure of a row that was given a word that names no live child.
+function invalidHandle(mutates vm Vm)
+	vm.spawnFailure = recordedFailure(SpawnStep.program.number(), code: codeInvalidHandle)
+end 'invalidHandle'
+
+function entrySubprocessSpawn(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let words = try readSpawnWords(vm, f: f, x: x)
+	let refused = spawnRefusal(words, system: vm.machine.files.system)
+	if refused.isSome() 'refused'
+		failedWith(vm, word: recordedFailure(SpawnStep.program.number(), code: refused.unwrap()))
+		giveNum(vm, x: x, n: noHandle)
+		return
+	end 'refused'
+	match try startChild(vm, spawn: spawnOf(words, row: "rt.subprocess.spawn")) 'started'
+		child(row) then giveOpened(vm, x: x, kind: SlotKind.child, row: row)
+		failed(failure) then failedSpawn(vm, x: x, failure: failure)
+	end 'started'
+end 'entrySubprocessSpawn'
+
+// giveOpened gives the word of a new slot of the table of handles that names the child of a row.
+function giveOpened(mutates vm Vm, x ir.Instr, kind SlotKind, row Count)
+	let word = vm.children.open(kind, row: row)
+	giveNum(vm, x: x, n: ir.wordOfBits(word))
+end 'giveOpened'
+
+function failedSpawn(mutates vm Vm, x ir.Instr, failure SpawnFailure)
+	failedWith(vm, word: failure.word())
+	giveNum(vm, x: x, n: noHandle)
+end 'failedSpawn'
+
+// The step of a thread that asks for the end of a child: it has not asked yet, it has asked and the child has not ended at its
+// timer, or it is woken at the instant the child ended.
+union Awaiting
+	begin
+	parked
+	finished(row Count)
+end 'Awaiting'
+
+function awaiting(mutates vm Vm) returns Awaiting
+	let row = vm.threadAt(vm.cur).collecting
+	if row == 0 then return Awaiting.begin
+	if vm.children.childAt(row).phase != ChildPhase.ended 'waiting'
+		waitCollect(vm, row: row)
+		return Awaiting.parked
+	end 'waiting'
+	endCollect(vm, row: row)
+	return Awaiting.finished(row)
+end 'awaiting'
+
+// childOfHandle is the row of the child that the handle word of an argument names while no wait has taken it.
+function childOfHandle(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns Option with Count
+	return vm.children.find(ir.bitsOfWord(argNum(vm, f: f, x: x, i: index)), kind: SlotKind.child)
+end 'childOfHandle'
+
+function entrySubprocessWaitCollect(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match awaiting(vm) 'awaiting'
+		parked then return
+		finished(row) then giveOpened(vm, x: x, kind: SlotKind.result, row: row)
+		begin then beginWaitCollect(vm, f: f, x: x)
+	end 'awaiting'
+end 'entrySubprocessWaitCollect'
+
+// beginWaitCollect asks for the end of the child that the call names, which no wait has taken yet.
+function beginWaitCollect(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = childOfHandle(vm, f: f, x: x, index: 0)
+	if not found.isSome() or vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.spawned 'unknown'
+		invalidHandle(vm)
+		giveNum(vm, x: x, n: noHandle)
+		return
+	end 'unknown'
+	beginCollect(vm, row: found.unwrap(), ms: countArg(vm, f: f, x: x, i: 1))
+end 'beginWaitCollect'
+
+function entrySubprocessGetPid(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = childOfHandle(vm, f: f, x: x, index: 0)
+	if not found.isSome() 'unknown'
+		giveNum(vm, x: x, n: noHandle)
+		return
+	end 'unknown'
+	giveNum(vm, x: x, n: vm.children.childAt(found.unwrap()).pid)
+end 'entrySubprocessGetPid'
+
+// resultOf is the row of the child whose collect the result word of an argument names, none for a word that names no result.
+function resultOf(vm Vm, f ir.IrFunction, x ir.Instr) returns Option with Count
+	return vm.children.find(ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0)), kind: SlotKind.result)
+end 'resultOf'
+
+function entrySubprocessResultStatusKind(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = resultOf(vm, f: f, x: x)
+	var kind = 0 as Count
+	if found.isSome() then kind = vm.children.childAt(found.unwrap()).statusKind
+	giveCount(vm, x: x, n: kind)
+end 'entrySubprocessResultStatusKind'
+
+function entrySubprocessResultStatusCode(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = resultOf(vm, f: f, x: x)
+	var code = 0 as ir.Word
+	if found.isSome() then code = vm.children.childAt(found.unwrap()).statusCode
+	giveNum(vm, x: x, n: code)
+end 'entrySubprocessResultStatusCode'
+
+// giveCollected gives a new byte array of what a destination kept, empty where the result is not found.
+function giveCollected(mutates vm Vm, x ir.Instr, found Option with Count, stream Count)
+	var kept = ByteArray.create(0)
+	if found.isSome() 'found'
+		let row = found.clone().unwrap()
+		if stream == ir.standardOutputStream then kept = vm.children.childAt(row).output.kept.clone()
+		if stream == ir.standardErrorStream then kept = vm.children.childAt(row).errors.kept.clone()
+	end 'found'
+	let made = newBytes(vm, buf: kept)
+	giveRef(vm, x: x, o: made)
+end 'giveCollected'
+
+function entrySubprocessResultStdout(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = resultOf(vm, f: f, x: x)
+	giveCollected(vm, x: x, found: found, stream: ir.standardOutputStream)
+end 'entrySubprocessResultStdout'
+
+function entrySubprocessResultStderr(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = resultOf(vm, f: f, x: x)
+	giveCollected(vm, x: x, found: found, stream: ir.standardErrorStream)
+end 'entrySubprocessResultStderr'
+
+function entrySubprocessResultDurationMs(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = resultOf(vm, f: f, x: x)
+	var milliseconds = 0 as ir.Word
+	if found.isSome() 'found'
+		let row = found.unwrap()
+		let began = vm.children.childAt(row).spawnedAt
+		let ended = vm.children.childAt(row).collectedAt
+		let elapsed = try ended - began otherwise 0
+		milliseconds = elapsed / nanosPerMillisecond
+	end 'found'
+	giveNum(vm, x: x, n: milliseconds)
+end 'entrySubprocessResultDurationMs'
+
+function entrySubprocessResultHeld(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: 0)
+end 'entrySubprocessResultHeld'
+
+// entrySubprocessResultUsage gives a figure of the usage of a collected child: the interpreter's processes have the time that
+// they ran, which is user time, and no figure of memory.
+function entrySubprocessResultUsage(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = resultOf(vm, f: f, x: x)
+	let figure = countArg(vm, f: f, x: x, i: 1)
+	var answer = 0 as ir.Word
+	if found.isSome() 'found'
+		if figure == usageFigureKnown then answer = usageHasTimes
+		if figure == usageFigureUserNanos then answer = vm.children.childAt(found.unwrap()).userNanos
+	end 'found'
+	giveNum(vm, x: x, n: answer)
+end 'entrySubprocessResultUsage'
+
+function entrySubprocessResultRelease(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	if vm.children.find(word, kind: SlotKind.result).isSome() then vm.children.close(word)
+end 'entrySubprocessResultRelease'
+
+// entrySubprocessReleaseHandle gives back the slot of a child whose end a wait took. A child that no wait took is left running by
+// the runtime, which only the host's processes can be.
+function entrySubprocessReleaseHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	let found = vm.children.find(word, kind: SlotKind.child)
+	if not found.isSome() then return
+	if vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.collected then throw haltProcessRow(vm, row: "rt.subprocess.releaseHandle", why: ProcessReason.manages)
+	vm.children.close(word)
+end 'entrySubprocessReleaseHandle'
+
+// endedTree answers the rows that end a child's tree: a word that names no live child, and a child whose end a wait took,
+// whose end is closed, answer -1 with an invalid handle recorded; a child that has not been waited for is ended by the host.
+function endedTree(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String) throws Halt
+	let found = childOfHandle(vm, f: f, x: x, index: 0)
+	if found.isSome() and vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.collected then throw haltProcessRow(vm, row: row, why: ProcessReason.manages)
+	invalidHandle(vm)
+	giveNum(vm, x: x, n: noHandle)
+end 'endedTree'
+
+function entrySubprocessEndTree(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try endedTree(vm, f: f, x: x, row: "rt.subprocess.endTree")
+end 'entrySubprocessEndTree'
+
+function entrySubprocessEndRunTree(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try endedTree(vm, f: f, x: x, row: "rt.subprocess.endRunTree")
+end 'entrySubprocessEndRunTree'
+
+// entrySubprocessEndAtDeadline answers a child that was not started streaming, as the runtime does for every one the interpreter
+// starts: -1 with an invalid handle recorded.
+function entrySubprocessEndAtDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	invalidHandle(vm)
+	giveNum(vm, x: x, n: noHandle)
+end 'entrySubprocessEndAtDeadline'
+
+function entrySubprocessDumpGrace(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = childOfHandle(vm, f: f, x: x, index: 0)
+	if found.isSome() then vm.children.childAt(found.unwrap()).dumpGrace = countArg(vm, f: f, x: x, i: 1)
+end 'entrySubprocessDumpGrace'
+
+function entrySubprocessLauncherRoute(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	if childOfHandle(vm, f: f, x: x, index: 0).isSome() then throw haltProcessRow(vm, row: "rt.subprocess.launcherRoute", why: ProcessReason.manages)
+end 'entrySubprocessLauncherRoute'
+
+function entrySubprocessLeftRunning(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let found = childOfHandle(vm, f: f, x: x, index: 0)
+	if not found.isSome() 'unknown'
+		giveNum(vm, x: x, n: leftNoSuchChildAnswer)
+		return
+	end 'unknown'
+	let child = found.unwrap()
+	if vm.children.childAt(child).phase == ChildPhase.collected and vm.children.childAt(child).endsTree 'ended'
+		giveNum(vm, x: x, n: leftEmptyReport)
+		return
+	end 'ended'
+	giveNum(vm, x: x, n: leftNotAskedAnswer)
+end 'entrySubprocessLeftRunning'
+
+function entrySubprocessLastErrorCode(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: vm.spawnFailure)
+end 'entrySubprocessLastErrorCode'
+
+function entrySubprocessLastErrorMessage(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	var message = ""
+	let code = ir.bitsOfWord(vm.spawnFailure) and mask32
+	if code != 0 then message = "{errorMessagePrefix}{code}"
+	let made = newBytes(vm, buf: message.toByteArray())
+	giveRef(vm, x: x, o: made)
+end 'entrySubprocessLastErrorMessage'
+
+// entrySubprocessResolveOnPath gives the path of the program that a name asks for over the machine's files, and the name itself
+// for a path that holds no program or a name with a NUL, which the system's lookup does not search for. A name that nothing in
+// the search of the machine holds ends the run: the host's lookup would have found a program there.
+function entrySubprocessResolveOnPath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let name = try stringArg(vm, f: f, x: x, i: 0, what: "a program's name")
+	var resolved = name.clone()
+	if not holdsNul(name) 'searched'
+		match try programNamed(vm, row: "rt.subprocess.resolveOnPath", name: name.clone()) 'program'
+			runs(path) then resolved = path.clone()
+			refused(_) then break
+		end 'program'
+	end 'searched'
+	let made = newBytes(vm, buf: resolved.toByteArray())
+	giveRef(vm, x: x, o: made)
+end 'entrySubprocessResolveOnPath'
+
+// The rows that run a child and wait for it in one, which differ in where it starts and in what its input is.
+enum RunShape
+	plain
+	inDirectory
+	withInput
+
+	// deadlineArg, outputArg and errorArg are the places of the arguments after the child's own, which a directory or an input
+	// before them moves.
+	function deadlineArg() returns Count
+		return match self 'shape'
+			plain gives 2
+			inDirectory or
+			withInput gives 3
+		end 'shape'
+	end 'deadlineArg'
+
+	function outputArg() returns Count
+		return match self 'shape'
+			plain gives 3
+			inDirectory or
+			withInput gives 4
+		end 'shape'
+	end 'outputArg'
+
+	function errorArg() returns Count
+		return match self 'shape'
+			plain gives 4
+			inDirectory or
+			withInput gives 5
+		end 'shape'
+	end 'errorArg'
+end 'RunShape'
+
+let runArgumentsArg = 1 as Count
+
+let runShapeArg = 2 as Count
+
+// runSpawn is the start that a run row makes, with its program, arguments and the directory or the input that its shape gives.
+function runSpawn(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, shape RunShape) returns Spawn throws Halt
+	var argv = ast.StringList.create(0)
+	argv.push(try stringArg(vm, f: f, x: x, i: 0, what: "an executable"))
+	let collected = try collection(vm, o: argRef(vm, f: f, x: x, i: runArgumentsArg), kind: kindArray, what: "the arguments")
+	for i in 0 upto vm.h.elementAt(vm.h.oDataAt(collected)).count() 'args'
+		let element = try vm.h.elementAt(vm.h.oDataAt(collected)).get(i) otherwise panic("elementAt: index out of range")
+		let textAt = try textIndex(vm, o: vm.h.refOf(element), what: "an argument")
+		argv.push(vm.h.textAt(textAt).clone())
+	end 'args'
+	var directory = ""
+	var input = ""
+	if shape == RunShape.inDirectory then directory = try stringArg(vm, f: f, x: x, i: runShapeArg, what: "a working directory")
+	if shape == RunShape.withInput then input = try stringArg(vm, f: f, x: x, i: runShapeArg, what: "an input")
+	let kind = InputKind.bytes if shape == RunShape.withInput else InputKind.inherit
+	return Spawn.running(row.clone(), argv: argv, directory: directory, input: kind, inputData: input, streams: StreamKind.collect)
+end 'runSpawn'
+
+// runRow runs the child of rt.os.run, rt.os.runIn or rt.os.runInput and waits for it, which is a start and a collect at one
+// instant: the thread parks until the child has run, and its row runs again to give what the run answers.
+function runRow(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, shape RunShape) throws Halt
+	match awaiting(vm) 'awaiting'
+		parked then return
+		finished(child) then try finishedRun(vm, f: f, x: x, row: child, shape: shape)
+		begin then try beginRun(vm, f: f, x: x, row: row, shape: shape)
+	end 'awaiting'
+end 'runRow'
+
+function beginRun(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, shape RunShape) throws Halt
+	let milliseconds = countArg(vm, f: f, x: x, i: shape.deadlineArg())
+	let spawn = try runSpawn(vm, f: f, x: x, row: row, shape: shape)
+	match try startChild(vm, spawn: spawn) 'started'
+		child(childRow) then beginCollect(vm, row: childRow, ms: milliseconds)
+		failed(failure) then try failedRun(vm, f: f, x: x, failure: failure)
+	end 'started'
+end 'beginRun'
+
+function failedRun(mutates vm Vm, f ir.IrFunction, x ir.Instr, failure SpawnFailure) throws Halt
+	failedWith(vm, word: failure.word())
+	try errorWord(vm, f: f, x: x, word: failure.runWord())
+	giveNum(vm, x: x, n: 0)
+end 'failedRun'
+
+// finishedRun gives the answer of a run whose child has ended: its exit code and what it wrote, or the failure of one that its
+// deadline cut.
+function finishedRun(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count, shape RunShape) throws Halt
+	if vm.children.childAt(row).statusKind == resultTimedOut 'cut'
+		try errorWord(vm, f: f, x: x, word: caseWord(ast.errorTimeout))
+		giveNum(vm, x: x, n: 0)
+		return
+	end 'cut'
+	try errorWord(vm, f: f, x: x, word: 0)
+	try output(vm, f: f, x: x, index: shape.outputArg(), text: String.from(vm.children.childAt(row).output.kept.clone()))
+	try output(vm, f: f, x: x, index: shape.errorArg(), text: String.from(vm.children.childAt(row).errors.kept.clone()))
+	let code = childExit(vm, row: row)
+	giveNum(vm, x: x, n: code)
+end 'finishedRun'
+
+// childExit is the exit code of a run that a child's end gives: a signal that ended it is 128 and its number.
+function childExit(vm Vm, row Count) returns ir.Word
+	let code = vm.children.childAt(row).statusCode
+	if vm.children.childAt(row).statusKind == resultSignalled then return try signalledExitBase + code otherwise panic("interp: a signal past a word")
+	return code
+end 'childExit'
+
+function entryOsRun(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try runRow(vm, f: f, x: x, row: "rt.os.run", shape: RunShape.plain)
+end 'entryOsRun'
+
+function entryOsRunIn(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try runRow(vm, f: f, x: x, row: "rt.os.runIn", shape: RunShape.inDirectory)
+end 'entryOsRunIn'
+
+function entryOsRunInput(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try runRow(vm, f: f, x: x, row: "rt.os.runInput", shape: RunShape.withInput)
+end 'entryOsRunInput'
+
+// entryOsRunCommandLine runs a command line with the program's own streams. A POSIX line is handed to /bin/sh, which the machine
+// does not hold; a Windows line is the child's command line as it stands, whose first word the machine's own program may be.
+function entryOsRunCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	match awaiting(vm) 'awaiting'
+		parked then return
+		finished(child) then try finishedCommandLine(vm, f: f, x: x, row: child)
+		begin then try beginCommandLine(vm, f: f, x: x)
+	end 'awaiting'
+end 'entryOsRunCommandLine'
+
+function finishedCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count) throws Halt
+	try errorWord(vm, f: f, x: x, word: 0)
+	let code = childExit(vm, row: row)
+	giveNum(vm, x: x, n: code)
+end 'finishedCommandLine'
+
+function failedCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try errorWord(vm, f: f, x: x, word: caseWord(ast.errorRunProcessSpawnFailed))
+end 'failedCommandLine'
+
+function failedCommandStart(mutates vm Vm, f ir.IrFunction, x ir.Instr, failure SpawnFailure) throws Halt
+	failedWith(vm, word: failure.word())
+	try failedCommandLine(vm, f: f, x: x)
+end 'failedCommandStart'
+
+function beginCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let line = try stringArg(vm, f: f, x: x, i: 0, what: "a command line")
+	if holdsNul(line) 'nul'
+		try failedCommandLine(vm, f: f, x: x)
+		return
+	end 'nul'
+	if not vm.machine.files.windowsMachine() then throw foreignProgram(vm, row: "rt.os.runCommandLine")
+	let words = splitCommandLine(line)
+	if words.count() == 0 'empty'
+		try failedCommandLine(vm, f: f, x: x)
+		return
+	end 'empty'
+	match try startChild(vm, spawn: Spawn.running("rt.os.runCommandLine", argv: words, directory: "", input: InputKind.inherit, inputData: "", streams: StreamKind.inherit)) 'started'
+		child(row) then beginCollect(vm, row: row, ms: 0)
+		failed(failure) then try failedCommandStart(vm, f: f, x: x, failure: failure)
+	end 'started'
+end 'beginCommandLine'

@@ -126,10 +126,15 @@ end 'HeldWaiter'
 typealias HeldWaiters = Array with HeldWaiter
 
 // parkOnHeld parks the thread at the instruction that runs until the lock of the kind and key is given up (readyHeldWaiters).
-function parkOnHeld(mutates vm Vm, kind ParkKind, key Count)
+function parkOnHeld(mutates vm Vm, kind ParkKind, key Count, subject Count = noParkSubject)
 	vm.heldWaiters.push(HeldWaiter.make(vm.cur, kind: kind, key: key))
-	waitHere(vm, reason: kind, subject: noParkSubject)
+	waitHere(vm, reason: kind, subject: subject)
 end 'parkOnHeld'
+
+// noteParkRow keeps the row of the call that runs as the row of the park of the thread that runs.
+function noteParkRow(mutates vm Vm, x ir.Instr)
+	vm.threadAt(vm.cur).parkRow = ir.callRuntimeSymbol(x)
+end 'noteParkRow'
 
 // readyHeldWaiters readies every thread parked on the lock of the kind and key. Each runs its instruction again and finds the
 // lock held or free, so the seed's schedule picks the one that takes it.
@@ -196,14 +201,15 @@ function wakeDue(mutates vm Vm)
 	fireTimers(vm)
 end 'wakeDue'
 
-// advanceClock moves the clock to the earliest timer, a sleep's or one that posts a message, which is what time does when
-// nothing can run.
+// advanceClock moves the clock to the earliest timer, a sleep's or one that posts a message, or to the stop that ends the process,
+// which is what time does when nothing can run.
 function advanceClock(mutates vm Vm)
 	var earliest = vm.timers.earliest()
 	for t in vm.sleepers 'sleepers'
 		let at = vm.threadAt(t).wakeAt
 		if earliest == noTimer or at < earliest then earliest = at
 	end 'sleepers'
+	if vm.stopAt != noTimer and (earliest == noTimer or vm.stopAt < earliest) then earliest = vm.stopAt
 	if earliest == noTimer or earliest <= vm.clockNanos then return
 	vm.idleNanos = try vm.idleNanos + (earliest - vm.clockNanos) otherwise panic("interp: the idle time is past a word")
 	vm.clockNanos = earliest
@@ -560,7 +566,7 @@ function entrySchedQuiesce(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 		return
 	end 'cancelled'
 	if vm.quiescer != 0 'taken'
-		vm.stderr.append("{quiesceWaiterTakenText}\n".toByteArray())
+		vm.writeError("{quiesceWaiterTakenText}\n")
 		throw exitWith(vm, code: fatalExitCode)
 	end 'taken'
 	vm.quiescer = t
@@ -619,11 +625,7 @@ end 'entrySleepUntil'
 // that lets its strand's other members run.
 function sleepEnded(mutates vm Vm) returns bool
 	let t = vm.cur
-	if vm.threadAt(t).woke or vm.threadAt(t).yielding 'ended'
-		vm.threadAt(t).woke = false
-		vm.threadAt(t).yielding = false
-		return true
-	end 'ended'
+	if wakeTaken(vm) then return true
 	let row = vm.threadAt(t).promise
 	if row != 0 and vm.promises.cancelledAt(row) 'cancelled'
 		_ = yieldStrand(vm)
@@ -632,10 +634,27 @@ function sleepEnded(mutates vm Vm) returns bool
 	return false
 end 'sleepEnded'
 
+// wakeTaken is whether the running thread was woken from a park on a timer or came back from a yield, which it takes: the entry
+// that parked, run again, finishes.
+function wakeTaken(mutates vm Vm) returns bool
+	let t = vm.cur
+	if vm.threadAt(t).woke or vm.threadAt(t).yielding 'ended'
+		vm.threadAt(t).woke = false
+		vm.threadAt(t).yielding = false
+		return true
+	end 'ended'
+	return false
+end 'wakeTaken'
+
+// armTimer sets the timer of the clock that readies the thread t at wake, in the order timers were set.
+function armTimer(mutates vm Vm, t Count, wake ir.Word)
+	vm.threadAt(t).wakeAt = wake
+	vm.sleepers.push(t)
+end 'armTimer'
+
 // sleepTill parks the running thread on a timer of the clock due at wake.
 function sleepTill(mutates vm Vm, wake ir.Word)
-	vm.threadAt(vm.cur).wakeAt = wake
-	vm.sleepers.push(vm.cur)
+	armTimer(vm, t: vm.cur, wake: wake)
 	waitHere(vm, reason: ParkKind.sleep, subject: noParkSubject)
 end 'sleepTill'
 
@@ -1491,10 +1510,10 @@ export let deadlockFatalLine = "fatal error: all green threads are asleep - dead
 // for each parked thread (deadlockChain), and the fatal code, for the program to exit with. The runtime lists each green
 // thread's stack after the chain, which the interpreter has no frames of.
 function endDeadlocked(mutates vm Vm)
-	vm.stderr.append("{deadlockFatalLine}\n\n".toByteArray())
+	vm.writeError("{deadlockFatalLine}\n\n")
 	let chain = deadlockChain(vm)
 	for line in chain.lines 'lines'
-		vm.stderr.append("{line}\n".toByteArray())
+		vm.writeError("{line}\n")
 	end 'lines'
 	vm.exitCode = fatalExitCode
 	vm.fatal = fatalDeadlock

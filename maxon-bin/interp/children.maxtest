@@ -1,0 +1,911 @@
+// The children of a process (children.maxon, nested.maxon): a program that starts the machine's own program runs it as a nested run
+// of the same IR, under a seed of its own, and every answer is one of the machine's. A test program is one function that does
+// its root's part where its process id is the first process's and its child's part otherwise.
+
+// The kinds of the spawn contract (runtime/spawn.maxon).
+let stdinNoneWord = 0 as ir.Word
+
+let stdinInheritWord = 1 as ir.Word
+
+let stdinBytesWord = 2 as ir.Word
+
+let stdinFileWord = 3 as ir.Word
+
+let stdinHoldWord = 4 as ir.Word
+
+let outputDiscardWord = 0 as ir.Word
+
+let outputInheritWord = 1 as ir.Word
+
+let outputCollectWord = 2 as ir.Word
+
+let outputFileWord = 3 as ir.Word
+
+let outputOntoWord = 4 as ir.Word
+
+let flagUnknownWord = 0x40000000 as ir.Word
+
+let environmentParentWord = 1 as ir.Word
+
+let environmentBlockWord = 0 as ir.Word
+
+let invalidWord = -1 as ir.Word
+
+// A Spawning is what a test asks of rt.subprocess.spawn: the child's arguments after its program, and every word of the call.
+type Spawning
+	var arguments as ast.StringList
+	var directory as String
+	var environmentSource as ir.Word
+	var block as String
+	var inputKind as ir.Word
+	var inputData as String
+	var outputKind as ir.Word
+	var outputData as String
+	var outputLimit as ir.Word
+	var errorKind as ir.Word
+	var errorData as String
+	var errorLimit as ir.Word
+	var flags as ir.Word
+
+	// collecting is a spawn of the program with the caller's environment whose output and error are collected whole.
+	static function collecting() returns Spawning
+		return Spawning{arguments: ast.StringList.create(0), directory: "", environmentSource: environmentParentWord, block: "", inputKind: stdinNoneWord, inputData: "", outputKind: outputCollectWord, outputData: "", outputLimit: 0, errorKind: outputCollectWord, errorData: "", errorLimit: 0, flags: 0}
+	end 'collecting'
+end 'Spawning'
+
+// Parts is the one function of a test: main's entry block branches on the process id to the root's part, which is built first, and
+// the child's.
+type Parts
+	var net as Net
+	var childBlock as ir.BlockID
+
+	static function over(consumes net Net) returns Parts
+		var made = net
+		let childBlock = made.b.b.newBlock()
+		branchUnlessProcess(made.b, wanted: interpretedProcessId, differs: childBlock)
+		return Parts{net: made, childBlock: childBlock}
+	end 'over'
+
+	// endRoot ends the root's part with a return of 0 and starts the child's.
+	function endRoot(mutates self)
+		self.endPart(childBlock)
+	end 'endRoot'
+
+	// endPart ends the block that is current with a return of 0 and makes the block next current.
+	function endPart(mutates self, next ir.BlockID)
+		let zero = net.b.konst(0)
+		net.b.b.terminate(net.b.cur, t: ir.newRet(zero))
+		net.b.cur = next
+	end 'endPart'
+
+	// splitChild continues the current block for the process of the id and gives the block of every other.
+	function splitChild(mutates self, process ir.Word) returns ir.BlockID
+		let others = net.b.b.newBlock()
+		branchUnlessProcess(net.b, wanted: process, differs: others)
+		return others
+	end 'splitChild'
+
+	// endChild ends the part that is current with a return of the code and gives the program.
+	function endChild(mutates self, code ir.Word) returns ir.IrFunction
+		let word = net.b.konst(code)
+		return net.b.ret(word)
+	end 'endChild'
+end 'Parts'
+
+// ownProcessId is the register that holds the id of the process that runs.
+function ownProcessId(mutates b Fn) returns ir.Reg
+	return b.runtime(ir.Rt.rtOsProcessId, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+end 'ownProcessId'
+
+// writesProcessId writes the id of the process that runs, and a space.
+function writesProcessId(mutates b Fn)
+	let own = ownProcessId(b)
+	b.writeAnswer(own)
+end 'writesProcessId'
+
+// branchUnlessProcess continues in a new block for the process whose id is wanted, and goes to the block differs for any other.
+function branchUnlessProcess(mutates b Fn, wanted ir.Word, differs ir.BlockID)
+	let own = ownProcessId(b)
+	let expected = b.konst(wanted)
+	let unequal = b.binary(ir.BinOp.binXor, left: own, right: expected, fail: ir.noBlock)
+	let equal = b.b.newBlock()
+	b.b.terminate(b.cur, t: ir.newBranch(unequal, ifTrue: differs, ifFalse: equal))
+	b.cur = equal
+end 'branchUnlessProcess'
+
+// programOf is the machine's program, which a start names to run a child.
+function programOf(system ast.TargetSystem) returns String
+	return MachineFiles.starting(system).executableText.clone()
+end 'programOf'
+
+// startOf is the handle of a spawn of the machine's own program with the arguments and the words of a Spawning.
+function startOf(mutates b Fn, program String, how Spawning) returns ir.Reg
+	var tokens = "{program}\0"
+	for argument in how.arguments 'arguments'
+		tokens = "{tokens}{argument}\0"
+	end 'arguments'
+	let argc = how.arguments.count() + 1
+	let blob = textBytes(b, text: tokens)
+	let argcWord = b.konst(argc as ir.Word)
+	let directory = b.text(how.directory)
+	let environment = textBytes(b, text: how.block)
+	let source = b.konst(how.environmentSource)
+	let inputKind = b.konst(how.inputKind)
+	let inputData = b.text(how.inputData)
+	let outputKind = b.konst(how.outputKind)
+	let outputData = b.text(how.outputData)
+	let outputLimit = b.konst(how.outputLimit)
+	let errorKind = b.konst(how.errorKind)
+	let errorData = b.text(how.errorData)
+	let errorLimit = b.konst(how.errorLimit)
+	let flags = b.konst(how.flags)
+	let length = b.konst(how.inputData.byteLength() as ir.Word)
+	var args = ir.regs2(blob, b: argcWord)
+	args.push(directory)
+	args.push(environment)
+	args.push(source)
+	args.push(inputKind)
+	args.push(inputData)
+	args.push(outputKind)
+	args.push(outputData)
+	args.push(outputLimit)
+	args.push(errorKind)
+	args.push(errorData)
+	args.push(errorLimit)
+	args.push(flags)
+	args.push(length)
+	let handle = b.runtime(ir.Rt.rtSubprocessSpawn, kind: ir.IrKind.kindScalar, args: args)
+	b.drop(blob)
+	b.drop(environment)
+	return handle
+end 'startOf'
+
+// collected is the result of the wait for a child's end, for ms milliseconds, 0 for none.
+function collected(mutates b Fn, handle ir.Reg, ms ir.Word) returns ir.Reg
+	let milliseconds = b.konst(ms)
+	return b.runtime(ir.Rt.rtSubprocessWaitCollect, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: milliseconds))
+end 'collected'
+
+// reportResult writes how the result says the child ended, its code, and the output and the error it kept between bars.
+function reportResult(mutates b Fn, result ir.Reg)
+	let kind = b.runtime(ir.Rt.rtSubprocessResultStatusKind, kind: ir.IrKind.kindScalar, args: ir.regs1(result))
+	b.writeAnswer(kind)
+	let code = b.runtime(ir.Rt.rtSubprocessResultStatusCode, kind: ir.IrKind.kindScalar, args: ir.regs1(result))
+	b.writeAnswer(code)
+	b.write("|")
+	let output = b.runtime(ir.Rt.rtSubprocessResultStdout, kind: ir.IrKind.kindManaged, args: ir.regs1(result))
+	writeByteText(b, bytes: output)
+	b.drop(output)
+	b.write("|")
+	let errors = b.runtime(ir.Rt.rtSubprocessResultStderr, kind: ir.IrKind.kindManaged, args: ir.regs1(result))
+	writeByteText(b, bytes: errors)
+	b.drop(errors)
+	b.write("| ")
+	_ = b.runtime(ir.Rt.rtSubprocessResultRelease, kind: ir.IrKind.kindScalar, args: ir.regs1(result))
+end 'reportResult'
+
+// releaseChild gives the child's handle back once its end was collected.
+function releaseChild(mutates b Fn, handle ir.Reg)
+	_ = b.runtime(ir.Rt.rtSubprocessReleaseHandle, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+end 'releaseChild'
+
+// writeStream writes a text to standard error.
+function writeError(mutates b Fn, text String)
+	let word = b.text(text)
+	b.writeTo(ir.standardErrorStream as ir.Word, text: word)
+	b.drop(word)
+end 'writeError'
+
+// runTree runs the program of a test with the stdin given and expects it to end clean.
+function runTree(p ast.Project, main ir.IrFunction, stdin String) returns Outcome
+	return run(p, modules: modulesOf(main, others: ir.IrFunctionList.create(0)), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: stdin, hash: HashPinning.drawn)
+end 'runTree'
+
+function expectTree(label String, out Outcome, stdout String, stderr String)
+	expectEnded(label, out: out)
+	if out.stdout != stdout or out.stderr != stderr then panic("{label}: stdout {out.stdout}, stderr {out.stderr}, wanted {stdout} and {stderr}")
+end 'expectTree'
+
+// Tree is a test program of a root and its child: the project and the one function whose entry block goes to the root's part where
+// the process id is the first process's and to the child's part otherwise. The root's part is written first, then child() ends it
+// and the writes after are the child's.
+type Tree
+	var project as ast.Project
+	var parts as Parts
+
+	static function begin(consumes project ast.Project) returns Tree
+		var made = project
+		let parts = Parts.over(Net.over(Fn.main(made)))
+		return Tree{project: made, parts: parts}
+	end 'begin'
+
+	// collecting is a tree whose root has started a child as how says, collected it under ms milliseconds (0 for none) and reported
+	// it, and whose child's part is next.
+	static function collecting(how Spawning, ms ir.Word, target ast.Target = ast.Target.host()) returns Tree
+		var tree = Tree.begin(ir.irProject(target: target.clone()))
+		tree.collects(how, ms: ms)
+		tree.child()
+		return tree
+	end 'collecting'
+
+	// collects starts a child of the machine's program as how says, collects it under ms milliseconds and reports its end.
+	function collects(mutates self, how Spawning, ms ir.Word)
+		let handle = startOf(parts.net.b, program: programOf(targetSystem(project)), how: how)
+		let result = collected(parts.net.b, handle: handle, ms: ms)
+		reportResult(parts.net.b, result: result)
+		releaseChild(parts.net.b, handle: handle)
+	end 'collects'
+
+	// collectsPlain starts a child of the machine's program, collects it whole and reports its end, times over.
+	function collectsPlain(mutates self, times Count)
+		for _ in 0 upto times 'times'
+			self.collects(Spawning.collecting(), ms: 0)
+		end 'times'
+	end 'collectsPlain'
+
+	function child(mutates self)
+		parts.endRoot()
+	end 'child'
+
+	// serviceOf starts a service that runs body once and ends itself, and answers its handle.
+	function serviceOf(mutates self, body ir.IrFunction) returns ir.Reg
+		let handle = parts.net.b.service(1)
+		parts.net.b.send(body.clone(), handle: handle, captures: ir.RegList.create(0))
+		shutDownOnly(project, b: parts.net.b, handle: handle)
+		return handle
+	end 'serviceOf'
+
+	// settingProbe is a tree whose root has set the probe variable of the environment.
+	static function settingProbe() returns Tree
+		var tree = Tree.begin(ir.irProject())
+		setVariable(tree.parts.net.b, name: probeName, value: probeValue)
+		return tree
+	end 'settingProbe'
+
+	// readsProbe ends the root's part and has the child report the probe variable, and its text where it is given.
+	function readsProbe(mutates self, given bool)
+		self.child()
+		reportGiven(parts.net, entry: ir.Rt.rtOsEnvironmentVariable, argument: probeName, given: given)
+	end 'readsProbe'
+
+	// readsFile has the root read the file at path, which the child's part is to have written, and ends the root's part.
+	function readsFile(mutates self, path String)
+		reportGiven(parts.net, entry: ir.Rt.rtOsReadText, argument: path, given: true)
+		self.child()
+	end 'readsFile'
+
+	function says(mutates self, text String)
+		parts.net.b.write(text)
+	end 'says'
+
+	function complains(mutates self, text String)
+		writeError(parts.net.b, text: text)
+	end 'complains'
+
+	function sleeps(mutates self, ms ir.Word)
+		parts.net.b.sleep(ms)
+	end 'sleeps'
+
+	// outcome ends the child's part with the code and runs the tree on the standard input given.
+	function outcome(mutates self, code ir.Word, stdin String) returns Outcome
+		let main = parts.endChild(code)
+		return runTree(project, main: main, stdin: stdin)
+	end 'outcome'
+
+	// ends runs the tree, whose child ends with the code, and expects it to end clean with the text on each standard stream.
+	function ends(mutates self, label String, code ir.Word, stdout String)
+		expectTree(label, out: self.outcome(code, stdin: ""), stdout: stdout, stderr: "")
+	end 'ends'
+end 'Tree'
+
+typealias TargetList = Array with ast.Target
+
+// heldTargets are the families of machines whose path rules the host holds, which a test of what differs by family runs on.
+function heldTargets() returns TargetList
+	var held = TargetList.create(0)
+	if hostHoldsPathRules(ast.TargetSystem.linux) then held.push(ast.Target.linuxX64())
+	if hostHoldsPathRules(ast.TargetSystem.windows) then held.push(ast.Target.windowsX64())
+	return held
+end 'heldTargets'
+
+// expectEnded fails unless a run ended clean: no violation, no halt and the exit code 0.
+function expectEnded(label String, out Outcome)
+	if out.violations.count() != 0 or out.unmodelled or out.exitCode != 0 then panic("{label}: exit {out.exitCode}, unmodelled {out.unmodelled}, {out.violations.count()} violations, stdout {out.stdout}, stderr {out.stderr}")
+end 'expectEnded'
+
+// expectBegins fails unless a run ended clean and its standard output begins with the text.
+function expectBegins(label String, out Outcome, text String)
+	expectEnded(label, out: out)
+	if not out.stdout.startsWith(text) then panic("{label}: stdout {out.stdout}, stderr {out.stderr}")
+end 'expectBegins'
+
+test 'a child that writes to its output and error is collected with its code and what it wrote'
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
+	tree.says("out")
+	tree.complains("err")
+	tree.ends("collected", code: 3, stdout: "0 3 |out|err| ")
+end 'a child that writes to its output and error is collected with its code and what it wrote'
+
+test 'a child that inherits its streams writes to the program s own where the program is in its own writes'
+	var how = Spawning.collecting()
+	how.outputKind = outputInheritWord
+	how.errorKind = outputInheritWord
+	var tree = Tree.begin(ir.irProject())
+	tree.says("<")
+	tree.collects(how, ms: 0)
+	tree.child()
+	tree.says("x")
+	tree.complains("e")
+	expectTree("inherited", out: tree.outcome(0, stdin: ""), stdout: "<x0 0 ||| ", stderr: "e")
+end 'a child that inherits its streams writes to the program s own where the program is in its own writes'
+
+test 'a child whose error is onto its output keeps both in the order it wrote them'
+	var how = Spawning.collecting()
+	how.errorKind = outputOntoWord
+	var tree = Tree.collecting(how, ms: 0)
+	tree.says("a")
+	tree.complains("b")
+	tree.says("c")
+	tree.complains("d")
+	tree.ends("onto", code: 0, stdout: "0 0 |abcd|| ")
+end 'a child whose error is onto its output keeps both in the order it wrote them'
+
+test 'a child that discards its streams has none to give and a limit keeps the first bytes'
+	var discarding = Spawning.collecting()
+	discarding.outputKind = outputDiscardWord
+	discarding.errorKind = outputDiscardWord
+	var limited = Spawning.collecting()
+	limited.outputLimit = 3
+	limited.errorLimit = 1
+	var tree = Tree.begin(ir.irProject())
+	tree.collects(discarding, ms: 0)
+	tree.collects(limited, ms: 0)
+	tree.child()
+	tree.says("abcdef")
+	tree.complains("xyz")
+	tree.ends("limits", code: 0, stdout: "0 0 ||| 0 0 |abc|x| ")
+end 'a child that discards its streams has none to give and a limit keeps the first bytes'
+
+test 'a child s exit code is its main s, and a panic is code 2 with its message on its error'
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
+	let message = tree.parts.net.b.text("boom")
+	_ = tree.parts.net.b.runtime(ir.Rt.rtPanic, kind: ir.IrKind.kindScalar, args: ir.regs1(message))
+	let out = tree.outcome(0, stdin: "")
+	expectBegins("panic", out: out, text: "0 2 ||")
+	if not out.stdout.contains("boom") then panic("the child's message is not in {out.stdout}")
+end 'a child s exit code is its main s, and a panic is code 2 with its message on its error'
+
+test 'a child that faults ends as the native fault handler ends it, with its report on its error'
+	for target in heldTargets() 'targets'
+		var tree = Tree.collecting(Spawning.collecting(), ms: 0, target: target.clone())
+		_ = tree.parts.net.b.runtime(ir.Rt.rtForceSegfault, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+		let out = tree.outcome(0, stdin: "")
+		expectBegins("fault on {ast.systemName(target.system)}", out: out, text: "0 2 ||")
+		if not out.stdout.contains("nil pointer") then panic("the fault's report is not in {out.stdout}")
+	end 'targets'
+end 'a child that faults ends as the native fault handler ends it, with its report on its error'
+
+test 'a child that a signal ends is signalled on POSIX and has the signal s number as its code'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0, target: ast.Target.linuxX64())
+	let own = ownProcessId(tree.parts.net.b)
+	let none = tree.parts.net.b.konst(0)
+	let opened = tree.parts.net.b.runtime(ir.Rt.rtOsProcessOpen, kind: ir.IrKind.kindScalar, args: regs3(own, b: none, c: none))
+	callWithWord(tree.parts.net.b, entry: ir.Rt.rtOsProcessSignalOpen, handle: opened, word: signalTerminate)
+	tree.ends("signalled", code: 0, stdout: "1 15 ||| ")
+end 'a child that a signal ends is signalled on POSIX and has the signal s number as its code'
+
+test 'an exit code is a byte on POSIX and the whole code on Windows'
+	for target in heldTargets() 'targets'
+		var tree = Tree.collecting(Spawning.collecting(), ms: 0, target: target.clone())
+		let wanted = "0 44 ||| " if target.system != ast.TargetSystem.windows else "0 300 ||| "
+		tree.ends("exit on {ast.systemName(target.system)}", code: 300, stdout: wanted)
+	end 'targets'
+end 'an exit code is a byte on POSIX and the whole code on Windows'
+
+test 'a child that outlives its collect s deadline is cut, timedOut with the kill s code and the output it wrote by then'
+	for target in heldTargets() 'targets'
+		var tree = Tree.collecting(Spawning.collecting(), ms: 10, target: target.clone())
+		tree.says("x")
+		tree.sleeps(100)
+		tree.says("y")
+		tree.ends("cut on {ast.systemName(target.system)}", code: 0, stdout: "2 1 |x|| ")
+	end 'targets'
+end 'a child that outlives its collect s deadline is cut, timedOut with the kill s code and the output it wrote by then'
+
+test 'a child that ends before its collect s deadline has its own status'
+	var tree = Tree.collecting(Spawning.collecting(), ms: 100)
+	tree.sleeps(10)
+	tree.says("x")
+	tree.ends("early", code: 4, stdout: "0 4 |x|| ")
+end 'a child that ends before its collect s deadline has its own status'
+
+let signalTerminate = 15 as ir.Word
+
+// callWithWord calls an entry of two words, a handle and a constant.
+function callWithWord(mutates b Fn, entry ir.Rt, handle ir.Reg, word ir.Word)
+	let second = b.konst(word)
+	_ = b.runtime(entry, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: second))
+end 'callWithWord'
+
+// readsStdin writes up to most bytes of standard input and a bar.
+function readsStdin(mutates b Fn, most ir.Word)
+	let wanted = b.konst(most)
+	let bytes = b.runtime(ir.Rt.rtOsReadStdin, kind: ir.IrKind.kindManaged, args: ir.regs1(wanted))
+	writeByteText(b, bytes: bytes)
+	b.drop(bytes)
+	b.write("|")
+end 'readsStdin'
+
+// makesDirectory makes the directory the path names.
+function makesDirectory(mutates b Fn, path String)
+	let at = b.text(path)
+	_ = b.runtime(ir.Rt.rtOsCreateDirectory, kind: ir.IrKind.kindScalar, args: ir.regs1(at))
+	b.drop(at)
+end 'makesDirectory'
+
+test 'a child that is given no input reads none, and one given bytes, a file or the program s own reads them'
+	var tree = Tree.begin(ir.irProject())
+	var none = Spawning.collecting()
+	none.inputKind = stdinNoneWord
+	var bytes = Spawning.collecting()
+	bytes.inputKind = stdinBytesWord
+	bytes.inputData = "hello"
+	var filed = Spawning.collecting()
+	filed.inputKind = stdinFileWord
+	filed.inputData = "in.txt"
+	var inherited = Spawning.collecting()
+	inherited.inputKind = stdinInheritWord
+	tree.collects(none, ms: 0)
+	tree.collects(bytes, ms: 0)
+	writeText(tree.parts.net, path: "in.txt", content: "filed")
+	tree.collects(filed, ms: 0)
+	tree.collects(inherited, ms: 0)
+	tree.child()
+	readsStdin(tree.parts.net.b, most: 64)
+	expectTree("input", out: tree.outcome(0, stdin: "program"), stdout: "0 0 |||| 0 0 |hello||| 0 0 0 |filed||| 0 0 |program||| ", stderr: "")
+end 'a child that is given no input reads none, and one given bytes, a file or the program s own reads them'
+
+test 'a child that holds its input waits for a stop that its collect gives, and with none the run halts'
+	var held = Spawning.collecting()
+	held.inputKind = stdinHoldWord
+	var stopped = Tree.collecting(held.clone(), ms: 50)
+	readsStdin(stopped.parts.net.b, most: 64)
+	stopped.says("late")
+	stopped.ends("held", code: 0, stdout: "2 1 ||| ")
+	var unbounded = Tree.collecting(held.clone(), ms: 0)
+	readsStdin(unbounded.parts.net.b, most: 64)
+	expectUnmodelled(unbounded.outcome(0, stdin: ""), fragment: "waits on another process of the machine")
+end 'a child that holds its input waits for a stop that its collect gives, and with none the run halts'
+
+test 'a child has the environment of its parent, or the block it was given and no more'
+	var given = Spawning.collecting()
+	given.environmentSource = environmentBlockWord
+	given.block = "{probeName}=block\0"
+	var tree = Tree.settingProbe()
+	tree.collects(Spawning.collecting(), ms: 0)
+	tree.collects(given, ms: 0)
+	tree.readsProbe(true)
+	tree.ends("environment", code: 0, stdout: "0 0 |0 {probeValue} || 0 0 |0 block || ")
+end 'a child has the environment of its parent, or the block it was given and no more'
+
+test 'a child given an empty block has no variable of its parent s'
+	var empty = Spawning.collecting()
+	empty.environmentSource = environmentBlockWord
+	var tree = Tree.settingProbe()
+	tree.collects(empty, ms: 0)
+	tree.readsProbe(false)
+	let out = tree.outcome(0, stdin: "")
+	expectBegins("empty block", out: out, text: "0 0 |")
+	if out.stdout.contains(probeValue) or out.stdout.startsWith("0 0 |0 ") then panic("the child saw the parent's variable: {out.stdout}")
+end 'a child given an empty block has no variable of its parent s'
+
+test 'a child starts in the directory it was given and a file it writes is the program s to read'
+	var inside = Spawning.collecting()
+	inside.directory = "work"
+	var tree = Tree.begin(ir.irProject())
+	makesDirectory(tree.parts.net.b, path: "work")
+	tree.collects(inside, ms: 0)
+	tree.readsFile("work{FilePath.separator()}made.txt")
+	writeBareText(tree.parts.net.b, symbol: ir.Rt.rtOsCurrentPath)
+	writeText(tree.parts.net, path: "made.txt", content: "by the child")
+	let out = tree.outcome(0, stdin: "")
+	expectEnded("directory", out: out)
+	if not out.stdout.contains("work") or not out.stdout.endsWith("0 by the child ") then panic("directory: stdout {out.stdout}")
+end 'a child starts in the directory it was given and a file it writes is the program s to read'
+
+test 'the processes of a tree have the ids 1001 on in the order they were started, across the levels'
+	var tree = Tree.begin(ir.irProject())
+	writesProcessId(tree.parts.net.b)
+	tree.collectsPlain(2)
+	tree.child()
+	writesProcessId(tree.parts.net.b)
+	let others = tree.parts.splitChild(firstChildProcessId as ir.Word)
+	tree.collects(Spawning.collecting(), ms: 0)
+	tree.parts.endPart(others)
+	writesProcessId(tree.parts.net.b)
+	tree.ends("pids", code: 0, stdout: "1000 0 0 |1001 0 0 |1002 1002 || || 0 0 |1003 1003 || ")
+end 'the processes of a tree have the ids 1001 on in the order they were started, across the levels'
+
+test 'a program path of the host and a command line through the host s shell end the run, naming the row'
+	for target in heldTargets() 'targets'
+		var tree = Tree.begin(ir.irProject(target: target.clone()))
+		let handle = startOf(tree.parts.net.b, program: hostProgram(target.system), how: Spawning.collecting())
+		releaseChild(tree.parts.net.b, handle: handle)
+		tree.child()
+		expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.subprocess.spawn reaches {hostProgram(target.system)}, outside the machine")
+	end 'targets'
+	if hostHoldsPathRules(ast.TargetSystem.linux) 'line'
+		var p = ir.irProject(target: ast.Target.linuxX64())
+		var net = Net.over(Fn.main(p))
+		let line = net.b.text("echo hello")
+		let code = net.entry(ir.Rt.rtOsRunCommandLine, args: ir.regs1(line), kind: ir.IrKind.kindScalar)
+		expectUnmodelled(runMain(p, main: net.b.ret(code)), fragment: "rt.os.runCommandLine starts or looks for a program that the machine does not hold")
+	end 'line'
+end 'a program path of the host and a command line through the host s shell end the run, naming the row'
+
+// resolved is a run of a program that resolves the name over PATH, which holds the machine's program directory.
+function resolved(target ast.Target, name String) returns Outcome
+	var p = ir.irProject(target: target.clone())
+	var b = Fn.main(p)
+	setVariable(b, name: "PATH", value: programDirectory(target.system))
+	let asked = b.text(name)
+	let found = b.runtime(ir.Rt.rtSubprocessResolveOnPath, kind: ir.IrKind.kindManaged, args: ir.regs1(asked))
+	b.drop(asked)
+	writeByteText(b, bytes: found)
+	b.drop(found)
+	return runMain(p, main: b.idle())
+end 'resolved'
+
+test 'resolveOnPath answers the machine s program for its name, and a name that nothing holds ends the run'
+	for target in heldTargets() 'targets'
+		let found = resolved(target.clone(), name: "program")
+		expectEnded("resolve on {ast.systemName(target.system)}", out: found)
+		if found.stdout != programOf(target.system) then panic("resolve on {ast.systemName(target.system)}: {found.stdout}")
+		expectUnmodelled(resolved(target.clone(), name: "nothing-of-this-name"), fragment: "rt.subprocess.resolveOnPath reaches {programDirectory(target.system)}")
+	end 'targets'
+end 'resolveOnPath answers the machine s program for its name, and a name that nothing holds ends the run'
+
+test 'a child that ends the run as unmodelled ends the root s, naming the child s process'
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
+	let array = tree.parts.net.b.newArray()
+	_ = tree.parts.net.b.runtime(ir.Rt.rtArrayCapacity, kind: ir.IrKind.kindScalar, args: ir.regs1(array))
+	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "in process 1001")
+end 'a child that ends the run as unmodelled ends the root s, naming the child s process'
+
+test 'a rule that a child breaks is the run s violation, named with the child s process'
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
+	_ = tree.parts.net.b.alloc(2)
+	let out = tree.outcome(0, stdin: "")
+	if out.violations.count() != 1 or not out.violations.get(0).startsWith("process 1001: ") then panic("violation: {out.violations.count()} violations {out.stdout} {out.stderr}")
+end 'a rule that a child breaks is the run s violation, named with the child s process'
+
+test 'a child spends the steps its parent has left, and the tree is cut where they end'
+	let instructions = 1000 as Count
+	let limit = 500 as Count
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
+	for i in 0 upto instructions 'instructions'
+		_ = tree.parts.net.b.konst(i as ir.Word)
+	end 'instructions'
+	let main = tree.parts.endChild(0)
+	let late = run(tree.project, modules: modulesOf(main, others: ir.IrFunctionList.create(0)), entry: main.decl, stepLimit: limit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn)
+	if not late.timedOut or late.steps != limit + 1 then panic("a tree past its step limit of {limit} ended after {late.steps} steps, timed out {late.timedOut}")
+	let free = runTree(tree.project, main: main, stdin: "")
+	if free.timedOut or free.violations.count() != 0 then panic("a tree under the default step limit did not end clean")
+end 'a child spends the steps its parent has left, and the tree is cut where they end'
+
+test 'a tree of processes deeper than the limit ends the run'
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
+	tree.collects(Spawning.collecting(), ms: 0)
+	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "starts a child deeper in a tree of processes")
+end 'a tree of processes deeper than the limit ends the run'
+
+test 'the wait for a child is not a deadlock while another thread of the program runs'
+	var p = ir.irProject()
+	let body = writer(p, name: "body", word: "m")
+	var tree = Tree.begin(p)
+	let c = tree.serviceOf(body)
+	tree.collects(Spawning.collecting(), ms: 0)
+	waitForEnd(tree.parts.net.b, handle: c)
+	tree.child()
+	tree.sleeps(5)
+	let main = tree.parts.endChild(0)
+	let out = runWith(tree.project, main: main, others: ir.IrFunctionList.create(0), seed: 0, wantFrees: false)
+	expectEnded("wait", out: out)
+	if not out.stdout.contains("m") or not out.stdout.contains("0 0 ||| ") then panic("wait: stdout {out.stdout}")
+end 'the wait for a child is not a deadlock while another thread of the program runs'
+
+// serverPort is the port of the listener that a tree's root holds and its child connects to.
+let serverPort = 6100 as ir.Word
+
+// collector is a message that starts the machine's program and reports how it ended, which a thread other than main's collects.
+function collector(mutates p ast.Project) returns ir.IrFunction
+	var body = message(p, name: "collector", convs: convs1(ast.Convention.convMutates))
+	let handle = startOf(body, program: programOf(targetSystem(p)), how: Spawning.collecting())
+	let result = collected(body, handle: handle, ms: 0)
+	reportResult(body, result: result)
+	releaseChild(body, handle: handle)
+	return body.idle()
+end 'collector'
+
+// serving is a tree whose root waits at an accept of a listener while a service collects a child that connects to the listener in
+// its part, which ends as the closing says: with a close of its connection, or with none, which its end makes. The root reports
+// the accept and then what it reads of the connection it took.
+function serving(closing bool) returns Tree
+	var p = ir.irProject()
+	let body = collector(p)
+	var tree = Tree.begin(p)
+	let site = tree.parts.net.listening(port: serverPort)
+	let c = tree.serviceOf(body)
+	let accepted = tree.parts.net.accept(site.listener)
+	let acceptError = tree.parts.net.b.load(tree.parts.net.err)
+	let received = zeroedBytes(tree.parts.net.b, count: 0)
+	let got = tree.parts.net.read(accepted, buffer: received, most: 1)
+	let readError = tree.parts.net.b.load(tree.parts.net.err)
+	tree.parts.net.b.drop(received)
+	tree.parts.net.close(accepted)
+	tree.parts.net.endListening(site)
+	waitForEnd(tree.parts.net.b, handle: c)
+	tree.parts.net.b.write("accepted ")
+	tree.parts.net.b.writeAnswer(acceptError)
+	tree.parts.net.b.writeNumber(got)
+	tree.parts.net.b.write("/")
+	tree.parts.net.b.writeAnswer(readError)
+	let connection = connectsToRoot(tree)
+	if closing then tree.parts.net.close(connection)
+	return tree
+end 'serving'
+
+// connectsToRoot ends the root's part and has the child connect to the listener at serverPort, giving the child's end.
+function connectsToRoot(mutates tree Tree) returns ir.Reg
+	tree.child()
+	let address = byteArrayOf(tree.parts.net.b, bytes: loopbackFour())
+	let port = tree.parts.net.b.konst(serverPort)
+	let connection = tree.parts.net.connect(address, port: port, ms: 0, datagram: false)
+	tree.parts.net.b.drop(address)
+	return connection
+end 'connectsToRoot'
+
+// expectServed runs a tree of serving under the seeds 0 to 5, which order the root's wait and the child's start both ways, and
+// expects each to end as text says.
+function expectServed(mutates tree Tree, label String, text String)
+	let main = tree.parts.endChild(0)
+	for seed in 0 upto 6 'seeds'
+		let out = runWith(tree.project, main: main, others: ir.IrFunctionList.create(0), seed: seed as ir.Word, wantFrees: false)
+		expectTree("{label} {seed}", out: out, stdout: text, stderr: "")
+	end 'seeds'
+end 'expectServed'
+
+test 'a child that connects to the listener its parent waits at readies the parent s accept'
+	var tree = serving(true)
+	expectServed(tree, label: "connect", text: "0 0 ||| accepted 0 0/0 ")
+end 'a child that connects to the listener its parent waits at readies the parent s accept'
+
+test 'a child that ends with its connection open ends it for the parent, which reads the end of what came'
+	var tree = serving(false)
+	expectServed(tree, label: "exit", text: "0 0 ||| accepted 0 0/0 ")
+end 'a child that ends with its connection open ends it for the parent, which reads the end of what came'
+
+// expectChildDeadlock fails unless a run ended clean with the child's end in the runtime's deadlock, which its parent's report of the
+// child carries on the child's error.
+function expectChildDeadlock(label String, out Outcome)
+	expectEnded(label, out: out)
+	let chain = "main waits for a socket to be ready or a lock of a file that another handle holds"
+	if not out.stdout.contains(deadlockFatalLine) or not out.stdout.contains(chain) then panic("{label}: stdout {out.stdout}")
+end 'expectChildDeadlock'
+
+test 'a child that waits at an accept that only another process answers halts the run, naming the row'
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
+	let site = tree.parts.net.listening()
+	_ = tree.parts.net.accept(site.listener)
+	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.socket.accept waits on another process of the machine")
+end 'a child that waits at an accept that only another process answers halts the run, naming the row'
+
+test 'a child that reads a connection whose other end is its parent s halts the run, naming the row'
+	var tree = Tree.begin(ir.irProject())
+	let site = tree.parts.net.listening(port: serverPort)
+	tree.collects(Spawning.collecting(), ms: 0)
+	tree.parts.net.endListening(site)
+	let connection = connectsToRoot(tree)
+	let received = zeroedBytes(tree.parts.net.b, count: 0)
+	_ = tree.parts.net.read(connection, buffer: received, most: 1)
+	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.socket.readAppending waits on another process of the machine")
+end 'a child that reads a connection whose other end is its parent s halts the run, naming the row'
+
+test 'a child that reads a connection whose other end its own threads hold, and nothing writes, is a deadlock'
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
+	let site = tree.parts.net.listening()
+	let (client, server) = tree.parts.net.pair(site)
+	let received = zeroedBytes(tree.parts.net.b, count: 0)
+	_ = tree.parts.net.read(server, buffer: received, most: 1)
+	tree.parts.net.close(client)
+	expectChildDeadlock("socket", out: tree.outcome(0, stdin: ""))
+end 'a child that reads a connection whose other end its own threads hold, and nothing writes, is a deadlock'
+
+// lockedByRoot is a tree whose root holds the exclusive lock of a file while it collects a child, which is next.
+function lockedByRoot() returns Tree
+	var tree = Tree.begin(ir.irProject())
+	_ = lockedOpen(tree.parts.net, exclusive: true, wait: false)
+	tree.collects(Spawning.collecting(), ms: 0)
+	tree.child()
+	return tree
+end 'lockedByRoot'
+
+test 'a child that waits for a lock that only a handle of another process holds halts the run, naming the row'
+	var tree = lockedByRoot()
+	_ = lockedOpen(tree.parts.net, exclusive: false, wait: true)
+	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.file.lock waits on another process of the machine")
+end 'a child that waits for a lock that only a handle of another process holds halts the run, naming the row'
+
+test 'a child that waits for a lock that a handle of its own holds is a deadlock'
+	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
+	_ = lockedOpen(tree.parts.net, exclusive: true, wait: false)
+	_ = lockedOpen(tree.parts.net, exclusive: false, wait: true)
+	expectChildDeadlock("lock", out: tree.outcome(0, stdin: ""))
+end 'a child that waits for a lock that a handle of its own holds is a deadlock'
+
+test 'a lock of the program keeps out the lock of its child, which gets 0 where it does not wait'
+	var tree = lockedByRoot()
+	_ = lockedOpen(tree.parts.net, exclusive: false, wait: false)
+	expectTree("kept out", out: tree.outcome(0, stdin: ""), stdout: "0 1/0 0 0 |0 0/0 || ", stderr: "")
+end 'a lock of the program keeps out the lock of its child, which gets 0 where it does not wait'
+
+test 'the end of a child gives up the locks of its handles'
+	var tree = Tree.begin(ir.irProject())
+	tree.collects(Spawning.collecting(), ms: 0)
+	_ = lockedOpen(tree.parts.net, exclusive: true, wait: false)
+	tree.child()
+	_ = lockedOpen(tree.parts.net, exclusive: true, wait: false)
+	expectTree("released", out: tree.outcome(0, stdin: ""), stdout: "0 0 |0 1/0 || 0 1/0 ", stderr: "")
+end 'the end of a child gives up the locks of its handles'
+
+let drawnBytes = 8 as Count
+
+// drawsBytes fills a new byte array with the process's entropy and writes each of its bytes and a space.
+function drawsBytes(mutates b Fn)
+	let bytes = textBytes(b, text: "12345678")
+	_ = b.runtime(ir.Rt.rtRandomFill, kind: ir.IrKind.kindScalar, args: ir.regs1(bytes))
+	b.writeBytes(bytes, count: drawnBytes as ir.Word, separator: " ")
+	b.drop(bytes)
+end 'drawsBytes'
+
+// drawsDiffer is whether the draws that begin at two places of the numbers are not the same bytes.
+function drawsDiffer(numbers project.CountList, first Count, second Count) returns bool
+	for at in 0 upto drawnBytes 'bytes'
+		let one = try numbers.get(try first + at otherwise panic("test: a draw past a word")) otherwise panic("test: a draw that the tree did not write")
+		let other = try numbers.get(try second + at otherwise panic("test: a draw past a word")) otherwise panic("test: a draw that the tree did not write")
+		if one != other then return true
+	end 'bytes'
+	return false
+end 'drawsDiffer'
+
+test 'a tree is the same under the same seed, and the processes of it draw from seeds of their own'
+	var tree = Tree.begin(ir.irProject())
+	drawsBytes(tree.parts.net.b)
+	tree.collectsPlain(2)
+	tree.child()
+	drawsBytes(tree.parts.net.b)
+	let main = tree.parts.endChild(0)
+	let first = runTree(tree.project, main: main, stdin: "")
+	let again = runTree(tree.project, main: main, stdin: "")
+	if first.violations.count() != 0 or first.stdout != again.stdout then panic("one seed gave two trees: {first.stdout} and {again.stdout}")
+	let numbers = numbersOf(first.stdout)
+	let status = 2 as Count
+	let firstChild = drawnBytes + status
+	let secondChild = firstChild + drawnBytes + status
+	if numbers.count() != secondChild + drawnBytes then panic("the tree wrote {first.stdout}")
+	if not drawsDiffer(numbers, first: 0, second: firstChild) or not drawsDiffer(numbers, first: firstChild, second: secondChild) then panic("two processes drew the same bytes: {first.stdout}")
+end 'a tree is the same under the same seed, and the processes of it draw from seeds of their own'
+
+// hostProgram is a program of a host of the system that the machine does not hold.
+function hostProgram(system ast.TargetSystem) returns String
+	return "C:\\Windows\\System32\\whoami.exe" if system == ast.TargetSystem.windows else "/usr/bin/whoami"
+end 'hostProgram'
+
+// programDirectory is the directory of the machine's program.
+function programDirectory(system ast.TargetSystem) returns String
+	return "C:\\bin" if system == ast.TargetSystem.windows else "/bin"
+end 'programDirectory'
+
+// runs is a call of rt.os.run of the machine's program with no argument, under ms milliseconds (0 for none), which writes the code
+// it answers and the error word, and where stores says the run ends, the output and the error it stored.
+function runsProgram(mutates tree Tree, ms ir.Word, stores bool)
+	let executable = tree.parts.net.b.text(programOf(targetSystem(tree.project)))
+	let arguments = tree.parts.net.b.newArray()
+	let deadline = tree.parts.net.b.konst(ms)
+	let output = tree.parts.net.b.slot(ir.IrKind.kindManaged)
+	let errors = tree.parts.net.b.slot(ir.IrKind.kindManaged)
+	let outputAddress = tree.parts.net.b.addr(output)
+	let errorsAddress = tree.parts.net.b.addr(errors)
+	var args = ir.regs2(executable, b: arguments)
+	args.push(deadline)
+	args.push(outputAddress)
+	args.push(errorsAddress)
+	let code = tree.parts.net.entry(ir.Rt.rtOsRun, args: args, kind: ir.IrKind.kindScalar)
+	tree.parts.net.b.writeAnswer(code)
+	tree.parts.net.reportError()
+	if stores 'stored'
+		let produced = tree.parts.net.b.load(output)
+		tree.parts.net.b.writeTo(ir.standardOutputStream as ir.Word, text: produced)
+		tree.parts.net.b.write("|")
+		let failures = tree.parts.net.b.load(errors)
+		tree.parts.net.b.writeTo(ir.standardOutputStream as ir.Word, text: failures)
+		tree.parts.net.b.write("| ")
+	end 'stored'
+	tree.parts.net.b.drop(arguments)
+	if stores then tree.parts.net.b.dropSlot(output)
+	if stores then tree.parts.net.b.dropSlot(errors)
+end 'runsProgram'
+
+test 'rt.os.run runs the machine s program to its end and answers its code and what it wrote'
+	var tree = Tree.begin(ir.irProject())
+	runsProgram(tree, ms: 0, stores: true)
+	tree.child()
+	tree.says("out")
+	tree.complains("err")
+	tree.ends("run", code: 5, stdout: "5 0 out|err| ")
+end 'rt.os.run runs the machine s program to its end and answers its code and what it wrote'
+
+test 'rt.os.run cuts a child at its deadline and fails with the timeout case'
+	var tree = Tree.begin(ir.irProject())
+	runsProgram(tree, ms: 10, stores: false)
+	tree.child()
+	tree.says("x")
+	tree.sleeps(100)
+	tree.says("y")
+	let out = tree.outcome(0, stdin: "")
+	expectEnded("run cut", out: out)
+	if not out.stdout.contains("0 ") or out.stdout.contains("x") or out.stdout.contains("y") then panic("run cut: stdout {out.stdout}")
+end 'rt.os.run cuts a child at its deadline and fails with the timeout case'
+
+test 'a child with a dump grace that is cut ends the run, naming the collect'
+	var tree = Tree.begin(ir.irProject())
+	let handle = startOf(tree.parts.net.b, program: programOf(targetSystem(tree.project)), how: Spawning.collecting())
+	callWithWord(tree.parts.net.b, entry: ir.Rt.rtSubprocessDumpGrace, handle: handle, word: 100)
+	let result = collected(tree.parts.net.b, handle: handle, ms: 10)
+	reportResult(tree.parts.net.b, result: result)
+	releaseChild(tree.parts.net.b, handle: handle)
+	tree.child()
+	tree.sleeps(100)
+	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.subprocess.waitCollect manages a process")
+end 'a child with a dump grace that is cut ends the run, naming the collect'
+
+test 'a command line of the machine s program runs it with the program s own streams on Windows'
+	if not hostHoldsPathRules(ast.TargetSystem.windows) then return
+	var tree = Tree.begin(ir.irProject(target: windowsMachine()))
+	let line = tree.parts.net.b.text(programOf(ast.TargetSystem.windows))
+	let code = tree.parts.net.entry(ir.Rt.rtOsRunCommandLine, args: ir.regs1(line), kind: ir.IrKind.kindScalar)
+	tree.parts.net.b.writeAnswer(code)
+	tree.parts.net.reportError()
+	tree.child()
+	tree.says("hello")
+	tree.complains("oops")
+	expectTree("line", out: tree.outcome(3, stdin: ""), stdout: "hello3 0 ", stderr: "oops")
+end 'a command line of the machine s program runs it with the program s own streams on Windows'
+
+test 'a child whose output is a file leaves what it wrote in the file for the program to read'
+	var filed = Spawning.collecting()
+	filed.outputKind = outputFileWord
+	filed.outputData = "out.log"
+	var tree = Tree.begin(ir.irProject())
+	tree.collects(filed, ms: 0)
+	tree.readsFile("out.log")
+	tree.says("x")
+	tree.ends("file", code: 0, stdout: "0 0 ||| 0 x ")
+end 'a child whose output is a file leaves what it wrote in the file for the program to read'
+
+test 'a spawn with a flag that no system serves, and a collect of a word that names no child, answer no handle'
+	var unknown = Spawning.collecting()
+	unknown.flags = flagUnknownWord
+	var tree = Tree.begin(ir.irProject())
+	let refused = startOf(tree.parts.net.b, program: programOf(targetSystem(tree.project)), how: unknown)
+	tree.parts.net.b.writeAnswer(refused)
+	let none = tree.parts.net.b.konst(invalidWord)
+	let result = collected(tree.parts.net.b, handle: none, ms: 0)
+	tree.parts.net.b.writeAnswer(result)
+	tree.child()
+	tree.ends("invalid", code: 0, stdout: "{noHandleText} {noHandleText} ")
+end 'a spawn with a flag that no system serves, and a collect of a word that names no child, answer no handle'
+
+// noHandleText is how a word of -1 is written.
+let noHandleText = "18446744073709551615"

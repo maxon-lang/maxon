@@ -277,7 +277,9 @@ function violationText(p ast.Project, modules backend.FunctionLists, paths Count
 		let taken = codeAt(p, modules: modules, paths: paths, fi: siteFn(v.takenAt), block: siteBlock(v.takenAt), pc: sitePc(v.takenAt))
 		message = "{v.message}{taken}{v.tail}"
 	end 'taken'
-	return "memory-model violation: {ir.violationName(v.kind)} in {place}{code}: {message}"
+	var origin = ""
+	if v.process != 0 then origin = "process {v.process}: "
+	return "{origin}memory-model violation: {ir.violationName(v.kind)} in {place}{code}: {message}"
 end 'violationText'
 
 // targetSystem is the system of the project's target, whose machine the run models.
@@ -327,14 +329,13 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	var prog = Program.new()
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
-	var vm = Vm.new(prog, limit: stepLimit, argv: programArgv(p), seed: seed, stdin: stdin.toByteArray(), system: targetSystem(p))
+	var vm = Vm.new(prog, limit: stepLimit, argv: programArgv(p), seed: seed, stdin: stdin.toByteArray(), machine: Machine.starting(targetSystem(p), rootSeed: seed))
 	vm.race.enabled = races
 	vm.hash.pinning = hash.clone()
-	// A pinned run makes the hash state before main where the program hashes at all, as a
-	// compiled one does (rt.hashAtStart), so that a bad value ends it before main runs.
-	if hash.honoured() and programHashes(vm.prog, paths: paths, modules: modules) then try makeHash(vm) otherwise ignore
 	var job = Interp.new(vm)
-	if job.m.vm.fatal == fatalNone then runScheduler(job, p: p, modules: modules, paths: paths)
+	executeProcess(job, p: p, modules: modules, paths: paths)
+	finishProcess(job.m.vm)
+	if job.m.vm.halted.isSome() then job.m.vm.writeError("interp: {job.m.vm.halted.clone().unwrap()}\n")
 	var out = Outcome.new()
 	out.stdout = String.from(job.m.vm.stdout)
 	out.stderr = String.from(job.m.vm.stderr)
@@ -349,12 +350,6 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	if job.m.vm.fatal == fatalNone 'finished'
 		out.exitCode = job.m.vm.mainExit
 		if job.m.vm.setExit then out.exitCode = job.m.vm.setExitValue
-		if waitsOn(job.m.vm) 'live'
-			liveAtMainEnd(job.m.vm)
-		end 'live' else 'ended'
-			leaks(job.m.vm)
-			checkEnded(job.m.vm)
-		end 'ended'
 	end 'finished' else if job.m.vm.fatal == fatalExit 'exited'
 		out.exitCode = job.m.vm.exitCode
 	end 'exited' else if job.m.vm.fatal == fatalTimeout 'timedOut'

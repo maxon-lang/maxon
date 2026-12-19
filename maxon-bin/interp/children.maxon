@@ -1,0 +1,578 @@
+// The children a process starts. A child is a nested run of the machine's own program (nested.maxon): the spawn does what the
+// native spawn does before the program runs (resolves the program, checks the directory, makes or empties the streams' files,
+// reads the input's file, gives a process id), and the program runs, whole, at the first row that needs its end: the collect that
+// rt.subprocess.waitCollect is, or an rt.os.run row, which is a spawn and a collect at one instant. A collect parks its thread
+// like any wait on a timer, and the scheduler runs the child before any other thread takes a step, so the same instant sees the
+// child's whole run, and wakes the thread at the instant the child ended or was cut at its stop.
+
+// childDepthLimit is how many processes may be nested in the host's stack: a spawn that would nest deeper ends the run.
+let childDepthLimit = 16 as Count
+
+// The kinds of the spawn contract (runtime/spawn.maxon): what each of a child's three standard streams is.
+enum InputKind
+	none
+	inherit
+	bytes
+	file
+	hold
+
+	static function ofWord(word Count) returns Option with InputKind
+		if word == 0 then return Option.some(InputKind.none)
+		if word == 1 then return Option.some(InputKind.inherit)
+		if word == 2 then return Option.some(InputKind.bytes)
+		if word == 3 then return Option.some(InputKind.file)
+		if word == 4 then return Option.some(InputKind.hold)
+		return Option.none
+	end 'ofWord'
+end 'InputKind'
+
+enum StreamKind
+	discard
+	inherit
+	collect
+	file
+	ontoOutput
+
+	static function ofWord(word Count) returns Option with StreamKind
+		if word == 0 then return Option.some(StreamKind.discard)
+		if word == 1 then return Option.some(StreamKind.inherit)
+		if word == 2 then return Option.some(StreamKind.collect)
+		if word == 3 then return Option.some(StreamKind.file)
+		if word == 4 then return Option.some(StreamKind.ontoOutput)
+		return Option.none
+	end 'ofWord'
+end 'StreamKind'
+
+// A Destination is where one of a child's output streams goes: dropped, to the standard stream of the process that started the
+// child, kept up to a limit, written into a file of the machine from its own offset, or (the error stream's alone) onto the
+// output's destination. stream is the standard stream it stands for.
+type Destination
+	var kind as StreamKind
+	var stream as Count
+	var limit as Count
+	var node as Count
+	var at as Count
+	var kept as ByteArray
+
+	static function make(kind StreamKind, stream Count, limit Count, node Count) returns Destination
+		return Destination{kind: kind, stream: stream, limit: limit, node: node, at: 0, kept: ByteArray.create(0)}
+	end 'make'
+
+	// take accepts the bytes the child wrote to the stream: a collected stream keeps them up to its limit where it has one, a
+	// file's offset moves past them, and where they go beyond the destination the answer says where.
+	function take(mutates self, consumes bytes ByteArray) returns Taken
+		return match kind 'kind'
+			discard gives Taken.dropped
+			inherit gives Taken.toStream(stream, bytes: bytes)
+			collect gives self.keptWithin(bytes)
+			file gives self.writtenAt(bytes)
+			ontoOutput gives panic("interp: the error stream's own destination is the output's")
+		end 'kind'
+	end 'take'
+
+	function keptWithin(mutates self, consumes bytes ByteArray) returns Taken
+		var held = bytes
+		if limit != 0 'limited'
+			let room = try limit - kept.count() otherwise 0
+			if held.count() > room then held = copiedBytes(held, start: 0, stop: room)
+		end 'limited'
+		kept.append(held)
+		return Taken.dropped
+	end 'keptWithin'
+
+	function writtenAt(mutates self, consumes bytes ByteArray) returns Taken
+		let position = at
+		at = try at + bytes.count() otherwise panic("interp: a file past memory")
+		return Taken.toFile(node, position: position, bytes: bytes)
+	end 'writtenAt'
+end 'Destination'
+
+// Taken is what a destination did with the bytes of a write: all of it, or the place the bytes go to.
+union Taken
+	dropped
+	toStream(stream Count, bytes ByteArray)
+	toFile(node Count, position Count, bytes ByteArray)
+end 'Taken'
+
+enum ChildPhase
+	spawned
+	collecting
+	ended
+	collected
+end 'ChildPhase'
+
+// How a child ended, as a result says (runtime/subprocess.maxon): the kind and the code.
+let resultExited = 0 as Count
+
+let resultSignalled = 1 as Count
+
+let resultTimedOut = 2 as Count
+
+// killedExitCode is the code of a child that its collector's deadline ended, on every system.
+let killedExitCode = 1 as ir.Word
+
+// A Child is a process that another started: what it was started with, and once it has run, what became of it.
+type Child
+	var pid as ir.Word
+	var phase as ChildPhase
+	// row is the name of the row that started it, which a halt of its own names.
+	var row as String
+	var argv as ast.StringList
+	var working as Count
+	var workingText as String
+	var environment as MachineEnvironment
+	var input as InputKind
+	var inputBytes as ByteArray
+	var output as Destination
+	var errors as Destination
+	var endsTree as bool
+	var dumpGrace as Count
+	// spawnedAt is the instant on the machine's clock that the child was started at, which its own clock starts at.
+	var spawnedAt as ir.Word
+	var collector as Count
+	var stopAt as ir.Word
+	var statusKind as Count
+	var statusCode as ir.Word
+	var endedAt as ir.Word
+	// collectedAt is the instant on the machine's clock that the wait for the child ended at.
+	var collectedAt as ir.Word
+	var userNanos as ir.Word
+
+	// vacant is the child of row 0, which no word names.
+	static function vacant(windows bool) returns Child
+		return Child{pid: 0, phase: ChildPhase.collected, row: "", argv: ast.StringList.create(0), working: 0, workingText: "", environment: MachineEnvironment.empty(windows), input: InputKind.none, inputBytes: ByteArray.create(0), output: Destination.make(StreamKind.discard, stream: ir.standardOutputStream, limit: 0, node: 0), errors: Destination.make(StreamKind.discard, stream: ir.standardErrorStream, limit: 0, node: 0), endsTree: false, dumpGrace: 0, spawnedAt: 0, collector: 0, stopAt: noTimer, statusKind: resultExited, statusCode: 0, endedAt: 0, collectedAt: 0, userNanos: 0}
+	end 'vacant'
+
+	// started is a child that has not run, started at an instant of the machine's clock.
+	static function started(pid ir.Word, consumes row String, consumes argv ast.StringList, working Count, consumes workingText String, consumes environment MachineEnvironment, input InputKind, consumes inputBytes ByteArray, consumes streams Destinations, endsTree bool, spawnedAt ir.Word) returns Child
+		return Child{pid: pid, phase: ChildPhase.spawned, row: row, argv: argv, working: working, workingText: workingText, environment: environment, input: input, inputBytes: inputBytes, output: (try streams.get(0) otherwise panic("interp: a child without an output")).clone(), errors: (try streams.get(1) otherwise panic("interp: a child without an error")).clone(), endsTree: endsTree, dumpGrace: 0, spawnedAt: spawnedAt, collector: 0, stopAt: noTimer, statusKind: resultExited, statusCode: 0, endedAt: 0, collectedAt: 0, userNanos: 0}
+	end 'started'
+end 'Child'
+
+// SlotKind says what a word of the handle table names: a live child, or the result of a collect.
+enum SlotKind
+	child
+	result
+end 'SlotKind'
+
+type HandleSlot
+	var kind as SlotKind
+	var generation as Count
+	var row as Count
+
+	static function make(kind SlotKind, generation Count, row Count) returns HandleSlot
+		return HandleSlot{kind: kind, generation: generation, row: row}
+	end 'make'
+end 'HandleSlot'
+
+typealias ChildList = Array with Child
+
+typealias HandleSlotList = Array with HandleSlot
+
+// slotGeneration is what a word of the table holds above its slot, as the runtime's does (runtime/spawn.maxon): the slot in the
+// low 32 bits and the generation above them, odd while the slot holds a record and even while it is free, so that a word that
+// names nothing live is found out and answered as a failure.
+let slotGenerationUnit = 4294967296 as Count
+
+// noHandle is what a row answers for a word that names no live child.
+let noHandle = -1 as ir.Word
+
+// Children are the processes a process started, by their row from 1, and the table of words that name them and their results.
+type Children
+	var rows as ChildList
+	var slots as HandleSlotList
+
+	static function new(windows bool) returns Children
+		var made = Children{rows: ChildList.create(0), slots: HandleSlotList.create(0)}
+		made.rows.push(Child.vacant(windows))
+		return made
+	end 'new'
+
+	function childAt(row Count) returns borrowed Child
+		return try rows.get(row) otherwise panic("Children.rows: an index past the end")
+	end 'childAt'
+
+	function slotAt(at Count) returns borrowed HandleSlot
+		return try slots.get(at) otherwise panic("Children.slots: an index past the end")
+	end 'slotAt'
+
+	function add(mutates self, consumes child Child) returns Count
+		let row = rows.count()
+		rows.push(child)
+		return row
+	end 'add'
+
+	// open gives the word of a live slot that names a child's row as a child or as the result of its collect.
+	function open(mutates self, kind SlotKind, row Count) returns Count
+		for at in 0 upto slots.count() 'free'
+			if self.slotAt(at).generation mod 2 == 0 'reuse'
+				self.slotAt(at).kind = kind
+				self.slotAt(at).row = row
+				self.slotAt(at).generation = table.successor(self.slotAt(at).generation)
+				return self.wordOf(at)
+			end 'reuse'
+		end 'free'
+		slots.push(HandleSlot.make(kind, generation: 1, row: row))
+		return self.wordOf(table.predecessor(slots.count()))
+	end 'open'
+
+	function wordOf(at Count) returns Count
+		return try self.slotAt(at).generation * slotGenerationUnit + at otherwise panic("interp: a handle word past memory")
+	end 'wordOf'
+
+	// find is the row of the child that a live word of a kind names, or none for any other word.
+	function find(word Count, kind SlotKind) returns Option with Count
+		let at = word mod slotGenerationUnit
+		if at >= slots.count() then return Option.none
+		let slot = self.slotAt(at)
+		if slot.generation != word / slotGenerationUnit or slot.generation mod 2 == 0 or slot.kind != kind then return Option.none
+		return Option.some(slot.row)
+	end 'find'
+
+	// close frees the slot of a live word.
+	function close(mutates self, word Count)
+		let at = word mod slotGenerationUnit
+		self.slotAt(at).generation = table.successor(self.slotAt(at).generation)
+	end 'close'
+
+	// unrun is whether a child that no collect has run is left.
+	function unrun() returns Option with Count
+		for row in 1 upto rows.count() 'rows'
+			if self.childAt(row).phase == ChildPhase.spawned then return Option.some(row)
+		end 'rows'
+		return Option.none
+	end 'unrun'
+end 'Children'
+
+// The step of a spawn that failed, in the numbers the runtime records above the system's code (SpawnPreparation).
+enum SpawnStep
+	program
+	standardStream
+	workingDirectory
+
+	function number() returns Count
+		return match self 'step'
+			program gives 0
+			standardStream gives 1
+			workingDirectory gives 2
+		end 'step'
+	end 'number'
+end 'SpawnStep'
+
+// The codes of Win32's vocabulary that the runtime records, on every system.
+let codeFileNotFound = 2 as Count
+
+let codePathNotFound = 3 as Count
+
+let codeAccessDenied = 5 as Count
+
+let codeInvalidHandle = 6 as Count
+
+let codeGeneralFailure = 31 as Count
+
+let codeSharingViolation = 32 as Count
+
+let codeNotSupported = 50 as Count
+
+let codeInvalidParameter = 87 as Count
+
+let failureStepShift = 4294967296 as Count
+
+// win32CodeOf is the code that the runtime records for a refusal of the machine's files, as win32CodeOf does for the errno that
+// refusal is.
+function win32CodeOf(refusal Refusal) returns Count
+	return match refusal 'refusal'
+		noEntry gives codeFileNotFound
+		notDirectory gives codePathNotFound
+		isDirectory or
+		denied gives codeAccessDenied
+		busy gives codeSharingViolation
+		exists or
+		notEmpty or
+		wrongKind or
+		invalidName gives codeGeneralFailure
+	end 'refusal'
+end 'win32CodeOf'
+
+// A SpawnFailure is the step of a start that a refusal of the machine's files stopped.
+type SpawnFailure
+	var step as SpawnStep
+	var refusal as Refusal
+
+	static function make(step SpawnStep, refusal Refusal) returns SpawnFailure
+		return SpawnFailure{step: step, refusal: refusal}
+	end 'make'
+
+	// word is what rt.subprocess.lastErrorCode answers for it: the step above 32 bits and the code below.
+	function word() returns ir.Word
+		return recordedFailure(step.number(), code: win32CodeOf(refusal))
+	end 'word'
+
+	// runWord is the error word of an rt.os.run row that it fails: a program that is not found or is refused is the case its
+	// refusal is in the runtime's spawnFailures, any other step a failed spawn.
+	function runWord() returns ir.Word
+		if step == SpawnStep.program then return spawnCases().word(Option.some(refusal))
+		return caseWord(ast.errorSpawnFailed)
+	end 'runWord'
+end 'SpawnFailure'
+
+function recordedFailure(step Count, code Count) returns ir.Word
+	return try (step * failureStepShift + code) as ir.Word otherwise panic("interp: a failure past a word")
+end 'recordedFailure'
+
+union Started
+	child(row Count)
+	failed(failure SpawnFailure)
+end 'Started'
+
+// A StreamAsk is what a spawn asks of one of the child's output streams: where it goes, the file that a file destination is
+// made in, and the limit that a collected stream keeps.
+type StreamAsk
+	var kind as StreamKind
+	var data as String
+	var limit as Count
+	var stream as Count
+
+	static function make(kind StreamKind, consumes data String, limit Count, stream Count) returns StreamAsk
+		return StreamAsk{kind: kind, data: data, limit: limit, stream: stream}
+	end 'make'
+end 'StreamAsk'
+
+typealias StreamAsks = Array with StreamAsk
+
+// A Spawn is what a row asks of a start: the words of rt.subprocess.spawn that the start reads, whichever row it is made for.
+type Spawn
+	var row as String
+	var argv as ast.StringList
+	var directory as String
+	var inherits as bool
+	var block as ast.StringList
+	var input as InputKind
+	var inputData as String
+	var inputLength as Count
+	var output as StreamAsk
+	var errors as StreamAsk
+	var flags as Count
+
+	// running is the start of a row that is not a spawn's: the caller's environment, an input and both outputs of one kind.
+	static function running(consumes row String, consumes argv ast.StringList, consumes directory String, input InputKind, consumes inputData String, streams StreamKind) returns Spawn
+		let length = inputData.byteLength()
+		return Spawn{row: row, argv: argv, directory: directory, inherits: true, block: ast.StringList.create(0), input: input, inputData: inputData, inputLength: length, output: StreamAsk.make(streams, data: "", limit: 0, stream: ir.standardOutputStream), errors: StreamAsk.make(streams, data: "", limit: 0, stream: ir.standardErrorStream), flags: 0}
+	end 'running'
+
+	// spawned is the start that the words of an rt.subprocess.spawn call that is not refused make.
+	static function spawned(consumes row String, consumes argv ast.StringList, consumes directory String, inherits bool, consumes block ast.StringList, input InputKind, consumes inputData String, inputLength Count, consumes output StreamAsk, consumes errors StreamAsk, flags Count) returns Spawn
+		return Spawn{row: row, argv: argv, directory: directory, inherits: inherits, block: block, input: input, inputData: inputData, inputLength: inputLength, output: output, errors: errors, flags: flags}
+	end 'spawned'
+
+	// asks are the asks of the output stream and of the error stream, in that order.
+	function asks() returns StreamAsks
+		var made = StreamAsks.create(0)
+		made.push(output.clone())
+		made.push(errors.clone())
+		return made
+	end 'asks'
+end 'Spawn'
+
+// The flags of a spawn that the machine cannot run: a process of a tree of its own, one that is traced, one in a group of its own.
+let spawnFlagNewGroup = 2 as Count
+
+let spawnFlagDetach = 4 as Count
+
+let spawnFlagTraced = 8 as Count
+
+let spawnFlagDetachInTree = 16 as Count
+
+let spawnFlagEndsTreeAtExit = 0x800 as Count
+
+let spawnFlagsKnown = 31 or spawnFlagEndsTreeAtExit
+
+let spawnFlagsManaged = spawnFlagNewGroup or spawnFlagDetach or spawnFlagTraced or spawnFlagDetachInTree
+
+// plainPathOf is the path of a node as a process reads its own working directory: where the system names a handle's file in the
+// extended spelling, without its prefix.
+function plainPathOf(files MachineFiles, n Count) returns String
+	let path = files.physicalPath(n)
+	if not files.windowsMachine() then return path
+	return path.sliceBytes(extendedPrefix.byteLength(), endPos: path.byteLength()).clone()
+end 'plainPathOf'
+
+union Opened
+	destination(destination Destination)
+	refused(refusal Refusal)
+end 'Opened'
+
+// openedDestination is the destination of an output stream of a child: a file is made or emptied where the start makes it, and
+// the refusal of the machine's files is the start's failure.
+function openedDestination(mutates vm Vm, row String, ask StreamAsk) returns Opened throws Halt
+	if ask.kind != StreamKind.file then return Opened.destination(Destination.make(ask.kind, stream: ask.stream, limit: ask.limit, node: 0))
+	match consumes try madeFile(vm, row: row, text: ask.data, existing: ExistingFile.emptied, executable: false) 'file'
+		node(n) then return Opened.destination(Destination.make(ask.kind, stream: ask.stream, limit: ask.limit, node: n))
+		refused(refusal) then return Opened.refused(refusal)
+	end 'file'
+end 'openedDestination'
+
+typealias Destinations = Array with Destination
+
+// openedStreams is the destinations of a child's output and error, or the refusal of the machine's files at the first.
+function openedStreams(mutates vm Vm, row String, spawn Spawn) returns OpenedStreams throws Halt
+	var made = Destinations.create(0)
+	for ask in spawn.asks() 'asks'
+		match try openedDestination(vm, row: row, ask: ask) 'opened'
+			destination(opened) then made.push(opened.clone())
+			refused(refusal) then return OpenedStreams.refused(refusal)
+		end 'opened'
+	end 'asks'
+	return OpenedStreams.opened(made)
+end 'openedStreams'
+
+union OpenedStreams
+	opened(streams Destinations)
+	refused(refusal Refusal)
+end 'OpenedStreams'
+
+union Entered
+	into(node Count)
+	failed(failure SpawnFailure)
+end 'Entered'
+
+// entered is the directory that a child starts in, or the failure of the start that a path which is none, or a directory that
+// the program may not reach, is.
+function entered(mutates vm Vm, row String, text String) returns Entered throws Halt
+	match consumes try reached(vm, row: row, text: text) 'reach'
+		node(n) then return enteredNode(vm.machine.files, n: n)
+		refused(refusal) then return Entered.failed(SpawnFailure.make(SpawnStep.workingDirectory, refusal: refusal))
+	end 'reach'
+end 'entered'
+
+function enteredNode(files MachineFiles, n Count) returns Entered
+	if not files.isDirectory(n) then return Entered.failed(SpawnFailure.make(SpawnStep.workingDirectory, refusal: Refusal.notDirectory))
+	return Entered.into(n)
+end 'enteredNode'
+
+union InputRead
+	content(bytes ByteArray)
+	refused(refusal Refusal)
+end 'InputRead'
+
+// readInput is the bytes of the file that a child's input is, read when the child starts.
+function readInput(mutates vm Vm, row String, text String) returns InputRead throws Halt
+	match consumes try readableFile(vm, row: row, text: text) 'file'
+		node(n) then return InputRead.content(vm.machine.files.nodeAt(n).bytes.clone())
+		refused(refusal) then return InputRead.refused(refusal)
+	end 'file'
+end 'readInput'
+
+// startChild does what a start does before the child's program runs, in the order the ruling names: the program is resolved, the
+// directory checked, the streams' files made or emptied and the input's file read, and the child is given the next process id.
+// What the machine's files refuse is the start's failure, and what the interpreter cannot run ends the run at the row.
+function startChild(mutates vm Vm, spawn Spawn) returns Started throws Halt
+	let row = spawn.row.clone()
+	if vm.depth >= childDepthLimit then throw haltProcessRow(vm, row: row, why: ProcessReason.depth)
+	if (spawn.flags and spawnFlagsManaged) != 0 then throw haltProcessRow(vm, row: row, why: ProcessReason.manages)
+	let program = (try spawn.argv.get(0) otherwise panic("interp: a start without a program")).clone()
+	let resolved = try programNamed(vm, row: row, name: program)
+	match resolved 'program'
+		refused(refusal) then return Started.failed(SpawnFailure.make(SpawnStep.program, refusal: refusal))
+		runs(_) then break
+	end 'program'
+	var working = vm.working
+	var workingText = vm.workingText.clone()
+	if spawn.directory != "" 'chdir'
+		match try entered(vm, row: row, text: spawn.directory) 'directory'
+			into(n) then working = n
+			failed(failure) then return Started.failed(failure.clone())
+		end 'directory'
+		workingText = plainPathOf(vm.machine.files, n: working)
+	end 'chdir'
+	var inputBytes = ByteArray.create(0)
+	if spawn.input == InputKind.file 'file'
+		match try readInput(vm, row: row, text: spawn.inputData) 'input'
+			content(bytes) then inputBytes = bytes.clone()
+			refused(refusal) then return Started.failed(SpawnFailure.make(SpawnStep.standardStream, refusal: refusal))
+		end 'input'
+	end 'file'
+	if spawn.input == InputKind.bytes then inputBytes = copiedBytes(spawn.inputData.toByteArray(), start: 0, stop: spawn.inputLength)
+	var streams = Destinations.create(0)
+	match try openedStreams(vm, row: row, spawn: spawn) 'streams'
+		opened(made) then streams = made.clone()
+		refused(refusal) then return Started.failed(SpawnFailure.make(SpawnStep.standardStream, refusal: refusal))
+	end 'streams'
+	var environment = vm.environment.copied()
+	if not spawn.inherits then environment = environmentOfBlock(spawn.block, windows: vm.machine.files.windowsMachine())
+	let child = Child.started(vm.machine.takePid(), row: row.clone(), argv: spawn.argv.clone(), working: working, workingText: workingText, environment: environment, input: spawn.input, inputBytes: inputBytes, streams: streams, endsTree: (spawn.flags and spawnFlagEndsTreeAtExit) != 0, spawnedAt: vm.clockNanos)
+	return Started.child(vm.children.add(child))
+end 'startChild'
+
+// environmentOfBlock is the table of a child given a block of NAME=VALUE entries and nothing else.
+function environmentOfBlock(entries ast.StringList, windows bool) returns MachineEnvironment
+	var made = MachineEnvironment.empty(windows)
+	for entry in entries 'entries'
+		var split = 1 as Count
+		while split < entry.byteLength() and entry.byteAt(split) != equalsByte 'name'
+			split = table.successor(split)
+		end 'name'
+		if split >= entry.byteLength() then continue 'entries'
+		_ = made.set(entry.sliceBytes(0, endPos: split).clone(), value: entry.sliceBytes(table.successor(split), endPos: entry.byteLength()).clone())
+	end 'entries'
+	return made
+end 'environmentOfBlock'
+
+let equalsByte = 61 as Byte
+
+// textsOfBlock is the texts of a blob of NUL-ended texts, which hold no NUL of their own.
+function textsOfBlock(blob ByteArray) returns ast.StringList
+	var texts = ast.StringList.create(0)
+	var start = 0 as Count
+	for at in 0 upto blob.count() 'bytes'
+		if blob.get(at) != 0 then continue 'bytes'
+		texts.push(String.from(copiedBytes(blob, start: start, stop: at)))
+		start = table.successor(at)
+	end 'bytes'
+	return texts
+end 'textsOfBlock'
+
+// blobHoldsTokens is whether a blob is exactly argc tokens, at least one, each ended by a NUL.
+function blobHoldsTokens(blob ByteArray, argc Count) returns bool
+	if argc == 0 or blob.count() == 0 then return false
+	return textsOfBlock(blob).count() == argc and (try blob.get(table.predecessor(blob.count())) otherwise panic("interp: a byte past a blob")) == 0
+end 'blobHoldsTokens'
+
+// stopOf is the instant a collect's deadline of ms milliseconds, 0 for none, ends the child at, from now.
+function stopOf(vm Vm, ms Count) returns ir.Word
+	if ms == 0 then return noTimer
+	return try vm.clockNanos + sleepNanos(ms) otherwise panic("interp: a deadline past the end of the clock")
+end 'stopOf'
+
+// beginCollect asks for the end of a child and parks the thread that runs until the instant it ends, which the scheduler arms
+// once the child has run (armCollector); the entry runs again then.
+function beginCollect(mutates vm Vm, row Count, ms Count)
+	let stop = stopOf(vm, ms: ms)
+	vm.children.childAt(row).phase = ChildPhase.collecting
+	vm.children.childAt(row).collector = vm.cur
+	vm.children.childAt(row).stopAt = stop
+	vm.threadAt(vm.cur).collecting = row
+	waitCollect(vm, row: row)
+end 'beginCollect'
+
+// waitCollect parks the thread at its entry for the end of the child of a row.
+function waitCollect(mutates vm Vm, row Count)
+	waitHere(vm, reason: ParkKind.processExit, subject: ir.bitsOfWord(vm.children.childAt(row).pid))
+end 'waitCollect'
+
+// endCollect is the thread's entry leaving the wait for the child of a row, which is collected.
+function endCollect(mutates vm Vm, row Count)
+	vm.threadAt(vm.cur).collecting = 0
+	vm.children.childAt(row).collectedAt = vm.clockNanos
+	_ = wakeTaken(vm)
+	vm.children.childAt(row).phase = ChildPhase.collected
+end 'endCollect'
+
+// armCollector sets the timer that wakes the thread waiting for the child of a row at the instant it ended, and at once where
+// that has passed, which the wait did not need to wait for.
+function armCollector(mutates vm Vm, row Count)
+	let thread = vm.children.childAt(row).collector
+	var wake = vm.children.childAt(row).endedAt
+	if wake < vm.clockNanos then wake = vm.clockNanos
+	armTimer(vm, t: thread, wake: wake)
+end 'armCollector'

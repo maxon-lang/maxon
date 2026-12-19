@@ -4,6 +4,233 @@
 // interpTrustCannotAsk is runtime/trust.maxon's trustCannotAsk.
 let interpTrustCannotAsk = 0x8000000000000000 as Count
 
-// The interpreter keeps no roots of the system's: their status is runtime/trust_roots.maxon's rootsNone, a load that found
-// no certificate, which the library refuses the system's trust for with trustStoreUnavailable, and a lookup finds none.
+// The roots of the system on disk are the library's to read (stdlib/net/tls, TlsSystemRoots.maxon) from the machine's files, and a
+// process keeps what the first load gave it, as the runtime keeps its block (runtime/trust_roots.maxon): its status and the
+// certificates that have a subject, each once, in the order they were given, which a lookup answers by the raw subject. The
+// statuses are the runtime's.
+let interpRootsLoaded = 0 as Count
+
+let interpRootsUnloaded = 1 as Count
+
 let interpRootsNone = 2 as Count
+
+// rootsWordBytes is the bytes of the length that comes before each certificate, little-endian, of which the low rootsLengthBytes
+// hold a length that an array of the run can have.
+let rootsWordBytes = 8 as Count
+
+let rootsLengthBytes = 4 as Count
+
+let derSequenceTag = 0x30 as Byte
+
+let derIntegerTag = 0x02 as Byte
+
+let derExplicitVersionTag = 0xA0 as Byte
+
+// derLongForm is the first byte of a length that says how many bytes of length follow, in its low bits.
+let derLongForm = 0x80 as Count
+
+let derLongFormCount = 0x7F as Count
+
+// derMostLengthBytes is the most bytes of a length that a certificate's element has, which is a number of at most 32 bits.
+let derMostLengthBytes = 4 as Count
+
+// derShortHeaderBytes is the tag and the first byte of the length that every element has, and derByteValues the values of a byte,
+// by which a length of more bytes grows.
+let derShortHeaderBytes = 2 as Count
+
+let derByteValues = 256 as Count
+
+// derSequencesToSubject is the elements of a certificate's TBSCertificate that come after its serial number and end with its
+// subject: the signature's algorithm, the issuer, the validity and the subject.
+let derSequencesToSubject = 4 as Count
+
+// KeptRoots is the roots a process has loaded, as its kept block is: unloaded until a load.
+type KeptRoots
+	var status as Count
+	var certificates as ByteArrays
+	var subjects as ByteArrays
+
+	static function unloaded() returns KeptRoots
+		return KeptRoots{status: interpRootsUnloaded, certificates: ByteArrays.create(0), subjects: ByteArrays.create(0)}
+	end 'unloaded'
+
+	// holds is whether a certificate of this DER is kept.
+	function holds(der ByteArray) returns bool
+		for kept in certificates 'certificates'
+			if kept == der then return true
+		end 'certificates'
+		return false
+	end 'holds'
+
+	// load keeps the certificates of der, each an 8-byte length and its DER, that have a subject and are not kept already, and the
+	// status of the load: loaded where one is kept, else the failure, or none where there is no failure. A load that was kept
+	// already stays the one kept.
+	function load(mutates self, der ByteArray, failure Count)
+		if status != interpRootsUnloaded then return
+		var offset = 0 as Count
+		while leftAfter(der.count(), at: offset) >= rootsWordBytes 'certificates'
+			let size = littleWordAt(der, at: offset)
+			if not size.isSome() then break 'certificates'
+			offset = placed(offset, by: rootsWordBytes)
+			let length = size.unwrap()
+			if length > leftAfter(der.count(), at: offset) then break 'certificates'
+			let one = copiedBytes(der, start: offset, stop: placed(offset, by: length))
+			offset = placed(offset, by: length)
+			let subject = subjectOf(one)
+			if subject.isSome() and not self.holds(one) 'kept'
+				certificates.push(one)
+				subjects.push(subject.unwrap())
+			end 'kept'
+		end 'certificates'
+		status = interpRootsLoaded
+		if certificates.isEmpty() then status = failure if failure != 0 else interpRootsNone
+	end 'load'
+
+	// find appends to the output every kept root whose raw subject is the bytes, each an 8-byte length and its DER, and says how
+	// many.
+	function find(subject ByteArray, mutates output ByteArray) returns Count
+		if status != interpRootsLoaded then return 0
+		var found = 0 as Count
+		for at in 0 upto certificates.count() 'certificates'
+			if (try subjects.get(at) otherwise panic("interp: a root without its subject")) != subject then continue 'certificates'
+			let der = certificates.get(at)
+			for i in 0 upto rootsWordBytes 'length'
+				output.push(((der.count() shr (i * byteBits)) and byteMask) as Byte)
+			end 'length'
+			output.append(der.clone())
+			found = table.successor(found)
+		end 'certificates'
+		return found
+	end 'find'
+end 'KeptRoots'
+
+// littleWordAt is the little-endian word at a place of the bytes, or none where it is past the lengths an array of the run has.
+function littleWordAt(bytes ByteArray, at Count) returns Option with Count
+	var value = 0 as Count
+	for i in 0 upto rootsWordBytes 'digits'
+		let digit = byteAt(bytes, i: placed(at, by: i)) as Count
+		if i >= rootsLengthBytes 'high'
+			if digit != 0 then return Option.none
+			continue 'digits'
+		end 'high'
+		value = value or (digit shl (i * byteBits))
+	end 'digits'
+	return Option.some(value)
+end 'littleWordAt'
+
+// placed is the place a count of bytes past another, which the bytes of an array never carry past memory.
+function placed(at Count, by Count) returns Count
+	return try at + by otherwise panic("interp: a place of the roots' bytes past memory")
+end 'placed'
+
+// leftAfter is how many bytes of an array that ends at limit come after a place, which is at most limit.
+function leftAfter(limit Count, at Count) returns Count
+	return try limit - at otherwise panic("interp: a place past the end of the roots' bytes")
+end 'leftAfter'
+
+// grown is a length of DER with one more byte of it, which its 4 bytes at most keep to 32 bits.
+function grown(length Count, by Count) returns Count
+	return try length * derByteValues + by otherwise panic("interp: a length of the roots' DER past memory")
+end 'grown'
+
+// rootsWord is a count that the roots give as the word of an entry's answer.
+function rootsWord(count Count) returns ir.Word
+	return try count as ir.Word otherwise panic("interp: a count of the roots past a word")
+end 'rootsWord'
+
+// A DerElement is one element of DER: its tag, where its content starts and where it ends.
+type DerElement
+	var tag as Byte
+	var content as Count
+	var after as Count
+
+	static function make(tag Byte, content Count, after Count) returns DerElement
+		return DerElement{tag: tag, content: content, after: after}
+	end 'make'
+end 'DerElement'
+
+// derElementAt reads the element at a place of the bytes that must end by limit, or none where it is not whole before it. A
+// length is short or of 1 to 4 bytes.
+function derElementAt(bytes ByteArray, at Count, limit Count) returns Option with DerElement
+	if at >= limit or leftAfter(limit, at: at) < derShortHeaderBytes then return Option.none
+	let tag = byteAt(bytes, i: at)
+	let first = byteAt(bytes, i: table.successor(at)) as Count
+	var length = first
+	var header = derShortHeaderBytes
+	if first >= derLongForm 'long'
+		let lengthBytes = first and derLongFormCount
+		if lengthBytes == 0 or lengthBytes > derMostLengthBytes or leftAfter(limit, at: placed(at, by: header)) < lengthBytes then return Option.none
+		length = 0
+		for i in 0 upto lengthBytes 'length'
+			length = grown(length, by: byteAt(bytes, i: placed(at, by: placed(header, by: i))) as Count)
+		end 'length'
+		header = placed(header, by: lengthBytes)
+	end 'long'
+	let content = placed(at, by: header)
+	if length > leftAfter(limit, at: content) then return Option.none
+	return Option.some(DerElement.make(tag, content: content, after: placed(content, by: length)))
+end 'derElementAt'
+
+// derChild reads the element at a place of the content of a parent, which must have the tag that the shape of a certificate gives
+// it there: none where it is another.
+function derChild(bytes ByteArray, at Count, parent DerElement, tag Byte) returns Option with DerElement
+	let found = derElementAt(bytes, at: at, limit: parent.after)
+	if not found.isSome() then return Option.none
+	let element = found.unwrap()
+	if element.tag != tag then return Option.none
+	return Option.some(element)
+end 'derChild'
+
+// subjectOf is the raw subject of the certificate whose DER is given, which the shape of a certificate reaches without a parse:
+// its SEQUENCE, its TBSCertificate's, an explicit version or none, the serial number, the signature's algorithm, the issuer, the
+// validity, then the subject, whose whole element it gives; none where the DER is not that shape.
+function subjectOf(der ByteArray) returns Option with ByteArray
+	let outer = derElementAt(der, at: 0, limit: der.count())
+	if not outer.isSome() then return Option.none
+	let certificate = outer.unwrap()
+	if certificate.tag != derSequenceTag then return Option.none
+	let inner = derChild(der, at: certificate.content, parent: certificate, tag: derSequenceTag)
+	if not inner.isSome() then return Option.none
+	let tbs = inner.unwrap()
+	let opening = derElementAt(der, at: tbs.content, limit: tbs.after)
+	if not opening.isSome() then return Option.none
+	var element = opening.unwrap()
+	if element.tag == derExplicitVersionTag 'versioned'
+		let serial = derChild(der, at: element.after, parent: tbs, tag: derIntegerTag)
+		if not serial.isSome() then return Option.none
+		element = serial.unwrap()
+	end 'versioned'
+	if element.tag != derIntegerTag then return Option.none
+	var start = element.after
+	var position = element.after
+	for _ in 0 upto derSequencesToSubject 'sequences'
+		let next = derChild(der, at: position, parent: tbs, tag: derSequenceTag)
+		if not next.isSome() then return Option.none
+		start = position
+		position = next.unwrap().after
+	end 'sequences'
+	return Option.some(copiedBytes(der, start: start, stop: position))
+end 'subjectOf'
+
+function entrySystemRootsStatus(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	giveNum(vm, x: x, n: rootsWord(vm.roots.status))
+end 'entrySystemRootsStatus'
+
+function entrySystemRootsLoad(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let der = try bytesOf(vm, f: f, x: x, index: 0, what: "the roots' DER")
+	let failure = try argNum(vm, f: f, x: x, i: 1) as Count otherwise panic("interp: a failure of the roots past a count")
+	vm.roots.load(der, failure: failure)
+	giveNum(vm, x: x, n: rootsWord(vm.roots.status))
+end 'entrySystemRootsLoad'
+
+function entrySystemRootsFind(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let subject = try bytesOf(vm, f: f, x: x, index: 1, what: "a root's subject")
+	var found = ByteArray.create(0)
+	let count = vm.roots.find(subject, output: found)
+	if count != 0 'appended'
+		let output = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "the roots found")
+		try restructure(vm, o: output)
+		appendBytes(vm, b: output, more: found)
+	end 'appended'
+	giveNum(vm, x: x, n: rootsWord(count))
+end 'entrySystemRootsFind'

@@ -938,7 +938,7 @@ Directives in comments say what the program must do:
 | `// expect-free: label` | the program is built with `--sanitize` on every run and run with `MAXON_SANITIZE=frees=1`; the lines of its free log (`sanitizer free: <label>`, standard error) must be these lines, in order, one free each: a String freed by its drop is named by its text as `Strconv.quote` writes it (`String "a1-held-on-the-heap"`), any other box by its type or kind (`array buffer`, `Item`); a String of 15 bytes or fewer owns no box and is never in the log, though a room the runtime wrote such a text into before it held it in the String's words (an argument of `CommandLine.args`) is freed as a `string` |
 | `// memory-limit: N` | the native run may use at most N megabytes; the runner does not enforce it yet |
 | `// deadline-ms: N` | the native run may last N milliseconds before the runner ends its process tree and fails the test, naming it with the deadline, the machine's processors and the worker count it hung under (default 10000, `testRunDeadlineMs`, the deadline every runner of programs gives: the corpus, its behaviours, the spec tests and a command case); for a test of that deadline, whose program never ends |
-| `// native-only` | do not run the program under the interpreter; for a program whose point is what the executable does with memory, which the interpreter runs far too slowly, one that does I/O the interpreter does not model (a file outside the machine it models, children, a debuggee, a socket that reaches outside the machine), and one that checks a run-time abort of the executable that the interpreter reports as a violation (a second take of an emptied promise slot). A program of files or on the loopback needs none: the interpreter runs a file system of its own, a loopback network of its own, a calendar that starts at 2027-01-01T00:00:00Z, the one machine name `maxon-interpreted` and the target's name resolution (see "The interpreter") |
+| `// native-only` | do not run the program under the interpreter; for a program whose point is what the executable does with memory, which the interpreter runs far too slowly, one that does I/O the interpreter does not model (a file outside the machine it models, a child that is not the machine's own program run to its end, a debuggee, a socket that reaches outside the machine), and one that checks a run-time abort of the executable that the interpreter reports as a violation (a second take of an emptied promise slot). A program of files or on the loopback needs none: the interpreter runs a file system of its own, a loopback network of its own, a calendar that starts at 2027-01-01T00:00:00Z, the one machine name `maxon-interpreted` and the target's name resolution (see "The interpreter") |
 | `// runs: alone` | the program's executable runs with the machine to itself, as a spec test of maxon's with `runs: alone` does: the runner starts it once every other test has ended (no executable and no compile of another test goes on beside it), and each program that says so after the one before it, so that the run drains once for all of them and not once for each. For a program that holds every processor, as the preemption tests of `tests/runtime/` do: beside it a program whose run is a chain of short waits on the system, such as `green-events-children.maxon`, which starts a hundred children one after another, waits a scheduling slice at each and outlives its deadline |
 | `// runs: manual` | a test that is run by hand: it runs for longer than the gate may spend on one test (over 2 seconds a run on a quiet machine, on any target, which `--slowest=N` finds: it ends a run of the corpus or of the spec tests with the N tests that passed and took longest, the milliseconds of a run of each one's executable, the runs it had, and, for a program of the corpus, the interpreter's milliseconds, so that each machine finds its own list by measuring), so no run of a directory runs it unless it is given `--manual`, and the gate gives none. The run names what it left out in its summary, `1477 passed, 0 failed, 16 unsupported on this target, 4 manual, left out: runtime/a.maxon, ...`, so that a test that is never run is never one that nobody knows is not. A run of its own path (`maxon corpus tests/runtime/a.maxon`) runs it, in the corpus that holds it, and so does `corpus --compile-only`, which runs nothing. Run them when a change touches what they test (the subprocess rows, the process tree, the runtime's timers) |
 | `// stdin: <text>` | a line of the program's standard input, which ends after the last: each directive is one more line, its text after the one space as `//>`'s is. A program without one reads the end of its input at once. The runner gives each executable its input as maxon's `Configuration` with an `InputSource.bytes` does (the library's `MxSubprocess`), and the interpreter reads the same text |
@@ -948,6 +948,9 @@ Directives in comments say what the program must do:
 
 **Manual tests.** The gate has no test that runs for long: a test that takes over 2 seconds a run on a quiet machine, on any target, is
 a manual test, which the default runs and the gate leave out, and which is run by name or with `--manual` where a change touches what it tests.
+Where a manual test runs, it runs with the machine to itself, as a test that says `runs: alone` does: a program of the corpus and a spec test
+after every other test has ended, a file of tests after the other files, one process at a time. Its time is a quiet machine's, so beside a
+run's other tests it would outlive the deadline that each run has.
 One mechanism marks them for every kind of test. A program of the corpus says `// runs: manual` (table above). A file of a module's tests
 (`.maxtest`) is named `<name>.manual.maxtest`, and `selftest` and `test <module dir>` leave it out unless they are given `--manual`; the
 report ends with a line of minimaxon's own under maxon's summary, ` 1 manual files, left out: <file>` (maxon has no manual files of tests). A spec test is named by
@@ -4770,7 +4773,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **Traps** behave as the executable does: `rt.panic`, an index out of range, a stale slot key, a collection ended with `dropEmpty`
   while it holds an element write to standard error and exit with 1; the same
   standard output and the same exit code. A program that uses what the native runtime does and the interpreter does not model
-  (an array's capacity, a directory's size, a child's input) ends the run as `unmodelled`, which `interp` exits with 6 and
+  (an array's capacity, a directory's size, a streaming child's output) ends the run as `unmodelled`, which `interp` exits with 6 and
   the corpus fails, and the spec run leaves as it is. A trap is not a violation (an index that a check rejects is a trap; one that no
   check guards is a violation, above). A violation, a trap and a timeout end the run through a
   `Halt` that every function of the run throws.
@@ -4801,9 +4804,47 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   with no variable, a Windows one (by the project's target) with `TMP=C:\Temp` and names that compare without case, and a variable
   set again keeps its place; one run's change is not seen by the next run in the same process, nor by the interpreter's own process.
   A Windows machine refuses a value of more than 32,767 UTF-16 units, as `SetEnvironmentVariableW` does, and keeps the variable as it
-  was. A child that a run starts runs on the host, in the interpreter process's working directory and environment, not the run's:
-  a child at a path of the machine's files or in a directory of them stops the run, since the host holds no file of them, and one
-  whose path or directory the machine refuses fails to start as the system's refusal would make it fail.
+  was. The machine's processes are the program's own and the children it starts, which are nested runs of the machine's own program
+  (see "Children" below); no process of the host is ever started.
+- **Children** (`maxon-bin/interp/children.maxon`, `childrows.maxon`, `nested.maxon`, `programs.maxon`, `machinestate.maxon`).
+  One `Machine` holds what every process of a run shares (the files, the loopback, the process-id counter and the root seed): the
+  root run owns it and a child's nested run borrows it, so a file a child writes is the parent's to read. Everything else (the
+  environment, the working directory, the descriptors, the threads, the clock) is a process's own. Every row that starts a child
+  (`rt.subprocess.spawn`, `rt.os.run`, `runIn`, `runInput`, and on Windows `runCommandLine`) does what the native row does before
+  the child's program runs (the same refusals, in the same order, with the same last-error words) and then makes a child record. A
+  program is found over the machine's files as the system's lookup finds it (a path in place, a name in each directory of `PATH`,
+  and on Windows the program's directory and the working directory first, `PATHEXT` after): only the machine's own program
+  (`/bin/program`, `C:\bin\program.exe`) runs, and a path or a name that is anything else (a host program, `/bin/sh`, a command
+  line on POSIX, which the native row hands to `/bin/sh -c`, a name that nothing in the search holds) stops the run naming the row.
+  The child's program is the root's whole program run again as a separate process: a program tells its processes apart by
+  `Process.id()`, which is 1000 for the root and 1001 on in the order the children were started, across every level of the tree.
+  A child's program runs whole at the first row that needs its end (`waitCollect`, or `rt.os.run*`, which are a spawn and a collect
+  at one instant), and the row parks its caller (as a wait for any other process does) until the nested run has ended: the child
+  starts its clock at the instant it was spawned, with the environment (a copy of its parent's, or exactly the block it was given),
+  working directory and input it was given, and draws from a seed of its own (`Rng.stream(rootSeed, lo: childStream + pid)`), so a
+  tree is the same under the same seed. A child's output and error go where the spawn sent them: collected (up to a limit), a file,
+  the parent's own streams, discarded, or the error onto the output, each stream's bytes in the order the child wrote them. A
+  collect that has a deadline stops the child at the collect's instant plus the deadline: a child that is still running then is
+  cut, and ends `timedOut` with the kill's code, 1 on both systems, whatever it wrote before; its output up to its stop is kept.
+  A held input (`stdin` kind 4) never ends: a child that reads it waits until its stop, and one with no stop ends the run, as no
+  process answers it. An exit code is a byte on POSIX and the whole code on Windows; a panic exits with 2, a fault as the native
+  fault handler ends a process and a signal's default action ends a POSIX process with the signal. A child's steps are the root's
+  budget (one limit for the tree), and a tree is at most 16 levels deep. A rule of the memory model or an oracle's finding in a child
+  joins the root's with the prefix `process {pid}: `, and a child that ends as unmodelled ends the run, naming the child's
+  process and the row that started it. A socket of the loopback is the network's, so a child connects to a listener of its
+  parent, and the edge that readies the parent's accept is the parent's to take once the child's run has ended
+  (`settleSocketEdges`): a thread parked on a socket, an armed record and the table of a process's waits (`Vm.socketWaits`) are of
+  one process. A child that ends closes the sockets it still holds, so its peers read the end of what came. The locks of open files
+  (`FileLocks`) are the machine's too, so a handle of one process keeps out the lock of a handle of another, and a process's end gives
+  its locks up. A child that has nothing left to run while a thread waits on a socket or a lock that only another process could end
+  (an accept, a read or a send whose other socket another process holds, a datagram socket's read from any sender, a lock that only
+  a handle of another process keeps out) stops the run naming the row (`waits on another process of the machine`): the child runs
+  whole while its parent waits, so nothing answers it. A wait that a thread of the child itself could end, and nothing does, and any
+  wait of the root run, is the run's deadlock. The roots of the system that
+  `TlsClientOptions.create()` trusts are read by the library from the machine's files and kept by the process that loaded them
+  (`KeptRoots`, `trust.maxon`), so a child under `SSL_CERT_FILE` verifies a chain by the bundle its parent wrote. Rows that act on a child the interpreter has not collected (`releaseHandle`, `endTree`,
+  `launcherRoute` of a live child), a dump grace on a child that is cut, and the streaming rows (`spawnStreaming`, reads of a live
+  child's output, writes to its input, `waitExit`, and the rest of `ProcessReason`) stop the run naming the row.
 - **Open files** (`maxon-bin/interp/handles.maxon`) run every row of an open file that the library's `__ManagedFile` is written over,
   so `FileWriter`, `File.openRead`, `FileLock` and `Logger.file` run. A handle holds its file, not its path: a file deleted or
   renamed while it is open stays the handles', as POSIX keeps it, and as Windows does, where every open shares deleting. Each handle
@@ -4814,9 +4855,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   seed, and gives 0 at the end of the file; a write moves all of its bytes. An open to read of a directory succeeds on POSIX, whose
   reads of it fail, and is refused on Windows. A close retires the handle's word. A lock is its handle's, as `flock`'s is: shared
   locks keep only an exclusive one out, a lock asked for without waiting gives 0 where it is kept out, and one that waits parks its
-  thread until the holder unlocks or closes, so a wait that nothing can end is the run's deadlock. `__Builtins.directoryResolve`
+  thread until the holder unlocks or closes (or its process ends), so a wait that nothing can end is the run's deadlock, and a child's
+  wait that only another process's handle could end stops the run (see "Children"). `__Builtins.directoryResolve`
   gives the path from the root, `.` and `..` walked (the machine holds no link), `\\?\` before it on Windows.
-- **The machine has one process, the program's own, and the signals it sends itself run** (the interpreter's `processes.maxon`
+- **The process opens itself, and the signals it sends itself run** (the interpreter's `processes.maxon`
   and `interrupts.maxon`). `rt.os.processOpen` of the process id the machine gives (`Process.id()`) opens a handle in the descriptor
   table, with a start that is the calendar's first second (a checked start that differs finds no process); its identity and close
   run. `rt.os.processSignalOpen` to it is the program interrupting itself. A signal whose number a live watch of interrupts
@@ -4832,7 +4874,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   signal answers -3; the kill ends the run; and a stop, or a signal whose action the runtime keeps for itself (`quit`, a fault),
   halts at the row naming the signal. On Windows the kill ends the run with the exit code 1 and any other number answers -4.
 - **What it does not run.** An operation the interpreter has no model of stops the run with a message that names it and says to
-  mark the program `// native-only`, and never gives a result: `__Builtins.runWithInput`, the debug port, the rows of a process that is not the program's own (an open of another id, its details, wait, status, notify and the end of its tree, and `processConsoleBreak`: `ProcessReason`), a signal that is the runtime's own to handle, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the subprocess rows of the raw surface, and a socket that reaches
+  mark the program `// native-only`, and never gives a result: the debug port, the rows of a process that is not the program's own (an open of another id, its details, wait, status, notify and the end of its tree, and `processConsoleBreak`: `ProcessReason`), a signal that is the runtime's own to handle, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the streaming subprocess rows of the raw surface and the rows that manage a child that has not been collected, and a socket that reaches
   outside the machine. It stops at the operation and not before the run, since a module is lowered whole and a program that never
   reaches one may hold code that does. `__Builtins.writeStandard` runs, adding its bytes to the captured output or error, as `print` does.
 - **Sockets run on a loopback inside the run** (`maxon-bin/interp/socket.maxon`), never on the host's: the rows of the sockets

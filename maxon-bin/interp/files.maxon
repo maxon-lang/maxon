@@ -358,9 +358,9 @@ end 'hostHoldsPathRules'
 
 // requireHostRules halts a run whose machine's paths the host's rules do not resolve, at the first row that takes a path.
 function requireHostRules(mutates vm Vm, row String) throws Halt
-	if hostHoldsPathRules(vm.fileSystem.system) then return
+	if hostHoldsPathRules(vm.machine.files.system) then return
 	let host = ast.systemName(ast.Target.host().system)
-	throw unmodelled(vm, what: "{row} takes a path of a {ast.systemName(vm.fileSystem.system)} machine, whose rules the interpreter running on {host} does not hold: mark the program native-only")
+	throw unmodelled(vm, what: "{row} takes a path of a {ast.systemName(vm.machine.files.system)} machine, whose rules the interpreter running on {host} does not hold: mark the program native-only")
 end 'requireHostRules'
 
 // outsideMachine is the halt at a row that reaches a path the machine's image does not hold.
@@ -371,7 +371,7 @@ end 'outsideMachine'
 // atExecutable is the halt at a row that reads or changes the content, the size or the times of the program's executable, which
 // the interpreter builds no file of.
 function atExecutable(mutates vm Vm, row String) returns Halt
-	return unmodelled(vm, what: "{row} reaches {vm.fileSystem.executableText}, the program's executable, which the interpreter builds no file of: mark the program native-only")
+	return unmodelled(vm, what: "{row} reaches {vm.machine.files.executableText}, the program's executable, which the interpreter builds no file of: mark the program native-only")
 end 'atExecutable'
 
 // A Failure is how the runtime sorts what the system refused (failureOf), before each row names it as a case of its own error.
@@ -498,31 +498,31 @@ end 'Reach'
 function located(mutates vm Vm, row String, text String) returns Place throws Halt
 	try requireHostRules(vm, row: row)
 	if text == "" or text.contains("\0") then return Place.refused(Refusal.noEntry)
-	let path = anchored(vm.fileSystem.workingText, text: text)
+	let path = anchored(vm.workingText, text: text)
 	let rootLength = FilePath.rootLengthOf(path) as Count
-	if not vm.fileSystem.holdsRoot(path.sliceBytes(0, endPos: rootLength).clone()) then throw outsideMachine(vm, row: row, path: path)
-	let windows = vm.fileSystem.windowsMachine()
+	if not vm.machine.files.holdsRoot(path.sliceBytes(0, endPos: rootLength).clone()) then throw outsideMachine(vm, row: row, path: path)
+	let windows = vm.machine.files.windowsMachine()
 	let names = namesOf(path, from: rootLength, folded: windows)
-	var at = vm.fileSystem.root
+	var at = vm.machine.files.root
 	for (i, name) in names.enumerated() 'names'
 		if name == "" then continue 'names'
-		if not vm.fileSystem.isDirectory(at) then return Place.refused(Refusal.notDirectory)
+		if not vm.machine.files.isDirectory(at) then return Place.refused(Refusal.notDirectory)
 		if name == currentName then continue 'names'
 		if name == parentName 'parent'
-			if at != vm.fileSystem.root then at = vm.fileSystem.nodeAt(at).parent
+			if at != vm.machine.files.root then at = vm.machine.files.nodeAt(at).parent
 			continue 'names'
 		end 'parent'
 		if windows and not windowsNameAllowed(name) then return Place.refused(Refusal.invalidName)
-		let found = vm.fileSystem.entryOf(at, name: name)
+		let found = vm.machine.files.entryOf(at, name: name)
 		if found.isSome() 'held'
 			at = found.unwrap()
 			continue 'names'
 		end 'held'
 		if lastName(names, at: i as Count) then return Place.absent(at, name: name.clone())
-		if not vm.fileSystem.nodeAt(at).open then throw outsideMachine(vm, row: row, path: path)
+		if not vm.machine.files.nodeAt(at).open then throw outsideMachine(vm, row: row, path: path)
 		return Place.refused(Refusal.noEntry)
 	end 'names'
-	if not windows and FilePath.isSeparator(path.byteAt(table.predecessor(path.byteLength()))) and not vm.fileSystem.isDirectory(at) then return Place.refused(Refusal.notDirectory)
+	if not windows and FilePath.isSeparator(path.byteAt(table.predecessor(path.byteLength()))) and not vm.machine.files.isDirectory(at) then return Place.refused(Refusal.notDirectory)
 	return Place.found(at)
 end 'located'
 
@@ -571,7 +571,7 @@ end 'windowsNameAllowed'
 // absentRefusal is the answer to a name that an existing directory does not hold: not found in an open directory, and a halt in a
 // closed one, whose real names the machine does not model.
 function absentRefusal(mutates vm Vm, row String, text String, directory Count) returns Refusal throws Halt
-	if not vm.fileSystem.nodeAt(directory).open then throw outsideMachine(vm, row: row, path: anchored(vm.fileSystem.workingText, text: text))
+	if not vm.machine.files.nodeAt(directory).open then throw outsideMachine(vm, row: row, path: anchored(vm.workingText, text: text))
 	return Refusal.noEntry
 end 'absentRefusal'
 
@@ -592,14 +592,14 @@ end 'calendarReading'
 
 // contentOf is the node of a file whose content, size or times a row reads or changes: the executable halts it.
 function contentOf(mutates vm Vm, row String, n Count) throws Halt
-	if vm.fileSystem.nodeAt(n).kind == NodeKind.executable then throw atExecutable(vm, row: row)
+	if vm.machine.files.nodeAt(n).kind == NodeKind.executable then throw atExecutable(vm, row: row)
 end 'contentOf'
 
 // writeFile replaces the content of the file at a path, made where nothing is as the runtime's writeFile opens it (O_CREAT|O_TRUNC,
 // CREATE_ALWAYS). It gives the refusal, or none.
 function writeFile(mutates vm Vm, row String, text String, content ByteArray, executable bool) returns Option with Refusal throws Halt
 	match consumes try madeFile(vm, row: row, text: text, existing: ExistingFile.emptied, executable: executable) 'file'
-		node(n) then vm.fileSystem.nodeAt(n).bytes = content.clone()
+		node(n) then vm.machine.files.nodeAt(n).bytes = content.clone()
 		refused(refusal) then return Option.some(refusal)
 	end 'file'
 	return Option.none
@@ -638,8 +638,8 @@ function emptied(mutates vm Vm, row String, n Count) returns Reach throws Halt
 	let refusal = try changeRefusal(vm, row: row, n: n, fileOnly: true)
 	if refusal.isSome() then return Reach.refused(refusal.unwrap())
 	let at = calendarReading(vm)
-	vm.fileSystem.nodeAt(n).bytes = ByteArray.create(0)
-	vm.fileSystem.nodeAt(n).modified = at
+	vm.machine.files.nodeAt(n).bytes = ByteArray.create(0)
+	vm.machine.files.nodeAt(n).modified = at
 	return Reach.node(n)
 end 'emptied'
 
@@ -653,7 +653,7 @@ function readableFile(mutates vm Vm, row String, text String) returns Reach thro
 end 'readableFile'
 
 function readableNode(mutates vm Vm, row String, n Count) returns Reach throws Halt
-	if vm.fileSystem.isDirectory(n) and vm.fileSystem.windowsMachine() then return Reach.refused(Refusal.isDirectory)
+	if vm.machine.files.isDirectory(n) and vm.machine.files.windowsMachine() then return Reach.refused(Refusal.isDirectory)
 	try contentOf(vm, row: row, n: n)
 	return Reach.node(n)
 end 'readableNode'
@@ -661,9 +661,9 @@ end 'readableNode'
 // changeRefusal is the refusal of a change to a node a path reached, or none: a directory where fileOnly asks for a file, and a node
 // whose directory is closed, as a user's process is refused. The executable halts the run (contentOf).
 function changeRefusal(mutates vm Vm, row String, n Count, fileOnly bool) returns Option with Refusal throws Halt
-	if fileOnly and vm.fileSystem.isDirectory(n) then return Option.some(Refusal.isDirectory)
+	if fileOnly and vm.machine.files.isDirectory(n) then return Option.some(Refusal.isDirectory)
 	try contentOf(vm, row: row, n: n)
-	if not vm.fileSystem.changeable(n) then return Option.some(Refusal.denied)
+	if not vm.machine.files.changeable(n) then return Option.some(Refusal.denied)
 	return Option.none
 end 'changeRefusal'
 
@@ -684,9 +684,9 @@ end 'changeableAt'
 
 // createdIn makes an empty file, with the executable mode where asked, under a name a directory does not hold, which must be open.
 function createdIn(mutates vm Vm, directory Count, name String, executable bool) returns Reach
-	if not vm.fileSystem.nodeAt(directory).open then return Reach.refused(Refusal.denied)
+	if not vm.machine.files.nodeAt(directory).open then return Reach.refused(Refusal.denied)
 	let at = calendarReading(vm)
-	return Reach.node(vm.fileSystem.make(directory, name: name, kind: NodeKind.file, executable: executable, at: at))
+	return Reach.node(vm.machine.files.make(directory, name: name, kind: NodeKind.file, executable: executable, at: at))
 end 'createdIn'
 
 // moved moves the node at a path to another, replacing what is there where replace says to and refusing a name taken where not,
@@ -711,24 +711,24 @@ function movedFrom(mutates vm Vm, row String, s Count, dest String, replace bool
 	if d == s then return Option.none
 	let held = try changeRefusal(vm, row: row, n: d, fileOnly: false)
 	if held.isSome() then return held
-	let refusal = replacing(vm.fileSystem, source: s, dest: d)
+	let refusal = replacing(vm.machine.files, source: s, dest: d)
 	if refusal.isSome() then return refusal
-	let into = vm.fileSystem.nodeAt(d).parent
-	let place = vm.fileSystem.placeIn(into, n: d)
-	let name = (try vm.fileSystem.nodeAt(into).names.get(place) otherwise panic("interp: no name {place} of a directory")).clone()
+	let into = vm.machine.files.nodeAt(d).parent
+	let place = vm.machine.files.placeIn(into, n: d)
+	let name = (try vm.machine.files.nodeAt(into).names.get(place) otherwise panic("interp: no name {place} of a directory")).clone()
 	return movedInto(vm, source: s, directory: into, name: name, replaced: Option.some(d))
 end 'movedFrom'
 
 // movedInto moves a node under a name of a directory, taking out the node it replaces first: the directory must be open and, for a
 // directory moved, not inside it.
 function movedInto(mutates vm Vm, source Count, directory Count, name String, consumes replaced Option with Count) returns Option with Refusal
-	if not vm.fileSystem.nodeAt(directory).open then return Option.some(Refusal.denied)
-	if vm.fileSystem.isDirectory(source) and vm.fileSystem.within(directory, directory: source) then return Option.some(Refusal.wrongKind)
+	if not vm.machine.files.nodeAt(directory).open then return Option.some(Refusal.denied)
+	if vm.machine.files.isDirectory(source) and vm.machine.files.within(directory, directory: source) then return Option.some(Refusal.wrongKind)
 	let at = calendarReading(vm)
-	if replaced.isSome() then vm.fileSystem.detach(replaced.unwrap())
-	vm.fileSystem.remove(source, at: at)
-	vm.fileSystem.attach(directory, name: name, n: source)
-	vm.fileSystem.nodeAt(directory).modified = at.clone()
+	if replaced.isSome() then vm.machine.files.detach(replaced.unwrap())
+	vm.machine.files.remove(source, at: at)
+	vm.machine.files.attach(directory, name: name, n: source)
+	vm.machine.files.nodeAt(directory).modified = at.clone()
 	return Option.none
 end 'movedInto'
 
@@ -755,7 +755,7 @@ end 'deletedFile'
 // deletedNode takes a node out of its directory, which is written as it is.
 function deletedNode(mutates vm Vm, n Count) returns Option with Refusal
 	let at = calendarReading(vm)
-	vm.fileSystem.remove(n, at: at)
+	vm.machine.files.remove(n, at: at)
 	return Option.none
 end 'deletedNode'
 
@@ -767,10 +767,10 @@ function deletedDirectory(mutates vm Vm, row String, text String) returns Option
 		node(at) then n = at
 		refused(refusal) then return Option.some(refusal)
 	end 'reached'
-	if not vm.fileSystem.isDirectory(n) then return Option.some(Refusal.wrongKind)
-	if n == vm.fileSystem.root or (vm.fileSystem.windowsMachine() and n == vm.fileSystem.working) then return Option.some(Refusal.busy)
-	if not vm.fileSystem.changeable(n) then return Option.some(Refusal.denied)
-	if vm.fileSystem.nodeAt(n).entries.count() > 0 then return Option.some(Refusal.notEmpty)
+	if not vm.machine.files.isDirectory(n) then return Option.some(Refusal.wrongKind)
+	if n == vm.machine.files.root or (vm.machine.files.windowsMachine() and n == vm.working) then return Option.some(Refusal.busy)
+	if not vm.machine.files.changeable(n) then return Option.some(Refusal.denied)
+	if vm.machine.files.nodeAt(n).entries.count() > 0 then return Option.some(Refusal.notEmpty)
 	return deletedNode(vm, n: n)
 end 'deletedDirectory'
 
@@ -785,9 +785,9 @@ function madeDirectory(mutates vm Vm, row String, text String) returns bool thro
 end 'madeDirectory'
 
 function madeIn(mutates vm Vm, directory Count, name String) returns bool
-	if not vm.fileSystem.nodeAt(directory).open then return false
+	if not vm.machine.files.nodeAt(directory).open then return false
 	let at = calendarReading(vm)
-	_ = vm.fileSystem.make(directory, name: name, kind: NodeKind.directory, executable: false, at: at)
+	_ = vm.machine.files.make(directory, name: name, kind: NodeKind.directory, executable: false, at: at)
 	return true
 end 'madeIn'
 
@@ -806,10 +806,10 @@ function listed(mutates vm Vm, row String, text String, suffix String) returns L
 		node(at) then n = at
 		refused(refusal) then return Listing.refused(refusal)
 	end 'reached'
-	if not vm.fileSystem.isDirectory(n) then return Listing.refused(Refusal.notDirectory)
-	if not vm.fileSystem.nodeAt(n).open then throw outsideMachine(vm, row: row, path: anchored(vm.fileSystem.workingText, text: text))
+	if not vm.machine.files.isDirectory(n) then return Listing.refused(Refusal.notDirectory)
+	if not vm.machine.files.nodeAt(n).open then throw outsideMachine(vm, row: row, path: anchored(vm.workingText, text: text))
 	var kept = ast.StringList.create(0)
-	for name in vm.fileSystem.nodeAt(n).names 'names'
+	for name in vm.machine.files.nodeAt(n).names 'names'
 		if name.endsWith(suffix) then kept.push(name.clone())
 	end 'names'
 	var paths = ast.StringList.create(0)
@@ -829,7 +829,7 @@ end 'listedPath'
 // timesSet sets the times a node was last read and written, which a FILETIME keeps to its step on Windows.
 function timesSet(mutates vm Vm, row String, text String, accessed FileTime, modified FileTime) returns Option with Refusal throws Halt
 	match consumes try changeableAt(vm, row: row, text: text, fileOnly: false) 'node'
-		node(n) then return timesSetAt(vm.fileSystem, n: n, accessed: accessed, modified: modified)
+		node(n) then return timesSetAt(vm.machine.files, n: n, accessed: accessed, modified: modified)
 		refused(refusal) then return Option.some(refusal)
 	end 'node'
 end 'timesSet'
@@ -859,10 +859,10 @@ let windowsDirectory = "C:\\Windows"
 // image's temporary directory where it is unset or empty; on Windows the first of the variables GetTempPathW asks that is set,
 // made absolute from the working directory and without the separators at its end unless it is a root.
 function temporaryPath(mutates vm Vm) returns String throws Halt
-	if not vm.fileSystem.windowsMachine() 'posix'
+	if not vm.machine.files.windowsMachine() 'posix'
 		let named = vm.environment.setValue(posixTemporaryVariable)
 		if named.isSome() then return named.unwrap()
-		return vm.fileSystem.temporaryText.clone()
+		return vm.machine.files.temporaryText.clone()
 	end 'posix'
 	var named = vm.environment.setValue(windowsTemporaryVariable)
 	if not named.isSome() then named = vm.environment.setValue(windowsSecondTemporaryVariable)
@@ -870,6 +870,6 @@ function temporaryPath(mutates vm Vm) returns String throws Halt
 	var path = windowsDirectory.clone()
 	if named.isSome() then path = named.unwrap()
 	try requireHostRules(vm, row: "rt.os.temporaryPath")
-	let full = anchored(vm.fileSystem.workingText, text: path)
+	let full = anchored(vm.workingText, text: path)
 	return withoutTrailingSeparators(full, keeping: FilePath.rootLengthOf(full) as Count)
 end 'temporaryPath'

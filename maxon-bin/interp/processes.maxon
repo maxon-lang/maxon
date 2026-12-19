@@ -1,8 +1,9 @@
-// The processes of the interpreter's machine: one, the program's own, whose id is interpretedProcessId and whose start is the
-// calendar's first second. A program opens it (rt.os.processOpen) as it opens any process of the system's, reads its identity,
-// and signals it, which is how a program interrupts itself: a signal that a watch of interrupts takes is delivered by the hub
-// (interrupts.maxon), and any other has the system's default action, which the table of signals says (target.signalTable).
-// What reaches another process, or reads what only a host has of one, ends the run at its row (haltProcessRow).
+// The processes of the interpreter's machine: the program's own, whose id is interpretedProcessId, and the children it starts
+// (children.maxon), each a nested run of the same program with an id of its own. A process opens itself (rt.os.processOpen) as it
+// opens any process of the system's, reads its identity, and signals itself, which is how a program interrupts itself: a signal
+// that a watch of interrupts takes is delivered by the hub (interrupts.maxon), and any other has the system's default action,
+// which the table of signals says (target.signalTable). What reaches another process, or reads what only a host has of one, ends
+// the run at its row (haltProcessRow).
 
 // The answers of the process rows (runtime/Process.maxon): an open that finds no such process, the identity of a word that names
 // no open process, and the answers of a signal.
@@ -22,9 +23,10 @@ let windowsKillSignal = 9 as Count
 
 let windowsKillExitCode = 1 as ir.Word
 
-// processStart is the start of the machine's process as an open of it reads it: the calendar's first second, in nanoseconds.
-function processStart() returns ir.Word
-	return interpretedEpochSeconds * nanosPerSecond
+// processStart is the start of the process as an open of it reads it: the calendar's first second, in nanoseconds, and the
+// instant on the machine's clock that the process was started at.
+function processStart(vm Vm) returns ir.Word
+	return try interpretedEpochSeconds * nanosPerSecond + vm.startNanos otherwise panic("interp: a process start past a word")
 end 'processStart'
 
 // ProcessReason is why a row of a process is not run: what it asks of the host about a process, or what it needs to reach.
@@ -35,15 +37,27 @@ enum ProcessReason
 	notify
 	tree
 	consoleBreak
+	streams
+	manages
+	table
+	otherProcess
+	foreignProgram
+	depth
 
 	function text() returns String
 		return match self 'reason'
-			details gives "reads the figures that a host keeps of a process (its times and its memory), which the machine's process has none of"
-			wait gives "waits for the end of a process, and the machine's one process ends only with the run, which nothing in it outlives"
-			status gives "reads the exit status of a process, which the machine's one process has only when the run is over"
-			notify gives "asks to be told of the end of a process, which the machine's one process has only with the run, which nothing in it outlives"
-			tree gives "ends a process and the tree below it, and the machine has no process but the program's own"
+			details gives "reads the figures that a host keeps of a process (its times and its memory), which the machine's processes have none of"
+			wait gives "waits for the end of a process, which only the collect of a child that the program started gives"
+			status gives "reads the exit status of a process, which only the collect of a child that the program started gives"
+			notify gives "asks to be told of the end of a process, which only the collect of a child that the program started gives"
+			tree gives "ends a process and the tree below it, which the interpreter does not do for the machine's processes"
 			consoleBreak gives "sends Ctrl-Break to a console's process group, which reaches processes outside the machine the interpreter models"
+			streams gives "streams a child, whose interleaving with the program comes from host timing"
+			manages gives "manages a process, which only the host's processes answer"
+			table gives "reads the host's process table"
+			otherProcess gives "waits on another process of the machine, which no process the interpreter runs answers"
+			foreignProgram gives "starts or looks for a program that the machine does not hold"
+			depth gives "starts a child deeper in a tree of processes than the interpreter's host stack allows"
 		end 'reason'
 	end 'text'
 end 'ProcessReason'
@@ -53,16 +67,38 @@ function haltProcessRow(mutates vm Vm, row String, why ProcessReason) returns Ha
 	return unmodelled(vm, what: "{row} {why.text()}: mark the program native-only")
 end 'haltProcessRow'
 
-// entryOsProcessOpen opens the machine's one process and gives the word of its descriptor: the process of any other id is
-// outside the machine and ends the run, and a start that is asked for and is not the process's is no such process.
+// haltAtOtherProcessWait ends a child's run, that has nothing left to run, at the row that parks a thread on a socket or a lock of
+// a file that only another process could end, which no process the interpreter runs answers while the child runs whole. It says
+// whether it did: a root run has no other process, and a wait that a thread of the process itself could end is the deadlock the
+// root's is.
+function haltAtOtherProcessWait(mutates vm Vm) returns bool
+	if vm.depth == 0 then return false
+	var t = vm.live.nextAt(0)
+	while t != 0 'threads'
+		if vm.threadAt(t).parked and vm.threadAt(t).parkedOn == ParkKind.event and eventWaitOutside(vm, t: t) 'outside'
+			_ = haltProcessRow(vm, row: ir.rtText(vm.threadAt(t).parkRow), why: ProcessReason.otherProcess)
+			return true
+		end 'outside'
+		t = vm.live.nextAt(t)
+	end 'threads'
+	return false
+end 'haltAtOtherProcessWait'
+
+// eventWaitOutside is whether the wait of thread t, parked on a socket or on a lock of a file, ends only by what another process
+// does.
+function eventWaitOutside(vm Vm, t Count) returns bool
+	if vm.socketWaits.endOf(t) == WaitEnd.parked then return socketWaitOutside(vm, s: vm.socketWaits.socketOf(t))
+	return lockWaitOutside(vm, t: t)
+end 'eventWaitOutside'
+
+// entryOsProcessOpen opens the process that runs it and gives the word of its descriptor: any other id, a child's or its
+// parent's, ends the run, and a start that is asked for and is not the process's is no such process.
 function entryOsProcessOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let pid = argNum(vm, f: f, x: x, i: 0)
 	let start = argNum(vm, f: f, x: x, i: 1)
 	let check = argNum(vm, f: f, x: x, i: 2)
-	if pid != interpretedProcessId 'other'
-		throw unmodelled(vm, what: "rt.os.processOpen opens the process {pid}, which is outside the machine the interpreter models, whose one process is the program's own, {interpretedProcessId}: mark the program native-only")
-	end 'other'
-	if check != 0 and start != processStart() 'other'
+	if pid != vm.pid then throw unmodelled(vm, what: "rt.os.processOpen opens the process {pid}, which is not the program's own, {vm.pid}, and a process of the machine manages only itself: mark the program native-only")
+	if check != 0 and start != processStart(vm) 'other'
 		giveNum(vm, x: x, n: processNotFoundWord)
 		return
 	end 'other'
@@ -90,7 +126,7 @@ function entryOsProcessIdentityPid(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 end 'entryOsProcessIdentityPid'
 
 function entryOsProcessIdentityStart(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	if openProcess(vm, f: f, x: x, absent: processNotFoundWord).isSome() then giveNum(vm, x: x, n: processStart())
+	if openProcess(vm, f: f, x: x, absent: processNotFoundWord).isSome() then giveNum(vm, x: x, n: processStart(vm))
 end 'entryOsProcessIdentityStart'
 
 // entryOsProcessSignalOpen sends the machine's process a signal by its host number, which is the program interrupting itself.
@@ -98,7 +134,7 @@ function entryOsProcessSignalOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) th
 	if not openProcess(vm, f: f, x: x, absent: signalNotFound).isSome() then return
 	let number = countArg(vm, f: f, x: x, i: 1)
 	var answer = signalDelivered
-	if vm.fileSystem.windowsMachine() 'windows'
+	if vm.machine.files.windowsMachine() 'windows'
 		answer = try killedSelf(vm, number: number)
 	end 'windows' else 'posix'
 		answer = try signalledSelf(vm, number: number)
@@ -118,7 +154,7 @@ end 'killedSelf'
 // handler's word is taken by the hub's thread), and any other has its default action.
 function signalledSelf(mutates vm Vm, number Count) returns ir.Word throws Halt
 	if number == 0 then return signalDelivered
-	let found = target.signalNumbered(number, linuxSystem: vm.fileSystem.linuxMachine())
+	let found = target.signalNumbered(number, linuxSystem: vm.machine.files.linuxMachine())
 	if not found.isSome() then return signalFailed
 	let signal = found.unwrap()
 	if vm.watches.watching(number) 'watched'

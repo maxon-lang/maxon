@@ -74,8 +74,9 @@ type Net
 		b.writeAnswer(e)
 	end 'reportError'
 
-	function listen(mutates self, address ir.Reg, datagram bool) returns ir.Reg
-		var args = ir.regs2(address, b: b.konst(0))
+	// listen makes a listener or a datagram socket on an address, bound to the port, 0 for one of its own.
+	function listen(mutates self, address ir.Reg, datagram bool, port ir.Word = 0) returns ir.Reg
+		var args = ir.regs2(address, b: b.konst(port))
 		args.push(b.konst(1 if datagram else 0))
 		return self.entry(ir.Rt.rtSocketListen, args: args, kind: ir.IrKind.kindScalar)
 	end 'listen'
@@ -104,10 +105,10 @@ type Net
 		return self.entry(ir.Rt.rtSocketAccept, args: ir.regs1(listener), kind: ir.IrKind.kindScalar)
 	end 'accept'
 
-	// listening makes a stream listener on the loopback address, bound to a port of its own.
-	function listening(mutates self) returns Listening
-		let address = addressOf(b, bytes: loopbackFour())
-		let listener = self.listen(address, datagram: false)
+	// listening makes a stream listener on the loopback address, bound to the port, 0 for one of its own.
+	function listening(mutates self, port ir.Word = 0) returns Listening
+		let address = byteArrayOf(b, bytes: loopbackFour())
+		let listener = self.listen(address, datagram: false, port: port)
 		let port = self.boundPort(listener)
 		return Listening.make(address, listener: listener, port: port)
 	end 'listening'
@@ -208,14 +209,14 @@ function setByte(mutates b Fn, bytes ir.Reg, at ir.Word, value ir.Word)
 	_ = b.runtime(ir.Rt.rtBytesSet, kind: ir.IrKind.kindScalar, args: regs3(bytes, b: index, c: byte))
 end 'setByte'
 
-// addressOf is a new byte array of the bytes of an address.
-function addressOf(mutates b Fn, bytes project.CountList) returns ir.Reg
+// byteArrayOf is a new byte array of the bytes given, as an address or any other run of bytes.
+function byteArrayOf(mutates b Fn, bytes project.CountList) returns ir.Reg
 	let address = zeroedBytes(b, count: wordOf(bytes.count()))
 	for (i, byte) in bytes.enumerated() 'bytes'
 		if byte != 0 then setByte(b, bytes: address, at: wordOf(i as Count), value: wordOf(byte))
 	end 'bytes'
 	return address
-end 'addressOf'
+end 'byteArrayOf'
 
 function loopbackFour() returns project.CountList
 	var bytes = project.CountList.create(0)
@@ -239,8 +240,7 @@ function writeByteText(mutates b Fn, bytes ir.Reg)
 	let length = b.runtime(ir.Rt.rtBytesLen, kind: ir.IrKind.kindScalar, args: ir.regs1(bytes))
 	let start = b.konst(0)
 	let text = b.runtime(ir.Rt.rtBytesToStringSpan, kind: ir.IrKind.kindManaged, args: regs3(bytes, b: start, c: length))
-	let handle = b.konst(ir.standardOutputStream as ir.Word)
-	_ = b.runtime(ir.Rt.rtWrite, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: text))
+	b.writeTo(ir.standardOutputStream as ir.Word, text: text)
 	b.drop(text)
 end 'writeByteText'
 
@@ -360,7 +360,7 @@ end 'a file and a socket never share a descriptor word'
 test 'a connect is refused where nothing listens and waits for room in a full backlog until its deadline'
 	var p = ir.irProject()
 	var net = Net.over(Fn.main(p))
-	let address = addressOf(net.b, bytes: loopbackFour())
+	let address = byteArrayOf(net.b, bytes: loopbackFour())
 	let nowhere = net.b.konst(closedPort)
 	let refused = net.connect(address, port: nowhere, ms: 0, datagram: false)
 	net.report(refused)
@@ -541,7 +541,7 @@ end 'a close drops the record armed on its socket and one its edge queued, each 
 test 'datagrams keep their boundaries'
 	var p = ir.irProject()
 	var net = Net.over(Fn.main(p))
-	let address = addressOf(net.b, bytes: loopbackFour())
+	let address = byteArrayOf(net.b, bytes: loopbackFour())
 	let receiver = net.listen(address, datagram: true)
 	let port = net.boundPort(receiver)
 	let sender = net.connect(address, port: port, ms: 0, datagram: true)
@@ -577,7 +577,7 @@ function unmodelledRun(name String, address project.CountList) returns String
 		let host = textBytes(net.b, text: name)
 		_ = net.entry(ir.Rt.rtSocketResolve, args: ir.regs1(host), kind: ir.IrKind.kindManaged)
 	end 'name' else 'address'
-		let outside = addressOf(net.b, bytes: address)
+		let outside = byteArrayOf(net.b, bytes: address)
 		let port = net.b.konst(dnsPort)
 		_ = net.connect(outside, port: port, ms: 0, datagram: true)
 	end 'address'

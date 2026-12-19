@@ -4,8 +4,10 @@
 // with the open handle keeping its file, so both families are one model. Each handle keeps its own position, which readAt leaves
 // as it was. A read moves a count drawn from the run's transfer stream (Vm.drawn), from 1 up to what the file holds past where it
 // reads, so a program that takes one read for the whole file is found under some seed; a write moves whole, as natively. A lock
-// is a handle's, as flock's is the open file description's: a wait for one another handle holds parks the thread until that
-// handle unlocks or closes, and a wait nothing can end is the runtime's deadlock.
+// is a handle's, as flock's is the open file description's, and the machine's, where a handle of another process keeps one out: a
+// wait for one another handle holds parks the thread until that handle unlocks or closes or its process ends, and a wait nothing
+// can end is the runtime's deadlock, but for a child's wait that only a handle of another process could end, which halts the run
+// (haltAtOtherProcessWait).
 
 // HandleWay is what a handle may do, by the way it was opened: read; write, at its position or with appends at the end of the
 // file; or, opened to lock, read and write.
@@ -34,7 +36,7 @@ enum HandleWay
 	end 'mayWrite'
 end 'HandleWay'
 
-// LockHold is the lock a handle holds of its file.
+// LockHold is the lock a handle holds of its file, or asks for while its thread waits.
 enum LockHold
 	none
 	shared
@@ -42,19 +44,124 @@ enum LockHold
 end 'LockHold'
 
 // An OpenFile is the node of the machine's files that a handle holds, where its next read or write goes, the way it was opened
-// and the lock it holds.
+// and the lock its thread waits to take, if one does.
 type OpenFile
 	var node as Count
 	var position as Count
 	var way as HandleWay
-	var lock as LockHold
+	var asks as LockHold
 
 	static function make(node Count, way HandleWay) returns OpenFile
-		return OpenFile{node: node, position: 0, way: way, lock: LockHold.none}
+		return OpenFile{node: node, position: 0, way: way, asks: LockHold.none}
 	end 'make'
 end 'OpenFile'
 
 typealias OpenFileRows = Array with OpenFile
+
+// A FileLock is the lock of a node that a handle of a process holds.
+type FileLock
+	var process as ir.Word
+	var handle as Count
+	var node as Count
+	var exclusive as bool
+
+	static function make(process ir.Word, handle Count, node Count, exclusive bool) returns FileLock
+		return FileLock{process: process, handle: handle, node: node, exclusive: exclusive}
+	end 'make'
+end 'FileLock'
+
+typealias FileLockList = Array with FileLock
+
+// LockConflicts are the holds of other handles that keep a lock out: whether a handle of the process that asks holds one, and
+// whether a handle of another process does.
+type LockConflicts
+	var own as bool
+	var other as bool
+
+	static function none() returns LockConflicts
+		return LockConflicts{own: false, other: false}
+	end 'none'
+
+	function kept() returns bool
+		return own or other
+	end 'kept'
+
+	// outsideOnly is whether only a process other than the one that asks could give up what keeps the lock out.
+	function outsideOnly() returns bool
+		return other and not own
+	end 'outsideOnly'
+end 'LockConflicts'
+
+// FileLocks are the locks that the handles of every process of the machine hold, as flock's are the open file descriptions' of the
+// system: a handle of one process keeps out the lock of a handle of another.
+type FileLocks
+	var holds as FileLockList
+
+	static function new() returns FileLocks
+		return FileLocks{holds: FileLockList.create(0)}
+	end 'new'
+
+	function indexOf(process ir.Word, handle Count) returns Option with ElementIndex
+		for (at, held) in holds.enumerated() 'holds'
+			if held.process == process and held.handle == handle then return Option.some(at)
+		end 'holds'
+		return Option.none
+	end 'indexOf'
+
+	// heldBy is the lock a handle of a process holds.
+	function heldBy(process ir.Word, handle Count) returns LockHold
+		let found = self.indexOf(process, handle: handle)
+		if not found.isSome() then return LockHold.none
+		let at = found.unwrap()
+		if (try holds.get(at) otherwise panic("interp: a lock past the table")).exclusive then return LockHold.exclusive
+		return LockHold.shared
+	end 'heldBy'
+
+	function take(mutates self, process ir.Word, handle Count, node Count, exclusive bool)
+		holds.push(FileLock.make(process, handle: handle, node: node, exclusive: exclusive))
+	end 'take'
+
+	// release gives up the lock of a handle, and answers the node it was of.
+	function release(mutates self, process ir.Word, handle Count) returns Option with Count
+		let found = self.indexOf(process, handle: handle)
+		if not found.isSome() then return Option.none
+		let at = found.unwrap()
+		let node = (try holds.get(at) otherwise panic("interp: a lock past the table")).node
+		try holds.remove(at) otherwise panic("interp: a lock past the table")
+		return Option.some(node)
+	end 'release'
+
+	// releaseProcess gives up every lock of a process, as the end of the process does, and answers the nodes they were of.
+	function releaseProcess(mutates self, process ir.Word) returns project.CountList
+		var nodes = project.CountList.create(0)
+		var kept = FileLockList.create(0)
+		for held in holds 'holds'
+			if held.process == process 'ended'
+				nodes.push(held.node)
+				continue 'holds'
+			end 'ended'
+			kept.push(held.clone())
+		end 'holds'
+		holds = kept
+		return nodes
+	end 'releaseProcess'
+
+	// conflicts are the holds of other handles of the node that keep out a lock that a handle of a process asks for: an exclusive
+	// lock by any, a shared one by an exclusive one.
+	function conflicts(node Count, process ir.Word, handle Count, exclusive bool) returns LockConflicts
+		var found = LockConflicts.none()
+		for held in holds 'holds'
+			if held.node != node or (held.process == process and held.handle == handle) then continue 'holds'
+			if not exclusive and not held.exclusive then continue 'holds'
+			if held.process == process 'own'
+				found.own = true
+				continue 'holds'
+			end 'own'
+			found.other = true
+		end 'holds'
+		return found
+	end 'conflicts'
+end 'FileLocks'
 
 // OpenFiles are the files that the program has open, by their row from 1. Row 0 is no file. The
 // word of the handle that its __ManagedFile holds is a descriptor's (descriptors.maxon), which names the row.
@@ -77,17 +184,6 @@ type OpenFiles
 	function rowAt(row Count) returns borrowed OpenFile
 		return try rows.get(row) otherwise panic("interp: a row of an open file that no open gave")
 	end 'rowAt'
-
-	// keptOut is whether a lock that a handle asks for is kept out by one another handle of its file holds: an exclusive lock by
-	// any, a shared one by an exclusive one.
-	function keptOut(row Count, exclusive bool) returns bool
-		let node = self.rowAt(row).node
-		for (other, held) in rows.enumerated() 'rows'
-			if other == row or held.node != node or held.lock == LockHold.none then continue 'rows'
-			if exclusive or held.lock == LockHold.exclusive then return true
-		end 'rows'
-		return false
-	end 'keptOut'
 end 'OpenFiles'
 
 // wayOf is the way of a handle that the entry FileOpen opens, given ir's word of how it opens.
@@ -166,11 +262,11 @@ end 'entryFileReadAt'
 // takes a count of; none for a handle not open to read and for one of a directory (EISDIR, and sendfile's refusal).
 function readableBytes(vm Vm, row Count, at Count, most Count) returns Option with ByteArray
 	let node = vm.files.rowAt(row).node
-	if not vm.files.rowAt(row).way.mayRead() or vm.fileSystem.isDirectory(node) then return Option.none
-	let size = vm.fileSystem.nodeAt(node).bytes.count()
+	if not vm.files.rowAt(row).way.mayRead() or vm.machine.files.isDirectory(node) then return Option.none
+	let size = vm.machine.files.nodeAt(node).bytes.count()
 	let from = at if at < size else size
 	let left = size - from
-	return Option.some(copiedBytes(vm.fileSystem.nodeAt(node).bytes, start: from, stop: from + (most if most < left else left)))
+	return Option.some(copiedBytes(vm.machine.files.nodeAt(node).bytes, start: from, stop: from + (most if most < left else left)))
 end 'readableBytes'
 
 // readOpened reads up to most bytes of a handle's file from a place into the byte array of the call's argument 1, after its
@@ -203,10 +299,10 @@ function entryFileWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'refused'
 	let added = try bytesOf(vm, f: f, x: x, index: 1, what: "a file's content")
 	let node = vm.files.rowAt(row).node
-	if vm.files.rowAt(row).way == HandleWay.appends then vm.files.rowAt(row).position = vm.fileSystem.nodeAt(node).bytes.count()
+	if vm.files.rowAt(row).way == HandleWay.appends then vm.files.rowAt(row).position = vm.machine.files.nodeAt(node).bytes.count()
 	let position = vm.files.rowAt(row).position
 	let at = calendarReading(vm)
-	vm.fileSystem.writeAt(node, position: position, bytes: added, at: at)
+	vm.machine.files.writeAt(node, position: position, bytes: added, at: at)
 	vm.files.rowAt(row).position = try position + added.count() otherwise panic("interp: a file past memory")
 	try giveDone(vm, f: f, x: x, n: added.count())
 end 'entryFileWrite'
@@ -215,7 +311,7 @@ end 'entryFileWrite'
 // whose FlushFileBuffers refuses a handle without the right to write, for a handle open only to read.
 function entryFileSync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = handleArg(vm, f: f, x: x)
-	try failedUnless(vm, f: f, x: x, done: vm.files.rowAt(row).way.mayWrite() or not vm.fileSystem.windowsMachine())
+	try failedUnless(vm, f: f, x: x, done: vm.files.rowAt(row).way.mayWrite() or not vm.machine.files.windowsMachine())
 end 'entryFileSync'
 
 // failedUnless sets the error word of an entry to none where it is done, and else to writeFailed.
@@ -231,8 +327,8 @@ end 'failedUnless'
 // which the machine does not model.
 function entryFileSize(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let node = vm.files.rowAt(handleArg(vm, f: f, x: x)).node
-	if vm.fileSystem.isDirectory(node) then throw unmodelled(vm, what: "rt.file.size of a directory is its file system's own, which the interpreter does not model: mark the program native-only")
-	try giveDone(vm, f: f, x: x, n: vm.fileSystem.nodeAt(node).bytes.count())
+	if vm.machine.files.isDirectory(node) then throw unmodelled(vm, what: "rt.file.size of a directory is its file system's own, which the interpreter does not model: mark the program native-only")
+	try giveDone(vm, f: f, x: x, n: vm.machine.files.nodeAt(node).bytes.count())
 end 'entryFileSize'
 
 // entryFilePosition is the handle's position, where its next read starts (runtime/file.maxon's filePosition).
@@ -249,13 +345,16 @@ let lockWaitArg = 2 as Count
 // entryFileLock takes the lock of the whole of the handle's file, exclusive or shared, and gives 1 (runtime/file.maxon's fileLock).
 // A lock another handle keeps out gives 0 at once without wait, and with it parks the thread at the call, which runs again once
 // a handle of the file gives its lock up (releaseLock). The library's FileLock takes one lock a handle, so a second is a broken
-// invariant, whose answer flock and LockFileEx would give apart.
+// invariant, whose answer flock and LockFileEx would give apart. The handle keeps what its thread asks for while it waits, and the
+// park's subject is the handle, for the halt of a wait that only another process's handle could end (lockWaitOutside).
 function entryFileLock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = handleArg(vm, f: f, x: x)
-	if vm.files.rowAt(row).lock != LockHold.none then panic("interp: a handle that holds a lock of its file takes another")
+	if vm.machine.locks.heldBy(vm.pid, handle: row) != LockHold.none then panic("interp: a handle that holds a lock of its file takes another")
 	let exclusive = argNum(vm, f: f, x: x, i: lockExclusiveArg) != 0
-	if not vm.files.keptOut(row, exclusive: exclusive) 'taken'
-		vm.files.rowAt(row).lock = LockHold.exclusive if exclusive else LockHold.shared
+	let node = vm.files.rowAt(row).node
+	if not vm.machine.locks.conflicts(node, process: vm.pid, handle: row, exclusive: exclusive).kept() 'taken'
+		vm.machine.locks.take(vm.pid, handle: row, node: node, exclusive: exclusive)
+		vm.files.rowAt(row).asks = LockHold.none
 		try giveDone(vm, f: f, x: x, n: 1)
 		return
 	end 'taken'
@@ -263,17 +362,18 @@ function entryFileLock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		try giveDone(vm, f: f, x: x, n: 0)
 		return
 	end 'held'
-	let node = vm.files.rowAt(row).node
-	parkOnHeld(vm, kind: ParkKind.event, key: node)
+	vm.files.rowAt(row).asks = LockHold.exclusive if exclusive else LockHold.shared
+	noteParkRow(vm, x: x)
+	parkOnHeld(vm, kind: ParkKind.event, key: node, subject: row)
 end 'entryFileLock'
 
 // entryFileUnlock gives the handle's lock up (runtime/file.maxon's fileUnlock): a handle that holds none succeeds as flock's
 // LOCK_UN does, and on Windows fails writeFailed, as UnlockFileEx refuses it (ERROR_NOT_LOCKED).
 function entryFileUnlock(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = handleArg(vm, f: f, x: x)
-	let held = vm.files.rowAt(row).lock != LockHold.none
+	let held = vm.machine.locks.heldBy(vm.pid, handle: row) != LockHold.none
 	releaseLock(vm, row: row)
-	try failedUnless(vm, f: f, x: x, done: held or not vm.fileSystem.windowsMachine())
+	try failedUnless(vm, f: f, x: x, done: held or not vm.machine.files.windowsMachine())
 end 'entryFileUnlock'
 
 // entryFileClose ends the handle: its lock is given up and its word retired, never given again (runtime/file.maxon's fileClose).
@@ -286,11 +386,27 @@ end 'entryFileClose'
 
 // releaseLock gives up the lock a handle holds, and readies every thread parked in a lock of its file, whose call runs again.
 function releaseLock(mutates vm Vm, row Count)
-	if vm.files.rowAt(row).lock == LockHold.none then return
-	vm.files.rowAt(row).lock = LockHold.none
-	let node = vm.files.rowAt(row).node
-	readyHeldWaiters(vm, kind: ParkKind.event, key: node)
+	let node = vm.machine.locks.release(vm.pid, handle: row)
+	if node.isSome() then readyHeldWaiters(vm, kind: ParkKind.event, key: node.unwrap())
 end 'releaseLock'
+
+// releaseProcessLocks gives up the locks of a process that has ended, as its end closes its handles, and readies every thread of
+// this process parked in a lock of a file they were of.
+function releaseProcessLocks(mutates vm Vm, process ir.Word)
+	for node in vm.machine.locks.releaseProcess(process) 'nodes'
+		readyHeldWaiters(vm, kind: ParkKind.event, key: node)
+	end 'nodes'
+end 'releaseProcessLocks'
+
+// lockWaitOutside is whether the wait of thread t for the lock of a file ends only by what another process does: every handle
+// that keeps its lock out is another process's.
+function lockWaitOutside(vm Vm, t Count) returns bool
+	let row = vm.threadAt(t).parkSubject
+	let asks = vm.files.rowAt(row).asks
+	if asks == LockHold.none then panic("interp: a thread waits for a lock that its handle does not ask for")
+	let node = vm.files.rowAt(row).node
+	return vm.machine.locks.conflicts(node, process: vm.pid, handle: row, exclusive: asks == LockHold.exclusive).outsideOnly()
+end 'lockWaitOutside'
 
 // entryDirectoryResolve is the physical path of the file or directory at a path (the runtime's directoryResolve): with no link on
 // the machine, its one path from the root, `.` and `..` taken as the walk takes them.
@@ -299,6 +415,6 @@ function entryDirectoryResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 	let reach = try reached(vm, row: "rt.directory.resolve", text: path)
 	let found = try reachedNode(vm, f: f, x: x, reach: reach, cases: resolveCases())
 	if not found.isSome() then return
-	let made = newBytes(vm, buf: vm.fileSystem.physicalPath(found.unwrap()).toByteArray())
+	let made = newBytes(vm, buf: vm.machine.files.physicalPath(found.unwrap()).toByteArray())
 	giveRef(vm, x: x, o: made)
 end 'entryDirectoryResolve'

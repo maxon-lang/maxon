@@ -179,23 +179,28 @@ test 'a listing order is a permutation of the names that the seed draws'
 	if seen.count() < 2 then panic("every seed listed the names in one order")
 end 'a listing order is a permutation of the names that the seed draws'
 
+// modifiedOf is the time a node of the machine's files was last written.
+function modifiedOf(vm Vm, node Count) returns FileTime
+	return vm.machine.files.nodeAt(node).modified.clone()
+end 'modifiedOf'
+
 // A file's times are readings of the interpreter's calendar: the write that makes it and each later write read it anew, a read
 // moves none of them, and the directory a name is added to is written when it is.
 test 'a file s times are readings of the interpreter s calendar'
 	var vm = vmOfSeed(0)
 	written(vm, path: "stamped", content: "one")
 	let n = nodeOf(vm, path: "stamped")
-	let first = vm.fileSystem.nodeAt(n).modified.clone()
+	let first = modifiedOf(vm, node: n)
 	if first.seconds != interpretedEpochSeconds or first.nanos == 0 then panic("made at {first.seconds}.{first.nanos}")
-	let directory = vm.fileSystem.nodeAt(vm.fileSystem.working).modified.clone()
+	let directory = modifiedOf(vm, node: vm.working)
 	if directory.seconds != first.seconds or directory.nanos != first.nanos then panic("the working directory was written at {directory.nanos}")
 	written(vm, path: "stamped", content: "two")
-	let second = vm.fileSystem.nodeAt(n).modified.clone()
+	let second = modifiedOf(vm, node: n)
 	if second.seconds != first.seconds or second.nanos <= first.nanos then panic("written again at {second.nanos}, after {first.nanos}")
-	let accessed = vm.fileSystem.nodeAt(n).accessed.clone()
+	let accessed = vm.machine.files.nodeAt(n).accessed.clone()
 	_ = nodeOf(vm, path: "stamped")
-	if vm.fileSystem.nodeAt(n).accessed.nanos != accessed.nanos then panic("a look at the file moved its time read")
-	if vm.fileSystem.nodeAt(vm.fileSystem.root).modified.seconds != interpretedEpochSeconds then panic("the image is not of the calendar's first second")
+	if vm.machine.files.nodeAt(n).accessed.nanos != accessed.nanos then panic("a look at the file moved its time read")
+	if modifiedOf(vm, node: vm.machine.files.root).seconds != interpretedEpochSeconds then panic("the image is not of the calendar's first second")
 end 'a file s times are readings of the interpreter s calendar'
 
 // The machine records when every node was made, as a Linux tmpfs or ext4 does and the native row reads with statx, so a Linux
@@ -255,10 +260,10 @@ end 'two Logger file paths to one file are one sink'
 // where it is unset or empty, and on Windows TMP, then TEMP and USERPROFILE, or the Windows directory where none is set.
 test 'the temporary directory follows the run s environment'
 	var vm = vmOfSeed(0)
-	let windows = vm.fileSystem.windowsMachine()
+	let windows = vm.machine.files.windowsMachine()
 	let variable = windowsTemporaryVariable if windows else posixTemporaryVariable
-	let fallback = windowsDirectory if windows else vm.fileSystem.temporaryText.clone()
-	let named = "{vm.fileSystem.workingText}{FilePath.separator()}elsewhere"
+	let fallback = windowsDirectory if windows else vm.machine.files.temporaryText.clone()
+	let named = "{vm.workingText}{FilePath.separator()}elsewhere"
 	_ = vm.environment.set(variable, value: named)
 	if (try temporaryPath(vm) otherwise panic("the temporary path halted")) != named then panic("{variable} was not followed")
 	_ = vm.environment.set(variable, value: "")

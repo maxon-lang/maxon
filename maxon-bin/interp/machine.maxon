@@ -2,13 +2,13 @@
 // a frame and a return ends one, and the thread that has the turn gives it back after its burst. The loop is outside the type
 // because the dispatch takes the visitor to mutate, which a method cannot give of its own self.
 
-// Machine runs the operations of the IR in a Vm: its visit methods are the interpreter's ir.InstrVisitor and
+// Executor runs the operations of the IR in a Vm: its visit methods are the interpreter's ir.InstrVisitor and
 // ir.TermVisitor. A failure that ends the run is left in the Vm, so a method that fails does no more.
-type Machine implements ir.InstrVisitor, ir.TermVisitor
+type Executor implements ir.InstrVisitor, ir.TermVisitor
 	var vm as Vm
 
-	static function new(consumes vm Vm) returns Machine
-		return Machine{vm: vm}
+	static function new(consumes vm Vm) returns Executor
+		return Executor{vm: vm}
 	end 'new'
 
 	function visitConst(mutates self, f ir.IrFunction, x ir.Instr)
@@ -525,7 +525,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	function visitTrap(mutates self, f ir.IrFunction, t ir.Term)
 		_ = trapInstruction(vm)
 	end 'visitTrap'
-end 'Machine'
+end 'Executor'
 
 // takeEdge goes to the block target and sets its parameters from the arguments args[start] on, count of them. Every argument
 // is read before any parameter is set, since an argument may be a parameter of the same block that another one sets.
@@ -647,7 +647,7 @@ end 'keepPosition'
 // and its error to the register err, unless they are -1.
 function enterFrame(mutates vm Vm, fn Count, dst ir.Word, err ir.Word) throws Halt
 	if vm.frames.count() >= maxCallDepth 'deep'
-		vm.stderr.append("{target.Fault.stackOverflow.words()}\n".toByteArray())
+		vm.writeError("{target.Fault.stackOverflow.words()}\n")
 		throw exitWith(vm, code: stackOverflowExitCode)
 	end 'deep'
 	keepPosition(vm)
@@ -810,7 +810,7 @@ end 'runEndings'
 
 // finishInstruction is what follows an instruction that has run: the destructors of the services it freed, and the windows its
 // result opens for the calls that wait for the arguments after it.
-function finishInstruction(mutates m Machine, info Count, f ir.IrFunction)
+function finishInstruction(mutates m Executor, info Count, f ir.IrFunction)
 	if m.vm.dropWaits.count() > 0 'dropped'
 		let settled = try settleDrops(m.vm) otherwise return
 		if not settled then return
@@ -837,7 +837,7 @@ end 'finishInstruction'
 // runFrame runs the frame at the top of the thread, which is of the function f, until the frame that runs changes, the thread
 // gives up its turn, or the run ends. Each step counts an instruction: the run ends when the program has used its steps, and
 // the thread gives the turn back when its burst is used.
-function runFrame(mutates m Machine, f ir.IrFunction)
+function runFrame(mutates m Executor, f ir.IrFunction)
 	let fi = m.vm.curFn
 	if not m.vm.prog.infoBuiltAt(fi) then buildInfo(m.vm, f: f, fi: fi)
 	m.vm.switched = false
@@ -864,6 +864,10 @@ function runFrame(mutates m Machine, f ir.IrFunction)
 				_ = timeout(m.vm)
 				return
 			end 'limit'
+			if stopReached(m.vm) 'stop'
+				m.vm.fatal = fatalCut
+				return
+			end 'stop'
 			if m.vm.concurrent 'concurrent'
 				m.vm.burst = table.predecessor(m.vm.burst)
 				if m.vm.burst == 0 'spent'

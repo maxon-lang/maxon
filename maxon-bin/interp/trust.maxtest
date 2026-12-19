@@ -1,0 +1,147 @@
+// The roots of the system that a process keeps (trust.maxon), as the library hands them over: each certificate an 8-byte length and
+// its DER, of which those that reach a subject are kept, each once, and found by the subject's raw bytes.
+
+let derSequence = 0x30 as Count
+
+let derInteger = 0x02 as Count
+
+let derExplicitVersion = 0xA0 as Count
+
+let derUtf8String = 0x0C as Count
+
+let derNull = 0x05 as Count
+
+// failedRoots is the status that a load with no certificate and a failure of its own gives, which the library numbers as unreadable.
+let failedRoots = 3 as ir.Word
+
+let noRootsFailure = 0 as ir.Word
+
+typealias CountSets = Array with project.CountList
+
+// derOf is a DER element of a tag and a content of fewer than 128 bytes.
+function derOf(tag Count, content project.CountList) returns project.CountList
+	var element = project.CountList.create(0)
+	element.push(tag)
+	element.push(content.count())
+	element.append(content.clone())
+	return element
+end 'derOf'
+
+// certificateOf is a certificate of the shape the runtime reads a subject through: the version where it is versioned, the serial
+// number, the signature's algorithm, the issuer, the validity and the subject, which is one name of one letter.
+function certificateOf(letter Count, versioned bool) returns project.CountList
+	var tbs = project.CountList.create(0)
+	if versioned then tbs.append(derOf(derExplicitVersion, content: derOf(derInteger, content: numbersOf("2"))))
+	tbs.append(derOf(derInteger, content: numbersOf("5")))
+	tbs.append(derOf(derSequence, content: derOf(derNull, content: project.CountList.create(0))))
+	for _ in 0 upto 2 'issuerAndValidity'
+		tbs.append(derOf(derSequence, content: project.CountList.create(0)))
+	end 'issuerAndValidity'
+	tbs.append(nameOf(letter))
+	return derOf(derSequence, content: derOf(derSequence, content: tbs))
+end 'certificateOf'
+
+// subjectOf is the raw subject that certificateOf gives a letter.
+function nameOf(letter Count) returns project.CountList
+	return derOf(derSequence, content: derOf(derUtf8String, content: numbersOf("{letter}")))
+end 'nameOf'
+
+// framed is the certificates as the library gives them to the runtime: each its length as 8 bytes, little-endian, and itself.
+function framed(certificates CountSets) returns project.CountList
+	var bytes = project.CountList.create(0)
+	for certificate in certificates 'certificates'
+		for i in 0 upto 8 'length'
+			bytes.push((certificate.count() shr (i * 8)) and 255)
+		end 'length'
+		bytes.append(certificate.clone())
+	end 'certificates'
+	return bytes
+end 'framed'
+
+function rootsStatus(mutates b Fn)
+	let status = b.runtime(ir.Rt.rtSystemRootsStatus, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	b.writeAnswer(status)
+end 'rootsStatus'
+
+function rootsLoad(mutates b Fn, certificates CountSets, failure ir.Word)
+	let der = byteArrayOf(b, bytes: framed(certificates))
+	let word = b.konst(failure)
+	let status = b.runtime(ir.Rt.rtSystemRootsLoad, kind: ir.IrKind.kindScalar, args: ir.regs2(der, b: word))
+	b.writeAnswer(status)
+	b.drop(der)
+end 'rootsLoad'
+
+// rootsFind says how many roots have the subject and the bytes they were found as, which are the certificates given, framed.
+function rootsFind(mutates b Fn, subject project.CountList, found CountSets)
+	let name = byteArrayOf(b, bytes: subject)
+	let output = zeroedBytes(b, count: 0)
+	let count = b.runtime(ir.Rt.rtSystemRootsFind, kind: ir.IrKind.kindScalar, args: ir.regs2(output, b: name))
+	b.writeAnswer(count)
+	b.writeBytes(output, count: wordOf(framed(found).count()), separator: " ")
+	b.drop(output)
+	b.drop(name)
+end 'rootsFind'
+
+function setOf(certificate project.CountList) returns CountSets
+	var set = CountSets.create(0)
+	set.push(certificate.clone())
+	return set
+end 'setOf'
+
+function setOfTwo(first project.CountList, second project.CountList) returns CountSets
+	var set = setOf(first)
+	set.push(second.clone())
+	return set
+end 'setOfTwo'
+
+// spelled is the text that writes the numbers as a program's writeAnswer and writeBytes do.
+function spelled(numbers project.CountList) returns String
+	var text = ""
+	for number in numbers 'numbers'
+		text = "{text}{number} "
+	end 'numbers'
+	return text
+end 'spelled'
+
+test 'a load keeps each certificate that has a subject once, and a lookup gives those of a subject in the order they came'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let one = certificateOf(65, versioned: true)
+	let another = certificateOf(65, versioned: false)
+	let other = certificateOf(66, versioned: true)
+	var junk = project.CountList.create(0)
+	junk.push(1)
+	junk.push(2)
+	junk.push(3)
+	var given = setOfTwo(one.clone(), second: one.clone())
+	given.push(junk)
+	given.push(another.clone())
+	given.push(other.clone())
+	rootsStatus(b)
+	rootsLoad(b, certificates: given, failure: failedRoots)
+	rootsStatus(b)
+	rootsFind(b, subject: nameOf(65), found: setOfTwo(one.clone(), second: another.clone()))
+	rootsFind(b, subject: nameOf(66), found: setOf(other.clone()))
+	rootsFind(b, subject: nameOf(67), found: CountSets.create(0))
+	rootsLoad(b, certificates: CountSets.create(0), failure: failedRoots)
+	let out = runCleanAt(p, main: b.idle(), seed: 0)
+	let want = "1 0 0 2 {spelled(framed(setOfTwo(one.clone(), second: another.clone())))}1 {spelled(framed(setOf(other.clone())))}0 0 "
+	if out.stdout != want then panic("roots: {out.stdout}\nwanted {want}")
+end 'a load keeps each certificate that has a subject once, and a lookup gives those of a subject in the order they came'
+
+test 'a load that keeps no certificate is the status of its failure, or of none, and the first load is the one kept'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	var junk = project.CountList.create(0)
+	junk.push(1)
+	rootsLoad(b, certificates: setOf(junk.clone()), failure: failedRoots)
+	rootsLoad(b, certificates: setOf(certificateOf(65, versioned: true)), failure: noRootsFailure)
+	rootsFind(b, subject: nameOf(65), found: CountSets.create(0))
+	let out = runCleanAt(p, main: b.idle(), seed: 0)
+	if out.stdout != "3 3 0 " then panic("roots: {out.stdout}")
+	var q = ir.irProject()
+	var c = Fn.main(q)
+	rootsLoad(c, certificates: setOf(junk.clone()), failure: noRootsFailure)
+	let none = runCleanAt(q, main: c.idle(), seed: 0)
+	if none.stdout != "2 " then panic("roots: {none.stdout}")
+end 'a load that keeps no certificate is the status of its failure, or of none, and the first load is the one kept'

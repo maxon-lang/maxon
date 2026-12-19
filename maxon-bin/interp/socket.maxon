@@ -12,7 +12,7 @@
 // queues the armed record as a timer's fire queues its own (postedQueue), else is kept for the next wait or arm. A deadline is
 // a timer on the clock: the parked thread sleeps until it (Vm.sleepers), and wakeDue ends its wait expired. A thread parked
 // on a socket stays live, so a run whose threads all wait on sockets that nothing will write to ends in the runtime's
-// deadlock.
+// deadlock; a child's wait that only another process of the machine could end (socketWaitOutside) halts the run instead.
 
 // The modes of a socket's readiness, as rt.socket.notify numbers them: reading or accepting, and sending.
 let readingMode = 0 as Count
@@ -147,15 +147,22 @@ typealias LoopSockets = Array with LoopSocket
 
 // Readiness is a mode of a socket: its event entry's state, which is a kept edge, an armed record whose edge has not come, or
 // a parked thread, at most one of them. A record that an edge queued is the socket's no longer: its start finds the socket
-// open or closed (socketRecordStarts).
+// open or closed (socketRecordStarts). The armed record and the parked thread are of the process that made them, owner, and
+// only that process's edge readies them (edge): an edge of another process leaves them for settleSocketEdges.
 type Readiness
 	var kept as bool
 	var armed as Count
 	var waiter as Count
+	var owner as ir.Word
 
 	static function idle() returns Readiness
-		return Readiness{kept: false, armed: 0, waiter: 0}
+		return Readiness{kept: false, armed: 0, waiter: 0, owner: 0}
 	end 'idle'
+
+	// holds is whether a record or a thread of a process waits on the mode's edge.
+	function holds() returns bool
+		return armed != 0 or waiter != 0
+	end 'holds'
 end 'Readiness'
 
 typealias Readinesses = Array with Readiness
@@ -206,19 +213,52 @@ union Attempt
 	end 'taken'
 end 'Attempt'
 
+// SocketWaits are the waits of one process's threads on sockets, by thread: the socket and the mode it waits in and where its
+// wait is. A thread is a thread of one process, so the table is the process's (Vm.socketWaits) and not the network's.
+type SocketWaits
+	var sockets as project.CountList
+	var modes as project.CountList
+	var ends as WaitEnds
+
+	static function new() returns SocketWaits
+		return SocketWaits{sockets: project.CountList.create(0), modes: project.CountList.create(0), ends: WaitEnds.create(0)}
+	end 'new'
+
+	function endOf(t Count) returns WaitEnd
+		if t >= ends.count() then return WaitEnd.none
+		return ends.get(t)
+	end 'endOf'
+
+	function socketOf(t Count) returns Count
+		return try sockets.get(t) otherwise panic("interp: no wait of thread {t}")
+	end 'socketOf'
+
+	function modeOf(t Count) returns Count
+		return try modes.get(t) otherwise panic("interp: no wait of thread {t}")
+	end 'modeOf'
+
+	// set records where thread t's wait on a mode of a socket is.
+	function set(mutates self, t Count, s Count, mode Count, ending WaitEnd)
+		while ends.count() <= t 'grow'
+			sockets.push(0)
+			modes.push(0)
+			ends.push(WaitEnd.none)
+		end 'grow'
+		try sockets.set(t, value: s) otherwise panic("interp: no wait of thread {t}")
+		try modes.set(t, value: mode) otherwise panic("interp: no wait of thread {t}")
+		ends.set(t, value: ending)
+	end 'set'
+end 'SocketWaits'
+
 // Loopback is the interpreter's network: the sockets by their row from 1 (row 0 is no socket), each mode's readiness at
-// modesPerSocket times the row plus the mode, by thread the socket and the mode it waits in and where its wait is, and the next
-// port to hand out.
+// modesPerSocket times the row plus the mode, and the next port to hand out.
 type Loopback
 	var sockets as LoopSockets
 	var modes as Readinesses
-	var waitSockets as project.CountList
-	var waitModes as project.CountList
-	var waitEnds as WaitEnds
 	var nextPort as Count
 
 	static function new() returns Loopback
-		var net = Loopback{sockets: LoopSockets.create(0), modes: Readinesses.create(0), waitSockets: project.CountList.create(0), waitModes: project.CountList.create(0), waitEnds: WaitEnds.create(0), nextPort: firstEphemeralPort}
+		var net = Loopback{sockets: LoopSockets.create(0), modes: Readinesses.create(0), nextPort: firstEphemeralPort}
 		_ = net.add(LoopSocket.make(SocketKind.closed, local: ByteArray.create(0), localPort: 0))
 		return net
 	end 'new'
@@ -254,31 +294,6 @@ type Loopback
 	function isOpen(s Count) returns bool
 		return s != 0 and s < sockets.count() and self.socketAt(s).kind != SocketKind.closed
 	end 'isOpen'
-
-	function endOf(t Count) returns WaitEnd
-		if t >= waitEnds.count() then return WaitEnd.none
-		return waitEnds.get(t)
-	end 'endOf'
-
-	function waitSocketOf(t Count) returns Count
-		return try waitSockets.get(t) otherwise panic("interp: no wait of thread {t}")
-	end 'waitSocketOf'
-
-	function waitModeOf(t Count) returns Count
-		return try waitModes.get(t) otherwise panic("interp: no wait of thread {t}")
-	end 'waitModeOf'
-
-	// setWait records where thread t's wait on a mode of a socket is.
-	function setWait(mutates self, t Count, s Count, mode Count, ending WaitEnd)
-		while waitEnds.count() <= t 'grow'
-			waitSockets.push(0)
-			waitModes.push(0)
-			waitEnds.push(WaitEnd.none)
-		end 'grow'
-		try waitSockets.set(t, value: s) otherwise panic("interp: no wait of thread {t}")
-		try waitModes.set(t, value: mode) otherwise panic("interp: no wait of thread {t}")
-		waitEnds.set(t, value: ending)
-	end 'setWait'
 
 	// freePort is the next port of the ephemeral range that no open socket holds.
 	function freePort(mutates self) returns Count
@@ -468,7 +483,7 @@ end 'socketArg'
 // waitingSocketArg is the socket of an entry that can wait on it, whose timedOut answer starts again from false.
 function waitingSocketArg(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count
 	let s = socketArg(vm, f: f, x: x, i: 0)
-	vm.loopback.socketAt(s).timedOut = false
+	vm.machine.loopback.socketAt(s).timedOut = false
 	return s
 end 'waitingSocketArg'
 
@@ -519,7 +534,7 @@ function endedWait(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, step Ste
 	match step 'step'
 		attempt or
 		parked then panic("interp: a socket's wait that did not end")
-		expired then vm.loopback.socketAt(s).timedOut = true
+		expired then vm.machine.loopback.socketAt(s).timedOut = true
 		cancelled then break 'step'
 	end 'step'
 	try giveFailed(vm, f: f, x: x, errorCase: expiredCase if step == Step.expired else cancelledCase)
@@ -560,49 +575,81 @@ end 'isReady'
 // that is ready reports one.
 function registered(mutates vm Vm, s Count)
 	for mode in 0 upto modesPerSocket 'modes'
-		if isReady(vm.loopback, s: s, mode: mode) then vm.loopback.modeAt(s, mode: mode).kept = true
+		if isReady(vm.machine.loopback, s: s, mode: mode) then vm.machine.loopback.modeAt(s, mode: mode).kept = true
 	end 'modes'
 end 'registered'
 
-// edge is an event of a mode of a socket: it readies the thread parked there, else queues the armed record, else is kept.
+// edge is an event of a mode of a socket: it readies the thread parked there, else queues the armed record, else is kept. A
+// thread or a record of another process is not this process's to ready or queue: it waits for its process to run again, which
+// finds the mode ready (settleSocketEdges).
 function edge(mutates vm Vm, s Count, mode Count)
-	let waiter = vm.loopback.modeAt(s, mode: mode).waiter
+	if vm.machine.loopback.modeAt(s, mode: mode).holds() and vm.machine.loopback.modeAt(s, mode: mode).owner != vm.pid then return
+	let waiter = vm.machine.loopback.modeAt(s, mode: mode).waiter
 	if waiter != 0 'waiter'
-		vm.loopback.modeAt(s, mode: mode).waiter = 0
+		vm.machine.loopback.modeAt(s, mode: mode).waiter = 0
 		endWait(vm, t: waiter, ending: WaitEnd.ready)
 		return
 	end 'waiter'
-	let armed = vm.loopback.modeAt(s, mode: mode).armed
+	let armed = vm.machine.loopback.modeAt(s, mode: mode).armed
 	if armed != 0 'armed'
-		vm.loopback.modeAt(s, mode: mode).armed = 0
+		vm.machine.loopback.modeAt(s, mode: mode).armed = 0
 		postedQueue(vm, record: armed)
 		return
 	end 'armed'
-	vm.loopback.modeAt(s, mode: mode).kept = true
+	vm.machine.loopback.modeAt(s, mode: mode).kept = true
 end 'edge'
+
+// settleSocketEdges gives a process the edges that another process made while this one waited, at the instant its run goes on: a
+// mode that holds this process's thread or record and is ready had its edge then, since a thread parks and a record is armed only
+// in a mode that is not.
+function settleSocketEdges(mutates vm Vm)
+	for s in 1 upto vm.machine.loopback.sockets.count() 'sockets'
+		for mode in 0 upto modesPerSocket 'modes'
+			let mine = vm.machine.loopback.modeAt(s, mode: mode).holds() and vm.machine.loopback.modeAt(s, mode: mode).owner == vm.pid
+			if mine and isReady(vm.machine.loopback, s: s, mode: mode) then edge(vm, s: s, mode: mode)
+		end 'modes'
+	end 'sockets'
+end 'settleSocketEdges'
+
+// closeProcessSockets is the end of a process on the network, as the system makes it: no thread or record of it waits on an edge
+// any more, and every socket it still holds is closed, so that its peers read the end of what it had open.
+function closeProcessSockets(mutates vm Vm)
+	for s in 1 upto vm.machine.loopback.sockets.count() 'sockets'
+		for mode in 0 upto modesPerSocket 'modes'
+			if vm.machine.loopback.modeAt(s, mode: mode).owner != vm.pid then continue 'modes'
+			vm.machine.loopback.modeAt(s, mode: mode).waiter = 0
+			vm.machine.loopback.modeAt(s, mode: mode).armed = 0
+			vm.machine.loopback.modeAt(s, mode: mode).owner = 0
+		end 'modes'
+	end 'sockets'
+	for word in 1 upto vm.descriptors.rows.count() 'descriptors'
+		let held = vm.descriptors.find(word, kind: DescriptorKind.socket)
+		if held.isSome() then closeSocket(vm, s: held.unwrap())
+	end 'descriptors'
+end 'closeProcessSockets'
 
 // endWait ends the wait of a parked thread: its deadline's timer is taken off the clock and it is readied.
 function endWait(mutates vm Vm, t Count, ending WaitEnd)
-	vm.loopback.setWait(t, s: vm.loopback.waitSocketOf(t), mode: vm.loopback.waitModeOf(t), ending: ending)
+	vm.socketWaits.set(t, s: vm.socketWaits.socketOf(t), mode: vm.socketWaits.modeOf(t), ending: ending)
 	readyOffClock(vm, t: t)
 end 'endWait'
 
 // socketDeadlinePassed is what wakeDue does to a thread whose timer is due, and says whether it was a socket's deadline: the wait
 // ends expired, so an edge that comes before the thread runs is kept.
 function socketDeadlinePassed(mutates vm Vm, t Count) returns bool
-	if vm.loopback.endOf(t) != WaitEnd.parked then return false
-	let s = vm.loopback.waitSocketOf(t)
-	let mode = vm.loopback.waitModeOf(t)
-	vm.loopback.modeAt(s, mode: mode).waiter = 0
-	vm.loopback.setWait(t, s: s, mode: mode, ending: WaitEnd.expired)
+	if vm.socketWaits.endOf(t) != WaitEnd.parked then return false
+	let s = vm.socketWaits.socketOf(t)
+	let mode = vm.socketWaits.modeOf(t)
+	vm.machine.loopback.modeAt(s, mode: mode).waiter = 0
+	vm.socketWaits.set(t, s: s, mode: mode, ending: WaitEnd.expired)
 	return true
 end 'socketDeadlinePassed'
 
 // socketWaitCancelled is what the cancel of a coroutine's promise does to its thread, and says whether that thread was parked on
 // a socket: the wait ends cancelled, as the runtime's eventWait ends with eventCancelled.
 function socketWaitCancelled(mutates vm Vm, t Count) returns bool
-	if vm.loopback.endOf(t) != WaitEnd.parked then return false
-	vm.loopback.modeAt(vm.loopback.waitSocketOf(t), mode: vm.loopback.waitModeOf(t)).waiter = 0
+	if vm.socketWaits.endOf(t) != WaitEnd.parked then return false
+	vm.machine.loopback.modeAt(vm.socketWaits.socketOf(t), mode: vm.socketWaits.modeOf(t)).waiter = 0
 	endWait(vm, t: t, ending: WaitEnd.cancelled)
 	return true
 end 'socketWaitCancelled'
@@ -610,9 +657,9 @@ end 'socketWaitCancelled'
 // takeBack takes back the record armed on a mode of a socket whose edge has not come, which is queued cancelled so that its
 // start drops what it holds (runtime/socket.maxon's socketDisarm).
 function takeBack(mutates vm Vm, s Count, mode Count)
-	let armed = vm.loopback.modeAt(s, mode: mode).armed
+	let armed = vm.machine.loopback.modeAt(s, mode: mode).armed
 	if armed == 0 then return
-	vm.loopback.modeAt(s, mode: mode).armed = 0
+	vm.machine.loopback.modeAt(s, mode: mode).armed = 0
 	postedDrop(vm, record: armed)
 end 'takeBack'
 
@@ -620,9 +667,9 @@ end 'takeBack'
 // failure of a wait that its deadline or a cancel ended.
 function resumed(mutates vm Vm) returns Step
 	let t = vm.cur
-	let ending = vm.loopback.endOf(t)
+	let ending = vm.socketWaits.endOf(t)
 	if ending == WaitEnd.none then return Step.attempt
-	vm.loopback.setWait(t, s: 0, mode: 0, ending: WaitEnd.none)
+	vm.socketWaits.set(t, s: 0, mode: 0, ending: WaitEnd.none)
 	return match ending 'ending'
 		none gives Step.attempt
 		parked gives panic("interp: a thread parked on a socket runs")
@@ -636,25 +683,61 @@ end 'resumed'
 // socketAwait): the record armed in the mode is taken back, and a coroutine whose promise was cancelled waits for nothing; an edge kept
 // since is taken, and the call is made again; a deadline that has passed ends it; and else the thread parks, on the deadline's
 // timer where there is one.
-function awaitMode(mutates vm Vm, s Count, mode Count) returns Step
+function awaitMode(mutates vm Vm, x ir.Instr, s Count, mode Count) returns Step
 	takeBack(vm, s: s, mode: mode)
-	let deadline = vm.loopback.socketAt(s).deadlineIn(mode)
+	let deadline = vm.machine.loopback.socketAt(s).deadlineIn(mode)
 	if isCancelled(vm) then return Step.cancelled
-	if vm.loopback.modeAt(s, mode: mode).kept 'kept'
-		vm.loopback.modeAt(s, mode: mode).kept = false
+	if vm.machine.loopback.modeAt(s, mode: mode).kept 'kept'
+		vm.machine.loopback.modeAt(s, mode: mode).kept = false
 		return Step.attempt
 	end 'kept'
 	if deadline != noTimer and deadline <= vm.clockNanos then return Step.expired
 	let t = vm.cur
-	vm.loopback.modeAt(s, mode: mode).waiter = t
-	vm.loopback.setWait(t, s: s, mode: mode, ending: WaitEnd.parked)
+	vm.machine.loopback.modeAt(s, mode: mode).waiter = t
+	vm.machine.loopback.modeAt(s, mode: mode).owner = vm.pid
+	vm.socketWaits.set(t, s: s, mode: mode, ending: WaitEnd.parked)
 	if deadline != noTimer 'timer'
 		vm.threadAt(t).wakeAt = deadline
 		vm.sleepers.push(t)
 	end 'timer'
+	noteParkRow(vm, x: x)
 	waitHere(vm, reason: ParkKind.event, subject: noParkSubject)
 	return Step.parked
 end 'awaitMode'
+
+// heldHere is whether this process holds a socket: its descriptor names it, or it is the end of a connection that a listener of this
+// process holds in its backlog, which no accept has taken yet.
+function heldHere(vm Vm, s Count) returns bool
+	if vm.descriptors.holds(DescriptorKind.socket, row: s) then return true
+	if vm.machine.loopback.socketAt(s).kind != SocketKind.connected then return false
+	for listener in 1 upto vm.machine.loopback.sockets.count() 'listeners'
+		if vm.machine.loopback.socketAt(listener).kind != SocketKind.listening then continue 'listeners'
+		if vm.machine.loopback.socketAt(listener).backlog.contains(s) and vm.descriptors.holds(DescriptorKind.socket, row: listener) then return true
+	end 'listeners'
+	return false
+end 'heldHere'
+
+// socketWaitOutside is whether the wait of a thread on a mode of a socket ends only by what another process does: a listener is
+// connected to, and a datagram socket sent to, by any process, unless the datagram socket takes one sender alone, and the end of
+// a connection, or the room that a connect waits for, is made by the process that holds the other socket.
+function socketWaitOutside(vm Vm, s Count) returns bool
+	return match vm.machine.loopback.socketAt(s).kind 'kind'
+		listening gives true
+		connecting or
+		connected gives not heldHere(vm, s: vm.machine.loopback.socketAt(s).peer)
+		datagram gives datagramSenderOutside(vm, s: s)
+		closed gives panic("interp: a thread waits on the closed socket {s}")
+	end 'kind'
+end 'socketWaitOutside'
+
+// datagramSenderOutside is whether a datagram socket takes its datagrams from a socket that another process holds: from any
+// sender, or from the one socket it is connected to, which no socket of this process is.
+function datagramSenderOutside(vm Vm, s Count) returns bool
+	if vm.machine.loopback.socketAt(s).remote.isEmpty() then return true
+	let sender = vm.machine.loopback.bound(vm.machine.loopback.socketAt(s).remote.clone(), port: vm.machine.loopback.socketAt(s).remotePort, kind: SocketKind.datagram)
+	if not sender.isSome() then return true
+	return not heldHere(vm, s: sender.unwrap())
+end 'datagramSenderOutside'
 
 // deadlineAfter is the time of the clock ms milliseconds from now, or noTimer for 0.
 function deadlineAfter(vm Vm, ms Count) returns ir.Word
@@ -676,22 +759,22 @@ end 'peerRoom'
 // sendBytes is one send of a socket, which bytes is not empty: a connection takes a count of them from 1 up to what its peer
 // has room for, and a connected datagram socket sends them whole.
 function sendBytes(mutates vm Vm, s Count, bytes ByteArray) returns Attempt
-	return match vm.loopback.socketAt(s).kind 'kind'
+	return match vm.machine.loopback.socketAt(s).kind 'kind'
 		listening or
 		connecting gives Attempt.failed(ast.errorSocketSendFailed)
 		connected gives sendStream(vm, s: s, bytes: bytes)
-		datagram gives sendDatagram(vm, s: s, bytes: bytes, address: vm.loopback.socketAt(s).remote.clone(), port: vm.loopback.socketAt(s).remotePort, connected: true)
+		datagram gives sendDatagram(vm, s: s, bytes: bytes, address: vm.machine.loopback.socketAt(s).remote.clone(), port: vm.machine.loopback.socketAt(s).remotePort, connected: true)
 		closed gives panic("interp: a send on a closed socket")
 	end 'kind'
 end 'sendBytes'
 
 function sendStream(mutates vm Vm, s Count, bytes ByteArray) returns Attempt
-	if vm.loopback.socketAt(s).sendEnded then return Attempt.failed(ast.errorSocketSendFailed)
-	let room = peerRoom(vm.loopback, s: s)
+	if vm.machine.loopback.socketAt(s).sendEnded then return Attempt.failed(ast.errorSocketSendFailed)
+	let room = peerRoom(vm.machine.loopback, s: s)
 	if room == 0 then return Attempt.wouldBlock
 	let count = vm.drawn(bytes.count() if bytes.count() < room else room)
-	let peer = vm.loopback.socketAt(s).peer
-	vm.loopback.socketAt(peer).inbound.append(copiedBytes(bytes, start: 0, stop: count))
+	let peer = vm.machine.loopback.socketAt(s).peer
+	vm.machine.loopback.socketAt(peer).inbound.append(copiedBytes(bytes, start: 0, stop: count))
 	edge(vm, s: peer, mode: readingMode)
 	return Attempt.done(count)
 end 'sendStream'
@@ -703,23 +786,23 @@ end 'sendStream'
 function sendDatagram(mutates vm Vm, s Count, bytes ByteArray, address ByteArray, port Count, connected bool) returns Attempt
 	if address.isEmpty() then return Attempt.failed(ast.errorSocketSendFailed)
 	let sent = Attempt.done(bytes.count())
-	let found = vm.loopback.bound(address, port: port, kind: SocketKind.datagram)
+	let found = vm.machine.loopback.bound(address, port: port, kind: SocketKind.datagram)
 	if not found.isSome() 'nobody'
 		if connected 'refused'
-			vm.loopback.socketAt(s).refused = true
+			vm.machine.loopback.socketAt(s).refused = true
 			edge(vm, s: s, mode: readingMode)
 		end 'refused'
 		return sent
 	end 'nobody'
 	let to = found.unwrap()
-	let sender = seenAs(vm.loopback.socketAt(s).local, family: vm.loopback.socketAt(to).local.count())
-	let senderPort = vm.loopback.socketAt(s).localPort
-	let expected = vm.loopback.socketAt(to).remote.clone()
-	if not expected.isEmpty() and not (sameHost(expected, b: sender) and vm.loopback.socketAt(to).remotePort == senderPort) then return sent
-	let queued = try vm.loopback.socketAt(to).datagramBytes + bytes.count() otherwise panic("interp: a datagram queue past memory")
+	let sender = seenAs(vm.machine.loopback.socketAt(s).local, family: vm.machine.loopback.socketAt(to).local.count())
+	let senderPort = vm.machine.loopback.socketAt(s).localPort
+	let expected = vm.machine.loopback.socketAt(to).remote.clone()
+	if not expected.isEmpty() and not (sameHost(expected, b: sender) and vm.machine.loopback.socketAt(to).remotePort == senderPort) then return sent
+	let queued = try vm.machine.loopback.socketAt(to).datagramBytes + bytes.count() otherwise panic("interp: a datagram queue past memory")
 	if queued > receiveQueueBytes then return sent
-	vm.loopback.socketAt(to).datagramBytes = queued
-	vm.loopback.socketAt(to).datagrams.push(Datagram.make(bytes, sender: sender, senderPort: senderPort))
+	vm.machine.loopback.socketAt(to).datagramBytes = queued
+	vm.machine.loopback.socketAt(to).datagrams.push(Datagram.make(bytes, sender: sender, senderPort: senderPort))
 	edge(vm, s: to, mode: readingMode)
 	return sent
 end 'sendDatagram'
@@ -727,7 +810,7 @@ end 'sendDatagram'
 // readBytes is one read of up to most bytes of a socket, which most is at least 1: a connection gives a count of what came from
 // 1 up to most, or 0 once its peer has ended its sending and all is read, and a datagram socket its next datagram, cut to most.
 function readBytes(mutates vm Vm, s Count, most Count) returns (Attempt, ByteArray)
-	return match vm.loopback.socketAt(s).kind 'kind'
+	return match vm.machine.loopback.socketAt(s).kind 'kind'
 		listening or
 		connecting gives (Attempt.failed(ast.errorSocketRecvFailed), ByteArray.create(0))
 		connected gives readStream(vm, s: s, most: most)
@@ -738,15 +821,15 @@ end 'readBytes'
 
 // readStream reads what came to a connection: the read that makes room for a peer that had none is an edge of its sending.
 function readStream(mutates vm Vm, s Count, most Count) returns (Attempt, ByteArray)
-	let queued = vm.loopback.socketAt(s).inbound.count()
+	let queued = vm.machine.loopback.socketAt(s).inbound.count()
 	if queued == 0 'nothing'
-		if vm.loopback.socketAt(s).readEnded then return (Attempt.done(0), ByteArray.create(0))
+		if vm.machine.loopback.socketAt(s).readEnded then return (Attempt.done(0), ByteArray.create(0))
 		return (Attempt.wouldBlock, ByteArray.create(0))
 	end 'nothing'
 	let count = vm.drawn(queued if queued < most else most)
-	let inbound = vm.loopback.socketAt(s).inbound.clone()
-	vm.loopback.socketAt(s).inbound = copiedBytes(inbound, start: count, stop: queued)
-	let peer = vm.loopback.socketAt(s).peer
+	let inbound = vm.machine.loopback.socketAt(s).inbound.clone()
+	vm.machine.loopback.socketAt(s).inbound = copiedBytes(inbound, start: count, stop: queued)
+	let peer = vm.machine.loopback.socketAt(s).peer
 	if peer != 0 and queued >= receiveQueueBytes then edge(vm, s: peer, mode: sendingMode)
 	return (Attempt.done(count), copiedBytes(inbound, start: 0, stop: count))
 end 'readStream'
@@ -761,14 +844,14 @@ end 'readDatagram'
 
 // takeDatagram takes the next datagram of a datagram socket, or reports the refusal a connected send met.
 function takeDatagram(mutates vm Vm, s Count) returns (Attempt, Option with Datagram)
-	if vm.loopback.socketAt(s).refused 'refused'
-		vm.loopback.socketAt(s).refused = false
+	if vm.machine.loopback.socketAt(s).refused 'refused'
+		vm.machine.loopback.socketAt(s).refused = false
 		return (Attempt.failed(ast.errorSocketRecvFailed), Option.none)
 	end 'refused'
-	if vm.loopback.socketAt(s).datagrams.isEmpty() then return (Attempt.wouldBlock, Option.none)
-	let datagram = try vm.loopback.socketAt(s).datagrams.remove(0) otherwise panic("interp: a datagram past the queue")
+	if vm.machine.loopback.socketAt(s).datagrams.isEmpty() then return (Attempt.wouldBlock, Option.none)
+	let datagram = try vm.machine.loopback.socketAt(s).datagrams.remove(0) otherwise panic("interp: a datagram past the queue")
 	let count = datagram.bytes.count()
-	vm.loopback.socketAt(s).datagramBytes = try vm.loopback.socketAt(s).datagramBytes - count otherwise panic("interp: a datagram socket holds fewer bytes than its datagrams")
+	vm.machine.loopback.socketAt(s).datagramBytes = try vm.machine.loopback.socketAt(s).datagramBytes - count otherwise panic("interp: a datagram socket holds fewer bytes than its datagrams")
 	return (Attempt.done(count), Option.some(datagram))
 end 'takeDatagram'
 
@@ -777,27 +860,27 @@ end 'takeDatagram'
 // connectPair makes the two ends of a connection from a socket to a listener, the listener's end in its backlog: the
 // accepted end has the listener's family and port and the address the connect named, as the listener sees it.
 function connectPair(mutates vm Vm, client Count, listener Count)
-	let family = vm.loopback.socketAt(listener).local.count()
-	var accepted = LoopSocket.make(SocketKind.connected, local: seenAs(vm.loopback.socketAt(client).remote, family: family), localPort: vm.loopback.socketAt(listener).localPort)
+	let family = vm.machine.loopback.socketAt(listener).local.count()
+	var accepted = LoopSocket.make(SocketKind.connected, local: seenAs(vm.machine.loopback.socketAt(client).remote, family: family), localPort: vm.machine.loopback.socketAt(listener).localPort)
 	accepted.peer = client
-	accepted.remote = seenAs(vm.loopback.socketAt(client).local, family: family)
-	accepted.remotePort = vm.loopback.socketAt(client).localPort
-	let a = vm.loopback.add(accepted)
-	vm.loopback.socketAt(client).kind = SocketKind.connected
-	vm.loopback.socketAt(client).peer = a
-	vm.loopback.socketAt(listener).backlog.push(a)
+	accepted.remote = seenAs(vm.machine.loopback.socketAt(client).local, family: family)
+	accepted.remotePort = vm.machine.loopback.socketAt(client).localPort
+	let a = vm.machine.loopback.add(accepted)
+	vm.machine.loopback.socketAt(client).kind = SocketKind.connected
+	vm.machine.loopback.socketAt(client).peer = a
+	vm.machine.loopback.socketAt(listener).backlog.push(a)
 	edge(vm, s: listener, mode: readingMode)
 end 'connectPair'
 
 // takeAccepted takes the next connection of a listener's backlog and gives the word of its descriptor, whose room lets the
 // connect that waits first in, which an edge of its sending tells.
 function takeAccepted(mutates vm Vm, listener Count) returns Attempt
-	if vm.loopback.socketAt(listener).kind != SocketKind.listening then return Attempt.failed(ast.errorListenerAcceptFailed)
-	if vm.loopback.socketAt(listener).backlog.isEmpty() then return Attempt.wouldBlock
-	let a = try vm.loopback.socketAt(listener).backlog.remove(0) otherwise panic("interp: a connection past the backlog")
+	if vm.machine.loopback.socketAt(listener).kind != SocketKind.listening then return Attempt.failed(ast.errorListenerAcceptFailed)
+	if vm.machine.loopback.socketAt(listener).backlog.isEmpty() then return Attempt.wouldBlock
+	let a = try vm.machine.loopback.socketAt(listener).backlog.remove(0) otherwise panic("interp: a connection past the backlog")
 	registered(vm, s: a)
-	if not vm.loopback.socketAt(listener).connectors.isEmpty() 'waiting'
-		let c = try vm.loopback.socketAt(listener).connectors.remove(0) otherwise panic("interp: a connect past the list")
+	if not vm.machine.loopback.socketAt(listener).connectors.isEmpty() 'waiting'
+		let c = try vm.machine.loopback.socketAt(listener).connectors.remove(0) otherwise panic("interp: a connect past the list")
 		connectPair(vm, client: c, listener: listener)
 		edge(vm, s: c, mode: sendingMode)
 	end 'waiting'
@@ -807,12 +890,12 @@ end 'takeAccepted'
 // endConnection is the close of one end of a connection: its peer reads the end once it has read what came, and can send no
 // more, and both of its modes have an edge.
 function endConnection(mutates vm Vm, s Count)
-	let peer = vm.loopback.socketAt(s).peer
-	vm.loopback.socketAt(s).peer = 0
+	let peer = vm.machine.loopback.socketAt(s).peer
+	vm.machine.loopback.socketAt(s).peer = 0
 	if peer == 0 then return
-	vm.loopback.socketAt(peer).peer = 0
-	vm.loopback.socketAt(peer).readEnded = true
-	vm.loopback.socketAt(peer).sendEnded = true
+	vm.machine.loopback.socketAt(peer).peer = 0
+	vm.machine.loopback.socketAt(peer).readEnded = true
+	vm.machine.loopback.socketAt(peer).sendEnded = true
 	edge(vm, s: peer, mode: readingMode)
 	edge(vm, s: peer, mode: sendingMode)
 end 'endConnection'
@@ -823,38 +906,38 @@ end 'endConnection'
 // connects that wait on it are refused.
 function closeSocket(mutates vm Vm, s Count)
 	for mode in 0 upto modesPerSocket 'modes'
-		if vm.loopback.modeAt(s, mode: mode).waiter != 0 then panic("interp: socket {s} closed while a thread waits on it")
+		if vm.machine.loopback.modeAt(s, mode: mode).waiter != 0 then panic("interp: socket {s} closed while a thread waits on it")
 		takeBack(vm, s: s, mode: mode)
-		vm.loopback.resetMode(s, mode: mode)
+		vm.machine.loopback.resetMode(s, mode: mode)
 	end 'modes'
-	match vm.loopback.socketAt(s).kind 'kind'
+	match vm.machine.loopback.socketAt(s).kind 'kind'
 		listening then closeListener(vm, s: s)
 		connecting then leaveConnectors(vm, s: s)
 		connected then endConnection(vm, s: s)
 		datagram then break 'kind'
 		closed then panic("interp: socket {s} closed twice")
 	end 'kind'
-	vm.loopback.retire(s)
+	vm.machine.loopback.retire(s)
 end 'closeSocket'
 
 function closeListener(mutates vm Vm, s Count)
-	for a in vm.loopback.socketAt(s).backlog.clone() 'backlog'
+	for a in vm.machine.loopback.socketAt(s).backlog.clone() 'backlog'
 		closeSocket(vm, s: a)
 	end 'backlog'
-	for c in vm.loopback.socketAt(s).connectors.clone() 'connectors'
-		vm.loopback.socketAt(c).refused = true
+	for c in vm.machine.loopback.socketAt(s).connectors.clone() 'connectors'
+		vm.machine.loopback.socketAt(c).refused = true
 		edge(vm, s: c, mode: sendingMode)
 	end 'connectors'
 end 'closeListener'
 
 // leaveConnectors takes a connect that waits off its listener's list.
 function leaveConnectors(mutates vm Vm, s Count)
-	let listener = vm.loopback.socketAt(s).peer
+	let listener = vm.machine.loopback.socketAt(s).peer
 	var left = project.CountList.create(0)
-	for c in vm.loopback.socketAt(listener).connectors 'connectors'
+	for c in vm.machine.loopback.socketAt(listener).connectors 'connectors'
 		if c != s then left.push(c)
 	end 'connectors'
-	vm.loopback.socketAt(listener).connectors = left
+	vm.machine.loopback.socketAt(listener).connectors = left
 end 'leaveConnectors'
 
 // The entries.
@@ -867,19 +950,19 @@ function entrySocketListen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	let port = countArg(vm, f: f, x: x, i: 1)
 	let kind = SocketKind.datagram if argNum(vm, f: f, x: x, i: 2) != 0 else SocketKind.listening
 	if not isLoopback(address) and not isWildcard(address) then throw outsideLoopback(vm, row: "rt.socket.listen", address: address)
-	if port > highestPort or port != 0 and vm.loopback.bindTaken(address, port: port, kind: kind) 'taken'
+	if port > highestPort or port != 0 and vm.machine.loopback.bindTaken(address, port: port, kind: kind) 'taken'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorListenerBindFailed)
 		return
 	end 'taken'
-	let bound = vm.loopback.freePort() if port == 0 else port
-	let s = vm.loopback.add(LoopSocket.make(kind, local: address, localPort: bound))
+	let bound = vm.machine.loopback.freePort() if port == 0 else port
+	let s = vm.machine.loopback.add(LoopSocket.make(kind, local: address, localPort: bound))
 	registered(vm, s: s)
 	try giveSocket(vm, f: f, x: x, s: s)
 end 'entrySocketListen'
 
 function entrySocketBoundPort(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = socketArg(vm, f: f, x: x, i: 0)
-	try giveDone(vm, f: f, x: x, n: vm.loopback.socketAt(s).localPort)
+	try giveDone(vm, f: f, x: x, n: vm.machine.loopback.socketAt(s).localPort)
 end 'entrySocketBoundPort'
 
 // entrySocketConnect connects a socket to a listener at an address of the loopback and a port, which a full backlog keeps
@@ -888,7 +971,7 @@ end 'entrySocketBoundPort'
 // entry runs again after a wait, and finds the socket it made in its thread's wait.
 function entrySocketConnect(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	var s = 0 as Count
-	if vm.loopback.endOf(vm.cur) != WaitEnd.none then s = vm.loopback.waitSocketOf(vm.cur)
+	if vm.socketWaits.endOf(vm.cur) != WaitEnd.none then s = vm.socketWaits.socketOf(vm.cur)
 	var step = resumed(vm)
 	if s == 0 'first'
 		let made = try connectStarted(vm, f: f, x: x)
@@ -896,18 +979,18 @@ function entrySocketConnect(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 		s = made.unwrap()
 	end 'first'
 	while step == Step.attempt 'attempt'
-		if vm.loopback.socketAt(s).kind == SocketKind.connected 'made'
-			vm.loopback.socketAt(s).writeDeadline = noTimer
+		if vm.machine.loopback.socketAt(s).kind == SocketKind.connected 'made'
+			vm.machine.loopback.socketAt(s).writeDeadline = noTimer
 			registered(vm, s: s)
 			try giveSocket(vm, f: f, x: x, s: s)
 			return
 		end 'made'
-		if vm.loopback.socketAt(s).refused 'refused'
+		if vm.machine.loopback.socketAt(s).refused 'refused'
 			closeSocket(vm, s: s)
 			try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketConnectFailed)
 			return
 		end 'refused'
-		step = awaitMode(vm, s: s, mode: sendingMode)
+		step = awaitMode(vm, x: x, s: s, mode: sendingMode)
 	end 'attempt'
 	if step == Step.parked then return
 	closeSocket(vm, s: s)
@@ -922,16 +1005,16 @@ function connectStarted(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Opti
 	if not peer.isSome() then return Option.none
 	let to = peer.unwrap()
 	let datagram = argNum(vm, f: f, x: x, i: 3) != 0
-	var made = LoopSocket.make(SocketKind.datagram if datagram else SocketKind.connecting, local: to.address, localPort: vm.loopback.freePort())
+	var made = LoopSocket.make(SocketKind.datagram if datagram else SocketKind.connecting, local: to.address, localPort: vm.machine.loopback.freePort())
 	made.remote = to.address.clone()
 	made.remotePort = to.port
 	if datagram 'datagram'
-		let d = vm.loopback.add(made)
+		let d = vm.machine.loopback.add(made)
 		registered(vm, s: d)
 		try giveSocket(vm, f: f, x: x, s: d)
 		return Option.none
 	end 'datagram'
-	let listener = vm.loopback.bound(to.address, port: to.port, kind: SocketKind.listening)
+	let listener = vm.machine.loopback.bound(to.address, port: to.port, kind: SocketKind.listening)
 	if not listener.isSome() 'nobody'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketConnectFailed)
 		return Option.none
@@ -939,11 +1022,11 @@ function connectStarted(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Opti
 	let l = listener.unwrap()
 	made.peer = l
 	made.writeDeadline = deadlineAfter(vm, ms: countArg(vm, f: f, x: x, i: 2))
-	let s = vm.loopback.add(made)
-	if vm.loopback.socketAt(l).backlog.count() < listenBacklog 'room'
+	let s = vm.machine.loopback.add(made)
+	if vm.machine.loopback.socketAt(l).backlog.count() < listenBacklog 'room'
 		connectPair(vm, client: s, listener: l)
 	end 'room' else 'full'
-		vm.loopback.socketAt(l).connectors.push(s)
+		vm.machine.loopback.socketAt(l).connectors.push(s)
 	end 'full'
 	return Option.some(s)
 end 'connectStarted'
@@ -959,7 +1042,7 @@ function entrySocketAccept(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 			try finish(vm, f: f, x: x, got: got)
 			return
 		end 'ends'
-		step = awaitMode(vm, s: s, mode: readingMode)
+		step = awaitMode(vm, x: x, s: s, mode: readingMode)
 	end 'attempt'
 	if step == Step.parked then return
 	try endedWait(vm, f: f, x: x, s: s, step: step, expiredCase: ast.errorListenerAcceptFailed, cancelledCase: ast.errorListenerAcceptFailed)
@@ -991,7 +1074,7 @@ function readInto(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, most Coun
 			giveNum(vm, x: x, n: wouldBlockWord)
 			return
 		end 'tried'
-		step = awaitMode(vm, s: s, mode: readingMode)
+		step = awaitMode(vm, x: x, s: s, mode: readingMode)
 	end 'attempt'
 	if step == Step.parked then return
 	try endedWait(vm, f: f, x: x, s: s, step: step, expiredCase: ast.errorSocketTimedOut, cancelledCase: ast.errorSocketRecvFailed)
@@ -1025,7 +1108,7 @@ function sendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, bytes Byt
 			try finish(vm, f: f, x: x, got: ended)
 			return ended.taken()
 		end 'ends'
-		step = awaitMode(vm, s: s, mode: sendingMode)
+		step = awaitMode(vm, x: x, s: s, mode: sendingMode)
 	end 'attempt'
 	if step == Step.parked then return 0
 	try endedWait(vm, f: f, x: x, s: s, step: step, expiredCase: ast.errorSocketTimedOut, cancelledCase: ast.errorSocketSendFailed)
@@ -1101,7 +1184,7 @@ function entrySocketSendTo(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	let s = waitingSocketArg(vm, f: f, x: x)
 	let bytes = try spanOf(vm, f: f, x: x)
 	if not bytes.isSome() then return
-	let notDatagram = vm.loopback.socketAt(s).kind != SocketKind.datagram
+	let notDatagram = vm.machine.loopback.socketAt(s).kind != SocketKind.datagram
 	let peer = try peerArg(vm, f: f, x: x, at: 4, refused: notDatagram, row: "rt.socket.sendTo", errorCase: ast.errorSocketSendFailed)
 	if not peer.isSome() then return
 	let to = peer.unwrap()
@@ -1114,7 +1197,7 @@ end 'entrySocketSendTo'
 function entrySocketReadFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = waitingSocketArg(vm, f: f, x: x)
 	let most = countArg(vm, f: f, x: x, i: 2)
-	if vm.loopback.socketAt(s).kind != SocketKind.datagram 'stream'
+	if vm.machine.loopback.socketAt(s).kind != SocketKind.datagram 'stream'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketRecvFailed)
 		return
 	end 'stream'
@@ -1129,7 +1212,7 @@ function entrySocketReadFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 			try finish(vm, f: f, x: x, got: got)
 			return
 		end 'failed'
-		step = awaitMode(vm, s: s, mode: readingMode)
+		step = awaitMode(vm, x: x, s: s, mode: readingMode)
 	end 'attempt'
 	if step == Step.parked then return
 	try endedWait(vm, f: f, x: x, s: s, step: step, expiredCase: ast.errorSocketTimedOut, cancelledCase: ast.errorSocketRecvFailed)
@@ -1155,7 +1238,7 @@ end 'addressEntry'
 
 function entrySocketLocalAddress(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = socketArg(vm, f: f, x: x, i: 0)
-	let entry = addressEntry(vm.loopback.socketAt(s).local)
+	let entry = addressEntry(vm.machine.loopback.socketAt(s).local)
 	try appendToBuffer(vm, f: f, x: x, i: 1, bytes: entry)
 	try giveDone(vm, f: f, x: x, n: entry.count())
 end 'entrySocketLocalAddress'
@@ -1164,7 +1247,7 @@ end 'entrySocketLocalAddress'
 function setDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr, mode Count)
 	let s = socketArg(vm, f: f, x: x, i: 0)
 	let due = deadlineAfter(vm, ms: countArg(vm, f: f, x: x, i: 1))
-	vm.loopback.socketAt(s).setDeadlineIn(mode, due: due)
+	vm.machine.loopback.socketAt(s).setDeadlineIn(mode, due: due)
 end 'setDeadline'
 
 function entrySocketSetReadDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr)
@@ -1178,26 +1261,26 @@ end 'entrySocketSetWriteDeadline'
 // entrySocketSetKeepAlive records the idle time before a probe, which nothing on the loopback ever needs.
 function entrySocketSetKeepAlive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = socketArg(vm, f: f, x: x, i: 0)
-	vm.loopback.socketAt(s).keepAliveMs = countArg(vm, f: f, x: x, i: 1)
+	vm.machine.loopback.socketAt(s).keepAliveMs = countArg(vm, f: f, x: x, i: 1)
 	try succeed(vm, f: f, x: x)
 end 'entrySocketSetKeepAlive'
 
 function entrySocketTimedOut(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	giveFlag(vm, x: x, b: vm.loopback.socketAt(socketArg(vm, f: f, x: x, i: 0)).timedOut)
+	giveFlag(vm, x: x, b: vm.machine.loopback.socketAt(socketArg(vm, f: f, x: x, i: 0)).timedOut)
 end 'entrySocketTimedOut'
 
 // entrySocketShutdownWrite ends a connection's sending, which its peer reads as the end, while it can still read; sendFailed
 // for a socket that is no connection, as the system's ENOTCONN.
 function entrySocketShutdownWrite(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = socketArg(vm, f: f, x: x, i: 0)
-	if vm.loopback.socketAt(s).kind != SocketKind.connected 'unconnected'
+	if vm.machine.loopback.socketAt(s).kind != SocketKind.connected 'unconnected'
 		try failWith(vm, f: f, x: x, errorCase: ast.errorSocketSendFailed)
 		return
 	end 'unconnected'
-	vm.loopback.socketAt(s).sendEnded = true
-	let peer = vm.loopback.socketAt(s).peer
+	vm.machine.loopback.socketAt(s).sendEnded = true
+	let peer = vm.machine.loopback.socketAt(s).peer
 	if peer != 0 'peer'
-		vm.loopback.socketAt(peer).readEnded = true
+		vm.machine.loopback.socketAt(peer).readEnded = true
 		edge(vm, s: peer, mode: readingMode)
 	end 'peer'
 	try succeed(vm, f: f, x: x)
@@ -1224,28 +1307,29 @@ function entrySocketNotify(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	end 'ended'
 	vm.posted.set(record, bit: postedOnSocketBit)
 	vm.posted.setSocket(record, s: s)
-	if vm.loopback.modeAt(s, mode: mode).kept 'kept'
-		vm.loopback.modeAt(s, mode: mode).kept = false
+	if vm.machine.loopback.modeAt(s, mode: mode).kept 'kept'
+		vm.machine.loopback.modeAt(s, mode: mode).kept = false
 		postedQueue(vm, record: record)
 		return
 	end 'kept'
-	vm.loopback.modeAt(s, mode: mode).armed = record
+	vm.machine.loopback.modeAt(s, mode: mode).armed = record
+	vm.machine.loopback.modeAt(s, mode: mode).owner = vm.pid
 end 'entrySocketNotify'
 
 // socketRecordStarts is whether the socket a posted record was armed on was closed as the record starts, where the record drops
 // what it holds. A word is never given to a second socket, so a closed one's records find it closed.
 function socketRecordStarts(vm Vm, record Count) returns bool
-	return not vm.loopback.isOpen(vm.posted.socket(record))
+	return not vm.machine.loopback.isOpen(vm.posted.socket(record))
 end 'socketRecordStarts'
 
 // socketRecordEnded is what the end of its service does to a record armed on a socket, and says whether the record's edge had
 // not come: then it is taken back, for the end to drop (runtime/socket.maxon's postedSocketDisarmed).
 function socketRecordEnded(mutates vm Vm, record Count) returns bool
 	let s = vm.posted.socket(record)
-	if not vm.loopback.isOpen(s) then return false
+	if not vm.machine.loopback.isOpen(s) then return false
 	for mode in 0 upto modesPerSocket 'modes'
-		if vm.loopback.modeAt(s, mode: mode).armed == record 'armed'
-			vm.loopback.modeAt(s, mode: mode).armed = 0
+		if vm.machine.loopback.modeAt(s, mode: mode).armed == record 'armed'
+			vm.machine.loopback.modeAt(s, mode: mode).armed = 0
 			return true
 		end 'armed'
 	end 'modes'
