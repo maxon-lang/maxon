@@ -69,11 +69,16 @@ end 'endedBySignal'
 
 // trapInstruction ends the program as the executable's trap instruction does (ir.Trap, a routine's trap).
 function trapInstruction(mutates vm Vm) returns Halt
-	vm.writeError("trap\n")
-	return exitWith(vm, code: illegalInstructionExitCode)
+	return faultExit(vm, fault: target.trapFault(vm.machine.arch))
 end 'trapInstruction'
 
-// trap is a panic of the program: the compiled code writes the message to standard error and exits with 1.
+// faultExit ends the program as the runtime's fault handler ends it on every system, with the fault's line and the panic's code;
+// the line stops before the faulting address, which no interpreted run has.
+function faultExit(mutates vm Vm, fault target.Fault) returns Halt
+	return panicLine(vm, prefix: fault.opening(), message: fault.words())
+end 'faultExit'
+
+// trap is a panic of the program: the compiled code writes the message to standard error and exits with the panic's code.
 function trap(mutates vm Vm, message String) returns Halt
 	return panicLine(vm, prefix: "panic: ", message: message)
 end 'trap'
@@ -93,20 +98,41 @@ function timeout(mutates vm Vm) returns Halt
 	return Halt.timedOut
 end 'timeout'
 
+// Halted is the end of a run at a use of what the interpreter has no model of: its reason, which a program marked native-only
+// names, and the message that says the row it was at.
+type Halted
+	var reason as HaltReason
+	var text as String
+
+	static function make(reason HaltReason, consumes text String) returns Halted
+		return Halted{reason: reason, text: text}
+	end 'make'
+end 'Halted'
+
 // unmodelled ends the run at a use of what the native runtime does and the interpreter has no model of, which is no verdict on
 // the program: the outcome says so (Outcome.unmodelled), with what it was in its standard error once the run is over, which a
-// process of the machine other than the first never holds in its own streams, and a caller decides what that is worth.
-function unmodelled(mutates vm Vm, what String) returns Halt
-	if not vm.halted.isSome() then vm.halted = Option.some(what.clone())
-	vm.fatal = fatalUnmodelled
-	return Halt.unmodelled
+// process of the machine other than the first never holds in its own streams, and a caller decides what that is worth. It writes
+// the message of every halt: the row, the clause of the reason, what the row reached, and the line that marks the program.
+function unmodelled(mutates vm Vm, why HaltReason, row String, reached Option with String) returns Halt
+	let reaching = match reached 'reached'
+		some(what) gives ", reaching {what}"
+		none gives ""
+	end 'reached'
+	return haltWith(vm, halted: Halted.make(why, text: "{row} {why.text()}{reaching}: write the line `// native-only: {why.rawValue}`"))
 end 'unmodelled'
 
-// haltRow is the halt of the interpreter at a row it does not run, which a run of the spec tests under the interpreter meets in
-// a test that passes natively.
-function haltRow(mutates vm Vm, row String) returns Halt
-	return unmodelled(vm, what: "{row} is not run by the interpreter: mark the program native-only")
-end 'haltRow'
+// unmodelledInChild ends the run at the halt of a process the run started, which keeps the child's reason and its message, and
+// names the process.
+function unmodelledInChild(mutates vm Vm, ended Halted, pid ir.Word, started String) returns Halt
+	return haltWith(vm, halted: Halted.make(ended.reason, text: "in process {pid}, which {started} started: {ended.text}"))
+end 'unmodelledInChild'
+
+// haltWith records the first halt of the run, which the outcome reports.
+function haltWith(mutates vm Vm, consumes halted Halted) returns Halt
+	if not vm.halted.isSome() then vm.halted = Option.some(halted)
+	vm.fatal = fatalUnmodelled
+	return Halt.unmodelled
+end 'haltWith'
 
 function freedText(vm Vm, o Count, what String) returns String
 	return "{objectText(vm, o: o)} is {what} after it was freed at {siteText(vm, site: vm.h.oFreedAtAt(o))}"
@@ -180,15 +206,42 @@ function newStringView(mutates vm Vm, source Count, consumes text String) return
 	return vm.h.newView(text, source: source, site: site)
 end 'newStringView'
 
-function newBytes(mutates vm Vm, consumes buf ByteArray) returns Count
+function newBytes(mutates vm Vm) returns Count
 	let site = vm.site()
-	return vm.h.newBytes(buf, site: site)
+	return vm.h.newBytes(site)
 end 'newBytes'
+
+function newBytesRoom(mutates vm Vm, count Count) returns Count
+	let site = vm.site()
+	return vm.h.newBytesRoom(count, site: site)
+end 'newBytesRoom'
+
+// newBytesAppended is a byte array of the bytes buf that an entry of the runtime makes with a bytesNew and one bytesAppend.
+function newBytesAppended(mutates vm Vm, consumes buf ByteArray) returns Count
+	let site = vm.site()
+	let reserved = buf.count()
+	return vm.h.newBytesExtended(buf, reserved: reserved, site: site)
+end 'newBytesAppended'
+
+function newBytesExtended(mutates vm Vm, consumes buf ByteArray, reserved Count) returns Count
+	let site = vm.site()
+	return vm.h.newBytesExtended(buf, reserved: reserved, site: site)
+end 'newBytesExtended'
+
+function newBytesCopy(mutates vm Vm, consumes buf ByteArray) returns Count
+	let site = vm.site()
+	return vm.h.newBytesCopy(buf, site: site)
+end 'newBytesCopy'
 
 function newArray(mutates vm Vm) returns Count
 	let site = vm.site()
 	return vm.h.newArray(site)
 end 'newArray'
+
+function newArrayRoom(mutates vm Vm, count Count) returns Count
+	let site = vm.site()
+	return vm.h.newArrayRoom(count, site: site)
+end 'newArrayRoom'
 
 function newSharedBox(mutates vm Vm, kind Count) returns Count
 	let site = vm.site()
@@ -220,8 +273,8 @@ function constantObject(mutates vm Vm, d ir.Datum) returns Count
 	for i in 0 upto d.boxes.count() 'make'
 		let o = match d.boxes.get(i).shape 'shape'
 			words gives newBox(vm, words: ir.datumWordsOf(d.words, first: d.boxes.get(i).first, count: d.boxes.get(i).count))
-			array gives newArray(vm)
-			bytes gives newBytes(vm, buf: ByteArray.create(0))
+			array gives newArrayRoom(vm, count: d.boxes.get(i).capacity)
+			bytes gives newBytesRoom(vm, count: d.boxes.get(i).capacity)
 		end 'shape'
 		try vm.h.oImmortal.set(o, value: true) otherwise panic("Heap.oImmortal: an index past the end")
 		objects.push(o)
@@ -455,7 +508,7 @@ function free(mutates vm Vm, o Count) throws Halt
 		var marked as Count
 		if vm.nativeBoxes.find(o, slot: marked) 'native'
 			let code = vm.nativeBoxes.valueAt(marked)
-			try releaseNative(vm, o: o, code: code)
+			releaseNative(vm, o: o, code: code)
 		end 'native'
 		for i in 0 upto vm.h.oSizeAt(o) 'fields'
 			try freeCell(vm, c: vm.h.field(o, i: i))

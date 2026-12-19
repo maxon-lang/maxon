@@ -55,29 +55,56 @@ test 'a variable that one run sets is not seen by the next run or by the process
 	if host != "unset in the process" then panic("the interpreter changed its own process's environment: {host}")
 end 'a variable that one run sets is not seen by the next run or by the process'
 
-// A POSIX machine starts with no variable, and its names compare byte for byte; a Windows one starts with TMP, which names the
-// temporary directory, and its names are the same in any case, a variable set again keeping its place.
-test 'a POSIX machine starts with no variable and a Windows one with TMP, whose names fold case'
+// A POSIX machine starts with PATH and PWD, whose names compare byte for byte; a Windows one starts with Path and TMP, in a
+// block's sorted order, and its names are the same in any case, a variable set again keeping its place and its spelling.
+test 'a POSIX machine starts with PATH and PWD and a Windows one with Path and TMP, whose names fold case'
 	var posix = ir.irProject(target: ast.Target.linuxX64())
 	var net = Net.over(Fn.main(posix))
 	reportEntry(net.b, index: 0)
-	setVariable(net.b, name: "tmp", value: "1")
-	setVariable(net.b, name: "TMP", value: "2")
-	reportEntry(net.b, index: 0)
 	reportEntry(net.b, index: 1)
 	reportEntry(net.b, index: 2)
-	expectOutput("posix", out: runMain(posix, main: net.b.idle()), wanted: " tmp=1 TMP=2  ")
+	setVariable(net.b, name: "path", value: "1")
+	setVariable(net.b, name: "PATH", value: "2")
+	reportEntry(net.b, index: 0)
+	reportEntry(net.b, index: 2)
+	reportEntry(net.b, index: 3)
+	expectOutput("posix", out: runMain(posix, main: net.b.idle()), wanted: "PATH=/usr/bin PWD=/work  PATH=2 path=1  ")
 	var windows = ir.irProject(target: ast.Target.windowsX64())
 	var machine = Net.over(Fn.main(windows))
 	reportEntry(machine.b, index: 0)
+	reportEntry(machine.b, index: 1)
+	reportEntry(machine.b, index: 2)
+	reportGiven(machine, entry: ir.Rt.rtOsEnvironmentVariable, argument: "path", given: true)
 	reportGiven(machine, entry: ir.Rt.rtOsEnvironmentVariable, argument: "tmp", given: true)
 	setVariable(machine.b, name: "Tmp", value: "X:\\Elsewhere")
+	setVariable(machine.b, name: "PATH", value: "Z:\\Tools")
 	reportEntry(machine.b, index: 0)
 	reportEntry(machine.b, index: 1)
 	removeVariable(machine.b, name: "TMP")
-	reportEntry(machine.b, index: 0)
-	expectOutput("windows", out: runMain(windows, main: machine.b.idle()), wanted: "{windowsTemporaryEntry} 0 C:\\Temp TMP=X:\\Elsewhere   ")
-end 'a POSIX machine starts with no variable and a Windows one with TMP, whose names fold case'
+	reportEntry(machine.b, index: 1)
+	let wanted = "Path=C:\\Windows\\system32;C:\\Windows {windowsTemporaryEntry}  0 C:\\Windows\\system32;C:\\Windows 0 C:\\Temp Path=Z:\\Tools TMP=X:\\Elsewhere  "
+	expectOutput("windows", out: runMain(windows, main: machine.b.idle()), wanted: wanted)
+end 'a POSIX machine starts with PATH and PWD and a Windows one with Path and TMP, whose names fold case'
+
+// lookedUp is a run of a program that asks the system's lookup for a bare name, on a machine whose PATH is its starting one.
+function lookedUp(target ast.Target, name String) returns Outcome
+	var p = ir.irProject(target: target.clone())
+	var b = Fn.main(p)
+	let asked = b.text(name)
+	let found = b.runtime(ir.Rt.rtSubprocessResolveOnPath, kind: ir.IrKind.kindManaged, args: ir.regs1(asked))
+	b.drop(asked)
+	writeByteText(b, bytes: found)
+	b.drop(found)
+	return runMain(p, main: b.idle())
+end 'lookedUp'
+
+// A directory of the starting PATH is one the image does not hold, so a bare name is a program of the host's there.
+test 'a bare-name lookup ends the run naming the program in the first directory of the starting PATH'
+	let name = "nothing-of-this-name"
+	let halted = "rt.subprocess.resolveOnPath {HaltReason.foreignProgram.text()}, reaching"
+	if hostHoldsPathRules(ast.TargetSystem.linux) then expectUnmodelled(lookedUp(ast.Target.linuxX64(), name: name), why: HaltReason.foreignProgram, fragment: "{halted} /usr/bin/{name}")
+	if hostHoldsPathRules(ast.TargetSystem.windows) then expectUnmodelled(lookedUp(ast.Target.windowsX64(), name: name), why: HaltReason.foreignProgram, fragment: "{halted} C:\\Windows\\system32\\{name}")
+end 'a bare-name lookup ends the run naming the program in the first directory of the starting PATH'
 
 function removeVariable(mutates b Fn, name String)
 	let key = b.text(name)
@@ -87,10 +114,10 @@ end 'removeVariable'
 // Windows refuses a value past the 32,767 UTF-16 units SetEnvironmentVariableW takes, which leaves the variable as it was; a POSIX
 // machine takes it.
 test 'a Windows machine refuses a value past its limit and a POSIX one takes it'
-	var windows = MachineEnvironment.starting(true, temporaryDirectory: "C:\\Temp")
+	var windows = MachineEnvironment.starting(true, temporaryDirectory: "C:\\Temp", workingDirectory: "C:\\work")
 	if not windows.set(probeName, value: "a".repeated(windowsValueUnits)) then panic("a value at the limit was refused")
 	if windows.set(probeName, value: "b".repeated(windowsValueUnits + 1)) then panic("a value past the limit was taken")
 	if windows.valueOf(probeName).unwrap() != "a".repeated(windowsValueUnits) then panic("a refused value changed the variable")
-	var posix = MachineEnvironment.starting(false, temporaryDirectory: "/tmp")
+	var posix = MachineEnvironment.starting(false, temporaryDirectory: "/tmp", workingDirectory: "/work")
 	if not posix.set(probeName, value: "b".repeated(windowsValueUnits + 1)) then panic("a POSIX machine refused a long value")
 end 'a Windows machine refuses a value past its limit and a POSIX one takes it'

@@ -425,10 +425,24 @@ function functionDeclared(line String) returns Option with String
 	return nameBeforeParen(line, from: functionDeclarationStart.byteLength())
 end 'functionDeclared'
 
+// haltReasonText is maxon-bin/interp's HaltReason: a case of each reason row, whose raw value is its name, which a program marked
+// native-only says, and the text of each, the clause that follows a row in the halt's message.
+function haltReasonText(runtime RuntimeTable) returns String
+	var sb = "// HaltReason is why the interpreter ends a run at a use of what the native runtime does and it has no model of (the reason\n// rows of the table): its raw value is the word a program marked native-only says.\nenum {haltReasonType}\n"
+	for r in runtime.reasons 'cases'
+		sb = "{sb}\t{r.name} = {output.quoted(r.name)}\n"
+	end 'cases'
+	sb = "{sb}\n\t// text is the clause that follows the row in the halt's message.\n\tfunction text() returns String\n\t\treturn match self 'reason'\n"
+	for r in runtime.reasons 'texts'
+		sb = "{sb}\t\t\t{r.name} gives {output.quoted(r.text)}\n"
+	end 'texts'
+	return "{sb}\t\tend 'reason'\n\tend 'text'\nend '{haltReasonType}'\n"
+end 'haltReasonText'
+
 // interpText is maxon-bin/interp's dispatch from a runtime entry to what runs it: the function of the interpreter entry+name,
 // or what the entry's interp row says, given the interpreter's functions' headers.
 function interpText(runtime RuntimeTable, runs InterpRuns, headers InterpHeaders) returns String throws EmitError
-	var sb = "{header(entriesPath)}// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n"
+	var sb = "{header(entriesPath)}{haltReasonText(runtime)}\n// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n"
 	var others = StringArray.create(0)
 	for e in runtime.entries 'entries'
 		if e.role != callRole 'other'
@@ -467,7 +481,7 @@ end 'entryArm'
 // own does: a call of its family's handler, a bare return for a family of none, or the body of the entry it runs as.
 function runArm(run InterpRun, headers InterpHeaders) returns String throws EmitError
 	return match run.by 'by'
-		family(name, handler, args) gives try familyArm(run, family: name, handler: handler, args: args, headers: headers)
+		family(name, handler, reason, args) gives try familyArm(run, family: name, handler: handler, reason: reason, args: args, headers: headers)
 		same(entry) gives try sameArm(run, same: entry, headers: headers)
 	end 'by'
 end 'runArm'
@@ -478,11 +492,12 @@ function sameArm(run InterpRun, same String, headers InterpHeaders) returns Stri
 	return try entryArm(same, headers: headers)
 end 'sameArm'
 
-// familyArm is the body of the if of the entry run that the family runs: the call of its handler, given the dispatch's own
-// vm, f and x where it takes them, the entry's symbol as row, and the expression of each parameter of the family; thrown
-// where the handler returns a Halt, tried where it throws one.
-function familyArm(run InterpRun, family String, handler Option with String, args FamilyArgs, headers InterpHeaders) returns String throws EmitError
+// familyArm is the body of the if of the entry run that the family runs: the halt of the family's reason at the entry's symbol,
+// or the call of its handler, given the dispatch's own vm, f and x where it takes them, the entry's symbol as row, and the
+// expression of each parameter of the family; thrown where the handler returns a Halt, tried where it throws one.
+function familyArm(run InterpRun, family String, handler Option with String, reason Option with String, args FamilyArgs, headers InterpHeaders) returns String throws EmitError
 	if headers.contains("{entryFunctionPrefix}{run.entry}") then throw EmitError.runTwice(run.entry.clone(), how: "the family {family}")
+	if reason.isSome() then return try haltArm(run, family: family, reason: reason.clone().unwrap(), headers: headers)
 	if not handler.isSome() then return "\t\treturn\n"
 	let name = handler.clone().unwrap()
 	let declared = try headers.get(name) otherwise throw EmitError.handlerNone(family.clone(), handler: name.clone())
@@ -518,6 +533,19 @@ function familyArm(run InterpRun, family String, handler Option with String, arg
 	let tried = "try " if declared.contains(throwsMark) else ""
 	return "\t\t{tried}{call}\n\t\treturn\n"
 end 'familyArm'
+
+// haltArm is the body of the if of an entry whose family only halts: the halt of the family's reason at the entry's symbol, which
+// reaches nothing, made by the one function of the interpreter that writes a halt.
+function haltArm(run InterpRun, family String, reason String, headers InterpHeaders) returns String throws EmitError
+	if not headers.contains(haltFunction) then throw EmitError.handlerNone(family.clone(), handler: haltFunction.clone())
+	return "\t\tthrow {haltFunction}(vm, why: {haltReasonType}.{reason}, row: {output.quoted(run.symbol)}, reached: Option.none)\n"
+end 'haltArm'
+
+// haltFunction is the interpreter's function that ends a run as unmodelled, which writes the message of every halt.
+let haltFunction = "unmodelled"
+
+// haltReasonType is the interpreter's enum of the reasons a run halts for.
+let haltReasonType = "HaltReason"
 
 // dispatchParams are the parameters of the dispatch, which it passes a handler that takes one of the name.
 let dispatchParams = ["vm", "f", "x"]

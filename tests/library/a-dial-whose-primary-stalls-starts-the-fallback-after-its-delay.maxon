@@ -3,7 +3,6 @@
 // primaries' racer waits stallMs before its connect, the fallbacks' racer connects once its head start has passed, and the dial
 // cancels the primary in its wait. Both racers dial the one listener, which holds no second connection afterwards, so the
 // primary never connected; the count of live green threads at main's end shows its coroutine ended.
-// native-only
 //> over the fallback: six
 //> the primary connected too: false
 let stallMs = 10000
@@ -29,6 +28,17 @@ function connectedAgain(mutates listener TcpListener) returns bool
 	return true
 end 'connectedAgain'
 
+// readWord reads until the word's bytes have come, in as many reads as the connection gives them in, or until it ends.
+function readWord(mutates server TcpClient) returns ByteArray
+	var got = ByteArray.create(0)
+	while got.count() < wordBytes 'reads'
+		let more = try server.readSome(wordBytes) otherwise ByteArray.create(0)
+		if more.isEmpty() then break 'reads'
+		got.append(more)
+	end 'reads'
+	return got
+end 'readWord'
+
 function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	var primaries = ByteArrays.create(0)
@@ -48,7 +58,7 @@ function main() returns ExitCode
 		return 3
 	end 'unaccepted'
 	let sent = try client.send("six") otherwise 0
-	let got = try server.readSome(wordBytes) otherwise ByteArray.create(0)
+	let got = readWord(server)
 	print("over the fallback: {String.from(got)}\n")
 	print("the primary connected too: {connectedAgain(listener)}\n")
 	try client.close() otherwise ignore

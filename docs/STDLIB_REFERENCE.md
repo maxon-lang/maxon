@@ -872,7 +872,7 @@ Output: `1 5 9` and `4 9 -1 true`.
 |--------|---------|-------------|
 | `count()` | `Count` | Number of elements. |
 | `isEmpty()` | `bool` | True when `count()` is 0. |
-| `capacity()` | `int(i64.min to i64.max)` | Slots allocated. Negative when the storage is not this array's own yet: `-1` for a slice view that has not been written, other negative values for a literal's or a module-level constant's read-only storage. Treat any negative value as "not owned yet". A `slice` or `clone` copied from co-allocated storage owns its storage and reports the larger of its length and 4, or 0 when empty. |
+| `capacity()` | `int(i64.min to i64.max)` | Slots allocated. Negative when the storage is not this array's own yet: `-1` for a slice view that has not been written, other negative values for a literal's or a module-level constant's read-only storage. Treat any negative value as "not owned yet". A `clone` owns its storage and reports its length, which is 0 for an empty array. |
 | `get(index)` | `borrowed Element` | Lends the element, so the array still owns it; a copy is `.clone()`. Throws `ArrayError.indexOutOfBounds` at or past `count()`, `ArrayError.emptySlot` for a slot that was never written. |
 | `first()` | `borrowed Element` | Lends the element. Throws like `get(0)`. |
 | `last()` | `borrowed Element` | Lends the element. Throws `indexOutOfBounds` when empty. |
@@ -2702,7 +2702,7 @@ end 'DescendantsEndError'
 
 `Process.list()` lists the processes of the host, and `Process.open(pid)` opens one as a `ProcessHandle`, which reads it, waits for its end,
 signals it and ends it, whoever started it. All of this is an addition beyond maxon, which cannot see a process that is not its own child.
-Every program that lists, opens, waits or signals is `// native-only`: the interpreter has no such rows.
+The interpreter runs the process's own handle and the signals the program sends itself, and its machine holds no other process: a program that lists the host's processes, opens another process, reads its details, waits for it, arms a watch on it or ends the tree of another process is `// native-only: hostProcesses`.
 
 ### Listing
 
@@ -3065,7 +3065,7 @@ end 'Signal'
 
 `InterruptWatch` takes signals from the system so that a program reads them instead of meeting their default action: Go's `os/signal`. Ctrl-C no
 longer ends a program that watches `interrupt`. `InterruptAlarm` is the service that waits for one beside the program's work. Both are additions
-beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP, and a program that uses them is `// native-only`.
+beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP. The interpreter runs the watches of the signals the program sends itself; no signal comes to it from outside, so a program that waits for one waits in the deadlock the interpreter reports.
 
 ### InterruptWatch
 

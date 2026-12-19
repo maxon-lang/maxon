@@ -6,7 +6,7 @@
 // Alloc's Drop), and freeing it runs the release that the compiled drop routine runs: a region still held is given back, and
 // a region the run never gave back is a leak at its end; a held table that holds nothing is such a region too. Every other row
 // of the surface drives a process, a thread, a timer or a signal of the system's, which the interpreter has none of: it stops
-// there, and a program that reaches one says `// native-only`.
+// there (HaltReason.debugger), and a program that reaches one is marked native-only for it.
 
 // The address of the first region, and how far apart regions lie: an address no value of the run holds by chance, far past
 // any count of bytes a region has.
@@ -84,19 +84,20 @@ type PageRegions
 	end 'wordAt'
 end 'PageRegions'
 
-// wordPlace is the region and the index of the word at an address and a byte offset, a fault where no held region holds it
-// and a stop where it is no address of the interpreter's or no whole word.
-function wordPlace(mutates vm Vm, base ir.Word, offset ir.Word) returns PlacedWord throws Halt
-	let address = try base + offset otherwise panic("interp: an address past a word")
+// wordPlace is the region and the index of the word that a call of a row names by an address and a byte offset (its arguments 0
+// and 1), a fault where no held region holds it and a stop where it is no address of the interpreter's or no whole word.
+function wordPlace(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns PlacedWord throws Halt
+	let row = ir.rtText(ir.callRuntimeSymbol(x))
+	let address = try argNum(vm, f: f, x: x, i: 0) + argNum(vm, f: f, x: x, i: 1) otherwise panic("interp: an address past a word")
 	let found = vm.pages.regionOf(address)
 	if not found.isSome() 'nowhere'
-		if address >= 0 and address < firstRegionAddress then throw trap(vm, message: target.Fault.accessViolation.words())
-		throw unmodelled(vm, what: "a raw read or write of memory outside a page reservation is not run by the interpreter: mark the program native-only")
+		if address >= 0 and address < firstRegionAddress then throw faultExit(vm, fault: target.Fault.accessViolation)
+		throw unmodelled(vm, why: HaltReason.rawMemory, row: row, reached: Option.some("the address {address}"))
 	end 'nowhere'
 	let i = found.unwrap()
-	if not vm.pages.heldAt(i) then throw trap(vm, message: target.Fault.accessViolation.words())
+	if not vm.pages.heldAt(i) then throw faultExit(vm, fault: target.Fault.accessViolation)
 	let into = try address - vm.pages.baseAt(i) otherwise panic("interp: an address below its region")
-	if into mod regionWordBytes != 0 then throw unmodelled(vm, what: "a word read or written across two words of a page reservation is not run by the interpreter: mark the program native-only")
+	if into mod regionWordBytes != 0 then throw unmodelled(vm, why: HaltReason.rawMemory, row: row, reached: Option.some("the address {address}"))
 	return PlacedWord.at(i, index: try (into / regionWordBytes) as Count otherwise panic("interp: a word past a count"))
 end 'wordPlace'
 
@@ -122,7 +123,7 @@ end 'entryPagesRelease'
 // at every row that would hold a thread or a task in it, so it holds none, and it stops at the open of a table that would
 // take over a machine pin, which only a sampler on Linux hands it.
 function entryProfileHeldOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	if argNum(vm, f: f, x: x, i: 1) != 0 then throw unmodelled(vm, what: "a held table that takes over a machine pin is not run by the interpreter: mark the program native-only")
+	if argNum(vm, f: f, x: x, i: 1) != 0 then throw unmodelled(vm, why: HaltReason.debugger, row: "rt.profile.heldOpen", reached: Option.none)
 	let base = vm.pages.reserve(0)
 	giveNum(vm, x: x, n: base)
 end 'entryProfileHeldOpen'
@@ -136,20 +137,20 @@ function entryProfileHeldRelease(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 end 'entryProfileHeldRelease'
 
 function entryProfileReadWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try wordPlace(vm, base: argNum(vm, f: f, x: x, i: 0), offset: argNum(vm, f: f, x: x, i: 1))
+	let at = try wordPlace(vm, f: f, x: x)
 	let n = try (try vm.pages.words.get(at.region) otherwise panic("PageRegions.words: an index past the end")).get(at.index) otherwise panic("element: index out of range")
 	giveNum(vm, x: x, n: n)
 end 'entryProfileReadWord'
 
 function entryProfileWriteWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let at = try wordPlace(vm, base: argNum(vm, f: f, x: x, i: 0), offset: argNum(vm, f: f, x: x, i: 1))
+	let at = try wordPlace(vm, f: f, x: x)
 	try vm.pages.wordAt(at.region).set(at.index, value: argNum(vm, f: f, x: x, i: 2)) otherwise panic("wordAt: index out of range")
 end 'entryProfileWriteWord'
 
 // releaseNative runs the release of a box of a record with a native drop that the run frees: a page reservation's or a held
-// table's region is given back where the record still holds it (its first word, 0 once released), and a handle or a shared
-// section's mapping, which only a row the interpreter stops at gives, holds none.
-function releaseNative(mutates vm Vm, o Count, code Count) throws Halt
+// table's region is given back where the record still holds it (its first word, 0 once released). A handle, a claim or a shared
+// section's mapping is made only by a row that halts the run, so no record of one holds a word here.
+function releaseNative(mutates vm Vm, o Count, code Count)
 	let held = vm.h.cellWords.nAt(vm.h.field(o, i: 0))
 	if held == 0 then return
 	let entry = ir.nativeDropEntryOf(code)
@@ -157,10 +158,5 @@ function releaseNative(mutates vm Vm, o Count, code Count) throws Halt
 		vm.pages.release(held)
 		return
 	end 'pages'
-	throw unmodelled(vm, what: "the close of an OS handle is not run by the interpreter: mark the program native-only")
+	panic("interp: a record of an OS handle holds a word that no row the interpreter runs gave")
 end 'releaseNative'
-
-// haltSamplerRow is the stop of the interpreter at a row that drives a process, a thread or a signal of the system's.
-function haltSamplerRow(mutates vm Vm, row String) returns Halt
-	return unmodelled(vm, what: "{row} drives the system's processes, which the interpreter does not: mark the program native-only")
-end 'haltSamplerRow'

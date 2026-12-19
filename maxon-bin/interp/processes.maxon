@@ -3,7 +3,7 @@
 // opens any process of the system's, reads its identity, and signals itself, which is how a program interrupts itself: a signal
 // that a watch of interrupts takes is delivered by the hub (interrupts.maxon), and any other has the system's default action,
 // which the table of signals says (target.signalTable). What reaches another process, or reads what only a host has of one, ends
-// the run at its row (haltProcessRow).
+// the run at its row (HaltReason.hostProcesses).
 
 // The answers of the process rows (runtime/Process.maxon): an open that finds no such process, the identity of a word that names
 // no open process, and the answers of a signal.
@@ -29,44 +29,6 @@ function processStart(vm Vm) returns ir.Word
 	return try interpretedEpochSeconds * nanosPerSecond + vm.startNanos otherwise panic("interp: a process start past a word")
 end 'processStart'
 
-// ProcessReason is why a row of a process is not run: what it asks of the host about a process, or what it needs to reach.
-enum ProcessReason
-	details
-	wait
-	status
-	notify
-	tree
-	consoleBreak
-	streams
-	manages
-	table
-	otherProcess
-	foreignProgram
-	depth
-
-	function text() returns String
-		return match self 'reason'
-			details gives "reads the figures that a host keeps of a process (its times and its memory), which the machine's processes have none of"
-			wait gives "waits for the end of a process, which only the collect of a child that the program started gives"
-			status gives "reads the exit status of a process, which only the collect of a child that the program started gives"
-			notify gives "asks to be told of the end of a process, which only the collect of a child that the program started gives"
-			tree gives "ends a process and the tree below it, which the interpreter does not do for the machine's processes"
-			consoleBreak gives "sends Ctrl-Break to a console's process group, which reaches processes outside the machine the interpreter models"
-			streams gives "streams a child, whose interleaving with the program comes from host timing"
-			manages gives "manages a process, which only the host's processes answer"
-			table gives "reads the host's process table"
-			otherProcess gives "waits on another process of the machine, which no process the interpreter runs answers"
-			foreignProgram gives "starts or looks for a program that the machine does not hold"
-			depth gives "starts a child deeper in a tree of processes than the interpreter's host stack allows"
-		end 'reason'
-	end 'text'
-end 'ProcessReason'
-
-// haltProcessRow is the halt of the interpreter at a row of a process that it does not run, for a reason.
-function haltProcessRow(mutates vm Vm, row String, why ProcessReason) returns Halt
-	return unmodelled(vm, what: "{row} {why.text()}: mark the program native-only")
-end 'haltProcessRow'
-
 // haltAtOtherProcessWait ends a child's run, that has nothing left to run, at the row that parks a thread on a socket or a lock of
 // a file that only another process could end, which no process the interpreter runs answers while the child runs whole. It says
 // whether it did: a root run has no other process, and a wait that a thread of the process itself could end is the deadlock the
@@ -76,7 +38,7 @@ function haltAtOtherProcessWait(mutates vm Vm) returns bool
 	var t = vm.live.nextAt(0)
 	while t != 0 'threads'
 		if vm.threadAt(t).parked and vm.threadAt(t).parkedOn == ParkKind.event and eventWaitOutside(vm, t: t) 'outside'
-			_ = haltProcessRow(vm, row: ir.rtText(vm.threadAt(t).parkRow), why: ProcessReason.otherProcess)
+			_ = unmodelled(vm, why: HaltReason.crossProcessWait, row: ir.rtText(vm.threadAt(t).parkRow), reached: Option.none)
 			return true
 		end 'outside'
 		t = vm.live.nextAt(t)
@@ -97,7 +59,7 @@ function entryOsProcessOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	let pid = argNum(vm, f: f, x: x, i: 0)
 	let start = argNum(vm, f: f, x: x, i: 1)
 	let check = argNum(vm, f: f, x: x, i: 2)
-	if pid != vm.pid then throw unmodelled(vm, what: "rt.os.processOpen opens the process {pid}, which is not the program's own, {vm.pid}, and a process of the machine manages only itself: mark the program native-only")
+	if pid != vm.pid then throw unmodelled(vm, why: HaltReason.hostProcesses, row: "rt.os.processOpen", reached: Option.some("the process {pid}"))
 	if check != 0 and start != processStart(vm) 'other'
 		giveNum(vm, x: x, n: processNotFoundWord)
 		return
@@ -164,14 +126,8 @@ function signalledSelf(mutates vm Vm, number Count) returns ir.Word throws Halt
 	match signal.defaultAction() 'action'
 		ignored then return signalDelivered
 		ends then throw endedBySignal(vm, signal: number)
-		stops then throw haltSignal(vm, signal: signal, why: "stops the process, which nothing in the machine resumes")
-		runtimes then throw haltSignal(vm, signal: signal, why: "is the runtime's own to handle, which the interpreter does not")
+		stops or
+		runtimes then throw unmodelled(vm, why: HaltReason.signal, row: "rt.os.processSignalOpen", reached: Option.some(signal.name.clone()))
 	end 'action'
 	panic("interp: a default action of a signal that no arm handles")
 end 'signalledSelf'
-
-// haltSignal is the halt of the interpreter at a signal that the process sends itself and has no watch of, whose default action
-// the interpreter does not run.
-function haltSignal(mutates vm Vm, signal target.SystemSignal, why String) returns Halt
-	return unmodelled(vm, what: "rt.os.processSignalOpen sends the process {signal.name}, which {why}: mark the program native-only")
-end 'haltSignal'

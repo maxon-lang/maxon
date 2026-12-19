@@ -166,6 +166,7 @@ This is the one map of where the site's documentation comes from.
 | Syntax or semantics | `docs/LANGUAGE_REFERENCE.md`, and `docs/BNF_SYNTAX.md` for the grammar |
 | A `public` standard-library API | `docs/STDLIB_REFERENCE.md` |
 | A runtime environment variable | `docs/CLI_REFERENCE.md`, Commands › Environment Variables |
+| A reason the interpreter halts (a `reason` row of `maxon-bin/ir/runtime_entries.tsv`, the word of a `// native-only: <word>` marker) | the table under "Reasons the interpreter halts:" in `docs/COMPILER.md` (The interpreter › What it does not run); `sync-docs.mjs --check` holds its names to the rows |
 | Target support | `docs/CLI_REFERENCE.md`, Targets |
 | Language server behaviour | `docs/CLI_REFERENCE.md`, Commands › The language server (the requests and messages), and `website/src/content/docs/docs/cli/editor.md`, which is written by hand (how a file's project is found and a project file run) |
 | VS Code behaviour | `website/src/content/docs/docs/cli/editor.md` (the extension's page), and `vscode-extension/README.md` and `vscode-extension/CHANGELOG.md` |

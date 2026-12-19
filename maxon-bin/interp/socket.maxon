@@ -28,6 +28,12 @@ let ipv6Bytes = 16 as Count
 
 let scopedIpv6Bytes = 20 as Count
 
+// The room that a read of an address keeps free in the byte array it appends to, as the runtime's does: the most an address entry
+// takes (its length byte and the longest address), and with a datagram's sender, its port of two bytes after it.
+let addressEntryMostBytes = (scopedIpv6Bytes + 1) as Count
+
+let peerMostBytes = (addressEntryMostBytes + 2) as Count
+
 // An IPv4 address seen by an IPv6 socket is IPv4-mapped, ::ffff:a.b.c.d: ten bytes of 0, two of 255, and the address.
 let mappedZeroBytes = 10 as Count
 
@@ -435,11 +441,6 @@ function hexOf(n Count) returns String
 	return text
 end 'hexOf'
 
-// outsideLoopback is the halt at a row that reaches an address the loopback does not have.
-function outsideLoopback(mutates vm Vm, row String, address ByteArray) returns Halt
-	return unmodelled(vm, what: "{row} reaches {addressText(address)}, outside the machine the interpreter models, whose network is its loopback alone: mark the program native-only")
-end 'outsideLoopback'
-
 // addressArg is the address an entry is given as argument i, with an IPv6 address's scope dropped: the loopback has one link.
 function addressArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns ByteArray throws Halt
 	let address = try bytesOf(vm, f: f, x: x, index: i, what: "a socket's address")
@@ -470,7 +471,7 @@ function peerArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, at Count, refused b
 		try giveFailed(vm, f: f, x: x, errorCase: errorCase)
 		return Option.none
 	end 'refused'
-	if not isLoopback(address) then throw outsideLoopback(vm, row: row, address: address)
+	if not isLoopback(address) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some(addressText(address)))
 	return Option.some(Peer.make(address, port: port))
 end 'peerArg'
 
@@ -519,6 +520,15 @@ function giveFailed(mutates vm Vm, f ir.IrFunction, x ir.Instr, errorCase Count)
 	giveCount(vm, x: x, n: 0)
 end 'giveFailed'
 
+// roomOrFail is whether the byte array of argument i has room for bytes more bytes past its length (hasRoom), which a read into
+// it, a file's or a socket's, takes before it reads anything: where it has none the entry fails with the case and reads nothing.
+function roomOrFail(mutates vm Vm, f ir.IrFunction, x ir.Instr, i Count, bytes Count, errorCase Count) returns bool throws Halt
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: i), kind: kindBytes, what: "a read's buffer")
+	if hasRoom(vm, b: b, bytes: bytes) then return true
+	try giveFailed(vm, f: f, x: x, errorCase: errorCase)
+	return false
+end 'roomOrFail'
+
 // finish ends an entry with a call that did not wait: its count or its socket, or its failure.
 function finish(mutates vm Vm, f ir.IrFunction, x ir.Instr, got Attempt) throws Halt
 	match got 'got'
@@ -540,11 +550,12 @@ function endedWait(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, step Ste
 	try giveFailed(vm, f: f, x: x, errorCase: expiredCase if step == Step.expired else cancelledCase)
 end 'endedWait'
 
-// appendToBuffer appends bytes to the byte array of an entry's argument i.
+// appendToBuffer appends the bytes that a read gave to the byte array of an entry's argument i, into the room that roomOrFail
+// found for them.
 function appendToBuffer(mutates vm Vm, f ir.IrFunction, x ir.Instr, i Count, bytes ByteArray) throws Halt
-	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: i), kind: kindBytes, what: "a socket's buffer")
+	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: i), kind: kindBytes, what: "a read's buffer")
 	try restructure(vm, o: b)
-	appendBytes(vm, b: b, more: bytes)
+	appendRead(vm, b: b, bytes: bytes)
 end 'appendToBuffer'
 
 // Readiness, as the runtime's event entry (runtime/eventqueue.maxon) and socketAwait, socketNotify and socketDisarm of
@@ -949,7 +960,7 @@ function entrySocketListen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	let address = try addressArg(vm, f: f, x: x, i: 0)
 	let port = countArg(vm, f: f, x: x, i: 1)
 	let kind = SocketKind.datagram if argNum(vm, f: f, x: x, i: 2) != 0 else SocketKind.listening
-	if not isLoopback(address) and not isWildcard(address) then throw outsideLoopback(vm, row: "rt.socket.listen", address: address)
+	if not isLoopback(address) and not isWildcard(address) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.socket.listen", reached: Option.some(addressText(address)))
 	if port > highestPort or port != 0 and vm.machine.loopback.bindTaken(address, port: port, kind: kind) 'taken'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorListenerBindFailed)
 		return
@@ -1055,8 +1066,9 @@ end 'entrySocketTryAccept'
 
 // readInto is a read of up to most bytes into the byte array of argument 1 after its length, parking while nothing has come
 // until the read deadline where it waits: the count, 0 once the peer has ended its sending, or wouldBlockWord for a read that
-// does not wait and found nothing. most 0 reads nothing.
+// does not wait and found nothing. most 0 reads nothing, and a most past the buffer's room fails bufferOutOfBounds.
 function readInto(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, most Count, waits bool) throws Halt
+	if not (try roomOrFail(vm, f: f, x: x, i: 1, bytes: most, errorCase: ast.errorSocketBufferOutOfBounds)) then return
 	if most == 0 'nothing'
 		try giveDone(vm, f: f, x: x, n: 0)
 		return
@@ -1081,7 +1093,7 @@ function readInto(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, most Coun
 end 'readInto'
 
 // entrySocketReadAppending reads up to most bytes after the buffer's length, parking while none have come, until the read
-// deadline. The interpreter models no buffer's capacity, so a most past it is never bufferOutOfBounds here.
+// deadline.
 function entrySocketReadAppending(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = waitingSocketArg(vm, f: f, x: x)
 	try readInto(vm, f: f, x: x, s: s, most: countArg(vm, f: f, x: x, i: 2), waits: true)
@@ -1197,6 +1209,8 @@ end 'entrySocketSendTo'
 function entrySocketReadFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = waitingSocketArg(vm, f: f, x: x)
 	let most = countArg(vm, f: f, x: x, i: 2)
+	if not (try roomOrFail(vm, f: f, x: x, i: 1, bytes: most, errorCase: ast.errorSocketBufferOutOfBounds)) then return
+	if not (try roomOrFail(vm, f: f, x: x, i: 3, bytes: peerMostBytes, errorCase: ast.errorSocketBufferOutOfBounds)) then return
 	if vm.machine.loopback.socketAt(s).kind != SocketKind.datagram 'stream'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketRecvFailed)
 		return
@@ -1238,6 +1252,7 @@ end 'addressEntry'
 
 function entrySocketLocalAddress(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = socketArg(vm, f: f, x: x, i: 0)
+	if not (try roomOrFail(vm, f: f, x: x, i: 1, bytes: addressEntryMostBytes, errorCase: ast.errorSocketBufferOutOfBounds)) then return
 	let entry = addressEntry(vm.machine.loopback.socketAt(s).local)
 	try appendToBuffer(vm, f: f, x: x, i: 1, bytes: entry)
 	try giveDone(vm, f: f, x: x, n: entry.count())
@@ -1341,7 +1356,7 @@ end 'socketRecordEnded'
 function entrySocketResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let name = String.from(try bytesOf(vm, f: f, x: x, index: 0, what: "a host's name"))
 	if name.toLower() != localhostName 'outside'
-		throw unmodelled(vm, what: "rt.socket.resolve asks for the addresses of \"{name}\", a name outside the machine the interpreter models, which names only {localhostName}: mark the program native-only")
+		throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.socket.resolve", reached: Option.some(Strconv.quote(name)))
 	end 'outside'
 	var four = ByteArray.create(0)
 	four.push(loopbackNetworkByte)
@@ -1350,15 +1365,15 @@ function entrySocketResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	four.push(1)
 	var six = ByteArray.filled(ipv6Bytes - 1, value: 0)
 	six.push(1)
-	var addresses = addressEntry(four)
-	addresses.append(addressEntry(six))
 	try succeed(vm, f: f, x: x)
-	let given = newBytes(vm, buf: addresses)
+	let given = newBytes(vm)
+	appendBytes(vm, b: given, more: addressEntry(four))
+	appendBytes(vm, b: given, more: addressEntry(six))
 	giveRef(vm, x: x, o: given)
 end 'entrySocketResolve'
 
 // entryOsHostname is the machine's name, the one the interpreter gives on every host.
 function entryOsHostname(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let given = newBytes(vm, buf: interpretedHostname.toByteArray())
+	let given = newBytesAppended(vm, buf: interpretedHostname.toByteArray())
 	giveRef(vm, x: x, o: given)
 end 'entryOsHostname'

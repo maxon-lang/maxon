@@ -4,10 +4,10 @@
 // /etc that holds what the library's resolver reads. In an open directory a name it does not hold is not found, as natively. A
 // closed directory takes no change, as the system refuses a user's process one there (accessDenied), and a name it does not hold
 // halts the run, since the real machine's directories hold what the image does not, unless the image says the machine holds
-// exactly the names it lists there (the program's directory) or lacks that name (the system's trust roots, trust.maxon): a miss
-// there is not found. A path is resolved by the host's FilePath
-// rules, which are the target's only where both systems are of one family (hostHoldsPathRules): a run of the other family halts
-// at its first path row. Only regular files and directories exist: no row makes a link, a FIFO or a device.
+// exactly the names it lists there (the program's directory on Windows) or lacks that name (the system's trust roots,
+// trust.maxon): a miss there is not found. A path is resolved by the host's FilePath rules, which are the target's only where
+// both systems are of one family (hostHoldsPathRules): a run of the other family halts at its first path row. Only regular
+// files and directories exist: no row makes a link, a FIFO or a device.
 
 // The names of the image, as each family's machine spells them: its root, the temporary and the working directories in it, and
 // the closed directory that holds the program's executable.
@@ -182,7 +182,8 @@ type MachineFiles
 		let workingNode = made.addImage(made.root, name: working, kind: NodeKind.directory, open: true)
 		made.working = workingNode
 		let bin = made.addImage(made.root, name: binary, kind: NodeKind.directory, open: false)
-		made.nodeAt(bin).exact = true
+		// A POSIX system's /bin holds the system's own programs (/bin/sh), which the machine does not model.
+		made.nodeAt(bin).exact = windows
 		_ = made.addImage(bin, name: executable, kind: NodeKind.executable, open: false)
 		if system == ast.TargetSystem.linux 'linux'
 			let etc = made.addImage(made.root, name: linuxConfigurationName, kind: NodeKind.directory, open: false)
@@ -383,19 +384,9 @@ end 'hostHoldsPathRules'
 function requireHostRules(mutates vm Vm, row String) throws Halt
 	if hostHoldsPathRules(vm.machine.files.system) then return
 	let host = ast.systemName(ast.Target.host().system)
-	throw unmodelled(vm, what: "{row} takes a path of a {ast.systemName(vm.machine.files.system)} machine, whose rules the interpreter running on {host} does not hold: mark the program native-only")
+	let machine = ast.systemName(vm.machine.files.system)
+	throw unmodelled(vm, why: HaltReason.pathRules, row: row, reached: Option.some("a {machine} machine's path on a {host} host"))
 end 'requireHostRules'
-
-// outsideMachine is the halt at a row that reaches a path the machine's image does not hold.
-function outsideMachine(mutates vm Vm, row String, path String) returns Halt
-	return unmodelled(vm, what: "{row} reaches {path}, outside the machine the interpreter models: mark the program native-only")
-end 'outsideMachine'
-
-// atExecutable is the halt at a row that reads or changes the content, the size or the times of the program's executable, which
-// the interpreter builds no file of.
-function atExecutable(mutates vm Vm, row String) returns Halt
-	return unmodelled(vm, what: "{row} reaches {vm.machine.files.executableText}, the program's executable, which the interpreter builds no file of: mark the program native-only")
-end 'atExecutable'
 
 // A Failure is how the runtime sorts what the system refused (failureOf), before each row names it as a case of its own error.
 enum Failure
@@ -515,15 +506,16 @@ union Reach
 end 'Reach'
 
 // located is what a path names, resolved from the working directory. A name that a directory along the path does not hold is not
-// found in an open directory and halts the run in a closed one, the last name aside, whose absence each row answers. A path that
-// holds a NUL is the empty path, as the runtime gives the system (pathExtentOf), which names nothing. POSIX walks each name as the
-// kernel does, through what each names; Windows folds `.` and `..` from the text first, as GetFullPathNameW does.
-function located(mutates vm Vm, row String, text String) returns Place throws Halt
+// found in an open directory and halts the run in a closed one with the reason outside, the last name aside, whose absence each row
+// answers. A path that holds a NUL is the empty path, as the runtime gives the system (pathExtentOf), which names nothing. POSIX
+// walks each name as the kernel does, through what each names; Windows folds `.` and `..` from the text first, as
+// GetFullPathNameW does.
+function located(mutates vm Vm, row String, text String, outside HaltReason = HaltReason.outsideMachine) returns Place throws Halt
 	try requireHostRules(vm, row: row)
 	if text == "" or text.contains("\0") then return Place.refused(Refusal.noEntry)
 	let path = anchored(vm.workingText, text: text)
 	let rootLength = FilePath.rootLengthOf(path) as Count
-	if not vm.machine.files.holdsRoot(path.sliceBytes(0, endPos: rootLength).clone()) then throw outsideMachine(vm, row: row, path: path)
+	if not vm.machine.files.holdsRoot(path.sliceBytes(0, endPos: rootLength).clone()) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(path.clone()))
 	let windows = vm.machine.files.windowsMachine()
 	let names = namesOf(path, from: rootLength, folded: windows)
 	var at = vm.machine.files.root
@@ -542,7 +534,7 @@ function located(mutates vm Vm, row String, text String) returns Place throws Ha
 			continue 'names'
 		end 'held'
 		if lastName(names, at: i as Count) then return Place.absent(at, name: name.clone())
-		if not vm.machine.files.answersMiss(at, name: name) then throw outsideMachine(vm, row: row, path: path)
+		if not vm.machine.files.answersMiss(at, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(path.clone()))
 		return Place.refused(Refusal.noEntry)
 	end 'names'
 	if not windows and FilePath.isSeparator(path.byteAt(table.predecessor(path.byteLength()))) and not vm.machine.files.isDirectory(at) then return Place.refused(Refusal.notDirectory)
@@ -593,16 +585,16 @@ end 'windowsNameAllowed'
 
 // absentRefusal is the answer to a name that an existing directory does not hold: not found where the machine answers a miss
 // (answersMiss), and a halt in any other closed directory, whose real names the machine does not model.
-function absentRefusal(mutates vm Vm, row String, text String, directory Count, name String) returns Refusal throws Halt
-	if not vm.machine.files.answersMiss(directory, name: name) then throw outsideMachine(vm, row: row, path: anchored(vm.workingText, text: text))
+function absentRefusal(mutates vm Vm, row String, text String, directory Count, name String, outside HaltReason) returns Refusal throws Halt
+	if not vm.machine.files.answersMiss(directory, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(anchored(vm.workingText, text: text)))
 	return Refusal.noEntry
 end 'absentRefusal'
 
 // reached is the node a path names, or the refusal of a path that names none.
-function reached(mutates vm Vm, row String, text String) returns Reach throws Halt
-	match consumes try located(vm, row: row, text: text) 'place'
+function reached(mutates vm Vm, row String, text String, outside HaltReason = HaltReason.outsideMachine) returns Reach throws Halt
+	match consumes try located(vm, row: row, text: text, outside: outside) 'place'
 		found(n) then return Reach.node(n)
-		absent(directory, name) then return Reach.refused(try absentRefusal(vm, row: row, text: text, directory: directory, name: name))
+		absent(directory, name) then return Reach.refused(try absentRefusal(vm, row: row, text: text, directory: directory, name: name, outside: outside))
 		refused(refusal) then return Reach.refused(refusal)
 	end 'place'
 end 'reached'
@@ -615,7 +607,7 @@ end 'calendarReading'
 
 // contentOf is the node of a file whose content, size or times a row reads or changes: the executable halts it.
 function contentOf(mutates vm Vm, row String, n Count) throws Halt
-	if vm.machine.files.nodeAt(n).kind == NodeKind.executable then throw atExecutable(vm, row: row)
+	if vm.machine.files.nodeAt(n).kind == NodeKind.executable then throw unmodelled(vm, why: HaltReason.executable, row: row, reached: Option.some(vm.machine.files.executableText.clone()))
 end 'contentOf'
 
 // writeFile replaces the content of the file at a path, made where nothing is as the runtime's writeFile opens it (O_CREAT|O_TRUNC,
@@ -830,7 +822,7 @@ function listed(mutates vm Vm, row String, text String, suffix String) returns L
 		refused(refusal) then return Listing.refused(refusal)
 	end 'reached'
 	if not vm.machine.files.isDirectory(n) then return Listing.refused(Refusal.notDirectory)
-	if not vm.machine.files.listable(n) then throw outsideMachine(vm, row: row, path: anchored(vm.workingText, text: text))
+	if not vm.machine.files.listable(n) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some(anchored(vm.workingText, text: text)))
 	var kept = ast.StringList.create(0)
 	for name in vm.machine.files.nodeAt(n).names 'names'
 		if name.endsWith(suffix) then kept.push(name.clone())

@@ -1,0 +1,235 @@
+// expectationOf is what a program of the corpus whose lines are these says, each line a directive.
+function expectationOf(lines StringArray) returns Expectation
+	var expect = Expectation.new()
+	var stdout = ByteArray.create(0)
+	var stdin = ByteArray.create(0)
+	for line in lines 'lines'
+		applyDirective(expect, stdout: stdout, stdin: stdin, line: line, file: "p.maxon")
+	end 'lines'
+	expect.stdout = String.from(stdout)
+	return expect
+end 'expectationOf'
+
+function expectationOfLine(line String) returns Expectation
+	var lines = StringArray.create(0)
+	lines.push(line.clone())
+	return expectationOf(lines)
+end 'expectationOfLine'
+
+function twoLines(first String, second String) returns Expectation
+	var lines = StringArray.create(0)
+	lines.push(first.clone())
+	lines.push(second.clone())
+	return expectationOf(lines)
+end 'twoLines'
+
+// requireRefusal fails unless the directives were refused once, by a message with every fragment.
+function requireRefusal(expect Expectation, fragments StringArray, what String)
+	if expect.refusals.count() != 1 then panic("nativeonly: {what}: {expect.refusals.count()} refusals, not 1")
+	let refusal = expect.refusals.get(0)
+	for fragment in fragments 'fragments'
+		if not refusal.contains(fragment) then panic("nativeonly: {what}: the refusal `{refusal}` holds no `{fragment}`")
+	end 'fragments'
+end 'requireRefusal'
+
+function fragmentsOf(first String, second String) returns StringArray
+	var fragments = StringArray.create(0)
+	fragments.push(first.clone())
+	fragments.push(second.clone())
+	return fragments
+end 'fragmentsOf'
+
+// otherSystemWord is a system's word that is not the host's.
+function otherSystemWord() returns String
+	for system in ast.TargetSystem.allCases 'systems'
+		if system != ast.Target.host().system then return systemWord(system)
+	end 'systems'
+	panic("nativeonly: the host is the only system")
+end 'otherSystemWord'
+
+function hostSystemWord() returns String
+	return systemWord(ast.Target.host().system)
+end 'hostSystemWord'
+
+test 'a native-only line says a word, and the systems it holds for after on'
+	let alone = expectationOfLine("// native-only: debugger")
+	if alone.refusals.count() != 0 or not alone.markers.isMarked() then panic("nativeonly: a line with a halt reason is refused: {alone.refusals.joined(separator: "; ")}")
+	for system in ast.TargetSystem.allCases 'systems'
+		let held = alone.markers.appliedTo(system)
+		if not held.isSome() or held.unwrap().line() != "// native-only: debugger" then panic("nativeonly: the line that stands alone does not hold for {systemWord(system)}")
+	end 'systems'
+	let words = expectationOfLine("// native-only: steps")
+	if not words.markers.appliedTo(ast.TargetSystem.linux).unwrap().word.isRunner(RunnerWord.steps) then panic("nativeonly: a runner word is not read")
+	let named = expectationOfLine("// native-only: sharedMemory on windows, macos")
+	if named.refusals.count() != 0 then panic("nativeonly: a line on two systems is refused: {named.refusals.joined(separator: "; ")}")
+	if named.markers.appliedTo(ast.TargetSystem.linux).isSome() then panic("nativeonly: a line on windows and macos holds for linux")
+	if not named.markers.appliedTo(ast.TargetSystem.windows).isSome() or not named.markers.appliedTo(ast.TargetSystem.macos).isSome() then panic("nativeonly: a line on windows and macos does not hold for them")
+	table.assertEqStr(named.markers.appliedTo(ast.TargetSystem.macos).unwrap().line(), expected: "// native-only: sharedMemory on windows, macos", label: "the line of a marker on two systems")
+	let apart = twoLines("// native-only: hostProcesses on windows", second: "// native-only: depth on linux, macos")
+	if apart.refusals.count() != 0 then panic("nativeonly: lines for different systems are refused: {apart.refusals.joined(separator: "; ")}")
+	if not apart.markers.appliedTo(ast.TargetSystem.windows).unwrap().word.isHalt(interp.HaltReason.hostProcesses) then panic("nativeonly: windows is not held to hostProcesses")
+	if not apart.markers.appliedTo(ast.TargetSystem.macos).unwrap().word.isHalt(interp.HaltReason.depth) then panic("nativeonly: macos is not held to depth")
+end 'a native-only line says a word, and the systems it holds for after on'
+
+test 'a bare native-only line is refused, naming the words that may be written'
+	let bare = expectationOfLine("// native-only")
+	requireRefusal(bare, fragments: fragmentsOf("malformed // native-only: the line names no reason", second: markerWords()), what: "a bare marker")
+	if bare.markers.isMarked() then panic("nativeonly: a refused line marks the program")
+	requireRefusal(expectationOfLine("// native-only:"), fragments: fragmentsOf("`` is no reason", second: markerWords()), what: "a marker with no word")
+	requireRefusal(expectationOfLine("// native-only on linux"), fragments: fragmentsOf("the line names no reason", second: markerWords()), what: "a marker with no colon")
+end 'a bare native-only line is refused, naming the words that may be written'
+
+test 'a native-only word that is no reason is refused, naming the words that may be written'
+	requireRefusal(expectationOfLine("// native-only: slow"), fragments: fragmentsOf("`slow` is no reason", second: markerWords()), what: "an unknown word")
+	requireRefusal(expectationOfLine("// native-only: Debugger"), fragments: fragmentsOf("`Debugger` is no reason", second: "steps, boxes"), what: "a word of another case")
+end 'a native-only word that is no reason is refused, naming the words that may be written'
+
+test 'a native-only system that is none is refused, naming the systems that may be written'
+	requireRefusal(expectationOfLine("// native-only: steps on plan9"), fragments: fragmentsOf("`plan9` is no system", second: systemWords()), what: "an unknown system")
+	requireRefusal(expectationOfLine("// native-only: steps on linux, plan9"), fragments: fragmentsOf("`plan9` is no system", second: systemWords()), what: "an unknown second system")
+	requireRefusal(expectationOfLine("// native-only: steps on"), fragments: fragmentsOf("names no system", second: systemWords()), what: "an on with no system")
+	requireRefusal(expectationOfLine("// native-only: steps on linux,"), fragments: fragmentsOf("names no system", second: systemWords()), what: "an on with an empty system")
+	requireRefusal(expectationOfLine("// native-only: steps because"), fragments: fragmentsOf("`because` follows the word", second: "optionally followed by"), what: "a word after the word")
+end 'a native-only system that is none is refused, naming the systems that may be written'
+
+test 'a system that two native-only lines or one line name is refused'
+	requireRefusal(expectationOfLine("// native-only: steps on linux, linux"), fragments: fragmentsOf("names linux twice", second: "the system one of"), what: "a system twice in a line")
+	requireRefusal(twoLines("// native-only: steps on linux, macos", second: "// native-only: boxes on macos"), fragments: fragmentsOf("`// native-only: boxes on macos` names macos", second: "`// native-only: steps on linux, macos`"), what: "a system in two lines")
+end 'a system that two native-only lines or one line name is refused'
+
+test 'a native-only line that names no system stands alone, and is refused beside another'
+	requireRefusal(twoLines("// native-only: steps", second: "// native-only: boxes on linux"), fragments: fragmentsOf("stands alone", second: "`// native-only: boxes on linux` stands beside `// native-only: steps`"), what: "a line on a system after one that stands alone")
+	requireRefusal(twoLines("// native-only: steps on linux", second: "// native-only: boxes"), fragments: fragmentsOf("stands alone", second: "`// native-only: boxes` stands beside `// native-only: steps on linux`"), what: "a line that stands alone after one on a system")
+	requireRefusal(twoLines("// native-only: steps", second: "// native-only: boxes"), fragments: fragmentsOf("stands alone", second: "no system"), what: "two lines that stand alone")
+end 'a native-only line that names no system stands alone, and is refused beside another'
+
+test 'a native-only line in a test of the runtime is refused'
+	var marked = expectationOfLine("// native-only: debugger")
+	refuseRuntimeMarkers(marked, file: "tests/runtime/p.maxon")
+	requireRefusal(marked, fragments: fragmentsOf("tests/runtime/p.maxon: malformed // native-only", second: "always runs natively"), what: "a marker in the runtime tier")
+	var plain = expectationOfLine("//> a line")
+	refuseRuntimeMarkers(plain, file: "tests/runtime/q.maxon")
+	if plain.refusals.count() != 0 then panic("nativeonly: a test of the runtime with no marker is refused")
+end 'a native-only line in a test of the runtime is refused'
+
+test 'the words of the runner and the halt reasons of the interpreter are disjoint'
+	for word in RunnerWord.allCases 'runner'
+		_ = try interp.HaltReason.fromRawValue(word.rawValue) otherwise continue 'runner'
+		panic("nativeonly: the runner's word {word.rawValue} is a halt reason of the interpreter")
+	end 'runner'
+	for why in interp.HaltReason.allCases 'reasons'
+		let named = markerWordNamed(why.rawValue)
+		if not named.isSome() or not named.unwrap().isHalt(why) then panic("nativeonly: {why.rawValue} does not read as its reason")
+	end 'reasons'
+	for word in RunnerWord.allCases 'runner'
+		let named = markerWordNamed(word.rawValue)
+		if not named.isSome() or not named.unwrap().isRunner(word) then panic("nativeonly: {word.rawValue} does not read as the runner's word")
+	end 'runner'
+end 'the words of the runner and the halt reasons of the interpreter are disjoint'
+
+// helloSource ends with its output, which every schedule gives.
+let helloSource = "function main() returns ExitCode\n\tprint(\"hello\\n\")\n\treturn 0\nend 'main'\n"
+
+// processesSource lists the processes of the host, which the interpreter does not model: its run halts for hostProcesses.
+let processesSource = "function main() returns ExitCode\n\tlet processes = try Process.list() otherwise panic(\"the processes could not be listed\")\n\tif processes.count() > 0 then print(\"listed\\n\")\n\treturn 0\nend 'main'\n"
+
+// spinSource never ends, so the interpreter's run ends at its step limit.
+let spinSource = "function main() returns ExitCode\n\tvar spinning = true\n\twhile spinning 'spin'\n\t\tspinning = true\n\tend 'spin'\n\treturn 0\nend 'main'\n"
+
+// interpretedWith is the result of the interpreter's run of the source, held to the lines as the directives of a program that
+// prints stdout.
+function interpretedWith(source String, name String, lines StringArray, stdout String) returns TestResult
+	var made = TestDirectory.make("native-only", of: name)
+	let file = FilePath.joinedSpelling(made.path, name: "{name}.maxon")
+	let compiled = loweredForInterpreter(made, file: file, source: source, what: "nativeonly")
+	var expect = expectationOf(lines)
+	if expect.refusals.count() > 0 then panic("nativeonly: the lines are refused: {expect.refusals.joined(separator: "; ")}")
+	expect.stdout = stdout.clone()
+	let result = runInterpreted(compiled, expect: expect, pins: HashPins.forRun())
+	made.ended()
+	return result
+end 'interpretedWith'
+
+function requireHolds(result TestResult, what String)
+	if result.outcome != TestOutcome.testPassed then panic("nativeonly: {what} fails: {result.detail}")
+end 'requireHolds'
+
+// requireFails fails unless the result is a failure whose message has every fragment.
+function requireFails(result TestResult, fragments StringArray, what String)
+	if result.outcome != TestOutcome.testFailed then panic("nativeonly: {what} does not fail")
+	for fragment in fragments 'fragments'
+		if not result.detail.contains(fragment) then panic("nativeonly: {what}: the failure `{result.detail}` holds no `{fragment}`")
+	end 'fragments'
+end 'requireFails'
+
+function directiveLines(first String) returns StringArray
+	var lines = StringArray.create(0)
+	lines.push(first.clone())
+	return lines
+end 'directiveLines'
+
+test 'a program that halts for the reason its marker names holds, on every system or on the one it names'
+	requireHolds(interpretedWith(processesSource, name: "halts", lines: directiveLines("// native-only: hostProcesses"), stdout: "listed\n"), what: "a marker that names the halt")
+	requireHolds(interpretedWith(processesSource, name: "halts-on-host", lines: directiveLines("// native-only: hostProcesses on {hostSystemWord()}"), stdout: "listed\n"), what: "a marker on the host's system that names the halt")
+end 'a program that halts for the reason its marker names holds, on every system or on the one it names'
+
+test 'a program that halts for another reason than its marker names fails, naming the line to write'
+	let wrong = interpretedWith(processesSource, name: "halts-wrong", lines: directiveLines("// native-only: depth"), stdout: "listed\n")
+	requireFails(wrong, fragments: fragmentsOf("the program says `// native-only: depth`, but the interpreter's run halts for hostProcesses", second: "write `// native-only: hostProcesses`"), what: "a marker of another reason")
+	let onSystem = interpretedWith(processesSource, name: "halts-wrong-on", lines: directiveLines("// native-only: depth on {hostSystemWord()}"), stdout: "listed\n")
+	requireFails(onSystem, fragments: fragmentsOf("halts for hostProcesses", second: "write `// native-only: hostProcesses on {hostSystemWord()}`"), what: "a marker of another reason on the host's system")
+	let runner = interpretedWith(processesSource, name: "halts-runner", lines: directiveLines("// native-only: boxes"), stdout: "listed\n")
+	requireFails(runner, fragments: fragmentsOf("halts for hostProcesses", second: "write `// native-only: hostProcesses`"), what: "a runner word of a program that halts")
+end 'a program that halts for another reason than its marker names fails, naming the line to write'
+
+test 'a program that halts with no marker, or with one for another system, fails as it does without the directive'
+	let plain = interpretedWith(processesSource, name: "halts-plain", lines: StringArray.create(0), stdout: "listed\n")
+	requireFails(plain, fragments: fragmentsOf("the interpreter does not model what the program uses", second: "write the line `// native-only: hostProcesses`"), what: "an unmarked program that halts")
+	let other = interpretedWith(processesSource, name: "halts-other-system", lines: directiveLines("// native-only: hostProcesses on {otherSystemWord()}"), stdout: "listed\n")
+	requireFails(other, fragments: fragmentsOf("the interpreter does not model what the program uses", second: "write the line `// native-only: hostProcesses`"), what: "a program marked for another system")
+	if other.detail.contains("the program says") then panic("nativeonly: a marker for another system is held to the run: {other.detail}")
+end 'a program that halts with no marker, or with one for another system, fails as it does without the directive'
+
+test 'a marked program that passes every schedule fails, naming the marker to remove'
+	let result = interpretedWith(helloSource, name: "passes", lines: directiveLines("// native-only: hostProcesses"), stdout: "hello\n")
+	requireFails(result, fragments: fragmentsOf("passes under every schedule it was given", second: "remove `// native-only: hostProcesses`"), what: "a marker on a program that passes")
+	let runner = interpretedWith(helloSource, name: "passes-runner", lines: directiveLines("// native-only: platform on {hostSystemWord()}"), stdout: "hello\n")
+	requireFails(runner, fragments: fragmentsOf("remove `// native-only: platform on {hostSystemWord()}`", second: "names nothing"), what: "a runner word on a program that passes")
+	requireHolds(interpretedWith(helloSource, name: "passes-plain", lines: StringArray.create(0), stdout: "hello\n"), what: "an unmarked program that passes")
+	requireHolds(interpretedWith(helloSource, name: "passes-other-system", lines: directiveLines("// native-only: hostProcesses on {otherSystemWord()}"), stdout: "hello\n"), what: "a program marked for another system, which passes")
+end 'a marked program that passes every schedule fails, naming the marker to remove'
+
+test 'a program whose interpreted output differs holds a runner word of output, and fails any other'
+	for word in RunnerWord.allCases 'words'
+		if not word.showsAsDifferentOutput() then continue 'words'
+		requireHolds(interpretedWith(helloSource, name: "differs-{word.rawValue}", lines: directiveLines("// native-only: {word.rawValue}"), stdout: "another\n"), what: "the word {word.rawValue} on a run that differs")
+	end 'words'
+	let timeout = interpretedWith(helloSource, name: "differs-steps", lines: directiveLines("// native-only: steps"), stdout: "another\n")
+	requireFails(timeout, fragments: fragmentsOf("the interpreter's stdout differs", second: "which only boxes, platform name"), what: "steps on a run that differs")
+	let halt = interpretedWith(helloSource, name: "differs-halt", lines: directiveLines("// native-only: hostProcesses"), stdout: "another\n")
+	requireFails(halt, fragments: fragmentsOf("the interpreter's stdout differs", second: "the program says `// native-only: hostProcesses`"), what: "a halt reason on a run that differs")
+	let unmarked = interpretedWith(helloSource, name: "differs-plain", lines: StringArray.create(0), stdout: "another\n")
+	requireFails(unmarked, fragments: fragmentsOf("the interpreter's stdout differs", second: "--- actual"), what: "an unmarked run that differs")
+	if unmarked.detail.contains("the program says") then panic("nativeonly: an unmarked run names a marker: {unmarked.detail}")
+end 'a program whose interpreted output differs holds a runner word of output, and fails any other'
+
+test 'a program that runs past the step limit holds steps, and fails any other word'
+	requireHolds(interpretedWith(spinSource, name: "spins", lines: directiveLines("// native-only: steps"), stdout: ""), what: "steps on a run that times out")
+	let boxes = interpretedWith(spinSource, name: "spins-boxes", lines: directiveLines("// native-only: boxes"), stdout: "")
+	requireFails(boxes, fragments: fragmentsOf("timed out (interpreted)", second: "write `// native-only: steps`"), what: "boxes on a run that times out")
+	let plain = interpretedWith(spinSource, name: "spins-plain", lines: StringArray.create(0), stdout: "")
+	requireFails(plain, fragments: fragmentsOf("timed out (interpreted)", second: "step limit"), what: "an unmarked run that times out")
+end 'a program that runs past the step limit holds steps, and fails any other word'
+
+test 'a violation of the memory model is held by no word'
+	let marker = expectationOfLine("// native-only: steps").markers.appliedTo(ast.TargetSystem.linux).unwrap()
+	let violated = Departure.violated("the interpreter found a violation of the memory model")
+	for word in RunnerWord.allCases 'runner'
+		if MarkerWord.runner(word).holdsAfter(violated) then panic("nativeonly: the runner's word {word.rawValue} holds a violation")
+	end 'runner'
+	for why in interp.HaltReason.allCases 'reasons'
+		if MarkerWord.halts(why).holdsAfter(violated) then panic("nativeonly: the reason {why.rawValue} holds a violation")
+	end 'reasons'
+	let result = departureResult(violated, marker: Option.some(marker))
+	requireFails(result, fragments: fragmentsOf("a violation of the memory model", second: "fix the program or the interpreter"), what: "a violation of a marked program")
+end 'a violation of the memory model is held by no word'

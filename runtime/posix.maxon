@@ -61,22 +61,26 @@
 		return errno == eagain
 	end 'lockHeldByAnother'
 
-	// readRetrying is one read of up to length bytes of an fd, made again after a signal: its count, 0 at the end, or -errno.
+	// readRetrying is one read of up to length bytes of an fd, made again after a signal: its count, 0 at the end, or -errno. The
+	// call asks for at most callBytes of the length.
 	function readRetrying(fd Count, buffer Count, length Count) returns Count
-		var got = sysRead(fd, buffer: buffer, length: length)
+		let asked = callBytes(length)
+		var got = sysRead(fd, buffer: buffer, length: asked)
 		while interrupted(got) 'again'
-			got = sysRead(fd, buffer: buffer, length: length)
+			got = sysRead(fd, buffer: buffer, length: asked)
 		end 'again'
 		return got
 	end 'readRetrying'
 
 	// readFileHandleAt is a pread of an open file's fd, made again after a signal, in the blocking bracket: the count it read, 0
-	// at the end, or 0 with the errno at osErrorAddress. The fd's position stays where it was.
+	// at the end, or 0 with the errno at osErrorAddress. The fd's position stays where it was. The call asks for at most
+	// callBytes of the length.
 	function readFileHandleAt(fd Count, buffer Count, length Count, offset Count, osErrorAddress Count) returns Count
+		let asked = callBytes(length)
 		enterBlocking()
-		var got = sysPread(fd, buffer: buffer, length: length, offset: offset)
+		var got = sysPread(fd, buffer: buffer, length: asked, offset: offset)
 		while interrupted(got) 'again'
-			got = sysPread(fd, buffer: buffer, length: length, offset: offset)
+			got = sysPread(fd, buffer: buffer, length: asked, offset: offset)
 		end 'again'
 		exitBlocking()
 		if failed(got) 'refused'
@@ -86,12 +90,12 @@
 		return got
 	end 'readFileHandleAt'
 
-	// writeAll writes the bytes at an address to an fd, as many calls as the kernel takes, and gives the errno that
-	// stopped it, or 0.
+	// writeAll writes the bytes at an address to an fd, as many calls as the kernel takes, each asking for at most callBytes
+	// of what is left, and gives the errno that stopped it, or 0.
 	function writeAll(fd Count, data Count, length Count) returns Count
 		var done = 0 as Count
 		while done < length 'write'
-			let written = sysWrite(fd, data: __Raw.wrappingAdd(data, right: done), length: length - done)
+			let written = sysWrite(fd, data: __Raw.wrappingAdd(data, right: done), length: callBytes(length - done))
 			if failed(written) 'failed'
 				if interrupted(written) then continue 'write'
 				return errnoOf(written)

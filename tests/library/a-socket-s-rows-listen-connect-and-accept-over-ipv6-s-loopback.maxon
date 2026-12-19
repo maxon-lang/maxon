@@ -3,7 +3,6 @@
 // ends before the accept, and a word goes across. A kernel without IPv6 refuses the listen, so the program runs only on a host
 // that has it.
 // host: ipv6
-// native-only
 //> over ::1: six
 typealias Bytes = __ManagedMemory with Byte
 
@@ -55,12 +54,17 @@ function sendAll(socket Count, text String) returns String
 	return ""
 end 'sendAll'
 
-// readText reads what one read of a socket gives, as text, or the failure's name.
-function readText(socket Count) returns String
+// readText reads a text of a count of bytes, as text, in as many reads as the socket gives them in, or the failure's name; the
+// end of the peer's sending ends it short.
+function readText(socket Count, bytes Count) returns String
 	var buffer = try Bytes.create(pieceBytes, elementSize: 1) otherwise return "no buffer"
-	_ = try __Builtins.socketReadAppending(socket, buffer, pieceBytes) otherwise (e) 'unread'
-		return socketFailure(e)
-	end 'unread'
+	while buffer.length() < bytes 'reads'
+		let left = try bytes - buffer.length() otherwise panic("the loop reads while the text is short")
+		let got = try __Builtins.socketReadAppending(socket, buffer, left) otherwise (e) 'unread'
+			return socketFailure(e)
+		end 'unread'
+		if got == 0 then break 'reads'
+	end 'reads'
 	return String.from(ByteArray.init(buffer))
 end 'readText'
 
@@ -76,7 +80,7 @@ function main() returns ExitCode
 	end 'unconnected'
 	let connection = try __Builtins.socketAccept(listener) otherwise return 4
 	let unsent = sendAll(socket, text: "six")
-	print("over ::1: {readText(connection)}{unsent}\n")
+	print("over ::1: {readText(connection, bytes: 3)}{unsent}\n")
 	try __Builtins.socketClose(connection) otherwise return 5
 	try __Builtins.socketClose(socket) otherwise return 6
 	try __Builtins.socketClose(listener) otherwise return 7

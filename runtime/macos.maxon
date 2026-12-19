@@ -416,18 +416,19 @@
 	// FIFO's fd is non-blocking (readWithoutWaitingForClose): where it has nothing yet, the read waits in poll(2), whose
 	// timeout grows from fifoPollFirstMs to fifoPollMostMs, and reads again, so that data ends the wait at once and the end of
 	// the file, which macOS gives no poll event for, is read within one timeout. It never cancels a call in progress, and checks
-	// for none between polls, as a blocking read does not.
+	// for none between polls, as a blocking read does not. The call asks for at most callBytes of the length.
 	function readSlot(slot Count, buffer Count, length Count, osErrorAddress Count) returns Count
 		let fd = slotHandle(slot)
+		let asked = callBytes(length)
 		enterBlocking()
-		var result = sysRead(fd, buffer: buffer, length: length)
+		var result = sysRead(fd, buffer: buffer, length: asked)
 		var timeout = fifoPollFirstMs
 		while failed(result) and (interrupted(result) or unready(result)) 'again'
 			if unready(result) 'nothing'
 				_ = pollReadable(fd, timeoutMs: timeout)
 				timeout = fifoPollMostMs if timeout >= fifoPollMostMs / 2 else timeout * 2
 			end 'nothing'
-			result = sysRead(fd, buffer: buffer, length: length)
+			result = sysRead(fd, buffer: buffer, length: asked)
 		end 'again'
 		exitBlocking()
 		if failed(result) 'refused'

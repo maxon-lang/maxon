@@ -565,7 +565,7 @@
   `timerStarts`, `syscalls` (the blocking brackets entered), `slices`, `preempts` (the monitor's asks honoured), `parkWakes` (the
   returns of a thread's park on its note or of its wait in the event queue's, not the monitor's sleeps), `netpollBlocks` (the
   parks on an event entry), `idleProcessors`, `threadRecordsCarved`, `timerScanSteps` and `globalPushes`; the interpreter's scheduler
-  answers one active worker and 0 for the rest. maxon's `parallelBoundary` and `currentStackBytes` are dropped (above).
+  answers one active worker and no idle processor, and halts a read of any other count (`// native-only: scheduler`). maxon's `parallelBoundary` and `currentStackBytes` are dropped (above).
   `quiesce()` is maxon's: the calling green thread waits until nothing else can run and answers how many green threads and
   behaviours are left live (`GreenThreadCount` there, a `Count` here), and one green thread waits at a time: a second ends the
   program with maxon's runtime abort 123 (`schedulerQuiesceWaiterTaken`, exit 2). The thread that is counted idle when no
@@ -962,8 +962,8 @@
   They give `ProcessEntry` values (id and parent as fields; the name, as a view that `.clone()` keeps, and `Reading`s of the start, the processor time and the resident memory as functions of the entry) and
   throw the library's `ProcessError`: `list()` throws `failed` where the host cannot list (or gave what the runtime's row does not), and
   `entry(pid)` throws that, and `notFound` where no listed process has the id; see "The
-  OS". The interpreter halts on the row, so a program that lists
-  is `// native-only`. On Linux the resident memory of a listing's entry is the kernel's approximate figure (the `rss` of
+  OS". The interpreter halts on the row (`hostProcesses`), so a program that lists
+  is `// native-only: hostProcesses`. On Linux the resident memory of a listing's entry is the kernel's approximate figure (the `rss` of
   `/proc/<pid>/stat`), which can read low, even 0, for a small process, and it is still `known` when it does (measured: 0 for the
   listing's own live process in 1 of 300 runs); the resident memory in the details of a process is exact, the sum that `VmRSS` of
   `/proc/<pid>/status` gives (never 0 for a live process in 800 runs), so a caller who needs the true figure opens the process
@@ -993,8 +993,8 @@
   Windows an ended process whose object the host still holds opens, and reads as ended. Both read the record with one ask
   of 1 KiB and, where the row says it needs more, one more of the size it said; a record larger yet is `failed`. The interpreter runs
   the machine's one process, which is the program's own: `Process.open(Process.id())` opens it, with the start of the calendar's first
-  second, and its identity and `close()` run; the open of any other id halts at its row, and so does `details()`, so a program
-  that opens another process is `// native-only`. Ending a process and signalling it are `kill()`,
+  second, and its identity and `close()` run; the open of any other id halts at its row, and so does `details()` (`hostProcesses`), so a program
+  that opens another process is `// native-only: hostProcesses`. Ending a process and signalling it are `kill()`,
   `signal(Signal)` and `killTree()` (below).
 - **`ProcessHandle.waitExit(deadline)` is minimaxon's, an addition beyond maxon, which cannot wait for a process that is not its own
   child** (`stdlib/system/process/ProcessHandle.maxon`, over `__Builtins.processWait` and `processExitStatus`, below). It parks the
@@ -1019,8 +1019,8 @@
   cancelled transfer (`StreamingSubprocess.wait` answers its wait failure, a socket's read its receive failure), and 2 (the word was
   closed during the wait) and a word that names no open process are a panic naming the broken invariant, since a handle's `close`
   consumes it and no wait can be parked on a handle that is being closed: the answer is unreachable through the library. No thread is
-  blocked, so a program that waits only for a process is not quiet and meets no deadlock. The interpreter halts on the rows, so a
-  program that waits is `// native-only`.
+  blocked, so a program that waits only for a process is not quiet and meets no deadlock. The interpreter halts on the rows (`hostProcesses`), so a
+  program that waits for a process is `// native-only: hostProcesses`.
   A `StreamingSubprocess` holds its child as an open process (`process.OpenProcess`, the word that a `ProcessHandle` is made of,
   opened as the child starts, while nothing has reaped it, so its id is the child's own, and closed by the wait or the poll that takes
   the child's status, which lets go of the child on every host as Go's `Process.Wait` does, or else by `release()`). Once that wait
@@ -1063,7 +1063,7 @@
   process) a panic naming the broken invariant, since a handle that is open cannot give it and the watch is armed while the call holds
   the handle: unreachable through the library. `StreamingSubprocess.notifyExit(message)` does the same over the open process it holds
   for its child, as `waitExit` does, and throws `ProcessError.notFound` (the message dropped) once the child is released, whose
-  `release()` drops a watch that is armed. The interpreter halts on the rows, so a program that arms a watch is `// native-only`.
+  `release()` drops a watch that is armed. The interpreter halts on the rows (`hostProcesses`), so a program that arms a watch is `// native-only: hostProcesses`.
 - **`ProcessHandle.kill()`, `signal(Signal)` and `killTree()` are minimaxon's, additions beyond maxon, which has no handle of a
   process that is not its child, so that they end or signal any process the user may open, whoever started it: a departure from
   maxon** (`stdlib/system/process/ProcessHandle.maxon` and `Signal.maxon`, over `__Builtins.processSignal` and `processEndTree`,
@@ -1101,9 +1101,9 @@
   stays on `subprocessEndTree`, whose cores are the ones `processEndTree` shares. `TreeEnd` and `OsErrorCode` moved from the
   subprocess module to the process module for this, which program text does not see (the names are bare). The interpreter halts on
   the rows, except for a signal to the machine's own process, so a program that signals or ends the tree of another process is
-  `// native-only`: a signal that an `InterruptWatch` takes is delivered to the watch, and any other has the system's default
+  `// native-only: hostProcesses`: a signal that an `InterruptWatch` takes is delivered to the watch, and any other has the system's default
   action, which ends the run as a signal ends a process (the exit code 128 plus the number) or is dropped where the system ignores
-  it, and halts where the runtime keeps the signal's action for itself (`quit`); on Windows the kill ends the run with the exit code 1
+  it, and halts where the runtime keeps the signal's action for itself (`quit`, reason `signal`); on Windows the kill ends the run with the exit code 1
   and any other number is `unsupported`. `Signal` runs
   (`tests/library/a-signal-has-the-number-its-host-gives-it-and-the-number-names-it-back.maxon`,
   `a-process-handle-kills-and-signals-a-process-through-the-library.maxon`,
@@ -1211,8 +1211,9 @@
   may instead keep the watch and call `next` with a deadline in a loop, looking at `promise.isComplete()` between the calls; a program
   whose only wait is the signal calls `next`. The interpreter runs the watches of signals that the program sends itself:
   the hub gives the signals that were sent to every watch of them at a turn of the scheduler (the seed draws the turn), or before
-  the scheduler finds nothing to run, so a program that waits for a signal that nothing in it sends is a deadlock; a program whose
-  signal comes from outside it (a child, a console) is `// native-only`. The watch runs (`tests/library/an-interrupt-watch-takes-the-signals-it-watches-through-the-library.maxon`,
+  the scheduler finds nothing to run, so a program that waits for a signal that nothing in it sends is a deadlock, and a program whose
+  signal comes from outside it (a console) waits in that deadlock; a signal a child sends its parent opens the parent's process and
+  halts at the row (`hostProcesses`). The watch runs (`tests/library/an-interrupt-watch-takes-the-signals-it-watches-through-the-library.maxon`,
   `an-interrupt-watch-refuses-the-signals-it-cannot-watch.maxon`,
   `an-interrupt-watch-posts-a-message-and-is-armed-again-through-the-library.maxon`,
   `a-second-interrupt-ends-a-program-that-cancelled-its-watch.maxon`,
@@ -1254,8 +1255,8 @@
   the most resident memory is. A figure absent for a process of another user is `denied` where the system says it refused it: on
   macOS a process whose `PROC_PIDTBSDINFO` is refused (above) has its owner, its CPU times and its memory `denied`, and its start
   (`kern.proc.pid`) and its path, which `PROC_PIDPATHINFO` gives to every user, read. The
-  interpreter reads the machine's own process alone: any other process halts, so a program that reads the details of a process is
-  `// native-only`.
+  interpreter reads the machine's own process alone: any other process halts (`hostProcesses`), so a program that reads the details of a process is
+  `// native-only: hostProcesses`.
 - **`__Builtins.processWait` and `processExitStatus` are minimaxon's, additions beyond maxon, which cannot wait for a process that is
   not its own child (the floor of the library's `ProcessHandle.waitExit`).** `processWait(handle, ms)` parks the calling green thread on
   the event queue until the open process has ended, with no thread blocked and no poll or timer (`eventExitNew`; "The event queue"),
@@ -2239,12 +2240,15 @@
   what holds the process (`ProcessHandle.identity()`, `ProcessEntry.identity()`); its `open()` is `notFound` exactly for an ended
   process, and its `hasEnded()` and `waitExit` ask for it.
 - `Process.currentEnvironmentEntries()` and the rest of the environment functions are maxon's, and the interpreter runs them over
-  the run's own table of variables. A program that sets or reads its priority runs under the
+  the run's own table of variables, which starts with `PATH=/usr/bin` and `PWD=/work` on Linux and macOS and with
+  `Path=C:\Windows\system32;C:\Windows` and `TMP=C:\Temp` on Windows, never with the host's own variables: a program that
+  looks a program up by its bare name finds a directory of that `PATH` that the machine's image does not hold, and the
+  run halts as `foreignProgram`, naming the program in it. A program that sets or reads its priority runs under the
   interpreter, which keeps one raw level for the machine's process (nice 0 on Linux and macOS, the normal class on Windows)
   and rules as an unprivileged process is ruled: a level is clamped to the host's range (Linux -20 to 19, macOS -20 to 20) and
   one below the process's own is refused as `notPermitted`, and on Windows each class `SetPriorityClass` takes is taken, realtime as
   the high class, and any other value is `refused`. A program that asks `Process.namespace` or `Process.endDescendants` is
-  `// native-only` and halts there, which the seed cannot ask of its own process, or which would end the interpreter's descendants.
+  `// native-only: hostProcesses` and halts there, which the seed cannot ask of its own process, or which would end the interpreter's descendants.
 - `Process.hostname()` is minimaxon's, an addition beyond maxon, which has no function for the machine's name: it gives the
   name as Go's `os.Hostname` finds it, and throws `HostnameError.unavailable` where the host gives none (see "The OS" in SUBSET.md). The
   interpreter gives `maxon-interpreted` on every host.

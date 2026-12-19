@@ -1,19 +1,7 @@
 let chainSample = "fatal error: all green threads are asleep - deadlock!\n\nmain awaits waitForTheService\nwaitForTheService awaits the stop of Idle\n"
 
-// deadlockCase is the expectation of a program whose directives are lines.
-function deadlockCase(lines StringArray) returns Expectation
-	var expect = Expectation.new()
-	var stdout = ByteArray.create(0)
-	var stdin = ByteArray.create(0)
-	for line in lines 'lines'
-		applyDirective(expect, stdout: stdout, stdin: stdin, line: line, file: "p.maxon")
-	end 'lines'
-	expect.stdout = String.from(stdout)
-	return expect
-end 'deadlockCase'
-
 function sampleChainCase() returns Expectation
-	return deadlockCase(["// expect-deadlock: main awaits waitForTheService", "// expect-deadlock:  waitForTheService awaits the stop of Idle "])
+	return expectationOf(["// expect-deadlock: main awaits waitForTheService", "// expect-deadlock:  waitForTheService awaits the stop of Idle "])
 end 'sampleChainCase'
 
 function requireChainPasses(stderr String, run String)
@@ -37,7 +25,7 @@ test 'an expect-deadlock line is a line of the chain, trimmed, and sets the exit
 	let expect = sampleChainCase()
 	if expect.deadlock.count() != 2 or expect.deadlock.get(0) != "main awaits waitForTheService" or expect.deadlock.get(1) != "waitForTheService awaits the stop of Idle" then panic("deadlock claim: the directive's lines are `{expect.deadlock.joined(separator: "|")}`")
 	if expect.exit != backend.fatalExitCode then panic("deadlock claim: the directive leaves the exit code {expect.exit}")
-	if not deadlockCase(["// expect-stderr: a part"]).deadlock.isEmpty() then panic("deadlock claim: another directive adds a chain line")
+	if not expectationOf(["// expect-stderr: a part"]).deadlock.isEmpty() then panic("deadlock claim: another directive adds a chain line")
 end 'an expect-deadlock line is a line of the chain, trimmed, and sets the exit code of both runs to 2'
 
 test 'a run that holds the fatal line, a blank line and the chain in order passes, whatever follows or precedes it'
@@ -97,10 +85,10 @@ test 'the interpreter run of a case with the directive is held to the chain, and
 	let file = FilePath.joinedSpelling(made.path, name: "deadlock.maxon")
 	let compiled = loweredForInterpreter(made, file: file, source: deadlockSource, what: "deadlock claim")
 	made.ended()
-	let expect = deadlockCase(["// expect-deadlock: a line of a chain that no run writes", "//> waiting"])
+	let expect = expectationOf(["// expect-deadlock: a line of a chain that no run writes", "//> waiting"])
 	let result = interpretedAfter(TestResult.of(TestOutcome.testPassed), compiled: compiled, expect: expect, pins: pins)
 	if result.outcome != TestOutcome.testFailed or result.failedRun != FailedRun.interpreted then panic("deadlock claim: the interpreted run holds a chain line that no run writes: {result.detail}")
 	if not result.detail.contains("interpreter run") then panic("deadlock claim: the failure does not name the run: {result.detail}")
-	let plain = interpretedAfter(TestResult.of(TestOutcome.testPassed), compiled: compiled, expect: deadlockCase(["// expect-exit: 2", "//> waiting"]), pins: pins)
+	let plain = interpretedAfter(TestResult.of(TestOutcome.testPassed), compiled: compiled, expect: expectationOf(["// expect-exit: 2", "//> waiting"]), pins: pins)
 	if plain.outcome != TestOutcome.testPassed then panic("deadlock claim: the same program without the directive is not held to a chain: {plain.detail}")
 end 'the interpreter run of a case with the directive is held to the chain, and a chain no run writes fails it naming the interpreter'

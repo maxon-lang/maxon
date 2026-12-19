@@ -7,7 +7,7 @@ sidebar:
 
 `InterruptWatch` takes signals from the system so that a program reads them instead of meeting their default action: Go's `os/signal`. Ctrl-C no
 longer ends a program that watches `interrupt`. `InterruptAlarm` is the service that waits for one beside the program's work. Both are additions
-beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP, and a program that uses them is `// native-only`.
+beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP. The interpreter runs the watches of the signals the program sends itself; no signal comes to it from outside, so a program that waits for one waits in the deadlock the interpreter reports.
 
 ## InterruptWatch
 

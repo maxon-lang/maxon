@@ -270,23 +270,20 @@ function readableBytes(vm Vm, row Count, at Count, most Count) returns Option wi
 end 'readableBytes'
 
 // readOpened reads up to most bytes of a handle's file from a place into the byte array of the call's argument 1, after its
-// length, and gives the count: drawn from 1 up to what the file holds past the place, and 0 at its end. A handle not open to read,
-// and one of a directory (EISDIR), fail readFailed. The interpreter models no buffer's capacity, so a most past it is never
-// readFailed here.
+// length, and gives the count: all that the file holds past the place up to most, and at most what one call of the system's is
+// asked for (transferMostBytes), as a read of a regular file gives; 0 at its end. A most past the buffer's room, a handle not
+// open to read, and one of a directory (EISDIR), fail readFailed and read nothing.
 function readOpened(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count, at Count, most Count) returns Count throws Halt
-	let held = readableBytes(vm, row: row, at: at, most: most)
+	if not (try roomOrFail(vm, f: f, x: x, i: 1, bytes: most, errorCase: ast.errorFileReadFailed)) then return 0
+	let held = readableBytes(vm, row: row, at: at, most: most if most < ir.transferMostBytes else ir.transferMostBytes)
 	if not held.isSome() 'refused'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorFileReadFailed)
 		return 0
 	end 'refused'
 	let bytes = held.unwrap()
-	var count = 0 as Count
-	if not bytes.isEmpty() 'some'
-		count = vm.drawn(bytes.count())
-		try appendToBuffer(vm, f: f, x: x, i: 1, bytes: copiedBytes(bytes, start: 0, stop: count))
-	end 'some'
-	try giveDone(vm, f: f, x: x, n: count)
-	return count
+	if not bytes.isEmpty() then try appendToBuffer(vm, f: f, x: x, i: 1, bytes: bytes)
+	try giveDone(vm, f: f, x: x, n: bytes.count())
+	return bytes.count()
 end 'readOpened'
 
 // entryFileWrite writes the whole of the buffer at the handle's position, the end of the file for an append handle, moves the
@@ -327,7 +324,7 @@ end 'failedUnless'
 // which the machine does not model.
 function entryFileSize(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let node = vm.files.rowAt(handleArg(vm, f: f, x: x)).node
-	if vm.machine.files.isDirectory(node) then throw unmodelled(vm, what: "rt.file.size of a directory is its file system's own, which the interpreter does not model: mark the program native-only")
+	if vm.machine.files.isDirectory(node) then throw unmodelled(vm, why: HaltReason.directorySize, row: "rt.file.size", reached: Option.none)
 	try giveDone(vm, f: f, x: x, n: vm.machine.files.nodeAt(node).bytes.count())
 end 'entryFileSize'
 
@@ -415,6 +412,6 @@ function entryDirectoryResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 	let reach = try reached(vm, row: "rt.directory.resolve", text: path)
 	let found = try reachedNode(vm, f: f, x: x, reach: reach, cases: resolveCases())
 	if not found.isSome() then return
-	let made = newBytes(vm, buf: vm.machine.files.physicalPath(found.unwrap()).toByteArray())
+	let made = newBytesAppended(vm, buf: vm.machine.files.physicalPath(found.unwrap()).toByteArray())
 	giveRef(vm, x: x, o: made)
 end 'entryDirectoryResolve'

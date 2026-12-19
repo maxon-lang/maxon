@@ -40,7 +40,7 @@ function finishProcess(mutates vm Vm)
 	if vm.fatal != fatalNone then return
 	let unrun = vm.children.unrun()
 	if unrun.isSome() 'unrun'
-		_ = haltProcessRow(vm, row: vm.children.childAt(unrun.unwrap()).row.clone(), why: ProcessReason.manages)
+		_ = unmodelled(vm, why: HaltReason.manages, row: vm.children.childAt(unrun.unwrap()).row.clone(), reached: Option.none)
 		return
 	end 'unrun'
 	if waitsOn(vm) 'live'
@@ -72,10 +72,10 @@ end 'pinningOf'
 // startedProcess makes the process of the child of a row: it takes the machine and the decoded program from its parent while it
 // runs, starts its clock at the instant it was spawned, gives it the budget of steps that its parent has left, and its input.
 function startedProcess(mutates vm Vm, row Count) returns Vm
-	let system = vm.machine.files.system
+	let machineTarget = vm.machine.target()
 	let pid = vm.children.childAt(row).pid
 	let prog = exchange(vm.prog, value: Program.new())
-	let machine = exchange(vm.machine, value: Machine.starting(system, rootSeed: 0))
+	let machine = exchange(vm.machine, value: Machine.starting(machineTarget, rootSeed: 0))
 	let remaining = try vm.limit - vm.steps otherwise 0
 	let seed = childSeedOf(machine, pid: pid)
 	var stdin = vm.children.childAt(row).inputBytes.clone()
@@ -103,10 +103,10 @@ end 'startedProcess'
 // joinProcess takes back from the process that ended what it borrowed and what it left, and makes the child's end what its
 // collector wakes to, at the instant it ended.
 function joinProcess(mutates vm Vm, row Count, mutates ended Vm)
-	let system = vm.machine.files.system
+	let machineTarget = vm.machine.target()
 	let windows = vm.machine.files.windowsMachine()
 	vm.prog = exchange(ended.prog, value: Program.new())
-	vm.machine = exchange(ended.machine, value: Machine.starting(system, rootSeed: 0))
+	vm.machine = exchange(ended.machine, value: Machine.starting(machineTarget, rootSeed: 0))
 	settleSocketEdges(vm)
 	releaseProcessLocks(vm, process: ended.pid)
 	vm.steps = try vm.steps + ended.steps otherwise panic("interp: the steps of the run are past a word")
@@ -115,8 +115,7 @@ function joinProcess(mutates vm Vm, row Count, mutates ended Vm)
 	if vm.children.childAt(row).input == InputKind.inherit then vm.stdinRead = try vm.stdinRead + ended.stdinRead otherwise panic("interp: the input read is past a word")
 	joinFindings(vm, ended: ended)
 	if ended.fatal == fatalUnmodelled 'halted'
-		let text = ended.halted.clone().unwrap()
-		_ = unmodelled(vm, what: "{text} (in process {ended.pid}, which {vm.children.childAt(row).row} started)")
+		_ = unmodelledInChild(vm, ended: ended.halted.clone().unwrap(), pid: ended.pid, started: vm.children.childAt(row).row.clone())
 		return
 	end 'halted'
 	if ended.fatal == fatalTimeout 'steps'
@@ -128,7 +127,7 @@ function joinProcess(mutates vm Vm, row Count, mutates ended Vm)
 		return
 	end 'violated'
 	if ended.fatal == fatalCut and vm.children.childAt(row).dumpGrace != 0 'dumping'
-		_ = haltProcessRow(vm, row: "rt.subprocess.waitCollect", why: ProcessReason.manages)
+		_ = unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.waitCollect", reached: Option.none)
 		return
 	end 'dumping'
 	endedWith(vm, row: row, ended: ended, windows: windows)

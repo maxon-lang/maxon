@@ -1,0 +1,331 @@
+// The marker of a program that the interpreter does not run to its end: `// native-only: <word>`, optionally ` on <system>[, <system>]`.
+// The word says why: a HaltReason of the interpreter, or a RunnerWord. The runner holds the marker to the first schedule of the
+// interpreter that does not pass (departureResult).
+
+let nativeOnlyDirective = "// native-only"
+
+let nativeOnlyWordMark = ":"
+
+let systemsWord = "on"
+
+let systemSeparator = ","
+
+// markerSyntax is what a refusal of a line says to write.
+let markerSyntax = "write `// native-only: <word>`, optionally followed by ` on <system>[, <system>]`"
+
+// RunnerWord is a word of a marker that is no halt of the interpreter: a way its run differs from the executable's, which the
+// runner checks by the end of the run (steps) or by its exit code and standard output. No word of it is a HaltReason's.
+enum RunnerWord
+	steps = "steps"
+	boxes = "boxes"
+	platform = "platform"
+
+	// showsAsDifferentOutput is whether a run that holds the word gives another exit code or standard output, and not a timeout.
+	function showsAsDifferentOutput() returns bool
+		return match self 'word'
+			steps gives false
+			boxes gives true
+			platform gives true
+		end 'word'
+	end 'showsAsDifferentOutput'
+end 'RunnerWord'
+
+// differentOutputWords are the runner's words that a run of another exit code or output holds.
+function differentOutputWords() returns String
+	var words = ast.StringList.create(0)
+	for word in RunnerWord.allCases 'runner'
+		if word.showsAsDifferentOutput() then words.push(word.rawValue.clone())
+	end 'runner'
+	return words.joined(separator: ", ")
+end 'differentOutputWords'
+
+// Departure is how the interpreter's run under one schedule left passing: the first thing in it that is not what the program
+// expects, with the failure that says so.
+union Departure
+	violated(detail String)
+	timedOut(detail String)
+	halted(why interp.HaltReason, detail String)
+	differed(detail String)
+
+	function detail() returns String
+		return match self 'departure'
+			violated(text) gives text.clone()
+			timedOut(text) gives text.clone()
+			halted(_, text) gives text.clone()
+			differed(text) gives text.clone()
+		end 'departure'
+	end 'detail'
+end 'Departure'
+
+// ScheduleRun is the interpreter's run of a program under one schedule: it passed, and whether another seed could have given another
+// result, or it departed.
+union ScheduleRun
+	passed(seedMatters bool)
+	departed(departure Departure)
+end 'ScheduleRun'
+
+// MarkerWord is what a marker says.
+union MarkerWord
+	halts(why interp.HaltReason)
+	runner(word RunnerWord)
+
+	function text() returns String
+		return match self 'word'
+			halts(why) gives why.rawValue.clone()
+			runner(word) gives word.rawValue.clone()
+		end 'word'
+	end 'text'
+
+	// holdsAfter is whether the word names the way the interpreter's run left passing. A violation of the memory model is no
+	// word's.
+	function holdsAfter(departure Departure) returns bool
+		return match departure 'departure'
+			violated(_) gives false
+			timedOut(_) gives self.isRunner(RunnerWord.steps)
+			halted(why, _) gives self.isHalt(why)
+			differed(_) gives self.showsDifferentOutput()
+		end 'departure'
+	end 'holdsAfter'
+
+	function isRunner(wanted RunnerWord) returns bool
+		return match self 'word'
+			halts(_) gives false
+			runner(word) gives word == wanted
+		end 'word'
+	end 'isRunner'
+
+	function isHalt(wanted interp.HaltReason) returns bool
+		return match self 'word'
+			halts(why) gives why == wanted
+			runner(_) gives false
+		end 'word'
+	end 'isHalt'
+
+	function showsDifferentOutput() returns bool
+		return match self 'word'
+			halts(_) gives false
+			runner(word) gives word.showsAsDifferentOutput()
+		end 'word'
+	end 'showsDifferentOutput'
+end 'MarkerWord'
+
+// markerWordNamed is the word that text spells, or nothing when it is neither a halt reason nor a runner word.
+function markerWordNamed(text String) returns Option with MarkerWord
+	for why in interp.HaltReason.allCases 'reasons'
+		if why.rawValue == text then return Option.some(MarkerWord.halts(why))
+	end 'reasons'
+	for word in RunnerWord.allCases 'runner'
+		if word.rawValue == text then return Option.some(MarkerWord.runner(word))
+	end 'runner'
+	return Option.none
+end 'markerWordNamed'
+
+// markerWords are the words a marker may say, for a message that names what may be written.
+function markerWords() returns String
+	var words = ast.StringList.create(0)
+	for why in interp.HaltReason.allCases 'reasons'
+		words.push(why.rawValue.clone())
+	end 'reasons'
+	for word in RunnerWord.allCases 'runner'
+		words.push(word.rawValue.clone())
+	end 'runner'
+	return words.joined(separator: ", ")
+end 'markerWords'
+
+function systemWord(system ast.TargetSystem) returns String
+	return match system 'system'
+		windows gives "windows"
+		linux gives "linux"
+		macos gives "macos"
+	end 'system'
+end 'systemWord'
+
+function systemNamed(text String) returns Option with ast.TargetSystem
+	for system in ast.TargetSystem.allCases 'systems'
+		if systemWord(system) == text then return Option.some(system)
+	end 'systems'
+	return Option.none
+end 'systemNamed'
+
+// systemWords are the systems a marker may name, for a message that names what may be written.
+function systemWords() returns String
+	var words = ast.StringList.create(0)
+	for system in ast.TargetSystem.allCases 'systems'
+		words.push(systemWord(system))
+	end 'systems'
+	return words.joined(separator: ", ")
+end 'systemWords'
+
+typealias TargetSystems = Array with ast.TargetSystem
+
+// NativeOnlyMarker is one line of the directive: its word and the systems it names, none for a line that stands alone, which holds
+// for every system.
+type NativeOnlyMarker
+	var word as MarkerWord
+	var systems as TargetSystems
+
+	static function make(consumes word MarkerWord, consumes systems TargetSystems) returns NativeOnlyMarker
+		return NativeOnlyMarker{word: word, systems: systems}
+	end 'make'
+
+	function appliesTo(system ast.TargetSystem) returns bool
+		return systems.count() == 0 or systems.contains(system)
+	end 'appliesTo'
+
+	// lineSaying is this marker's line with another word.
+	function lineSaying(wordText String) returns String
+		if systems.count() == 0 then return "{nativeOnlyDirective}{nativeOnlyWordMark} {wordText}"
+		var names = ast.StringList.create(0)
+		for system in systems 'systems'
+			names.push(systemWord(system))
+		end 'systems'
+		return "{nativeOnlyDirective}{nativeOnlyWordMark} {wordText} {systemsWord} {names.joined(separator: ", ")}"
+	end 'lineSaying'
+
+	function line() returns String
+		return lineSaying(word.text())
+	end 'line'
+
+	// departureNote says why this marker does not hold after the departure, and the line to write instead.
+	function departureNote(departure Departure) returns String
+		let marked = "the program says `{line()}`"
+		return match departure 'departure'
+			violated(_) gives "{marked}, and a violation of the memory model is no reason a program is not run by the interpreter: fix the program or the interpreter"
+			timedOut(_) gives "{marked}, but the interpreter's run ends at its step limit: write `{lineSaying(RunnerWord.steps.rawValue)}`"
+			halted(why, _) gives "{marked}, but the interpreter's run halts for {why.rawValue}: write `{lineSaying(why.rawValue)}`"
+			differed(_) gives "{marked}, but the interpreter's run gives another exit code or output than the executable's, which only {differentOutputWords()} name: write the one that names what the program measures, and where it measures none the interpreter does not model something the program uses: model it, or make it halt with a reason row of maxon-bin/ir/runtime_entries.tsv"
+		end 'departure'
+	end 'departureNote'
+end 'NativeOnlyMarker'
+
+typealias NativeOnlyLines = Array with NativeOnlyMarker
+
+// NativeOnlyMarkers are the lines of the directive that a program says: one that stands alone, or one for each system it names.
+type NativeOnlyMarkers
+	var lines as NativeOnlyLines
+
+	static function new() returns NativeOnlyMarkers
+		return NativeOnlyMarkers{lines: NativeOnlyLines.create(0)}
+	end 'new'
+
+	function isMarked() returns bool
+		return lines.count() > 0
+	end 'isMarked'
+
+	// add keeps the marker beside the lines read, or says why it cannot stand beside them.
+	function add(mutates self, consumes marker NativeOnlyMarker) returns Option with String
+		for held in lines 'held'
+			if held.systems.count() == 0 or marker.systems.count() == 0 'alone'
+				return Option.some(malformedMarkerText("`{marker.line()}` stands beside `{held.line()}`, and a line that names no system stands alone: {markerSyntax}, one line for the program or one line for each system"))
+			end 'alone'
+			for system in marker.systems 'systems'
+				if held.systems.contains(system) 'twice'
+					return Option.some(malformedMarkerText("`{marker.line()}` names {systemWord(system)}, which `{held.line()}` names: {markerSyntax}, no system twice"))
+				end 'twice'
+			end 'systems'
+		end 'held'
+		lines.push(marker)
+		return Option.none
+	end 'add'
+
+	// appliedTo is the line that holds for the system, none when the program says nothing of it.
+	function appliedTo(system ast.TargetSystem) returns Option with NativeOnlyMarker
+		for marker in lines 'lines'
+			if marker.appliesTo(system) then return Option.some(marker.clone())
+		end 'lines'
+		return Option.none
+	end 'appliedTo'
+end 'NativeOnlyMarkers'
+
+// MarkerRead is what a line of the directive says, or why it is refused.
+union MarkerRead
+	read(marker NativeOnlyMarker)
+	refused(reason String)
+end 'MarkerRead'
+
+function malformedMarkerText(reason String) returns String
+	return "malformed {nativeOnlyDirective}: {reason}"
+end 'malformedMarkerText'
+
+function refusedMarker(reason String) returns MarkerRead
+	return MarkerRead.refused(malformedMarkerText(reason))
+end 'refusedMarker'
+
+// readMarker reads a line that starts with the directive: the word of a reason, and the systems after `on` where it names any.
+function readMarker(line String) returns MarkerRead
+	let rest = afterPrefix(line, prefix: nativeOnlyDirective)
+	if not rest.startsWith(nativeOnlyWordMark) then return refusedMarker("the line names no reason: {markerSyntax}, the word one of {markerWords()}")
+	let spelled = trimSpace(afterPrefix(rest, prefix: nativeOnlyWordMark))
+	let space = findText(spelled, needle: " ")
+	if not space.isSome() then return markerOf(spelled, systemsText: Option.none)
+	let at = space.unwrap()
+	let wordText = spelled.sliceBytes(0, endPos: at)
+	let tail = trimSpace(spelled.sliceBytes(at, endPos: spelled.byteLength()))
+	if tail == systemsWord then return markerOf(wordText, systemsText: Option.some(""))
+	if tail.startsWith("{systemsWord} ") then return markerOf(wordText, systemsText: Option.some(trimSpace(afterPrefix(tail, prefix: systemsWord)).clone()))
+	return refusedMarker("`{tail}` follows the word: {markerSyntax}")
+end 'readMarker'
+
+// markerOf is the marker of a word and the systems that follow it, or the refusal of either.
+function markerOf(wordText String, systemsText Option with String) returns MarkerRead
+	var word as MarkerWord
+	match consumes markerWordNamed(wordText) 'word'
+		some(found) then word = found
+		none then return refusedMarker("`{wordText}` is no reason: {markerSyntax}, the word one of {markerWords()}")
+	end 'word'
+	var systems = TargetSystems.create(0)
+	if systemsText.isSome() 'systems'
+		let refusal = readSystems(systemsText.clone().unwrap(), systems: systems)
+		if refusal.isSome() then return refusedMarker("{refusal.unwrap()}: {markerSyntax}, the system one of {systemWords()}")
+	end 'systems'
+	return MarkerRead.read(NativeOnlyMarker.make(word, systems: systems))
+end 'markerOf'
+
+// readSystems adds the systems that a comma-separated list names, or says why it does not.
+function readSystems(text String, mutates systems TargetSystems) returns Option with String
+	for piece in text.split(systemSeparator) 'pieces'
+		let spelled = trimSpace(piece)
+		let named = systemNamed(spelled)
+		if not named.isSome() 'unknown'
+			if spelled == "" then return Option.some("`{nativeOnlyDirective}{nativeOnlyWordMark} ... on` names no system")
+			return Option.some("`{spelled}` is no system")
+		end 'unknown'
+		let system = named.unwrap()
+		if systems.contains(system) then return Option.some("the line names {spelled} twice")
+		systems.push(system)
+	end 'pieces'
+	return Option.none
+end 'readSystems'
+
+// applyMarker adds what a line of the directive says to the expectation, or the refusal of it, which fails the program's test.
+function applyMarker(mutates expect Expectation, line String, file String)
+	match consumes readMarker(line) 'marker'
+		read(marker) then keepMarker(expect, marker: marker, file: file)
+		refused(reason) then expect.refusals.push("{file}: {reason}")
+	end 'marker'
+end 'applyMarker'
+
+function keepMarker(mutates expect Expectation, consumes marker NativeOnlyMarker, file String)
+	let refusal = expect.markers.add(marker)
+	if refusal.isSome() then expect.refusals.push("{file}: {refusal.unwrap()}")
+end 'keepMarker'
+
+// refuseRuntimeMarkers refuses the markers of a test of the runtime, which always runs natively.
+function refuseRuntimeMarkers(mutates expect Expectation, file String)
+	if expect.markers.isMarked() then expect.refusals.push("{file}: {malformedMarkerText("a test of the runtime always runs natively, and the interpreter does not run it: remove the line")}")
+end 'refuseRuntimeMarkers'
+
+// departureResult is the result of an interpreted run that left passing: a failure, unless the marker names the way it left.
+function departureResult(departure Departure, marker Option with NativeOnlyMarker) returns TestResult
+	if not marker.isSome() then return TestResult.failed(departure.detail())
+	let held = marker.clone().unwrap()
+	if held.word.holdsAfter(departure) then return TestResult.of(TestOutcome.testPassed)
+	return TestResult.failed("{departure.detail()}\n{held.departureNote(departure)}")
+end 'departureResult'
+
+// unneededMarkerResult is the result of an interpreted run that passed under every schedule it was given.
+function unneededMarkerResult(marker Option with NativeOnlyMarker) returns TestResult
+	if not marker.isSome() then return TestResult.of(TestOutcome.testPassed)
+	let held = marker.clone().unwrap()
+	return TestResult.failed("the interpreter's run passes under every schedule it was given, so the marker names nothing: remove `{held.line()}`")
+end 'unneededMarkerResult'

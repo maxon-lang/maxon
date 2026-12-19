@@ -239,7 +239,7 @@ test 'the runtime entries are read with their functions in the order of the entr
 end 'the runtime entries are read with their functions in the order of the entries'
 
 test 'a runtime entry or function the table cannot hold is refused'
-	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is none of its column's words: write unit, entry, function, readable, family, parameter or interp")
+	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is none of its column's words: write unit, entry, function, readable, reason, family, parameter or interp")
 	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: an entry row has 10 tab-separated columns, found 9")
 	expectEntriesProblem("rt.alloc\tRuntime", new: "rt.alloc\tRuntimes", want: "entry Alloc is in unit Runtimes, which the table does not have")
 	expectEntriesProblem("\tcall\t", new: "\tcalled\t", want: "entry Write has the role \"called\"")
@@ -302,7 +302,7 @@ end 'a proven column says the collection, the requirement with the arguments it 
 
 // interpEntries is a small table of the runtime's entries whose call entries the interpreter runs each in another way: by a
 // family of an answer, of a flag, of nothing and of a halt, as another entry, and by a function of its own.
-let interpEntries = "unit\tRuntime\tthe runtime unit\nentry\tWrite\trt.write\tRuntime\tcall\tread\tpure\t-\t-\t(handle, byte)\nentry\tFlagged\trt.flagged\tRuntime\tcall\tread\tpure\t-\t-\t() -> bool\nentry\tCounted\trt.counted\tRuntime\tcall\tread\tpure\t-\t-\t() -> count\nentry\tHalted\trt.halted\tRuntime\tcall\tread\taborts\t-\t-\t()\nentry\tCopied\trt.copied\tRuntime\tcall\tread\tpure\t-\t-\t() -> count\nentry\tOwn\trt.own\tRuntime\tcall\tread\tpure\t-\t-\t() -> count\nentry\tTable\tg.table\tRuntime\tglobal\tread\tother\t-\t-\ta global\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\nfunction\tFlagged\tflagged() Bool\nfunction\tCounted\tcounted() Byte\nfunction\tCopied\tcopied() Byte\nfunction\tOwn\town() Byte\nfamily\tAnswer\tgiveNum\tvalue\nparameter\tn\tByte\tzero=0 one=1\nfamily\tFlag\tgiveFlag\tbool\nparameter\tb\tbool\tno=false\nfamily\tIdle\t-\tnone\nfamily\tHalt\thaltRow\tany\ninterp\tCounted\trun=Answer n=one\ninterp\tFlagged\trun=Flag b=no\ninterp\tWrite\trun=Idle\ninterp\tHalted\trun=Halt\ninterp\tCopied\tsame=Own\n"
+let interpEntries = "unit\tRuntime\tthe runtime unit\nreason\tdebugger\tdrives a debuggee\nentry\tWrite\trt.write\tRuntime\tcall\tread\tpure\t-\t-\t(handle, byte)\nentry\tFlagged\trt.flagged\tRuntime\tcall\tread\tpure\t-\t-\t() -> bool\nentry\tCounted\trt.counted\tRuntime\tcall\tread\tpure\t-\t-\t() -> count\nentry\tHalted\trt.halted\tRuntime\tcall\tread\taborts\t-\t-\t()\nentry\tStopped\trt.stopped\tRuntime\tcall\tread\taborts\t-\t-\t()\nentry\tCopied\trt.copied\tRuntime\tcall\tread\tpure\t-\t-\t() -> count\nentry\tOwn\trt.own\tRuntime\tcall\tread\tpure\t-\t-\t() -> count\nentry\tTable\tg.table\tRuntime\tglobal\tread\tother\t-\t-\ta global\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\nfunction\tFlagged\tflagged() Bool\nfunction\tCounted\tcounted() Byte\nfunction\tCopied\tcopied() Byte\nfunction\tOwn\town() Byte\nfamily\tAnswer\tgiveNum\tvalue\t-\nparameter\tn\tByte\tzero=0 one=1\nfamily\tFlag\tgiveFlag\tbool\t-\nparameter\tb\tbool\tno=false\nfamily\tIdle\t-\tnone\t-\nfamily\tHalt\thaltRow\tany\t-\nfamily\tStopped\t-\tany\tdebugger\ninterp\tCounted\trun=Answer n=one\ninterp\tFlagged\trun=Flag b=no\ninterp\tWrite\trun=Idle\ninterp\tHalted\trun=Halt\ninterp\tStopped\trun=Stopped\ninterp\tCopied\tsame=Own\n"
 
 // interpTypes is the small table of types with the results of the runtime functions of interpEntries.
 function interpTypes() returns String
@@ -315,9 +315,13 @@ function interpHandlers() returns InterpHeaders
 	headers.upsert("giveNum", value: "function giveNum(mutates vm Vm, x ir.Instr, n ir.Word)")
 	headers.upsert("giveFlag", value: "function giveFlag(mutates vm Vm, x ir.Instr, b bool)")
 	headers.upsert("haltRow", value: "function haltRow(mutates vm Vm, row String) returns Halt")
+	headers.upsert("unmodelled", value: "function unmodelled(mutates vm Vm, why HaltReason, row String, reached Option with String) returns Halt")
 	headers.upsert("entryOwn", value: "function entryOwn(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt")
 	return headers
 end 'interpHandlers'
+
+// interpReasons is the HaltReason that the reason rows of interpEntries give.
+let interpReasons = "// HaltReason is why the interpreter ends a run at a use of what the native runtime does and it has no model of (the reason\n// rows of the table): its raw value is the word a program marked native-only says.\nenum HaltReason\n\tdebugger = \"debugger\"\n\n\t// text is the clause that follows the row in the halt's message.\n\tfunction text() returns String\n\t\treturn match self 'reason'\n\t\t\tdebugger gives \"drives a debuggee\"\n\t\tend 'reason'\n\tend 'text'\nend 'HaltReason'\n"
 
 // interpDispatch is the interpreter's dispatch of a table of the runtime's entries, given the headers of its functions, or the
 // refusal of the table or of the dispatch.
@@ -347,7 +351,7 @@ end 'expectInterpRefused'
 
 test 'the interpreter runs an entry of an interp row by its family handler or as its other entry, and every other by its own function'
 	let arm = "\tend 'rt"
-	let want = "{header(entriesPath)}// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n\tif symbol == ir.Rt.rtWrite 'rtWrite'\n\t\treturn\n{arm}Write'\n\tif symbol == ir.Rt.rtFlagged 'rtFlagged'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n{arm}Flagged'\n\tif symbol == ir.Rt.rtCounted 'rtCounted'\n\t\tgiveNum(vm, x: x, n: 1)\n\t\treturn\n{arm}Counted'\n\tif symbol == ir.Rt.rtHalted 'rtHalted'\n\t\tthrow haltRow(vm, row: \"rt.halted\")\n{arm}Halted'\n\tif symbol == ir.Rt.rtCopied 'rtCopied'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Copied'\n\tif symbol == ir.Rt.rtOwn 'rtOwn'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Own'\n\tif symbol == ir.Rt.rtTable 'internal0'\n\t\tpanic(\"interp: \{ir.rtText(symbol)\} is no entry the IR calls\")\n\tend 'internal0'\n\tpanic(\"interp: a call of no runtime entry\")\nend 'runtimeEntry'\n"
+	let want = "{header(entriesPath)}{interpReasons}\n// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n\tif symbol == ir.Rt.rtWrite 'rtWrite'\n\t\treturn\n{arm}Write'\n\tif symbol == ir.Rt.rtFlagged 'rtFlagged'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n{arm}Flagged'\n\tif symbol == ir.Rt.rtCounted 'rtCounted'\n\t\tgiveNum(vm, x: x, n: 1)\n\t\treturn\n{arm}Counted'\n\tif symbol == ir.Rt.rtHalted 'rtHalted'\n\t\tthrow haltRow(vm, row: \"rt.halted\")\n{arm}Halted'\n\tif symbol == ir.Rt.rtStopped 'rtStopped'\n\t\tthrow unmodelled(vm, why: HaltReason.debugger, row: \"rt.stopped\", reached: Option.none)\n{arm}Stopped'\n\tif symbol == ir.Rt.rtCopied 'rtCopied'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Copied'\n\tif symbol == ir.Rt.rtOwn 'rtOwn'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Own'\n\tif symbol == ir.Rt.rtTable 'internal0'\n\t\tpanic(\"interp: \{ir.rtText(symbol)\} is no entry the IR calls\")\n\tend 'internal0'\n\tpanic(\"interp: a call of no runtime entry\")\nend 'runtimeEntry'\n"
 	Expect.equal(interpDispatch(interpEntries, headers: interpHandlers()), expected: want, message: "the dispatch")
 	let tables = Tables.read()
 	let b = tables.loaded()
@@ -355,7 +359,7 @@ test 'the interpreter runs an entry of an interp row by its family handler or as
 	let dispatch = try interpText(tables.runtime, runs: b.interpRuns, headers: headers) otherwise (error) 'emit'
 		panic("{error.text()}")
 	end 'emit'
-	for each in ["\tif symbol == ir.Rt.rtCpuHasAes 'rtCpuHasAes'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n", "\t\tthrow haltRow(vm, row: \"rt.debug.launch\")\n", "\t\ttry removeCell(vm, f: f, x: x, removal: Removal.foundEmpty)\n\t\treturn\n", "\tif symbol == ir.Rt.rtStrsElem 'rtStrsElem'\n\t\ttry entryArrayElem(vm, f: f, x: x)\n\t\treturn\n", "\tif symbol == ir.Rt.rtDebugStreamPhase 'rtDebugStreamPhase'\n\t\treturn\n", "\t\tdropRoutineCall(\"rt.reply.drop\")\n\t\treturn\n"] 'arms'
+	for each in ["\tif symbol == ir.Rt.rtCpuHasAes 'rtCpuHasAes'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n", "\t\tthrow unmodelled(vm, why: HaltReason.debugger, row: \"rt.debug.launch\", reached: Option.none)\n", "\t\ttry removeCell(vm, f: f, x: x, removal: Removal.foundEmpty)\n\t\treturn\n", "\tif symbol == ir.Rt.rtStrsElem 'rtStrsElem'\n\t\ttry entryArrayElem(vm, f: f, x: x)\n\t\treturn\n", "\tif symbol == ir.Rt.rtDebugStreamPhase 'rtDebugStreamPhase'\n\t\treturn\n", "\t\tdropRoutineCall(\"rt.reply.drop\")\n\t\treturn\n"] 'arms'
 		if not dispatch.contains(each) then panic("the dispatch of the tables has no {output.quoted(each)}")
 	end 'arms'
 end 'the interpreter runs an entry of an interp row by its family handler or as its other entry, and every other by its own function'
@@ -379,10 +383,10 @@ test 'an interp row, a family of the interpreter and its handler are refused whe
 	expectInterpRefused("same=Own", new: "same=Counted", want: "entry Copied runs as Counted does, which is no entry the IR calls that a function of the interpreter runs")
 	expectInterpRefused("same=Own", new: "same=Flagged", want: "entry Copied runs as Flagged does, which is no entry the IR calls that a function of the interpreter runs")
 	expectInterpRefused("function\tCopied\tcopied() Byte", new: "function\tCopied\tcopied() Bool", want: "entry Copied runs as Own does, which gives what it does not")
-	expectInterpRefused("family\tIdle\t-\tnone", new: "family\tIdle\t-\tnothing", want: "{entriesPath}:18: \"nothing\" is none of its column's words: write bool, value, none or any")
-	expectInterpRefused("family\tIdle\t-\tnone", new: "family\tIdle\t-\tnone\nfamily\tUnused\t-\tnone", want: "the family Unused runs no entry")
-	expectInterpRefused("family\tIdle\t-\tnone", new: "family\tAnswer\t-\tnone", want: "{entriesPath}:18: the family Answer is declared twice")
-	expectInterpRefused("parameter\tb\tbool\tno=false", new: "parameter\trun\tbool\tno=false", want: "{entriesPath}:17: the parameter run is named as a fact of a row is, which a row could not say apart")
+	expectInterpRefused("family\tIdle\t-\tnone\t-", new: "family\tIdle\t-\tnothing\t-", want: "{entriesPath}:20: \"nothing\" is none of its column's words: write bool, value, none or any")
+	expectInterpRefused("family\tIdle\t-\tnone\t-", new: "family\tIdle\t-\tnone\t-\nfamily\tUnused\t-\tnone\t-", want: "the family Unused runs no entry")
+	expectInterpRefused("family\tIdle\t-\tnone\t-", new: "family\tAnswer\t-\tnone\t-", want: "{entriesPath}:20: the family Answer is declared twice")
+	expectInterpRefused("parameter\tb\tbool\tno=false", new: "parameter\trun\tbool\tno=false", want: "{entriesPath}:19: the parameter run is named as a fact of a row is, which a row could not say apart")
 	var noHandler = interpHandlers()
 	noHandler.upsert("entryCounted", value: "function entryCounted(mutates vm Vm, f ir.IrFunction, x ir.Instr)")
 	Expect.equal(interpDispatch(interpEntries, headers: noHandler), expected: "entry Counted is run by the family Answer and by the interpreter's function entryCounted; it has one", message: "a family's entry with a function of its own")
@@ -406,6 +410,21 @@ test 'an interp row, a family of the interpreter and its handler are refused whe
 	_ = headers.remove("entryOwn")
 	expectInterpRefused("interp\tHalted", new: "interp\tHalted", want: "the interpreter has no function entryOwn", headers: headers)
 end 'an interp row, a family of the interpreter and its handler are refused where they do not fit'
+
+test 'a family that only halts says a reason that a reason row declares, and has no handler, no parameter and a result of any'
+	let family = "family\tStopped\t-\tany\tdebugger"
+	expectInterpRefused(family, new: "family\tStopped\t-\tany\tdebuggers", want: "the family Stopped says the reason debuggers, which no reason row declares")
+	expectInterpRefused(family, new: "family\tStopped\t-\tany\t-", want: "the family Stopped has the handler - and the result any, so each of its entries halts, which names its reason: say the reason in the family row's last column")
+	expectInterpRefused(family, new: "family\tStopped\thaltRow\tany\tdebugger", want: "the family Stopped says a reason, and a family with a reason has the handler -, the result any and no parameter row: its entries halt for the reason alone")
+	expectInterpRefused(family, new: "family\tStopped\t-\tnone\tdebugger", want: "the family Stopped says a reason, and a family with a reason has the handler -, the result any and no parameter row: its entries halt for the reason alone")
+	expectInterpRefused(family, new: "{family}\nparameter\tn\tByte\tzero=0", want: "the family Stopped says a reason, and a family with a reason has the handler -, the result any and no parameter row: its entries halt for the reason alone")
+	expectInterpRefused("reason\tdebugger\tdrives a debuggee", new: "reason\tdebugger\tdrives a debuggee\nreason\tdebugger\tsamples", want: "the reason debugger is declared twice")
+	expectInterpRefused("reason\tdebugger\tdrives a debuggee", new: "reason\tdebugger", want: "{entriesPath}:2: a reason row has 3 tab-separated columns, found 2")
+	expectInterpRefused("family\tAnswer\tgiveNum\tvalue\t-", new: "family\tAnswer\tgiveNum\tvalue", want: "{entriesPath}:16: a family row has 5 tab-separated columns, found 4")
+	var headers = interpHandlers()
+	_ = headers.remove("unmodelled")
+	expectInterpRefused(family, new: family, want: "the family Stopped is run by unmodelled, which no function of the interpreter declares", headers: headers)
+end 'a family that only halts says a reason that a reason row declares, and has no handler, no parameter and a result of any'
 
 test 'a native drop names an internal entry'
 	let got = entriesProblem(smallEntries, typesSource: "{entriesTypes()}nativeDrop\t__ManagedPages\tWrite\n")

@@ -261,7 +261,7 @@ function giveCollected(mutates vm Vm, x ir.Instr, found Option with Count, strea
 		if stream == ir.standardOutputStream then kept = vm.children.childAt(row).output.kept.clone()
 		if stream == ir.standardErrorStream then kept = vm.children.childAt(row).errors.kept.clone()
 	end 'found'
-	let made = newBytes(vm, buf: kept)
+	let made = newBytesAppended(vm, buf: kept)
 	giveRef(vm, x: x, o: made)
 end 'giveCollected'
 
@@ -316,7 +316,7 @@ function entrySubprocessReleaseHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr
 	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
 	let found = vm.children.find(word, kind: SlotKind.child)
 	if not found.isSome() then return
-	if vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.collected then throw haltProcessRow(vm, row: "rt.subprocess.releaseHandle", why: ProcessReason.manages)
+	if vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.collected then throw unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.releaseHandle", reached: Option.none)
 	vm.children.close(word)
 end 'entrySubprocessReleaseHandle'
 
@@ -324,7 +324,7 @@ end 'entrySubprocessReleaseHandle'
 // whose end is closed, answer -1 with an invalid handle recorded; a child that has not been waited for is ended by the host.
 function endedTree(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String) throws Halt
 	let found = childOfHandle(vm, f: f, x: x, index: 0)
-	if found.isSome() and vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.collected then throw haltProcessRow(vm, row: row, why: ProcessReason.manages)
+	if found.isSome() and vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.collected then throw unmodelled(vm, why: HaltReason.manages, row: row, reached: Option.none)
 	invalidHandle(vm)
 	giveNum(vm, x: x, n: noHandle)
 end 'endedTree'
@@ -350,7 +350,7 @@ function entrySubprocessDumpGrace(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 end 'entrySubprocessDumpGrace'
 
 function entrySubprocessLauncherRoute(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	if childOfHandle(vm, f: f, x: x, index: 0).isSome() then throw haltProcessRow(vm, row: "rt.subprocess.launcherRoute", why: ProcessReason.manages)
+	if childOfHandle(vm, f: f, x: x, index: 0).isSome() then throw unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.launcherRoute", reached: Option.none)
 end 'entrySubprocessLauncherRoute'
 
 function entrySubprocessLeftRunning(mutates vm Vm, f ir.IrFunction, x ir.Instr)
@@ -372,10 +372,12 @@ function entrySubprocessLastErrorCode(mutates vm Vm, f ir.IrFunction, x ir.Instr
 end 'entrySubprocessLastErrorCode'
 
 function entrySubprocessLastErrorMessage(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	var message = ""
+	let made = newBytes(vm)
 	let code = ir.bitsOfWord(vm.spawnFailure) and mask32
-	if code != 0 then message = "{errorMessagePrefix}{code}"
-	let made = newBytes(vm, buf: message.toByteArray())
+	if code != 0 'failed'
+		appendBytes(vm, b: made, more: errorMessagePrefix.toByteArray())
+		appendBytes(vm, b: made, more: "{code}".toByteArray())
+	end 'failed'
 	giveRef(vm, x: x, o: made)
 end 'entrySubprocessLastErrorMessage'
 
@@ -391,7 +393,7 @@ function entrySubprocessResolveOnPath(mutates vm Vm, f ir.IrFunction, x ir.Instr
 			refused(_) then break
 		end 'program'
 	end 'searched'
-	let made = newBytes(vm, buf: resolved.toByteArray())
+	let made = newBytesAppended(vm, buf: resolved.toByteArray())
 	giveRef(vm, x: x, o: made)
 end 'entrySubprocessResolveOnPath'
 
@@ -540,7 +542,7 @@ function beginCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 		try failedCommandLine(vm, f: f, x: x)
 		return
 	end 'nul'
-	if not vm.machine.files.windowsMachine() then throw foreignProgram(vm, row: "rt.os.runCommandLine")
+	if not vm.machine.files.windowsMachine() then throw unmodelled(vm, why: HaltReason.foreignProgram, row: "rt.os.runCommandLine", reached: Option.none)
 	let words = splitCommandLine(line)
 	if words.count() == 0 'empty'
 		try failedCommandLine(vm, f: f, x: x)

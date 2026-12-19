@@ -5,7 +5,6 @@
 // and timedOut says so, and the socket reads again once the deadline is cleared, parking until the peer writes. The client's
 // shutdown of its sending is the server's read of 0, every socket is closed, and a connect to a port nothing listens on throws
 // connectFailed.
-// native-only
 //> listened on a port of the system's
 //> accepted a connection
 //> the server read hello
@@ -69,12 +68,17 @@ function sendAll(socket Count, text String) returns String
 	return ""
 end 'sendAll'
 
-// readText reads what one read of a socket gives, as text, or the failure's name.
-function readText(socket Count) returns String
+// readText reads a text of a count of bytes, as text, in as many reads as the socket gives them in, or the failure's name; the
+// end of the peer's sending ends it short.
+function readText(socket Count, bytes Count) returns String
 	var buffer = try Bytes.create(pieceBytes, elementSize: 1) otherwise return "no buffer"
-	_ = try __Builtins.socketReadAppending(socket, buffer, pieceBytes) otherwise (e) 'unread'
-		return socketFailure(e)
-	end 'unread'
+	while buffer.length() < bytes 'reads'
+		let left = try bytes - buffer.length() otherwise panic("the loop reads while the text is short")
+		let got = try __Builtins.socketReadAppending(socket, buffer, left) otherwise (e) 'unread'
+			return socketFailure(e)
+		end 'unread'
+		if got == 0 then break 'reads'
+	end 'reads'
 	return String.from(ByteArray.init(buffer))
 end 'readText'
 
@@ -87,12 +91,12 @@ function client(port NetworkPort) returns String
 	sleep(100)
 	var report = sendAll(socket, text: "hello")
 	if report.isEmpty() 'sent'
-		report = "the client read the echo {readText(socket)}\n"
+		report = "the client read the echo {readText(socket, bytes: 5)}\n"
 		__Builtins.socketSetReadDeadline(socket, 50)
-		let late = readText(socket)
+		let late = readText(socket, bytes: 4)
 		report = "{report}a read past its deadline: {late}, timed out: {__Builtins.socketTimedOut(socket)}\n"
 		__Builtins.socketSetReadDeadline(socket, 0)
-		report = "{report}the socket read again: {readText(socket)}\n"
+		report = "{report}the socket read again: {readText(socket, bytes: 4)}\n"
 		try __Builtins.socketShutdownWrite(socket) otherwise (e) 'unshut'
 			report = "{report}the shutdown failed: {socketFailure(e)}\n"
 		end 'unshut'
@@ -111,7 +115,7 @@ function serve(listener Count) returns ExitCode
 		return 3
 	end 'unaccepted'
 	print("accepted a connection\n")
-	let first = readText(connection)
+	let first = readText(connection, bytes: 5)
 	print("the server read {first}\n")
 	let echoed = sendAll(connection, text: first)
 	if not echoed.isEmpty() then print("{echoed}\n")

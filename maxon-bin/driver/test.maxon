@@ -40,8 +40,6 @@ let expectMemoryPrefix = "// memory-limit:"
 // end sooner than the run's deadline (testRunDeadlineMs) says: a test of the deadline itself, whose program never ends.
 let deadlineMsPrefix = "// deadline-ms:"
 
-let nativeOnlyDirective = "// native-only"
-
 // A program that holds every processor while it runs, as a test of preemption does, runs with the machine to itself: once every
 // other test has ended, with no executable and no compile of another test beside it, and each such program after the one before it,
 // so that the run drains once for all of them. As a spec test of maxon's that says `runs: alone` does: beside it, a program
@@ -164,7 +162,10 @@ type Expectation
 	var memoryLimitMB as Count
 	// deadlineMs is how long the program's executable may run (deadlineMsPrefix).
 	var deadlineMs as Count
-	var nativeOnly as bool
+	// markers are the lines of the native-only directive: why the interpreter does not run the program to its end, for each system.
+	var markers as NativeOnlyMarkers
+	// refusals are the lines of directives that the reader refused, each with the file and what to write instead: they fail the program's test.
+	var refusals as ast.StringList
 	// runsAlone is whether the program's executable runs with no other test's running (runsAloneDirective).
 	var runsAlone as bool
 	// manual is whether the program says it is run by hand (runsManualDirective).
@@ -205,7 +206,7 @@ type Expectation
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -410,8 +411,8 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 		let n = directiveNumber(afterPrefix(line, prefix: schedulesPrefix), file: file, directive: "schedules")
 		if n < 1 then panic("test: {file}: malformed schedules: write a number of schedules from 1")
 		expect.schedules = n
-	end 'schedules' else if line == nativeOnlyDirective 'native'
-		expect.nativeOnly = true
+	end 'schedules' else if line.startsWith(nativeOnlyDirective) 'native'
+		applyMarker(expect, line: line, file: file)
 	end 'native' else if line == runsAloneDirective 'alone'
 		expect.runsAlone = true
 	end 'alone' else if line == runsManualDirective 'manual'
@@ -1068,7 +1069,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		expect.checkOnly = options.compilesOnly or file.startsWith(tierPrefix(entry.root, tier: checkOnlyDir))
 		if project.tierOf(options.base.home, path: file, places: places).isRuntimeTest() 'runtimeTier'
 			expect.runtimeTier = true
-			expect.nativeOnly = true
+			refuseRuntimeMarkers(expect, file: file)
 		end 'runtimeTier'
 		expect.irTier = file.startsWith(tierPrefix(entry.root, tier: irTierDir))
 		let leftOut = options.behavioursOnly and not mayScheduleBehaviours(expect, file: file)
@@ -1201,6 +1202,7 @@ end 'mayScheduleBehaviours'
 // stageProgram compiles the test program of job, which is test index of the run, to the executable at exe, and checks what
 // it can against what its directives say before the executable runs. The executable lives only as long as the test.
 function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
+	if job.expect.refusals.count() > 0 then return Staged.done(TestResult.failed(job.expect.refusals.joined(separator: newlineText)))
 	// Before the target's skip, since the tally counts a program skipped for the host apart by the same test (CorpusTally.take).
 	let lacked = options.honours.hostSkipOf(job.expect.hosts)
 	if lacked.isSome() then return Staged.done(TestResult.unsupported(lacked.unwrap()))
@@ -1244,8 +1246,8 @@ function claimsBesideRun(expect Expectation) returns bool
 end 'claimsBesideRun'
 
 // checkTest is whether a compile that gave errs is what expect says, or, when it made the executable at exe, the run of the
-// executable that is to say it. A program is run natively and then under the interpreter too, unless it says it is too
-// heavy for that. A program that schedules behaviours runs natively several
+// executable that is to say it. A program is run natively and then under the interpreter too, which holds a program
+// that says `// native-only` to what the marker names (runInterpreted). A program that schedules behaviours runs natively several
 // times, each under another schedule.
 function checkTest(expect Expectation, file String, consumes compiled CompiledProgram, errs diag.ErrorList, index Count, exe String, options CorpusOptions) returns Staged
 	let built = errs.count() == 0
@@ -1276,7 +1278,7 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 	if scheduling then runs = options.repeats
 	// The interpreter's files resolve a path by the host's rules, so a program whose target's system is of the other family runs
 	// natively alone.
-	let interprets = not (expect.nativeOnly or options.behavioursOnly) and interp.hostHoldsPathRules(interp.targetSystem(compiled.p))
+	let interprets = not (expect.runtimeTier or options.behavioursOnly) and interp.hostHoldsPathRules(interp.targetOf(compiled.p).system)
 	let sanitizes = (options.sanitizes or expect.frees.count() > 0) and not (expect.runtimeTier or options.behavioursOnly)
 	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expect.clone(), compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: options.copies > 1)))
 end 'checkTest'
@@ -1322,41 +1324,55 @@ end 'workerCountText'
 
 // runInterpreted runs a program under the tracking interpreter, which must give what the program expects and break no rule of
 // the memory model. A program that schedules behaviours, or that draws among answers (a partial read), runs under several
-// schedules, and each must give the same output.
+// schedules, and each must give the same output. A program whose marker (`// native-only`) names its target's system is held to
+// the marker instead: the first schedule that does not pass decides, and the test passes only when the marker names how it did not.
 function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
+	let marker = expect.markers.appliedTo(interp.targetOf(compiled.p).system)
 	for schedule in 0 upto expect.schedules 'schedules'
-		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
-		var atSeed = ""
-		if out.seedMatters() then atSeed = " under the schedule of seed {schedule}"
-		var code = interpretedExitCode(out)
-		if out.violations.count() > 0 'violated'
-			// A program that expects the leak exit is held to a report of leaks alone, as its sanitized run is (SanitizedHold).
-			if not out.leaksAlone or expect.exit != backend.leakExitCode 'other'
-				return TestResult.failed("the interpreter found a violation of the memory model{atSeed}:\n{interp.violationReportsText(out.violations, separator: newlineText)}")
-			end 'other'
-			code = backend.leakExitCode
-		end 'violated'
-		if out.timedOut then return interpretedTimeout(atSeed)
-		if out.unmodelled 'unmodelled'
-			return TestResult.failed("the interpreter does not model what the program uses{atSeed}: {trimSpace(out.stderr)}")
-		end 'unmodelled'
-		let chain = checkDeadlockChain(out.stderr, expect: expect, run: deadlockRunInterpreted)
-		if chain.outcome != TestOutcome.testPassed then return chain
-		if code != expect.exit 'exit'
-			return TestResult.failed("the interpreter exited {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{atSeed}{streamsNote(out.stdout, stderr: out.stderr)}")
-		end 'exit'
-		if out.stdout != expect.stdout 'stdout'
-			return TestResult.failed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}")
-		end 'stdout'
-		if not out.seedMatters() then break 'schedules'
+		var seedMatters as bool
+		match consumes interpretedSchedule(compiled, expect: expect, pins: pins, schedule: schedule) 'ran'
+			departed(departure) then return departureResult(departure, marker: marker)
+			passed(matters) then seedMatters = matters
+		end 'ran'
+		if not seedMatters then break 'schedules'
 	end 'schedules'
-	return TestResult.of(TestOutcome.testPassed)
+	return unneededMarkerResult(marker)
 end 'runInterpreted'
+
+// interpretedSchedule is the interpreter's run of the program under the schedule of seed number schedule, which departs from passing
+// at the first of: a violation of the memory model, the step limit, a halt at what the interpreter does not model, a deadlock chain
+// the program does not expect, another exit code than it expects, other standard output than it expects.
+function interpretedSchedule(compiled CompiledProgram, expect Expectation, pins HashPins, schedule Count) returns ScheduleRun
+	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
+	var atSeed = ""
+	if out.seedMatters() then atSeed = " under the schedule of seed {schedule}"
+	var code = interpretedExitCode(out)
+	if out.violations.count() > 0 'violated'
+		// A program that expects the leak exit is held to a report of leaks alone, as its sanitized run is (SanitizedHold).
+		if not out.leaksAlone or expect.exit != backend.leakExitCode 'other'
+			return ScheduleRun.departed(Departure.violated("the interpreter found a violation of the memory model{atSeed}:\n{interp.violationReportsText(out.violations, separator: newlineText)}"))
+		end 'other'
+		code = backend.leakExitCode
+	end 'violated'
+	if out.timedOut then return ScheduleRun.departed(Departure.timedOut(interpretedTimeout(atSeed)))
+	if out.unmodelled.isSome() 'unmodelled'
+		return ScheduleRun.departed(Departure.halted(out.unmodelled.unwrap(), detail: "the interpreter does not model what the program uses{atSeed}: {trimSpace(out.stderr)}"))
+	end 'unmodelled'
+	let chain = checkDeadlockChain(out.stderr, expect: expect, run: deadlockRunInterpreted)
+	if chain.outcome != TestOutcome.testPassed then return ScheduleRun.departed(Departure.differed(chain.detail.clone()))
+	if code != expect.exit 'exit'
+		return ScheduleRun.departed(Departure.differed("the interpreter exited {exitCodeText(code)}, expected {exitCodeText(expect.exit)}{atSeed}{streamsNote(out.stdout, stderr: out.stderr)}"))
+	end 'exit'
+	if out.stdout != expect.stdout 'stdout'
+		return ScheduleRun.departed(Departure.differed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}"))
+	end 'stdout'
+	return ScheduleRun.passed(out.seedMatters())
+end 'interpretedSchedule'
 
 // interpretedTimeout is the failure of a run under the interpreter that used its steps, a count that the program alone decides, where
 // the executable's "timed out" is its run deadline.
-function interpretedTimeout(atSeed String) returns TestResult
-	return TestResult.failed("timed out (interpreted): the interpreter ran past its step limit of {interp.defaultStepLimit} instructions{atSeed}")
+function interpretedTimeout(atSeed String) returns String
+	return "timed out (interpreted): the interpreter ran past its step limit of {interp.defaultStepLimit} instructions{atSeed}"
 end 'interpretedTimeout'
 
 // sameLines is whether two lists hold the same lines in the same order.

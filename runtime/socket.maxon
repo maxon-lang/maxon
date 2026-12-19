@@ -23,7 +23,7 @@
 // ignoreBrokenPipes). An accept passes over a connection that ended before it was taken (ECONNABORTED), as Go's does, fails
 // for good where the listener cannot accept (ENOTSOCK, EBADF, EINVAL, EFAULT: acceptFailed) and otherwise refuses the one
 // connection (acceptRetriable), after which the listener takes the next, as maxon's does. A read or a send moves at most
-// socketMostBytes in one call, as Go's does, and a send on Windows at most sendMostBytes, since Windows takes a send that does
+// callBytes in one call (transferMostBytes, as Go's does), and a send on Windows at most sendMostBytes, since Windows takes a send that does
 // not wait whole however large it is, and a peer that stopped reading would never park the sender (windows_socket.maxon).
 //
 // One owner holds a socket (the library's __ManagedSocket is linear), and each operation takes it mutates, so no two calls are
@@ -104,9 +104,6 @@ let peerNameOffset = wordBytes
 
 // listenBacklog is maxon's ListenBacklog: the connections the system queues for a listener before an accept takes them.
 let listenBacklog = 128 as Count
-
-// socketMostBytes is the most a read or a send moves in one call, Go's maxRW: some systems refuse a larger one.
-let socketMostBytes = 1073741824 as Count
 
 let highestPort = 65535 as Count
 
@@ -423,7 +420,7 @@ end 'socketSendFrom'
 // be ready, until the deadline the socket holds at an offset: a count, or a transfer's failure (eventio.maxon). A deadline
 // that ends it sets the socket's timedOut.
 function socketTransfer(socket Count, mode Count, call Count, buffer Count, length Count, aside Count, deadlineOffset Count) returns Count
-	let asked = length if length < socketMostBytes else socketMostBytes
+	let asked = callBytes(length)
 	return socketTransferBy(socket, mode: mode, call: call, buffer: buffer, length: asked, aside: aside, deadlineOffset: deadlineOffset)
 end 'socketTransfer'
 
@@ -494,11 +491,10 @@ function socketSendPair(socket Count, first Count, at Count, second Count, error
 		failWith(errorAddress, errorCase: socketBufferOutOfBounds)
 		return 0
 	end 'past'
-	var firstCount = (firstLength - at) as Count
-	if firstCount > socketMostBytes then firstCount = socketMostBytes
-	var secondCount = collectionLength(second) as Count
-	if secondCount > socketMostBytes - firstCount then secondCount = socketMostBytes - firstCount
-	let total = __Raw.wrappingAdd(firstCount, right: secondCount)
+	let firstLeft = (firstLength - at) as Count
+	let firstCount = callBytes(firstLeft)
+	let total = callBytes(__Raw.wrappingAdd(firstLeft, right: collectionLength(second)))
+	let secondCount = __Raw.wrappingSub(total, right: firstCount)
 	if total == 0 'nothing'
 		succeed(errorAddress)
 		return 0
@@ -524,7 +520,7 @@ let pairBuffers = 2 as Count
 // while the socket takes none, until the socket's write deadline. A file the system cannot send from fails sendFailed.
 function socketSendFile(socket Count, file Count, count Count, errorAddress Count) returns Count
 	__Raw.storeWord(socket, offset: socketTimedOutOffset, value: unset)
-	let asked = count if count < socketMostBytes else socketMostBytes
+	let asked = callBytes(count)
 	if asked == 0 'nothing'
 		succeed(errorAddress)
 		return 0
@@ -957,7 +953,7 @@ end 'socketTrySend'
 // or transferFailed.
 function socketTryCall(socket Count, mode Count, buffer Count, length Count) returns Count
 	let fd = __Raw.loadWord(socket, offset: socketFdOffset)
-	let asked = length if length < socketMostBytes else socketMostBytes
+	let asked = callBytes(length)
 	while true 'attempt'
 		let result = socketCall(fd, mode: mode, buffer: buffer, length: asked)
 		if not failed(result) then return result

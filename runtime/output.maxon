@@ -157,7 +157,7 @@ end 'standardSlot'
 		var done = 0 as Count
 		while done < length 'write'
 			var written = 0 as Count
-			let ok = __Raw.callImport5("WriteFile", arg1: slotHandle(slot), arg2: __Raw.wrappingAdd(data, right: done), arg3: dword(length - done), arg4: __Raw.addressOf(written), arg5: noOverlapped)
+			let ok = __Raw.callImport5("WriteFile", arg1: slotHandle(slot), arg2: __Raw.wrappingAdd(data, right: done), arg3: dword(callBytes(length - done)), arg4: __Raw.addressOf(written), arg5: noOverlapped)
 			if dword(ok) == 0 then return win32Error()
 			done = __Raw.wrappingAdd(done, right: dword(written))
 		end 'write'
@@ -257,7 +257,7 @@ end 'standardSlot'
 		if slotVerdict(slot) == consoleYes 'console'
 			got = readConsole(slot, buffer: buffer, length: length, win32Address: __Raw.addressOf(win32))
 		end 'console' else 'bytes'
-			if dword(__Raw.callImport5("ReadFile", arg1: slotHandle(slot), arg2: buffer, arg3: dword(length), arg4: __Raw.addressOf(got), arg5: noOverlapped)) == 0 'failed'
+			if dword(__Raw.callImport5("ReadFile", arg1: slotHandle(slot), arg2: buffer, arg3: dword(callBytes(length)), arg4: __Raw.addressOf(got), arg5: noOverlapped)) == 0 'failed'
 				win32 = dword(win32Error())
 			end 'failed'
 			got = dword(got)
@@ -387,6 +387,14 @@ function readStandardInput(room Count, count Count) returns Count
 	var osError = 0 as Count
 	return readSlot(__Raw.stdinAddress(), buffer: room, length: count, osErrorAddress: __Raw.addressOf(osError))
 end 'readStandardInput'
+
+// callBytes is the length one read or write call of the system's is asked for, of a count that is to move: at most
+// transferMostBytes, as Go's poll.FD caps every call at maxRW, since macOS refuses a larger count and Windows' calls take a
+// 32-bit length that a larger one would wrap. Every call that moves the bytes of an fd or a handle asks for its length through
+// it, and the call that moves fewer is made again for the rest where its caller needs them.
+function callBytes(length Count) returns Count
+	return length if length < transferMostBytes else transferMostBytes
+end 'callBytes'
 
 // writeSlotBlocking is writeSlot in the blocking bracket; on Linux and macOS a write to a standard stream whose reader has gone
 // ends the process by SIGPIPE (endOnBrokenStandardStream).

@@ -66,17 +66,14 @@ function lockedOpen(mutates net Net, exclusive bool, wait bool) returns ir.Reg
 	return handle
 end 'lockedOpen'
 
-// A read moves a count drawn from 1 up to what the file holds past where it reads, so under some seed readAppending and readAt
-// each give fewer bytes than they could, and none more; readAppending moves the position by its count and readAt leaves it. The
-// draws make the seed matter to a program that schedules nothing.
-test 'a read of a file moves fewer bytes than it could under some seed'
-	var shortRead = false
-	var shortReadAt = false
+// A read of a regular file moves all that the file holds past where it reads, up to the most asked, under every seed, as the
+// system's read of one does: readAppending moves the position by its count and readAt leaves it, and no read draws a choice.
+test 'a read of a file moves all that it holds whatever the seed'
 	for seed in 0 upto seedsToTry 'seeds'
 		var p = ir.irProject()
 		var net = Net.over(Fn.main(p))
 		let handle = readerOf(net, path: "ten", content: tenBytes)
-		let buffer = zeroedBytes(net.b, count: 0)
+		let buffer = receivingBytes(net.b)
 		fileRead(net, handle: handle, buffer: buffer, most: tenBytes.byteLength())
 		reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: handle)
 		fileReadAt(net, handle: handle, buffer: buffer, most: tenBytes.byteLength(), offset: 3)
@@ -86,16 +83,30 @@ test 'a read of a file moves fewer bytes than it could under some seed'
 		let out = runCleanAt(p, main: net.b.idle(), seed: seed)
 		let numbers = numbersOf(out.stdout)
 		if numbers.count() != 11 or numbers.get(0) != 0 or numbers.get(1) != 0 or numbers.get(10) != 0 then panic("seed {seed}: {out.stdout} {out.stderr}")
-		let read = numbers.get(2)
-		let readAt = numbers.get(6)
-		if read == 0 or read > tenBytes.byteLength() or numbers.get(4) != read or numbers.get(8) != read then panic("seed {seed}: {out.stdout}")
-		if readAt == 0 or readAt > tenBytes.byteLength() - 3 then panic("seed {seed}: {out.stdout}")
-		if out.choices == 0 or not out.seedMatters() then panic("seed {seed}: reads that could move {tenBytes.byteLength()} bytes drew no choice")
-		if read < tenBytes.byteLength() then shortRead = true
-		if readAt < tenBytes.byteLength() - 3 then shortReadAt = true
+		let wanted = tenBytes.byteLength()
+		if numbers.get(2) != wanted or numbers.get(4) != wanted or numbers.get(6) != wanted - 3 or numbers.get(8) != wanted then panic("seed {seed}: {out.stdout}")
+		if out.choices != 0 then panic("seed {seed}: reads of a file drew {out.choices} choices")
 	end 'seeds'
-	if not shortRead or not shortReadAt then panic("no seed read fewer bytes than it could: readAppending {shortRead}, readAt {shortReadAt}")
-end 'a read of a file moves fewer bytes than it could under some seed'
+end 'a read of a file moves all that it holds whatever the seed'
+
+// A read of more bytes than the buffer has room for past its length is readFailed and reads nothing, the position where it was,
+// as the runtime's fileReadAppending and fileReadAt fail it before they read; a read that fits reads, and the room it fills is
+// all it has.
+test 'a read past the room of the buffer is readFailed and reads nothing'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let handle = readerOf(net, path: "ten", content: tenBytes)
+	let buffer = bytesWithRoom(net.b, room: 4)
+	fileRead(net, handle: handle, buffer: buffer, most: 5)
+	fileReadAt(net, handle: handle, buffer: buffer, most: 5, offset: 0)
+	reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: handle)
+	fileRead(net, handle: handle, buffer: buffer, most: 4)
+	fileRead(net, handle: handle, buffer: buffer, most: 1)
+	fileReadAt(net, handle: handle, buffer: buffer, most: 0, offset: 0)
+	closedShowing(net, handle: handle, buffer: buffer)
+	let readFailed = ast.errorFileReadFailed + 1
+	expectOutput("room", out: runMain(p, main: net.b.idle()), wanted: "0 0 0/{readFailed} 0/{readFailed} 0/0 4/0 0/{readFailed} 0/0 0 abcd ")
+end 'a read past the room of the buffer is readFailed and reads nothing'
 
 // At the end of the file a read gives 0, from the position or from an offset at or past the end, and the size and the position
 // are the file's and the handle's.
@@ -103,7 +114,7 @@ test 'a read at the end of a file gives 0'
 	var p = ir.irProject()
 	var net = Net.over(Fn.main(p))
 	let handle = readerOf(net, path: "one", content: "x")
-	let buffer = zeroedBytes(net.b, count: 0)
+	let buffer = receivingBytes(net.b)
 	fileRead(net, handle: handle, buffer: buffer, most: 4)
 	fileRead(net, handle: handle, buffer: buffer, most: 4)
 	fileReadAt(net, handle: handle, buffer: buffer, most: 4, offset: 1)
@@ -122,10 +133,10 @@ test 'each handle of a file keeps its own position'
 	var net = Net.over(Fn.main(p))
 	let first = readerOf(net, path: "six", content: "abcdef")
 	let second = opened(net, path: "six", how: ir.fileOpenToRead)
-	let one = zeroedBytes(net.b, count: 0)
+	let one = receivingBytes(net.b)
 	fileRead(net, handle: first, buffer: one, most: 1)
 	fileRead(net, handle: first, buffer: one, most: 1)
-	let two = zeroedBytes(net.b, count: 0)
+	let two = receivingBytes(net.b)
 	fileRead(net, handle: second, buffer: two, most: 1)
 	fileReadAt(net, handle: first, buffer: one, most: 1, offset: 4)
 	reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: first)
@@ -155,7 +166,7 @@ test 'a file deleted while it is open stays its handles'
 	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "kept", given: false)
 	writeOpened(net, handle: writer, text: "s")
 	reportedOn(net, symbol: ir.Rt.rtFileSize, handle: reader)
-	let buffer = zeroedBytes(net.b, count: 0)
+	let buffer = receivingBytes(net.b)
 	fileReadAt(net, handle: reader, buffer: buffer, most: 1, offset: 4)
 	doneOn(net, symbol: ir.Rt.rtFileClose, handle: writer)
 	closedShowing(net, handle: reader, buffer: buffer)

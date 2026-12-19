@@ -136,9 +136,9 @@ export type Outcome
 	export var exitCode as ir.Word
 	// timedOut is whether the run used up its step limit.
 	export var timedOut as bool
-	// unmodelled is whether the run ended at a use of what the native runtime does and the interpreter does not model, which
-	// stderr names.
-	export var unmodelled as bool
+	// unmodelled is the reason the run ended at a use of what the native runtime does and the interpreter does not model, none
+	// where it ended otherwise; stderr names the row.
+	export var unmodelled as Option with HaltReason
 	// deadlocked is whether the run ended in the runtime's fatal error of a deadlock, which a program of the fuzz lanes
 	// is written never to meet.
 	export var deadlocked as bool
@@ -173,7 +173,7 @@ export type Outcome
 	export var oracleFailures as OracleFailures
 
 	export static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: false, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
 	end 'new'
 
 	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours or drew among answers, so a
@@ -282,11 +282,11 @@ function violationText(p ast.Project, modules backend.FunctionLists, paths Count
 	return "{origin}memory-model violation: {ir.violationName(v.kind)} in {place}{code}: {message}"
 end 'violationText'
 
-// targetSystem is the system of the project's target, whose machine the run models.
-export function targetSystem(p ast.Project) returns ast.TargetSystem
+// targetOf is the project's target, whose machine the run models.
+export function targetOf(p ast.Project) returns ast.Target
 	var unrecorded = ast.TargetReads.none()
-	return p.targetReadBy(unrecorded).system
-end 'targetSystem'
+	return p.targetReadBy(unrecorded).clone()
+end 'targetOf'
 
 // programArgv is the command line of a program the interpreter runs: the project's root, the source a native run would have built
 // its executable from, and no arguments, since no runner passes the program any.
@@ -329,13 +329,13 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	var prog = Program.new()
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
-	var vm = Vm.new(prog, limit: stepLimit, argv: programArgv(p), seed: seed, stdin: stdin.toByteArray(), machine: Machine.starting(targetSystem(p), rootSeed: seed))
+	var vm = Vm.new(prog, limit: stepLimit, argv: programArgv(p), seed: seed, stdin: stdin.toByteArray(), machine: Machine.starting(targetOf(p), rootSeed: seed))
 	vm.race.enabled = races
 	vm.hash.pinning = hash.clone()
 	var job = Interp.new(vm)
 	executeProcess(job, p: p, modules: modules, paths: paths)
 	finishProcess(job.m.vm)
-	if job.m.vm.halted.isSome() then job.m.vm.writeError("interp: {job.m.vm.halted.clone().unwrap()}\n")
+	if job.m.vm.halted.isSome() then job.m.vm.writeError("interp: {job.m.vm.halted.clone().unwrap().text}\n")
 	var out = Outcome.new()
 	out.stdout = String.from(job.m.vm.stdout)
 	out.stderr = String.from(job.m.vm.stderr)
@@ -355,7 +355,7 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	end 'exited' else if job.m.vm.fatal == fatalTimeout 'timedOut'
 		out.timedOut = true
 	end 'timedOut' else if job.m.vm.fatal == fatalUnmodelled 'unmodelled'
-		out.unmodelled = true
+		out.unmodelled = Option.some(job.m.vm.halted.clone().unwrap().reason)
 	end 'unmodelled' else if job.m.vm.fatal == fatalDeadlock 'deadlocked'
 		out.exitCode = job.m.vm.exitCode
 		out.deadlocked = true

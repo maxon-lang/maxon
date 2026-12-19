@@ -1,0 +1,46 @@
+// callBytes is the length that one read or write of the system's, on a file, a pipe, a socket or a console, is asked for: the
+// count that is to move, and at most transferMostBytes, Go's maxRW. macOS refuses a count past INT_MAX and Windows takes a
+// 32-bit length that a larger count would wrap to a smaller one (and 4 GiB to none), so every site that makes the call asks
+// through it and makes another call for the rest. The most is a gibibyte, and no count past it is asked for.
+//> clamp cases: 0 failed
+
+// testTally is the count of failed cases after one more case, which names itself when it is not held.
+function testTally(failures Count, name String, held bool) returns Count
+	if held then return failures
+	testWrite("failed: ")
+	testWrite(name)
+	testWrite("\n")
+	return __Raw.wrappingAdd(failures, right: 1)
+end 'testTally'
+
+// The counts that a 32-bit length wraps: 4 GiB reads as none, and a little past it as a little.
+let testWrapsToNone = 4294967296 as Count
+
+let testWrapsToLittle = 4294967301 as Count
+
+let testGibibyte = 1073741824 as Count
+
+function main() returns ExitCode
+	var failures = 0 as Count
+	failures = testTally(failures, name: "the most is a gibibyte", held: transferMostBytes == testGibibyte)
+	failures = testTally(failures, name: "no bytes ask for none", held: callBytes(0) == 0)
+	failures = testTally(failures, name: "one byte asks for one", held: callBytes(1) == 1)
+	failures = testTally(failures, name: "a page asks for a page", held: callBytes(4096) == 4096)
+	failures = testTally(failures, name: "one below the most asks for as it is", held: callBytes(testGibibyte - 1) == testGibibyte - 1)
+	failures = testTally(failures, name: "the most asks for the most", held: callBytes(testGibibyte) == testGibibyte)
+	failures = testTally(failures, name: "one past the most asks for the most", held: callBytes(testGibibyte + 1) == testGibibyte)
+	failures = testTally(failures, name: "two gibibytes ask for the most", held: callBytes(testGibibyte * 2) == testGibibyte)
+	failures = testTally(failures, name: "the count a 32-bit length wraps to none asks for the most", held: callBytes(testWrapsToNone) == testGibibyte)
+	failures = testTally(failures, name: "the count a 32-bit length wraps to a little asks for the most", held: callBytes(testWrapsToLittle) == testGibibyte)
+	failures = testTally(failures, name: "the largest run asks for the most", held: callBytes(largestRunBytes) == testGibibyte)
+	failures = testTally(failures, name: "an ask is a count that macOS takes", held: callBytes(largestRunBytes) <= 2147483647)
+	testWrite("clamp cases: ")
+	testWrite(itoa(failures, unsigned: true))
+	testWrite(" failed\n")
+	if failures != 0 then return 1
+	return 0
+end 'main'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

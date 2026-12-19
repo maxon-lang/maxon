@@ -124,6 +124,36 @@ function fillTarget(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, elem
 	return (a, count)
 end 'fillTarget'
 
+// panicArraySize is the failure of a capacity that no word holds (growth_gen.maxon), which no collection of the interpreter's has:
+// requireRoom ends a run that asks for one before it is grown.
+function panicArraySize()
+	panic("interp: a capacity past a word")
+end 'panicArraySize'
+
+// growCapacity is the reserve that every insert, fill and append makes for the count its collection a now holds, where the
+// runtime's collectionExtend makes it for the count it is to hold (arrays.maxon's collectionReserve): the capacity grows by the
+// growth policy. An entry that adds many elements calls it once, after them, as the runtime reserves once.
+function growCapacity(mutates vm Vm, a Count)
+	let needed = collectionCount(vm, o: a)
+	vm.h.reserveGrown(a, needed: needed)
+end 'growCapacity'
+
+// hasRoom is whether the byte array b holds room, past its length, for a read of that many bytes, as the runtime's spareBytes
+// tells: a read that does not is refused before it reads anything (readFailed of a file, bufferOutOfBounds of a socket).
+function hasRoom(vm Vm, b Count, bytes Count) returns bool
+	let spare = try vm.h.oCapacityAt(b) - collectionCount(vm, o: b) otherwise panic("interp: a byte array longer than its capacity")
+	return bytes <= spare
+end 'hasRoom'
+
+// appendRead appends the bytes that a read gave to the byte array b, which hasRoom found room for: the read writes into the
+// buffer's capacity and grows it no more than the runtime's does (grownBy).
+function appendRead(mutates vm Vm, b Count, bytes ByteArray)
+	let at = vm.h.oDataAt(b)
+	let length = vm.h.bufferAt(at).count() + bytes.count()
+	if length > vm.h.oCapacityAt(b) then panic("interp: a read past the room of its buffer, which hasRoom let through")
+	vm.h.bufferAt(at).append(bytes.clone())
+end 'appendRead'
+
 // IndexRoom is where an index may fall in a collection of n: below n for an element, at most n for an insertion.
 enum IndexRoom
 	element
@@ -383,11 +413,30 @@ function entryArrayNew(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveRef(vm, x: x, o: made)
 end 'entryArrayNew'
 
-// entryArrayNewWith is an empty array that has room for the count at argument 0 of elements of the bytes at argument 1 each.
+// entryArrayNewWith is an empty array that has room for the count at argument 0 of elements of the bytes at argument 1 each: the
+// runtime's arrayNewWith.
 function entryArrayNewWith(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try requireRoom(vm, length: 0, count: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0)), elementBytes: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)))
-	entryArrayNew(vm, f: f, x: x)
+	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	try requireRoom(vm, length: 0, count: count, elementBytes: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)))
+	let made = newArrayRoom(vm, count: count)
+	giveRef(vm, x: x, o: made)
 end 'entryArrayNewWith'
+
+// entryBytesNewWith is an empty byte array that has room for the count at argument 0 of bytes: the runtime's bytesNewWith.
+function entryBytesNewWith(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
+	try requireRoom(vm, length: 0, count: count, elementBytes: byteElementBytes)
+	let made = newBytesRoom(vm, count: count)
+	giveRef(vm, x: x, o: made)
+end 'entryBytesNewWith'
+
+// entryScratchBytes is a new byte array with room for scratchRoomBytes: the runtime's scratchBytes where its thread keeps none.
+// The interpreter keeps none (a kept array differs from a new one by the allocation it saves, which no count of the interpreter's
+// shows), and an array given back is freed.
+function entryScratchBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let made = newBytesRoom(vm, count: ir.scratchRoomBytes)
+	giveRef(vm, x: x, o: made)
+end 'entryScratchBytes'
 
 function entryArrayLen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let n = try arrayCount(vm, o: argRef(vm, f: f, x: x, i: 0))
@@ -645,6 +694,7 @@ function entryArrayInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 	let e = try moveIn(vm, f: f, holder: a, src: ir.callRuntimeArg(f, x: x, i: 2), what: "the insert")
 	try restructure(vm, o: a)
 	vm.h.elementAt(vm.h.oDataAt(a)).insert(i, value: e)
+	growCapacity(vm, a: a)
 end 'entryArrayInsert'
 
 // entryArrayPop moves the last element out, which the code checked there is, or the checker proved.
@@ -666,6 +716,7 @@ end 'entryArrayPop'
 function entryStrsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
 	let e = try openCell(vm, a: a, i: i)
+	growCapacity(vm, a: a)
 	giveAddress(vm, x: x, c: e)
 end 'entryStrsOpen'
 
@@ -677,6 +728,7 @@ function entryStrsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		let cell = elementPlace(vm, a: a)
 		pushCell(vm, a: a, c: cell)
 	end 'cells'
+	growCapacity(vm, a: a)
 end 'entryStrsFill'
 
 // The entries of an array of records held in place: its model is an array's, a cell to an element, which owns a box of the
@@ -691,6 +743,7 @@ end 'entryRecsElem'
 function entryRecsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
 	let e = try openRecord(vm, a: a, i: i, words: recordWords(vm, f: f, x: x))
+	growCapacity(vm, a: a)
 	giveCell(vm, x: x, c: e)
 end 'entryRecsOpen'
 
@@ -720,6 +773,7 @@ function entryRecsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	for _ in 0 upto count 'records'
 		_ = try openRecord(vm, a: a, i: collectionCount(vm, o: a), words: words)
 	end 'records'
+	growCapacity(vm, a: a)
 end 'entryRecsFill'
 
 // entryRecsShrink sets the length of an array of records held in place, freeing the boxes of the elements above it, which
@@ -737,18 +791,24 @@ function entryArrayFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		let e = try moveIn(vm, f: f, holder: a, src: ir.callRuntimeArg(f, x: x, i: 2), what: "the fill")
 		pushCell(vm, a: a, c: e)
 	end 'words'
+	growCapacity(vm, a: a)
 end 'entryArrayFill'
 
-// entryArrayCapacity is the native runtime's buffer, which the interpreter does not model: an array here is its elements.
+// entryArrayCapacity is how many elements the buffer of the array or byte array at argument 0 holds.
 function entryArrayCapacity(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw unmodelled(vm, what: "an array's capacity is the native runtime's buffer, which the interpreter does not model")
+	let o = try live(vm, o: argRef(vm, f: f, x: x, i: 0), what: "a capacity")
+	let capacity = vm.h.oCapacityAt(o)
+	if capacity < collectionCount(vm, o: o) then panic("interp: {objectText(vm, o: o)} holds more than its capacity {capacity}: a producer of it did not make its room")
+	giveNum(vm, x: x, n: ir.wordOfBits(capacity))
 end 'entryArrayCapacity'
 
 // reserve is a reserve of room for the count at argument 1 of elements of elementBytes bytes each in the collection of the kind
-// at argument 0, which changes nothing the interpreter's model of it has: a buffer's capacity is no part of it.
+// at argument 0: its buffer holds that many exactly where it held fewer, as the runtime's arrayReserve does.
 function reserve(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, elementBytes Count) throws Halt
-	_ = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kind, what: "a reserve")
-	try requireRoom(vm, length: 0, count: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1)), elementBytes: elementBytes)
+	let o = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kind, what: "a reserve")
+	let count = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	try requireRoom(vm, length: 0, count: count, elementBytes: elementBytes)
+	vm.h.reserveExact(o, count: count)
 end 'reserve'
 
 // reserveRecords is a reserve for an array of records held in place, whose element's bytes are argument 2.
@@ -811,7 +871,7 @@ function shrinkElements(mutates vm Vm, a Count, keep Count, above ShrinkAbove) t
 end 'shrinkElements'
 
 function entryBytesNew(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let made = newBytes(vm, buf: ByteArray.create(0))
+	let made = newBytes(vm)
 	giveRef(vm, x: x, o: made)
 end 'entryBytesNew'
 
@@ -873,6 +933,7 @@ function entryBytesInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.insertion, what: "an insert")
 	try restructure(vm, o: b)
 	vm.h.bufferAt(vm.h.oDataAt(b)).insert(i, value: lowByte(argNum(vm, f: f, x: x, i: 2)))
+	growCapacity(vm, a: b)
 end 'entryBytesInsert'
 
 function entryBytesRemove(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -889,9 +950,11 @@ function entryBytesAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 	appendBytes(vm, b: b, more: from)
 end 'entryBytesAppend'
 
-// appendBytes appends bytes to the buffer of the byte array b, which its caller has restructured: the host's own append.
+// appendBytes appends bytes to the buffer of the byte array b, which its caller has restructured: the host's own append, whose
+// capacity is the one that the runtime's bytesAppend, which makes room for all of them at once, leaves.
 function appendBytes(mutates vm Vm, b Count, more ByteArray)
 	vm.h.bufferAt(vm.h.oDataAt(b)).append(more.clone())
+	growCapacity(vm, a: b)
 end 'appendBytes'
 
 // entryBytesFill appends count copies of a byte: one array of them, made by the host's own filled (one fill of its buffer
@@ -922,8 +985,7 @@ function entryArrayAppendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws
 	if count == 0 then return
 	try restructure(vm, o: a)
 	if kind == kindBytes 'bytes'
-		let span = copiedBytes(vm.h.bufferAt(source), start: start, stop: stop)
-		vm.h.bufferAt(vm.h.oDataAt(a)).append(span)
+		appendBytes(vm, b: a, more: copiedBytes(vm.h.bufferAt(source), start: start, stop: stop))
 		return
 	end 'bytes'
 	let cells = copiedCells(vm.h.elementAt(source), start: start, stop: stop)
@@ -932,6 +994,7 @@ function entryArrayAppendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws
 		try copyCell(vm, dst: dst, source: try cells.get(i) otherwise panic("cells: index out of range"))
 		pushCell(vm, a: a, c: dst)
 	end 'elements'
+	growCapacity(vm, a: a)
 end 'entryArrayAppendSpan'
 
 // pushCell puts a place of the array after its last.
@@ -939,12 +1002,14 @@ function pushCell(mutates vm Vm, a Count, c Count)
 	vm.h.elementAt(vm.h.oDataAt(a)).push(c)
 end 'pushCell'
 
-// pushOwned puts the object o, which no one owns, after the last element of the array arr, in a place of its own that owns it.
+// pushOwned puts the object o, which no one owns, after the last element of the array arr, in a place of its own that owns it:
+// one insert at the end, which grows the capacity as the runtime's does.
 function pushOwned(mutates vm Vm, arr Count, o Count)
 	let cell = vm.h.newCell(arr)
 	vm.h.cellWords.set(cell, n: 0, r: handleWord(o), lent: false)
 	try vm.h.oOwner.set(o, value: cell) otherwise panic("Heap.oOwner: an index past the end")
 	pushCell(vm, a: arr, c: cell)
+	growCapacity(vm, a: arr)
 end 'pushOwned'
 
 // entryArrayAppendMoved moves every element of other in after the last element of the array and leaves other with none,
@@ -965,6 +1030,7 @@ function entryArrayAppendMoved(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 			try moveCell(vm, dst: dst, source: cell)
 			pushCell(vm, a: a, c: dst)
 		end 'each'
+		growCapacity(vm, a: a)
 	end 'elements'
 	try shrinkCollection(vm, a: other, keep: 0)
 end 'entryArrayAppendMoved'
@@ -1032,7 +1098,7 @@ function copyObject(mutates vm Vm, o Count) returns Count throws Halt
 		try requireLender(vm, view: o, what: "copied")
 		return newString(vm, text: vm.h.textAt(data).clone())
 	end 'string'
-	if kind == kindBytes then return newBytes(vm, buf: vm.h.bufferAt(data).clone())
+	if kind == kindBytes then return newBytesCopy(vm, buf: vm.h.bufferAt(data).clone())
 	if kind == kindBox 'box'
 		let size = vm.h.oSizeAt(o)
 		let out = newBox(vm, words: size)
@@ -1051,7 +1117,7 @@ function copyObject(mutates vm Vm, o Count) returns Count throws Halt
 		return out
 	end 'box'
 	if kind == kindArray 'array'
-		let out = newArray(vm)
+		let out = newArrayRoom(vm, count: vm.h.elementAt(data).count())
 		for i in 0 upto vm.h.elementAt(data).count() 'elements'
 			let dst = vm.h.newCell(out)
 			let source = try vm.h.elementAt(data).get(i) otherwise panic("elementAt: index out of range")

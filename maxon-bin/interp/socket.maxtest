@@ -136,7 +136,7 @@ type Net
 	// exchange sends count bytes from the connecting end and reads up to count at the accepted one, reports both, and hangs up.
 	function exchange(mutates self, link Connection, count Count)
 		let payload = zeroedBytes(b, count: wordOf(count))
-		let received = zeroedBytes(b, count: 0)
+		let received = receivingBytes(b)
 		self.sendReported(link.client, buffer: payload, count: count)
 		self.readReported(link.server, buffer: received, most: count)
 		self.hangUp(link)
@@ -380,6 +380,43 @@ test 'a connect is refused where nothing listens and waits for room in a full ba
 	expectOutput("connects", out: runCleanAt(p, main: net.b.idle(), seed: 0), wanted: "0/{errorConnectFailed} 0/{errorTimedOut} ")
 end 'a connect is refused where nothing listens and waits for room in a full backlog until its deadline'
 
+// A read, and a local address, into a byte array that has not the room past its length for what they may move fail
+// bufferOutOfBounds and move nothing, before they wait or ask the socket anything, as the runtime's transferWanted fails them; a
+// read that fits reads, whatever the peer has sent.
+test 'a read into a buffer without room for it fails bufferOutOfBounds and reads nothing'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let link = net.connected()
+	let one = zeroedBytes(net.b, count: 1)
+	let small = bytesWithRoom(net.b, room: 2)
+	net.sendReported(link.client, buffer: one, count: 1)
+	net.readReported(link.server, buffer: small, most: 3)
+	net.readReported(link.server, buffer: small, most: 2)
+	net.readReported(link.server, buffer: small, most: 2)
+	let most = net.b.konst(2)
+	let tried = net.entry(ir.Rt.rtSocketTryRead, args: regs3(link.server, b: small, c: most), kind: ir.IrKind.kindScalar)
+	net.report(tried)
+	let address = byteArrayOf(net.b, bytes: loopbackFour())
+	let datagram = net.listen(address, datagram: true)
+	let narrow = bytesWithRoom(net.b, room: 20)
+	let wide = bytesWithRoom(net.b, room: 21)
+	let refused = net.entry(ir.Rt.rtSocketLocalAddress, args: ir.regs2(datagram, b: narrow), kind: ir.IrKind.kindScalar)
+	net.report(refused)
+	let named = net.entry(ir.Rt.rtSocketLocalAddress, args: ir.regs2(datagram, b: wide), kind: ir.IrKind.kindScalar)
+	net.report(named)
+	net.close(datagram)
+	net.close(link.client)
+	net.close(link.server)
+	net.endListening(link.site)
+	net.b.drop(wide)
+	net.b.drop(narrow)
+	net.b.drop(address)
+	net.b.drop(small)
+	net.b.drop(one)
+	let refusedCase = ast.errorSocketBufferOutOfBounds + 1
+	expectOutput("room", out: runCleanAt(p, main: net.b.idle(), seed: 0), wanted: "1/0 0/{refusedCase} 1/0 0/{refusedCase} 0/{refusedCase} 0/{refusedCase} 5/0 ")
+end 'a read into a buffer without room for it fails bufferOutOfBounds and reads nothing'
+
 // A read with nothing to read waits until its deadline, which fails it timedOut and sets timedOut(); once the peer ends its
 // sending the read gives what came and then the end, 0; once the peer has closed, a send fails sendFailed and a read gives
 // the end. Each transfer is of one byte, which every seed moves whole.
@@ -388,7 +425,7 @@ test 'a read waits until its deadline, reads the end after its peer ends its sen
 		var p = ir.irProject()
 		var net = Net.over(Fn.main(p))
 		let link = net.connected()
-		let received = zeroedBytes(net.b, count: 0)
+		let received = receivingBytes(net.b)
 		let one = zeroedBytes(net.b, count: 1)
 		net.setReadDeadline(link.server, ms: waitMs)
 		net.readReported(link.server, buffer: received, most: payloadBytes)
@@ -418,7 +455,7 @@ test 'a read that nothing will answer is a deadlock'
 	var p = ir.irProject()
 	var net = Net.over(Fn.main(p))
 	let link = net.connected()
-	let received = zeroedBytes(net.b, count: 0)
+	let received = receivingBytes(net.b)
 	_ = net.read(link.server, buffer: received, most: payloadBytes)
 	net.hangUp(link)
 	net.b.drop(received)
@@ -431,7 +468,7 @@ test 'a cancel ends the read a coroutine waits in'
 	var p = ir.irProject()
 	var reader = Net.over(Fn.new(p, name: "reader", convs: convs1(ast.Convention.convLet)))
 	let socket = reader.b.param(0, kind: ir.IrKind.kindScalar)
-	let buffer = zeroedBytes(reader.b, count: 0)
+	let buffer = receivingBytes(reader.b)
 	reader.readReported(socket, buffer: buffer, most: payloadBytes)
 	reader.b.drop(buffer)
 	let readerFn = reader.b.idle()
@@ -547,14 +584,14 @@ test 'datagrams keep their boundaries'
 	let sender = net.connect(address, port: port, ms: 0, datagram: true)
 	let five = zeroedBytes(net.b, count: 5)
 	let three = zeroedBytes(net.b, count: 3)
-	let received = zeroedBytes(net.b, count: 0)
+	let received = receivingBytes(net.b)
 	net.sendReported(sender, buffer: five, count: 5)
 	net.sendReported(sender, buffer: three, count: 3)
 	net.readReported(receiver, buffer: received, most: payloadBytes)
 	net.readReported(receiver, buffer: received, most: 2)
 	let dns = net.b.konst(dnsPort)
 	let probe = net.connect(address, port: dns, ms: 0, datagram: true)
-	let local = zeroedBytes(net.b, count: 0)
+	let local = receivingBytes(net.b)
 	let probed = net.entry(ir.Rt.rtSocketLocalAddress, args: ir.regs2(probe, b: local), kind: ir.IrKind.kindScalar)
 	net.report(probed)
 	net.close(probe)
@@ -569,7 +606,7 @@ test 'datagrams keep their boundaries'
 end 'datagrams keep their boundaries'
 
 // unmodelledRun runs a main that resolves a name, or connects to an address, and gives what the run wrote to standard error,
-// which must end as unmodelled.
+// which must end as unmodelled outside the machine.
 function unmodelledRun(name String, address project.CountList) returns String
 	var p = ir.irProject()
 	var net = Net.over(Fn.main(p))
@@ -582,7 +619,7 @@ function unmodelledRun(name String, address project.CountList) returns String
 		_ = net.connect(outside, port: port, ms: 0, datagram: true)
 	end 'address'
 	let out = runMain(p, main: net.b.idle())
-	if not out.unmodelled then panic("{name}: not unmodelled, exit {out.exitCode}, stderr {out.stderr}")
+	if not out.unmodelled.holds(HaltReason.outsideMachine) then panic("{name}: halted for {reasonText(out)}, not outsideMachine, exit {out.exitCode}, stderr {out.stderr}")
 	return out.stderr.clone()
 end 'unmodelledRun'
 
@@ -599,14 +636,14 @@ test 'localhost resolves to the loopback, and a name or an address outside it ha
 	net.b.drop(host)
 	expectOutput("localhost", out: runMain(p, main: net.b.idle()), wanted: "22/0 ")
 	let named = unmodelledRun("example.com", address: project.CountList.create(0))
-	if not table.contains(named, fragment: "rt.socket.resolve asks for the addresses of \"example.com\", a name outside the machine") then panic("{named}")
+	if not table.contains(named, fragment: "rt.socket.resolve {HaltReason.outsideMachine.text()}, reaching \"example.com\"") then panic("{named}")
 	var outside = project.CountList.create(0)
 	outside.push(10)
 	outside.push(0)
 	outside.push(0)
 	outside.push(1)
 	let reached = unmodelledRun("", address: outside)
-	if not table.contains(reached, fragment: "rt.socket.connect reaches 10.0.0.1, outside the machine the interpreter models") then panic("{reached}")
+	if not table.contains(reached, fragment: "rt.socket.connect {HaltReason.outsideMachine.text()}, reaching 10.0.0.1") then panic("{reached}")
 end 'localhost resolves to the loopback, and a name or an address outside it halts the run'
 
 // The machine's name and the Date field come from the interpreter, not the host: one name, and the calendar's second, which
@@ -656,7 +693,7 @@ test 'a file is sent on a connection in counts a seed draws, moving the handle o
 		end 'sends'
 		reportedOn(net, symbol: ir.Rt.rtFilePosition, handle: file)
 		_ = net.entry(ir.Rt.rtSocketShutdownWrite, args: ir.regs1(link.client), kind: ir.IrKind.kindScalar)
-		let received = zeroedBytes(net.b, count: 0)
+		let received = receivingBytes(net.b)
 		for _ in 0 upto tenBytes.byteLength() 'reads'
 			_ = net.read(link.server, buffer: received, most: tenBytes.byteLength())
 		end 'reads'

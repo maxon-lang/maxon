@@ -7,7 +7,7 @@ sidebar:
 
 `Process.list()` lists the processes of the host, and `Process.open(pid)` opens one as a `ProcessHandle`, which reads it, waits for its end,
 signals it and ends it, whoever started it. All of this is an addition beyond maxon, which cannot see a process that is not its own child.
-Every program that lists, opens, waits or signals is `// native-only`: the interpreter has no such rows.
+The interpreter runs the process's own handle and the signals the program sends itself, and its machine holds no other process: a program that lists the host's processes, opens another process, reads its details, waits for it, arms a watch on it or ends the tree of another process is `// native-only: hostProcesses`.
 
 ## Listing
 

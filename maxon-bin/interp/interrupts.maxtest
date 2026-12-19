@@ -142,14 +142,14 @@ end 'expectWatched'
 
 // expectKilled expects a run that wrote the text and was ended by the signal's default action.
 function expectKilled(out Outcome, stdout String, number Count)
-	if out.violations.count() != 0 or out.stdout != stdout or out.unmodelled then panic("{out.violations.count()} violations, stdout {out.stdout}, stderr {out.stderr}")
+	if out.violations.count() != 0 or out.stdout != stdout or out.unmodelled.isSome() then panic("{out.violations.count()} violations, stdout {out.stdout}, stderr {out.stderr}")
 	if signalOf(out) != number then panic("the run was not ended by signal {number}: exit {out.exitCode}")
 end 'expectKilled'
 
 // expectHalted expects a run that wrote the text and halted at a row of the runtime that the interpreter does not model, whose
 // report holds the fragment.
-function expectHalted(out Outcome, stdout String, fragment String)
-	if not out.unmodelled or out.stdout != stdout then panic("stdout {out.stdout}, stderr {out.stderr}")
+function expectHalted(out Outcome, why HaltReason, stdout String, fragment String)
+	if not out.unmodelled.holds(why) or out.stdout != stdout then panic("halted for {reasonText(out)}, want {why.rawValue}, stdout {out.stdout}, stderr {out.stderr}")
 	if not table.contains(out.stderr, fragment: fragment) then panic("stderr {out.stderr}")
 end 'expectHalted'
 
@@ -265,7 +265,7 @@ end 'an ignored signal is dropped and the kill ends the run'
 test 'a signal with an action of the runtime halts at its row, and a number with no signal fails'
 	var p = ir.irProject(target: linuxMachine())
 	let main = senderMain(p, steps: SignalSteps from [SignalStep.send(99), SignalStep.send(quit)])
-	expectHalted(runMain(p, main: main), stdout: "{notAnswered} ", fragment: "rt.os.processSignalOpen sends the process SIGQUIT")
+	expectHalted(runMain(p, main: main), why: HaltReason.signal, stdout: "{notAnswered} ", fragment: "rt.os.processSignalOpen {HaltReason.signal.text()}, reaching SIGQUIT")
 end 'a signal with an action of the runtime halts at its row, and a number with no signal fails'
 
 // The machine has one process, which any other id is outside of: an open of it ends the run at its row naming the id, and one
@@ -286,7 +286,7 @@ test 'an open of another process halts, and one with a wrong start finds none'
 	let other = b.konst(4242)
 	let none = b.konst(0)
 	_ = b.runtime(ir.Rt.rtOsProcessOpen, kind: ir.IrKind.kindScalar, args: regs3(other, b: none, c: none))
-	expectHalted(runMain(p, main: b.idle()), stdout: "{noProcess} 1000 {noProcess} ", fragment: "opens the process 4242")
+	expectHalted(runMain(p, main: b.idle()), why: HaltReason.hostProcesses, stdout: "{noProcess} 1000 {noProcess} ", fragment: "rt.os.processOpen {HaltReason.hostProcesses.text()}, reaching the process 4242")
 end 'an open of another process halts, and one with a wrong start finds none'
 
 function windowsMachine() returns ast.Target

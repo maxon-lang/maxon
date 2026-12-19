@@ -672,28 +672,190 @@ end 'a read of an empty slot that has no test is a violation that names the acce
 
 // expectUnmodelledCall fails unless a call of the entry, given an array, ends the run as unmodelled with no violation and with
 // the fragment in its standard error.
-function expectUnmodelledCall(entry ir.Rt, fragment String)
+function expectUnmodelledCall(entry ir.Rt, why HaltReason, fragment String)
 	var p = ir.irProject()
 	var b = Fn.main(p)
 	let a = b.newArray()
 	_ = b.runtime(entry, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
-	expectUnmodelled(runMain(p, main: b.idle()), fragment: fragment)
+	expectUnmodelled(runMain(p, main: b.idle()), why: why, fragment: fragment)
 end 'expectUnmodelledCall'
 
-// expectUnmodelled fails unless a run ended as unmodelled with no violation and with the fragment in what it wrote to standard
-// error.
-function expectUnmodelled(out Outcome, fragment String)
-	if not out.unmodelled or out.violations.count() != 0 or not table.contains(out.stderr, fragment: fragment) 'wrong'
-		panic("unmodelled: {out.unmodelled}, {out.violations.count()} violations, stderr {out.stderr}")
+// reasonText is the word of the reason a run halted for, none for a run that did not.
+function reasonText(out Outcome) returns String
+	return match out.unmodelled 'reason'
+		some(why) gives why.rawValue
+		none gives "none"
+	end 'reason'
+end 'reasonText'
+
+// expectUnmodelled fails unless a run ended as unmodelled for the reason, with no violation and with the fragment in what it wrote
+// to standard error.
+function expectUnmodelled(out Outcome, why HaltReason, fragment String)
+	if not out.unmodelled.holds(why) or out.violations.count() != 0 or not table.contains(out.stderr, fragment: fragment) 'wrong'
+		panic("unmodelled: {reasonText(out)}, want {why.rawValue}, {out.violations.count()} violations, stderr {out.stderr}")
 	end 'wrong'
 end 'expectUnmodelled'
 
 test 'a use of what the interpreter does not model ends the run as unmodelled'
-	expectUnmodelledCall(ir.Rt.rtArrayCapacity, fragment: "capacity")
+	expectUnmodelledCall(ir.Rt.rtOsProcessList, why: HaltReason.hostProcesses, fragment: "rt.os.processList {HaltReason.hostProcesses.text()}")
 end 'a use of what the interpreter does not model ends the run as unmodelled'
 
+// writeCapacity writes the capacity of an array or a byte array and a space after it.
+function writeCapacity(mutates b Fn, a ir.Reg)
+	let capacity = b.runtime(ir.Rt.rtArrayCapacity, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
+	b.writeAnswer(capacity)
+end 'writeCapacity'
+
+// insertWords inserts count words one at a time, each a call of rt.array.insert as a program's push is.
+function insertWords(mutates b Fn, a ir.Reg, count Count)
+	for _ in 0 upto count 'each'
+		let element = b.konst(7)
+		b.insertFront(a, v: element)
+	end 'each'
+end 'insertWords'
+
+// reserveWords asks an array or a byte array for room for count elements, which makes its buffer exactly that large.
+function reserveWords(mutates b Fn, symbol ir.Rt, a ir.Reg, count ir.Word)
+	let room = b.konst(count)
+	_ = b.runtime(symbol, kind: ir.IrKind.kindScalar, args: ir.regs2(a, b: room))
+end 'reserveWords'
+
+// fillRun appends count copies of word to the array or byte array a by the fill row symbol, in one call: a fill makes the room
+// for all of them at once.
+function fillRun(mutates b Fn, symbol ir.Rt, a ir.Reg, count ir.Word, word ir.Word)
+	let room = b.konst(count)
+	let value = b.konst(word)
+	_ = b.runtime(symbol, kind: ir.IrKind.kindScalar, args: regs3(a, b: room, c: value))
+end 'fillRun'
+
+// The capacity an array or a byte array reports is the native buffer's: none for a new one, exactly the room that newWith or a
+// reserve made (and a reserve of less changes nothing), and the growth policy's for what grows it: from a count of nothing a
+// first insert makes 4, a fifth makes 8, a fill takes the room for all of its words at once and at least 4.
+test 'an array s capacity is none when new, exact for the room it was made with, and grown by the policy as it fills'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let pushed = b.newArray()
+	writeCapacity(b, a: pushed)
+	insertWords(b, a: pushed, count: 1)
+	writeCapacity(b, a: pushed)
+	insertWords(b, a: pushed, count: 3)
+	writeCapacity(b, a: pushed)
+	insertWords(b, a: pushed, count: 1)
+	writeCapacity(b, a: pushed)
+	reserveWords(b, symbol: ir.Rt.rtArrayReserve, a: pushed, count: 100)
+	writeCapacity(b, a: pushed)
+	reserveWords(b, symbol: ir.Rt.rtArrayReserve, a: pushed, count: 50)
+	writeCapacity(b, a: pushed)
+	let eight = b.konst(8)
+	let ten = b.konst(10)
+	let made = b.runtime(ir.Rt.rtArrayNewWith, kind: ir.IrKind.kindManaged, args: ir.regs2(ten, b: eight))
+	writeCapacity(b, a: made)
+	let three = b.newArray()
+	fillRun(b, symbol: ir.Rt.rtArrayFill, a: three, count: 3, word: 7)
+	writeCapacity(b, a: three)
+	let five = b.newArray()
+	fillRun(b, symbol: ir.Rt.rtArrayFill, a: five, count: 5, word: 7)
+	writeCapacity(b, a: five)
+	b.drop(five)
+	b.drop(three)
+	b.drop(made)
+	b.drop(pushed)
+	expectOutput("array capacity", out: runMain(p, main: b.idle()), wanted: "0 4 4 8 100 100 10 4 5 ")
+end 'an array s capacity is none when new, exact for the room it was made with, and grown by the policy as it fills'
+
+test 'a byte array s capacity is the room it was made with, exactly, and grows by the policy past it'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let bytes = b.runtime(ir.Rt.rtBytesNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	writeCapacity(b, a: bytes)
+	let roomy = bytesWithRoom(b, room: 7)
+	writeCapacity(b, a: roomy)
+	reserveWords(b, symbol: ir.Rt.rtBytesReserve, a: roomy, count: 3)
+	writeCapacity(b, a: roomy)
+	let length = b.konst(8)
+	let zero = b.konst(0)
+	_ = b.runtime(ir.Rt.rtBytesFill, kind: ir.IrKind.kindScalar, args: regs3(roomy, b: length, c: zero))
+	writeCapacity(b, a: roomy)
+	b.drop(roomy)
+	let scratch = b.runtime(ir.Rt.rtScratchBytes, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	writeCapacity(b, a: scratch)
+	b.drop(bytes)
+	_ = b.runtime(ir.Rt.rtReturnScratchBytes, kind: ir.IrKind.kindScalar, args: ir.regs1(scratch))
+	expectOutput("byte array capacity", out: runMain(p, main: b.idle()), wanted: "0 7 7 14 1024 ")
+end 'a byte array s capacity is the room it was made with, exactly, and grows by the policy past it'
+
+// Past growthThreshold a buffer grows by a step of a fraction of its capacity and not by doubling: from 256 the next insert
+// makes 512, a fill of 256 more words 832, and a fill that outruns doubling 1732.
+test 'the capacity of an array past 256 grows by the eased step of the policy'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let a = b.newArray()
+	reserveWords(b, symbol: ir.Rt.rtArrayReserve, a: a, count: 256)
+	fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 256, word: 7)
+	writeCapacity(b, a: a)
+	insertWords(b, a: a, count: 1)
+	writeCapacity(b, a: a)
+	fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 256, word: 7)
+	writeCapacity(b, a: a)
+	fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 1000, word: 7)
+	writeCapacity(b, a: a)
+	b.drop(a)
+	expectOutput("eased capacity", out: runMain(p, main: b.idle()), wanted: "256 512 832 1732 ")
+end 'the capacity of an array past 256 grows by the eased step of the policy'
+
+// A copy of an array or a byte array has room for its count and no more, as the runtime's copy (arrayRoom) makes it, whatever
+// room the original had.
+test 'a copy of an array has the capacity of its length'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let a = b.newArray()
+	reserveWords(b, symbol: ir.Rt.rtArrayReserve, a: a, count: 100)
+	fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 3, word: 7)
+	let copied = copyOf(b, text: a)
+	writeCapacity(b, a: a)
+	writeCapacity(b, a: copied)
+	let bytes = bytesWithRoom(b, room: 50)
+	let length = b.konst(2)
+	let zero = b.konst(0)
+	_ = b.runtime(ir.Rt.rtBytesFill, kind: ir.IrKind.kindScalar, args: regs3(bytes, b: length, c: zero))
+	let bytesCopied = copyOf(b, text: bytes)
+	writeCapacity(b, a: bytes)
+	writeCapacity(b, a: bytesCopied)
+	let empty = b.newArray()
+	let emptyCopied = copyOf(b, text: empty)
+	writeCapacity(b, a: emptyCopied)
+	b.drop(emptyCopied)
+	b.drop(empty)
+	b.drop(bytesCopied)
+	b.drop(bytes)
+	b.drop(copied)
+	b.drop(a)
+	expectOutput("copied capacity", out: runMain(p, main: b.idle()), wanted: "100 3 50 2 0 ")
+end 'a copy of an array has the capacity of its length'
+
+// schedCounterRun runs main, which reads the scheduler's count of a code and writes it.
+function schedCounterRun(which ir.Word) returns Outcome
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let code = b.konst(which)
+	let count = b.runtime(ir.Rt.rtSchedCounter, kind: ir.IrKind.kindScalar, args: ir.regs1(code))
+	b.writeNumber(count)
+	return runMain(p, main: b.idle())
+end 'schedCounterRun'
+
+// The interpreter's machine has one processor, which its one worker holds: the scheduler's work that the native scheduler counts
+// is none of the interpreter's, so a read of its count halts.
+test 'the scheduler s workers and idle processors are the machine s, and a count of its work ends the run as unmodelled'
+	let workers = schedCounterRun(ir.schedCounterMaxActiveWorkers as ir.Word)
+	if workers.stdout != "1" or workers.unmodelled.isSome() then panic("the most workers: {workers.stdout}, {reasonText(workers)}")
+	let idle = schedCounterRun(ir.schedCounterIdleProcessors as ir.Word)
+	if idle.stdout != "0" or idle.unmodelled.isSome() then panic("the idle processors: {idle.stdout}, {reasonText(idle)}")
+	expectUnmodelled(schedCounterRun(ir.schedCounterSyscalls as ir.Word), why: HaltReason.scheduler, fragment: "rt.schedCounter {HaltReason.scheduler.text()}")
+end 'the scheduler s workers and idle processors are the machine s, and a count of its work ends the run as unmodelled'
+
 test 'a call of the debug port ends the run as unmodelled, naming its entry'
-	expectUnmodelledCall(ir.Rt.rtDebugLaunch, fragment: "rt.debug.launch is not run by the interpreter")
+	expectUnmodelledCall(ir.Rt.rtDebugLaunch, why: HaltReason.debugger, fragment: "rt.debug.launch drives a debuggee")
+	expectUnmodelledCall(ir.Rt.rtDebugLaunch, why: HaltReason.debugger, fragment: "write the line `// native-only: debugger`")
 end 'a call of the debug port ends the run as unmodelled, naming its entry'
 
 // oneByteSource is a String of one byte, or a byte array of one byte.
@@ -705,11 +867,23 @@ end 'oneByteSource'
 // zeroedBytes is a new byte array of count zero bytes.
 function zeroedBytes(mutates b Fn, count ir.Word) returns ir.Reg
 	let bytes = b.runtime(ir.Rt.rtBytesNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
-	let length = b.konst(count)
-	let zero = b.konst(0)
-	_ = b.runtime(ir.Rt.rtBytesFill, kind: ir.IrKind.kindScalar, args: regs3(bytes, b: length, c: zero))
+	fillRun(b, symbol: ir.Rt.rtBytesFill, a: bytes, count: count, word: 0)
 	return bytes
 end 'zeroedBytes'
+
+// receiveRoomBytes is the room of the byte array that a test reads into: more than any read of the tests asks for.
+let receiveRoomBytes = 4096 as ir.Word
+
+// bytesWithRoom is a new empty byte array whose buffer holds room bytes, which a read into it fails without.
+function bytesWithRoom(mutates b Fn, room ir.Word) returns ir.Reg
+	let count = b.konst(room)
+	return b.runtime(ir.Rt.rtBytesNewWith, kind: ir.IrKind.kindManaged, args: ir.regs1(count))
+end 'bytesWithRoom'
+
+// receivingBytes is a new empty byte array with room for a read of up to receiveRoomBytes bytes.
+function receivingBytes(mutates b Fn) returns ir.Reg
+	return bytesWithRoom(b, room: receiveRoomBytes)
+end 'receivingBytes'
 
 // spanRefusal is what a run says on standard error when main asks an entry for the span of two bytes from index 0 of a
 // source that holds one: the entry takes (source, start, count), after a byte array that it appends to where appends, and
@@ -1411,3 +1585,42 @@ test 'a working directory whose name holds a backslash is one directory of the r
 		if isPath("a\\b") or isPath("c:b") then panic("a name that holds a backslash or a colon is taken for a path")
 	#endif
 end 'a working directory whose name holds a backslash is one directory of the run'
+
+// descent is a function of one word, n, that calls itself with n - 1 until n is 0, or with n itself for ever where endless says so.
+function descent(mutates p ast.Project, endless bool) returns ir.IrFunction
+	var b = Fn.new(p, name: "descend", convs: convs1(ast.Convention.convLet))
+	let own = b.decl
+	let n = b.param(0, kind: ir.IrKind.kindScalar)
+	let deeper = b.b.newBlock()
+	let done = b.b.newBlock()
+	b.b.terminate(b.cur, t: ir.newBranch(n, ifTrue: deeper, ifFalse: done))
+	b.cur = deeper
+	let step = b.konst(0 if endless else 1)
+	let next = b.binary(ir.BinOp.binSub, left: n, right: step, fail: done)
+	b.call(own, args: ir.regs1(next))
+	let zero = b.konst(0)
+	b.b.terminate(deeper, t: ir.newRet(zero))
+	b.cur = done
+	return b.idle()
+end 'descent'
+
+// descentFrom runs main, which calls descent with depth.
+function descentFrom(mutates p ast.Project, depth ir.Word, endless bool) returns Outcome
+	let descend = descent(p, endless: endless)
+	var b = Fn.main(p)
+	let first = b.konst(depth)
+	b.call(descend.decl, args: ir.regs1(first))
+	return runAlone(p, main: b.idle(), other: descend)
+end 'descentFrom'
+
+test 'a recursion as deep as a native stack holds returns'
+	var p = ir.irProject()
+	expectClean("a descent 200000 calls deep", out: descentFrom(p, depth: 200000, endless: false), exit: 0)
+end 'a recursion as deep as a native stack holds returns'
+
+test 'a recursion with no end is the stack overflow the fault handler reports'
+	var p = ir.irProject()
+	let out = descentFrom(p, depth: 1, endless: true)
+	let fault = target.Fault.stackOverflow
+	if out.exitCode != fatalExitCode or out.stderr != "{fault.opening()}{fault.words()}\n" then panic("the descent exits {out.exitCode} with {out.stderr}")
+end 'a recursion with no end is the stack overflow the fault handler reports'

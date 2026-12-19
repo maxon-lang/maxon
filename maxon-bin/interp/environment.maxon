@@ -1,6 +1,18 @@
 // The program's environment, which is the run's own table and never the host's: a program that sets a variable changes what the
-// run reads and nothing of the process that interprets it, so one run does not leak into the next. A POSIX machine starts with
-// none; a Windows one with the temporary directory its system names.
+// run reads and nothing of the process that interprets it, so one run does not leak into the next. A machine starts with the
+// variables its image gives its system: the directories a program is looked for in, and the working directory on POSIX or the
+// temporary directory on Windows. Each directory of the path is one the image does not hold, so a lookup in it ends the run
+// (programs.maxon).
+
+// posixSearchPath leaves /bin out: that is the image's own directory of the program's executable.
+let posixSearchPath = "/usr/bin"
+
+let posixWorkingVariable = "PWD"
+
+// windowsPathVariable is spelled as Windows spells it; a lookup folds case.
+let windowsPathVariable = "Path"
+
+let windowsSearchPath = "C:\\Windows\\system32;C:\\Windows"
 
 let windowsTemporaryVariable = "TMP"
 
@@ -16,9 +28,16 @@ type MachineEnvironment
 	var values as ast.StringList
 	var windows as bool
 
-	static function starting(windows bool, temporaryDirectory String) returns MachineEnvironment
+	// starting is a root run's table, in the order the system lists it: a Windows block is sorted without regard to case.
+	static function starting(windows bool, temporaryDirectory String, workingDirectory String) returns MachineEnvironment
 		var made = MachineEnvironment{names: ast.StringList.create(0), values: ast.StringList.create(0), windows: windows}
-		if windows then _ = made.set(windowsTemporaryVariable, value: temporaryDirectory)
+		if windows 'system'
+			_ = made.set(windowsPathVariable, value: windowsSearchPath)
+			_ = made.set(windowsTemporaryVariable, value: temporaryDirectory)
+			return made
+		end 'system'
+		_ = made.set(pathVariable, value: posixSearchPath)
+		_ = made.set(posixWorkingVariable, value: workingDirectory)
 		return made
 	end 'starting'
 

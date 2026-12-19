@@ -30,11 +30,11 @@ function writeText(mutates net Net, path String, content String)
 end 'writeText'
 
 // expectReadHalts runs a read of a path on the machine of a target, which must halt the run with the fragment on standard error.
-function expectReadHalts(target ast.Target, path String, fragment String)
+function expectReadHalts(target ast.Target, path String, why HaltReason, fragment String)
 	var p = ir.irProject(target: target)
 	var net = Net.over(Fn.main(p))
 	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: path, given: false)
-	expectUnmodelled(runMain(p, main: net.b.idle()), fragment: fragment)
+	expectUnmodelled(runMain(p, main: net.b.idle()), why: why, fragment: fragment)
 end 'expectReadHalts'
 
 // opened opens a file in a way and reports the error word the open set; writeOpened writes text through the handle.
@@ -130,8 +130,8 @@ end 'a handle writes on from its position and an append handle at the end of the
 // naming the row and the path, and gives no answer.
 test 'a read outside the machine halts the run naming the row and the path'
 	let outside = "{hostFiles().rootText}proc{FilePath.separator()}version"
-	let wanted = "rt.os.readText reaches {outside}, outside the machine the interpreter models: mark the program native-only"
-	expectReadHalts(ast.Target.host(), path: outside, fragment: wanted)
+	let wanted = "rt.os.readText {HaltReason.outsideMachine.text()}, reaching {outside}: write the line `// native-only: outsideMachine`"
+	expectReadHalts(ast.Target.host(), path: outside, why: HaltReason.outsideMachine, fragment: wanted)
 end 'a read outside the machine halts the run naming the row and the path'
 
 // The working and the temporary directories, the process id and the executable's path are the image's, on every run.
@@ -281,7 +281,7 @@ test 'a Linux machine holds the resolver s files and nothing else in etc'
 	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "/etc/resolv.conf", given: true)
 	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "/etc/nsswitch.conf", given: true)
 	expectOutput("etc", out: runMain(p, main: net.b.idle()), wanted: "0 {linuxHosts} 0  0 {linuxSwitch} ")
-	expectReadHalts(ast.Target.linuxX64(), path: "/etc/passwd", fragment: "reaches /etc/passwd, outside the machine")
+	expectReadHalts(ast.Target.linuxX64(), path: "/etc/passwd", why: HaltReason.outsideMachine, fragment: "{HaltReason.outsideMachine.text()}, reaching /etc/passwd")
 end 'a Linux machine holds the resolver s files and nothing else in etc'
 
 // The machine's paths follow the host's FilePath rules, so a run whose target's system is of the other family halts at its first
@@ -290,13 +290,13 @@ test 'a run of the other family s paths halts at its first path naming both syst
 	let windowsHost = ast.Target.host().system == ast.TargetSystem.windows
 	let target = ast.Target.linuxX64() if windowsHost else ast.Target.windowsX64()
 	let system = ast.TargetSystem.linux if windowsHost else ast.TargetSystem.windows
-	let wanted = "rt.os.readText takes a path of a {ast.systemName(system)} machine, whose rules the interpreter running on {ast.systemName(ast.Target.host().system)} does not hold: mark the program native-only"
-	expectReadHalts(target, path: "note", fragment: wanted)
+	let wanted = "rt.os.readText {HaltReason.pathRules.text()}, reaching a {ast.systemName(system)} machine's path on a {ast.systemName(ast.Target.host().system)} host: write the line `// native-only: pathRules`"
+	expectReadHalts(target, path: "note", why: HaltReason.pathRules, fragment: wanted)
 end 'a run of the other family s paths halts at its first path naming both systems'
 
 // linuxVm is a run of a Linux machine, which a host of either POSIX family holds the path rules of.
 function linuxVm() returns Vm
-	return Vm.new(Program.new(), limit: defaultStepLimit, argv: ast.StringList.create(0), seed: seedOfTest(0), stdin: ByteArray.create(0), machine: Machine.starting(ast.TargetSystem.linux, rootSeed: seedOfTest(0)))
+	return Vm.new(Program.new(), limit: defaultStepLimit, argv: ast.StringList.create(0), seed: seedOfTest(0), stdin: ByteArray.create(0), machine: Machine.starting(ast.Target.make(ast.Target.host().arch, system: ast.TargetSystem.linux), rootSeed: seedOfTest(0)))
 end 'linuxVm'
 
 function expectNoEntry(refusal Refusal, what String)
@@ -323,10 +323,10 @@ test 'a Linux machine holds no system roots, and each path the library reads for
 	end 'directories'
 end 'a Linux machine holds no system roots, and each path the library reads for them is not found'
 
-// The image of every system holds its program's directory exactly: a name the lookup tries there that the machine does not hold is
-// not found, whichever extension of PATHEXT is tried first. Besides it a miss is answered only for the names of the system's
-// roots in a Linux /etc.
-test 'the program s directory of every system is held exactly, and the system roots are the only names /etc lacks'
+// A Windows image holds its program's directory exactly: a name the lookup tries there that the machine does not hold is not found,
+// whichever extension of PATHEXT is tried first. A POSIX image's /bin is the system's, which holds programs the machine does not
+// model (/bin/sh). Besides it a miss is answered only for the names of the system's roots in a Linux /etc.
+test 'a windows program s directory is held exactly, a posix /bin is not, and the system roots are the only names /etc lacks'
 	for system in [ast.TargetSystem.linux, ast.TargetSystem.windows, ast.TargetSystem.macos] 'systems'
 		let files = MachineFiles.starting(system)
 		let windows = system == ast.TargetSystem.windows
@@ -335,8 +335,8 @@ test 'the program s directory of every system is held exactly, and the system ro
 		let binary = binaryFound.unwrap()
 		let program = windowsExecutableName if windows else posixExecutableName
 		if not files.entryOf(binary, name: program).isSome() then panic("{ast.systemName(system)} holds no {program}")
-		for other in ["program.COM", "program.BAT", "nothing-of-this-name"] 'misses'
-			if not files.answersMiss(binary, name: other) then panic("{ast.systemName(system)} halts at {other} in its program directory")
+		for other in ["program.COM", "program.BAT", "nothing-of-this-name", "sh"] 'misses'
+			if files.answersMiss(binary, name: other) != windows then panic("{ast.systemName(system)} answers a miss of {other} in its program directory: {not windows}")
 		end 'misses'
 		if files.answersMiss(files.root, name: "usr") then panic("{ast.systemName(system)} answers a miss in its root")
 		let etc = files.entryOf(files.root, name: linuxConfigurationName)
@@ -348,4 +348,4 @@ test 'the program s directory of every system is held exactly, and the system ro
 		end 'roots'
 		if files.answersMiss(configuration, name: "passwd") then panic("a Linux /etc answers a miss of passwd")
 	end 'systems'
-end 'the program s directory of every system is held exactly, and the system roots are the only names /etc lacks'
+end 'a windows program s directory is held exactly, a posix /bin is not, and the system roots are the only names /etc lacks'

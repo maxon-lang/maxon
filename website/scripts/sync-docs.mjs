@@ -1031,6 +1031,61 @@ function checkRuntimeVariables() {
   for (const problem of checkRuntimeVariablesIn(repoRoot)) fail(problem);
 }
 
+const HALT_REASONS_TABLE = 'maxon-bin/ir/runtime_entries.tsv';
+const HALT_REASONS_DOC = 'docs/COMPILER.md';
+const HALT_REASONS_HEADING = '**Reasons the interpreter halts:**';
+
+// The halt reasons of the interpreter: the names of the `reason` rows of the runtime's entry table, with their lines.
+function haltReasonRows(root) {
+  const rows = new Map();
+  readText(join(root, HALT_REASONS_TABLE)).split('\n').forEach((line, index) => {
+    const cells = line.split('\t');
+    if (cells[0] === 'reason') rows.set(cells[1], index + 1);
+  });
+  return rows;
+}
+
+// The names in the first column of the table of the halt reasons, with their lines, or null where the document has no such table.
+function documentedHaltReasons(root) {
+  const lines = readText(join(root, HALT_REASONS_DOC)).split('\n');
+  const heading = lines.indexOf(HALT_REASONS_HEADING);
+  if (heading < 0) return null;
+  const names = new Map();
+  let at = heading + 1;
+  while (at < lines.length && !lines[at].startsWith('|')) at += 1;
+  // The header row and the rule under it.
+  for (at += 2; at < lines.length && lines[at].startsWith('|'); at += 1) {
+    const firstCell = lines[at].split('|')[1];
+    for (const [, name] of firstCell.matchAll(/`([A-Za-z][A-Za-z0-9]*)`/g)) names.set(name, at + 1);
+  }
+  return names;
+}
+
+// Hold the table of the interpreter's halt reasons in `docs/COMPILER.md` to the `reason` rows of the runtime's entry table, which
+// generate the interpreter's `HaltReason` and the words a `// native-only: <word>` marker may carry: the prose stays hand-written,
+// and the set of names cannot drift. Returns a list of problem messages.
+export function checkHaltReasonsIn(root) {
+  const rows = haltReasonRows(root);
+  const documented = documentedHaltReasons(root);
+  if (documented === null) return [`${HALT_REASONS_DOC}: has no table headed "${HALT_REASONS_HEADING}"`];
+  const found = [];
+  for (const [name, line] of documented) {
+    if (!rows.has(name)) {
+      found.push(`${HALT_REASONS_DOC}:${line}: \`${name}\` is in the table of the interpreter's halt reasons, and no reason row of ${HALT_REASONS_TABLE} has that name: remove the row from ${HALT_REASONS_DOC} or add the reason row to ${HALT_REASONS_TABLE}`);
+    }
+  }
+  for (const [name, line] of rows) {
+    if (!documented.has(name)) {
+      found.push(`${HALT_REASONS_TABLE}:${line}: the reason row \`${name}\` is not in the table of the interpreter's halt reasons, ${HALT_REASONS_DOC}: add its row under "${HALT_REASONS_HEADING}"`);
+    }
+  }
+  return found;
+}
+
+function checkHaltReasons() {
+  for (const problem of checkHaltReasonsIn(repoRoot)) fail(problem);
+}
+
 // The policy of a release download (attempts, backoff, the answers that are retried) is written once, in the two libraries of the
 // scripts. The installers are served on their own and cannot source them, so each holds a copy between a pair of marker lines,
 // which this script writes and --check holds to the library: a constant or a set changed in one place alone is a drifted output.
@@ -1147,6 +1202,7 @@ async function main() {
 
   checkCitedRepoPaths();
   checkRuntimeVariables();
+  checkHaltReasons();
 
   const writes = [];
   for (const output of outputs) {

@@ -173,7 +173,10 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
   `function` (its header describes each): the units of the backend's runtime, the symbols the runtime defines with their unit,
   role and effect on arrays, and the function of `runtime/` that defines an entry, its signature a cell in Maxon's syntax
   (`alloc(bytes Count) Count`). `builtin/entries.maxon` reads and checks it (a unit, role and effect of the table's, at most
-  one function an entry and none for a global, a signature of words and no place, a native drop's entry internal).
+  one function an entry and none for a global, a signature of words and no place, a native drop's entry internal). Its `reason`
+  rows are the reasons the interpreter halts a run for, which become `HaltReason` in `maxon-bin/interp/builtins_gen.maxon`, and a
+  `family` row that says a reason (the last column) makes every entry of the family throw that halt; the check refuses an
+  unknown reason, a reason with a handler or a parameter, and a halting family with none.
 
 - **The built-in functions** are three tables by subject, so that the rows an agent adds for one subject do not meet another's
   in a merge: `maxon-bin/ast/builtins_functions.tsv` (the methods of the built-in types and the free functions),

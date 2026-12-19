@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkCitedRepoPathsIn, checkRuntimeVariablesIn, embedGeneratedBlock } from './sync-docs.mjs';
+import { checkCitedRepoPathsIn, checkHaltReasonsIn, checkRuntimeVariablesIn, embedGeneratedBlock } from './sync-docs.mjs';
 
 test('checkCitedRepoPathsIn checks tracked paths and skips globs, build outputs, MCP methods, and fences', () => {
   const root = mkdtempSync(join(tmpdir(), 'sync-docs-paths-'));
@@ -138,6 +138,68 @@ test('checkRuntimeVariablesIn refuses a document with no such table', () => {
   writeFileSync(join(root, 'docs/CLI_REFERENCE.md'), '# CLI\n');
   try {
     assert.deepEqual(checkRuntimeVariablesIn(root), ['docs/CLI_REFERENCE.md: has no table headed "**Read by a compiled program at run time:**"']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const REASON_ROWS = [
+  '# the table',
+  'unit\tRuntime\tthe runtime unit',
+  'reason\tstreams\tdrives a child that is still running',
+  'reason\tdebugger\tdrives another process',
+  'reason\tcapacity\tis the native buffer policy',
+];
+
+function haltReasonsRoot(documented) {
+  const root = mkdtempSync(join(tmpdir(), 'sync-docs-reasons-'));
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  mkdirSync(join(root, 'maxon-bin/ir'), { recursive: true });
+  writeFileSync(join(root, 'maxon-bin/ir/runtime_entries.tsv'), REASON_ROWS.join('\n') + '\n');
+  writeFileSync(
+    join(root, 'docs/COMPILER.md'),
+    [
+      '# Compiler',
+      '| `// native-only` | `streams` is a word of the directive table |',
+      '',
+      '**Reasons the interpreter halts:**',
+      '',
+      '| Reason | What halts with it |',
+      '|--------|--------------------|',
+      ...documented.map((row) => `| ${row} | Prose |`),
+      '',
+      'Prose after the table naming `notAReason` stays free.',
+    ].join('\n') + '\n',
+  );
+  return root;
+}
+
+test('checkHaltReasonsIn holds the halt reasons table to the reason rows', () => {
+  const root = haltReasonsRoot(['`streams`', '`debugger`', '`capacity`']);
+  try {
+    assert.deepEqual(checkHaltReasonsIn(root), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('checkHaltReasonsIn names a reason row the table lacks and a table row no reason row has', () => {
+  const root = haltReasonsRoot(['`streams`', '`gone`', '`capacity`']);
+  try {
+    assert.deepEqual(checkHaltReasonsIn(root), [
+      'docs/COMPILER.md:9: `gone` is in the table of the interpreter\'s halt reasons, and no reason row of maxon-bin/ir/runtime_entries.tsv has that name: remove the row from docs/COMPILER.md or add the reason row to maxon-bin/ir/runtime_entries.tsv',
+      'maxon-bin/ir/runtime_entries.tsv:4: the reason row `debugger` is not in the table of the interpreter\'s halt reasons, docs/COMPILER.md: add its row under "**Reasons the interpreter halts:**"',
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('checkHaltReasonsIn refuses a document with no such table', () => {
+  const root = haltReasonsRoot([]);
+  writeFileSync(join(root, 'docs/COMPILER.md'), '# Compiler\n');
+  try {
+    assert.deepEqual(checkHaltReasonsIn(root), ['docs/COMPILER.md: has no table headed "**Reasons the interpreter halts:**"']);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

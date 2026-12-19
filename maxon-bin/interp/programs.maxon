@@ -1,7 +1,7 @@
 // The programs of the machine: what a name or a path that a row starts or resolves names, found over the machine's files as the
 // system's own lookup finds it. The machine holds one program, its own executable, and a run of the interpreter is that program,
 // so a name that resolves to it starts a nested run (children.maxon). A file, a name or a directory of the host that the machine
-// does not hold ends the run at the row (ProcessReason.foreignProgram), since the host's answer is not one the interpreter has.
+// does not hold ends the run at the row (HaltReason.foreignProgram), since the host's answer is not one the interpreter has.
 
 let pathVariable = "PATH"
 
@@ -57,10 +57,6 @@ function heldAs(files MachineFiles, n Count) returns Held
 	end 'kind'
 end 'heldAs'
 
-function foreignProgram(mutates vm Vm, row String) returns Halt
-	return haltProcessRow(vm, row: row, why: ProcessReason.foreignProgram)
-end 'foreignProgram'
-
 // carriesPath is whether a name says where its program is, which the system then tries in that one place.
 function carriesPath(name String, windows bool) returns bool
 	if isPath(name) then return true
@@ -114,8 +110,8 @@ end 'lastComponentHasExtension'
 
 // searchDirectories are the directories that a program named without a path is looked for in, in the order of the system's lookup:
 // on Windows the directory of this program, the working directory unless NoDefaultCurrentDirectoryInExePath is set and then those
-// of PATH, and on POSIX those of PATH, none where it is unset. The directories the machine does not model (Windows' system and
-// Windows directories) are not among them: a name that only they hold is not found, and ends the run.
+// of PATH, and on POSIX those of PATH, none where it is unset. A directory of the machine's own PATH is one its image does not
+// hold (environment.maxon), so a name looked for in it ends the run, as it is a program of the host's.
 function searchDirectories(vm Vm) returns ast.StringList
 	var directories = ast.StringList.create(0)
 	let windows = vm.machine.files.windowsMachine()
@@ -149,7 +145,7 @@ end 'Probe'
 function probeOf(mutates vm Vm, row String, n Count, text String) returns Probe throws Halt
 	match heldAs(vm.machine.files, n: n) 'held'
 		executable then return Probe.runs(anchored(vm.workingText, text: text))
-		foreign then throw foreignProgram(vm, row: row)
+		foreign then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(text.clone()))
 		directory then return Probe.directory
 		other then return Probe.other
 	end 'held'
@@ -158,7 +154,7 @@ end 'probeOf'
 // probed is what a text names on the machine: a node that holds a file the system would start ends the run, as it is a program of
 // the host's that the interpreter cannot run.
 function probed(mutates vm Vm, row String, text String) returns Probe throws Halt
-	match consumes try reached(vm, row: row, text: text) 'reach'
+	match consumes try reached(vm, row: row, text: text, outside: HaltReason.foreignProgram) 'reach'
 		node(n) then return try probeOf(vm, row: row, n: n, text: text)
 		refused(refusal) then return Probe.absent(refusal)
 	end 'reach'
@@ -180,7 +176,7 @@ function programNamed(mutates vm Vm, row String, name String) returns ProgramAt 
 			end 'probe'
 		end 'variants'
 	end 'directories'
-	throw foreignProgram(vm, row: row)
+	throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(name.clone()))
 end 'programNamed'
 
 // programAtPath is the program at a path that the program's text carries, tried in place: the executable runs, a directory is

@@ -249,6 +249,11 @@ type Heap
 	var lastVersion as Count
 	var oData as project.CountList
 	var oSize as project.CountList
+	// oCapacity is, for an array or a byte array, how many elements the native box's buffer holds (its capacity word): what
+	// rt.array.capacity answers and what a read's room is judged by (spareBytes). Only the constructors of arrays and byte arrays
+	// (newArray and its kin below) and reserveExact and reserveGrown write it, each as the native writer it names does; every
+	// other object has 0.
+	var oCapacity as project.CountList
 	var oAlloc as project.CountList
 	var oFreedAt as project.CountList
 	var texts as ast.StringList
@@ -272,7 +277,7 @@ type Heap
 	var sharedBoxes as project.CountList
 
 	static function new() returns Heap
-		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oTrapsCopy: BoolList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), oLender: project.CountList.create(0), oLentVersion: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
+		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oTrapsCopy: BoolList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), oLender: project.CountList.create(0), oLentVersion: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oCapacity: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
 		// Handle 0 names nothing, so every column starts with a row that is never used.
 		_ = h.newCell(0)
 		h.oKind.push(0)
@@ -287,6 +292,7 @@ type Heap
 		h.oLentVersion.push(0)
 		h.oData.push(0)
 		h.oSize.push(0)
+		h.oCapacity.push(0)
 		h.oAlloc.push(0)
 		h.oFreedAt.push(0)
 		h.texts.push("")
@@ -323,6 +329,7 @@ type Heap
 		oLentVersion.push(0)
 		oData.push(0)
 		oSize.push(0)
+		oCapacity.push(0)
 		oAlloc.push(site)
 		oFreedAt.push(0)
 		if kind == kindFrozen or kind == kindService or kind == kindClosure 'shared'
@@ -383,14 +390,45 @@ type Heap
 		return o
 	end 'newView'
 
-	function newBytes(mutates self, consumes buf ByteArray, site Count) returns Count
+	// newBytes is an empty byte array with no buffer: the runtime's bytesNew.
+	function newBytes(mutates self, site Count) returns Count
+		return self.bytesHolding(ByteArray.create(0), site: site)
+	end 'newBytes'
+
+	// bytesHolding is a byte array object of the bytes buf, whose capacity its caller sets.
+	function bytesHolding(mutates self, consumes buf ByteArray, site Count) returns Count
 		let o = self.newObject(kindBytes, site: site)
 		try oData.set(o, value: buffers.count()) otherwise panic("oData: index out of range")
 		buffers.push(buf)
 		byteCells.push(project.CountList.create(0))
 		return o
-	end 'newBytes'
+	end 'bytesHolding'
 
+	// newBytesRoom is an empty byte array whose buffer holds count bytes: the runtime's bytesNewWith (arrayNewWith).
+	function newBytesRoom(mutates self, count Count, site Count) returns Count
+		let o = self.newBytes(site)
+		self.holdCapacity(o, count: count)
+		return o
+	end 'newBytesRoom'
+
+	// newBytesCopy is a byte array of the bytes buf whose length and capacity are both their count: the runtime's arrayRoom, with
+	// which every copy of a byte array is made.
+	function newBytesCopy(mutates self, consumes buf ByteArray, site Count) returns Count
+		let count = buf.count()
+		let o = self.bytesHolding(buf, site: site)
+		self.holdCapacity(o, count: count)
+		return o
+	end 'newBytesCopy'
+
+	// newBytesExtended is a byte array of the bytes buf that the runtime makes with a bytesNew and one extend for reserved bytes,
+	// of which buf is the first: a bytesAppend of buf, or a read that asked for reserved bytes and was given fewer.
+	function newBytesExtended(mutates self, consumes buf ByteArray, reserved Count, site Count) returns Count
+		let o = self.bytesHolding(buf, site: site)
+		self.reserveGrown(o, needed: reserved)
+		return o
+	end 'newBytesExtended'
+
+	// newArray is an empty array with no buffer: the runtime's arrayNew.
 	function newArray(mutates self, site Count) returns Count
 		let o = self.newObject(kindArray, site: site)
 		try oData.set(o, value: elements.count()) otherwise panic("oData: index out of range")
@@ -398,6 +436,33 @@ type Heap
 		spareCells.push(project.CountList.create(0))
 		return o
 	end 'newArray'
+
+	// newArrayRoom is an empty array whose buffer holds count elements: the runtime's arrayNewWith (rt.array.newWith), and the
+	// array that a copy, which has its elements put in after, and a constant that has room made (arrayRoom, the data's box).
+	function newArrayRoom(mutates self, count Count, site Count) returns Count
+		let o = self.newArray(site)
+		self.holdCapacity(o, count: count)
+		return o
+	end 'newArrayRoom'
+
+	// holdCapacity makes count the capacity of the array or byte array o: the one write of oCapacity, which the constructors above and
+	// the two reserves below make.
+	function holdCapacity(mutates self, o Count, count Count)
+		try oCapacity.set(o, value: count) otherwise panic("Heap.oCapacity: an index past the end")
+	end 'holdCapacity'
+
+	// reserveExact is the runtime's arrayReserve, bytesReserve, stringsReserve and recordsReserve: the buffer holds count elements
+	// where it held fewer, exactly.
+	function reserveExact(mutates self, o Count, count Count)
+		if count > self.oCapacityAt(o) then self.holdCapacity(o, count: count)
+	end 'reserveExact'
+
+	// reserveGrown is the runtime's collectionReserve, which every insert, fill and append of a collection makes for the count of
+	// elements it is to hold: the buffer grows by the growth policy (growth.maxon) where it holds fewer.
+	function reserveGrown(mutates self, o Count, needed Count)
+		let capacity = self.oCapacityAt(o)
+		if needed > capacity then self.holdCapacity(o, count: grownCapacity(capacity, required: needed))
+	end 'reserveGrown'
 
 	// nextVersion is a version no structure has had.
 	function nextVersion(mutates self) returns Count
@@ -604,6 +669,10 @@ type Heap
 	function oOwnerAt(at Count) returns borrowed Count
 		return try oOwner.get(at) otherwise panic("Heap.oOwner: an index past the end")
 	end 'oOwnerAt'
+
+	function oCapacityAt(at Count) returns borrowed Count
+		return try oCapacity.get(at) otherwise panic("Heap.oCapacity: an index past the end")
+	end 'oCapacityAt'
 
 	function oSizeAt(at Count) returns borrowed Count
 		return try oSize.get(at) otherwise panic("Heap.oSize: an index past the end")

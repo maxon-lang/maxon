@@ -108,7 +108,7 @@ function entryOsTemporaryPath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws
 end 'entryOsTemporaryPath'
 
 function entryOsExecutablePathBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let made = newBytes(vm, buf: vm.machine.files.executableText.toByteArray())
+	let made = newBytesAppended(vm, buf: vm.machine.files.executableText.toByteArray())
 	giveRef(vm, x: x, o: made)
 end 'entryOsExecutablePathBytes'
 
@@ -317,7 +317,7 @@ function readFile(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, binary
 	end 'directory'
 	try contentOf(vm, row: row, n: n)
 	let content = vm.machine.files.nodeAt(n).bytes.clone()
-	let made = newBytes(vm, buf: content) if binary else newString(vm, text: String.from(content))
+	let made = newBytesAppended(vm, buf: content) if binary else newString(vm, text: String.from(content))
 	giveRef(vm, x: x, o: made)
 end 'readFile'
 
@@ -625,15 +625,16 @@ function entryOsReadStdin(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 	let most = try argNum(vm, f: f, x: x, i: 0) as Count otherwise panic("interp: a read's count past a count")
 	let left = try vm.stdin.count() - vm.stdinRead otherwise panic("interp: the standard input was read past its end")
 	if left == 0 and most > 0 and vm.stdinHeld 'held'
-		if vm.stopAt == noTimer then throw haltProcessRow(vm, row: "rt.os.readStdin", why: ProcessReason.otherProcess)
+		if vm.stopAt == noTimer then throw unmodelled(vm, why: HaltReason.crossProcessWait, row: "rt.os.readStdin", reached: Option.none)
 		sleepTill(vm, wake: vm.stopAt)
 		return
 	end 'held'
-	let taken = most if most < left else left
+	let asked = most if most < ir.stdinReadLimit else ir.stdinReadLimit
+	let taken = asked if asked < left else left
 	let stop = try vm.stdinRead + taken otherwise panic("interp: the standard input past a count")
 	let bytes = copiedBytes(vm.stdin, start: vm.stdinRead, stop: stop)
 	vm.stdinRead = stop
-	let made = newBytes(vm, buf: bytes)
+	let made = newBytesExtended(vm, buf: bytes, reserved: asked)
 	giveRef(vm, x: x, o: made)
 end 'entryOsReadStdin'
 
@@ -642,14 +643,14 @@ function entryOsCommandLineArg(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let index = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
 	var bytes = ByteArray.create(0)
 	if index < vm.argv.count() then bytes = vm.argv.get(index).toByteArray()
-	let made = newBytes(vm, buf: bytes)
+	let made = newBytesAppended(vm, buf: bytes)
 	giveRef(vm, x: x, o: made)
 end 'entryOsCommandLineArg'
 
 // entryForceSegfault stops the program with the line the native fault handler writes for a store through address 0, and its
 // exit code.
 function entryForceSegfault(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	throw trap(vm, message: target.Fault.accessViolation.words())
+	throw faultExit(vm, fault: target.Fault.accessViolation)
 end 'entryForceSegfault'
 
 // entryOsEnvironmentEntry is the entry of the index in the program's environment (Vm.environment): its bytes, and none past the
@@ -659,7 +660,7 @@ function entryOsEnvironmentEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) thr
 	var answer = ByteArray.create(0)
 	let entry = vm.environment.entryAt(index)
 	if entry.isSome() then answer = entry.unwrap().toByteArray()
-	let made = newBytes(vm, buf: answer)
+	let made = newBytesAppended(vm, buf: answer)
 	giveRef(vm, x: x, o: made)
 end 'entryOsEnvironmentEntry'
 
@@ -724,17 +725,21 @@ end 'entrySchedPinDepth'
 // interpretedMachine is the number of the one thread the interpreter runs every green thread on.
 let interpretedMachine = 1 as ir.Word
 
-// entrySchedCounter is Scheduler.counters() of the interpreter's scheduler, and the __Builtins.sched* reads of its fields:
-// one worker, which holds its one processor from the start, so no processor is idle, and none of the events the native
-// scheduler counts, since it never steals, preempts, retakes, brackets a call or waits in an event queue, and keeps no records
-// to carve or reuse.
-function entrySchedCounter(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+// entrySchedCounter is Scheduler.counters() of the interpreter's scheduler, and the __Builtins.sched* reads of its fields: one
+// worker, which holds the machine's one processor from the start, so no processor is idle. Every other count is of the native
+// scheduler's own work (steals, retakes, blocking calls, slices, stops, wakes, parks, timer threads, records), which the
+// interpreter does not do, so a read of one halts.
+function entrySchedCounter(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let which = argNum(vm, f: f, x: x, i: 0)
 	if which == ir.schedCounterMaxActiveWorkers as ir.Word 'workers'
 		giveNum(vm, x: x, n: interpretedWorkers)
 		return
 	end 'workers'
-	giveNum(vm, x: x, n: 0)
+	if which == ir.schedCounterIdleProcessors as ir.Word 'idle'
+		giveNum(vm, x: x, n: 0)
+		return
+	end 'idle'
+	throw unmodelled(vm, why: HaltReason.scheduler, row: "rt.schedCounter", reached: Option.none)
 end 'entrySchedCounter'
 
 // The machine's priority is one raw level, as the host's runtime takes and gives it: a nice value on a POSIX machine and a

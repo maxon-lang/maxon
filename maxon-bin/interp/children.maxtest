@@ -230,7 +230,7 @@ type Tree
 
 	// collects starts a child of the machine's program as how says, collects it under ms milliseconds and reports its end.
 	function collects(mutates self, how Spawning, ms ir.Word)
-		let handle = startOf(parts.net.b, program: programOf(targetSystem(project)), how: how)
+		let handle = startOf(parts.net.b, program: programOf(targetOf(project).system), how: how)
 		let result = collected(parts.net.b, handle: handle, ms: ms)
 		reportResult(parts.net.b, result: result)
 		releaseChild(parts.net.b, handle: handle)
@@ -310,7 +310,7 @@ end 'heldTargets'
 
 // expectEnded fails unless a run ended clean: no violation, no halt and the exit code 0.
 function expectEnded(label String, out Outcome)
-	if out.violations.count() != 0 or out.unmodelled or out.exitCode != 0 then panic("{label}: exit {out.exitCode}, unmodelled {out.unmodelled}, {out.violations.count()} violations, stdout {out.stdout}, stderr {out.stderr}")
+	if out.violations.count() != 0 or out.unmodelled.isSome() or out.exitCode != 0 then panic("{label}: exit {out.exitCode}, unmodelled {reasonText(out)}, {out.violations.count()} violations, stdout {out.stdout}, stderr {out.stderr}")
 end 'expectEnded'
 
 // expectBegins fails unless a run ended clean and its standard output begins with the text.
@@ -475,7 +475,7 @@ test 'a child that holds its input waits for a stop that its collect gives, and 
 	stopped.ends("held", code: 0, stdout: "2 1 ||| ")
 	var unbounded = Tree.collecting(held.clone(), ms: 0)
 	readsStdin(unbounded.parts.net.b, most: 64)
-	expectUnmodelled(unbounded.outcome(0, stdin: ""), fragment: "waits on another process of the machine")
+	expectUnmodelled(unbounded.outcome(0, stdin: ""), why: HaltReason.crossProcessWait, fragment: "rt.os.readStdin {HaltReason.crossProcessWait.text()}")
 end 'a child that holds its input waits for a stop that its collect gives, and with none the run halts'
 
 test 'a child has the environment of its parent, or the block it was given and no more'
@@ -529,18 +529,20 @@ end 'the processes of a tree have the ids 1001 on in the order they were started
 
 test 'a program path of the host and a command line through the host s shell end the run, naming the row'
 	for target in heldTargets() 'targets'
-		var tree = Tree.begin(ir.irProject(target: target.clone()))
-		let handle = startOf(tree.parts.net.b, program: hostProgram(target.system), how: Spawning.collecting())
-		releaseChild(tree.parts.net.b, handle: handle)
-		tree.child()
-		expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.subprocess.spawn reaches {hostProgram(target.system)}, outside the machine")
+		for program in hostPrograms(target.system) 'programs'
+			var tree = Tree.begin(ir.irProject(target: target.clone()))
+			let handle = startOf(tree.parts.net.b, program: program, how: Spawning.collecting())
+			releaseChild(tree.parts.net.b, handle: handle)
+			tree.child()
+			expectUnmodelled(tree.outcome(0, stdin: ""), why: HaltReason.foreignProgram, fragment: "rt.subprocess.spawn {HaltReason.foreignProgram.text()}, reaching {program}")
+		end 'programs'
 	end 'targets'
 	if hostHoldsPathRules(ast.TargetSystem.linux) 'line'
 		var p = ir.irProject(target: ast.Target.linuxX64())
 		var net = Net.over(Fn.main(p))
 		let line = net.b.text("echo hello")
 		let code = net.entry(ir.Rt.rtOsRunCommandLine, args: ir.regs1(line), kind: ir.IrKind.kindScalar)
-		expectUnmodelled(runMain(p, main: net.b.ret(code)), fragment: "rt.os.runCommandLine starts or looks for a program that the machine does not hold")
+		expectUnmodelled(runMain(p, main: net.b.ret(code)), why: HaltReason.foreignProgram, fragment: "rt.os.runCommandLine {HaltReason.foreignProgram.text()}")
 	end 'line'
 end 'a program path of the host and a command line through the host s shell end the run, naming the row'
 
@@ -565,20 +567,22 @@ function resolvedProgramOf(system ast.TargetSystem) returns String
 	return programOf(system)
 end 'resolvedProgramOf'
 
-test 'resolveOnPath answers the machine s program for its name, and a name that nothing holds ends the run'
+test 'resolveOnPath answers the machine s program for its name, and a name the machine does not hold ends the run'
 	for target in heldTargets() 'targets'
 		let found = resolved(target.clone(), name: "program")
 		expectEnded("resolve on {ast.systemName(target.system)}", out: found)
 		if found.stdout != resolvedProgramOf(target.system) then panic("resolve on {ast.systemName(target.system)}: {found.stdout}")
-		expectUnmodelled(resolved(target.clone(), name: "nothing-of-this-name"), fragment: "rt.subprocess.resolveOnPath starts or looks for a program that the machine does not hold")
+		// A POSIX /bin holds the system's programs, so the search halts there; Windows' program directory answers the miss.
+		let reaching = "nothing-of-this-name" if target.system == ast.TargetSystem.windows else "/bin/nothing-of-this-name"
+		expectUnmodelled(resolved(target.clone(), name: "nothing-of-this-name"), why: HaltReason.foreignProgram, fragment: "rt.subprocess.resolveOnPath {HaltReason.foreignProgram.text()}, reaching {reaching}")
 	end 'targets'
-end 'resolveOnPath answers the machine s program for its name, and a name that nothing holds ends the run'
+end 'resolveOnPath answers the machine s program for its name, and a name the machine does not hold ends the run'
 
 test 'a child that ends the run as unmodelled ends the root s, naming the child s process'
 	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
-	let array = tree.parts.net.b.newArray()
-	_ = tree.parts.net.b.runtime(ir.Rt.rtArrayCapacity, kind: ir.IrKind.kindScalar, args: ir.regs1(array))
-	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "in process 1001")
+	let code = tree.parts.net.b.konst(ir.schedCounterSyscalls as ir.Word)
+	_ = tree.parts.net.b.runtime(ir.Rt.rtSchedCounter, kind: ir.IrKind.kindScalar, args: ir.regs1(code))
+	expectUnmodelled(tree.outcome(0, stdin: ""), why: HaltReason.scheduler, fragment: "in process 1001, which rt.subprocess.spawn started: rt.schedCounter {HaltReason.scheduler.text()}")
 end 'a child that ends the run as unmodelled ends the root s, naming the child s process'
 
 test 'a rule that a child breaks is the run s violation, named with the child s process'
@@ -605,7 +609,7 @@ end 'a child spends the steps its parent has left, and the tree is cut where the
 test 'a tree of processes deeper than the limit ends the run'
 	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
 	tree.collects(Spawning.collecting(), ms: 0)
-	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "starts a child deeper in a tree of processes")
+	expectUnmodelled(tree.outcome(0, stdin: ""), why: HaltReason.depth, fragment: "rt.subprocess.spawn {HaltReason.depth.text()}")
 end 'a tree of processes deeper than the limit ends the run'
 
 test 'the wait for a child is not a deadlock while another thread of the program runs'
@@ -629,7 +633,7 @@ let serverPort = 6100 as ir.Word
 // collector is a message that starts the machine's program and reports how it ended, which a thread other than main's collects.
 function collector(mutates p ast.Project) returns ir.IrFunction
 	var body = message(p, name: "collector", convs: convs1(ast.Convention.convMutates))
-	let handle = startOf(body, program: programOf(targetSystem(p)), how: Spawning.collecting())
+	let handle = startOf(body, program: programOf(targetOf(p).system), how: Spawning.collecting())
 	let result = collected(body, handle: handle, ms: 0)
 	reportResult(body, result: result)
 	releaseChild(body, handle: handle)
@@ -647,7 +651,7 @@ function serving(closing bool) returns Tree
 	let c = tree.serviceOf(body)
 	let accepted = tree.parts.net.accept(site.listener)
 	let acceptError = tree.parts.net.b.load(tree.parts.net.err)
-	let received = zeroedBytes(tree.parts.net.b, count: 0)
+	let received = receivingBytes(tree.parts.net.b)
 	let got = tree.parts.net.read(accepted, buffer: received, most: 1)
 	let readError = tree.parts.net.b.load(tree.parts.net.err)
 	tree.parts.net.b.drop(received)
@@ -706,7 +710,7 @@ test 'a child that waits at an accept that only another process answers halts th
 	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
 	let site = tree.parts.net.listening()
 	_ = tree.parts.net.accept(site.listener)
-	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.socket.accept waits on another process of the machine")
+	expectUnmodelled(tree.outcome(0, stdin: ""), why: HaltReason.crossProcessWait, fragment: "rt.socket.accept {HaltReason.crossProcessWait.text()}")
 end 'a child that waits at an accept that only another process answers halts the run, naming the row'
 
 test 'a child that reads a connection whose other end is its parent s halts the run, naming the row'
@@ -715,16 +719,16 @@ test 'a child that reads a connection whose other end is its parent s halts the 
 	tree.collects(Spawning.collecting(), ms: 0)
 	tree.parts.net.endListening(site)
 	let connection = connectsToRoot(tree)
-	let received = zeroedBytes(tree.parts.net.b, count: 0)
+	let received = receivingBytes(tree.parts.net.b)
 	_ = tree.parts.net.read(connection, buffer: received, most: 1)
-	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.socket.readAppending waits on another process of the machine")
+	expectUnmodelled(tree.outcome(0, stdin: ""), why: HaltReason.crossProcessWait, fragment: "rt.socket.readAppending {HaltReason.crossProcessWait.text()}")
 end 'a child that reads a connection whose other end is its parent s halts the run, naming the row'
 
 test 'a child that reads a connection whose other end its own threads hold, and nothing writes, is a deadlock'
 	var tree = Tree.collecting(Spawning.collecting(), ms: 0)
 	let site = tree.parts.net.listening()
 	let (client, server) = tree.parts.net.pair(site)
-	let received = zeroedBytes(tree.parts.net.b, count: 0)
+	let received = receivingBytes(tree.parts.net.b)
 	_ = tree.parts.net.read(server, buffer: received, most: 1)
 	tree.parts.net.close(client)
 	expectChildDeadlock("socket", out: tree.outcome(0, stdin: ""))
@@ -742,7 +746,7 @@ end 'lockedByRoot'
 test 'a child that waits for a lock that only a handle of another process holds halts the run, naming the row'
 	var tree = lockedByRoot()
 	_ = lockedOpen(tree.parts.net, exclusive: false, wait: true)
-	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.file.lock waits on another process of the machine")
+	expectUnmodelled(tree.outcome(0, stdin: ""), why: HaltReason.crossProcessWait, fragment: "rt.file.lock {HaltReason.crossProcessWait.text()}")
 end 'a child that waits for a lock that only a handle of another process holds halts the run, naming the row'
 
 test 'a child that waits for a lock that a handle of its own holds is a deadlock'
@@ -805,10 +809,18 @@ test 'a tree is the same under the same seed, and the processes of it draw from 
 	if not drawsDiffer(numbers, first: 0, second: firstChild) or not drawsDiffer(numbers, first: firstChild, second: secondChild) then panic("two processes drew the same bytes: {first.stdout}")
 end 'a tree is the same under the same seed, and the processes of it draw from seeds of their own'
 
-// hostProgram is a program of a host of the system that the machine does not hold.
-function hostProgram(system ast.TargetSystem) returns String
-	return "C:\\Windows\\System32\\whoami.exe" if system == ast.TargetSystem.windows else "/usr/bin/whoami"
-end 'hostProgram'
+// hostPrograms are programs of a system's own that the machine does not hold: one under a directory it does not hold, and on POSIX
+// one in /bin, beside the machine's program.
+function hostPrograms(system ast.TargetSystem) returns ast.StringList
+	var programs = ast.StringList.create(0)
+	if system == ast.TargetSystem.windows 'windows'
+		programs.push("C:\\Windows\\System32\\whoami.exe")
+		return programs
+	end 'windows'
+	programs.push("/usr/bin/whoami")
+	programs.push("/bin/sh")
+	return programs
+end 'hostPrograms'
 
 // programDirectory is the directory of the machine's program.
 function programDirectory(system ast.TargetSystem) returns String
@@ -818,7 +830,7 @@ end 'programDirectory'
 // runs is a call of rt.os.run of the machine's program with no argument, under ms milliseconds (0 for none), which writes the code
 // it answers and the error word, and where stores says the run ends, the output and the error it stored.
 function runsProgram(mutates tree Tree, ms ir.Word, stores bool)
-	let executable = tree.parts.net.b.text(programOf(targetSystem(tree.project)))
+	let executable = tree.parts.net.b.text(programOf(targetOf(tree.project).system))
 	let arguments = tree.parts.net.b.newArray()
 	let deadline = tree.parts.net.b.konst(ms)
 	let output = tree.parts.net.b.slot(ir.IrKind.kindManaged)
@@ -868,14 +880,14 @@ end 'rt.os.run cuts a child at its deadline and fails with the timeout case'
 
 test 'a child with a dump grace that is cut ends the run, naming the collect'
 	var tree = Tree.begin(ir.irProject())
-	let handle = startOf(tree.parts.net.b, program: programOf(targetSystem(tree.project)), how: Spawning.collecting())
+	let handle = startOf(tree.parts.net.b, program: programOf(targetOf(tree.project).system), how: Spawning.collecting())
 	callWithWord(tree.parts.net.b, entry: ir.Rt.rtSubprocessDumpGrace, handle: handle, word: 100)
 	let result = collected(tree.parts.net.b, handle: handle, ms: 10)
 	reportResult(tree.parts.net.b, result: result)
 	releaseChild(tree.parts.net.b, handle: handle)
 	tree.child()
 	tree.sleeps(100)
-	expectUnmodelled(tree.outcome(0, stdin: ""), fragment: "rt.subprocess.waitCollect manages a process")
+	expectUnmodelled(tree.outcome(0, stdin: ""), why: HaltReason.manages, fragment: "rt.subprocess.waitCollect {HaltReason.manages.text()}")
 end 'a child with a dump grace that is cut ends the run, naming the collect'
 
 test 'a command line of the machine s program runs it with the program s own streams on Windows'
@@ -906,7 +918,7 @@ test 'a spawn with a flag that no system serves, and a collect of a word that na
 	var unknown = Spawning.collecting()
 	unknown.flags = flagUnknownWord
 	var tree = Tree.begin(ir.irProject())
-	let refused = startOf(tree.parts.net.b, program: programOf(targetSystem(tree.project)), how: unknown)
+	let refused = startOf(tree.parts.net.b, program: programOf(targetOf(tree.project).system), how: unknown)
 	tree.parts.net.b.writeAnswer(refused)
 	let none = tree.parts.net.b.konst(invalidWord)
 	let result = collected(tree.parts.net.b, handle: none, ms: 0)
