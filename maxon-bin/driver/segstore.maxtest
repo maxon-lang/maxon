@@ -299,10 +299,12 @@ test 'a build exits only once its store has taken every record it put, as many a
 	_ = Directory.removeTree(try FilePath.from(unheldDir) otherwise panic("segstore test: {unheldDir} is not a path"))
 end 'a build exits only once its store has taken every record it put, as many as an unheld build indexes'
 
-// endedWriters puts one record each through count writers of the ended process pid, and closes them.
-function endedWriters(dir String, pid Pid, count Count) returns StoreLocators
+// endedWriters puts one record each through the count writers of the ended process pid that come after the first ones, and
+// closes them: the record of writer n is the text "ended n".
+function endedWriters(dir String, pid Pid, first Count, count Count) returns StoreLocators
 	var made = StoreLocators.create(0)
-	for n in 0 upto count 'writers'
+	let past = try first + count otherwise panic("segstore test: the writers past memory")
+	for n in first upto past 'writers'
 		var writer = SegmentWriter.named(dir.clone(), stem: endedStem(dir, pid: pid), seq: n)
 		made.push(putText(writer, text: "ended {n}"))
 	end 'writers'
@@ -313,7 +315,7 @@ test 'the indexes of more than sixteen ended writers fold into one merged index,
 	let dir = storeDir("merge")
 	let pid = endedChildPid()
 	let writers = mostEndedIndexes + 1
-	let made = endedWriters(dir, pid: pid, count: writers)
+	let made = endedWriters(dir, pid: pid, first: 0, count: writers)
 	if filesEnding(dir, extension: segmentIndexExtension) != writers then panic("segstore test: the ended writers left {filesEnding(dir, extension: segmentIndexExtension)} indexes")
 	if not foldEnded(dir) then panic("segstore test: {writers} indexes of ended writers were not folded")
 	if filesEnding(dir, extension: segmentIndexExtension) != 1 then panic("segstore test: the fold left {filesEnding(dir, extension: segmentIndexExtension)} indexes, not the merged one alone")
@@ -332,13 +334,84 @@ end 'the indexes of more than sixteen ended writers fold into one merged index, 
 test 'sixteen indexes of ended writers are not folded, nor is the index of a running writer'
 	let dir = storeDir("unfolded")
 	let pid = endedChildPid()
-	_ = endedWriters(dir, pid: pid, count: mostEndedIndexes)
+	_ = endedWriters(dir, pid: pid, first: 0, count: mostEndedIndexes)
 	var running = SegmentWriter.own(dir.clone())
 	_ = putText(running, text: "running")
 	if foldEnded(dir) then panic("segstore test: {mostEndedIndexes} indexes of ended writers were folded")
 	if filesEnding(dir, extension: segmentIndexExtension) != mostEndedIndexes + 1 then panic("segstore test: an index went without a fold")
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'sixteen indexes of ended writers are not folded, nor is the index of a running writer'
+
+// indexRowsOf is how many index records the index at path holds.
+function indexRowsOf(dir String, path String) returns Count
+	var records = StoreRecords.create(0)
+	readIndexFile(dir, path: path, records: records)
+	return records.count()
+end 'indexRowsOf'
+
+// racedCopies replaces each merged index in dir with copies identical ones of the ended process pid, as folds that read the same
+// indexes at once leave, and is how many merged indexes it replaced.
+function racedCopies(dir String, pid Pid, copies Count) returns Count
+	var replaced = 0 as Count
+	var next = 0 as Count
+	for path in indexPaths(dir) 'indexes'
+		if not isMergedIndex(path) then continue 'indexes'
+		let at = try FilePath.from(path) otherwise panic("segstore test: {path} is not a path")
+		let bytes = try File.readBinary(at.clone()) otherwise panic("segstore test: {path} cannot be read")
+		try File.delete(at) otherwise panic("segstore test: {path} cannot be deleted")
+		for _ in 0 upto copies 'copies'
+			let copy = FilePath.joinedSpelling(dir, name: "{endedStem(dir, pid: pid)}{seqSeparator}{mergedTail}{next}{segmentIndexExtension}")
+			try File.writeBinary(try FilePath.from(copy) otherwise panic("segstore test: {copy} is not a path"), content: bytes.clone()) otherwise panic("segstore test: {copy} cannot be written")
+			next = try next + 1 otherwise panic("segstore test: the copies past memory")
+		end 'copies'
+		replaced = try replaced + 1 otherwise panic("segstore test: the merged indexes past memory")
+	end 'indexes'
+	return replaced
+end 'racedCopies'
+
+// A writer's first record folds the ended indexes in the directory, so a round's writers fold on their own once enough of them
+// lie there, and foldEnded after them folds what is left.
+test 'a merged index holds no more index records than the store has records however many folds raced and were folded again'
+	let dir = storeDir("raced")
+	let pid = endedChildPid()
+	let rounds = 5 as Count
+	let copies = 3 as Count
+	let perRound = mostEndedIndexes + 1
+	for round in 0 upto rounds 'rounds'
+		_ = endedWriters(dir, pid: pid, first: round * perRound, count: perRound)
+		_ = foldEnded(dir)
+		if racedCopies(dir, pid: pid, copies: copies) == 0 then panic("segstore test: round {round} left no merged index")
+	end 'rounds'
+	let live = rounds * perRound
+	for path in indexPaths(dir) 'merged'
+		if indexRowsOf(dir, path: path) > live then panic("segstore test: a merged index holds {indexRowsOf(dir, path: path)} index records, where the store holds {live} records")
+	end 'merged'
+	let index = StoreIndex.load(dir)
+	for n in 0 upto live 'each'
+		expectHit(index, text: "ended {n}", what: "a record under merged indexes folded again")
+	end 'each'
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a merged index holds no more index records than the store has records however many folds raced and were folded again'
+
+test 'a merged index holds no record of a segment that is gone'
+	let dir = storeDir("gone")
+	let pid = endedChildPid()
+	let writers = mostEndedIndexes + 1
+	let gone = 5 as Count
+	let made = endedWriters(dir, pid: pid, first: 0, count: writers)
+	for n in 0 upto gone 'delete'
+		let segment = (try made.get(n) otherwise panic("segstore test: no ended writer put a record")).segment.clone()
+		try File.delete(try FilePath.from(segment) otherwise panic("segstore test: {segment} is not a path")) otherwise panic("segstore test: {segment} cannot be deleted")
+	end 'delete'
+	if not foldEnded(dir) then panic("segstore test: {writers} indexes of ended writers were not folded")
+	var merged = 0 as Count
+	for path in indexPaths(dir) 'merged'
+		merged = indexRowsOf(dir, path: path)
+	end 'merged'
+	let remaining = writers - gone
+	if merged != remaining then panic("segstore test: the merged index holds {merged} index records, where {remaining} segments remain")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a merged index holds no record of a segment that is gone'
 
 // storeCopiesOf is how many records of the store at dir hold text's key.
 function storeCopiesOf(dir String, text String) returns Count

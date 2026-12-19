@@ -2675,8 +2675,10 @@ or changes a record without naming the store's layout. None of the four makes a 
   (a compile done again, a copy forward, two writers) has several, and a get takes the first that reads whole. A writer whose
   first record finds more than 16 indexes of writers that have ended folds them into one merged index (`foldEnded`), written
   whole and renamed into place, named through the door so that it counts as an ended writer's once its maker has ended, and
-  then deletes the indexes it folded; no record is copied, and two folds at once only duplicate places. A place in a segment
-  that is gone, or shorter than its index says, is a miss.
+  then deletes the indexes it folded; no record is copied. The merged index names each record of a segment that is still on
+  disk once, whatever it was folded from, so its size follows the live store and not the number of folds: two folds at once
+  leave two identical copies, which the next fold makes one. A place in a segment that is gone, or shorter than its index says,
+  is a miss.
 - **One put and one get** (`storePut`, `storeGet`) write and read every record. A record is its head (a magic text, the version
   of its kind's layout and the key), the counts of its kind that no digest covers (the names index's stamp alone), the digest
   of its contents, and its contents. The get gives the contents only where the head is of its kind's layout and holds the key,

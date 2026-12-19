@@ -242,25 +242,41 @@ function writtenRanks(segments SegmentsWritten) returns table.Places
 	return rankOf
 end 'writtenRanks'
 
+// SegmentSlots numbers the distinct segments among some records, in the order they first appear: paths holds them, and slotOf
+// gives each record its segment's place there.
+type SegmentSlots
+	var paths as StringArray
+	var slotOf as table.Places
+
+	static function of(records StoreRecords) returns SegmentSlots
+		var paths = StringArray.create(0)
+		var byPath = SegmentPlaces.new()
+		var slotOf = table.Places.create(records.count(), zeroed: false)
+		for record in records 'records'
+			var slot as Count
+			if byPath.find(record.at.segment, slot: slot) 'known'
+				slotOf.push(byPath.valueAt(slot))
+				continue 'records'
+			end 'known'
+			slotOf.push(paths.count())
+			byPath.insert(record.at.segment.clone(), value: paths.count())
+			paths.push(record.at.segment.clone())
+		end 'records'
+		return SegmentSlots{paths: paths, slotOf: slotOf}
+	end 'of'
+end 'SegmentSlots'
+
 // segmentAges are, for each of records, the rank of its segment among the records' segments in the order they were written
 // (writtenOrder), the oldest 0.
 function segmentAges(records StoreRecords) returns table.Places
+	let slots = SegmentSlots.of(records)
 	var segments = SegmentsWritten.create(0)
-	var byPath = SegmentPlaces.new()
-	var segmentOf = table.Places.create(records.count(), zeroed: false)
-	for record in records 'records'
-		var slot as Count
-		if byPath.find(record.at.segment, slot: slot) 'known'
-			segmentOf.push(byPath.valueAt(slot))
-			continue 'records'
-		end 'known'
-		segmentOf.push(segments.count())
-		byPath.insert(record.at.segment.clone(), value: segments.count())
-		segments.push(SegmentWritten.of(record.at.segment.clone()))
-	end 'records'
+	for path in slots.paths 'paths'
+		segments.push(SegmentWritten.of(path.clone()))
+	end 'paths'
 	let rankOf = writtenRanks(segments)
 	var ages = table.Places.create(records.count(), zeroed: false)
-	for s in segmentOf 'ages'
+	for s in slots.slotOf 'ages'
 		ages.push(try rankOf.get(s) otherwise panic("driver: a record of the store outside its load"))
 	end 'ages'
 	return ages
@@ -705,9 +721,78 @@ function mergedIndexPath(dir String) returns String
 	panic("driver: the names of merged indexes ran out")
 end 'mergedIndexPath'
 
+// recordOrder orders the places a and b of records by segment slot, then by where the record lies and what it is, so that two
+// places that hold one record are equal.
+function recordOrder(records StoreRecords, slots SegmentSlots, a Count, b Count) returns Ordering
+	let first = table.itemAt(records, at: a)
+	let second = table.itemAt(records, at: b)
+	var order = table.countOrder(table.itemAt(slots.slotOf, at: a), b: table.itemAt(slots.slotOf, at: b))
+	order = table.countOrderAfter(order, a: first.at.offset, b: second.at.offset)
+	order = table.countOrderAfter(order, a: first.at.length, b: second.at.length)
+	order = table.countOrderAfter(order, a: kindWord(first.kind), b: kindWord(second.kind))
+	order = table.countOrderAfter(order, a: first.key.hi as Count, b: second.key.hi as Count)
+	return table.countOrderAfter(order, a: first.key.lo as Count, b: second.key.lo as Count)
+end 'recordOrder'
+
+// liveRecordPlaces are the places of records, each record once and in recordOrder, of those whose segment is on disk: a record
+// of a deleted segment is a miss.
+function liveRecordPlaces(records StoreRecords, slots SegmentSlots) returns table.Places
+	var exists = table.Places.create(slots.paths.count())
+	for slot in 0 upto slots.paths.count() 'slots'
+		if fileTime(table.itemAt(slots.paths, at: slot)).isSome() then table.setItemAt(exists, at: slot, value: 1)
+	end 'slots'
+	var order = table.Places.create(0, zeroed: false)
+	for place in 0 upto records.count() 'places'
+		if table.itemAt(exists, at: table.itemAt(slots.slotOf, at: place)) == 1 then order.push(place)
+	end 'places'
+	order.sortBy(function(a Count, b Count) gives recordOrder(records, slots: slots, a: a, b: b))
+	var once = table.Places.create(order.count(), zeroed: false)
+	for place in order 'once'
+		if once.count() > 0 and recordOrder(records, slots: slots, a: table.itemAt(once, at: once.count() - 1), b: place) == Ordering.equalTo then continue 'once'
+		once.push(place)
+	end 'once'
+	return once
+end 'liveRecordPlaces'
+
+// mergedIndexBytes is a merged index of the live records among records, each once.
+function mergedIndexBytes(records StoreRecords) returns ByteArray
+	let slots = SegmentSlots.of(records)
+	let places = liveRecordPlaces(records, slots: slots)
+	var groups = 0 as Count
+	var previous = slots.paths.count()
+	for place in places 'groups'
+		let slot = table.itemAt(slots.slotOf, at: place)
+		if slot == previous then continue 'groups'
+		previous = slot
+		groups = try groups + 1 otherwise panic("driver: a merged index with more segments than memory holds")
+	end 'groups'
+	var w = table.ByteWriter.new()
+	w.count(groups)
+	var at = 0 as Count
+	while at < places.count() 'runs'
+		let slot = table.itemAt(slots.slotOf, at: table.itemAt(places, at: at))
+		var finish = at
+		while finish < places.count() and table.itemAt(slots.slotOf, at: table.itemAt(places, at: finish)) == slot 'run'
+			finish = finish + 1
+		end 'run'
+		let name = try FilePath.from(table.itemAt(slots.paths, at: slot)) otherwise panic("driver: the segment {table.itemAt(slots.paths, at: slot)} is no path")
+		w.text(name.filename())
+		w.count(try finish - at otherwise panic("driver: a merged index run ends before it starts"))
+		for place in at upto finish 'records'
+			let record = table.itemAt(records, at: table.itemAt(places, at: place))
+			w.bytes.append(indexRecord(record.kind, key: record.key, offset: record.at.offset, length: record.at.length))
+		end 'records'
+		at = finish
+	end 'runs'
+	var h = table.Hasher.new()
+	h.addBytes(w.bytes)
+	w.digest(h.digest())
+	return w.bytes
+end 'mergedIndexBytes'
+
 // foldEnded folds the indexes of ended writers in dir into one merged index, where there are more than mostEndedIndexes, and
-// deletes them: no segment is touched. It is whether it folded. Two folds at once only duplicate records, any one of which a
-// lookup takes.
+// deletes them: no segment is touched. The merged index names each record of a segment that is on disk once, so that its size is
+// that of the live store however many folds, or copies of one fold that raced, it was made from. It is whether it folded.
 function foldEnded(dir String) returns bool
 	let ended = endedIndexes(dir)
 	if ended.count() <= mostEndedIndexes then return false
@@ -715,30 +800,8 @@ function foldEnded(dir String) returns bool
 	for path in ended 'read'
 		readIndexFile(dir, path: path, records: records)
 	end 'read'
-	var segments = StringArray.create(0)
-	for record in records 'segments'
-		if not segments.contains(record.at.segment) then segments.push(record.at.segment.clone())
-	end 'segments'
-	var w = table.ByteWriter.new()
-	w.count(segments.count())
-	for segment in segments 'groups'
-		var group = table.ByteWriter.new()
-		var count = 0 as Count
-		for record in records 'records'
-			if record.at.segment != segment then continue 'records'
-			group.bytes.append(indexRecord(record.kind, key: record.key, offset: record.at.offset, length: record.at.length))
-			count = try count + 1 otherwise panic("driver: a merged index with more records than memory holds")
-		end 'records'
-		let name = try FilePath.from(segment) otherwise panic("driver: the segment {segment} is no path")
-		w.text(name.filename())
-		w.count(count)
-		w.bytes.append(group.bytes)
-	end 'groups'
-	var h = table.Hasher.new()
-	h.addBytes(w.bytes)
-	w.digest(h.digest())
 	let merged = mergedIndexPath(dir)
-	replaceFile(merged, bytes: w.bytes)
+	replaceFile(merged, bytes: mergedIndexBytes(records))
 	if not fileTime(merged).isSome() then return false
 	for path in ended 'covered'
 		_ = project.deleteFile(path)
