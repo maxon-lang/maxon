@@ -1050,6 +1050,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | 1b3b71d0 | Seven Windows native-only markers name what their runs halt for, and the interpreter refuses a child's working directory past MAX_PATH (main red at 51708e98) | 288098 | 2960 | 3016 | 2972 | 12786348 | 1183.5 | — | joyces-macbook-pro.local arm64-macos |  | 1556 | 85914 | 2.4 | 1.9 | 1.6 | 7729 | 20.3 |
 | 2026-12-19 | 55801f9c | A merged index of the store names each record of a live segment once | 288156 | 4356 | 4354 | 4389 | 13045988 | 1171.3 | 1223.3 | desky x64-windows |  | 2388 | 85971 | 3.0 | 1.6 | 1.1 | 11582 | 1.5 |
 | 2026-12-19 | 0e4bba5d | The interpreter's run of a program with many timers and many messages kept 4.3 GB and scanned every timer at each fire, and no longer does (main red at 51708e98) | 288256 | 3062 | 2994 | 2959 | 12793004 | 1179.4 | — | joyces-macbook-pro.local arm64-macos |  | 1555 | 85914 | 4.9 | 3.0 | 0.9 | 7573 | 1.2 |
+| 2026-12-19 | 393133ee | A conformance travels with its binding: an instantiation carries the conformances its bindings were checked with, and one place decides a witness (#638) | 288620 | 2983 | 2988 | 2947 | 12807212 | 1185.0 | — | joyces-macbook-pro.local arm64-macos |  | 1569 | 85914 | 1.9 | 1.4 | 1.6 | 7579 | 0.4 |
 
 ## Growth with the size of a program
 
@@ -1258,6 +1259,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | 1b3b71d0 | joyces-macbook-pro.local arm64-macos | 6 | 65599284 | 10441.2 | 5374 | 1137.4 | 1.999 | 2.17 | 1.89 | — | 47992315 | 2.000 |
 | 2026-12-19 | 55801f9c | desky x64-windows | 6 | 65929120 | 10416.6 | 8687 | 1125.6 | 1.999 | 2.29 | 1.88 | — | 47983404 | 2.000 |
 | 2026-12-19 | 0e4bba5d | joyces-macbook-pro.local arm64-macos | 6 | 65599284 | 10441.2 | 5367 | 1137.4 | 1.999 | 2.18 | 1.89 | — | 47992315 | 2.000 |
+| 2026-12-19 | 393133ee | joyces-macbook-pro.local arm64-macos | 6 | 65641954 | 10429.9 | 5389 | 1138.5 | 1.999 | 2.18 | 1.89 | — | 48040620 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
