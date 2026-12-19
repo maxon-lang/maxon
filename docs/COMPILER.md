@@ -4791,11 +4791,16 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `maxon-bin/interp/program.maxon`). Its files are the run's own (`maxon-bin/interp/files.maxon`), a file system that starts as a
   fixed image of the target's system and that no other run and not the host shares. A POSIX machine's `/` holds `tmp` and `work`,
   which a program may write, and `bin`, which holds its executable, `/bin/program`; a Linux one's also holds `etc`, with `hosts`
-  (`localhost` at 127.0.0.1 and ::1), an empty `resolv.conf` and `nsswitch.conf` (`hosts: files dns`). A Windows machine's `C:\`
-  holds `Temp`, `work` and `bin\program.exe`. The working directory is `work`, the temporary directory `tmp` (`Temp`) unless the
+  (`localhost` at 127.0.0.1 and ::1), an empty `resolv.conf` and `nsswitch.conf` (`hosts: files dns`), and no `ssl` or `pki`: the
+  machine has no certificate authority installed, so the bundles and directories that the library's system roots read
+  (`TlsSystemRoots.maxon`) are not found, a load keeps no root and the system's trust is refused, as a macOS or Windows machine's
+  is, whose platform verifier the interpreter cannot ask (`maxon-bin/interp/trust.maxon`). A Windows machine's `C:\`
+  holds `Temp`, `work` and `bin\program.exe`. The machine holds `bin` exactly: a name the system's lookup tries there that is not
+  the program (`program.COM` before `program.EXE`, on Windows) is not found, so the search goes on. The working directory is `work`, the temporary directory `tmp` (`Temp`) unless the
   environment names another as the system's row reads it, the process id 1000 and the executable's path the image's. Every other
   directory of the image is closed: a program reads what it holds, a write into it is refused `accessDenied`, as a user's process
-  is refused, and a path through it to a name it does not hold (`/proc/self`, `/etc/passwd`) is outside the machine, which stops
+  is refused, and a path through it to a name it does not hold (`/proc/self`, `/etc/passwd`), unless it is one that the machine
+  lacks (above), is outside the machine, which stops
   the run naming the row and the path; a name that an open directory does not hold is `notFound`. The executable answers whether
   it is there, its kind and its mode, and stops the run at a read of its bytes, its size or its times, since the interpreter builds
   no file of it. A file is made with the mode 0644, 0755 when it is executable, and a directory with 0755; on Windows a directory

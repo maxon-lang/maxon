@@ -293,3 +293,59 @@ test 'a run of the other family s paths halts at its first path naming both syst
 	let wanted = "rt.os.readText takes a path of a {ast.systemName(system)} machine, whose rules the interpreter running on {ast.systemName(ast.Target.host().system)} does not hold: mark the program native-only"
 	expectReadHalts(target, path: "note", fragment: wanted)
 end 'a run of the other family s paths halts at its first path naming both systems'
+
+// linuxVm is a run of a Linux machine, which a host of either POSIX family holds the path rules of.
+function linuxVm() returns Vm
+	return Vm.new(Program.new(), limit: defaultStepLimit, argv: ast.StringList.create(0), seed: seedOfTest(0), stdin: ByteArray.create(0), machine: Machine.starting(ast.TargetSystem.linux, rootSeed: seedOfTest(0)))
+end 'linuxVm'
+
+function expectNoEntry(refusal Refusal, what String)
+	if refusal != Refusal.noEntry then panic("{what} was refused, and not as nothing there")
+end 'expectNoEntry'
+
+// A Linux machine has no certificate authority installed: every bundle and directory that the library's roots (stdlib/net/tls,
+// TlsSystemRoots.maxon) reads for the system's trust is not found, so a load keeps none and the system's trust is refused, where
+// any other name in /etc is still outside the machine.
+test 'a Linux machine holds no system roots, and each path the library reads for them is not found'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var vm = linuxVm()
+	for bundle in ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cacert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem"] 'bundles'
+		match consumes try reached(vm, row: testRow, text: bundle) otherwise panic("{bundle} halted") 'bundle'
+			node(_) then panic("{bundle} is held")
+			refused(refusal) then expectNoEntry(refusal, what: bundle)
+		end 'bundle'
+	end 'bundles'
+	for directory in ["/etc/ssl/certs", "/etc/pki/tls/certs"] 'directories'
+		match consumes try listed(vm, row: testRow, text: directory, suffix: "") otherwise panic("{directory} halted") 'listing'
+			paths(_) then panic("{directory} is held")
+			refused(refusal) then expectNoEntry(refusal, what: directory)
+		end 'listing'
+	end 'directories'
+end 'a Linux machine holds no system roots, and each path the library reads for them is not found'
+
+// The image of every system holds its program's directory exactly: a name the lookup tries there that the machine does not hold is
+// not found, whichever extension of PATHEXT is tried first. Besides it a miss is answered only for the names of the system's
+// roots in a Linux /etc.
+test 'the program s directory of every system is held exactly, and the system roots are the only names /etc lacks'
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.windows, ast.TargetSystem.macos] 'systems'
+		let files = MachineFiles.starting(system)
+		let windows = system == ast.TargetSystem.windows
+		let binaryFound = files.entryOf(files.root, name: windowsBinaryName if windows else posixBinaryName)
+		if not binaryFound.isSome() then panic("{ast.systemName(system)} holds no program directory")
+		let binary = binaryFound.unwrap()
+		let program = windowsExecutableName if windows else posixExecutableName
+		if not files.entryOf(binary, name: program).isSome() then panic("{ast.systemName(system)} holds no {program}")
+		for other in ["program.COM", "program.BAT", "nothing-of-this-name"] 'misses'
+			if not files.answersMiss(binary, name: other) then panic("{ast.systemName(system)} halts at {other} in its program directory")
+		end 'misses'
+		if files.answersMiss(files.root, name: "usr") then panic("{ast.systemName(system)} answers a miss in its root")
+		let etc = files.entryOf(files.root, name: linuxConfigurationName)
+		if etc.isSome() != (system == ast.TargetSystem.linux) then panic("{ast.systemName(system)}: /etc held {etc.isSome()}")
+		if not etc.isSome() then continue 'systems'
+		let configuration = etc.unwrap()
+		for name in [linuxSslDirectoryName, linuxPkiDirectoryName] 'roots'
+			if not files.answersMiss(configuration, name: name) then panic("a Linux /etc does not lack {name}")
+		end 'roots'
+		if files.answersMiss(configuration, name: "passwd") then panic("a Linux /etc answers a miss of passwd")
+	end 'systems'
+end 'the program s directory of every system is held exactly, and the system roots are the only names /etc lacks'

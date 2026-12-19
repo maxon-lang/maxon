@@ -3,7 +3,9 @@
 // directory and an open temporary directory, both empty; the program's executable in a closed directory; and on Linux a closed
 // /etc that holds what the library's resolver reads. In an open directory a name it does not hold is not found, as natively. A
 // closed directory takes no change, as the system refuses a user's process one there (accessDenied), and a name it does not hold
-// halts the run, since the real machine's directories hold what the image does not. A path is resolved by the host's FilePath
+// halts the run, since the real machine's directories hold what the image does not, unless the image says the machine holds
+// exactly the names it lists there (the program's directory) or lacks that name (the system's trust roots, trust.maxon): a miss
+// there is not found. A path is resolved by the host's FilePath
 // rules, which are the target's only where both systems are of one family (hostHoldsPathRules): a run of the other family halts
 // at its first path row. Only regular files and directories exist: no row makes a link, a FIFO or a device.
 
@@ -128,12 +130,15 @@ end 'FileTime'
 
 // A MachineNode is a file or a directory: its bytes, its permission bits, and a directory's names and the nodes they name, in the
 // order they were made. parent is the directory that holds it, 0 for the root and for a node no name holds any longer, which an
-// open file may still write. A directory is open where the program may change it.
+// open file may still write. A directory is open where the program may change it. A closed directory is exact where the machine
+// holds the names it lists and no other, and lacks the names that the machine is known not to hold in it.
 type MachineNode
 	var kind as NodeKind
 	var bytes as ByteArray
 	var permissions as Count
 	var open as bool
+	var exact as bool
+	var lacks as ast.StringList
 	var parent as Count
 	var names as ast.StringList
 	var entries as project.CountList
@@ -142,7 +147,7 @@ type MachineNode
 	var created as FileTime
 
 	static function make(kind NodeKind, permissions Count, open bool, at FileTime) returns MachineNode
-		return MachineNode{kind: kind, bytes: ByteArray.create(0), permissions: permissions, open: open, parent: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
+		return MachineNode{kind: kind, bytes: ByteArray.create(0), permissions: permissions, open: open, exact: false, lacks: ast.StringList.create(0), parent: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
 	end 'make'
 end 'MachineNode'
 
@@ -177,9 +182,11 @@ type MachineFiles
 		let workingNode = made.addImage(made.root, name: working, kind: NodeKind.directory, open: true)
 		made.working = workingNode
 		let bin = made.addImage(made.root, name: binary, kind: NodeKind.directory, open: false)
+		made.nodeAt(bin).exact = true
 		_ = made.addImage(bin, name: executable, kind: NodeKind.executable, open: false)
 		if system == ast.TargetSystem.linux 'linux'
 			let etc = made.addImage(made.root, name: linuxConfigurationName, kind: NodeKind.directory, open: false)
+			made.nodeAt(etc).lacks = systemRootsDirectories(system)
 			made.addImageFile(etc, name: linuxHostsName, text: linuxHosts)
 			made.addImageFile(etc, name: linuxResolverName, text: "")
 			made.addImageFile(etc, name: linuxSwitchName, text: linuxSwitch)
@@ -252,6 +259,22 @@ type MachineFiles
 	function isDirectory(n Count) returns bool
 		return self.nodeAt(n).kind == NodeKind.directory
 	end 'isDirectory'
+
+	// answersMiss is whether a name that a directory does not hold is not found there: in an open directory, in one the machine
+	// holds exactly, and for a name the machine lacks in it. In any other the real machine may hold it, which halts the run.
+	function answersMiss(directory Count, name String) returns bool
+		if self.listable(directory) then return true
+		let wanted = FilePath.canonicalForCompare(name)
+		for lacked in self.nodeAt(directory).lacks 'lacks'
+			if FilePath.canonicalForCompare(lacked) == wanted then return true
+		end 'lacks'
+		return false
+	end 'answersMiss'
+
+	// listable is whether the names of a directory are all the machine's: it is open or exact.
+	function listable(directory Count) returns bool
+		return self.nodeAt(directory).open or self.nodeAt(directory).exact
+	end 'listable'
 
 	// changeable is whether the program may change a node: whether the directory that holds it is open.
 	function changeable(n Count) returns bool
@@ -519,7 +542,7 @@ function located(mutates vm Vm, row String, text String) returns Place throws Ha
 			continue 'names'
 		end 'held'
 		if lastName(names, at: i as Count) then return Place.absent(at, name: name.clone())
-		if not vm.machine.files.nodeAt(at).open then throw outsideMachine(vm, row: row, path: path)
+		if not vm.machine.files.answersMiss(at, name: name) then throw outsideMachine(vm, row: row, path: path)
 		return Place.refused(Refusal.noEntry)
 	end 'names'
 	if not windows and FilePath.isSeparator(path.byteAt(table.predecessor(path.byteLength()))) and not vm.machine.files.isDirectory(at) then return Place.refused(Refusal.notDirectory)
@@ -568,10 +591,10 @@ function windowsNameAllowed(name String) returns bool
 	return true
 end 'windowsNameAllowed'
 
-// absentRefusal is the answer to a name that an existing directory does not hold: not found in an open directory, and a halt in a
-// closed one, whose real names the machine does not model.
-function absentRefusal(mutates vm Vm, row String, text String, directory Count) returns Refusal throws Halt
-	if not vm.machine.files.nodeAt(directory).open then throw outsideMachine(vm, row: row, path: anchored(vm.workingText, text: text))
+// absentRefusal is the answer to a name that an existing directory does not hold: not found where the machine answers a miss
+// (answersMiss), and a halt in any other closed directory, whose real names the machine does not model.
+function absentRefusal(mutates vm Vm, row String, text String, directory Count, name String) returns Refusal throws Halt
+	if not vm.machine.files.answersMiss(directory, name: name) then throw outsideMachine(vm, row: row, path: anchored(vm.workingText, text: text))
 	return Refusal.noEntry
 end 'absentRefusal'
 
@@ -579,7 +602,7 @@ end 'absentRefusal'
 function reached(mutates vm Vm, row String, text String) returns Reach throws Halt
 	match consumes try located(vm, row: row, text: text) 'place'
 		found(n) then return Reach.node(n)
-		absent(directory, name) then return Reach.refused(try absentRefusal(vm, row: row, text: text, directory: directory))
+		absent(directory, name) then return Reach.refused(try absentRefusal(vm, row: row, text: text, directory: directory, name: name))
 		refused(refusal) then return Reach.refused(refusal)
 	end 'place'
 end 'reached'
@@ -798,8 +821,8 @@ union Listing
 end 'Listing'
 
 // listed is the path joined to each name of the directory at the path that ends in suffix, in an order the seed draws (a
-// listing's order is no system's promise), or the refusal: a path that is no directory is ENOTDIR's. A closed directory's
-// listing halts the run, since the real one holds names the image does not.
+// listing's order is no system's promise), or the refusal: a path that is no directory is ENOTDIR's. The listing of a closed
+// directory the machine does not hold exactly halts the run, since the real one holds names the image does not.
 function listed(mutates vm Vm, row String, text String, suffix String) returns Listing throws Halt
 	var n = 0 as Count
 	match consumes try reached(vm, row: row, text: text) 'reached'
@@ -807,7 +830,7 @@ function listed(mutates vm Vm, row String, text String, suffix String) returns L
 		refused(refusal) then return Listing.refused(refusal)
 	end 'reached'
 	if not vm.machine.files.isDirectory(n) then return Listing.refused(Refusal.notDirectory)
-	if not vm.machine.files.nodeAt(n).open then throw outsideMachine(vm, row: row, path: anchored(vm.workingText, text: text))
+	if not vm.machine.files.listable(n) then throw outsideMachine(vm, row: row, path: anchored(vm.workingText, text: text))
 	var kept = ast.StringList.create(0)
 	for name in vm.machine.files.nodeAt(n).names 'names'
 		if name.endsWith(suffix) then kept.push(name.clone())
