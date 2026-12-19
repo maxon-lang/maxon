@@ -1053,6 +1053,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | 393133ee | A conformance travels with its binding: an instantiation carries the conformances its bindings were checked with, and one place decides a witness (#638) | 288620 | 2983 | 2988 | 2947 | 12807212 | 1185.0 | — | joyces-macbook-pro.local arm64-macos |  | 1569 | 85914 | 1.9 | 1.4 | 1.6 | 7579 | 0.4 |
 | 2026-12-19 | d7276ecb | The earlier model's leftover specs are triaged and its generator deleted (#747 T5) | 288550 | 2934 | 2966 | 2962 | 12801324 | 1186.5 | — | joyces-macbook-pro.local arm64-macos |  | 1573 | 85914 | 3.5 | 2.4 | 2.1 | 7615 | 1.8 |
 | 2026-12-19 | 9443e09c | lint and fix check a later target by the modules it changes (#746 C) | 291096 | 4284 | 4448 | 4386 | 13164452 | 1192.4 | 1241.8 | desky x64-windows |  | 2495 | 86050 | 3.5 | 4.9 | 1.5 | 9357 | 1.6 |
+| 2026-12-19 | 89c77cde | An enum's or a union's case may be written as a string or character literal, a case named after its raw value (#426) | 291269 | 3030 | 3023 | 2978 | 12913452 | 1188.8 | — | joyces-macbook-pro.local arm64-macos |  | 1581 | 85998 | 2.6 | 7.1 | 1.6 | 5587 | 1.8 |
 
 ## Growth with the size of a program
 
@@ -1264,6 +1265,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | 393133ee | joyces-macbook-pro.local arm64-macos | 6 | 65641954 | 10429.9 | 5389 | 1138.5 | 1.999 | 2.18 | 1.89 | — | 48040620 | 2.000 |
 | 2026-12-19 | d7276ecb | joyces-macbook-pro.local arm64-macos | 6 | 65641954 | 10429.9 | 5428 | 1138.5 | 1.999 | 2.15 | 1.88 | — | 48040620 | 2.000 |
 | 2026-12-19 | 9443e09c | desky x64-windows | 6 | 67156005 | 10457.6 | 8562 | 1114.3 | 1.999 | 2.07 | 1.85 | — | 48857859 | 2.000 |
+| 2026-12-19 | 89c77cde | joyces-macbook-pro.local arm64-macos | 6 | 66795054 | 10455.0 | 5436 | 1130.2 | 1.999 | 2.20 | 1.90 | — | 48848485 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
