@@ -1,7 +1,7 @@
 ---
 feature: model-unions
 status: experimental
-keywords: [model, capmodel, region, capability]
+keywords: [ownership, union, match]
 category: semantics
 ---
 
@@ -9,11 +9,9 @@ category: semantics
 
 ## Documentation
 
-These cases are programs of the capmodel executable model, translated to Maxon by
-`tools/scripts/model-specs/generate.py` (`docs/SPECS.md`, "Model-derived specs") and pinned to the model's verdict on
-unions, payload bindings and `match`. A program the model accepts runs and exits 0; one it refuses fails to compile, with the diagnostic
-the compiler gives. A case is written only where the compiler and the model agree, so the suite fails
-the day the compiler stops agreeing with a verdict the model pinned. The rule set is `core-m3w-fa25`.
+These cases pin what the compiler does with programs about unions, payload bindings and `match`: a program it accepts runs and exits 0, and one it
+refuses fails to compile with the diagnostics pinned. Each case's prose says what the compiler does and, where the earlier model's
+verdict on the same program differs, which rule of `docs/DIFFERENCES.md` makes the two differ.
 
 ## Tests
 
@@ -279,46 +277,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-finding-ae-varpayload-nonlinear-iso-param -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `varpayload-nonlinear-iso-param` of redteamAE/p8.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sh
-	none
-	held(r Bk)
-end 'Sh'
-
-type Bk
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-end 'Bk'
-
-function giveH(consumes r Bk) returns Sh
-	return Sh.held(r)
-end 'giveH'
-
-function useI(consumes r Bk)
-end 'useI'
-
-function main() returns ExitCode
-	let v = giveH(Bk.create(3))
-	match v 'x1'
-		none then break
-		held(q) then useI(q)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:29:21: 'q' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
 <!-- test: model-hand-af-n20-two-sequential -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `n20-two-sequential` of redteamAF.hand_af17, in capmodel `reggio/REPORTRTAF.txt`.
 
@@ -399,8 +357,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-a9-method-call-inside-arm -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a9-method-call-inside-arm` of redteamAF.hand_af18, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `a9-method-call-inside-arm` of redteamAF.hand_af18, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -431,8 +388,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-af-a9-method-call-inside-arm.maxon:17:8: 'self.n' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 ```
 
 <!-- test: model-hand-af-a11-record-field-nested-call -->
@@ -488,8 +445,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-a15-isolated-var-match-then-peek -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a15-isolated-var-match-then-peek` of redteamAF.hand_af18, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a15-isolated-var-match-then-peek` of redteamAF.hand_af18, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -528,7 +484,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:16: use of moved value 'ub': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-unions/model-hand-af-a15-isolated-var-match-then-peek.maxon:17:8: 'self.n' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 ```
 
 <!-- test: model-hand-af-s5-binder-lent-named-like-outer -->
@@ -569,8 +525,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-m3-copy-use-after-arm -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m3-copy-use-after-arm` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m3-copy-use-after-arm` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -606,12 +561,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-unions/model-hand-ag-m3-copy-use-after-arm.maxon:20:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ag-m4-copy-use-after-arm-peek -->
-<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m4-copy-use-after-arm-peek` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E3064, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m4-copy-use-after-arm-peek` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -647,7 +601,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:17: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3064: specs/model-unions/model-hand-ag-m4-copy-use-after-arm-peek.maxon:30:2: result of pure function 'peekUT' must be used
 ```
 
 <!-- test: model-hand-ag-m8-copy-into-array -->
@@ -694,8 +648,7 @@ error E3102: specs/model-unions/model-hand-ag-m8-copy-into-array.maxon:33:13: us
 ```
 
 <!-- test: model-hand-ag-m11-copy-return-from-fn -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m11-copy-return-from-fn` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `m11-copy-return-from-fn` of redteamAG.hand_ag10, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -734,8 +687,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ag-m11-copy-return-from-fn.maxon:20:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3900: specs/model-unions/model-hand-ag-m11-copy-return-from-fn.maxon:26:20: 'u' is borrowed, not owned, so it cannot be moved into the return value; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ag-m11-copy-return-from-fn.maxon:27:20: 'u' is borrowed, not owned, so it cannot be moved into the return value; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ag-f2-control-copy -->
@@ -879,8 +834,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-var-call-no -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-var-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-var-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -918,8 +872,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-f2-var-call-no.maxon:22:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3064: specs/model-unions/model-hand-ah-f2-var-call-no.maxon:27:2: result of pure function 'Array.create' must be used
 ```
 
 <!-- test: model-hand-ah-f2-var-push-no -->
@@ -1147,8 +1102,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-var-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-var-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-var-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1179,8 +1133,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-f2-var-nothing-wr.maxon:25:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-var-nothing-no -->
@@ -1500,52 +1454,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ah-f2-rec-slot-copy-no -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-rec-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias HnArray = Array with Hn
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Hn
-	var u as UT
-	var k as Num
-
-	static function create(u UT, k Num) returns Self
-		return Self{u: u, k: k}
-	end 'create'
-end 'Hn'
-
-function main() returns ExitCode
-	_ = HnArray.create(0)
-	_ = Hn.create(UT.none, k: 1)
-	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
-	match h.u 'x1'
-		none then break
-		have then let ignored1 = h.u
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:33:17: cannot bind '_' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
-```
-
 <!-- test: model-hand-ah-f2-rec-slot-assign-no -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-rec-slot-assign-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
@@ -1592,8 +1500,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-rec-slot-call-no -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-rec-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-rec-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1640,8 +1547,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-f2-rec-slot-call-no.maxon:24:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-rec-slot-call-no.maxon:31:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3064: specs/model-unions/model-hand-ah-f2-rec-slot-call-no.maxon:36:2: result of pure function 'Array.create' must be used
 ```
 
 <!-- test: model-hand-ah-f2-rec-nothing-rd -->
@@ -1690,8 +1599,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-rec-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-rec-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-rec-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1731,8 +1639,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-f2-rec-nothing-wr.maxon:24:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-rec-nothing-wr.maxon:34:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-rec-nothing-no -->
@@ -1828,8 +1737,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-urec-call-no -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-urec-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-urec-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1875,8 +1783,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-f2-urec-call-no.maxon:23:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-urec-call-no.maxon:30:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3064: specs/model-unions/model-hand-ah-f2-urec-call-no.maxon:35:2: result of pure function 'Array.create' must be used
 ```
 
 <!-- test: model-hand-ah-f2-urec-push-no -->
@@ -2072,51 +1982,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ah-f2-urec-slot-copy-no -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-urec-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias HdArray = Array with Hd
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Hd is noncopyable
-	var u as UT
-
-	static function create(u UT) returns Self
-		return Self{u: u}
-	end 'create'
-end 'Hd'
-
-function main() returns ExitCode
-	_ = HdArray.create(0)
-	_ = Hd.create(UT.none)
-	let h = Hd.create(UT.have(Tk.create(1)))
-	match h.u 'x1'
-		none then break
-		have then let ignored1 = h.u
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:32:17: cannot bind '_' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
-```
-
 <!-- test: model-hand-ah-f2-urec-slot-assign-no -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-urec-slot-assign-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
@@ -2165,8 +2030,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-urec-slot-call-no -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-urec-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-urec-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2212,8 +2076,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-f2-urec-slot-call-no.maxon:23:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-urec-slot-call-no.maxon:30:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3064: specs/model-unions/model-hand-ah-f2-urec-slot-call-no.maxon:35:2: result of pure function 'Array.create' must be used
 ```
 
 <!-- test: model-hand-ah-f2-urec-nothing-rd -->
@@ -2264,8 +2130,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-urec-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-urec-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-urec-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2304,8 +2169,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-f2-urec-nothing-wr.maxon:23:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-urec-nothing-wr.maxon:33:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-urec-nothing-no -->
@@ -2699,60 +2565,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ah-f2-nest-slot-copy-no -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-nest-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias HxArray = Array with Hx
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Hd is noncopyable
-	var u as UT
-
-	static function create(u UT) returns Self
-		return Self{u: u}
-	end 'create'
-end 'Hd'
-
-type Hx is noncopyable
-	var u as UT
-	var h as Hd
-
-	static function create(u UT, h Hd) returns Self
-		return Self{u: u, h: h}
-	end 'create'
-end 'Hx'
-
-function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
-	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
-	match hV.h.u 'x1'
-		none then break
-		have then let ignored1 = hV.h.u
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:41:17: cannot bind '_' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
-```
-
 <!-- test: model-hand-ah-f2-nest-slot-assign-no -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest-slot-assign-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
@@ -2810,8 +2622,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest-slot-call-no -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-nest-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2866,8 +2677,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-f2-nest-slot-call-no.maxon:23:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ah-f2-nest-slot-call-no.maxon:32:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ah-f2-nest-slot-call-no.maxon:32:24: 'h' is borrowed, not owned, so it cannot be moved into field 'h'; 'Hd' cannot be copied ('Hd' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-nest-slot-call-no.maxon:39:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3064: specs/model-unions/model-hand-ah-f2-nest-slot-call-no.maxon:44:2: result of pure function 'Array.create' must be used
 ```
 
 <!-- test: model-hand-ah-f2-nest-nothing-rd -->
@@ -2927,8 +2742,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-nest-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2976,8 +2790,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-f2-nest-nothing-wr.maxon:23:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ah-f2-nest-nothing-wr.maxon:32:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ah-f2-nest-nothing-wr.maxon:32:24: 'h' is borrowed, not owned, so it cannot be moved into field 'h'; 'Hd' cannot be copied ('Hd' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-nest-nothing-wr.maxon:42:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-nest-nothing-no -->
@@ -3380,60 +3197,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ah-f2-nest2-slot-copy-no -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `f2-nest2-slot-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias HxArray = Array with Hx
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Hd is noncopyable
-	var u as UT
-
-	static function create(u UT) returns Self
-		return Self{u: u}
-	end 'create'
-end 'Hd'
-
-type Hx is noncopyable
-	var u as UT
-	var h as Hd
-
-	static function create(u UT, h Hd) returns Self
-		return Self{u: u, h: h}
-	end 'create'
-end 'Hx'
-
-function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
-	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
-	match hV.u 'x1'
-		none then break
-		have then let ignored1 = hV.u
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:41:17: cannot bind '_' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
-```
-
 <!-- test: model-hand-ah-f2-nest2-slot-assign-no -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest2-slot-assign-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
@@ -3491,8 +3254,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest2-slot-call-no -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest2-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-nest2-slot-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3547,8 +3309,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-f2-nest2-slot-call-no.maxon:23:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ah-f2-nest2-slot-call-no.maxon:32:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ah-f2-nest2-slot-call-no.maxon:32:24: 'h' is borrowed, not owned, so it cannot be moved into field 'h'; 'Hd' cannot be copied ('Hd' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-nest2-slot-call-no.maxon:39:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3064: specs/model-unions/model-hand-ah-f2-nest2-slot-call-no.maxon:44:2: result of pure function 'Array.create' must be used
 ```
 
 <!-- test: model-hand-ah-f2-nest2-nothing-rd -->
@@ -3608,8 +3374,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-nest2-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-nest2-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-nest2-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3657,8 +3422,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-f2-nest2-nothing-wr.maxon:23:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ah-f2-nest2-nothing-wr.maxon:32:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ah-f2-nest2-nothing-wr.maxon:32:24: 'h' is borrowed, not owned, so it cannot be moved into field 'h'; 'Hd' cannot be copied ('Hd' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-nest2-nothing-wr.maxon:42:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-nest2-nothing-no -->
@@ -3789,8 +3557,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-param-call-no -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-param-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-param-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3828,13 +3595,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-f2-param-call-no.maxon:20:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-fparam-call-no -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-fparam-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-fparam-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3871,8 +3637,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-f2-fparam-call-no.maxon:20:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-param-nothing-rd -->
@@ -3947,8 +3713,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-param-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-param-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-param-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3979,13 +3744,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-f2-param-nothing-wr.maxon:20:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-fparam-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-fparam-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-fparam-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4015,8 +3779,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-f2-fparam-nothing-wr.maxon:20:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-param-nothing-no -->
@@ -4091,8 +3855,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-call-no -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f2-consself-self-call-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4135,13 +3898,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:24:11: `consuming self` belongs to a method of a `type` that declares a finalizer, and no method of 'Hs' contains `destruct self`
-error E3102: <fragment>:39:2: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-ah-f2-consself-self-call-no.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-copy-no -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f2-consself-self-copy-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4181,13 +3942,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:24:11: `consuming self` belongs to a method of a `type` that declares a finalizer, and no method of 'Hs' contains `destruct self`
-error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-ah-f2-consself-self-copy-no.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-slot-no -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-slot-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f2-consself-self-slot-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4227,13 +3986,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:24:11: `consuming self` belongs to a method of a `type` that declares a finalizer, and no method of 'Hs' contains `destruct self`
-error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-ah-f2-consself-self-slot-no.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-nothing-rd -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-nothing-rd` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f2-consself-self-nothing-rd` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4273,13 +4030,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:24:11: `consuming self` belongs to a method of a `type` that declares a finalizer, and no method of 'Hs' contains `destruct self`
-error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-ah-f2-consself-self-nothing-rd.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-nothing-wr -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f2-consself-self-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4319,13 +4074,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:24:11: `consuming self` belongs to a method of a `type` that declares a finalizer, and no method of 'Hs' contains `destruct self`
-error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-ah-f2-consself-self-nothing-wr.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-f2-consself-self-nothing-wr.maxon:27:17: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-consself-self-nothing-no -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-consself-self-nothing-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f2-consself-self-nothing-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4365,8 +4119,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:24:11: `consuming self` belongs to a method of a `type` that declares a finalizer, and no method of 'Hs' contains `destruct self`
-error E3102: <fragment>:34:2: use of moved value 'h': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-ah-f2-consself-self-nothing-no.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ah-f2-for-copy-no -->
@@ -4446,85 +4199,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ah-f2-for-assign-no -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `f2-for-assign-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias UTArray = Array with UT
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	var a = UTArray.create(0)
-	a.push(UT.have(Tk.create(1)))
-	for e in a 'f1'
-		match e 'x2'
-			none then break
-			have then a = UTArray.create(0)
-		end 'x2'
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3203: <fragment>:24:14: 'a' roots what 'f1' lends or iterates and cannot be reassigned or passed by reference inside it
-```
-
-<!-- test: model-hand-ah-f2-for-copy-elem-no -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `f2-for-copy-elem-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias UTArray = Array with UT
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	let a = UTArray.create(0)
-	a.push(UT.have(Tk.create(1)))
-	for e in a 'f1'
-		match e 'x2'
-			none then break
-			have then let ignored1 = e
-		end 'x2'
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:24:18: cannot bind '_' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
-```
-
 <!-- test: model-hand-ah-f2-for-move-elem-no -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-for-move-elem-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-for-move-elem-no` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4563,8 +4239,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-f2-for-move-elem-no.maxon:22:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E2013: specs/model-unions/model-hand-ah-f2-for-move-elem-no.maxon:28:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
 ```
 
 <!-- test: model-hand-ah-f2-for-nothing-rd -->
@@ -4605,8 +4282,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-f2-for-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `f2-for-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `f2-for-nothing-wr` of redteamAH.hand_ah1, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4638,8 +4314,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-f2-for-nothing-wr.maxon:21:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
+error E2013: specs/model-unions/model-hand-ah-f2-for-nothing-wr.maxon:25:17: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-f2-for-nothing-no -->
@@ -4759,44 +4436,6 @@ end 'main'
 error E3102: specs/model-unions/model-hand-ah-idc-copy-no.maxon:26:28: use of moved value 'u': its ownership moved to parameter 'x'
 ```
 
-<!-- test: model-hand-ah-cond3-copy-no -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `cond3-copy-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	let w = UT.have(Tk.create(2))
-	match (u if lg(1) != 0 else w) 'x1'
-		none then break
-		have then let ignored1 = u
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:26:21: cannot move or copy the unique value matched by '(u if lg(1) != 0 else w)' inside the arm that lends it: the arm's bindings view it, and a unique value has one name; move or copy it before or after the `match`
-```
-
 <!-- test: model-hand-ah-alias-before-copy-no -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `alias-before-copy-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
@@ -4874,8 +4513,7 @@ error E3102: specs/model-unions/model-hand-ah-idc-call-no.maxon:33:19: use of mo
 ```
 
 <!-- test: model-hand-ah-cond3-call-no -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `cond3-call-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3102, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `cond3-call-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4914,8 +4552,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: specs/model-unions/model-hand-ah-cond3-call-no.maxon:33:19: use of moved value 'u': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ah-alias-before-call-no -->
@@ -4999,44 +4637,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-ah-cond3-copy-w-no -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `cond3-copy-w-no` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	let w = UT.have(Tk.create(2))
-	match (u if lg(1) != 0 else w) 'x1'
-		none then break
-		have then let ignored1 = w
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:26:21: cannot move or copy the unique value matched by '(u if lg(1) != 0 else w)' inside the arm that lends it: the arm's bindings view it, and a unique value has one name; move or copy it before or after the `match`
 ```
 
 <!-- test: model-hand-ah-alias-before-copy-w-no -->
@@ -5186,8 +4786,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ah-idc-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `idc-nothing-wr` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `idc-nothing-wr` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5219,13 +4818,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ah-idc-nothing-wr.maxon:18:9: 'x' is borrowed, not owned, so it cannot be moved into the return value; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ah-idc-nothing-wr.maxon:26:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-cond3-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `cond3-nothing-wr` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `cond3-nothing-wr` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5257,13 +4856,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-cond3-nothing-wr.maxon:26:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-alias-before-nothing-wr -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `alias-before-nothing-wr` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `alias-before-nothing-wr` of redteamAH.hand_ah7, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5290,8 +4888,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ah-alias-before-nothing-wr.maxon:21:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-idc-nothing-no -->
@@ -5401,8 +4999,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a1-lend-with-payload -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a1-lend-with-payload` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `a1-lend-with-payload` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5437,8 +5034,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-ai-a1-lend-with-payload.maxon:18:2: 'y.n' cannot be changed because 'y' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: model-hand-ai-a2-lend-with-payload-ro -->
@@ -5575,8 +5172,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-a14-lend-result-after-reassign -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a14-lend-result-after-reassign` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `a14-lend-result-after-reassign` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5612,13 +5208,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ai-a14-lend-result-after-reassign.maxon:18:9: 'x' is borrowed, not owned, so it cannot be moved into the return value; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ai-a14-lend-result-after-reassign.maxon:30:16: 'z' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ai-b12-two-recv -->
-<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `b12-two-recv` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3064, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `b12-two-recv` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5650,7 +5246,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:25:27: 'u' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3064: specs/model-unions/model-hand-ai-b12-two-recv.maxon:25:13: result of pure function 'UT5.cmp' must be used
 ```
 
 <!-- test: model-hand-ai-b14-lend-and-cond -->
@@ -5736,52 +5332,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ai-d7-root-writer-payload-pass -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3102, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `d7-root-writer-payload-pass` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Hd is noncopyable
-	var u as UT
-
-	static function create(u UT) returns Self
-		return Self{u: u}
-	end 'create'
-end 'Hd'
-
-function clearHdT(x Hd, y Tk)
-	x.u = UT.none
-end 'clearHdT'
-
-function main() returns ExitCode
-	let h = Hd.create(UT.have(Tk.create(1)))
-	match h.u 'x1'
-		none then break
-		have(t) then clearHdT(h, y: t)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:34:16: cannot lend 'h' to parameter 'x' of 'clearHdT', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'h' in a statement that names no binding of the arm
-error E3207: <fragment>:34:25: 'clearHdT' needs a writable parameter 'x' at line 26; 'h' is read-only while 'x1' is open
-```
-
 <!-- test: model-hand-ai-e8-lend-then-return-var -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `e8-lend-then-return-var` of redteamAI.hand_ai1, in capmodel `reggio/REPORTRTAI.txt`.
 
@@ -5823,47 +5373,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-ai-i2-for-plain-array-match -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `i2-for-plain-array-match` of redteamAI.hand_ai4, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias UbArray = Array with Ub
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function main() returns ExitCode
-	let a = UbArray.create(0)
-	a.push(Ub.u1(Bx.create(1)))
-	for e in a 'f1'
-		match e 'x2'
-			u0 then break
-			u1(o) then takeB(o)
-		end 'x2'
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:28:21: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
 ```
 
 <!-- test: model-hand-ai-l1-loop-break-refill -->
@@ -5965,8 +5474,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-l3-loop-continue-before-refill -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l3-loop-continue-before-refill` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l3-loop-continue-before-refill` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6009,12 +5517,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:9: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E3900: specs/model-unions/model-hand-ai-l3-loop-continue-before-refill.maxon:31:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-ai-l4-loop-refill-conditional -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l4-loop-refill-conditional` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l4-loop-refill-conditional` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6056,12 +5563,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:9: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E3900: specs/model-unions/model-hand-ai-l4-loop-refill-conditional.maxon:30:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-ai-l5-loop-arm-refill -->
-<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l5-loop-arm-refill` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3186, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l5-loop-arm-refill` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6097,12 +5603,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:25:9: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E3186: specs/model-unions/model-hand-ai-l5-loop-arm-refill.maxon:27:15: 'u' is borrowed by a binding of an enclosing match on 'u'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3900: specs/model-unions/model-hand-ai-l5-loop-arm-refill.maxon:27:25: 'o' is borrowed, not owned, so it cannot be moved into field 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-ai-l6-loop-arm-refill-both -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `l6-loop-arm-refill-both` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3186, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "No two names reach one place in a call". Model program `l6-loop-arm-refill-both` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6144,13 +5650,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3186: specs/model-unions/model-hand-ai-l6-loop-arm-refill-both.maxon:30:15: 'u' is borrowed by a binding of an enclosing match on 'u'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3900: specs/model-unions/model-hand-ai-l6-loop-arm-refill-both.maxon:30:25: 'o' is borrowed, not owned, so it cannot be moved into field 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-ai-l6-loop-arm-refill-both.maxon:36:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-ai-l7-loop-while-cond-matches -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l7-loop-while-cond-matches` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l7-loop-while-cond-matches` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6193,7 +5700,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:36:12: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E3900: specs/model-unions/model-hand-ai-l7-loop-while-cond-matches.maxon:27:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-ai-l8-two-lap-nested-loops -->
@@ -6245,8 +5752,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ai-i1-both-arms-of-if -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `i1-both-arms-of-if` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `i1-both-arms-of-if` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6296,12 +5802,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:45:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-ai-i1-both-arms-of-if.maxon:36:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-ai-i1-both-arms-of-if.maxon:41:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-ai-i2-both-arms-of-if-var-refill-one -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `i2-both-arms-of-if-var-refill-one` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `i2-both-arms-of-if-var-refill-one` of redteamAI.hand_ai5, in capmodel `reggio/REPORTRTAI.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6348,7 +5854,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:39:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-ai-i2-both-arms-of-if-var-refill-one.maxon:29:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-ai-i2-both-arms-of-if-var-refill-one.maxon:35:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-ai-i2-both-arms-of-if-var-refill-one.maxon:40:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-ai-i3-match-in-cond-of-if -->
@@ -6401,8 +5909,7 @@ error E3102: specs/model-unions/model-hand-ai-i3-match-in-cond-of-if.maxon:38:9:
 ```
 
 <!-- test: model-hand-aj-union-discard -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `union-discard` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `union-discard` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6442,7 +5949,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:35:10: use of moved value 't': its ownership moved to the parameter 't' of 'f', which keeps it
+error E3900: specs/model-unions/model-hand-aj-union-discard.maxon:21:18: 'k' is borrowed, not owned, so it cannot be moved into field 'k'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3067: specs/model-unions/model-hand-aj-union-discard.maxon:27:2: '_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end
 ```
 
 <!-- test: model-hand-aj-union-literal-stored -->
@@ -6528,8 +6036,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-al-ca-union-cond -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `ca-union-cond` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ca-union-cond` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6564,12 +6071,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:2: use of moved value 'q': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-al-ca-union-cond.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3067: specs/model-unions/model-hand-al-ca-union-cond.maxon:28:2: '_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end
 ```
 
 <!-- test: model-hand-al-w-swap-r-while-r-lent -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-swap-r-while-r-lent` of redteamAL/hand_al4.txt, in capmodel `reggio/REPORTRTAL.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-ONECALL`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `w-swap-r-while-r-lent` of redteamAL/hand_al4.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6626,12 +6133,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:50:29: 'u' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-unions/model-hand-al-w-swap-r-while-r-lent.maxon:34:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-al-w-swap-r-while-r-lent.maxon:34:30: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Tr' cannot be copied ('Tr' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-al-w-swap-r-while-r-lent.maxon:34:37: 'xs' is borrowed, not owned, so it cannot be moved into field 'xs'; 'Array with Tr' cannot be copied ('Array with Tr' holds 'Tr' as its elements; 'Tr' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3064: specs/model-unions/model-hand-al-w-swap-r-while-r-lent.maxon:43:2: result of pure function 'rdR' must be used
 ```
 
 <!-- test: model-hand-al-w-swap-r-arg-order -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `w-swap-r-arg-order` of redteamAL/hand_al4.txt, in capmodel `reggio/REPORTRTAL.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-ONECALL`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `w-swap-r-arg-order` of redteamAL/hand_al4.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6684,12 +6193,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:46:21: 'u' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-unions/model-hand-al-w-swap-r-arg-order.maxon:34:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-al-w-swap-r-arg-order.maxon:34:30: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Tr' cannot be copied ('Tr' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-al-w-swap-r-arg-order.maxon:34:37: 'xs' is borrowed, not owned, so it cannot be moved into field 'xs'; 'Array with Tr' cannot be copied ('Array with Tr' holds 'Tr' as its elements; 'Tr' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-al-w-swap-r-arg-order.maxon:39:2: 'rV.n' cannot be changed because 'rV' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: model-hand-an-c1-cond-field-reassign -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c1-cond-field-reassign` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c1-cond-field-reassign` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6727,136 +6238,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:31:13: cannot write 'u' through 'h', which is read-only while 'x1' lends a unique value out of it
-```
-
-<!-- test: model-hand-an-c1-cond-field-move -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c1-cond-field-move` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Ht is noncopyable
-	var u as UT
-	var n as Num
-
-	static function create(u UT, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Ht'
-
-function main() returns ExitCode
-	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
-	let g = Ht.create(UT.none, n: 0)
-	match (h if 1 != 0 else g).u 'x1'
-		none then break
-		have then let ignored1 = h
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:31:21: cannot move or copy the unique value matched by '(h if 1 != 0 else g).u' inside the arm that lends it: the arm's bindings view it, and a unique value has one name; move or copy it before or after the `match`
-```
-
-<!-- test: model-hand-an-c1-cond-field-byref -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `c1-cond-field-byref` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Ht is noncopyable
-	var u as UT
-	var n as Num
-
-	static function create(u UT, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Ht'
-
-function clearHd2(x Ht)
-	x.u = UT.none
-end 'clearHd2'
-
-function main() returns ExitCode
-	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
-	let g = Ht.create(UT.none, n: 0)
-	match (h if 1 != 0 else g).u 'x1'
-		none then break
-		have then clearHd2(h)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:35:22: 'clearHd2' needs a writable parameter 'x' at line 27; 'h' is read-only while 'x1' is open
-```
-
-<!-- test: model-hand-an-c1-cond-nested-local -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `c1-cond-nested-local` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	let v = UT.none
-	var w = UT.none
-	match (u if 1 != 0 else (v if lg(2) != 0 else w)) 'x1'
-		none then break
-		have then w = UT.none
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3203: <fragment>:27:13: 'w' roots what 'x1' lends or iterates and cannot be reassigned or passed by reference inside it
+error E3900: specs/model-unions/model-hand-an-c1-cond-field-reassign.maxon:22:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-an-c1-cond-field-reassign.maxon:31:13: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-an-c1-cond-call-arg -->
@@ -6897,8 +6280,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-an-c1-cond-iso-field -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c1-cond-iso-field` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c1-cond-iso-field` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6942,7 +6324,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:37:11: cannot write 'u' through 'h', which is read-only while 'x1' lends a unique value out of it
+error E3900: specs/model-unions/model-hand-an-c1-cond-iso-field.maxon:28:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; use 'u.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-an-c1-cond-iso-field.maxon:28:24: 'e' is borrowed, not owned, so it cannot be moved into field 'e'; use 'e.clone()' to give it its own copy
+error E3102: specs/model-unions/model-hand-an-c1-cond-iso-field.maxon:37:11: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-an-f1-for-elems-nb-move-root -->
@@ -7002,108 +6386,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-an-f1-for-elems-nb-byref-root -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `f1-for-elems-nb-byref-root` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TkArray = Array with Tk
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-union En
-	a
-	b
-end 'En'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Hq is noncopyable
-	var u as UT
-	var e as En
-	var xs as TkArray
-	var n as Num
-
-	static function create(u UT, e En, xs TkArray, n Num) returns Self
-		return Self{u: u, e: e, xs: xs, n: n}
-	end 'create'
-end 'Hq'
-
-function clrXs(h Hq)
-	h.xs = TkArray.create(0)
-end 'clrXs'
-
-function main() returns ExitCode
-	let h = Hq.create(UT.none, e: En.b, xs: TkArray.create(0), n: 0)
-	h.xs.push(Tk.create(1))
-	for eV in h.xs 'f1'
-		match h.u 'x2'
-			none then clrXs(h)
-			have then break
-		end 'x2'
-		eV.n = 2
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:43:20: 'clrXs' needs a writable parameter 'h' at line 35; 'h' is read-only while 'f1' is open
-```
-
-<!-- test: model-hand-an-f1-for-local-arr-nb -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `f1-for-local-arr-nb` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TkArray = Array with Tk
-
-union En
-	a
-	b
-end 'En'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	var xs = TkArray.create(0)
-	xs.push(Tk.create(1))
-	let e2 = En.b
-	for e in xs 'f1'
-		match e2 'x2'
-			a then break
-			b then xs = TkArray.create(0)
-		end 'x2'
-		e.n = 2
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3203: <fragment>:25:11: 'xs' roots what 'f1' lends or iterates and cannot be reassigned or passed by reference inside it
-```
-
 <!-- test: model-hand-an-m1-move-unique-loop -->
-<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-move-unique-loop` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m1-move-unique-loop` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7134,13 +6418,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:21:9: use of moved value 'u': it was moved in an earlier iteration of this loop
+```exitcode
+0
 ```
 
 <!-- test: model-hand-an-m1-nb-arm-wild-then-bind -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m1-nb-arm-wild-then-bind` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `m1-nb-arm-wild-then-bind` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7167,52 +6450,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-an-n2-nb-iso-root-to-isoparam -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n2-nb-iso-root-to-isoparam` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function eatUb(u Ub)
-	match u 'x1'
-		u0 then break
-		u1(b) then break
-	end 'x1'
-end 'eatUb'
-
-function takeUbI(consumes u Ub)
-	eatUb(u)
-end 'takeUbI'
-
-function main() returns ExitCode
-	let u = Ub.u1(Bx.create(1))
-	match u 'x1'
-		u0 then break
-		u1 then takeUbI(u)
-	end 'x1'
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3214: <fragment>:32:19: cannot hand 'u' to an `isolated` position: 'u' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
+error E2013: specs/model-unions/model-hand-an-m1-nb-arm-wild-then-bind.maxon:21:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-an-p1-call-plain-merge-keep -->
@@ -7362,159 +6601,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ao-n3-for-cond-elem-match-cond-binding-two -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `n3-for-cond-elem-match-cond-binding-two` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TkArray = Array with Tk
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Hb is noncopyable
-	var xs as TkArray
-	var u as UT
-
-	static function create(xs TkArray, u UT) returns Self
-		return Self{xs: xs, u: u}
-	end 'create'
-end 'Hb'
-
-function two(a Tk, b Tk)
-	a.n = 3
-	b.n = 4
-end 'two'
-
-function main() returns ExitCode
-	let h = Hb.create(TkArray.create(0), u: UT.have(Tk.create(5)))
-	let g = Hb.create(TkArray.create(0), u: UT.none)
-	h.xs.push(Tk.create(1))
-	for e in (h if 1 != 0 else g).xs 'f1'
-		match (h if 1 != 0 else g).u 'x2'
-			none then break
-			have(t) then two(e, b: t)
-		end 'x2'
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:39:24: 'two' needs a writable parameter 'b' at line 29; 't' is read-only while 'f1' is open
-```
-
-<!-- test: model-hand-ao-n4-match-cond-binding-plus-holder-call -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3102, E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n4-match-cond-binding-plus-holder-call` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Ht is noncopyable
-	var u as UT
-	var n as Num
-
-	static function create(u UT, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Ht'
-
-function two(a Tk, b Ht)
-	b.u = UT.none
-	a.n = 4
-end 'two'
-
-function main() returns ExitCode
-	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
-	let g = Ht.create(UT.none, n: 0)
-	match (h if 1 != 0 else g).u 'x1'
-		none then break
-		have(t) then two(t, b: h)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:36:16: cannot lend 'h' to parameter 'b' of 'two', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'h' in a statement that names no binding of the arm
-error E3207: <fragment>:36:23: 'two' needs a writable parameter 'b' at line 27; 'h' is read-only while 'x1' is open
-```
-
-<!-- test: model-hand-ao-n5-match-cond-binding-plus-cond-holder-call -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `n5-match-cond-binding-plus-cond-holder-call` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Ht is noncopyable
-	var u as UT
-	var n as Num
-
-	static function create(u UT, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Ht'
-
-function two(a Tk, b Ht)
-	b.u = UT.none
-	a.n = 4
-end 'two'
-
-function main() returns ExitCode
-	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
-	let g = Ht.create(UT.none, n: 0)
-	match (h if 1 != 0 else g).u 'x1'
-		none then break
-		have(t) then two(t, b: (h if 1 != 0 else g))
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:36:23: 'two' needs a writable parameter 'b' at line 27; '(h if 1 != 0 else g)' is read-only while 'x1' is open
-```
-
 <!-- test: model-hand-ao-p1-pin-match-cond-path-nb-plain-field-write -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p1-pin-match-cond-path-nb-plain-field-write` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `p1-pin-match-cond-path-nb-plain-field-write` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7552,7 +6640,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:31:13: cannot write 'n' through 'h', which is read-only while 'x1' lends a unique value out of it
+error E3900: specs/model-unions/model-hand-ao-p1-pin-match-cond-path-nb-plain-field-write.maxon:22:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-ao-p1-pin-match-cond-path-nb-plain-field-write.maxon:31:13: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-p1b-pin-match-path-nb-plain-field-write-control -->
@@ -7598,8 +6687,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-p1i-pin-match-cond-path-nb-plain-field-write-iso-union -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p1i-pin-match-cond-path-nb-plain-field-write-iso-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `p1i-pin-match-cond-path-nb-plain-field-write-iso-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7637,7 +6725,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:31:11: cannot write 'n' through 'h', which is read-only while 'x1' lends a unique value out of it
+error E3900: specs/model-unions/model-hand-ao-p1i-pin-match-cond-path-nb-plain-field-write-iso-union.maxon:22:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; use 'u.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: specs/model-unions/model-hand-ao-p1i-pin-match-cond-path-nb-plain-field-write-iso-union.maxon:31:11: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-p1ib-pin-match-path-nb-plain-field-write-iso-union-control -->
@@ -7683,8 +6772,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-p1p-pin-match-cond-path-nb-plain-field-write-plain-union -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1p-pin-match-cond-path-nb-plain-field-write-plain-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `p1p-pin-match-cond-path-nb-plain-field-write-plain-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7713,13 +6801,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ao-p1p-pin-match-cond-path-nb-plain-field-write-plain-union.maxon:14:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; use 'u.clone()' to give it its own copy
+error E3102: specs/model-unions/model-hand-ao-p1p-pin-match-cond-path-nb-plain-field-write-plain-union.maxon:23:13: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-p1pb-pin-match-cond-path-bind-plain-field-write-plain-union -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1pb-pin-match-cond-path-bind-plain-field-write-plain-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `p1pb-pin-match-cond-path-bind-plain-field-write-plain-union` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7748,39 +6836,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ao-p1pc-pin-match-bare-cond-plain-union-nb-write-outer -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1pc-pin-match-bare-cond-plain-union-nb-write-outer` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UP
-	none
-	have(n Num)
-end 'UP'
-
-function main() returns ExitCode
-	var a = UP.have(1)
-	let b = UP.none
-	match (a if 1 != 0 else b) 'x1'
-		none then break
-		have then a = UP.none
-	end 'x1'
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3203: <fragment>:14:13: 'a' roots what 'x1' lends or iterates and cannot be reassigned or passed by reference inside it
+error E3900: specs/model-unions/model-hand-ao-p1pb-pin-match-cond-path-bind-plain-field-write-plain-union.maxon:14:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; use 'u.clone()' to give it its own copy
+error E3102: specs/model-unions/model-hand-ao-p1pb-pin-match-cond-path-bind-plain-field-write-plain-union.maxon:23:16: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-p2-pin-nested-cond-deep-path-nb -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p2-pin-nested-cond-deep-path-nb` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `p2-pin-nested-cond-deep-path-nb` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7832,7 +6894,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:45:13: cannot write 'n' through 'k', which is read-only while 'x1' lends a unique value out of it
+error E3900: specs/model-unions/model-hand-ao-p2-pin-nested-cond-deep-path-nb.maxon:22:18: 'v' is borrowed, not owned, so it cannot be moved into field 'v'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-ao-p2-pin-nested-cond-deep-path-nb.maxon:31:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'Hr' cannot be copied ('Hr' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-ao-p2-pin-nested-cond-deep-path-nb.maxon:45:13: use of moved value 'k': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-p2c-pin-nested-cond-deep-path-nb-control -->
@@ -7886,8 +6950,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-q1-nb-cond-arm-read-field -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `q1-nb-cond-arm-read-field` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `q1-nb-cond-arm-read-field` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7925,8 +6988,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ao-q1-nb-cond-arm-read-field.maxon:22:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-ao-q1-nb-cond-arm-read-field.maxon:32:17: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-q1b-nb-bare-arm-read-field -->
@@ -7972,8 +7036,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-q2-nb-cond-arm-reader-call -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `q2-nb-cond-arm-reader-call` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `q2-nb-cond-arm-reader-call` of redteamAO/hand_ao5.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8015,8 +7078,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-ao-q2-nb-cond-arm-reader-call.maxon:22:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-ao-q2-nb-cond-arm-reader-call.maxon:36:20: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-q2b-nb-bare-arm-reader-call -->
@@ -8166,104 +7230,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ap-a1-param-idcall-iso -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3102, E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `a1-param-idcall-iso` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function peekUT(x UT) returns Num
-	match x 'x1'
-		none then return 0
-		have(t) then return t.n
-	end 'x1'
-end 'peekUT'
-
-function idUT(x UT) returns UT
-	return x
-end 'idUT'
-
-function isoUT(consumes x UT)
-end 'isoUT'
-
-function fwdIso(x UT)
-	let y = idUT(x)
-	isoUT(y)
-end 'fwdIso'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	fwdIso(u)
-	_ = peekUT(u)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:35:8: 'y' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; the call hands back read-only data, so pass a copy
-error E3102: <fragment>:41:17: use of moved value 'u': its ownership moved to the parameter 'x' of 'fwdIso', which keeps it
-```
-
-<!-- test: model-hand-ap-g1-recursive-plain-iso -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200, E4014. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `g1-recursive-plain-iso` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union NUB
-	nil
-	cons(c NdB)
-end 'NUB'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type NdB is noncopyable
-	var next as NUB
-	var b as Bx
-
-	static function create(next NUB, b Bx) returns Self
-		return Self{next: next, b: b}
-	end 'create'
-end 'NdB'
-
-function isoNdB(consumes x NdB)
-end 'isoNdB'
-
-function peekNdB(x NdB)
-end 'peekNdB'
-
-function main() returns ExitCode
-	let l = NdB.create(NUB.nil, b: Bx.create(1))
-	peekNdB(l)
-	isoNdB(l)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E4014: <fragment>:4:7: type 'NUB' contains a reference cycle (via NUB → cons.c: NdB → next: NUB); recursive type references are not allowed
-error E3200: <fragment>:39:9: 'l' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
 <!-- test: model-hand-ap-m1-cond-same-keep -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-same-keep` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
@@ -8373,48 +7339,6 @@ end 'main'
 error E3102: specs/model-unions/model-hand-ap-m1-cond-moves-both-keep.maxon:45:13: use of moved value 'v': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: model-hand-ap-m1-cond-lend-leaf-iso -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m1-cond-lend-leaf-iso` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function idUT(x UT) returns UT
-	return x
-end 'idUT'
-
-function isoUT(consumes x UT)
-end 'isoUT'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	let c = (idUT(u) if lg(0) != 0 else u)
-	isoUT(c)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:33:8: 'c' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
 <!-- test: model-hand-ap-m1-cond-lend-both-iso -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-cond-lend-both-iso` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
@@ -8465,8 +7389,7 @@ error E3102: specs/model-unions/model-hand-ap-m1-cond-lend-both-iso.maxon:39:13:
 ```
 
 <!-- test: model-hand-ap-k1-cond-arg-beside-var -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-arg-beside-var` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `k1-cond-arg-beside-var` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8516,12 +7439,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:44:40: 'uV' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-unions/model-hand-ap-k1-cond-arg-beside-var.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ap-k1-cond-arg-beside-var.maxon:37:2: 'h.u' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-unions/model-hand-ap-k1-cond-arg-beside-var.maxon:37:8: 'x' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3064: specs/model-unions/model-hand-ap-k1-cond-arg-beside-var.maxon:38:2: result of pure function 'peekUT' must be used
+error E3102: specs/model-unions/model-hand-ap-k1-cond-arg-beside-var.maxon:44:40: use of moved value 'uV': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ap-k1-plain-arg-beside-var -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-plain-arg-beside-var` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "No two names reach one place in a call". Model program `k1-plain-arg-beside-var` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8567,12 +7493,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:40:16: 'uV' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-unions/model-hand-ap-k1-plain-arg-beside-var.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ap-k1-plain-arg-beside-var.maxon:33:2: 'h.u' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-unions/model-hand-ap-k1-plain-arg-beside-var.maxon:33:8: 'x' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3064: specs/model-unions/model-hand-ap-k1-plain-arg-beside-var.maxon:34:2: result of pure function 'peekUT' must be used
 ```
 
 <!-- test: model-hand-ap-k1-cond-arg-keep-twice -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-arg-keep-twice` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `k1-cond-arg-keep-twice` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8616,12 +7544,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:38:39: 'uV' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-unions/model-hand-ap-k1-cond-arg-keep-twice.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ap-k1-cond-arg-keep-twice.maxon:30:2: 'h.u' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-unions/model-hand-ap-k1-cond-arg-keep-twice.maxon:30:8: 'x' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ap-k1-cond-arg-keep-twice.maxon:31:2: 'g.u' cannot be changed because 'g' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-unions/model-hand-ap-k1-cond-arg-keep-twice.maxon:31:8: 'y' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-ap-k1-cond-arg-keep-twice.maxon:38:39: use of moved value 'uV': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ap-k1-cond-two-args-same -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k1-cond-two-args-same` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `k1-cond-two-args-same` of redteamAP.hand_ap5, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8665,7 +7597,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:38:62: 'uV' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-unions/model-hand-ap-k1-cond-two-args-same.maxon:21:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ap-k1-cond-two-args-same.maxon:30:2: 'h.u' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-unions/model-hand-ap-k1-cond-two-args-same.maxon:30:8: 'x' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-ap-k1-cond-two-args-same.maxon:31:2: 'g.u' cannot be changed because 'g' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-unions/model-hand-ap-k1-cond-two-args-same.maxon:31:8: 'y' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-ap-k1-cond-two-args-same.maxon:38:40: use of moved value 'uV': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ap-k1-cond-then-var-keep -->
@@ -8716,45 +7653,6 @@ end 'main'
 error E3102: specs/model-unions/model-hand-ap-k1-cond-then-var-keep.maxon:38:8: use of moved value 'uV': its ownership moved to the result of a conditional or match
 ```
 
-<!-- test: model-hand-ar-z-implicit-store-main -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `z-implicit-store-main` of redteamAR.hand_ar0, in capmodel `reggio/REPORTRTAR.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Hd is noncopyable
-	var u as UT
-
-	static function create(u UT) returns Self
-		return Self{u: u}
-	end 'create'
-end 'Hd'
-
-function main() returns ExitCode
-	let g = Hd.create(UT.none) as Hd
-	let x = UT.have(Tk.create(1)) as UT
-	g.u = x
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:28:8: cannot store an isolated 'UT' into 'u', which holds a mutable 'UT'; `merge` it first
-```
-
 <!-- test: model-hand-ar-l7-cond-iso-merge -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `l7-cond-iso-merge` of redteamAR.hand_ar3, in capmodel `reggio/REPORTRTAR.txt`.
 
@@ -8792,8 +7690,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa14-l-two-args -->
-<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l-two-args` of redteamFA14.hand_fa14e, in capmodel `reggio/REPORTFA14.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l-two-args` of redteamFA14.hand_fa14e, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8823,8 +7720,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:27:25: 'u' is passed at two arguments of this call, and a unique value has one name; pass it once
+```exitcode
+0
 ```
 
 <!-- test: model-hand-fa14-m-return -->
@@ -9007,8 +7904,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-d3-pc-plain -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `d3-pc-plain` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `d3-pc-plain` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9035,13 +7931,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-fa15-d3-pc-plain.maxon:21:14: 'b' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = b.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa15-d4-unique -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `d4-unique` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `d4-unique` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9068,8 +7963,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-fa15-d4-unique.maxon:21:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa15-d5-iso-unique -->
@@ -9220,8 +8115,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-e1-match-twice -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e1-match-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `e1-match-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9256,12 +8150,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-fa15-e1-match-twice.maxon:24:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-fa15-e1-match-twice.maxon:28:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-e2-bind-after -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e2-bind-after` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `e2-bind-after` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9293,12 +8187,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:10: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-fa15-e2-bind-after.maxon:24:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-e3-call-after -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e3-call-after` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `e3-call-after` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9337,12 +8230,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-fa15-e3-call-after.maxon:31:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-e4-take-twice -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e4-take-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `e4-take-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9373,12 +8265,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:26:25: use of moved value 'o': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-fa15-e4-take-twice.maxon:24:22: 'o' is borrowed, not owned, so it cannot be moved into parameter 'a'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3186: specs/model-unions/model-hand-fa15-e4-take-twice.maxon:24:28: 'o' and 'o' overlap, and 'o' is passed consumes, so the callee would reach one place through two names; pass separate values
+error E3900: specs/model-unions/model-hand-fa15-e4-take-twice.maxon:24:28: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-e9-param-twice -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e9-param-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `e9-param-twice` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9416,12 +8309,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:26:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-fa15-e9-param-twice.maxon:23:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-fa15-e9-param-twice.maxon:27:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-e13-pc-later -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `e13-pc-later` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `e13-pc-later` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9457,128 +8350,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: model-hand-fa15-l2-slot -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `l2-slot` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wm
-	var keep as Bx
-	var item as Bx
-	var u as Ub
-
-	static function create(keep Bx, consumes item Bx, u Ub) returns Self
-		return Self{keep: keep, item: item, u: u}
-	end 'create'
-end 'Wm'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function main() returns ExitCode
-	let h = Wm.create(Bx.create(0), item: Bx.create(1), u: Ub.u0) as Wm
-	match h.u 'x1'
-		u0 then break
-		u1(o) then takeB(o)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:35:20: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: model-hand-fa15-l3-plain-var -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `l3-plain-var` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function main() returns ExitCode
-	let u = Ub.u1(Bx.create(1))
-	match u 'x1'
-		u0 then break
-		u1(o) then takeB(o)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:25:20: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: model-hand-fa15-l4-plain-param -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `l4-plain-param` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function f(u Ub)
-	match u 'x1'
-		u0 then break
-		u1(o) then takeB(o)
-	end 'x1'
-end 'f'
-
-function main() returns ExitCode
-	f(Ub.u1(Bx.create(5)))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:24:20: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E2013: specs/model-unions/model-hand-fa15-e13-pc-later.maxon:20:14: 'b' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = b.clone()', or change the subject itself instead of a binding of it
+error E2013: specs/model-unions/model-hand-fa15-e13-pc-later.maxon:28:14: 'b' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = b.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa15-l5-plain-var-reads -->
@@ -9618,8 +8391,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-l6-lend-ok -->
-<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l6-lend-ok` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l6-lend-ok` of redteamFA15.hand_fa15a, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9654,8 +8426,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:30:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+```exitcode
+0
 ```
 
 <!-- test: model-hand-fa15-l7-cond-subject -->
@@ -9699,8 +8471,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-r38-lend-isolated -->
-<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r38-lend-isolated` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `r38-lend-isolated` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9734,13 +8505,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:28:17: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+```exitcode
+0
 ```
 
 <!-- test: model-hand-fa15-r38-lend-method -->
-<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r38-lend-method` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3064, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `r38-lend-method` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9772,12 +8542,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:24:21: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3064: specs/model-unions/model-hand-fa15-r38-lend-method.maxon:25:13: result of pure function 'UM.has' must be used
 ```
 
 <!-- test: model-hand-fa15-n-loop-outer-no-refill -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-loop-outer-no-refill` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `n-loop-outer-no-refill` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9816,12 +8585,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:9: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E3900: specs/model-unions/model-hand-fa15-n-loop-outer-no-refill.maxon:30:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-n-cond-subject -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-cond-subject` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `n-cond-subject` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9861,12 +8629,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-unions/model-hand-fa15-n-cond-subject.maxon:31:8: use of moved value 'u': its ownership moved to the result of a conditional or match
+error E3900: specs/model-unions/model-hand-fa15-n-cond-subject.maxon:33:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-n-if-then-read -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-if-then-read` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `n-if-then-read` of redteamFA15.hand_fa15b, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9911,7 +8679,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:40:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-fa15-n-if-then-read.maxon:36:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-n-if-both-refill -->
@@ -9963,8 +8731,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-c1-refill-with-payload -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `c1-refill-with-payload` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3186, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "No two names reach one place in a call". Model program `c1-refill-with-payload` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9998,8 +8765,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3186: specs/model-unions/model-hand-fa15-c1-refill-with-payload.maxon:24:14: 'u' is borrowed by a binding of an enclosing match on 'u'; copy the payload out with '.clone()' before changing it, or change it after the match
+error E3900: specs/model-unions/model-hand-fa15-c1-refill-with-payload.maxon:24:24: 'o' is borrowed, not owned, so it cannot be moved into field 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-fa15-c1-refill-with-payload.maxon:28:20: 'p' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-c5-method-param -->
@@ -10056,93 +8825,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-fa15-c13-slot-union-lent -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `c13-slot-union-lent` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wm
-	var keep as Bx
-	var item as Bx
-	var u as Ub
-
-	static function create(keep Bx, consumes item Bx, u Ub) returns Self
-		return Self{keep: keep, item: item, u: u}
-	end 'create'
-end 'Wm'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function main() returns ExitCode
-	let h = Wm.create(Bx.create(0), item: Bx.create(1), u: Ub.u1(Bx.create(2))) as Wm
-	match h.u 'x1'
-		u0 then break
-		u1(o) then takeB(o)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:35:20: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
-<!-- test: model-hand-fa15-c15-for-element -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `c15-for-element` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias UbArray = Array with Ub
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function main() returns ExitCode
-	let us = UbArray.create(0)
-	us.push(Ub.u1(Bx.create(1)))
-	for u in us 'f1'
-		match u 'x2'
-			u0 then break
-			u1(o) then takeB(o)
-		end 'x2'
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:28:21: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
 <!-- test: model-hand-fa15-c25-ret-payload -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `c25-ret-payload` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
@@ -10184,8 +8866,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa15-c26-ret-var -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c26-ret-var` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c26-ret-var` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10220,7 +8901,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:26:9: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-fa15-c26-ret-var.maxon:23:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa15-c27-param-then-caller-read -->
@@ -10264,8 +8945,7 @@ error E3102: specs/model-unions/model-hand-fa15-c27-param-then-caller-read.maxon
 ```
 
 <!-- test: model-hand-fa15-c31-isolated-from-plain-union -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `c31-isolated-from-plain-union` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `c31-isolated-from-plain-union` of redteamFA15.hand_fa15c, in capmodel `reggio/REPORTFA15.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10293,8 +8973,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-fa15-c31-isolated-from-plain-union.maxon:22:14: 'o' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = o.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa17-r-literal -->
@@ -10346,8 +9026,7 @@ error E3102: specs/model-unions/model-hand-fa17-r-literal.maxon:38:17: use of mo
 ```
 
 <!-- test: model-hand-fa17-w-beside-binding -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-beside-binding` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `w-beside-binding` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10382,12 +9061,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:16: cannot lend 'u' to parameter 'x' of 'wrUT2', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'u' in a statement that names no binding of the arm
+error E2013: specs/model-unions/model-hand-fa17-w-beside-binding.maxon:20:16: 'z' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa17-w-beside-binding-lent -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-beside-binding-lent` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `w-beside-binding-lent` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10423,12 +9101,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:16: cannot lend 'u' to parameter 'x' of 'wrUTt', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'u' in a statement that names no binding of the arm
+error E2013: specs/model-unions/model-hand-fa17-w-beside-binding-lent.maxon:20:16: 'z' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa17-w-slot-then-clear -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-slot-then-clear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `w-slot-then-clear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10485,12 +9162,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:51:32: cannot lend 'u' to parameter 'x' of 'clrW', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'u' in a statement that names no binding of the arm
+error E3900: specs/model-unions/model-hand-fa17-w-slot-then-clear.maxon:27:28: 'inner' is borrowed, not owned, so it cannot be moved into field 'inner'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-fa17-w-slot-then-clear.maxon:34:16: 't' borrows part of the match subject and cannot be changed; 'Tw' cannot be copied ('Tw' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa17-w-clear-then-slot -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-clear-then-slot` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `w-clear-then-slot` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10547,12 +9224,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:51:20: cannot lend 'u' to parameter 'x' of 'clrW', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'u' in a statement that names no binding of the arm
+error E3900: specs/model-unions/model-hand-fa17-w-clear-then-slot.maxon:27:28: 'inner' is borrowed, not owned, so it cannot be moved into field 'inner'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-fa17-w-clear-then-slot.maxon:34:16: 't' borrows part of the match subject and cannot be changed; 'Tw' cannot be copied ('Tw' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa17-w-bind-then-clear -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w-bind-then-clear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `w-bind-then-clear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10609,7 +9286,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:51:27: cannot lend 'u' to parameter 'x' of 'clrW', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'u' in a statement that names no binding of the arm
+error E3900: specs/model-unions/model-hand-fa17-w-bind-then-clear.maxon:27:28: 'inner' is borrowed, not owned, so it cannot be moved into field 'inner'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-fa17-w-bind-then-clear.maxon:34:16: 't' borrows part of the match subject and cannot be changed; 'Tw' cannot be copied ('Tw' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa17-w-result-alias -->
@@ -10734,8 +9412,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa18-m8-root-writer-replaces-nested-under-binding-view -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m8-root-writer-replaces-nested-under-binding-view` of redteamFA18.hand_fa18, in capmodel `reggio/REPORTFA18.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m8-root-writer-replaces-nested-under-binding-view` of redteamFA18.hand_fa18, in capmodel `reggio/REPORTFA18.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10788,133 +9465,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:47:16: cannot lend 'u' to parameter 'u' of 'both', which writes through it, in a call that also names a binding of the arm: the binding views the matched value, and a unique value has one name; write through 'u' in a statement that names no binding of the arm
-```
-
-<!-- test: model-hand-fa19-x-arm-stored-then-holder-isolated -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-stored-then-holder-isolated` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UQ
-	none
-	have(t Tq)
-end 'UQ'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tq is noncopyable
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
-	end 'create'
-end 'Tq'
-
-type Ko
-	var keep as Bx
-	var n as Num
-
-	static function create(keep Bx, n Num) returns Self
-		return Self{keep: keep, n: n}
-	end 'create'
-end 'Ko'
-
-function takeIsoU(consumes x UQ)
-	match x 'x1'
-		none then break
-		have(t) then t.b.n = 9
-	end 'x1'
-end 'takeIsoU'
-
-function main() returns ExitCode
-	let o = Ko.create(Bx.create(0), n: 0)
-	let u = UQ.have(Tq.create(1, b: Bx.create(2)))
-	match u 'x1'
-		none then break
-		have(t) then o.keep = t.b
-	end 'x1'
-	takeIsoU(u)
-	o.keep.n = 7
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:49:11: 'u' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa19-x-arm-callee-local-holder-isolated -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `x-arm-callee-local-holder-isolated` of redteamFA19.hand_fa19, in capmodel `reggio/REPORTFA19.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UQ
-	none
-	have(t Tq)
-end 'UQ'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tq is noncopyable
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
-	end 'create'
-end 'Tq'
-
-type Ko
-	var keep as Bx
-	var n as Num
-
-	static function create(keep Bx, n Num) returns Self
-		return Self{keep: keep, n: n}
-	end 'create'
-end 'Ko'
-
-function takeIsoU(consumes x UQ)
-	match x 'x1'
-		none then break
-		have(t) then t.b.n = 9
-	end 'x1'
-end 'takeIsoU'
-
-function stash(o Ko) returns UQ
-	let u = UQ.have(Tq.create(1, b: Bx.create(2)))
-	match u 'x1'
-		none then break
-		have(t) then o.keep = t.b
-	end 'x1'
-	return u
-end 'stash'
-
-function main() returns ExitCode
-	let o = Ko.create(Bx.create(0), n: 0)
-	takeIsoU(stash(o))
-	o.keep.n = 7
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:53:11: 'stash(o)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E3900: specs/model-unions/model-hand-fa18-m8-root-writer-replaces-nested-under-binding-view.maxon:22:24: 't' is borrowed, not owned, so it cannot be moved into field 't'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-fa18-m8-root-writer-replaces-nested-under-binding-view.maxon:33:16: 'j' borrows part of the match subject and cannot be changed; 'Tj' cannot be copied ('Tj' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
+error E3064: specs/model-unions/model-hand-fa18-m8-root-writer-replaces-nested-under-binding-view.maxon:39:2: result of pure function 'rd' must be used
 ```
 
 <!-- test: model-hand-fa19-k-isoarm-outer-write -->
@@ -10990,94 +9543,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-fa20-p5-for-root-writer -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `p5-for-root-writer` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TqArray = Array with Tq
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tq is noncopyable
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
-	end 'create'
-
-	function mkK() returns Ko
-		return Ko.create(self.b, n: 1)
-	end 'mkK'
-
-	function part() returns Bx
-		return self.b
-	end 'part'
-end 'Tq'
-
-type Ko
-	var keep as Bx
-	var n as Num
-
-	static function create(keep Bx, n Num) returns Self
-		return Self{keep: keep, n: n}
-	end 'create'
-end 'Ko'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Hq is noncopyable
-	var u as UT
-	var xs as TqArray
-	var n as Num
-
-	static function create(u UT, xs TqArray, n Num) returns Self
-		return Self{u: u, xs: xs, n: n}
-	end 'create'
-
-	function clr()
-		self.u = UT.none
-	end 'clr'
-end 'Hq'
-
-function wrH(h Hq)
-	h.n = 5
-end 'wrH'
-
-function main() returns ExitCode
-	let h = Hq.create(UT.none, xs: TqArray.create(0), n: 0)
-	h.xs.push(Tq.create(1, b: Bx.create(2)))
-	for t in h.xs 'f1'
-		wrH(h)
-		t.n = 3
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:74:7: 'wrH' needs a writable parameter 'h' at line 67; 'h' is read-only while 'f1' is open
 ```
 
 <!-- test: model-hand-fa22-nb-none-local-direct -->
@@ -11204,8 +9669,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-none-local-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-none-local-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `nb-none-local-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11248,13 +9712,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-nb-none-local-callee.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-unions/model-hand-fa22-nb-none-local-callee.maxon:29:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-nb-have-local-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-have-local-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `nb-have-local-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11297,13 +9761,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-nb-have-local-callee.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-unions/model-hand-fa22-nb-have-local-callee.maxon:29:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-nb-both-local-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-both-local-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `nb-both-local-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11346,13 +9810,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-nb-both-local-callee.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-unions/model-hand-fa22-nb-both-local-callee.maxon:29:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-nb-none-param-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-none-param-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `nb-none-param-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11399,13 +9863,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-nb-none-param-callee.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-unions/model-hand-fa22-nb-none-param-callee.maxon:29:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-nb-have-param-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-have-param-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `nb-have-param-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11452,13 +9916,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-nb-have-param-callee.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-unions/model-hand-fa22-nb-have-param-callee.maxon:29:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-nb-both-param-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-both-param-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `nb-both-param-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11505,8 +9969,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-nb-both-param-callee.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-unions/model-hand-fa22-nb-both-param-callee.maxon:29:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-nb-none-field-direct -->
@@ -11972,8 +10437,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-nb-none-field-reader-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-none-field-reader-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `nb-none-field-reader-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12025,13 +10489,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-nb-none-field-reader-callee.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-fa22-nb-none-field-reader-callee.maxon:31:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UQ' cannot be copied ('UQ' holds 'Tq' in the payload 't' of its case 'have'; 'Tq' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-fa22-nb-none-field-reader-callee.maxon:38:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-nb-have-field-reader-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-have-field-reader-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `nb-have-field-reader-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12083,13 +10548,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-nb-have-field-reader-callee.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-fa22-nb-have-field-reader-callee.maxon:31:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UQ' cannot be copied ('UQ' holds 'Tq' in the payload 't' of its case 'have'; 'Tq' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-fa22-nb-have-field-reader-callee.maxon:38:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-nb-both-field-reader-callee -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nb-both-field-reader-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `nb-both-field-reader-callee` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12141,8 +10607,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-nb-both-field-reader-callee.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-fa22-nb-both-field-reader-callee.maxon:31:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UQ' cannot be copied ('UQ' holds 'Tq' in the payload 't' of its case 'have'; 'Tq' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-fa22-nb-both-field-reader-callee.maxon:38:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-nb-none-param-field-direct -->
@@ -12847,8 +11315,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-n-after-arm -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `n-after-arm` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `n-after-arm` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12885,13 +11352,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-n-after-arm.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-unions/model-hand-fa22-n-after-arm.maxon:30:16: 't' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-n-nonbinding-then-binding-sibling -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `n-nonbinding-then-binding-sibling` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `n-nonbinding-then-binding-sibling` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12927,13 +11394,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-n-nonbinding-then-binding-sibling.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-unions/model-hand-fa22-n-nonbinding-then-binding-sibling.maxon:30:16: 't' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-n-nonbinding-moves-root -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `n-nonbinding-moves-root` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `n-nonbinding-moves-root` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12976,8 +11443,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa22-n-nonbinding-moves-root.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-unions/model-hand-fa22-n-nonbinding-moves-root.maxon:29:16: 'z' borrows part of the match subject and cannot be changed; 'Tq' cannot be copied ('Tq' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa22-n-nonbinding-copies-root -->
@@ -13022,8 +11490,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-n-nonbinding-copies-root-then-reads -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `n-nonbinding-copies-root-then-reads` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `n-nonbinding-copies-root-then-reads` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13061,7 +11528,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:10: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-unions/model-hand-fa22-n-nonbinding-copies-root-then-reads.maxon:22:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa23-p1-plain-local-reassign-nb -->
@@ -13129,8 +11596,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-plain-local-reassign-sibling -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-plain-local-reassign-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p1-plain-local-reassign-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13157,42 +11623,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa23-p1-plain-cond-reassign-nb -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-plain-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UP
-	none
-	have(t Pb)
-end 'UP'
-
-type Pb
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Pb'
-
-function main() returns ExitCode
-	var u = UP.have(Pb.create(1))
-	let v = UP.none
-	match (u if 1 != 0 else v) 'x1'
-		none then break
-		have then u = UP.none
-	end 'x1'
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3203: <fragment>:22:13: 'u' roots what 'x1' lends or iterates and cannot be reassigned or passed by reference inside it
+error E2013: specs/model-unions/model-hand-fa23-p1-plain-local-reassign-sibling.maxon:21:16: 't' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = t.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa23-p1-plain-field-reassign-nb -->
@@ -13301,8 +11733,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-plain-local-move-sibling -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-plain-local-move-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p1-plain-local-move-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13329,8 +11760,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-fa23-p1-plain-local-move-sibling.maxon:21:16: 't' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = t.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa23-p1-plain-cond-move-nb -->
@@ -13501,40 +11932,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-fa23-p1-iso-cond-reassign-nb -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-iso-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function main() returns ExitCode
-	var u = Ub.u1(Bx.create(1))
-	let v = Ub.u0
-	match (u if 1 != 0 else v) 'x1'
-		u0 then break
-		u1 then u = Ub.u0
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3203: <fragment>:22:11: 'u' roots what 'x1' lends or iterates and cannot be reassigned or passed by reference inside it
 ```
 
 <!-- test: model-hand-fa23-p1-iso-field-reassign-nb -->
@@ -13781,8 +12178,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-unique-local-reassign-sibling -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-unique-local-reassign-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p1-unique-local-reassign-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13809,42 +12205,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa23-p1-unique-cond-reassign-nb -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-unique-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	var u = UT.have(Tk.create(1))
-	let v = UT.none
-	match (u if 1 != 0 else v) 'x1'
-		none then break
-		have then u = UT.none
-	end 'x1'
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3203: <fragment>:22:13: 'u' roots what 'x1' lends or iterates and cannot be reassigned or passed by reference inside it
+error E2013: specs/model-unions/model-hand-fa23-p1-unique-local-reassign-sibling.maxon:21:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa23-p1-unique-field-reassign-nb -->
@@ -13921,8 +12283,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-unique-local-move-sibling -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-unique-local-move-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p1-unique-local-move-sibling` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13949,42 +12310,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa23-p1-unique-cond-move-nb -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `p1-unique-cond-move-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	let v = UT.none
-	match (u if 1 != 0 else v) 'x1'
-		none then break
-		have then let ignored1 = u
-	end 'x1'
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3214: <fragment>:22:21: cannot move or copy the unique value matched by '(u if 1 != 0 else v)' inside the arm that lends it: the arm's bindings view it, and a unique value has one name; move or copy it before or after the `match`
+error E2013: specs/model-unions/model-hand-fa23-p1-unique-local-move-sibling.maxon:21:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa23-p1-unique-field-move-nb -->
@@ -14070,30 +12397,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-fa23-p1-none-cond-reassign-nb -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `p1-none-cond-reassign-nb` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-union En
-	a
-	b
-end 'En'
-
-function main() returns ExitCode
-	var u = En.b
-	let v = En.a
-	match (u if 1 != 0 else v) 'x1'
-		a then break
-		b then u = En.a
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3203: <fragment>:12:10: 'u' roots what 'x1' lends or iterates and cannot be reassigned or passed by reference inside it
 ```
 
 <!-- test: model-hand-fa23-p1-none-field-reassign-nb -->
@@ -14230,8 +12533,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p1-move-then-read -->
-<!-- skip: language difference: a bare match and a let parameter lend a value, so it is still there after them, where maxon moves a noncopyable value at a bare match and at each argument (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p1-move-then-read` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E3219, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `p1-move-then-read` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14260,12 +12562,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:23:10: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E3219: specs/model-unions/model-hand-fa23-p1-move-then-read.maxon:23:6: unused local: 'ignored1' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 <!-- test: model-hand-fa23-p1-in-for -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `p1-in-for` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "`for` loops". Model program `p1-in-for` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14316,7 +12617,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:40:14: cannot write 'xs' through 'h', which is read-only while 'f1' drains it
+error E3900: specs/model-unions/model-hand-fa23-p1-in-for.maxon:32:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; use 'u.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-unions/model-hand-fa23-p1-in-for.maxon:32:25: 'xs' is borrowed, not owned, so it cannot be moved into field 'xs'; 'Array with Tk' cannot be copied ('Array with Tk' holds 'Tk' as its elements; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-fa23-p1-in-for.maxon:38:4: 'h.xs' cannot be changed because 'h' is a let; declare it with 'var'
+error E2013: specs/model-unions/model-hand-fa23-p1-in-for.maxon:41:14: 'h.xs' cannot be changed because 'h' is a let; declare it with 'var'
+error E2013: specs/model-unions/model-hand-fa23-p1-in-for.maxon:42:14: 'h.xs' cannot be changed because 'h' is a let; declare it with 'var'
+error E2013: specs/model-unions/model-hand-fa23-p1-in-for.maxon:44:3: 'h.xs.get(..).n' cannot be changed because 'h' is a let; declare it with 'var'
 ```
 
 <!-- test: model-hand-fa23-p2-call -->
@@ -14434,8 +12740,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p2-swap-field -->
-<!-- skip: language difference: minimaxon does not yet read a swap as a match's subject, until after the cutover (docs/DIFFERENCES.md: After the cutover: a swap as a match's subject) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p2-swap-field` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E2010, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "After the cutover: a swap as a match's subject". Model program `p2-swap-field` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14479,8 +12784,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2010: specs/model-unions/model-hand-fa23-p2-swap-field.maxon:35:36: Expected ')' but got 'x1'
 ```
 
 <!-- test: model-hand-fa23-p2-cond-vars -->
@@ -14619,8 +12924,7 @@ error E3102: specs/model-unions/model-hand-fa23-p2-cond-moves-then.maxon:42:10: 
 ```
 
 <!-- test: model-hand-fa23-p2-cond-moves-in-arm -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `p2-cond-moves-in-arm` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `p2-cond-moves-in-arm` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14667,57 +12971,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:40:19: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: model-hand-fa23-p2-cond-slot-arm -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3198. Model program `p2-cond-slot-arm` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wu
-	var u as Ub
-	var n as Num
-
-	static function create(consumes u Ub, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Wu'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function mkUb() returns Ub
-	return Ub.u1(Bx.create(1))
-end 'mkUb'
-
-function main() returns ExitCode
-	let w = Wu.create(mkUb(), n: 0)
-	let p = mkUb() as Ub
-	match (p if 1 != 0 else w.u) 'x1'
-		u0 then break
-		u1(o) then takeB(o)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:39:20: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
+error E3102: specs/model-unions/model-hand-fa23-p2-cond-moves-in-arm.maxon:39:19: use of moved value 'p': its ownership moved to the result of a conditional or match
+error E3900: specs/model-unions/model-hand-fa23-p2-cond-moves-in-arm.maxon:40:20: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa23-p2-call-read-subject-again -->
@@ -14760,55 +13015,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-fa23-p2-slot-lends -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3198. Model program `p2-slot-lends` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Ub
-	u0
-	u1(b Bx)
-end 'Ub'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wu
-	var u as Ub
-	var n as Num
-
-	static function create(consumes u Ub, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Wu'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function mkUb() returns Ub
-	return Ub.u1(Bx.create(1))
-end 'mkUb'
-
-function main() returns ExitCode
-	let w = Wu.create(mkUb(), n: 0)
-	match w.u 'x1'
-		u0 then break
-		u1(o) then takeB(o)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:38:20: 'o' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
 ```
 
 <!-- test: model-hand-fa23-p2-slot-lends-read -->
@@ -14857,44 +13063,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-fa23-p2-fresh-plain-lends -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p2-fresh-plain-lends` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UP
-	none
-	have(t Pb)
-end 'UP'
-
-type Pb
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Pb'
-
-function takePI(consumes p Pb)
-end 'takePI'
-
-function main() returns ExitCode
-	match UP.have(Pb.create(1)) 'x1'
-		none then break
-		have(t) then takePI(t)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:24:23: 't' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
 <!-- test: model-hand-fa23-p2-fresh-plain-read -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p2-fresh-plain-read` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p2-fresh-plain-read` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14920,8 +13090,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-unions/model-hand-fa23-p2-fresh-plain-read.maxon:20:16: 't' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = t.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa23-p2-call-in-modify-of-arg -->
@@ -14964,8 +13134,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa24-a5-match-cond-path-plain-nb-write -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a5-match-cond-path-plain-nb-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a5-match-cond-path-plain-nb-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14994,13 +13163,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa24-a5-match-cond-path-plain-nb-write.maxon:14:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; use 'u.clone()' to give it its own copy
+error E3102: specs/model-unions/model-hand-fa24-a5-match-cond-path-plain-nb-write.maxon:23:13: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa24-a6-match-cond-path-binding-read -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a6-match-cond-path-binding-read` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `a6-match-cond-path-binding-read` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15037,13 +13206,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-unions/model-hand-fa24-a6-match-cond-path-binding-read.maxon:22:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-unions/model-hand-fa24-a6-match-cond-path-binding-read.maxon:31:16: 't' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa24-c2-match-cond-path-nb-else-arm-local -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c2-match-cond-path-nb-else-arm-local` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c2-match-cond-path-nb-else-arm-local` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15085,12 +13254,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:34:13: cannot write 'u' through 'g', which is read-only while 'x1' lends a unique value out of it
+error E3900: specs/model-unions/model-hand-fa24-c2-match-cond-path-nb-else-arm-local.maxon:22:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-fa24-c2-match-cond-path-nb-else-arm-local.maxon:34:13: use of moved value 'g': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa24-c3-match-cond-path-nb-nested-cond -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c3-match-cond-path-nb-nested-cond` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c3-match-cond-path-nb-nested-cond` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15129,12 +13298,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:32:13: cannot write 'u' through 'k', which is read-only while 'x1' lends a unique value out of it
+error E3900: specs/model-unions/model-hand-fa24-c3-match-cond-path-nb-nested-cond.maxon:22:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-fa24-c3-match-cond-path-nb-nested-cond.maxon:32:13: use of moved value 'k': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa24-c4-match-cond-path-nb-deep -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `c4-match-cond-path-nb-deep` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c4-match-cond-path-nb-deep` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15180,172 +13349,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:39:13: cannot write 'u' through 'hV.h', which is read-only while 'x1' lends a unique value out of it
-```
-
-<!-- test: model-hand-fa24-c5-match-cond-path-nb-byref -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `c5-match-cond-path-nb-byref` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Ht is noncopyable
-	var u as UT
-	var n as Num
-
-	static function create(u UT, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Ht'
-
-function clr(x Ht)
-	x.u = UT.none
-end 'clr'
-
-function main() returns ExitCode
-	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
-	let g = Ht.create(UT.none, n: 0)
-	match (h if 1 != 0 else g).u 'x1'
-		none then break
-		have then clr(g)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:35:17: 'clr' needs a writable parameter 'x' at line 27; 'g' is read-only while 'x1' is open
-```
-
-<!-- test: model-hand-fa24-c6-match-cond-path-nb-move -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c6-match-cond-path-nb-move` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Ht is noncopyable
-	var u as UT
-	var n as Num
-
-	static function create(u UT, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Ht'
-
-function main() returns ExitCode
-	let h = Ht.create(UT.have(Tk.create(1)), n: 0)
-	let g = Ht.create(UT.none, n: 0)
-	match (h if 1 != 0 else g).u 'x1'
-		none then break
-		have then let ignored1 = g
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:31:21: cannot move or copy the unique value matched by '(h if 1 != 0 else g).u' inside the arm that lends it: the arm's bindings view it, and a unique value has one name; move or copy it before or after the `match`
-```
-
-<!-- test: model-hand-fa24-d1-match-cond-path-plain-union-nb-reassign-root -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3203. Model program `d1-match-cond-path-plain-union-nb-reassign-root` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UP
-	none
-	have(n Num)
-end 'UP'
-
-type Hp is noncopyable
-	var u as UP
-	var n as Num
-
-	static function create(u UP, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Hp'
-
-function main() returns ExitCode
-	var h = Hp.create(UP.have(1), n: 0)
-	let g = Hp.create(UP.none, n: 0)
-	match (h if 1 != 0 else g).u 'x1'
-		none then break
-		have then h = Hp.create(UP.none, n: 0)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3203: <fragment>:23:13: 'h' roots what 'x1' lends or iterates and cannot be reassigned or passed by reference inside it
-```
-
-<!-- test: model-hand-fa24-d2-match-cond-path-plain-union-nb-move-root -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-SLOT`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `d2-match-cond-path-plain-union-nb-move-root` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UP
-	none
-	have(n Num)
-end 'UP'
-
-type Hp is noncopyable
-	var u as UP
-	var n as Num
-
-	static function create(u UP, n Num) returns Self
-		return Self{u: u, n: n}
-	end 'create'
-end 'Hp'
-
-function main() returns ExitCode
-	let h = Hp.create(UP.have(1), n: 0)
-	let g = Hp.create(UP.none, n: 0)
-	match (h if 1 != 0 else g).u 'x1'
-		none then break
-		have then let ignored1 = h
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:23:21: cannot move or copy the unique value matched by '(h if 1 != 0 else g).u' inside the arm that lends it: the arm's bindings view it, and a unique value has one name; move or copy it before or after the `match`
+error E3900: specs/model-unions/model-hand-fa24-c4-match-cond-path-nb-deep.maxon:22:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-unions/model-hand-fa24-c4-match-cond-path-nb-deep.maxon:30:18: 'h' is borrowed, not owned, so it cannot be moved into field 'h'; 'Ht' cannot be copied ('Ht' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-fa24-c4-match-cond-path-nb-deep.maxon:39:13: use of moved value 'hV': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa24-d3-match-cond-path-mixed-union-plain-arm-field-write -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `d3-match-cond-path-mixed-union-plain-arm-field-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `d3-match-cond-path-mixed-union-plain-arm-field-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15385,7 +13395,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:32:11: cannot write 'n' through 'h', which is read-only while 'x1' lends a unique value out of it
+error E3900: specs/model-unions/model-hand-fa24-d3-match-cond-path-mixed-union-plain-arm-field-write.maxon:23:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'UM' cannot be copied ('UM' holds 'Tk' in the payload 't' of its case 'uq'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-unions/model-hand-fa24-d3-match-cond-path-mixed-union-plain-arm-field-write.maxon:32:11: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa24-d3b-match-path-mixed-union-bare-unique-binding-arm-field-write -->
@@ -15661,272 +13672,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-fa25-o-uq-r0-merge -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `o-uq-r0-merge` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	_ = merge u
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa25-c-plain-part-isoparam -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-isoparam` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UQ
-	none
-	have(t Tp)
-end 'UQ'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tp is noncopyable
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
-	end 'create'
-end 'Tp'
-
-function isoUQ(consumes x UQ)
-end 'isoUQ'
-
-function peekUQ(x UQ)
-end 'peekUQ'
-
-function main() returns ExitCode
-	let u = UQ.have(Tp.create(1, b: Bx.create(2)))
-	peekUQ(u)
-	peekUQ(u)
-	isoUQ(u)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:40:8: 'u' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa25-c-plain-part-isodecl -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-isodecl` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UQ
-	none
-	have(t Tp)
-end 'UQ'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tp is noncopyable
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
-	end 'create'
-end 'Tp'
-
-function peekUQ(x UQ)
-end 'peekUQ'
-
-function main() returns ExitCode
-	let u = UQ.have(Tp.create(1, b: Bx.create(2)))
-	peekUQ(u)
-	peekUQ(u)
-	let ignored1 = u as UQ
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:35:10: 'u as isolated UQ' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-fa25-c-arm-binding-isoparam -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-binding-isoparam` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function isoUT(consumes x UT)
-end 'isoUT'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	match u 'x1'
-		none then break
-		have then isoUT(u)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:26:19: cannot hand 'u' to an `isolated` position: 'u' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
-```
-
-<!-- test: model-hand-fa25-c-arm-nobind-isodecl -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-nobind-isodecl` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	match u 'x1'
-		none then break
-		have then let ignored1 = u as UT
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:21:21: cannot hand 'u as isolated UT' to an `isolated` position: 'u as isolated UT' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
-```
-
-<!-- test: model-hand-fa25-c-arm-nobind-merge -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-arm-nobind-merge` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	let u = UT.have(Tk.create(1))
-	match u 'x1'
-		none then break
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		have then _ = merge u
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:21:21: 'u' is not an isolated value; `merge` moves an isolated region into the current one
-```
-
-<!-- test: model-hand-fa25-c-arm-nobind-slot -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `c-arm-nobind-slot` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union UT
-	none
-	have(t Tk)
-end 'UT'
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Wi
-	var u as UT
-
-	static function create(consumes u UT) returns Self
-		return Self{u: u}
-	end 'create'
-end 'Wi'
-
-function main() returns ExitCode
-	let uV = UT.have(Tk.create(1))
-	match uV 'x1'
-		none then break
-		have then _ = Wi.create(uV)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:29:31: cannot hand 'uV' to an `isolated` position: 'uV' is matched by the arm this call is in, which lends it to its bindings; move it before or after the `match`
 ```
 
 <!-- test: model-hand-fa25-a-cond-same-bound -->
@@ -16394,8 +14139,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-in-loop-no-refill -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-cond-in-loop-no-refill` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-cond-in-loop-no-refill` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -16436,7 +14180,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:12: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E3102: specs/model-unions/model-hand-fa25-a-cond-in-loop-no-refill.maxon:32:12: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E3064: specs/model-unions/model-hand-fa25-a-cond-in-loop-no-refill.maxon:33:3: result of pure function 'peekUT' must be used
 ```
 
 <!-- test: model-hand-fa25-a-cond-two-vars-picks-second -->

@@ -1,19 +1,17 @@
 ---
 feature: model-regions
 status: experimental
-keywords: [model, capmodel, region, capability]
+keywords: [ownership, frozen, record]
 category: semantics
 ---
 
-# Regions and capabilities
+# Records and frozen data
 
 ## Documentation
 
-These cases are programs of the capmodel executable model, translated to Maxon by
-`tools/scripts/model-specs/generate.py` (`docs/SPECS.md`, "Model-derived specs") and pinned to the model's verdict on
-records, frozen data and capability inference. A program the model accepts runs and exits 0; one it refuses fails to compile, with the diagnostic
-the compiler gives. A case is written only where the compiler and the model agree, so the suite fails
-the day the compiler stops agreeing with a verdict the model pinned. The rule set is `core-m3w-fa25`.
+These cases pin what the compiler does with programs about records, frozen data and the ownership of their fields: a program it accepts runs and exits 0, and one it
+refuses fails to compile with the diagnostics pinned. Each case's prose says what the compiler does and, where the earlier model's
+verdict on the same program differs, which rule of `docs/DIFFERENCES.md` makes the two differ.
 
 ## Tests
 
@@ -478,8 +476,7 @@ end 'main'
 ```
 
 <!-- test: model-finding-s-k2-cond-of-bytes-two-holders-the-same-with-a-plain-cond-of-two-mixed-v -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3197. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `K2-cond-of-bytes-two-holders: the same with a plain cond of two mixed values` of redteamS/h_ks.txt, in capmodel `reggio/REPORTRTS.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R4-ARG`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `K2-cond-of-bytes-two-holders: the same with a plain cond of two mixed values` of redteamS/h_ks.txt, in capmodel `reggio/REPORTRTS.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -517,7 +514,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:25:2: cannot write 'b' through 'v', which is read-only, as it joins immutable and mutable data
+error E3900: specs/model-regions/model-finding-s-k2-cond-of-bytes-two-holders-the-same-with-a-plain-cond-of-two-mixed-v.maxon:17:18: 'x' is borrowed, not owned, so it cannot be moved into field 'x'; use 'x.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-regions/model-finding-s-k2-cond-of-bytes-two-holders-the-same-with-a-plain-cond-of-two-mixed-v.maxon:17:24: 'y' is borrowed, not owned, so it cannot be moved into field 'y'; use 'y.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-regions/model-finding-s-k2-cond-of-bytes-two-holders-the-same-with-a-plain-cond-of-two-mixed-v.maxon:25:2: 'v.b' cannot be changed because 'v' is a let; declare it with 'var'
 ```
 
 <!-- test: model-finding-s-u1-unique-into-holder-then-reuse-a-callee-moves-its-unique-parameter-i -->
@@ -757,40 +756,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-finding-ad-swap-field-self -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ISOREAD`; the compiler refuses it with E3198. Model program `swap-field-self` of redteamAD/t3.txt, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Box
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-type Hd
-	var b as Box
-
-	static function create(consumes b Box) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hd'
-
-function main() returns ExitCode
-	let h = Hd.create(Box.create(0))
-	_ = exchange(h.b, value: h.b)
-	_ = exchange(h.b, value: Box.create(1))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3198: <fragment>:22:24: 'h.b' is isolated and cannot be read outside a block; open it with `modify`, or take it out with `swap`
-```
-
 <!-- test: model-finding-ae-frozen-field-iso-recv-call-writes-outer -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `frozen-field-iso-recv-call-writes-outer` of redteamAE/p19.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
@@ -835,52 +800,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-finding-ae-mutable-field-iso-recv-call-writes-outer-ctl -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `mutable-field-iso-recv-call-writes-outer-ctl` of redteamAE/p19.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Cnt
-	var k as Num
-
-	static function create(k Num) returns Self
-		return Self{k: k}
-	end 'create'
-end 'Cnt'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	function touch(c Cnt)
-		c.k = 3
-	end 'touch'
-end 'Bx'
-
-type Hd
-	var item as Bx
-
-	static function create(consumes item Bx) returns Self
-		return Self{item: item}
-	end 'create'
-end 'Hd'
-
-function main() returns ExitCode
-	let h = Hd.create(Bx.create(1))
-	let c = Cnt.create(5)
-	h.item.touch(c)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:35:15: 'c' is mutable outside 'item'; a call into an isolated region takes values, immutable or isolated
 ```
 
 <!-- test: model-hand-ab-s-freeze-box-with-nothing -->
@@ -1164,376 +1083,8 @@ end 'main'
 error E3102: specs/model-regions/model-hand-ad-k-cell.maxon:27:11: use of moved value 'tV': its ownership moved to parameter 'tV'
 ```
 
-<!-- test: model-hand-ad-k-id -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-id` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-function idt(t Tok) returns Tok
-	return t
-end 'idt'
-
-function main() returns ExitCode
-	let t = Tok.create(0) as Tok
-	_ = idt(t)
-	_ = idt(t)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:18:10: 'idt' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-```
-
-<!-- test: model-hand-ad-k-id-then-use -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-id-then-use` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-function rd(t Tok) returns Num
-	return t.n
-end 'rd'
-
-function idt(t Tok) returns Tok
-	return t
-end 'idt'
-
-function main() returns ExitCode
-	let t = Tok.create(0) as Tok
-	_ = idt(t)
-	_ = rd(t)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:22:10: 'idt' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-```
-
-<!-- test: model-hand-ad-k-put -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-put` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-type Cell2
-	var n as Num
-	var t as Tok
-
-	static function create(n Num, t Tok) returns Self
-		return Self{n: n, t: t}
-	end 'create'
-end 'Cell2'
-
-function put(c Cell2, tV Tok)
-	c.t = tV
-end 'put'
-
-function main() returns ExitCode
-	let c = Cell2.create(0, t: Tok.create(0))
-	let tV = Tok.create(1) as Tok
-	put(c, tV: tV)
-	put(c, tV: tV)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:28:6: 'c' is mutable outside 'tV'; a call into an isolated region takes values, immutable or isolated
-```
-
-<!-- test: model-hand-ad-k-put-iso-cell -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-put-iso-cell` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-type Cell2
-	var n as Num
-	var t as Tok
-
-	static function create(n Num, t Tok) returns Self
-		return Self{n: n, t: t}
-	end 'create'
-end 'Cell2'
-
-function put(c Cell2, tV Tok)
-	c.t = tV
-end 'put'
-
-function main() returns ExitCode
-	let c = Cell2.create(0, t: Tok.create(0)) as Cell2
-	let tV = Tok.create(1) as Tok
-	put(c, tV: tV)
-	put(c, tV: tV)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:28:13: one statement reaches through two isolated values, 'c' and 'tV'; a statement opens one isolated value, so open one with `modify` or split the statement
-```
-
-<!-- test: model-hand-ad-k-put-iso-cell-once -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3201. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-put-iso-cell-once` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-type Cell2
-	var n as Num
-	var t as Tok
-
-	static function create(n Num, t Tok) returns Self
-		return Self{n: n, t: t}
-	end 'create'
-end 'Cell2'
-
-function rd(tV Tok) returns Num
-	return tV.n
-end 'rd'
-
-function put(c Cell2, tV Tok)
-	c.t = tV
-end 'put'
-
-function main() returns ExitCode
-	let c = Cell2.create(0, t: Tok.create(0)) as Cell2
-	let tV = Tok.create(1) as Tok
-	put(c, tV: tV)
-	_ = rd(tV)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:32:13: one statement reaches through two isolated values, 'c' and 'tV'; a statement opens one isolated value, so open one with `modify` or split the statement
-```
-
-<!-- test: model-hand-ad-k-new-cell -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `k-new-cell` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-type Cell
-	var t as Tok
-
-	static function create(t Tok) returns Self
-		return Self{t: t}
-	end 'create'
-end 'Cell'
-
-function rd(tV Tok) returns Num
-	return tV.n
-end 'rd'
-
-function main() returns ExitCode
-	let tV = Tok.create(1) as Tok
-	_ = Cell.create(tV)
-	_ = rd(tV)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:26:15: 'create' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-```
-
-<!-- test: model-hand-ad-k-new-cell-twice -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `k-new-cell-twice` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-type Cell
-	var t as Tok
-
-	static function create(t Tok) returns Self
-		return Self{t: t}
-	end 'create'
-end 'Cell'
-
-function main() returns ExitCode
-	let tV = Tok.create(1) as Tok
-	_ = Cell.create(tV)
-	_ = Cell.create(tV)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:22:15: 'create' hands back mutable data of the isolated region it opens; use it inside a `modify` block
-```
-
-<!-- test: model-hand-ad-k-array-push -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `k-array-push` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TokArray = Array with Tok
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-function rd(t Tok) returns Num
-	return t.n
-end 'rd'
-
-function main() returns ExitCode
-	let t = Tok.create(1) as Tok
-	let xs = TokArray.create(0)
-	xs.push(t)
-	_ = rd(t)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:20:10: cannot store an isolated 'Tok' into 'an element of the container push writes', which holds a mutable 'Tok'; `merge` it first
-```
-
-<!-- test: model-hand-ad-k-method-keep -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `k-method-keep` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-type Ek
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-	function eat(t Tok)
-	end 'eat'
-end 'Ek'
-
-function main() returns ExitCode
-	let e = Ek.create(0)
-	let t = Tok.create(1) as Tok
-	e.eat(t)
-	e.eat(t)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:27:2: 'e' is mutable outside 't'; a call into an isolated region takes values, immutable or isolated
-```
-
-<!-- test: model-hand-ad-k-method-keep-iso-recv -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `k-method-keep-iso-recv` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tok is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tok'
-
-type Ek
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-	function eat(t Tok)
-	end 'eat'
-end 'Ek'
-
-function main() returns ExitCode
-	let e = Ek.create(0) as Ek
-	let t = Tok.create(1) as Tok
-	e.eat(t)
-	e.eat(t)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:27:8: one statement reaches through two isolated values, 'e' and 't'; a statement opens one isolated value, so open one with `modify` or split the statement
-```
-
 <!-- test: model-hand-ad-k-cond -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-cond` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `C-HOLDER`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `k-cond` of redteamAD.hand_ad3, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1567,7 +1118,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:13: use of moved value 't': its ownership moved to another binding at an earlier bind or assignment
+error E3102: specs/model-regions/model-hand-ad-k-cond.maxon:27:9: use of moved value 't': its ownership moved to the result of a conditional or match
+error E3102: specs/model-regions/model-hand-ad-k-cond.maxon:28:9: use of moved value 'u': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ad-k-keeper-in-loop -->
@@ -1801,8 +1353,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-u19-nested-for-unique-array-write -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `u19-nested-for-unique-array-write` of redteamAG.hand_ag14, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "`for` loops". Model program `u19-nested-for-unique-array-write` of redteamAG.hand_ag14, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1829,7 +1380,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:18:4: cannot write 'n' through 't2', which is read-only while 'f2' drains it
+error E2013: specs/model-regions/model-hand-ag-u19-nested-for-unique-array-write.maxon:16:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E2013: specs/model-regions/model-hand-ag-u19-nested-for-unique-array-write.maxon:19:4: 'xs.get(..).n' cannot be changed because 'xs' is a let; declare it with 'var'
 ```
 
 <!-- test: model-hand-ah-i3-fresh-into-param -->
@@ -1857,34 +1409,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-ah-i3-fresh-twice-in-one-call -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `i3-fresh-twice-in-one-call` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function two(consumes a Bx, b Bx)
-end 'two'
-
-function main() returns ExitCode
-	let w = Bx.create(1)
-	two(w, b: w)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:19:6: 'w' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
 ```
 
 <!-- test: model-hand-ah-i3-fresh-in-loop-new-each -->
@@ -1951,182 +1475,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-ah-i3-fresh-clone-before -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `i3-fresh-clone-before` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeBx(consumes b Bx)
-end 'takeBx'
-
-function main() returns ExitCode
-	let w = Bx.create(1)
-	let c = w.clone()
-	c.n = 3
-	takeBx(w)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:20:9: 'w' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-ah-b-array-push-then-take -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-array-push-then-take` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias BxArray = Array with Bx
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeArr(consumes a BxArray)
-end 'takeArr'
-
-function main() returns ExitCode
-	let a = BxArray.create(0)
-	a.push(Bx.create(1))
-	takeArr(a)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:21:10: 'a' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-ah-b-array-loop-push -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-array-loop-push` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias BxArray = Array with Bx
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function takeArr(consumes a BxArray)
-end 'takeArr'
-
-function main() returns ExitCode
-	let a = BxArray.create(0)
-	var i = 2 as Num
-	var j = 1 as Num
-	while i != 0 'w1'
-		a.push(Bx.create(i))
-		i = j
-		j = lg(0)
-	end 'w1'
-	takeArr(a)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:31:10: 'a' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-ah-b-array-for-write -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-array-for-write` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias BxArray = Array with Bx
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeArr(consumes a BxArray)
-end 'takeArr'
-
-function main() returns ExitCode
-	let a = BxArray.create(0)
-	a.push(Bx.create(1))
-	for e in a 'f1'
-		e.n = 4
-	end 'f1'
-	takeArr(a)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:24:10: 'a' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-ah-b-record-push-into-field-array -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-record-push-into-field-array` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias BxArray = Array with Bx
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Bag
-	var xs as BxArray
-	var n as Num
-
-	static function create(xs BxArray, n Num) returns Self
-		return Self{xs: xs, n: n}
-	end 'create'
-end 'Bag'
-
-function takeBag(consumes b Bag)
-end 'takeBag'
-
-function main() returns ExitCode
-	let b = Bag.create(BxArray.create(0), n: 0)
-	b.xs.push(Bx.create(1))
-	takeBag(b)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:29:10: 'b' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
 ```
 
 <!-- test: model-hand-ah-b-fresh-var-loop-reset -->
@@ -2303,8 +1651,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-aj-m-store-self -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-store-self` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m-store-self` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2343,12 +1690,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:10: use of moved value 't': its ownership moved to the parameter 't' of 'f', which keeps it
+error E2013: specs/model-regions/model-hand-aj-m-store-self.maxon:12:3: 'h.k' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-regions/model-hand-aj-m-store-self.maxon:12:9: 'self' is borrowed, not owned, so it cannot be moved into field 'k'; 'Tm' cannot be copied ('Tm' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-regions/model-hand-aj-m-store-self.maxon:20:18: 'k' is borrowed, not owned, so it cannot be moved into field 'k'; 'Tm' cannot be copied ('Tm' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-regions/model-hand-aj-m-store-self.maxon:25:10: 't' is borrowed, not owned, so it cannot be moved into variable 'u'; 'Tm' cannot be copied ('Tm' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-aj-m-returns-self -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-returns-self` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m-returns-self` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2388,12 +1737,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:10: use of moved value 't': its ownership moved to the parameter 't' of 'f', which keeps it
+error E3900: specs/model-regions/model-hand-aj-m-returns-self.maxon:12:10: 'self' is borrowed, not owned, so it cannot be moved into the return value; 'Tm' cannot be copied ('Tm' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-regions/model-hand-aj-m-returns-self.maxon:20:18: 'k' is borrowed, not owned, so it cannot be moved into field 'k'; 'Tm' cannot be copied ('Tm' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-regions/model-hand-aj-m-returns-self.maxon:25:10: 't' is borrowed, not owned, so it cannot be moved into variable 'u'; 'Tm' cannot be copied ('Tm' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-aj-m-returns-self.maxon:27:2: 'h.k' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: model-hand-aj-m-returns-self-direct -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-returns-self-direct` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m-returns-self-direct` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2432,7 +1783,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:10: use of moved value 't': its ownership moved to the parameter 't' of 'f', which keeps it
+error E3900: specs/model-regions/model-hand-aj-m-returns-self-direct.maxon:12:10: 'self' is borrowed, not owned, so it cannot be moved into the return value; 'Tm' cannot be copied ('Tm' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3900: specs/model-regions/model-hand-aj-m-returns-self-direct.maxon:20:18: 'k' is borrowed, not owned, so it cannot be moved into field 'k'; 'Tm' cannot be copied ('Tm' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-aj-m-returns-self-direct.maxon:26:2: 'h.k' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: model-hand-aj-m-bump -->
@@ -2826,8 +2179,7 @@ error E3102: specs/model-regions/model-hand-aj-cond-rename-store.maxon:33:17: us
 ```
 
 <!-- test: model-hand-aj-loop-store-then-rename -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, so a let passed to a mutates parameter is E2013 beside maxon's errors, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A let is a read-only place) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `loop-store-then-rename` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A let is a read-only place". Model program `loop-store-then-rename` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2873,13 +2225,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:8: use of moved value 't': it was moved in an earlier iteration of this loop
-error E3102: <fragment>:40:10: use of moved value 't': its ownership moved to the parameter 't' of 'f', which keeps it
+error E3900: specs/model-regions/model-hand-aj-loop-store-then-rename.maxon:16:18: 'k' is borrowed, not owned, so it cannot be moved into field 'k'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-aj-loop-store-then-rename.maxon:25:3: 'h.k' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-regions/model-hand-aj-loop-store-then-rename.maxon:28:8: 't' is borrowed, not owned, so it cannot be moved into variable 'u'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-aj-loop-break -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, so a let passed to a mutates parameter is E2013 beside maxon's errors, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A let is a read-only place) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `loop-break` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A let is a read-only place". Model program `loop-break` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2926,13 +2278,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:7: use of moved value 't': it was moved in an earlier iteration of this loop
-error E3102: <fragment>:41:10: use of moved value 't': its ownership moved to the parameter 't' of 'f', which keeps it
+error E3900: specs/model-regions/model-hand-aj-loop-break.maxon:16:18: 'k' is borrowed, not owned, so it cannot be moved into field 'k'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-aj-loop-break.maxon:29:4: 'h.k' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-regions/model-hand-aj-loop-break.maxon:32:7: 't' is borrowed, not owned, so it cannot be moved into variable 'u'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-aj-loop-for -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, so a let passed to a mutates parameter is E2013 beside maxon's errors, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A let is a read-only place) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `loop-for` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A let is a read-only place". Model program `loop-for` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2975,8 +2327,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:25:7: use of moved value 't': it was moved in an earlier iteration of this loop
-error E3102: <fragment>:36:10: use of moved value 't': its ownership moved to the parameter 't' of 'f', which keeps it
+error E3900: specs/model-regions/model-hand-aj-loop-for.maxon:18:18: 'k' is borrowed, not owned, so it cannot be moved into field 'k'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-aj-loop-for.maxon:25:3: 'h.k' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3900: specs/model-regions/model-hand-aj-loop-for.maxon:26:7: 't' is borrowed, not owned, so it cannot be moved into variable 'u'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-aj-loop-for.maxon:34:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E2013: specs/model-regions/model-hand-aj-loop-for.maxon:35:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
 ```
 
 <!-- test: model-hand-aj-recursion -->
@@ -3132,90 +2487,6 @@ end 'main'
 error E3102: specs/model-regions/model-hand-aj-fits-local-two-vars.maxon:32:17: use of moved value 't': its ownership moved to parameter 't'
 ```
 
-<!-- test: model-hand-aj-merge-renamed -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `merge-renamed` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Kp
-	var k as Tk
-
-	static function create(k Tk) returns Self
-		return Self{k: k}
-	end 'create'
-end 'Kp'
-
-function f(t Tk, h Kp)
-	let u = t
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let w = merge u
-	h.k = w
-end 'f'
-
-function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
-	let t = Tk.create(1)
-	f(t, h: h)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:22:10: 'u' is not an isolated value; `merge` moves an isolated region into the current one
-```
-
-<!-- test: model-hand-aj-iso-renamed -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `iso-renamed` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Kp
-	var k as Tk
-
-	static function create(k Tk) returns Self
-		return Self{k: k}
-	end 'create'
-end 'Kp'
-
-function takeT(consumes t Tk)
-end 'takeT'
-
-function f(t Tk, h Kp)
-	let u = t
-	let w = u as Tk
-	takeT(w)
-end 'f'
-
-function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
-	let t = Tk.create(1)
-	f(t, h: h)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:27:10: 'u as isolated Tk' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
 <!-- test: model-hand-aj-lend-then-keep-alias -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `lend-then-keep-alias` of redteamAJ.hand_aj3, in capmodel `reggio/REPORTRTAJ.txt`.
 
@@ -3295,8 +2566,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-al-k-value-cond -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `k-value-cond` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `k-value-cond` of redteamAL/hand_al2.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3342,8 +2612,10 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-regions/model-hand-al-k-value-cond.maxon:17:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-regions/model-hand-al-k-value-cond.maxon:30:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: specs/model-regions/model-hand-al-k-value-cond.maxon:41:2: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-al-ca-let-cond-alias -->
@@ -3419,8 +2691,7 @@ error E3102: specs/model-regions/model-hand-al-ca-push-cond.maxon:27:2: use of m
 ```
 
 <!-- test: model-hand-al-ca-lend-cond-write-other -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `ca-lend-cond-write-other` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ca-lend-cond-write-other` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3458,13 +2729,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-regions/model-hand-al-ca-lend-cond-write-other.maxon:17:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-regions/model-hand-al-ca-lend-cond-write-other.maxon:26:2: 't.n' cannot be changed because 't' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3064: specs/model-regions/model-hand-al-ca-lend-cond-write-other.maxon:32:2: result of pure function 'rdQ' must be used
+error E3102: specs/model-regions/model-hand-al-ca-lend-cond-write-other.maxon:33:6: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-al-nl-for-for-same -->
-<!-- skip: language difference: a loop holds the collection it walks (docs/DIFFERENCES.md: `for` loops) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `nl-for-for-same` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "`for` loops". Model program `nl-for-for-same` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3505,7 +2778,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:32:4: cannot write 'n' through 'bV', which is read-only while 'f2' drains it
+error E3900: specs/model-regions/model-hand-al-nl-for-for-same.maxon:19:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-regions/model-hand-al-nl-for-for-same.maxon:29:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E2013: specs/model-regions/model-hand-al-nl-for-for-same.maxon:32:4: 'xs.get(..).n' cannot be changed because 'xs' is a let; declare it with 'var'
+error E2013: specs/model-regions/model-hand-al-nl-for-for-same.maxon:33:4: 'xs.get(..).n' cannot be changed because 'xs' is a let; declare it with 'var'
 ```
 
 <!-- test: model-hand-al-nl-for-for-read -->
@@ -3550,121 +2826,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-al-nl-for-for-inner-lent-writer -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `nl-for-for-inner-lent-writer` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TqArray = Array with Tq
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tq is noncopyable
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
-	end 'create'
-end 'Tq'
-
-function wrT(t Tq)
-	t.n = 7
-end 'wrT'
-
-function main() returns ExitCode
-	let xs = TqArray.create(0)
-	xs.push(Tq.create(1, b: Bx.create(2)))
-	for a in xs 'f1'
-		for bV in xs 'f2'
-			wrT(bV)
-		end 'f2'
-		a.n = 3
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:31:8: 'wrT' needs a writable parameter 't' at line 23; 'bV' is read-only while 'f2' is open
-```
-
-<!-- test: model-hand-am-kt-b-param-let -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `kt-b-param-let` of redteamAM/hand_am1.txt, in capmodel `reggio/REPORTRTAM.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tq is noncopyable
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
-	end 'create'
-
-	function mkK() returns Ko
-		return Ko.create(self.b, n: 1)
-	end 'mkK'
-
-	function part() returns Bx
-		return self.b
-	end 'part'
-end 'Tq'
-
-type Ko
-	var keep as Bx
-	var n as Num
-
-	static function create(keep Bx, n Num) returns Self
-		return Self{keep: keep, n: n}
-	end 'create'
-end 'Ko'
-
-type Wq is noncopyable
-	var q as Tq
-
-	static function create(q Tq) returns Self
-		return Self{q: q}
-	end 'create'
-end 'Wq'
-
-function keepW(t Tq) returns Wq
-	return Wq.create(t)
-end 'keepW'
-
-function wrapP(bV Bx) returns Wq
-	let k = keepW(Tq.create(1, b: bV)) as Wq
-	return k
-end 'wrapP'
-
-function main() returns ExitCode
-	let bV = Bx.create(2)
-	_ = wrapP(bV)
-	bV.n = 3
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:51:10: 'keepW(Tq.create(1, b: bV)) as isolated Wq' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
 ```
 
 <!-- test: model-hand-am-cl-array-closed -->
@@ -3737,8 +2898,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ao-o1-onecall-open-cond-field-plus-holder -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o1-onecall-open-cond-field-plus-holder` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-ONECALL`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o1-onecall-open-cond-field-plus-holder` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3772,12 +2932,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:33: 'h' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-regions/model-hand-ao-o1-onecall-open-cond-field-plus-holder.maxon:16:18: 't' is borrowed, not owned, so it cannot be moved into field 't'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-ao-o1-onecall-open-cond-field-plus-holder.maxon:21:2: 'b.t' cannot be changed because 'b' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E2013: specs/model-regions/model-hand-ao-o1-onecall-open-cond-field-plus-holder.maxon:22:2: 'a.n' cannot be changed because 'a' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3102: specs/model-regions/model-hand-ao-o1-onecall-open-cond-field-plus-holder.maxon:28:33: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-o1c-onecall-open-field-plus-holder-control -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o1c-onecall-open-field-plus-holder-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-ONECALL`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o1c-onecall-open-field-plus-holder-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3811,12 +2973,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:14: 'h' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-regions/model-hand-ao-o1c-onecall-open-field-plus-holder-control.maxon:16:18: 't' is borrowed, not owned, so it cannot be moved into field 't'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-ao-o1c-onecall-open-field-plus-holder-control.maxon:21:2: 'b.t' cannot be changed because 'b' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E2013: specs/model-regions/model-hand-ao-o1c-onecall-open-field-plus-holder-control.maxon:22:2: 'a.n' cannot be changed because 'a' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 ```
 
 <!-- test: model-hand-ao-o1e-onecall-open-cond-field-else-arm -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o1e-onecall-open-cond-field-else-arm` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-ONECALL`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o1e-onecall-open-cond-field-else-arm` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3854,12 +3017,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:37: 'g' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-regions/model-hand-ao-o1e-onecall-open-cond-field-else-arm.maxon:16:18: 't' is borrowed, not owned, so it cannot be moved into field 't'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-ao-o1e-onecall-open-cond-field-else-arm.maxon:21:2: 'b.t' cannot be changed because 'b' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E2013: specs/model-regions/model-hand-ao-o1e-onecall-open-cond-field-else-arm.maxon:22:2: 'a.n' cannot be changed because 'a' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3102: specs/model-regions/model-hand-ao-o1e-onecall-open-cond-field-else-arm.maxon:32:37: use of moved value 'g': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-o1r-onecall-open-cond-field-holder-first -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o1r-onecall-open-cond-field-holder-first` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-ONECALL`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o1r-onecall-open-cond-field-holder-first` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3893,248 +3058,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:13: 'h' is passed at two arguments of this call, and a unique value has one name; pass it once
-```
-
-<!-- test: model-hand-ao-o3-onecall-open-cond-iso-plus-holder -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3-onecall-open-cond-iso-plus-holder` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hi is noncopyable
-	var b as Bx
-
-	static function create(consumes b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hi'
-
-function wr2(x Bx, hh Hi)
-	_ = exchange(hh.b, value: Bx.create(9))
-	x.n = 5
-end 'wr2'
-
-function main() returns ExitCode
-	let h = Hi.create(Bx.create(1))
-	let g = Hi.create(Bx.create(2))
-	wr2((h if 1 != 0 else g).b, hh: h)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:28:34: 'h' is mutable outside 'b'; a call into an isolated region takes values, immutable or isolated
-```
-
-<!-- test: model-hand-ao-o3c-onecall-open-iso-plus-holder-control -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3c-onecall-open-iso-plus-holder-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hi is noncopyable
-	var b as Bx
-
-	static function create(consumes b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hi'
-
-function wr2(x Bx, hh Hi)
-	_ = exchange(hh.b, value: Bx.create(9))
-	x.n = 5
-end 'wr2'
-
-function main() returns ExitCode
-	let h = Hi.create(Bx.create(1))
-	_ = Hi.create(Bx.create(2))
-	wr2(h.b, hh: h)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:28:15: 'h' is mutable outside 'b'; a call into an isolated region takes values, immutable or isolated
-```
-
-<!-- test: model-hand-ao-o3p-onecall-open-cond-iso-plain-holder -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3p-onecall-open-cond-iso-plain-holder` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var b as Bx
-
-	static function create(consumes b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hq'
-
-function wr2(x Bx, hh Hq)
-	_ = exchange(hh.b, value: Bx.create(9))
-	x.n = 5
-end 'wr2'
-
-function main() returns ExitCode
-	let h = Hq.create(Bx.create(1))
-	let g = Hq.create(Bx.create(2))
-	wr2((h if 1 != 0 else g).b, hh: h)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:28:34: 'h' is mutable outside 'b'; a call into an isolated region takes values, immutable or isolated
-```
-
-<!-- test: model-hand-ao-o3pc-onecall-open-iso-plain-holder-control -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3pc-onecall-open-iso-plain-holder-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var b as Bx
-
-	static function create(consumes b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hq'
-
-function wr2(x Bx, hh Hq)
-	_ = exchange(hh.b, value: Bx.create(9))
-	x.n = 5
-end 'wr2'
-
-function main() returns ExitCode
-	let h = Hq.create(Bx.create(1))
-	_ = Hq.create(Bx.create(2))
-	wr2(h.b, hh: h)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:28:15: 'h' is mutable outside 'b'; a call into an isolated region takes values, immutable or isolated
-```
-
-<!-- test: model-hand-ao-o3pa-onecall-open-cond-iso-plain-alias -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3pa-onecall-open-cond-iso-plain-alias` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var b as Bx
-
-	static function create(consumes b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hq'
-
-function wr2(x Bx, hh Hq)
-	_ = exchange(hh.b, value: Bx.create(9))
-	x.n = 5
-end 'wr2'
-
-function main() returns ExitCode
-	let h = Hq.create(Bx.create(1))
-	let g = Hq.create(Bx.create(2))
-	let a = h
-	wr2((h if 1 != 0 else g).b, hh: a)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:29:34: 'a' is mutable outside 'b'; a call into an isolated region takes values, immutable or isolated
-```
-
-<!-- test: model-hand-ao-o3pac-onecall-open-iso-plain-alias-control -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o3pac-onecall-open-iso-plain-alias-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var b as Bx
-
-	static function create(consumes b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hq'
-
-function wr2(x Bx, hh Hq)
-	_ = exchange(hh.b, value: Bx.create(9))
-	x.n = 5
-end 'wr2'
-
-function main() returns ExitCode
-	let h = Hq.create(Bx.create(1))
-	_ = Hq.create(Bx.create(2))
-	let a = h
-	wr2(h.b, hh: a)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:29:15: 'a' is mutable outside 'b'; a call into an isolated region takes values, immutable or isolated
+error E3900: specs/model-regions/model-hand-ao-o1r-onecall-open-cond-field-holder-first.maxon:16:18: 't' is borrowed, not owned, so it cannot be moved into field 't'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-ao-o1r-onecall-open-cond-field-holder-first.maxon:21:2: 'b.t' cannot be changed because 'b' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E2013: specs/model-regions/model-hand-ao-o1r-onecall-open-cond-field-holder-first.maxon:22:2: 'a.n' cannot be changed because 'a' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3102: specs/model-regions/model-hand-ao-o1r-onecall-open-cond-field-holder-first.maxon:28:13: 'h' is passed at two arguments of this call, and a unique value has one name; pass it once
 ```
 
 <!-- test: model-hand-ao-o6-two-opens-same-cond-slot -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o6-two-opens-same-cond-slot` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-ONECALL`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o6-two-opens-same-cond-slot` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4168,7 +3099,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:34: 'h' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-regions/model-hand-ao-o6-two-opens-same-cond-slot.maxon:16:18: 't' is borrowed, not owned, so it cannot be moved into field 't'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-ao-o6-two-opens-same-cond-slot.maxon:21:2: 'a.n' cannot be changed because 'a' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E2013: specs/model-regions/model-hand-ao-o6-two-opens-same-cond-slot.maxon:22:2: 'b.n' cannot be changed because 'b' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3102: specs/model-regions/model-hand-ao-o6-two-opens-same-cond-slot.maxon:28:34: use of moved value 'h': its ownership moved to the result of a conditional or match
+error E3102: specs/model-regions/model-hand-ao-o6-two-opens-same-cond-slot.maxon:28:51: use of moved value 'g': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-o6c-two-opens-same-slot-control -->
@@ -4210,8 +3145,7 @@ error E3102: specs/model-regions/model-hand-ao-o6c-two-opens-same-slot-control.m
 ```
 
 <!-- test: model-hand-ao-o6m-open-cond-slot-plus-path-slot -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `o6m-open-cond-slot-plus-path-slot` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-ONECALL`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o6m-open-cond-slot-plus-path-slot` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4245,273 +3179,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:33: 'h' is passed at two arguments of this call, and a unique value has one name; pass it once
-```
-
-<!-- test: model-hand-ao-o6i-two-iso-opens-cond -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `o6i-two-iso-opens-cond` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var b as Bx
-
-	static function create(consumes b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hq'
-
-function two(x Bx, y Bx)
-	x.n = 3
-	y.n = 4
-end 'two'
-
-function main() returns ExitCode
-	let h = Hq.create(Bx.create(1))
-	let g = Hq.create(Bx.create(2))
-	two((h if 1 != 0 else g).b, y: h.b)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:28:33: one statement reaches through two isolated values, 'b' and 'b'; a statement opens one isolated value, so open one with `modify` or split the statement
-```
-
-<!-- test: model-hand-ao-n1-nested-for-cond-and-path-two-lends -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n1-nested-for-cond-and-path-two-lends` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TkArray = Array with Tk
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Ha is noncopyable
-	var xs as TkArray
-
-	static function create(xs TkArray) returns Self
-		return Self{xs: xs}
-	end 'create'
-end 'Ha'
-
-function two(a Tk, b Tk)
-	a.n = 3
-	b.n = 4
-end 'two'
-
-function main() returns ExitCode
-	let h = Ha.create(TkArray.create(0))
-	let g = Ha.create(TkArray.create(0))
-	h.xs.push(Tk.create(1))
-	for e in (h if 1 != 0 else g).xs 'f1'
-		for f in h.xs 'f2'
-			two(e, b: f)
-		end 'f2'
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:32:11: 'two' needs a writable parameter 'b' at line 23; 'f' is read-only while 'f2' is open
-```
-
-<!-- test: model-hand-ao-n1c-nested-for-path-path-two-lends-control -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n1c-nested-for-path-path-two-lends-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TkArray = Array with Tk
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Ha is noncopyable
-	var xs as TkArray
-
-	static function create(xs TkArray) returns Self
-		return Self{xs: xs}
-	end 'create'
-end 'Ha'
-
-function two(a Tk, b Tk)
-	a.n = 3
-	b.n = 4
-end 'two'
-
-function main() returns ExitCode
-	let h = Ha.create(TkArray.create(0))
-	_ = Ha.create(TkArray.create(0))
-	h.xs.push(Tk.create(1))
-	for e in h.xs 'f1'
-		for f in h.xs 'f2'
-			two(e, b: f)
-		end 'f2'
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:32:11: 'two' needs a writable parameter 'b' at line 23; 'f' is read-only while 'f2' is open
-```
-
-<!-- test: model-hand-ao-n2-nested-for-cond-cond-two-lends -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3207. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `n2-nested-for-cond-cond-two-lends` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TkArray = Array with Tk
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Ha is noncopyable
-	var xs as TkArray
-
-	static function create(xs TkArray) returns Self
-		return Self{xs: xs}
-	end 'create'
-end 'Ha'
-
-function two(a Tk, b Tk)
-	a.n = 3
-	b.n = 4
-end 'two'
-
-function main() returns ExitCode
-	let h = Ha.create(TkArray.create(0))
-	let g = Ha.create(TkArray.create(0))
-	h.xs.push(Tk.create(1))
-	for e in (h if 1 != 0 else g).xs 'f1'
-		for f in (g if 1 != 0 else h).xs 'f2'
-			two(e, b: f)
-		end 'f2'
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:32:11: 'two' needs a writable parameter 'b' at line 23; 'f' is read-only while 'f2' is open
-```
-
-<!-- test: model-hand-ao-s2-stmt-open-cond-iso-field-push-holder -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-HOLDER`; the compiler refuses it with E3207. Model program `s2-stmt-open-cond-iso-field-push-holder` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias NumArray = Array with Num
-
-type Bx
-	var n as Num
-	var ys as NumArray
-
-	static function create(n Num, ys NumArray) returns Self
-		return Self{n: n, ys: ys}
-	end 'create'
-end 'Bx'
-
-type Hi is noncopyable
-	var b as Bx
-
-	static function create(consumes b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hi'
-
-function bump(h Hi) returns Num
-	_ = exchange(h.b, value: Bx.create(7, ys: NumArray.create(0)))
-	return 1
-end 'bump'
-
-function main() returns ExitCode
-	let h = Hi.create(Bx.create(1, ys: NumArray.create(0)))
-	let g = Hi.create(Bx.create(2, ys: NumArray.create(0)))
-	(h if 1 != 0 else g).b.ys.push(bump(h))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:30:38: 'bump' needs a writable parameter 'h' at line 23; 'h' is read-only while 'b' is open
-```
-
-<!-- test: model-hand-ao-s2c-stmt-open-iso-field-push-holder-control -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-ARG`; the compiler refuses it with E3207. Model program `s2c-stmt-open-iso-field-push-holder-control` of redteamAO/hand_ao2.txt, in capmodel `reggio/REPORTRTAO.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias NumArray = Array with Num
-
-type Bx
-	var n as Num
-	var ys as NumArray
-
-	static function create(n Num, ys NumArray) returns Self
-		return Self{n: n, ys: ys}
-	end 'create'
-end 'Bx'
-
-type Hi is noncopyable
-	var b as Bx
-
-	static function create(consumes b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Hi'
-
-function bump(h Hi) returns Num
-	_ = exchange(h.b, value: Bx.create(7, ys: NumArray.create(0)))
-	return 1
-end 'bump'
-
-function main() returns ExitCode
-	let h = Hi.create(Bx.create(1, ys: NumArray.create(0)))
-	_ = Hi.create(Bx.create(2, ys: NumArray.create(0)))
-	h.b.ys.push(bump(h))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3207: <fragment>:30:19: 'bump' needs a writable parameter 'h' at line 23; 'h' is read-only while 'b' is open
+error E3900: specs/model-regions/model-hand-ao-o6m-open-cond-slot-plus-path-slot.maxon:16:18: 't' is borrowed, not owned, so it cannot be moved into field 't'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-ao-o6m-open-cond-slot-plus-path-slot.maxon:21:2: 'a.n' cannot be changed because 'a' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E2013: specs/model-regions/model-hand-ao-o6m-open-cond-slot-plus-path-slot.maxon:22:2: 'b.n' cannot be changed because 'b' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E3102: specs/model-regions/model-hand-ao-o6m-open-cond-slot-plus-path-slot.maxon:28:33: use of moved value 'h': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-ao-m4-method-receiver-cond-field -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m4-method-receiver-cond-field` of redteamAO/hand_ao3.txt, in capmodel `reggio/REPORTRTAO.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-ONECALL`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m4-method-receiver-cond-field` of redteamAO/hand_ao3.txt, in capmodel `reggio/REPORTRTAO.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4545,172 +3220,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:30: 'g' is passed at two arguments of this call, and a unique value has one name; pass it once
-```
-
-<!-- test: model-hand-ap-h14-for-lend-root-iso -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h14-for-lend-root-iso` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TkArray = Array with Tk
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	let a = TkArray.create(0)
-	a.push(Tk.create(1))
-	for _ in a 'f1'
-		let ignored1 = a as TkArray
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:17:11: 'a as isolated TkArray' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ap-h14-for-lend-root-merge -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h14-for-lend-root-merge` of redteamAP.hand_ap2, in capmodel `reggio/REPORTRTAP.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TkArray = Array with Tk
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-function main() returns ExitCode
-	let a = TkArray.create(0)
-	a.push(Tk.create(1))
-	for _ in a 'f1'
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		_ = merge a
-	end 'f1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:17:11: 'a' is not an isolated value; `merge` moves an isolated region into the current one
-```
-
-<!-- test: model-hand-fa14-v-fill-plain-var -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `v-fill-plain-var` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeBx(consumes b Bx)
-end 'takeBx'
-
-function f(consumes z Bx)
-	var v = Bx.create(1)
-	v = z
-	takeBx(v)
-end 'f'
-
-function main() returns ExitCode
-	f(Bx.create(2))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:18:6: cannot store an isolated 'Bx' into 'v', which holds a mutable 'Bx'; `merge` it first
-```
-
-<!-- test: model-hand-fa14-m-fn-param -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-fn-param` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Zp
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Zp'
-
-function zkeep(h Zp, consumes bV Bx)
-	h.b = bV
-end 'zkeep'
-
-function main() returns ExitCode
-	let h = Zp.create(Bx.create(0))
-	zkeep(h, bV: Bx.create(1))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:21:8: cannot store an isolated 'Bx' into 'b', which holds a mutable 'Bx'; `merge` it first
-```
-
-<!-- test: model-hand-fa14-m-local-iso -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `m-local-iso` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Zp
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-end 'Zp'
-
-function main() returns ExitCode
-	let h = Zp.create(Bx.create(0))
-	let bV = Bx.create(1) as Bx
-	h.b = bV
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:23:8: cannot store an isolated 'Bx' into 'b', which holds a mutable 'Bx'; `merge` it first
+error E2013: specs/model-regions/model-hand-ao-m4-method-receiver-cond-field.maxon:12:3: 'h.t' cannot be changed because 'h' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+error E2013: specs/model-regions/model-hand-ao-m4-method-receiver-cond-field.maxon:13:8: 'self.n' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-regions/model-hand-ao-m4-method-receiver-cond-field.maxon:21:18: 't' is borrowed, not owned, so it cannot be moved into field 't'; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E3102: specs/model-regions/model-hand-ao-m4-method-receiver-cond-field.maxon:28:30: use of moved value 'g': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa15-h2-no-try -->
@@ -5068,45 +3581,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-fa17-r-slot-lend-store -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `r-slot-lend-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Kp
-	var k as Tk
-
-	static function create(k Tk) returns Self
-		return Self{k: k}
-	end 'create'
-end 'Kp'
-
-function fs2(t Tk, h2 Kp)
-	let u = t
-	h2.k = u
-end 'fs2'
-
-function main() returns ExitCode
-	let h = Kp.create(Tk.create(0))
-	let g = Kp.create(Tk.create(1))
-	fs2(h.k, h2: g)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:28:2: cannot pass 'h.k' to parameter 't' of 'fs2': it keeps a unique value, and a unique value cannot be moved out of a field or an element it was only read from; move it out with `pop` or `remove`, or `swap` it out of an isolated field
-```
-
 <!-- test: model-hand-fa17-r-store -->
 The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
@@ -5435,80 +3909,6 @@ end 'main'
 error E3102: specs/model-regions/model-hand-fa17-r-method-store.maxon:38:17: use of moved value 't': its ownership moved to parameter 't'
 ```
 
-<!-- test: model-hand-fa17-i-fn-store -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `i-fn-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wo
-	var keep as Bx
-	var item as Bx
-
-	static function create(keep Bx, consumes item Bx) returns Self
-		return Self{keep: keep, item: item}
-	end 'create'
-end 'Wo'
-
-function st(consumes b Bx, w Wo)
-	w.keep = b
-end 'st'
-
-function main() returns ExitCode
-	st(Bx.create(1), w: Wo.create(Bx.create(0), item: Bx.create(2)))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:22:11: cannot store an isolated 'Bx' into 'keep', which holds a mutable 'Bx'; `merge` it first
-```
-
-<!-- test: model-hand-fa17-i-method-store -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `i-method-store` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Mqq
-	var keep as Bx
-
-	static function create(keep Bx) returns Self
-		return Self{keep: keep}
-	end 'create'
-
-	function st(consumes b Bx)
-		self.keep = b
-	end 'st'
-end 'Mqq'
-
-function main() returns ExitCode
-	let m = Mqq.create(Bx.create(0))
-	m.st(Bx.create(1))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:20:15: cannot store an isolated 'Bx' into 'keep', which holds a mutable 'Bx'; `merge` it first
-```
-
 <!-- test: model-hand-fa17-m-plain-mutable -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-plain-mutable` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
@@ -5576,8 +3976,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa20-p2-value-result -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p2-value-result` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `p2-value-result` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5629,13 +4028,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-regions/model-hand-fa20-p2-value-result.maxon:17:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-regions/model-hand-fa20-p2-value-result.maxon:25:15: 'self.b' is borrowed, not owned, so it cannot be moved into the return value; use 'self.b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-regions/model-hand-fa20-p2-value-result.maxon:34:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3102: specs/model-regions/model-hand-fa20-p2-value-result.maxon:47:2: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa20-p2-not-isolated -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p2-not-isolated` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `p2-not-isolated` of redteamFA20.hand_fa20, in capmodel `reggio/REPORTFA20.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5688,8 +4089,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-regions/model-hand-fa20-p2-not-isolated.maxon:17:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-regions/model-hand-fa20-p2-not-isolated.maxon:25:15: 'self.b' is borrowed, not owned, so it cannot be moved into the return value; use 'self.b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-regions/model-hand-fa20-p2-not-isolated.maxon:34:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-regions/model-hand-fa20-p2-not-isolated.maxon:39:11: 't.b' is borrowed, not owned, so it cannot be moved into the return value; use 't.b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-regions/model-hand-fa20-p2-not-isolated.maxon:47:2: 'r.n' cannot be changed because 'r' is a let; declare it with 'var'
+error E3102: specs/model-regions/model-hand-fa20-p2-not-isolated.maxon:48:2: use of moved value 'q': its ownership moved to the result of a conditional or match
 ```
 
 <!-- test: model-hand-fa20-p3-kept-not-isolated -->
@@ -5985,8 +4391,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa22-k-for-field-container-write -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `C-WRITE`; the compiler refuses it with E3197. Model program `k-for-field-container-write` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-WRITE`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `k-for-field-container-write` of redteamFA22.hand_fa22, in capmodel `reggio/REPORTFA22.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6030,12 +4435,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3197: <fragment>:35:3: cannot write 'n' through 'h', which is read-only while 'f1' drains it
+error E3900: specs/model-regions/model-hand-fa22-k-for-field-container-write.maxon:19:24: 'b' is borrowed, not owned, so it cannot be moved into field 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-regions/model-hand-fa22-k-for-field-container-write.maxon:28:19: 'xs' is borrowed, not owned, so it cannot be moved into field 'xs'; 'Array with Tq' cannot be copied ('Array with Tq' holds 'Tq' as its elements; 'Tq' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-fa22-k-for-field-container-write.maxon:34:4: 'h.xs' cannot be changed because 'h' is a let; declare it with 'var'
+error E2013: specs/model-regions/model-hand-fa22-k-for-field-container-write.maxon:36:3: 'h.n' cannot be changed because 'h' is a let; declare it with 'var'
+error E2013: specs/model-regions/model-hand-fa22-k-for-field-container-write.maxon:37:3: 'h.xs.get(..).n' cannot be changed because 'h' is a let; declare it with 'var'
 ```
 
 <!-- test: model-hand-fa24-a1-for-cond-path-elem-write -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a1-for-cond-path-elem-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `a1-for-cond-path-elem-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6068,13 +4476,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-regions/model-hand-fa24-a1-for-cond-path-elem-write.maxon:18:19: 'xs' is borrowed, not owned, so it cannot be moved into field 'xs'; 'Array with Tk' cannot be copied ('Array with Tk' holds 'Tk' as its elements; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-fa24-a1-for-cond-path-elem-write.maxon:25:4: 'h.xs' cannot be changed because 'h' is a let; declare it with 'var'
+error E2013: specs/model-regions/model-hand-fa24-a1-for-cond-path-elem-write.maxon:27:3: 'e.n' is a part of 'e', the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements
 ```
 
 <!-- test: model-hand-fa24-a3-for-cond-locals-unrelated-write -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a3-for-cond-locals-unrelated-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `a3-for-cond-locals-unrelated-write` of redteamFA24/hand_fa24.txt, in capmodel `reggio/REPORTFA24.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6110,132 +4519,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa25-c-plain-part-record -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-record` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tp is noncopyable
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
-	end 'create'
-end 'Tp'
-
-type Hq is noncopyable
-	var t as Tp
-
-	static function create(t Tp) returns Self
-		return Self{t: t}
-	end 'create'
-end 'Hq'
-
-function peekHq(x Hq)
-end 'peekHq'
-
-function isoHq(consumes x Hq)
-end 'isoHq'
-
-function main() returns ExitCode
-	let h = Hq.create(Tp.create(1, b: Bx.create(2)))
-	peekHq(h)
-	peekHq(h)
-	isoHq(h)
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3200: <fragment>:43:8: 'h' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa25-a-cond-plain-twice -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a-cond-plain-twice` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function readB(b Bx)
-end 'readB'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	readB(b)
-	_ = (b if lg(1) != 0 else b) as Bx
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:23:10: '(b if lg(1) != 0 else b) as isolated Bx' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-fa25-c-kept-part-merge -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-kept-part-merge` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tp is noncopyable
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, b Bx) returns Self
-		return Self{n: n, b: b}
-	end 'create'
-end 'Tp'
-
-function peekP(x Tp)
-end 'peekP'
-
-function main() returns ExitCode
-	let u = Tp.create(1, b: Bx.create(2))
-	let k = u.b
-	peekP(u)
-	peekP(u)
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let m = merge u
-	m.b.n = 9
-	k.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:30:10: 'u' is not an isolated value; `merge` moves an isolated region into the current one
+error E3900: specs/model-regions/model-hand-fa24-a3-for-cond-locals-unrelated-write.maxon:19:19: 'xs' is borrowed, not owned, so it cannot be moved into field 'xs'; 'Array with Tk' cannot be copied ('Array with Tk' holds 'Tk' as its elements; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
+error E2013: specs/model-regions/model-hand-fa24-a3-for-cond-locals-unrelated-write.maxon:27:4: 'h.xs' cannot be changed because 'h' is a let; declare it with 'var'
+error E2013: specs/model-regions/model-hand-fa24-a3-for-cond-locals-unrelated-write.maxon:29:3: 'o.c' cannot be changed because 'o' is a let; declare it with 'var'
+error E2013: specs/model-regions/model-hand-fa24-a3-for-cond-locals-unrelated-write.maxon:30:3: 'e.n' is a part of 'e', the variable of a plain for, which lends each element read-only; write 'for mutates' to change the elements
 ```

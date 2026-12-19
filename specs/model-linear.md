@@ -1,7 +1,7 @@
 ---
 feature: model-linear
 status: experimental
-keywords: [model, capmodel, region, capability]
+keywords: [ownership, destructor, noncopyable, linear]
 category: semantics
 ---
 
@@ -9,11 +9,9 @@ category: semantics
 
 ## Documentation
 
-These cases are programs of the capmodel executable model, translated to Maxon by
-`tools/scripts/model-specs/generate.py` (`docs/SPECS.md`, "Model-derived specs") and pinned to the model's verdict on
-linear types, finalizers and their hand-backs. A program the model accepts runs and exits 0; one it refuses fails to compile, with the diagnostic
-the compiler gives. A case is written only where the compiler and the model agree, so the suite fails
-the day the compiler stops agreeing with a verdict the model pinned. The rule set is `core-m3w-fa25`.
+These cases pin what the compiler does with programs about linear types, finalizers and their hand-backs: a program it accepts runs and exits 0, and one it
+refuses fails to compile with the diagnostics pinned. Each case's prose says what the compiler does and, where the earlier model's
+verdict on the same program differs, which rule of `docs/DIFFERENCES.md` makes the two differ.
 
 ## Tests
 
@@ -203,45 +201,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-finding-ad-lit-no-window -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `lit-no-window` of redteamAD/t13.txt, in capmodel `reggio/REPORTRTAD.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'Rl'
-
-function useS(s Sn)
-	match s 'x1'
-		ok then break
-		notSent(r) then r.fin(1)
-	end 'x1'
-end 'useS'
-
-function main() returns ExitCode
-	let v = Rl.create(0) as Rl
-	useS(Sn.notSent(v))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:31:18: cannot store an isolated 'Rl' into 'Sn.notSent.r', which holds a mutable 'Rl'; `merge` it first
-```
-
 <!-- test: model-finding-ad-h1-nomodify -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `h1-nomodify` of redteamAD/t4.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
@@ -285,8 +244,7 @@ end 'main'
 ```
 
 <!-- test: model-finding-ad-v-match-window -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v-match-window` of redteamAD/t5.txt, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v-match-window` of redteamAD/t5.txt, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -341,7 +299,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:49:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-finding-ad-v-match-window.maxon:33:20: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-finding-ad-v-match-window.maxon:39:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-finding-ad-v-match-window.maxon:48:16: this value is dropped when the statement ends, because nothing takes it, but 'Sn' cannot be dropped ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-finding-ad-v-match-window.maxon:50:2: 'v' still holds its value at this 'return', which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-finding-ad-oneopen-method -->
@@ -560,8 +521,7 @@ end 'main'
 ```
 
 <!-- test: model-finding-ae-rec-list-drop-tail -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224, E4014. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `rec-list-drop-tail` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E4014, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `rec-list-drop-tail` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -594,13 +554,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:4:7: type 'Ll' contains a reference cycle (via Ll → cons.t: Ll); recursive type references are not allowed
-error E3224: <fragment>:25:3: the case 'cons' carries the linear value 't', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E4014: specs/model-linear/model-finding-ae-rec-list-drop-tail.maxon:4:7: type 'Ll' contains a reference cycle (via Ll → cons.t: Ll); recursive type references are not allowed
+error E3900: specs/model-linear/model-finding-ae-rec-list-drop-tail.maxon:22:19: 'h' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-finding-ae-mutual-union-drop -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224, E4014. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `mutual-union-drop` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E4014, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `mutual-union-drop` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -638,13 +597,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:4:7: type 'A' contains a reference cycle (via A → a1.b: B → b1.a: A); recursive type references are not allowed
-error E3224: <fragment>:30:3: the case 'a1' carries the linear value 'b', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E4014: specs/model-linear/model-finding-ae-mutual-union-drop.maxon:4:7: type 'A' contains a reference cycle (via A → a1.b: B → b1.a: A); recursive type references are not allowed
 ```
 
 <!-- test: model-finding-ae-union-method-plain -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SELF`; the compiler refuses it with E3224. Model program `union-method-plain` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E3064, where the earlier model refused it by `R-LIN-SELF`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `union-method-plain` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -678,7 +635,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:9:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E3064: specs/model-linear/model-finding-ae-union-method-plain.maxon:28:2: result of pure function 'Sn.isOk' must be used
+error E3919: specs/model-linear/model-finding-ae-union-method-plain.maxon:29:2: 'u' still holds its value at this 'return', which drops it, but 'Sn' cannot be dropped ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-finding-ae-mixed-union-iso-nonlinear-arm-write -->
@@ -775,65 +733,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-finding-ae-w-match-consume-in-one-call-open -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `w-match-consume-in-one-call-open` of redteamAE/p14.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'Rl'
-
-type Hd
-	var k as Num
-
-	static function create(k Num) returns Self
-		return Self{k: k}
-	end 'create'
-
-	function run(u Sn)
-		match u 'x1'
-			ok then break
-			notSent(q) then useS(giveS(q))
-		end 'x1'
-	end 'run'
-end 'Hd'
-
-function giveS(r Rl) returns Sn
-	return Sn.notSent(r)
-end 'giveS'
-
-function useS(s Sn)
-	match s 'x1'
-		ok then break
-		notSent(r) then r.fin(1)
-	end 'x1'
-end 'useS'
-
-function main() returns ExitCode
-	let bx = Hd.create(0) as Hd
-	let u = Sn.notSent(Rl.create(1))
-	bx.run(u)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:51:9: 'u' is mutable outside 'bx'; a call into an isolated region takes values, immutable or isolated
 ```
 
 <!-- test: model-finding-ae-match-in-loop-refill -->
@@ -959,8 +858,7 @@ end 'main'
 ```
 
 <!-- test: model-finding-ae-linear-union-method-self-twice -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SELF`; the compiler refuses it with E3224. Model program `linear-union-method-self-twice` of redteamAE/p23.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-SELF`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `linear-union-method-self-twice` of redteamAE/p23.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -995,7 +893,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:9:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E3900: specs/model-linear/model-finding-ae-linear-union-method-self-twice.maxon:11:20: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-finding-ae-linear-union-method-self-twice.maxon:30:2: 'u' still holds its value at this 'return', which drops it, but 'Sn' cannot be dropped ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-finding-ae-record-method-linear-self-field-via-match -->
@@ -1158,8 +1057,7 @@ end 'main'
 ```
 
 <!-- test: model-finding-ae-iso-payload-drop -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `iso-payload-drop` of redteamAE/p5.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `iso-payload-drop` of redteamAE/p5.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1189,7 +1087,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:26:3: the case 'held' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3919: specs/model-linear/model-finding-ae-iso-payload-drop.maxon:25:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-finding-ae-iso-payload-two-matches -->
@@ -1269,8 +1167,7 @@ end 'main'
 ```
 
 <!-- test: model-finding-ae-iso-payload-return-nofin -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `iso-payload-return-nofin` of redteamAE/p5.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `iso-payload-return-nofin` of redteamAE/p5.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1303,12 +1200,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-finding-ae-iso-payload-return-nofin.maxon:22:23: 'r' is borrowed, not owned, so it cannot be moved into the return value; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-finding-ae-iso-payload-return-nofin.maxon:27:6: this value is dropped by the discard, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-finding-ae-iso-payload-return-nofin.maxon:27:16: this value is dropped when the statement ends, because nothing takes it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-finding-ae-iso-payload-break -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `iso-payload-break` of redteamAE/p5.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `iso-payload-break` of redteamAE/p5.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1342,12 +1240,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:28:4: the case 'held' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3919: specs/model-linear/model-finding-ae-iso-payload-break.maxon:22:3: 'u' still holds its value when its scope ends, which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-finding-ae-iso-payload-break.maxon:25:14: 'u' still holds its value at this 'break', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
 ```
 
 <!-- test: model-finding-ae-iso-payload-array-of-union -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `iso-payload-array-of-union` of redteamAE/p5.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `iso-payload-array-of-union` of redteamAE/p5.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1376,7 +1274,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:3:11: 'Sh' is a linear value and cannot be a type argument of 'Array': a linear value lives only in locals, parameters and message arguments, so no container, promise, generic record or generic function holds one
+error E2013: specs/model-linear/model-finding-ae-iso-payload-array-of-union.maxon:23:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E3919: specs/model-linear/model-finding-ae-iso-payload-array-of-union.maxon:24:2: 'xs' still holds its value at this 'return', which drops it, but 'Array with Sh' cannot be dropped ('Array with Sh' holds 'Sh' as its elements; 'Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-finding-ae-varpayload-iso-param-twice -->
@@ -1662,8 +1561,7 @@ end 'main'
 ```
 
 <!-- test: model-finding-ae-array-linear-inferred -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `array-linear-inferred` of redteamAE/p9.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `array-linear-inferred` of redteamAE/p9.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -1686,260 +1584,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:3:11: 'Rl' is a linear value and cannot be a type argument of 'Array': a linear value lives only in locals, parameters and message arguments, so no container, promise, generic record or generic function holds one
-```
-
-<!-- test: model-finding-ae-clone-linear-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `clone-linear-union` of redteamAE/p9.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sh
-	none
-	held(r Rl)
-end 'Sh'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'Rl'
-
-function main() returns ExitCode
-	let u = Sh.held(Rl.create(1))
-	let c = u.clone()
-	match u 'x1'
-		none then break
-		held(r) then r.fin(1)
-	end 'x1'
-	match c 'x2'
-		none then break
-		held(r) then r.fin(2)
-	end 'x2'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:24:10: 'Sh' is unique (its field 'r' holds a unique 'Rl') and cannot be cloned
-```
-
-<!-- test: model-finding-ae-freeze-linear-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `freeze-linear-union` of redteamAE/p9.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sh
-	none
-	held(r Rl)
-end 'Sh'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'Rl'
-
-function main() returns ExitCode
-	let u = Sh.held(Rl.create(1)) as Sh
-	_ = freeze(u)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:24:17: 'Sh' is unique (its field 'r' holds a unique 'Rl') and cannot be frozen
-```
-
-<!-- test: model-finding-ae-merge-linear-iso -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `merge-linear-iso` of redteamAE/p9.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'Rl'
-
-type Hold
-	var keep as Rl
-
-	static function create(keep Rl) returns Self
-		return Self{keep: keep}
-	end 'create'
-end 'Hold'
-
-function main() returns ExitCode
-	let h = Hold.create(Rl.create(0))
-	let r = Rl.create(1) as Rl
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	h.keep = merge r
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3224: <fragment>:18:6: the field 'keep' holds a linear value, and a linear value lives only in locals, parameters and message arguments: a field would keep it past the code that must consume it
-```
-
-<!-- test: model-finding-ae-merge-linear-into-union -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `merge-linear-into-union` of redteamAE/p9.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'Rl'
-
-function useS(s Sn)
-	match s 'x1'
-		ok then break
-		notSent(r) then r.fin(1)
-	end 'x1'
-end 'useS'
-
-function main() returns ExitCode
-	let r = Rl.create(1) as Rl
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let s = Sn.notSent(merge r)
-	useS(s)
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-finding-ae-merge-linear-twice -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `merge-linear-twice` of redteamAE/p9.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'Rl'
-
-function useS(s Sn)
-	match s 'x1'
-		ok then break
-		notSent(r) then r.fin(1)
-	end 'x1'
-end 'useS'
-
-function main() returns ExitCode
-	let r = Rl.create(1) as Rl
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let s = Sn.notSent(merge r)
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let t = Sn.notSent(merge r)
-	useS(s)
-	useS(t)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:32:27: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: model-finding-ae-freeze-linear-record -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `freeze-linear-record` of redteamAE/p9.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'Rl'
-
-function main() returns ExitCode
-	let r = Rl.create(1) as Rl
-	_ = freeze(r)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:19:17: 'Rl' is unique and cannot be frozen
-```
-
-<!-- test: model-finding-ae-clone-linear-record -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `clone-linear-record` of redteamAE/p9.txt, in capmodel `reggio/REPORTRTAE.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'Rl'
-
-function main() returns ExitCode
-	let r = Rl.create(1)
-	let c = r.clone()
-	r.fin(1)
-	c.fin(2)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:19:10: 'Rl' is unique and cannot be cloned
+error E3919: specs/model-linear/model-finding-ae-array-linear-inferred.maxon:17:14: this value is dropped by the discard, but 'Array with Rl' cannot be dropped ('Array with Rl' holds 'Rl' as its elements; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-t-send-arg-then-throw -->
@@ -1995,8 +1640,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-m-peek-in-arg -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-peek-in-arg` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3102, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m-peek-in-arg` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2021,13 +1665,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: specs/model-linear/model-hand-ab-m-peek-in-arg.maxon:20:8: use of moved value 'r': its ownership moved to a destructor
 ```
 
 <!-- test: model-hand-ab-m-fin-arg-self -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-fin-arg-self` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "No two names reach one place in a call". Model program `m-fin-arg-self` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2049,7 +1692,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:19:8: 'q' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/model-linear/model-hand-ab-m-fin-arg-self.maxon:16:8: use of moved value 'q': its ownership moved to a destructor
 ```
 
 <!-- test: model-hand-ab-m-fin-arg-other-moves -->
@@ -2096,8 +1739,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-m-fin-arg-other-dropped -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `m-fin-arg-other-dropped` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m-fin-arg-other-dropped` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2134,12 +1776,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:28:11: this drops 'o', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-m-fin-arg-other-dropped.maxon:32:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-m-fin-recv-moved-then-arg -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `m-fin-recv-moved-then-arg` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3102, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m-fin-recv-moved-then-arg` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2160,8 +1801,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3102: specs/model-linear/model-hand-ab-m-fin-recv-moved-then-arg.maxon:16:8: use of moved value 'q': its ownership moved to a destructor
 ```
 
 <!-- test: model-hand-ab-m-return-self -->
@@ -2196,8 +1837,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-m-return-self-dropped -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `m-return-self-dropped` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m-return-self-dropped` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2223,7 +1863,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:23:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-m-return-self-dropped.maxon:20:8: this value is dropped by the discard, but 'Q' cannot be dropped ('Q' has a destructor); a 'Q' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-m-fin-in-peek -->
@@ -2259,8 +1899,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-m-destruct-then-use-self -->
-<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (docs/DIFFERENCES.md: A destructor ends its receiver when it returns) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-destruct-then-use-self` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3219, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A destructor ends its receiver when it returns". Model program `m-destruct-then-use-self` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2285,7 +1924,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:11: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+error E3219: specs/model-linear/model-hand-ab-m-destruct-then-use-self.maxon:13:7: unused local: 'ignored1' is bound and nothing reads it; delete it, or discard its value with '_ = '
 ```
 
 <!-- test: model-hand-ab-m-use-self-field-before -->
@@ -2315,8 +1954,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-m-self-moved-then-destruct -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m-self-moved-then-destruct` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `m-self-moved-then-destruct` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2341,13 +1979,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:17:12: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ab-u-nested-union-dropped -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `u-nested-union-dropped` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `u-nested-union-dropped` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2386,12 +2023,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:35:3: the case 'a' carries the linear value 's', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3919: specs/model-linear/model-hand-ab-u-nested-union-dropped.maxon:34:2: 'o' still holds its value at this 'return', which drops it, but 'Outer' cannot be dropped ('Outer' holds 'Sent' in the payload 's' of its case 'a'; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-u-array-of-union -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `u-array-of-union` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `u-array-of-union` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2423,7 +2059,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:3:11: 'Sent' is a linear value and cannot be a type argument of 'Array': a linear value lives only in locals, parameters and message arguments, so no container, promise, generic record or generic function holds one
+error E3919: specs/model-linear/model-hand-ab-u-array-of-union.maxon:26:16: this value is dropped by the discard, but 'Array with Sent' cannot be dropped ('Array with Sent' holds 'Sent' as its elements; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-u-union-method -->
@@ -2470,8 +2106,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-u-union-method-drop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `u-union-method-drop` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3064, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `u-union-method-drop` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2506,12 +2141,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:32:2: this drops 'w', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3064: specs/model-linear/model-hand-ab-u-union-method-drop.maxon:29:2: result of pure function 'W.isFull' must be used
+error E3919: specs/model-linear/model-hand-ab-u-union-method-drop.maxon:30:2: 'w' still holds its value at this 'return', which drops it, but 'W' cannot be dropped ('W' holds 'Resp' in the payload 'r' of its case 'full'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-u-match-in-loop-break -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `u-match-in-loop-break` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `u-match-in-loop-break` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2552,7 +2187,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:36:4: the case 'notSent' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ab-u-match-in-loop-break.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-u-match-in-loop-break.maxon:30:3: 's' still holds its value when its scope ends, which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-u-match-in-loop-break.maxon:30:22: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-u-match-in-loop-break.maxon:33:17: 's' still holds its value at this 'break', which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
 ```
 
 <!-- test: model-hand-ab-u-match-scrut-expr -->
@@ -2597,8 +2235,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-u-match-scrut-expr-bare -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `u-match-scrut-expr-bare` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `u-match-scrut-expr-bare` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2635,7 +2272,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:33:3: the case 'notSent' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ab-u-match-scrut-expr-bare.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-u-match-scrut-expr-bare.maxon:28:8: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-u-match-scrut-expr-bare.maxon:28:19: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-u-match-param -->
@@ -2684,8 +2323,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-u-match-param-drop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `u-match-param-drop` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `u-match-param-drop` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2722,7 +2360,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:30:10: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ab-u-match-param-drop.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-u-match-param-drop.maxon:31:4: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-u-match-param-drop.maxon:31:15: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-u-return-union-from-arm -->
@@ -2819,8 +2459,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-u-union-two-payloads-one -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `u-union-two-payloads-one` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `u-union-two-payloads-one` of redteamAB.hand_ab1, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2854,7 +2493,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:30:3: the case 'both' carries the linear value 'b', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ab-u-union-two-payloads-one.maxon:27:19: 'a' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-u-union-two-payloads-one.maxon:29:2: 't' still holds its value at this 'return', which drops it, but 'Two' cannot be dropped ('Two' holds 'Resp' in the payload 'a' of its case 'both'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-u-union-same-name -->
@@ -3238,8 +2878,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-k-isolated-union-drop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `k-isolated-union-drop` of redteamAB.hand_ab10, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `k-isolated-union-drop` of redteamAB.hand_ab10, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3273,46 +2912,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:32:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-```
-
-<!-- test: model-hand-ab-k-ret-immutable -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R4-RESULT`; the compiler refuses it with E3209. Model program `k-ret-immutable` of redteamAB.hand_ab10, in capmodel `reggio/REPORTRTAB.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function f() returns frozen with Resp
-	return Resp.create(0)
-end 'f'
-
-function main() returns ExitCode
-	_ = f()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3209: <fragment>:22:9: a return does not fit the declared result: 'Resp.create(0)' is mutable, the result is immutable; freeze it
+error E3900: specs/model-linear/model-hand-ab-k-isolated-union-drop.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-k-isolated-union-drop.maxon:28:6: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-k-isolated-union-drop.maxon:28:17: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-k-isolated-union-drop.maxon:28:28: this value is dropped by the discard, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-min-temp-receiver -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `min-temp-receiver` of redteamAB.hand_ab10, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `min-temp-receiver` of redteamAB.hand_ab10, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3341,12 +2948,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:26:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-min-temp-receiver.maxon:23:6: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-min-temp-field -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `min-temp-field` of redteamAB.hand_ab10, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `min-temp-field` of redteamAB.hand_ab10, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3371,12 +2977,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:22:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-min-temp-field.maxon:19:11: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-min-discard-var -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `min-discard-var` of redteamAB.hand_ab10, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `min-discard-var` of redteamAB.hand_ab10, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3401,12 +3006,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:24:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-min-discard-var.maxon:20:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-s-slot-param-var -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `s-slot-param-var` of redteamAB.hand_ab12, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `s-slot-param-var` of redteamAB.hand_ab12, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3436,12 +3040,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:22:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E3900: specs/model-linear/model-hand-ab-s-slot-param-var.maxon:19:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-s-slot-param-var.maxon:25:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-s-slot-param-var-after -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `s-slot-param-var-after` of redteamAB.hand_ab12, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `s-slot-param-var-after` of redteamAB.hand_ab12, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3472,13 +3076,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:22:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
-error E3224: <fragment>:28:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E3900: specs/model-linear/model-hand-ab-s-slot-param-var-after.maxon:19:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ab-s-slot-param-refill -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `s-slot-param-refill` of redteamAB.hand_ab12, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `s-slot-param-refill` of redteamAB.hand_ab12, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3510,12 +3112,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:22:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E3900: specs/model-linear/model-hand-ab-s-slot-param-refill.maxon:19:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-s-slot-param-refill.maxon:25:2: this assignment drops the value that 'r' holds, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-s-slot-param-refill.maxon:27:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-s-slot-param-two -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3102, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `s-slot-param-two` of redteamAB.hand_ab12, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `s-slot-param-two` of redteamAB.hand_ab12, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3546,8 +3149,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:22:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
-error E3102: <fragment>:28:13: 'r' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-linear/model-hand-ab-s-slot-param-two.maxon:19:2: 'a' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ab-s-slot-param-two.maxon:20:2: 'b' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3102: specs/model-linear/model-hand-ab-s-slot-param-two.maxon:25:13: 'r' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3919: specs/model-linear/model-hand-ab-s-slot-param-two.maxon:26:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-f-for-body-linear-local -->
@@ -3595,8 +3200,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-f-for-break-linear -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `f-for-break-linear` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `f-for-break-linear` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3636,12 +3240,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:35:3: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ab-f-for-break-linear.maxon:30:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
+error E3919: specs/model-linear/model-hand-ab-f-for-break-linear.maxon:32:12: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-f-for-continue-linear -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `f-for-continue-linear` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `f-for-continue-linear` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3681,12 +3285,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:35:3: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ab-f-for-continue-linear.maxon:30:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
+error E3919: specs/model-linear/model-hand-ab-f-for-continue-linear.maxon:32:12: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-f-for-outer-consume -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f-for-outer-consume` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f-for-outer-consume` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3726,7 +3330,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:35:3: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E2013: specs/model-linear/model-hand-ab-f-for-outer-consume.maxon:30:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
+error E3102: specs/model-linear/model-hand-ab-f-for-outer-consume.maxon:33:3: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ab-f-for-outer-consume-after -->
@@ -3777,8 +3382,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-f-for-return-outer -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `f-for-return-outer` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `f-for-return-outer` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3823,12 +3427,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:35:3: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ab-f-for-return-outer.maxon:30:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
+error E3919: specs/model-linear/model-hand-ab-f-for-return-outer.maxon:33:3: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-f-while-two-iterations -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f-while-two-iterations` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f-while-two-iterations` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3864,12 +3468,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:4: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3102: specs/model-linear/model-hand-ab-f-while-two-iterations.maxon:27:4: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ab-f-while-var-refill-conditional -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f-while-var-refill-conditional` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f-while-var-refill-conditional` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3906,7 +3509,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:3: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3102: specs/model-linear/model-hand-ab-f-while-var-refill-conditional.maxon:26:3: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ab-f-while-var-refill-nonetwork -->
@@ -3950,8 +3553,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-f-while-break-after-consume -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `f-while-break-after-consume` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `f-while-break-after-consume` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -3981,12 +3583,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:24:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-f-while-break-after-consume.maxon:22:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ab-f-while-break-before-consume -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f-while-break-before-consume` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f-while-break-before-consume` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4019,12 +3620,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:3: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3102: specs/model-linear/model-hand-ab-f-while-break-before-consume.maxon:25:3: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ab-f-while-cond-consume -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `f-while-cond-consume` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `f-while-cond-consume` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4057,7 +3657,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:12: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3900: specs/model-linear/model-hand-ab-f-while-cond-consume.maxon:19:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-f-while-cond-consume.maxon:28:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-f-while-cond-fresh -->
@@ -4177,8 +3778,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-f-loop-continue-before-consume-else -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `f-loop-continue-before-consume-else` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `f-loop-continue-before-consume-else` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4215,12 +3815,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:4: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-f-loop-continue-before-consume-else.maxon:28:4: 'r' still holds its value at this 'continue', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-f-match-arm-in-loop-continue -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `f-match-arm-in-loop-continue` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `f-match-arm-in-loop-continue` of redteamAB.hand_ab3, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -4266,7 +3865,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:41:4: the case 'notSent' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ab-f-match-arm-in-loop-continue.maxon:28:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-f-match-arm-in-loop-continue.maxon:35:3: 's' still holds its value when its scope ends, which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-f-match-arm-in-loop-continue.maxon:35:22: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-f-match-arm-in-loop-continue.maxon:38:17: 's' still holds its value at this 'continue', which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
 ```
 
 <!-- test: model-hand-ab-s-handback-twice-one-full -->
@@ -4845,150 +4447,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ab-s-merge-linear -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `s-merge-linear` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function main() returns ExitCode
-	let r = Resp.create(0) as Resp
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let q = merge r
-	q.fin(1)
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ab-s-merge-linear-use -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `s-merge-linear-use` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function main() returns ExitCode
-	let r = Resp.create(0) as Resp
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	_ = merge r
-	r.fin(1)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3102: <fragment>:24:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: model-hand-ab-s-merge-drop -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `s-merge-drop` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function main() returns ExitCode
-	let r = Resp.create(0) as Resp
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	_ = merge r
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3223: <fragment>:24:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-```
-
-<!-- test: model-hand-ab-s-freeze-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `s-freeze-union` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sent
-	ok
-	notSent(r Resp)
-end 'Sent'
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function giveS(r Resp) returns Sent
-	return Sent.notSent(r)
-end 'giveS'
-
-function main() returns ExitCode
-	let s = giveS(Resp.create(0)) as Sent
-	_ = freeze(s)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:32:17: 'Sent' is unique (its field 'r' holds a unique 'Resp') and cannot be frozen
-```
-
 <!-- test: model-hand-ab-s-reassign-after-move-in-branch -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `s-reassign-after-move-in-branch` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-reassign-after-move-in-branch` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5022,7 +4482,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:31:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3919: specs/model-linear/model-hand-ab-s-reassign-after-move-in-branch.maxon:24:2: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3102: specs/model-linear/model-hand-ab-s-reassign-after-move-in-branch.maxon:28:2: use of moved value 'r': its ownership moved to a destructor
 ```
 
 <!-- test: model-hand-ab-s-reassign-after-move-branch-ok -->
@@ -5066,8 +4527,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-s-consume-in-branch-refill-after -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `s-consume-in-branch-refill-after` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-consume-in-branch-refill-after` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5101,12 +4561,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:27:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-s-consume-in-branch-refill-after.maxon:25:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ab-s-conditional-move-then-assign -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `s-conditional-move-then-assign` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-conditional-move-then-assign` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5140,7 +4599,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:27:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-s-conditional-move-then-assign.maxon:25:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ab-s-while-assign -->
@@ -5270,8 +4729,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-s-shadow-in-nested-block-both-consumed-by-name -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `s-shadow-in-nested-block-both-consumed-by-name` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-shadow-in-nested-block-both-consumed-by-name` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5307,7 +4765,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3919: specs/model-linear/model-hand-ab-s-shadow-in-nested-block-both-consumed-by-name.maxon:28:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3102: specs/model-linear/model-hand-ab-s-shadow-in-nested-block-both-consumed-by-name.maxon:30:2: use of moved value 'r': its ownership moved to a destructor
 ```
 
 <!-- test: model-hand-ab-s-shadow-then-outer-moved-inside -->
@@ -5387,8 +4846,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-s-two-scopes-same-name-sequence -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `s-two-scopes-same-name-sequence` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-two-scopes-same-name-sequence` of redteamAB.hand_ab5, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5423,12 +4881,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:32:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-s-two-scopes-same-name-sequence.maxon:28:12: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-r-temp-union-field -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `r-temp-union-field` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `r-temp-union-field` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5462,12 +4919,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:30:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-r-temp-union-field.maxon:28:8: this value is dropped when the statement ends, because nothing takes it, but 'W' cannot be dropped ('W' holds 'Resp' in the payload 'r' of its case 'full'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-r-temp-as-arg-peek -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `r-temp-as-arg-peek` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `r-temp-as-arg-peek` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5496,12 +4952,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:22:2: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-r-temp-as-arg-peek.maxon:23:14: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-r-return-self -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SELF`; the compiler refuses it with E3224. Model program `r-return-self` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-SELF`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `r-return-self` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5529,7 +4984,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:16:10: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E3900: specs/model-linear/model-hand-ab-r-return-self.maxon:14:10: 'self' is borrowed, not owned, so it cannot be moved into the return value; 'Me2' cannot be copied ('Me2' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ab-d-let-underscore-field -->
@@ -5563,8 +5018,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-d-let-underscore-passr -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `d-let-underscore-passR` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `d-let-underscore-passR` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5594,12 +5048,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:28:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ab-d-let-underscore-passr.maxon:19:9: 'r' is borrowed, not owned, so it cannot be moved into the return value; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-d-let-underscore-passr.maxon:24:6: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-d-let-underscore-passr.maxon:25:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-d-cond-var-fresh -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `d-cond-var-fresh` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-COND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `d-cond-var-fresh` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5626,12 +5081,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:23:13: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-d-cond-var-fresh.maxon:20:11: 'a' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ab-d-two-args-same -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `d-two-args-same` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "No two names reach one place in a call". Model program `d-two-args-same` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5662,7 +5116,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:13: 'r' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3900: specs/model-linear/model-hand-ab-d-two-args-same.maxon:19:2: 'a' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ab-d-two-args-same.maxon:20:2: 'b' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-d-two-args-same.maxon:26:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-d-assign-passr -->
@@ -5701,8 +5157,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-d-assign-from-other -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `d-assign-from-other` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `d-assign-from-other` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5730,7 +5185,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:24:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-d-assign-from-other.maxon:21:2: this assignment drops the value that 'r' holds, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-d-assign-from-other-moved -->
@@ -5849,8 +5304,7 @@ error E3102: specs/model-linear/model-hand-ab-d-param-alias-callee.maxon:37:16: 
 ```
 
 <!-- test: model-hand-ab-d-iter-bind-loop-var -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `d-iter-bind-loop-var` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `d-iter-bind-loop-var` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5885,12 +5339,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:11: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3102: specs/model-linear/model-hand-ab-d-iter-bind-loop-var.maxon:26:11: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ab-d-consume-in-cond-expr -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `d-consume-in-cond-expr` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `d-consume-in-cond-expr` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5920,12 +5373,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:27:13: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ab-d-consume-in-cond-expr.maxon:19:9: 'r' is borrowed, not owned, so it cannot be moved into the return value; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-d-consume-in-cond-expr.maxon:24:12: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-d-consume-in-cond-expr.maxon:25:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-d-cond-throw-arm-consume -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `d-cond-throw-arm-consume` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `d-cond-throw-arm-consume` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5959,12 +5413,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:27: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ab-d-cond-throw-arm-consume.maxon:23:9: 'r' is borrowed, not owned, so it cannot be moved into the return value; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-d-cond-throw-arm-consume.maxon:28:7: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-d-cond-throw-arm-consume.maxon:29:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-d-cond-arm-moves-var -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `d-cond-arm-moves-var` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `d-cond-arm-moves-var` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -5999,12 +5454,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:32:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-linear/model-hand-ab-d-cond-arm-moves-var.maxon:23:9: 'r' is borrowed, not owned, so it cannot be moved into the return value; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-d-cond-arm-moves-var.maxon:28:7: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-d-cond-arm-moves-var-handled -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `d-cond-arm-moves-var-handled` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `d-cond-arm-moves-var-handled` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6039,7 +5494,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:27:27: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ab-d-cond-arm-moves-var-handled.maxon:19:9: 'r' is borrowed, not owned, so it cannot be moved into the return value; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ab-d-cond-arm-moves-var-handled.maxon:23:2: 'r' still holds its value when its scope ends, which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ab-d-cond-arm-moves-var-handled.maxon:24:7: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-m-spawn-fails-linear-live -->
@@ -6238,8 +5695,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ab-fz-finalizer-recursive-both -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `fz-finalizer-recursive-both` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `fz-finalizer-recursive-both` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6264,13 +5720,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:15:12: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ab-fz-finalizer-fields-linear -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `fz-finalizer-fields-linear` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `fz-finalizer-fields-linear` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6306,7 +5761,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:28:11: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ab-fz-finalizer-fields-linear.maxon:30:11: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ab-fz-destruct-self-not-last -->
@@ -6390,42 +5845,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ab-fz-linear-record-with-int-fields-clone -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `fz-linear-record-with-int-fields-clone` of redteamAB.hand_ab8, in capmodel `reggio/REPORTRTAB.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function main() returns ExitCode
-	let r = Resp.create(0)
-	let c = r.clone()
-	r.fin(1)
-	c.fin(1)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:23:10: 'Resp' is unique and cannot be cloned
-```
-
 <!-- test: model-hand-ac-fin-return-before -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `fin-return-before` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `fin-return-before` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6450,13 +5871,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3223: <fragment>:13:4: this drops 'self', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ac-fin-loop-destruct -->
-<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (docs/DIFFERENCES.md: A destructor ends its receiver when it returns) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `fin-loop-destruct` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A destructor ends its receiver when it returns". Model program `fin-loop-destruct` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6487,13 +5907,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:14:13: use of moved value 'self': it was moved in an earlier iteration of this loop
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ac-fin-use-after-destruct -->
-<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (docs/DIFFERENCES.md: A destructor ends its receiver when it returns) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `fin-use-after-destruct` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A destructor ends its receiver when it returns". Model program `fin-use-after-destruct` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6517,8 +5936,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:13:10: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ac-fin-self-into-union -->
@@ -6561,8 +5980,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-fin-self-into-union-dropped -->
-<!-- skip: language difference: E3067 refuses only a discard here, of any value that no call, send, await or panic made, a bare name too, where maxon's also refuses a self-assignment and admits a bare name, a let _ and a value it constructs (docs/DIFFERENCES.md: A discard takes a value something made) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `fin-self-into-union-dropped` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3067, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A discard takes a value something made". Model program `fin-self-into-union-dropped` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6593,7 +6011,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:16:11: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3067: specs/model-linear/model-hand-ac-fin-self-into-union-dropped.maxon:17:3: '_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end
 ```
 
 <!-- test: model-hand-ac-fin-self-to-fn -->
@@ -6631,8 +6049,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-fin-self-to-fn-nonconsuming -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `fin-self-to-fn-nonconsuming` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `fin-self-to-fn-nonconsuming` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6661,7 +6078,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:20:10: this drops 't', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-fin-self-to-fn-nonconsuming.maxon:11:11: 'self' still holds its value when its scope ends, which drops it, but 'Fz' cannot be dropped ('Fz' has a destructor); a 'Fz' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-fin-self-send -->
@@ -6714,8 +6131,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-fin-self-send-drop-handler -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `fin-self-send-drop-handler` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "Services". Model program `fin-self-send-drop-handler` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6758,7 +6174,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:14:5: the case 'mailboxFull' carries the linear value 't', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3966: specs/model-linear/model-hand-ac-fin-self-send-drop-handler.maxon:29:23: the parameter 't' of the message 'take' takes a 'Fz', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Fz'
 ```
 
 <!-- test: model-hand-ac-fin-recv-other-instance -->
@@ -6823,8 +6239,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-fin-method-returns-self-dropped -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `fin-method-returns-self-dropped` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `fin-method-returns-self-dropped` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6850,7 +6265,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:23:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-fin-method-returns-self-dropped.maxon:20:8: this value is dropped by the discard, but 'Fz' cannot be dropped ('Fz' has a destructor); a 'Fz' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-fin-method-returns-self-chain -->
@@ -6915,8 +6330,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-hb-two-linear-two-names -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `hb-two-linear-two-names` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "Services". Model program `hb-two-linear-two-names` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -6959,7 +6373,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:38:4: the case 'mailboxFull' carries the linear value 'b', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3966: specs/model-linear/model-hand-ac-hb-two-linear-two-names.maxon:25:22: the parameter 'a' of the message 'two' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes a Resp'
+error E3966: specs/model-linear/model-hand-ac-hb-two-linear-two-names.maxon:25:30: the parameter 'b' of the message 'two' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes b Resp'
+error E3900: specs/model-linear/model-hand-ac-hb-two-linear-two-names.maxon:35:30: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-hb-nonlinear-first-one-name -->
@@ -7008,159 +6424,6 @@ end 'main'
 ```
 ```exitcode
 0
-```
-
-<!-- test: model-hand-ac-hb-refill-var-in-handler -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `hb-refill-var-in-handler` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-service Hq
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(t Resp)
-		t.fin(1)
-	end 'take'
-end 'Hq'
-
-function main() returns ExitCode
-	let a = spawn Hq.create(0)
-	var r = Resp.create(0)
-	try a.take(r) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then r = q
-		end 'x2'
-	end 'h1'
-	r.fin(1)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:38:28: cannot store an isolated 'Resp' into 'r', which holds a mutable 'Resp'; `merge` it first
-```
-
-<!-- test: model-hand-ac-hb-refill-var-in-handler-no-use -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `hb-refill-var-in-handler-no-use` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-service Hq
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(t Resp)
-		t.fin(1)
-	end 'take'
-end 'Hq'
-
-function main() returns ExitCode
-	let a = spawn Hq.create(0)
-	var r = Resp.create(0)
-	try a.take(r) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then r = q
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:38:28: cannot store an isolated 'Resp' into 'r', which holds a mutable 'Resp'; `merge` it first
-```
-
-<!-- test: model-hand-ac-hb-loop-refill -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `hb-loop-refill` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-service Hq
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(t Resp)
-		t.fin(1)
-	end 'take'
-end 'Hq'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function main() returns ExitCode
-	let a = spawn Hq.create(0)
-	var r = Resp.create(0)
-	var i = 2 as Num
-	while i != 0 'w1'
-		try a.take(r) otherwise (sendFailure) 'h2'
-			match sendFailure 'x3'
-				serviceStopped(q) then r = q
-			end 'x3'
-		end 'h2'
-		i = lg(0)
-	end 'w1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:44:29: cannot store an isolated 'Resp' into 'r', which holds a mutable 'Resp'; `merge` it first
 ```
 
 <!-- test: model-hand-ac-hb-send-in-loop-fresh -->
@@ -7220,8 +6483,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-hb-handler-breaks -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `hb-handler-breaks` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "Services". Model program `hb-handler-breaks` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7271,12 +6533,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:43:5: the case 'mailboxFull' carries the linear value 't', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3966: specs/model-linear/model-hand-ac-hb-handler-breaks.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
 ```
 
 <!-- test: model-hand-ac-hb-handler-returns -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `hb-handler-returns` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "Services". Model program `hb-handler-returns` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7322,7 +6583,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:36:4: the case 'mailboxFull' carries the linear value 't', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3966: specs/model-linear/model-hand-ac-hb-handler-returns.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
 ```
 
 <!-- test: model-hand-ac-hb-union-arg -->
@@ -7393,8 +6654,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-hb-union-arg-handler-drops -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `hb-union-arg-handler-drops` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "Services". Model program `hb-union-arg-handler-drops` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7448,7 +6708,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:49:4: the case 'mailboxFull' carries the linear value 's', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3966: specs/model-linear/model-hand-ac-hb-union-arg-handler-drops.maxon:30:24: the parameter 's' of the message 'takeS' takes a 'Sent', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes s Sent'
+error E3900: specs/model-linear/model-hand-ac-hb-union-arg-handler-drops.maxon:39:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-hb-send-twice-same-var -->
@@ -7682,8 +6943,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-hb-forward-param-no-handler-consume -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `hb-forward-param-no-handler-consume` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "Services". Model program `hb-forward-param-no-handler-consume` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7742,12 +7002,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:43:5: the case 'mailboxFull' carries the linear value 't', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3966: specs/model-linear/model-hand-ac-hb-forward-param-no-handler-consume.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
+error E3966: specs/model-linear/model-hand-ac-hb-forward-param-no-handler-consume.maxon:37:34: the parameter 'r' of the message 'go' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Resp'
+error E3900: specs/model-linear/model-hand-ac-hb-forward-param-no-handler-consume.maxon:51:30: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-ub-while-cond-temp -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-while-cond-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ub-while-cond-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7783,12 +7044,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-ub-while-cond-temp.maxon:28:8: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-union-nonlinear-from-temp -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-union-nonlinear-from-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ub-union-nonlinear-from-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7822,12 +7082,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-ub-union-nonlinear-from-temp.maxon:28:11: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-cond-cond-arms -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-cond-cond-arms` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ub-cond-cond-arms` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7856,12 +7115,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:26:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-ub-cond-cond-arms.maxon:23:13: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-send-operand-temp -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-send-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ub-send-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7903,12 +7161,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:39:8: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ac-ub-send-operand-temp.maxon:26:8: 'self.n' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ac-ub-send-operand-temp.maxon:36:10: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-await-operand-temp -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-await-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ub-await-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7950,12 +7208,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:39:22: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-ub-await-operand-temp.maxon:36:20: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-spawn-operand-temp -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-spawn-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ub-spawn-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -7992,12 +7249,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:34:19: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-ub-spawn-operand-temp.maxon:31:22: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-new-operand-temp -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-new-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ub-new-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8034,12 +7290,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:34:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-ub-new-operand-temp.maxon:31:17: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-for-iterable-temp -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-for-iterable-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ub-for-iterable-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8073,12 +7328,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:29:3: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-ub-for-iterable-temp.maxon:27:7: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-return-temp-receiver -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-return-temp-receiver` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `ub-return-temp-receiver` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8107,7 +7361,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:22:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-ub-return-temp-receiver.maxon:19:14: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-return-union-temp-ok -->
@@ -8160,8 +7414,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-ub-array-of-linear -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `ub-array-of-linear` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `ub-array-of-linear` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8189,12 +7442,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:3:11: 'Resp' is a linear value and cannot be a type argument of 'Array': a linear value lives only in locals, parameters and message arguments, so no container, promise, generic record or generic function holds one
+error E2013: specs/model-linear/model-hand-ac-ub-array-of-linear.maxon:22:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
+error E3919: specs/model-linear/model-hand-ac-ub-array-of-linear.maxon:23:2: 'a' still holds its value at this 'return', which drops it, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ub-array-of-linear-union -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `ub-array-of-linear-union` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `ub-array-of-linear-union` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8227,12 +7480,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:3:11: 'Sent' is a linear value and cannot be a type argument of 'Array': a linear value lives only in locals, parameters and message arguments, so no container, promise, generic record or generic function holds one
+error E2013: specs/model-linear/model-hand-ac-ub-array-of-linear-union.maxon:27:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
+error E3919: specs/model-linear/model-hand-ac-ub-array-of-linear-union.maxon:28:2: 'a' still holds its value at this 'return', which drops it, but 'Array with Sent' cannot be dropped ('Array with Sent' holds 'Sent' as its elements; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-underscore-binding -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `wc-underscore-binding` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `wc-underscore-binding` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8270,12 +7523,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:34:3: the case 'notSent' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ac-wc-underscore-binding.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-wc-underscore-binding.maxon:28:21: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-wc-underscore-binding.maxon:33:2: 's' still holds its value at this 'return', which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-underscore-binding-two -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `wc-underscore-binding-two` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `wc-underscore-binding-two` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8309,12 +7563,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:30:3: the case 'both' carries the linear value 'a', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3919: specs/model-linear/model-hand-ac-wc-underscore-binding-two.maxon:29:2: 'p' still holds its value at this 'return', which drops it, but 'Pair' cannot be dropped ('Pair' holds 'Resp' in the payload 'a' of its case 'both'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-underscore-handler -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `wc-underscore-handler` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "Services". Model program `wc-underscore-handler` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8366,12 +7619,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:37:4: the case 'mailboxFull' carries the linear value 't', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3966: specs/model-linear/model-hand-ac-wc-underscore-handler.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
 ```
 
 <!-- test: model-hand-ac-wc-underscore-let -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `wc-underscore-let` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-underscore-let` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8396,12 +7648,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:23:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-wc-underscore-let.maxon:19:11: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-underscore-let-call -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `wc-underscore-let-call` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-underscore-let-call` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8430,12 +7681,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:27:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-wc-underscore-let-call.maxon:23:6: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-underscore-let-iso-var -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `wc-underscore-let-iso-var` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-underscore-let-iso-var` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8460,12 +7710,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:24:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-wc-underscore-let-iso-var.maxon:20:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-underscore-let-union -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `wc-underscore-let-union` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-underscore-let-union` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8499,7 +7748,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:32:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ac-wc-underscore-let-union.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-wc-underscore-let-union.maxon:28:6: this value is dropped by the discard, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-wc-underscore-let-union.maxon:28:17: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-non-exhaustive-no-linear-case -->
@@ -8632,8 +7883,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-wc-match-arm-assign-scrutinee-var -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `wc-match-arm-assign-scrutinee-var` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-match-arm-assign-scrutinee-var` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8675,12 +7925,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:36:8: use of moved value 's': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-linear/model-hand-ac-wc-match-arm-assign-scrutinee-var.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-wc-match-arm-assign-scrutinee-var.maxon:28:21: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3186: specs/model-linear/model-hand-ac-wc-match-arm-assign-scrutinee-var.maxon:31:19: 's' is borrowed by a binding of an enclosing match on 's'; 'Sent' cannot be copied ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor), so change it after the match
+error E3919: specs/model-linear/model-hand-ac-wc-match-arm-assign-scrutinee-var.maxon:31:19: this assignment drops the value that 's' holds, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
+error E3900: specs/model-linear/model-hand-ac-wc-match-arm-assign-scrutinee-var.maxon:35:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-wc-match-arm-assign-scrutinee-var.maxon:37:2: 's' still holds its value at this 'return', which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-match-var-arm-refill-path -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `wc-match-var-arm-refill-path` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-match-var-arm-refill-path` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8726,7 +7980,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:43:7: use of moved value 's': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-linear/model-hand-ac-wc-match-var-arm-refill-path.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ac-wc-match-var-arm-refill-path.maxon:30:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-wc-match-var-arm-refill-path.maxon:35:21: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-wc-match-var-arm-refill-path.maxon:37:11: this assignment drops the value that 's' holds, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
+error E3900: specs/model-linear/model-hand-ac-wc-match-var-arm-refill-path.maxon:38:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-wc-match-var-arm-refill-path.maxon:41:2: 's' still holds its value at this 'return', which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-match-two-vars-same-arm-names -->
@@ -8820,8 +8079,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-wc-match-on-param-union-linear-returned-dropped -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `wc-match-on-param-union-linear-returned-dropped` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-match-on-param-union-linear-returned-dropped` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8862,12 +8120,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:39:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ac-wc-match-on-param-union-linear-returned-dropped.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ac-wc-match-on-param-union-linear-returned-dropped.maxon:30:26: 'r' is borrowed, not owned, so it cannot be moved into the return value; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-wc-match-on-param-union-linear-returned-dropped.maxon:35:6: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-wc-match-on-param-union-linear-returned-dropped.maxon:35:13: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-wc-match-on-param-union-linear-returned-dropped.maxon:35:24: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-return-in-arm-leaves-other-payload -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `wc-return-in-arm-leaves-other-payload` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-return-in-arm-leaves-other-payload` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8912,12 +8173,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:35:11: this drops 't', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ac-wc-return-in-arm-leaves-other-payload.maxon:26:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ac-wc-return-in-arm-leaves-other-payload.maxon:33:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-wc-return-in-arm-leaves-other-payload.maxon:39:9: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-wc-return-in-arm-leaves-other-payload.maxon:39:21: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-wc-send-linear-without-handback -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `wc-send-linear-without-handback` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-SEND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-send-linear-without-handback` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8955,12 +8218,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:35:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3966: specs/model-linear/model-hand-ac-wc-send-linear-without-handback.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
+error E3919: specs/model-linear/model-hand-ac-wc-send-linear-without-handback.maxon:32:2: this try drops the error it catches without naming it, but 'Hq5.take.sendError' cannot be dropped ('Hq5.take.sendError' holds 'Resp' in the payload 't' of its case 'serviceStopped'; 'Resp' has a destructor): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value
 ```
 
 <!-- test: model-hand-ac-wc-spawn-linear-arg -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `wc-spawn-linear-arg` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `wc-spawn-linear-arg` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -8997,98 +8260,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:34:20: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-```
-
-<!-- test: model-hand-ac-sw-merge-linear -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `sw-merge-linear` of redteamAC.hand_ac15, in capmodel `reggio/REPORTRTAC.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-type Box
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Box'
-
-function main() returns ExitCode
-	let r = Resp.create(0) as Resp
-	_ = Box.create(0)
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	_ = merge r
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3223: <fragment>:33:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-```
-
-<!-- test: model-hand-ac-sw-clone-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `sw-clone-union` of redteamAC.hand_ac15, in capmodel `reggio/REPORTRTAC.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sent
-	ok
-	notSent(r Resp)
-end 'Sent'
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function giveS(r Resp) returns Sent
-	return Sent.notSent(r)
-end 'giveS'
-
-function useS(s Sent)
-	match s 'x1'
-		ok then break
-		notSent(r) then r.fin(1)
-	end 'x1'
-end 'useS'
-
-function main() returns ExitCode
-	let s = giveS(Resp.create(0))
-	let c = s.clone()
-	useS(s)
-	useS(c)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:39:10: 'Sent' is unique (its field 'r' holds a unique 'Resp') and cannot be cloned
+error E3919: specs/model-linear/model-hand-ac-wc-spawn-linear-arg.maxon:31:23: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-ua-spawn-and-exit-with-pending-handback -->
@@ -9424,8 +8596,7 @@ error E3102: specs/model-linear/model-hand-ac-li-peek-fin-then-fin.maxon:27:2: u
 ```
 
 <!-- test: model-hand-ac-li-in-loop -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `li-in-loop` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `li-in-loop` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9463,12 +8634,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:8: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3900: specs/model-linear/model-hand-ac-li-in-loop.maxon:23:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-li-in-loop.maxon:33:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-li-in-if -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `li-in-if` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `li-in-if` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9501,12 +8672,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:30:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-linear/model-hand-ac-li-in-if.maxon:19:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-li-method-consume -->
-<!-- skip: language difference: a place passed mutates, consumes or sets overlaps nothing else the call or the statement holds, where maxon shares the place by a reference count (docs/DIFFERENCES.md: No two names reach one place in a call) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `li-method-consume` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "No two names reach one place in a call". Model program `li-method-consume` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9537,7 +8707,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:28:16: 'r' is passed at two arguments of this call, and a unique value has one name; pass it once
+error E3102: specs/model-linear/model-hand-ac-li-method-consume.maxon:25:16: use of moved value 'r': its ownership moved to parameter 'r'
 ```
 
 <!-- test: model-hand-ac-li-param-forward -->
@@ -9812,8 +8982,7 @@ error E3102: specs/model-linear/model-hand-ac-hb-iso-var-use-after.maxon:38:6: u
 ```
 
 <!-- test: model-hand-ac-hb-iso-refill -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `hb-iso-refill` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `hb-iso-refill` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9857,12 +9026,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:42:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3966: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
+error E3919: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:33:13: 'r' is moved into parameter 't' here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3900: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:35:31: 'q' is borrowed, not owned, so it cannot be moved into variable 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3102: specs/model-linear/model-hand-ac-hb-iso-refill.maxon:38:2: use of moved value 'r': its ownership moved to parameter 't'
 ```
 
 <!-- test: model-hand-ac-hb-iso-refill-no-use -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `hb-iso-refill-no-use` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `hb-iso-refill-no-use` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -9905,7 +9076,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:36:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3966: specs/model-linear/model-hand-ac-hb-iso-refill-no-use.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
+error E3919: specs/model-linear/model-hand-ac-hb-iso-refill-no-use.maxon:33:13: 'r' is moved into parameter 't' here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3900: specs/model-linear/model-hand-ac-hb-iso-refill-no-use.maxon:35:31: 'q' is borrowed, not owned, so it cannot be moved into variable 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-hb-iso-loop-refill -->
@@ -10165,8 +9338,7 @@ error E3102: specs/model-linear/model-hand-ac-hb-iso-handler-shadow-then-use.max
 ```
 
 <!-- test: model-hand-ac-min-h1-loop -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `min-h1-loop` of redteamAC.hand_ac20, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `min-h1-loop` of redteamAC.hand_ac20, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10201,7 +9373,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:29:8: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3900: specs/model-linear/model-hand-ac-min-h1-loop.maxon:19:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-min-h1-call-result -->
@@ -10344,8 +9516,7 @@ error E3102: specs/model-linear/model-hand-ac-min-h1-finalizer.maxon:27:3: use o
 ```
 
 <!-- test: model-hand-ac-min-h1-recursion -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `min-h1-recursion` of redteamAC.hand_ac20, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `min-h1-recursion` of redteamAC.hand_ac20, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -10384,7 +9555,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:36:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-linear/model-hand-ac-min-h1-recursion.maxon:22:3: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-min-h1-control-plain -->
@@ -11088,8 +10259,7 @@ error E3102: specs/model-linear/model-hand-ac-ld-behaviour-param-twice.maxon:27:
 ```
 
 <!-- test: model-hand-ac-ld-for-array-lend -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `ld-for-array-lend` of redteamAC.hand_ac3, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `ld-for-array-lend` of redteamAC.hand_ac3, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11134,7 +10304,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:39:8: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3900: specs/model-linear/model-hand-ac-ld-for-array-lend.maxon:29:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ac-ld-for-array-lend.maxon:34:2: 'a' cannot be changed because 'a' is a let; declare it with 'var'
 ```
 
 <!-- test: model-hand-ac-sm-behaviour-self-method -->
@@ -11412,8 +10583,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-cond-fresh-and-var -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `cond-fresh-and-var` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-COND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `cond-fresh-and-var` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11444,7 +10614,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:27:13: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-cond-fresh-and-var.maxon:24:11: 'a' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ac-cond-union-fresh -->
@@ -11565,8 +10735,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-sh-same-scope-rebind -->
-<!-- skip: language difference: a name is bound once in a scope, so a second let of a name is E3006, where maxon allows it and refuses it only while the first holds a live linear value (E3223) (docs/DIFFERENCES.md: A name is bound once in a scope) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `sh-same-scope-rebind` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3006, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A name is bound once in a scope". Model program `sh-same-scope-rebind` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11593,7 +10762,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:25:2: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3006: specs/model-linear/model-hand-ac-sh-same-scope-rebind.maxon:20:2: 'r' is declared twice in this scope
 ```
 
 <!-- test: model-hand-ac-sh-match-payload-shadow -->
@@ -11640,8 +10809,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-sh-match-payload-shadow-outer-moved-inside -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `sh-match-payload-shadow-outer-moved-inside` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `sh-match-payload-shadow-outer-moved-inside` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11679,7 +10847,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:32:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ac-sh-match-payload-shadow-outer-moved-inside.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-sh-match-payload-shadow-outer-moved-inside.maxon:29:8: this value is dropped when the statement ends, because nothing takes it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-sh-match-payload-shadow-outer-moved-inside.maxon:29:19: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-sh-match-payload-shadow-outer-moved-inside.maxon:30:11: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3900: specs/model-linear/model-hand-ac-sh-match-payload-shadow-outer-moved-inside.maxon:31:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-sh-handler-name-shadow -->
@@ -11733,8 +10905,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-sh-handler-name-shadow-live-outer-dropped -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `sh-handler-name-shadow-live-outer-dropped` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `sh-handler-name-shadow-live-outer-dropped` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11777,12 +10948,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:42:2: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3966: specs/model-linear/model-hand-ac-sh-handler-name-shadow-live-outer-dropped.maxon:25:23: the parameter 't' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Resp'
+error E3900: specs/model-linear/model-hand-ac-sh-handler-name-shadow-live-outer-dropped.maxon:35:27: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-sh-loop-body-continue -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `sh-loop-body-continue` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `sh-loop-body-continue` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11819,7 +10990,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:4: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-sh-loop-body-continue.maxon:28:4: 'r' still holds its value at this 'continue', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-sh-loop-body-fresh-each-iter -->
@@ -11861,8 +11032,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-sh-param-shadow-let -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `sh-param-shadow-let` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `sh-param-shadow-let` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -11892,7 +11062,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:21:10: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-sh-param-shadow-let.maxon:24:9: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-sh-param-shadow-inner -->
@@ -11969,8 +11139,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-un-two-linear-payloads-one-consumed -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `un-two-linear-payloads-one-consumed` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `un-two-linear-payloads-one-consumed` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12007,7 +11176,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:29:3: the case 'both' carries the linear value 'b', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ac-un-two-linear-payloads-one-consumed.maxon:26:19: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-un-two-linear-payloads-one-consumed.maxon:31:15: this value is dropped when the statement ends, because nothing takes it, but 'Pair' cannot be dropped ('Pair' holds 'Resp' in the payload 'a' of its case 'both'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-un-mixed-payloads -->
@@ -12109,8 +11279,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-un-nested-wrap-arm-ignores -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `un-nested-wrap-arm-ignores` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `un-nested-wrap-arm-ignores` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12156,7 +11325,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:38:3: the case 'o' carries the linear value 's', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ac-un-nested-wrap-arm-ignores.maxon:29:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ac-un-nested-wrap-arm-ignores.maxon:40:13: this value is dropped when the statement ends, because nothing takes it, but 'Outer' cannot be dropped ('Outer' holds 'Sent' in the payload 's' of its case 'o'; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ac-un-nested-wrap-arm-ignores.maxon:40:26: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-un-match-twice-same-var -->
@@ -12203,136 +11374,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3102: specs/model-linear/model-hand-ac-un-match-twice-same-var.maxon:33:17: use of moved value 's': its ownership moved to a 'match consumes'
-```
-
-<!-- test: model-hand-ac-ul-union-literal-iso -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `ul-union-literal-iso` of redteamAC.hand_ac7, in capmodel `reggio/REPORTRTAC.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sent
-	ok
-	notSent(r Resp)
-end 'Sent'
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function useS(s Sent)
-	match s 'x1'
-		ok then break
-		notSent(r) then r.fin(1)
-	end 'x1'
-end 'useS'
-
-function main() returns ExitCode
-	let r = Resp.create(0) as Resp
-	let s = Sent.notSent(r)
-	r.fin(1)
-	useS(s)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:35:23: cannot store an isolated 'Resp' into 'Sent.notSent.r', which holds a mutable 'Resp'; `merge` it first
-```
-
-<!-- test: model-hand-ac-ul-union-literal-iso-return -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `ul-union-literal-iso-return` of redteamAC.hand_ac7, in capmodel `reggio/REPORTRTAC.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sent
-	ok
-	notSent(r Resp)
-end 'Sent'
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function useS(s Sent)
-	match s 'x1'
-		ok then break
-		notSent(r) then r.fin(1)
-	end 'x1'
-end 'useS'
-
-function f() returns Sent
-	let r = Resp.create(0) as Resp
-	let s = Sent.notSent(r)
-	r.fin(1)
-	return s
-end 'f'
-
-function main() returns ExitCode
-	useS(f())
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:35:23: cannot store an isolated 'Resp' into 'Sent.notSent.r', which holds a mutable 'Resp'; `merge` it first
-```
-
-<!-- test: model-hand-ac-ul-union-literal-iso-dropped-s -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `ul-union-literal-iso-dropped-s` of redteamAC.hand_ac7, in capmodel `reggio/REPORTRTAC.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sent
-	ok
-	notSent(r Resp)
-end 'Sent'
-
-type Resp
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-end 'Resp'
-
-function main() returns ExitCode
-	let r = Resp.create(0) as Resp
-	_ = Sent.notSent(r)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:28:23: cannot store an isolated 'Resp' into 'Sent.notSent.r', which holds a mutable 'Resp'; `merge` it first
 ```
 
 <!-- test: model-hand-ac-ul-union-literal-plain -->
@@ -12692,8 +11733,7 @@ error E3102: specs/model-linear/model-hand-ac-ul-iso-lend-in-while-cond.maxon:28
 ```
 
 <!-- test: model-hand-ac-gh-loopbrk-then-drop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `gh-loopbrk-then-drop` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `gh-loopbrk-then-drop` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12726,7 +11766,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-gh-loopbrk-then-drop.maxon:26:11: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ac-gh-loopbrk-then-consume -->
@@ -12768,8 +11808,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-rec-mutual-plain -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `rec-mutual-plain` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `rec-mutual-plain` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12808,7 +11847,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:36:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-linear/model-hand-ac-rec-mutual-plain.maxon:22:3: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ac-rec-self-plain -->
@@ -13022,8 +12061,7 @@ error E3102: specs/model-linear/model-hand-ac-rec-forward-ref.maxon:20:2: use of
 ```
 
 <!-- test: model-hand-ac-lp-break-skips-refill -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `lp-break-skips-refill` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `lp-break-skips-refill` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13061,7 +12099,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:28:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-lp-break-skips-refill.maxon:26:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ac-lp-continue-skips-refill -->
@@ -13109,8 +12147,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ac-lp-zero-iter-for -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `lp-zero-iter-for` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `lp-zero-iter-for` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13141,12 +12178,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:26:3: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3102: specs/model-linear/model-hand-ac-lp-zero-iter-for.maxon:24:3: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ac-lp-while-false-consumes -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `lp-while-false-consumes` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3102, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `lp-while-false-consumes` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13174,12 +12210,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:24:3: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E3102: specs/model-linear/model-hand-ac-lp-while-false-consumes.maxon:21:3: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ac-lp-while-true-consumes-break -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `lp-while-true-consumes-break` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `lp-while-true-consumes-break` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13208,12 +12243,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:23:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-ac-lp-while-true-consumes-break.maxon:21:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ac-lp-while-true-consume-after -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `lp-while-true-consume-after` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `lp-while-true-consume-after` of redteamAC.hand_ac8, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13243,7 +12277,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:27:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3919: specs/model-linear/model-hand-ac-lp-while-true-consume-after.maxon:21:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3102: specs/model-linear/model-hand-ac-lp-while-true-consume-after.maxon:24:2: use of moved value 'r': its ownership moved to a destructor
 ```
 
 <!-- test: model-hand-ac-lp-loop-condition-consumes-fresh -->
@@ -13544,8 +12579,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-n-wrap-drop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `n-wrap-drop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `n-wrap-drop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13592,7 +12626,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:45:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-n-wrap-drop.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-n-wrap-drop.maxon:41:6: this value is dropped by the discard, but 'Wrap' cannot be dropped ('Wrap' holds 'Sent' in the payload 's' of its case 'w1'; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-n-wrap-twice -->
@@ -13663,8 +12698,7 @@ error E3102: specs/model-linear/model-hand-ad-n-wrap-twice.maxon:57:7: use of mo
 ```
 
 <!-- test: model-hand-ad-n-wrap-match-leak-payload -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `n-wrap-match-leak-payload` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `n-wrap-match-leak-payload` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13715,7 +12749,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:47:3: the case 'w1' carries the linear value 's', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E2013: specs/model-linear/model-hand-ad-n-wrap-match-leak-payload.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-n-wrap-match-leak-payload.maxon:46:2: 'w' still holds its value at this 'return', which drops it, but 'Wrap' cannot be dropped ('Wrap' holds 'Sent' in the payload 's' of its case 'w1'; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-n-wrap-match-s-and-w -->
@@ -13789,8 +12824,7 @@ error E3102: specs/model-linear/model-hand-ad-n-wrap-match-s-and-w.maxon:60:7: u
 ```
 
 <!-- test: model-hand-ad-n-two-pair -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `n-two-pair` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `n-two-pair` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13832,12 +12866,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:38:3: the case 'pair' carries the linear value 'b', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E2013: specs/model-linear/model-hand-ad-n-two-pair.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ad-n-two-pair.maxon:35:19: 'a' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ad-n-two-pair.maxon:37:2: 't' still holds its value at this 'return', which drops it, but 'Two' cannot be dropped ('Two' holds 'Resp' in the payload 'a' of its case 'pair'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-c-break-drop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `c-break-drop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-break-drop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13878,12 +12913,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:34:4: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-c-break-drop.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-c-break-drop.maxon:31:4: 'r' still holds its value at this 'break', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-c-continue-drop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `c-continue-drop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-continue-drop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13924,12 +12959,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:35:4: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-c-continue-drop.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-c-continue-drop.maxon:32:4: 'r' still holds its value at this 'continue', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-c-return-in-loop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `c-return-in-loop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-return-in-loop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -13974,7 +13009,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:34:4: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-c-return-in-loop.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-c-return-in-loop.maxon:31:4: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-c-loop-create-consume -->
@@ -14020,8 +13056,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-c-loop-consume-outer -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c-loop-consume-outer` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `c-loop-consume-outer` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14059,7 +13094,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:3: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E2013: specs/model-linear/model-hand-ad-c-loop-consume-outer.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3102: specs/model-linear/model-hand-ad-c-loop-consume-outer.maxon:30:3: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ad-c-loop-consume-and-refill -->
@@ -14107,8 +13143,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-c-loop-refill-break-before -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `c-loop-refill-break-before` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-loop-refill-break-before` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14150,12 +13185,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:32:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-c-loop-refill-break-before.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-c-loop-refill-break-before.maxon:30:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ad-c-loop-refill-break-after-consume -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c-loop-refill-break-after-consume` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-loop-refill-break-after-consume` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14198,12 +13233,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:40:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-ad-c-loop-refill-break-after-consume.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-c-loop-refill-break-after-consume.maxon:30:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3102: specs/model-linear/model-hand-ad-c-loop-refill-break-after-consume.maxon:37:2: use of moved value 'r': its ownership moved to a destructor
 ```
 
 <!-- test: model-hand-ad-c-loop-refill-cond -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c-loop-refill-cond` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-loop-refill-cond` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14241,7 +13277,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:35:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-ad-c-loop-refill-cond.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-c-loop-refill-cond.maxon:28:2: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3102: specs/model-linear/model-hand-ad-c-loop-refill-cond.maxon:32:2: use of moved value 'r': its ownership moved to a destructor
 ```
 
 <!-- test: model-hand-ad-c-if-else-consume -->
@@ -14287,8 +13325,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-c-if-one-arm -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `c-if-one-arm` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-if-one-arm` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14324,12 +13361,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-c-if-one-arm.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-c-if-one-arm.maxon:29:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ad-c-nested-if -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `c-nested-if` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-nested-if` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14373,12 +13410,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:38:3: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-c-nested-if.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-c-nested-if.maxon:36:4: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ad-c-while-cond-consume -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c-while-cond-consume` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-while-cond-consume` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14419,12 +13456,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:36:13: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E2013: specs/model-linear/model-hand-ad-c-while-cond-consume.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ad-c-while-cond-consume.maxon:27:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ad-c-while-cond-consume.maxon:36:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-c-while-cond-consume-once -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c-while-cond-consume-once` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-while-cond-consume-once` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14469,12 +13507,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:37:13: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E2013: specs/model-linear/model-hand-ad-c-while-cond-consume-once.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ad-c-while-cond-consume-once.maxon:27:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ad-c-while-cond-consume-once.maxon:40:2: 'r' still holds its value at this 'return', which drops it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-c-if-cond-consume -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `c-if-cond-consume` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `c-if-cond-consume` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14517,7 +13556,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:37:3: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-ad-c-if-cond-consume.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ad-c-if-cond-consume.maxon:27:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ad-s-shadow -->
@@ -14563,8 +13603,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-s-shadow-drop-inner -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `s-shadow-drop-inner` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-shadow-drop-inner` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14601,12 +13640,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:33:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-s-shadow-drop-inner.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-s-shadow-drop-inner.maxon:29:12: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-s-overwrite -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `s-overwrite` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-overwrite` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14641,7 +13680,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-s-overwrite.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-s-overwrite.maxon:28:2: this assignment drops the value that 'r' holds, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-s-overwrite-moved -->
@@ -14685,8 +13725,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-s-overwrite-in-if -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `s-overwrite-in-if` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-overwrite-in-if` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14724,7 +13763,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-s-overwrite-in-if.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-s-overwrite-in-if.maxon:29:3: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ad-s-overwrite-with-self-call -->
@@ -14855,8 +13895,7 @@ error E3102: specs/model-linear/model-hand-ad-s-let-from-var.maxon:30:2: use of 
 ```
 
 <!-- test: model-hand-ad-s-alias-in-if -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `s-alias-in-if` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-alias-in-if` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14894,12 +13933,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:35:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-ad-s-alias-in-if.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-s-alias-in-if.maxon:29:11: 'r' is moved into variable 'a' here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3102: specs/model-linear/model-hand-ad-s-alias-in-if.maxon:32:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 <!-- test: model-hand-ad-s-alias-in-loop -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `s-alias-in-loop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `s-alias-in-loop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14938,12 +13978,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:33:11: use of moved value 'r': it was moved in an earlier iteration of this loop
+error E2013: specs/model-linear/model-hand-ad-s-alias-in-loop.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3102: specs/model-linear/model-hand-ad-s-alias-in-loop.maxon:30:11: use of moved value 'r': it was moved in an earlier iteration of this loop
 ```
 
 <!-- test: model-hand-ad-s-assign-alias -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `s-assign-alias` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s-assign-alias` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -14980,7 +14020,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:34:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-ad-s-assign-alias.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-s-assign-alias.maxon:29:2: this assignment drops the value that 'a' holds, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3102: specs/model-linear/model-hand-ad-s-assign-alias.maxon:31:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
 ```
 
 <!-- test: model-hand-ad-w-one-call-open-consume -->
@@ -15178,8 +14220,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-o-cond-new-drop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `o-cond-new-drop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o-cond-new-drop` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15212,12 +14253,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:2: this drops '_', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-o-cond-new-drop.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-o-cond-new-drop.maxon:27:22: this value is dropped by the discard, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-o-cond-var-fresh -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `o-cond-var-fresh` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-COND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o-cond-var-fresh` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15252,12 +14293,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:31:13: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ad-o-cond-var-fresh.maxon:18:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ad-o-cond-var-fresh.maxon:28:11: 'a' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-ad-o-iter-array -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `o-iter-array` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `o-iter-array` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15302,12 +14343,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:3:11: 'Sent' is a linear value and cannot be a type argument of 'Array': a linear value lives only in locals, parameters and message arguments, so no container, promise, generic record or generic function holds one
+error E2013: specs/model-linear/model-hand-ad-o-iter-array.maxon:25:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ad-o-iter-array.maxon:34:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ad-o-iter-array.maxon:39:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E3919: specs/model-linear/model-hand-ad-o-iter-array.maxon:39:21: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ad-o-iter-array.maxon:40:2: 'xs' still holds its value at this 'return', which drops it, but 'Array with Sent' cannot be dropped ('Array with Sent' holds 'Sent' as its elements; 'Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-o-record-method-returns-self -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SELF`; the compiler refuses it with E3224. Model program `o-record-method-returns-self` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-SELF`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `o-record-method-returns-self` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15335,12 +14379,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:12:10: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E3900: specs/model-linear/model-hand-ad-o-record-method-returns-self.maxon:12:10: 'self' is borrowed, not owned, so it cannot be moved into the return value; 'Rs' cannot be copied ('Rs' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ad-o-record-method-passes-self -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SELF`; the compiler refuses it with E3224. Model program `o-record-method-passes-self` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-SELF`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `o-record-method-passes-self` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15371,12 +14414,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:12:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E3900: specs/model-linear/model-hand-ad-o-record-method-passes-self.maxon:19:2: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rs' cannot be copied ('Rs' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ad-o-consuming-method-passes-self-twice -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-consuming-method-passes-self-twice` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o-consuming-method-passes-self-twice` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15407,7 +14449,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:9: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+error E3919: specs/model-linear/model-hand-ad-o-consuming-method-passes-self-twice.maxon:11:11: 'self' still holds its value when its scope ends, which drops it, but 'Rs' cannot be dropped ('Rs' has a destructor); a 'Rs' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-ad-o-consuming-method-passes-self-twice.maxon:20:2: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rs' cannot be copied ('Rs' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ad-o-consuming-method-keeps-self-out -->
@@ -15481,8 +14524,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-o-consuming-method-self-destruct-after-pass -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-consuming-method-self-destruct-after-pass` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `o-consuming-method-self-destruct-after-pass` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15512,12 +14554,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:13:12: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-linear/model-hand-ad-o-consuming-method-self-destruct-after-pass.maxon:19:2: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rs' cannot be copied ('Rs' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ad-o-consuming-method-while -->
-<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (docs/DIFFERENCES.md: A destructor ends its receiver when it returns) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-consuming-method-while` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A destructor ends its receiver when it returns". Model program `o-consuming-method-while` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15548,13 +14589,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:14:13: use of moved value 'self': it was moved in an earlier iteration of this loop
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ad-o-consuming-method-field-write-after -->
-<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (docs/DIFFERENCES.md: A destructor ends its receiver when it returns) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-consuming-method-field-write-after` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A destructor ends its receiver when it returns". Model program `o-consuming-method-field-write-after` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15578,13 +14618,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:13:3: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ad-o-consuming-method-read-after-destruct -->
-<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (docs/DIFFERENCES.md: A destructor ends its receiver when it returns) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-consuming-method-read-after-destruct` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A destructor ends its receiver when it returns". Model program `o-consuming-method-read-after-destruct` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15608,13 +14647,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:13:10: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ad-o-consuming-method-peek-after-destruct -->
-<!-- skip: language difference: a destructor ends its receiver when it returns, and no `destruct self` statement ends it sooner (docs/DIFFERENCES.md: A destructor ends its receiver when it returns) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `o-consuming-method-peek-after-destruct` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A destructor ends its receiver when it returns". Model program `o-consuming-method-peek-after-destruct` of redteamAD.hand_ad1, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15642,13 +14680,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:17:10: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ad-n-handler-shadows-outer -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `n-handler-shadows-outer` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `n-handler-shadows-outer` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -15721,7 +14758,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:74:2: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3966: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:30:23: the parameter 'r' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Resp'
+error E3966: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:34:22: the parameter 'r' of the message 'two' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Resp'
+error E3966: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:34:30: the parameter 's' of the message 'two' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes s Resp'
+error E3966: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:39:29: the parameter 'r' of the message 'mix' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Resp'
+error E3966: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:43:24: the parameter 's' of the message 'takeS' takes a 'Sent', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes s Sent'
+error E3900: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:51:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:60:27: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ad-n-handler-shadows-outer.maxon:65:27: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ad-n-handler-shadows-outer-fin -->
@@ -16157,8 +15201,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-n-arm-name-is-outer-linear-drop -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `n-arm-name-is-outer-linear-drop` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `n-arm-name-is-outer-linear-drop` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -16198,12 +15241,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:35:3: the case 'notSent' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ad-n-arm-name-is-outer-linear-drop.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ad-n-arm-name-is-outer-linear-drop.maxon:29:21: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ad-n-arm-name-is-outer-linear-drop.maxon:35:2: 's' still holds its value at this 'return', which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-n-arm-name-is-outer-linear-use-outer -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `n-arm-name-is-outer-linear-use-outer` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `n-arm-name-is-outer-linear-use-outer` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -16242,12 +15286,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:33:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3900: specs/model-linear/model-hand-ad-n-arm-name-is-outer-linear-use-outer.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ad-n-arm-name-is-outer-linear-use-outer.maxon:29:21: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ad-n-arm-name-is-outer-linear-use-outer.maxon:31:11: 'r' is moved into a destructor here on one path only, so the other path would drop it, but 'Resp' cannot be dropped; move it on every path, or end it on every path
+error E3900: specs/model-linear/model-hand-ad-n-arm-name-is-outer-linear-use-outer.maxon:32:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ad-n-arm-name-is-outer-linear-use-outer.maxon:34:2: 's' still holds its value at this 'return', which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-j-break-in-arm -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `j-break-in-arm` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `j-break-in-arm` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -16293,12 +15340,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:40:4: the case 'notSent' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ad-j-break-in-arm.maxon:28:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ad-j-break-in-arm.maxon:34:3: 's' still holds its value when its scope ends, which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ad-j-break-in-arm.maxon:34:22: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ad-j-break-in-arm.maxon:37:17: 's' still holds its value at this 'break', which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
 ```
 
 <!-- test: model-hand-ad-j-return-in-arm -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `j-return-in-arm` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `j-return-in-arm` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -16340,12 +15389,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:34:3: the case 'notSent' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3900: specs/model-linear/model-hand-ad-j-return-in-arm.maxon:24:22: 'r' is borrowed, not owned, so it cannot be moved into field 'r'; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ad-j-return-in-arm.maxon:28:2: 's' still holds its value when its scope ends, which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ad-j-return-in-arm.maxon:28:21: this value is dropped when the statement ends, because nothing takes it, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ad-j-return-in-arm.maxon:31:16: 's' still holds its value at this 'return', which drops it, but 'Sent' cannot be dropped ('Sent' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
 ```
 
 <!-- test: model-hand-ad-j-handler-return -->
-<!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3224. Model program `j-handler-return` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3966, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "Services". Model program `j-handler-return` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -16418,7 +15469,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:62:4: the case 'mailboxFull' carries the linear value 'r', and this arm must bind it to a name and consume it: a pattern that leaves it behind drops it
+error E3966: specs/model-linear/model-hand-ad-j-handler-return.maxon:30:23: the parameter 'r' of the message 'take' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Resp'
+error E3966: specs/model-linear/model-hand-ad-j-handler-return.maxon:34:22: the parameter 'r' of the message 'two' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Resp'
+error E3966: specs/model-linear/model-hand-ad-j-handler-return.maxon:34:30: the parameter 's' of the message 'two' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes s Resp'
+error E3966: specs/model-linear/model-hand-ad-j-handler-return.maxon:39:29: the parameter 'r' of the message 'mix' takes a 'Resp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Resp'
+error E3966: specs/model-linear/model-hand-ad-j-handler-return.maxon:43:24: the parameter 's' of the message 'takeS' takes a 'Sent', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes s Sent'
+error E3900: specs/model-linear/model-hand-ad-j-handler-return.maxon:51:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ad-j-handler-in-loop-refill -->
@@ -16748,8 +15804,7 @@ error E3102: specs/model-linear/model-hand-ad-k-forward-keeper-chain.maxon:33:2:
 ```
 
 <!-- test: model-hand-ad-k-forward-keeper-mutual -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `k-forward-keeper-mutual` of redteamAD.hand_ad7, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `k-forward-keeper-mutual` of redteamAD.hand_ad7, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -16792,7 +15847,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:40:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-linear/model-hand-ad-k-forward-keeper-mutual.maxon:26:3: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ad-k-forward-keeper-self -->
@@ -16839,8 +15894,7 @@ error E3102: specs/model-linear/model-hand-ad-k-forward-keeper-self.maxon:33:2: 
 ```
 
 <!-- test: model-hand-ad-k-forward-keeper-self-no-keep -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3102. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `k-forward-keeper-self-no-keep` of redteamAD.hand_ad7, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler accepts it and the program exits 0, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `k-forward-keeper-self-no-keep` of redteamAD.hand_ad7, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -16876,8 +15930,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3102: <fragment>:34:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+```exitcode
+0
 ```
 
 <!-- test: model-hand-ad-k-forward-keeper-through-method -->
@@ -17102,8 +16156,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ad-k-forward-keeper-union-fn-peek -->
-<!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `k-forward-keeper-union-fn-peek` of redteamAD.hand_ad7, in capmodel `reggio/REPORTRTAD.txt`.
+The compiler refuses it with E3900, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `k-forward-keeper-union-fn-peek` of redteamAD.hand_ad7, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -17141,8 +16194,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E3900: specs/model-linear/model-hand-ad-k-forward-keeper-union-fn-peek.maxon:26:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Resp' cannot be copied ('Resp' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ad-k-forward-keeper-union-fn-peek.maxon:34:2: 's' still holds its value at this 'return', which drops it, but 'Sn' cannot be dropped ('Sn' holds 'Resp' in the payload 'r' of its case 'notSent'; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ad-hole-match-window -->
@@ -17260,8 +16314,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-b1-byref-union-param -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `b1-byref-union-param` of redteamAF.hand_af1, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `b1-byref-union-param` of redteamAF.hand_af1, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -17316,13 +16369,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:41:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
-error E3224: <fragment>:50:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-af-b1-byref-union-param.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-b1-byref-union-param.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-af-b1-byref-union-param.maxon:48:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-b1-byref-union-param.maxon:50:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-b2-byref-union-param-once -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `b2-byref-union-param-once` of redteamAF.hand_af1, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `b2-byref-union-param-once` of redteamAF.hand_af1, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -17373,12 +16427,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:41:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-af-b2-byref-union-param-once.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-b2-byref-union-param-once.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-b2-byref-union-param-once.maxon:46:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-b3-byref-union-param-refilled -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `b3-byref-union-param-refilled` of redteamAF.hand_af1, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `b3-byref-union-param-refilled` of redteamAF.hand_af1, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -17431,12 +16486,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:41:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-af-b3-byref-union-param-refilled.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-b3-byref-union-param-refilled.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-b3-byref-union-param-refilled.maxon:46:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-af-b3-byref-union-param-refilled.maxon:48:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-r1-record-field-union-match -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `r1-record-field-union-match` of redteamAF.hand_af1, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `r1-record-field-union-match` of redteamAF.hand_af1, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -17495,8 +16552,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:43:6: the field 'u' holds a linear value, and a linear value lives only in locals, parameters and message arguments: a field would keep it past the code that must consume it
-error E3224: <fragment>:53:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-af-r1-record-field-union-match.maxon:32:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-r1-record-field-union-match.maxon:44:18: 'u' is borrowed, not owned, so it cannot be moved into field 'u'; 'Uq' cannot be copied ('Uq' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-r1-record-field-union-match.maxon:49:23: this value is dropped when the statement ends, because nothing takes it, but 'Uq' cannot be dropped ('Uq' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-af-r1-record-field-union-match.maxon:52:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-r1-record-field-union-match.maxon:54:2: 'k' still holds its value at this 'return', which drops it, but 'Pk' cannot be dropped ('Pk' holds 'Uq' in its field 'u'; 'Uq' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-b4-binder-named-like-linear-outer -->
@@ -17997,74 +17057,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-af-c4-clone-mixed-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `c4-clone-mixed-union` of redteamAF.hand_af21, in capmodel `reggio/REPORTRTAF.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function main() returns ExitCode
-	let u = Mp.m1(Bx.create(1))
-	let v = u.clone()
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-	match v 'x2'
-		m0(x) then x.fin(2)
-		m1(y) then y.n = 2
-	end 'x2'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:49:10: 'Mp' is unique (its field 'x' holds a unique 'Rl') and cannot be cloned
-```
-
 <!-- test: model-hand-af-l1-continue-after-consume -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l1-continue-after-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `l1-continue-after-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -18120,12 +17114,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:47:9: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E2013: specs/model-linear/model-hand-af-l1-continue-after-consume.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-l1-continue-after-consume.maxon:46:17: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l1-continue-after-consume.maxon:51:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-l2-conditional-continue-after-consume -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l2-conditional-continue-after-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `l2-conditional-continue-after-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -18183,12 +17178,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:47:9: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E2013: specs/model-linear/model-hand-af-l2-conditional-continue-after-consume.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-l2-conditional-continue-after-consume.maxon:46:17: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l2-conditional-continue-after-consume.maxon:53:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-l3-break-after-consume -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `l3-break-after-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l3-break-after-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -18239,12 +17235,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:42:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-af-l3-break-after-consume.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-l3-break-after-consume.maxon:42:17: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l3-break-after-consume.maxon:46:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-l4-continue-before-consume -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `l4-continue-before-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l4-continue-before-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -18302,12 +17299,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:46:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-af-l4-continue-before-consume.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-l4-continue-before-consume.maxon:49:17: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l4-continue-before-consume.maxon:53:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-l5-continue-skips-consume-then-consume-after-loop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l5-continue-skips-consume-then-consume-after-loop` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l5-continue-skips-consume-then-consume-after-loop` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -18370,7 +17368,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:57:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-af-l5-continue-skips-consume-then-consume-after-loop.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-l5-continue-skips-consume-then-consume-after-loop.maxon:50:17: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-af-l5-continue-skips-consume-then-consume-after-loop.maxon:56:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l5-continue-skips-consume-then-consume-after-loop.maxon:58:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-l6-refill-before-continue -->
@@ -18439,8 +17440,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-l7-refill-only-on-one-path -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `l7-refill-only-on-one-path` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l7-refill-only-on-one-path` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -18499,12 +17499,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:46:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-af-l7-refill-only-on-one-path.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-l7-refill-only-on-one-path.maxon:46:17: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l7-refill-only-on-one-path.maxon:49:4: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-af-l7-refill-only-on-one-path.maxon:54:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-l8-refill-only-on-one-path-then-use -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l8-refill-only-on-one-path-then-use` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l8-refill-only-on-one-path-then-use` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -18567,12 +17569,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:57:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-af-l8-refill-only-on-one-path-then-use.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-l8-refill-only-on-one-path-then-use.maxon:46:17: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l8-refill-only-on-one-path-then-use.maxon:49:4: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-af-l8-refill-only-on-one-path-then-use.maxon:56:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l8-refill-only-on-one-path-then-use.maxon:58:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-l11-for-break -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `l11-for-break` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l11-for-break` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -18627,12 +17632,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:45:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-af-l11-for-break.maxon:30:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E2013: specs/model-linear/model-hand-af-l11-for-break.maxon:41:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E2013: specs/model-linear/model-hand-af-l11-for-break.maxon:42:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E3900: specs/model-linear/model-hand-af-l11-for-break.maxon:46:17: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l11-for-break.maxon:50:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-l12-for-continue-consume -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l12-for-continue-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `l12-for-continue-consume` of redteamAF.hand_af22, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -18687,7 +17695,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:46:9: use of moved value 'u': it was moved in an earlier iteration of this loop
+error E2013: specs/model-linear/model-hand-af-l12-for-continue-consume.maxon:30:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E2013: specs/model-linear/model-hand-af-l12-for-continue-consume.maxon:41:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E2013: specs/model-linear/model-hand-af-l12-for-continue-consume.maxon:42:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E3900: specs/model-linear/model-hand-af-l12-for-continue-consume.maxon:46:17: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-l12-for-continue-consume.maxon:50:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-s1-binder-named-like-outer-iso -->
@@ -18963,8 +17975,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-s8-binder-shadows-param -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `s8-binder-shadows-param` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `s8-binder-shadows-param` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -19014,7 +18025,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:39:10: this drops 'q', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-af-s8-binder-shadows-param.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-af-s8-binder-shadows-param.maxon:36:12: 'q' still holds its value when its scope ends, which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-af-s8-binder-shadows-param.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-s8-binder-shadows-param.maxon:44:24: this value is dropped when the statement ends, because nothing takes it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-s9-binder-shadows-iso-param-kept -->
@@ -19132,8 +18146,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-s15-plain-payload-binder-shadow -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `s15-plain-payload-binder-shadow` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `s15-plain-payload-binder-shadow` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -19189,13 +18202,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-af-s15-plain-payload-binder-shadow.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-s15-plain-payload-binder-shadow.maxon:48:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-af-s15-plain-payload-binder-shadow.maxon:49:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E2013: specs/model-linear/model-hand-af-s15-plain-payload-binder-shadow.maxon:51:2: 'y.n' cannot be changed because 'y' is a let; declare it with 'var'
+error E3919: specs/model-linear/model-hand-af-s15-plain-payload-binder-shadow.maxon:52:2: 'u' still holds its value at this 'return', which drops it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-p1-plain-mixed-in-fn -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p1-plain-mixed-in-fn` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p1-plain-mixed-in-fn` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -19253,13 +18269,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-af-p1-plain-mixed-in-fn.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-p1-plain-mixed-in-fn.maxon:46:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-af-p1-plain-mixed-in-fn.maxon:47:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-af-p1-plain-mixed-in-fn.maxon:54:2: 'u' still holds its value at this 'return', which drops it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-p4-plain-mixed-share-payload -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p4-plain-mixed-share-payload` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p4-plain-mixed-share-payload` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -19315,13 +18333,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-af-p4-plain-mixed-share-payload.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-p4-plain-mixed-share-payload.maxon:48:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-af-p4-plain-mixed-share-payload.maxon:49:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3102: specs/model-linear/model-hand-af-p4-plain-mixed-share-payload.maxon:51:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3919: specs/model-linear/model-hand-af-p4-plain-mixed-share-payload.maxon:52:2: 'u' still holds its value at this 'return', which drops it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-p6-plain-mixed-readonly-payload-in-union-from-param -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p6-plain-mixed-readonly-payload-in-union-from-param` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p6-plain-mixed-readonly-payload-in-union-from-param` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -19379,69 +18400,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-af-p7-plain-mixed-frozen-payload -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3196. Model program `p7-plain-mixed-frozen-payload` of redteamAF.hand_af3, in capmodel `reggio/REPORTRTAF.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function main() returns ExitCode
-	let b = freeze(Bx.create(1))
-	let u = Mp.m1(b)
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3196: <fragment>:49:16: cannot store an immutable 'Bx' into 'Mp.m1.y', which holds a mutable 'Bx'; declare the payload `immutable Bx`
+error E2013: specs/model-linear/model-hand-af-p6-plain-mixed-readonly-payload-in-union-from-param.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-af-p6-plain-mixed-readonly-payload-in-union-from-param.maxon:45:15: 'b' is borrowed, not owned, so it cannot be moved into field 'y'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3919: specs/model-linear/model-hand-af-p6-plain-mixed-readonly-payload-in-union-from-param.maxon:50:8: this value is dropped when the statement ends, because nothing takes it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-af-p6-plain-mixed-readonly-payload-in-union-from-param.maxon:51:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-af-p6-plain-mixed-readonly-payload-in-union-from-param.maxon:52:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-af-p8-plain-mixed-immutable-payload-field -->
@@ -19640,76 +18604,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-af-w10-two-cases-two-sinks -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `w10-two-cases-two-sinks` of redteamAF.hand_af8, in capmodel `reggio/REPORTRTAF.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mx
-	m0(x Rl)
-	m1(y Bx)
-end 'Mx'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function useI(consumes r Rl)
-	r.fin(1)
-end 'useI'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function main() returns ExitCode
-	let m = Mx.m1(Bx.create(1))
-	match m 'x1'
-		m0(x) then useI(x)
-		m1(y) then takeB(y)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:58:19: 'x' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
 <!-- test: model-hand-af-w11-mixed-nonlinear-moved-to-send -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `w11-mixed-nonlinear-moved-to-send` of redteamAF.hand_af8, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `w11-mixed-nonlinear-moved-to-send` of redteamAF.hand_af8, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -19776,8 +18672,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-af-w11-mixed-nonlinear-moved-to-send.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E2013: specs/model-linear/model-hand-af-w11-mixed-nonlinear-moved-to-send.maxon:52:3: 'b.n' cannot be changed because 'b' is a 'consumes' parameter; move it into a var first
+error E3900: specs/model-linear/model-hand-af-w11-mixed-nonlinear-moved-to-send.maxon:60:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-af-w11-mixed-nonlinear-moved-to-send.maxon:61:26: 'y' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'y.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3919: specs/model-linear/model-hand-af-w11-mixed-nonlinear-moved-to-send.maxon:63:2: 'm' still holds its value at this 'return', which drops it, but 'Mx' cannot be dropped ('Mx' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-w12-early-return-in-arm -->
@@ -19835,8 +18735,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-w13-union-built-in-branch -->
-<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (docs/DIFFERENCES.md) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `w13-union-built-in-branch` of redteamAF.hand_af8, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "An assignment drops what a union variable holds by its type". Model program `w13-union-built-in-branch` of redteamAF.hand_af8, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -19891,13 +18790,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-af-w13-union-built-in-branch.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-af-w13-union-built-in-branch.maxon:43:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-af-w13-union-built-in-branch.maxon:45:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-af-w13-union-built-in-branch.maxon:49:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-w13-union-built-in-branch.maxon:51:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-w14-match-then-rebuild-same-var -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `w14-match-then-rebuild-same-var` of redteamAF.hand_af8, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `w14-match-then-rebuild-same-var` of redteamAF.hand_af8, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -19952,12 +18854,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:49:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-af-w14-match-then-rebuild-same-var.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3186: specs/model-linear/model-hand-af-w14-match-then-rebuild-same-var.maxon:44:16: 'u' is borrowed by a binding of an enclosing match on 'u'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so change it after the match
+error E3919: specs/model-linear/model-hand-af-w14-match-then-rebuild-same-var.maxon:44:16: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
+error E3900: specs/model-linear/model-hand-af-w14-match-then-rebuild-same-var.maxon:44:26: 'q' is borrowed, not owned, so it cannot be moved into parameter 'r'; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-af-w14-match-then-rebuild-same-var.maxon:48:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-af-w14-match-then-rebuild-same-var.maxon:50:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-af-m1-param-union-match-fin -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m1-param-union-match-fin` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-SEND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m1-param-union-match-fin` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -20016,12 +18922,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:56:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-af-m1-param-union-match-fin.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-af-m1-param-union-match-fin.maxon:43:22: the parameter 'u' of the message 'eat' takes a 'Sh', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Sh'
+error E3919: specs/model-linear/model-hand-af-m1-param-union-match-fin.maxon:53:2: this try drops the error it catches without naming it, but 'Kx.eat.sendError' cannot be dropped ('Kx.eat.sendError' holds 'Sh' in the payload 'u' of its case 'serviceStopped'; 'Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value
 ```
 
 <!-- test: model-hand-af-m5-param-union-two-matches-in-two-behaviours -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m5-param-union-two-matches-in-two-behaviours` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-SEND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m5-param-union-two-matches-in-two-behaviours` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -20087,7 +18994,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:63:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-af-m5-param-union-two-matches-in-two-behaviours.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-af-m5-param-union-two-matches-in-two-behaviours.maxon:43:20: the parameter 'u' of the message 'a' takes a 'Sh', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Sh'
+error E3966: specs/model-linear/model-hand-af-m5-param-union-two-matches-in-two-behaviours.maxon:50:20: the parameter 'u' of the message 'b' takes a 'Sh', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Sh'
+error E3919: specs/model-linear/model-hand-af-m5-param-union-two-matches-in-two-behaviours.maxon:60:2: this try drops the error it catches without naming it, but 'Kx.a.sendError' cannot be dropped ('Kx.a.sendError' holds 'Sh' in the payload 'u' of its case 'serviceStopped'; 'Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value
 ```
 
 <!-- test: model-hand-af-m7-param-union-in-function -->
@@ -20280,8 +19190,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-af-m10-behaviour-param-union-iso-fn -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m10-behaviour-param-union-iso-fn` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-SEND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m10-behaviour-param-union-iso-fn` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -20344,12 +19253,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:60:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-af-m10-behaviour-param-union-iso-fn.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-af-m10-behaviour-param-union-iso-fn.maxon:43:22: the parameter 'u' of the message 'eat' takes a 'Sh', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Sh'
+error E3919: specs/model-linear/model-hand-af-m10-behaviour-param-union-iso-fn.maxon:57:2: this try drops the error it catches without naming it, but 'Kx.eat.sendError' cannot be dropped ('Kx.eat.sendError' holds 'Sh' in the payload 'u' of its case 'serviceStopped'; 'Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value
 ```
 
 <!-- test: model-hand-af-m12-behaviour-param-mixed-store-assign -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m12-behaviour-param-mixed-store-assign` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-SEND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m12-behaviour-param-mixed-store-assign` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -20417,87 +19327,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:65:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-```
-
-<!-- test: model-hand-af-m13-behaviour-param-plain-store -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m13-behaviour-param-plain-store` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Kx
-	var n as Num
-	var b as Bx
-
-	static function create(n Num, consumes b Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, b: merge b}
-	end 'create'
-
-	export function eat(u Mp)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.b = y
-		end 'x1'
-	end 'eat'
-end 'Kx'
-
-function main() returns ExitCode
-	let a = spawn Kx.create(0, b: Bx.create(0))
-	try a.eat(Mp.m1(Bx.create(1))) otherwise ignore
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3223: <fragment>:65:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-af-m12-behaviour-param-mixed-store-assign.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-af-m12-behaviour-param-mixed-store-assign.maxon:52:22: the parameter 'u' of the message 'eat' takes a 'Mx', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mx'
+error E3919: specs/model-linear/model-hand-af-m12-behaviour-param-mixed-store-assign.maxon:62:2: this try drops the error it catches without naming it, but 'Kx.eat.sendError' cannot be dropped ('Kx.eat.sendError' holds 'Mx' in the payload 'u' of its case 'serviceStopped'; 'Mx' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value
 ```
 
 <!-- test: model-hand-ag-t8-wo-payload -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `t8-wo-payload` of redteamAG.hand_ag1, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `t8-wo-payload` of redteamAG.hand_ag1, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -20561,339 +19397,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ag-bm-nowin-keep-p -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `bm-nowin-keep-p` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mr
-	m0(x Rl)
-	m1(y Hq)
-end 'Mr'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wo
-	var keep as Bx
-	var item as Bx
-
-	static function create(keep Bx, consumes item Bx) returns Self
-		return Self{keep: keep, item: item}
-	end 'create'
-end 'Wo'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Wo
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Wo, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	function putKeep(b Bx)
-		self.item.keep = b
-	end 'putKeep'
-
-	export function eat(u Mr)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.item.keep = y.p
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMr(pV Mr)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.q.n = 1
-	end 'x1'
-end 'eatMr'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Wo.create(Bx.create(0), item: Bx.create(1)), plain: Bx.create(2), hq: Hq.create(Bx.create(3), q: Bx.create(4)))
-	try k.eat(Mr.m1(Hq.create(Bx.create(1), q: Bx.create(2)))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMr(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3201: <fragment>:76:20: 'b' is mutable outside 'self.item'; a store into an isolated region takes values, immutable or isolated
-error E3201: <fragment>:82:32: 'y.p' is mutable outside 'self.item'; a store into an isolated region takes values, immutable or isolated
-```
-
-<!-- test: model-hand-ag-bm-nowin-plain -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `bm-nowin-plain` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mr
-	m0(x Rl)
-	m1(y Hq)
-end 'Mr'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wo
-	var keep as Bx
-	var item as Bx
-
-	static function create(keep Bx, consumes item Bx) returns Self
-		return Self{keep: keep, item: item}
-	end 'create'
-end 'Wo'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Wo
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Wo, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	function putKeep(b Bx)
-		self.item.keep = b
-	end 'putKeep'
-
-	export function eat(u Mr)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.plain = y.p
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMr(pV Mr)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.q.n = 1
-	end 'x1'
-end 'eatMr'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Wo.create(Bx.create(0), item: Bx.create(1)), plain: Bx.create(2), hq: Hq.create(Bx.create(3), q: Bx.create(4)))
-	try k.eat(Mr.m1(Hq.create(Bx.create(1), q: Bx.create(2)))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMr(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:76:20: 'b' is mutable outside 'self.item'; a store into an isolated region takes values, immutable or isolated
-```
-
-<!-- test: model-hand-ag-bm-nowin-hq -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-STORE`; the compiler refuses it with E3201. Model program `bm-nowin-hq` of redteamAG.hand_ag12, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mr
-	m0(x Rl)
-	m1(y Hq)
-end 'Mr'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wo
-	var keep as Bx
-	var item as Bx
-
-	static function create(keep Bx, consumes item Bx) returns Self
-		return Self{keep: keep, item: item}
-	end 'create'
-end 'Wo'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Wo
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Wo, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	function putKeep(b Bx)
-		self.item.keep = b
-	end 'putKeep'
-
-	export function eat(u Mr)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.hq = y
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMr(pV Mr)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.q.n = 1
-	end 'x1'
-end 'eatMr'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Wo.create(Bx.create(0), item: Bx.create(1)), plain: Bx.create(2), hq: Hq.create(Bx.create(3), q: Bx.create(4)))
-	try k.eat(Mr.m1(Hq.create(Bx.create(1), q: Bx.create(2)))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMr(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:76:20: 'b' is mutable outside 'self.item'; a store into an isolated region takes values, immutable or isolated
+error E2013: specs/model-linear/model-hand-ag-t8-wo-payload.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-t8-wo-payload.maxon:49:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-linear/model-hand-ag-t8-wo-payload.maxon:57:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ag-t8-wo-payload.maxon:58:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ag-t8-wo-payload.maxon:60:2: 'u' still holds its value at this 'return', which drops it, but 'Mq' cannot be dropped ('Mq' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-f1-control-no-window -->
@@ -21199,8 +19708,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-s6-w4-none-in-both-then-held -->
-<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (docs/DIFFERENCES.md) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `s6-w4-none-in-both-then-held` of redteamAG.hand_ag17, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "An assignment drops what a union variable holds by its type". Model program `s6-w4-none-in-both-then-held` of redteamAG.hand_ag17, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -21259,13 +19767,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-s6-w4-none-in-both-then-held.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-s6-w4-none-in-both-then-held.maxon:43:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-s6-w4-none-in-both-then-held.maxon:50:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-s6-w4-none-in-both-then-held.maxon:52:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-s6-w4-none-in-both-then-held.maxon:55:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-s7-w4-none-loop-fill-consume -->
-<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (docs/DIFFERENCES.md) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `s7-w4-none-loop-fill-consume` of redteamAG.hand_ag17, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "An assignment drops what a union variable holds by its type". Model program `s7-w4-none-loop-fill-consume` of redteamAG.hand_ag17, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -21325,8 +19836,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-s7-w4-none-loop-fill-consume.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-s7-w4-none-loop-fill-consume.maxon:43:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-s7-w4-none-loop-fill-consume.maxon:51:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-s7-w4-none-loop-fill-consume.maxon:53:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-s7-w4-none-loop-fill-consume.maxon:56:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-s9-w3-iso-param-two-fns -->
@@ -21399,8 +19914,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-s10-w3-local-from-plain-local -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `s10-w3-local-from-plain-local` of redteamAG.hand_ag17, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `s10-w3-local-from-plain-local` of redteamAG.hand_ag17, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -21464,13 +19978,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-s10-w3-local-from-plain-local.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-s10-w3-local-from-plain-local.maxon:49:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-linear/model-hand-ag-s10-w3-local-from-plain-local.maxon:57:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ag-s10-w3-local-from-plain-local.maxon:58:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ag-s10-w3-local-from-plain-local.maxon:60:2: 'u' still holds its value at this 'return', which drops it, but 'Mq' cannot be dropped ('Mq' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-s11-w3-local-inline-new -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `s11-w3-local-inline-new` of redteamAG.hand_ag17, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `s11-w3-local-inline-new` of redteamAG.hand_ag17, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -21533,8 +20050,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-s11-w3-local-inline-new.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-s11-w3-local-inline-new.maxon:49:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-linear/model-hand-ag-s11-w3-local-inline-new.maxon:56:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ag-s11-w3-local-inline-new.maxon:57:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ag-s11-w3-local-inline-new.maxon:59:2: 'u' still holds its value at this 'return', which drops it, but 'Mq' cannot be dropped ('Mq' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-s13-w1-match-then-send-state-method -->
@@ -21681,8 +20202,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ag-h8-handback-vacant-literal -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `h8-handback-vacant-literal` of redteamAG.hand_ag18, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `h8-handback-vacant-literal` of redteamAG.hand_ag18, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -21818,13 +20338,21 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:43:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:64:18: 'p' is borrowed, not owned, so it cannot be moved into field 'p'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:64:24: 'q' is borrowed, not owned, so it cannot be moved into field 'q'; use 'q.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3966: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:75:25: the parameter 'u' of the message 'takeSh' takes a 'Sh', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Sh'
+error E3966: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:82:25: the parameter 'u' of the message 'takeMp' takes a 'Mp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mp'
+error E3966: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:89:25: the parameter 'u' of the message 'takeMx' takes a 'Mx', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mx'
+error E3966: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:96:25: the parameter 'u' of the message 'takeMr' takes a 'Mr', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mr'
+error E2013: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:104:8: 'self.n' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:114:17: 'qV' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-h8-handback-vacant-literal.maxon:128:31: 'z' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ag-h9-handback-overwrite-vacant -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `h9-handback-overwrite-vacant` of redteamAG.hand_ag18, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `h9-handback-overwrite-vacant` of redteamAG.hand_ag18, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -21962,12 +20490,20 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:137:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:43:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:64:18: 'p' is borrowed, not owned, so it cannot be moved into field 'p'; use 'p.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:64:24: 'q' is borrowed, not owned, so it cannot be moved into field 'q'; use 'q.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3966: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:75:25: the parameter 'u' of the message 'takeSh' takes a 'Sh', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Sh'
+error E3966: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:82:25: the parameter 'u' of the message 'takeMp' takes a 'Mp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mp'
+error E3966: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:89:25: the parameter 'u' of the message 'takeMx' takes a 'Mx', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mx'
+error E3966: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:96:25: the parameter 'u' of the message 'takeMr' takes a 'Mr', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mr'
+error E2013: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:104:8: 'self.n' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:114:17: 'qV' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-h9-handback-overwrite-vacant.maxon:128:31: 'z' is borrowed, not owned, so it cannot be moved into variable 'v'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ag-b5-binder-named-like-scrutinee -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `b5-binder-named-like-scrutinee` of redteamAG.hand_ag19, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `b5-binder-named-like-scrutinee` of redteamAG.hand_ag19, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -22018,12 +20554,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:45:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-ag-b5-binder-named-like-scrutinee.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ag-b5-binder-named-like-scrutinee.maxon:39:13: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
+error E3900: specs/model-linear/model-hand-ag-b5-binder-named-like-scrutinee.maxon:40:16: 'u' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-b5-binder-named-like-scrutinee.maxon:44:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-b5-binder-named-like-scrutinee.maxon:46:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-b6-binder-named-like-scrutinee-refill -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `b6-binder-named-like-scrutinee-refill` of redteamAG.hand_ag19, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `b6-binder-named-like-scrutinee-refill` of redteamAG.hand_ag19, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -22078,711 +20617,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:52:8: use of moved value 'u': its ownership moved to another binding at an earlier bind or assignment
-```
-
-<!-- test: model-hand-ag-beh-mp-state-plain -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `beh-mp-state-plain` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Bx
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Bx, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	function keepP(b Bx)
-		self.plain = b
-	end 'keepP'
-
-	export function eat(u Mp)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.plain = y
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMp(pV Mp)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Bx.create(0), plain: Bx.create(1), hq: Hq.create(Bx.create(1), q: Bx.create(1)))
-	try k.eat(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ag-beh-mp-state-write -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `beh-mp-state-write` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Bx
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Bx, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	function keepP(b Bx)
-		self.plain = b
-	end 'keepP'
-
-	export function eat(u Mp)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then y.n = 3
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMp(pV Mp)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Bx.create(0), plain: Bx.create(1), hq: Hq.create(Bx.create(1), q: Bx.create(1)))
-	try k.eat(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ag-beh-mp-state-method -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `beh-mp-state-method` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Bx
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Bx, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	function keepP(b Bx)
-		self.plain = b
-	end 'keepP'
-
-	export function eat(u Mp)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.keepP(y)
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMp(pV Mp)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Bx.create(0), plain: Bx.create(1), hq: Hq.create(Bx.create(1), q: Bx.create(1)))
-	try k.eat(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ag-beh-mp-state-item -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `beh-mp-state-item` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Bx
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Bx, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	function keepP(b Bx)
-		self.plain = b
-	end 'keepP'
-
-	export function eat(u Mp)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.item = y
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMp(pV Mp)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Bx.create(0), plain: Bx.create(1), hq: Hq.create(Bx.create(1), q: Bx.create(1)))
-	try k.eat(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:73:27: 'y' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; declare it `as isolated Bx`, or store a copy
-```
-
-<!-- test: model-hand-ag-beh-mp-state-none -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `beh-mp-state-none` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Bx
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Bx, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	function keepP(b Bx)
-		self.plain = b
-	end 'keepP'
-
-	export function eat(u Mp)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1 then break
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMp(pV Mp)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Bx.create(0), plain: Bx.create(1), hq: Hq.create(Bx.create(1), q: Bx.create(1)))
-	try k.eat(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ag-beh-mr-state-hq -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `beh-mr-state-hq` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mr
-	m0(x Rl)
-	m1(y Hq)
-end 'Mr'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Bx
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Bx, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	export function eat(u Mr)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.hq = y
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMr(pV Mr)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.q.n = 1
-	end 'x1'
-end 'eatMr'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Bx.create(0), plain: Bx.create(1), hq: Hq.create(Bx.create(1), q: Bx.create(1)))
-	try k.eat(Mr.m1(Hq.create(Bx.create(1), q: Bx.create(2)))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMr(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ag-beh-mr-state-hq-part -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `beh-mr-state-hq-part` of redteamAG.hand_ag2, in capmodel `reggio/REPORTRTAG.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mr
-	m0(x Rl)
-	m1(y Hq)
-end 'Mr'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-service Bm
-	var n as Num
-	var item as Bx
-	var plain as Bx
-	var hq as Hq
-
-	static function create(n Num, consumes item Bx, consumes plain Bx, consumes hq Hq) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, item: item, plain: merge plain, hq: merge hq}
-	end 'create'
-
-	export function eat(u Mr)
-		match u 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.plain = y.p
-		end 'x1'
-	end 'eat'
-end 'Bm'
-
-function eatMr(pV Mr)
-	match pV 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.q.n = 1
-	end 'x1'
-end 'eatMr'
-
-function main() returns ExitCode
-	let k = spawn Bm.create(0, item: Bx.create(0), plain: Bx.create(1), hq: Hq.create(Bx.create(1), q: Bx.create(1)))
-	try k.eat(Mr.m1(Hq.create(Bx.create(1), q: Bx.create(2)))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMr(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
+error E2013: specs/model-linear/model-hand-ag-b6-binder-named-like-scrutinee-refill.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-b6-binder-named-like-scrutinee-refill.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-b6-binder-named-like-scrutinee-refill.maxon:46:13: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
+error E3900: specs/model-linear/model-hand-ag-b6-binder-named-like-scrutinee-refill.maxon:47:16: 'u' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-b6-binder-named-like-scrutinee-refill.maxon:50:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v5-unique-case-overwritten -->
-<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (docs/DIFFERENCES.md) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `v5-unique-case-overwritten` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "An assignment drops what a union variable holds by its type". Model program `v5-unique-case-overwritten` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -22837,13 +20680,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-v5-unique-case-overwritten.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ag-v5-unique-case-overwritten.maxon:46:2: this assignment drops the value that 'u' holds, but 'Uk' cannot be dropped ('Uk' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-ag-v5-unique-case-overwritten.maxon:48:13: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v5-unique-case-overwritten.maxon:51:2: 'u' still holds its value at this 'return', which drops it, but 'Uk' cannot be dropped ('Uk' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v6-iso-unique-case-overwritten -->
-<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (docs/DIFFERENCES.md) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `v6-iso-unique-case-overwritten` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "An assignment drops what a union variable holds by its type". Model program `v6-iso-unique-case-overwritten` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -22898,13 +20743,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-v6-iso-unique-case-overwritten.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ag-v6-iso-unique-case-overwritten.maxon:46:2: this assignment drops the value that 'u' holds, but 'Ui' cannot be dropped ('Ui' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-ag-v6-iso-unique-case-overwritten.maxon:48:13: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v6-iso-unique-case-overwritten.maxon:51:2: 'u' still holds its value at this 'return', which drops it, but 'Ui' cannot be dropped ('Ui' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v7-union-holding-union-none -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v7-union-holding-union-none` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v7-union-holding-union-none` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -22968,12 +20815,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:60:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v7-union-holding-union-none.maxon:33:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v7-union-holding-union-none.maxon:44:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-v7-union-holding-union-none.maxon:50:13: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v7-union-holding-union-none.maxon:57:2: this assignment drops the value that 'u' holds, but 'Un' cannot be dropped ('Un' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v7-union-holding-union-none.maxon:59:2: 'u' still holds its value at this 'return', which drops it, but 'Un' cannot be dropped ('Un' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v8-union-holding-held-union -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v8-union-holding-held-union` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v8-union-holding-held-union` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23037,12 +20887,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:60:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v8-union-holding-held-union.maxon:33:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v8-union-holding-held-union.maxon:44:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-v8-union-holding-held-union.maxon:50:13: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v8-union-holding-held-union.maxon:57:2: this assignment drops the value that 'u' holds, but 'Un' cannot be dropped ('Un' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v8-union-holding-held-union.maxon:59:2: 'u' still holds its value at this 'return', which drops it, but 'Un' cannot be dropped ('Un' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v9-isolated-plain-case -->
-<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (docs/DIFFERENCES.md) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `v9-isolated-plain-case` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "An assignment drops what a union variable holds by its type". Model program `v9-isolated-plain-case` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23106,13 +20959,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-v9-isolated-plain-case.maxon:29:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v9-isolated-plain-case.maxon:50:13: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-v9-isolated-plain-case.maxon:51:19: 'b' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3919: specs/model-linear/model-hand-ag-v9-isolated-plain-case.maxon:58:2: this assignment drops the value that 'u' holds, but 'Uh' cannot be dropped ('Uh' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v9-isolated-plain-case.maxon:60:2: 'u' still holds its value at this 'return', which drops it, but 'Uh' cannot be dropped ('Uh' holds 'Rl' in the payload 'x' of its case 'a'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v10-no-payload-case-of-three -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `v10-no-payload-case-of-three` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `v10-no-payload-case-of-three` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23173,13 +21029,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-v10-no-payload-case-of-three.maxon:29:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v10-no-payload-case-of-three.maxon:48:13: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ag-v10-no-payload-case-of-three.maxon:49:13: 'b' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = b.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ag-v10-no-payload-case-of-three.maxon:55:2: this assignment drops the value that 'u' holds, but 'Uq' cannot be dropped ('Uq' holds 'Rl' in the payload 'x' of its case 'r'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v10-no-payload-case-of-three.maxon:57:2: 'u' still holds its value at this 'return', which drops it, but 'Uq' cannot be dropped ('Uq' holds 'Rl' in the payload 'x' of its case 'r'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v11-plain-payload-case -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `v11-plain-payload-case` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `v11-plain-payload-case` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23240,13 +21099,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-v11-plain-payload-case.maxon:29:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v11-plain-payload-case.maxon:48:13: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ag-v11-plain-payload-case.maxon:49:13: 'b' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = b.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ag-v11-plain-payload-case.maxon:55:2: this assignment drops the value that 'u' holds, but 'Uq' cannot be dropped ('Uq' holds 'Rl' in the payload 'x' of its case 'r'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v11-plain-payload-case.maxon:57:2: 'u' still holds its value at this 'return', which drops it, but 'Uq' cannot be dropped ('Uq' holds 'Rl' in the payload 'x' of its case 'r'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v12-plain-payload-aliased -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `v12-plain-payload-aliased` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `v12-plain-payload-aliased` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23309,13 +21171,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-v12-plain-payload-aliased.maxon:29:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v12-plain-payload-aliased.maxon:48:13: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ag-v12-plain-payload-aliased.maxon:49:13: 'b' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = b.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ag-v12-plain-payload-aliased.maxon:56:2: this assignment drops the value that 'u' holds, but 'Uq' cannot be dropped ('Uq' holds 'Rl' in the payload 'x' of its case 'r'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3102: specs/model-linear/model-hand-ag-v12-plain-payload-aliased.maxon:57:2: use of moved value 'b': its ownership moved to field 'b'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3919: specs/model-linear/model-hand-ag-v12-plain-payload-aliased.maxon:59:2: 'u' still holds its value at this 'return', which drops it, but 'Uq' cannot be dropped ('Uq' holds 'Rl' in the payload 'x' of its case 'r'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v21-vacant-loop-fill-then-none -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v21-vacant-loop-fill-then-none` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v21-vacant-loop-fill-then-none` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23379,13 +21245,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:55:4: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-error E3223: <fragment>:57:4: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v21-vacant-loop-fill-then-none.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v21-vacant-loop-fill-then-none.maxon:43:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v21-vacant-loop-fill-then-none.maxon:52:4: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v21-vacant-loop-fill-then-none.maxon:54:4: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v21-vacant-loop-fill-then-none.maxon:59:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v22-vacant-loop-break-held -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v22-vacant-loop-break-held` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v22-vacant-loop-break-held` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23442,12 +21310,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:53:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v22-vacant-loop-break-held.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v22-vacant-loop-break-held.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v22-vacant-loop-break-held.maxon:47:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v22-vacant-loop-break-held.maxon:50:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v22-vacant-loop-break-held.maxon:52:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v23-vacant-loop-continue -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v23-vacant-loop-continue` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v23-vacant-loop-continue` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23509,12 +21380,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:54:3: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v23-vacant-loop-continue.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v23-vacant-loop-continue.maxon:43:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v23-vacant-loop-continue.maxon:51:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v23-vacant-loop-continue.maxon:52:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v23-vacant-loop-continue.maxon:57:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v24-vacant-for-loop -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v24-vacant-for-loop` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v24-vacant-for-loop` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23580,12 +21454,17 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:57:3: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v24-vacant-for-loop.maxon:30:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v24-vacant-for-loop.maxon:45:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ag-v24-vacant-for-loop.maxon:51:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E2013: specs/model-linear/model-hand-ag-v24-vacant-for-loop.maxon:52:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'
+error E3919: specs/model-linear/model-hand-ag-v24-vacant-for-loop.maxon:55:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v24-vacant-for-loop.maxon:57:4: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v24-vacant-for-loop.maxon:61:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v29-vacant-shadow-same-scope -->
-<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (docs/DIFFERENCES.md) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `v29-vacant-shadow-same-scope` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "An assignment drops what a union variable holds by its type". Model program `v29-vacant-shadow-same-scope` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23644,13 +21523,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-v29-vacant-shadow-same-scope.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v29-vacant-shadow-same-scope.maxon:43:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v29-vacant-shadow-same-scope.maxon:50:3: 'u' still holds its value when its scope ends, which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v29-vacant-shadow-same-scope.maxon:53:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v29-vacant-shadow-same-scope.maxon:55:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v33-vacant-moved-then-refilled-then-overwritten -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v33-vacant-moved-then-refilled-then-overwritten` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v33-vacant-moved-then-refilled-then-overwritten` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23705,12 +21587,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:50:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v33-vacant-moved-then-refilled-then-overwritten.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v33-vacant-moved-then-refilled-then-overwritten.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v33-vacant-moved-then-refilled-then-overwritten.maxon:47:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v33-vacant-moved-then-refilled-then-overwritten.maxon:50:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v34-vacant-cond -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v34-vacant-cond` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v34-vacant-cond` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23771,12 +21655,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:57:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v34-vacant-cond.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v34-vacant-cond.maxon:43:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v34-vacant-cond.maxon:50:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v34-vacant-cond.maxon:52:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v34-vacant-cond.maxon:54:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v34-vacant-cond.maxon:56:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v35-vacant-match-arm-join -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v35-vacant-match-arm-join` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v35-vacant-match-arm-join` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23833,12 +21721,17 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:53:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:47:13: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
+error E3919: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:48:16: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value
+error E3900: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:48:28: 'q' is borrowed, not owned, so it cannot be moved into field 'r'; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:50:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v35-vacant-match-arm-join.maxon:52:2: 'w' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v37-vacant-return-path -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v37-vacant-return-path` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v37-vacant-return-path` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23902,12 +21795,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:54:3: this drops 'u', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v37-vacant-return-path.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v37-vacant-return-path.maxon:43:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v37-vacant-return-path.maxon:48:2: 'u' still holds its value when its scope ends, which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v37-vacant-return-path.maxon:50:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v37-vacant-return-path.maxon:51:3: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v37-vacant-return-path.maxon:53:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v39-vacant-scope-end-none -->
-<!-- skip: language difference: an assignment to a variable of a union drops the value the variable holds by its type, so a union that has a case with a payload that cannot be dropped cannot be overwritten, whichever case it holds (docs/DIFFERENCES.md) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `v39-vacant-scope-end-none` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "An assignment drops what a union variable holds by its type". Model program `v39-vacant-scope-end-none` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -23950,13 +21847,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ag-v39-vacant-scope-end-none.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ag-v39-vacant-scope-end-none.maxon:38:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v39-vacant-scope-end-none.maxon:39:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v40-vacant-scope-end-after-if -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v40-vacant-scope-end-after-if` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v40-vacant-scope-end-after-if` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -24006,12 +21904,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:48:2: this drops 'u', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v40-vacant-scope-end-after-if.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ag-v40-vacant-scope-end-after-if.maxon:43:3: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v40-vacant-scope-end-after-if.maxon:45:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v44-vacant-pair-none-overwrite-pair -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v44-vacant-pair-none-overwrite-pair` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v44-vacant-pair-none-overwrite-pair` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -24056,12 +21955,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:42:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v44-vacant-pair-none-overwrite-pair.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ag-v44-vacant-pair-none-overwrite-pair.maxon:38:2: this assignment drops the value that 'u' holds, but 'Sp' cannot be dropped ('Sp' holds 'Rl' in the payload 'a' of its case 'pair'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v44-vacant-pair-none-overwrite-pair.maxon:39:2: this assignment drops the value that 'u' holds, but 'Sp' cannot be dropped ('Sp' holds 'Rl' in the payload 'a' of its case 'pair'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v44-vacant-pair-none-overwrite-pair.maxon:40:2: 'u' still holds its value at this 'return', which drops it, but 'Sp' cannot be dropped ('Sp' holds 'Rl' in the payload 'a' of its case 'pair'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v45-vacant-twice-with-held-between-in-expr -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v45-vacant-twice-with-held-between-in-expr` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v45-vacant-twice-with-held-between-in-expr` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -24118,12 +22019,16 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:53:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v45-vacant-twice-with-held-between-in-expr.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v45-vacant-twice-with-held-between-in-expr.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-ag-v45-vacant-twice-with-held-between-in-expr.maxon:44:9: 's' is borrowed, not owned, so it cannot be moved into the return value; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v45-vacant-twice-with-held-between-in-expr.maxon:49:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v45-vacant-twice-with-held-between-in-expr.maxon:50:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v45-vacant-twice-with-held-between-in-expr.maxon:52:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-v46-vacant-assign-from-call-returning-u -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v46-vacant-assign-from-call-returning-u` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v46-vacant-assign-from-call-returning-u` of redteamAG.hand_ag4, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -24181,7 +22086,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:54:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ag-v46-vacant-assign-from-call-returning-u.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ag-v46-vacant-assign-from-call-returning-u.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ag-v46-vacant-assign-from-call-returning-u.maxon:50:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v46-vacant-assign-from-call-returning-u.maxon:51:2: this assignment drops the value that 'u' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-ag-v46-vacant-assign-from-call-returning-u.maxon:53:2: 'u' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ag-r1-refill-before-payload-moved-into-it -->
@@ -24471,83 +22380,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ah-w-call-arg-match -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-ONECALL`; the compiler refuses it with E3201. Model program `w-call-arg-match` of redteamAH.hand_ah4, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wo
-	var keep as Bx
-	var item as Bx
-
-	static function create(keep Bx, consumes item Bx) returns Self
-		return Self{keep: keep, item: item}
-	end 'create'
-end 'Wo'
-
-function put(w Wo, b Bx)
-	w.keep = b
-end 'put'
-
-function main() returns ExitCode
-	let h = Wo.create(Bx.create(0), item: Bx.create(1)) as Wo
-	let u = Mp.m1(Bx.create(1)) as Mp
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then put(h, b: y)
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3201: <fragment>:65:24: 'y' is mutable outside 'h'; a call into an isolated region takes values, immutable or isolated
-```
-
 <!-- test: model-hand-ah-i3-value-read-in-init-path -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i3-value-read-in-init-path` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `i3-value-read-in-init-path` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -24603,13 +22437,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ah-i3-value-read-in-init-path.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E2013: specs/model-linear/model-hand-ah-i3-value-read-in-init-path.maxon:47:2: 'w.n' cannot be changed because 'w' is a let; declare it with 'var'
+error E3900: specs/model-linear/model-hand-ah-i3-value-read-in-init-path.maxon:49:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ah-i3-value-read-in-init-path.maxon:50:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ah-i3-value-read-in-init-path.maxon:52:2: 'u' still holds its value at this 'return', which drops it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ah-i3-call-keeping-fresh -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i3-call-keeping-fresh` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `i3-call-keeping-fresh` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -24668,13 +22505,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ah-i3-call-keeping-fresh.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ah-i3-call-keeping-fresh.maxon:45:15: 'b' is borrowed, not owned, so it cannot be moved into field 'y'; use 'b.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-linear/model-hand-ah-i3-call-keeping-fresh.maxon:52:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ah-i3-call-keeping-fresh.maxon:53:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ah-i3-call-keeping-fresh.maxon:55:2: 'u' still holds its value at this 'return', which drops it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ah-i3-call-keeping-fresh-wo -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i3-call-keeping-fresh-wo` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `i3-call-keeping-fresh-wo` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -24742,79 +22582,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ah-i3-peek-before -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `i3-peek-before` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function peekBx(b Bx) returns Num
-	return b.n
-end 'peekBx'
-
-function main() returns ExitCode
-	let w = Bx.create(1)
-	_ = peekBx(w)
-	let u = Mp.m1(w) as Mp
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3200: <fragment>:54:10: 'Mp.m1(w) as isolated Mp' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
+error E2013: specs/model-linear/model-hand-ah-i3-call-keeping-fresh-wo.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ah-i3-call-keeping-fresh-wo.maxon:49:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-linear/model-hand-ah-i3-call-keeping-fresh-wo.maxon:54:15: 'w' is borrowed, not owned, so it cannot be moved into field 'y'; use 'w.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: specs/model-linear/model-hand-ah-i3-call-keeping-fresh-wo.maxon:61:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ah-i3-call-keeping-fresh-wo.maxon:62:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ah-i3-call-keeping-fresh-wo.maxon:64:2: 'u' still holds its value at this 'return', which drops it, but 'Mq' cannot be dropped ('Mq' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ah-i3-assign-before -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i3-assign-before` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `i3-assign-before` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -24870,13 +22648,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ah-i3-assign-before.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ah-i3-assign-before.maxon:49:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ah-i3-assign-before.maxon:50:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ah-i3-assign-before.maxon:52:2: 'u' still holds its value at this 'return', which drops it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ah-i3-field-write-before -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `i3-field-write-before` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `i3-field-write-before` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -24941,79 +22721,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ah-i3-field-replace-before -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `i3-field-replace-before` of redteamAH.hand_ah5, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mq
-	m0(x Rl)
-	m1(y Wo)
-end 'Mq'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wo
-	var keep as Bx
-	var item as Bx
-
-	static function create(keep Bx, consumes item Bx) returns Self
-		return Self{keep: keep, item: item}
-	end 'create'
-end 'Wo'
-
-function main() returns ExitCode
-	let w = Wo.create(Bx.create(0), item: Bx.create(1))
-	w.keep = Bx.create(5)
-	let u = Mq.m1(w) as Mq
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.keep.n = 2
-	end 'x1'
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3200: <fragment>:59:10: 'Mq.m1(w) as isolated Mq' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
+error E2013: specs/model-linear/model-hand-ah-i3-field-write-before.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ah-i3-field-write-before.maxon:49:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2013: specs/model-linear/model-hand-ah-i3-field-write-before.maxon:55:2: 'w.keep.n' cannot be changed because 'w' is a let; declare it with 'var'
+error E3900: specs/model-linear/model-hand-ah-i3-field-write-before.maxon:58:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ah-i3-field-write-before.maxon:59:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-ah-i3-field-write-before.maxon:61:2: 'u' still holds its value at this 'return', which drops it, but 'Mq' cannot be dropped ('Mq' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ah-i4-take-in-both-arms -->
@@ -25081,427 +22795,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ah-b-array-push-clean -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-array-push-clean` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias BxArray = Array with Bx
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Ma
-	m0(x Rl)
-	m1(y BxArray)
-end 'Ma'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function main() returns ExitCode
-	let a = BxArray.create(0)
-	a.push(Bx.create(1))
-	a.push(Bx.create(2))
-	let u = Ma.m1(a) as Ma
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.push(Bx.create(3))
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:52:10: 'Ma.m1(a) as isolated Ma' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ah-b-record-field-store -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-record-field-store` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mq
-	m0(x Rl)
-	m1(y Wo)
-end 'Mq'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Wo
-	var keep as Bx
-	var item as Bx
-
-	static function create(keep Bx, consumes item Bx) returns Self
-		return Self{keep: keep, item: item}
-	end 'create'
-end 'Wo'
-
-function main() returns ExitCode
-	let w = Wo.create(Bx.create(0), item: Bx.create(1))
-	w.keep = Bx.create(5)
-	let u = Mq.m1(w) as Mq
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.keep.n = 3
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:59:10: 'Mq.m1(w) as isolated Mq' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ah-b-record-two-stores -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-record-two-stores` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mr
-	m0(x Rl)
-	m1(y Hq)
-end 'Mr'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-function main() returns ExitCode
-	let w = Hq.create(Bx.create(0), q: Bx.create(1))
-	w.p = Bx.create(5)
-	w.q = Bx.create(6)
-	let u = Mr.m1(w) as Mr
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.p.n = 3
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:60:10: 'Mr.m1(w) as isolated Mr' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ah-b-record-push-into-field-array-union -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-record-push-into-field-array-union` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias BxArray = Array with Bx
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mb
-	m0(x Rl)
-	m1(y Bag)
-end 'Mb'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Bag
-	var xs as BxArray
-	var n as Num
-
-	static function create(xs BxArray, n Num) returns Self
-		return Self{xs: xs, n: n}
-	end 'create'
-end 'Bag'
-
-function main() returns ExitCode
-	let b = Bag.create(BxArray.create(0), n: 0)
-	b.xs.push(Bx.create(1))
-	let u = Mb.m1(b) as Mb
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:60:10: 'Mb.m1(b) as isolated Mb' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ah-b-record-method-call -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-record-method-call` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mc
-	m0(x Rl)
-	m1(y Ctr)
-end 'Mc'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Ctr
-	var k as Num
-
-	static function create(k Num) returns Self
-		return Self{k: k}
-	end 'create'
-
-	function inc()
-		self.k = lg(1)
-	end 'inc'
-end 'Ctr'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function main() returns ExitCode
-	let c = Ctr.create(0)
-	c.inc()
-	let u = Mc.m1(c) as Mc
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.k = 3
-	end 'x1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:58:10: 'Mc.m1(c) as isolated Mc' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ah-b-two-phase -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `b-two-phase` of redteamAH.hand_ah8, in capmodel `reggio/REPORTRTAH.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mr
-	m0(x Rl)
-	m1(y Hq)
-end 'Mr'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Hq
-	var p as Bx
-	var q as Bx
-
-	static function create(p Bx, q Bx) returns Self
-		return Self{p: p, q: q}
-	end 'create'
-end 'Hq'
-
-function main() returns ExitCode
-	let a = Bx.create(1)
-	let b = Hq.create(a, q: Bx.create(2))
-	_ = Mr.m1(b) as Mr
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:59:10: 'Mr.m1(b) as isolated Mr' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
 <!-- test: model-hand-ah-hb-handle-read-after-try -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `hb-handle-read-after-try` of redteamAH.hand_ah9, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `hb-handle-read-after-try` of redteamAH.hand_ah9, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -25609,13 +22904,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-ah-hb-handle-read-after-try.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ah-hb-handle-read-after-try.maxon:49:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3966: specs/model-linear/model-hand-ah-hb-handle-read-after-try.maxon:72:22: the parameter 'u' of the message 'eat' takes a 'Mp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mp'
+error E3966: specs/model-linear/model-hand-ah-hb-handle-read-after-try.maxon:79:23: the parameter 'u' of the message 'eatN' takes a 'Mp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mp'
+error E3900: specs/model-linear/model-hand-ah-hb-handle-read-after-try.maxon:89:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ah-hb-handle-read-after-try.maxon:90:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-ah-hb-handle-not-read -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `hb-handle-not-read` of redteamAH.hand_ah9, in capmodel `reggio/REPORTRTAH.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `hb-handle-not-read` of redteamAH.hand_ah9, in capmodel `reggio/REPORTRTAH.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -25722,1776 +23021,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-ai-a5-iso-mp-aliased -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a5-iso-mp-aliased` of redteamAI.hand_ai6, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function isoMp(m Mp)
-	let u = m as Mp
-	match u 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'isoMp'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	isoMp(m)
-	b.n = 5
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3200: <fragment>:48:10: 'm as isolated Mp' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ai-a6-take-mp-iso-param-aliased -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a6-take-mp-iso-param-aliased` of redteamAI.hand_ai6, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	takeMpI(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:57:10: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-ai-a10-iso-rp-aliased -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a10-iso-rp-aliased` of redteamAI.hand_ai6, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpL
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'RpL'
-
-function isoRp(r RpL)
-	let u = r as RpL
-	u.fin(1)
-end 'isoRp'
-
-function main() returns ExitCode
-	let bV = Bx.create(1)
-	let r = RpL.create(bV, code: 1)
-	isoRp(r)
-	bV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:27:10: 'r as isolated RpL' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ai-a11-take-rp-iso-param -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a11-take-rp-iso-param` of redteamAI.hand_ai6, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpL
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'RpL'
-
-function takeRpI(consumes r RpL)
-	r.fin(1)
-end 'takeRpI'
-
-function main() returns ExitCode
-	let bV = Bx.create(1)
-	let r = RpL.create(bV, code: 1)
-	takeRpI(r)
-	bV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:33:10: 'r' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-ai-a18-consuming-self-send -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a18-consuming-self-send` of redteamAI.hand_ai6, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Rs
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-
-	function go(consumes self, k Sm2.handle)
-		try k.takeS(self) otherwise (sendFailure) 'h1'
-			match sendFailure 'x2'
-				serviceStopped(q) then q.fin()
-			end 'x2'
-		end 'h1'
-	end 'go'
-	function fin(destructs self)
-	end 'fin'
-end 'Rs'
-
-service Sm2
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function takeS(r Rs)
-		r.fin()
-	end 'takeS'
-end 'Sm2'
-
-function main() returns ExitCode
-	let k = spawn Sm2.create(0)
-	let bV = Bx.create(1)
-	let r = Rs.create(bV)
-	r.go(k)
-	bV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:20:15: 'self' crosses to the service it is sent to only as the whole of its region, and 'Rs' is not closed: 'Rs.b' is a plain 'Bx' that other code may still name. Declare 'b' `isolated`, pass a fresh value, or consume the value here
-```
-
-<!-- test: model-hand-ai-a20-consuming-self-isolate -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `a20-consuming-self-isolate` of redteamAI.hand_ai6, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Rs
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-
-	function iso(destructs self)
-		let ignored1 = self as Rs
-	end 'iso'
-end 'Rs'
-
-function main() returns ExitCode
-	let bV = Bx.create(1)
-	let r = Rs.create(bV)
-	r.iso()
-	bV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:20:11: 'self as isolated Rs' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ai-h1-send-from-owned-param -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-send-from-owned-param` of redteamAI.hand_ai7, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function takeI(consumes m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then y.n = 2
-		end 'x1'
-	end 'takeI'
-end 'Sm'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function sendIso(m Mp, k Sm.handle)
-	try k.takeI(m) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-end 'sendIso'
-
-function main() returns ExitCode
-	let k = spawn Sm.create(0)
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	sendIso(m, k: k)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:70:14: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-ai-h1-relay-to-isolated-param -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-relay-to-isolated-param` of redteamAI.hand_ai7, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function relay(m Mp)
-	takeMpI(m)
-end 'relay'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	relay(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:55:10: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-ai-h1-record-isolated-result -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-record-isolated-result` of redteamAI.hand_ai7, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpL
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function iso(consumes self) returns RpL
-		let u = self as RpL
-		return u
-	end 'iso'
-end 'RpL'
-
-function isoR(r RpL) returns RpL
-	let u = r as RpL
-	return u
-end 'isoR'
-
-function main() returns ExitCode
-	let bV = Bx.create(1)
-	let r = RpL.create(bV, code: 1)
-	let u = isoR(r)
-	u.fin(1)
-	bV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:26:11: 'self as isolated RpL' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-error E3200: <fragment>:32:10: 'r as isolated RpL' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ai-h1-consuming-self-result -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-consuming-self-result` of redteamAI.hand_ai7, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpL
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function iso(consumes self) returns RpL
-		let u = self as RpL
-		return u
-	end 'iso'
-end 'RpL'
-
-function main() returns ExitCode
-	let bV = Bx.create(1)
-	let r = RpL.create(bV, code: 1)
-	let u = r.iso()
-	u.fin(1)
-	bV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:26:11: 'self as isolated RpL' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ai-h1-union-isolated-result -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-union-isolated-result` of redteamAI.hand_ai7, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function takeI(consumes m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then y.n = 2
-		end 'x1'
-	end 'takeI'
-end 'Sm'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function isoGo(m Mp) returns Mp
-	let u = m as Mp
-	return u
-end 'isoGo'
-
-function main() returns ExitCode
-	let k = spawn Sm.create(0)
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	let u = isoGo(m)
-	try k.takeI(u) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:70:10: 'm as isolated Mp' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-ai-h1-control-fresh -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `h1-control-fresh` of redteamAI.hand_ai7, in capmodel `reggio/REPORTRTAI.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function takeI(consumes m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then y.n = 2
-		end 'x1'
-	end 'takeI'
-end 'Sm'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function sendIso(m Mp, k Sm.handle)
-	try k.takeI(m) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-end 'sendIso'
-
-function main() returns ExitCode
-	let k = spawn Sm.create(0)
-	let m = Mp.m1(Bx.create(1))
-	sendIso(m, k: k)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:70:14: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-aj-rn-let -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `rn-let` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function takeMpI(consumes m Mp)
-	eatMp(m)
-end 'takeMpI'
-
-function f(m Mp)
-	let u = m
-	takeMpI(u)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:60:10: 'u' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-aj-rn-assign -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `rn-assign` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function takeMpI(consumes m Mp)
-	eatMp(m)
-end 'takeMpI'
-
-function f(m Mp)
-	var u = Mp.m0(Rl.create(1))
-	eatMp(u)
-	u = m
-	takeMpI(u)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:62:10: 'u' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-aj-rn-chain -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `rn-chain` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function f(m Mp)
-	let u = m
-	let w = u
-	let z = w as Mp
-	eatMp(z)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:57:10: 'w as isolated Mp' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-aj-rn-merge -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `rn-merge` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function f(m Mp)
-	let u = m
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let z = merge u
-	eatMp(z)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:56:10: 'u' is not an isolated value; `merge` moves an isolated region into the current one
-```
-
-<!-- test: model-hand-aj-rn-cond -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3200. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `rn-cond` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function takeMpI(consumes m Mp)
-	eatMp(m)
-end 'takeMpI'
-
-function f(m Mp, m2 Mp)
-	takeMpI((m if lg(1) != 0 else m2))
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	let m2 = Mp.m0(Rl.create(1))
-	f(m, m2: m2)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:63:10: '(m if lg(1) != 0 else m2)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-aj-ret-direct -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `ret-direct` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function takeMpI(consumes m Mp)
-	eatMp(m)
-end 'takeMpI'
-
-function g(m Mp) returns Mp
-	return m
-end 'g'
-
-function f(m Mp)
-	let u = g(m)
-	takeMpI(u)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:59:9: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted. Declare it `as isolated Mp`, or pass a copy
-```
-
-<!-- test: model-hand-aj-ret-rename -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `ret-rename` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function takeMpI(consumes m Mp)
-	eatMp(m)
-end 'takeMpI'
-
-function g(m Mp) returns Mp
-	let u = m
-	return u
-end 'g'
-
-function f(m Mp)
-	let u = g(m)
-	takeMpI(u)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:60:9: 'u' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted. Declare it `as isolated Mp`, or pass a copy
-```
-
-<!-- test: model-hand-aj-recv-direct -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `recv-direct` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpM
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function iso(consumes self) returns RpM
-		return self
-	end 'iso'
-end 'RpM'
-
-function main() returns ExitCode
-	let bV = Bx.create(1)
-	let r = RpM.create(bV, code: 1)
-	let u = r.iso()
-	u.fin(1)
-	bV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:26:10: 'self' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted. Declare it `as isolated RpM`, or pass a copy
-```
-
-<!-- test: model-hand-aj-spawn-iso -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `spawn-iso` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sq
-	var n as Num
-
-	static function create(consumes m Mp) returns Self
-		eatMp(m)
-		return Self{n: 1}
-	end 'create'
-
-	export function peek() returns Num
-		return 1
-	end 'peek'
-end 'Sq'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function f(m Mp)
-	_ = spawn Sq.create(m)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:68:26: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-aj-spawn-plain -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `spawn-plain` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sq2
-	var n as Num
-
-	static function create(m Mp) returns Self
-		eatMp(m)
-		return Self{n: 1}
-	end 'create'
-
-	export function peek() returns Num
-		return 1
-	end 'peek'
-end 'Sq2'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function f(m Mp)
-	_ = spawn Sq2.create(m)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:68:27: 'm' crosses to the service the `spawn` starts only as the whole of its region, and 'Mp' is not closed: 'Mp.y' is a plain 'Bx' that other code may still name. Declare 'y' `isolated`, pass a fresh value, or consume the value here
-```
-
-<!-- test: model-hand-aj-spawn-rename -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `spawn-rename` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sq
-	var n as Num
-
-	static function create(consumes m Mp) returns Self
-		eatMp(m)
-		return Self{n: 1}
-	end 'create'
-
-	export function peek() returns Num
-		return 1
-	end 'peek'
-end 'Sq'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function f(m Mp)
-	let u = m
-	_ = spawn Sq.create(u)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:69:26: 'u' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-aj-send-rename -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `send-rename` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function takeI(consumes m Mp)
-		eatMp(m)
-	end 'takeI'
-
-	export function take(m Mp)
-		eatMp(m)
-	end 'take'
-end 'Sm'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function f(m Mp)
-	let k = spawn Sm.create(0)
-	let u = m
-	try k.takeI(u) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:73:14: 'u' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-aj-send-plain-rename -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `send-plain-rename` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function takeI(consumes m Mp)
-		eatMp(m)
-	end 'takeI'
-
-	export function take(m Mp)
-		eatMp(m)
-	end 'take'
-end 'Sm'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function f(m Mp)
-	let k = spawn Sm.create(0)
-	let u = m
-	try k.take(u) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:73:13: 'u' crosses to the service it is sent to only as the whole of its region, and 'Mp' is not closed: 'Mp.y' is a plain 'Bx' that other code may still name. Declare 'y' `isolated`, pass a fresh value, or consume the value here
+error E2013: specs/model-linear/model-hand-ah-hb-handle-not-read.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ah-hb-handle-not-read.maxon:49:21: 'keep' is borrowed, not owned, so it cannot be moved into field 'keep'; use 'keep.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3966: specs/model-linear/model-hand-ah-hb-handle-not-read.maxon:72:22: the parameter 'u' of the message 'eat' takes a 'Mp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mp'
+error E3966: specs/model-linear/model-hand-ah-hb-handle-not-read.maxon:79:23: the parameter 'u' of the message 'eatN' takes a 'Mp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes u Mp'
+error E3900: specs/model-linear/model-hand-ah-hb-handle-not-read.maxon:89:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-ah-hb-handle-not-read.maxon:90:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-aj-handback-iso -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `handback-iso` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `handback-iso` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -27581,91 +23121,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-aj-arr-unique-plain -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `arr-unique-plain` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-typealias TqArray = Array with Tq
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union La2
-	g0(x Rl)
-	g1(xs TqArray)
-end 'La2'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Tq is noncopyable
-	var p as Bx
-
-	static function create(p Bx) returns Self
-		return Self{p: p}
-	end 'create'
-end 'Tq'
-
-function eatL(m La2)
-	match m 'x1'
-		g0(x) then x.fin(1)
-		g1 then break
-	end 'x1'
-end 'eatL'
-
-function f(m La2)
-	let u = m as La2
-	eatL(u)
-end 'f'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	let a = TqArray.create(0)
-	a.push(Tq.create(b))
-	let m = La2.g1(a)
-	f(m)
-	b.n = 5
-	return 0
-end 'main'
-```
 ```maxoncstderr
-error E3200: <fragment>:64:10: 'm as isolated La2' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
+error E2013: specs/model-linear/model-hand-aj-handback-iso.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-aj-handback-iso.maxon:55:23: the parameter 'm' of the message 'take' takes a 'Mp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes m Mp'
+error E3900: specs/model-linear/model-hand-aj-handback-iso.maxon:62:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-aj-handback-iso.maxon:63:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3900: specs/model-linear/model-hand-aj-handback-iso.maxon:75:35: 'q' is borrowed, not owned, so it cannot be moved into parameter 'm'; 'Mp' cannot be copied ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3102: specs/model-linear/model-hand-aj-handback-iso.maxon:85:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-aj-iso-field-own -->
@@ -27718,8 +23180,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-aj-svc-leaf -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `svc-leaf` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `svc-leaf` of redteamAJ.hand_aj1, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -27811,13 +23272,17 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-aj-svc-leaf.maxon:33:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-aj-svc-leaf.maxon:60:23: the parameter 'm' of the message 'take' takes a 'Mp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes m Mp'
+error E3900: specs/model-linear/model-hand-aj-svc-leaf.maxon:67:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-aj-svc-leaf.maxon:68:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3900: specs/model-linear/model-hand-aj-svc-leaf.maxon:74:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-aj-svc-leaf.maxon:80:10: 'm' is borrowed, not owned, so it cannot be moved into variable 'u'; 'Ls' cannot be copied ('Ls' holds 'Rl' in the payload 'x' of its case 's0'; 'Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-aj-lmb-forward-plain -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `lmb-forward-plain` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `lmb-forward-plain` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -27877,13 +23342,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:51:2: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
-error E3224: <fragment>:57:2: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-aj-lmb-forward-plain.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-aj-lmb-forward-plain.maxon:39:16: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-aj-lmb-forward-plain.maxon:55:2: 's' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-aj-lmb-match-consume -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `lmb-match-consume` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `lmb-match-consume` of redteamAJ.hand_aj5, in capmodel `reggio/REPORTRTAJ.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -27946,13 +23411,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:52:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
-error E3224: <fragment>:60:2: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-aj-lmb-match-consume.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-aj-lmb-match-consume.maxon:39:16: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-aj-lmb-match-consume.maxon:50:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-aj-lmb-match-consume.maxon:58:2: 's' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ak-byref-linear-control -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `byref-linear-control` of redteamAK.hand_ak2, in capmodel `reggio/REPORTRTAK.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `byref-linear-control` of redteamAK.hand_ak2, in capmodel `reggio/REPORTRTAK.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -28011,69 +23477,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:48:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
-error E3224: <fragment>:56:2: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
-```
-
-<!-- test: model-hand-an-h1-shadow -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `h1-shadow` of redteamAN.hand_an1, in capmodel `reggio/REPORTRTAN.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpL
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'RpL'
-
-service Sr
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(r RpL)
-		r.fin(1)
-	end 'take'
-
-	export function takeI(consumes r RpL)
-		r.fin(1)
-	end 'takeI'
-end 'Sr'
-
-function main() returns ExitCode
-	let k = spawn Sr.create(0, keep: Bx.create(0))
-	let q = Bx.create(3)
-	try k.take(RpL.create(Bx.create(1), code: 1)) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then q.fin(1)
-		end 'x2'
-	end 'h1'
-	q.n = 4
-	return 0
-end 'main'
-```
-```exitcode
-0
+error E2013: specs/model-linear/model-hand-ak-byref-linear-control.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ak-byref-linear-control.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ak-byref-linear-control.maxon:54:2: 's' still holds its value at this 'return', which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ap-g1-lin-with-closed-record-field -->
@@ -28135,131 +23541,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-ap-g1-lin-with-plain-field -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `g1-lin-with-plain-field` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Rg
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-	function fin(destructs self)
-	end 'fin'
-
-	function peek() returns Num
-		return 1
-	end 'peek'
-end 'Rg'
-
-service SRg
-	var k as Num
-
-	static function create(k Num) returns Self
-		return Self{k: k}
-	end 'create'
-
-	export function take(x Rg)
-		x.fin()
-	end 'take'
-end 'SRg'
-
-function main() returns ExitCode
-	let bV = Bx.create(1)
-	let r = Rg.create(bV)
-	_ = r.peek()
-	let s = spawn SRg.create(0)
-	try s.take(r) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then q.fin()
-		end 'x2'
-	end 'h1'
-	bV.n = 2
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:45:13: 'r' crosses to the service it is sent to only as the whole of its region, and 'Rg' is not closed: 'Rg.b' is a plain 'Bx' that other code may still name. Declare 'b' `isolated`, pass a fresh value, or consume the value here
-```
-
-<!-- test: model-hand-ap-g1-lin-closed-then-alias -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R18-UNIQUE`; the compiler refuses it with E3214. Model program `g1-lin-closed-then-alias` of redteamAP.hand_ap1, in capmodel `reggio/REPORTRTAP.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Tk is noncopyable
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Tk'
-
-type Rf
-	var t as Tk
-
-	static function create(t Tk) returns Self
-		return Self{t: t}
-	end 'create'
-	function fin(destructs self)
-	end 'fin'
-
-	function peek() returns Num
-		return 1
-	end 'peek'
-
-	function tk() returns Tk
-		return self.t
-	end 'tk'
-end 'Rf'
-
-service SRf
-	var k as Num
-
-	static function create(k Num) returns Self
-		return Self{k: k}
-	end 'create'
-
-	export function take(x Rf)
-		x.fin()
-	end 'take'
-end 'SRf'
-
-function main() returns ExitCode
-	let r = Rf.create(Tk.create(1))
-	let a = r.tk()
-	let s = spawn SRf.create(0)
-	try s.take(r) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then q.fin()
-		end 'x2'
-	end 'h1'
-	a.n = 2
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:28:10: cannot return a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
-error E3214: <fragment>:46:6: cannot bind 'a' to a unique value read out of a field or an element: the field or element goes on owning it, and a unique value has one name; read what is needed through the field without binding it, or move it out with `pop` or `remove`
-```
-
 <!-- test: model-hand-ap-s5-linear-swap -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-WHERE`; the compiler refuses it with E3224. Model program `s5-linear-swap` of redteamAP.hand_ap3, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-WHERE`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `s5-linear-swap` of redteamAP.hand_ap3, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -28314,8 +23597,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:40:6: the field 's' holds a linear value, and a linear value lives only in locals, parameters and message arguments: a field would keep it past the code that must consume it
-error E3224: <fragment>:50:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-ap-s5-linear-swap.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ap-s5-linear-swap.maxon:40:18: 's' is borrowed, not owned, so it cannot be moved into field 's'; 'Sh' cannot be copied ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ap-s5-linear-swap.maxon:45:23: this value is dropped when the statement ends, because nothing takes it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-ap-s5-linear-swap.maxon:48:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ap-s5-linear-swap.maxon:50:2: 'h' still holds its value at this 'return', which drops it, but 'Hl' cannot be dropped ('Hl' holds 'Sh' in its field 's'; 'Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ap-m1-both-arms-call-moves -->
@@ -28371,8 +23657,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-ap-m1-arms-finalize-different -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `m1-arms-finalize-different` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m1-arms-finalize-different` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -28421,12 +23706,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:46:19: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ap-m1-arms-finalize-different.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ap-m1-arms-finalize-different.maxon:36:2: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ap-m1-arms-finalize-different.maxon:44:2: 'r' still holds its value at this 'return', which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ap-m1-arms-finalize-one-names-other -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `m1-arms-finalize-one-names-other` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m1-arms-finalize-one-names-other` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -28474,12 +23760,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:45:19: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ap-m1-arms-finalize-one-names-other.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ap-m1-arms-finalize-one-names-other.maxon:36:2: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ap-m1-arms-finalize-one-names-other.maxon:43:2: 'r' still holds its value at this 'return', which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ap-m1-arms-finalize-one-names-other-b -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `m1-arms-finalize-one-names-other-b` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m1-arms-finalize-one-names-other-b` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -28527,12 +23814,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:45:19: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-ap-m1-arms-finalize-one-names-other-b.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ap-m1-arms-finalize-one-names-other-b.maxon:36:2: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-ap-m1-arms-finalize-one-names-other-b.maxon:43:2: 'r' still holds its value at this 'return', which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-ap-m1-arms-finalize-one-names-other-c -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `m1-arms-finalize-one-names-other-c` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m1-arms-finalize-one-names-other-c` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -28581,12 +23869,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:46:2: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-ap-m1-arms-finalize-one-names-other-c.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-ap-m1-arms-finalize-one-names-other-c.maxon:36:2: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-ap-m1-cond-loop-linear -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `m1-cond-loop-linear` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `m1-cond-loop-linear` of redteamAP.hand_ap4, in capmodel `reggio/REPORTRTAP.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -28635,141 +23923,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:47:2: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-```
-
-<!-- test: model-hand-fa14-v-fill-nonvacant -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3196. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `v-fill-nonvacant` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Sh
-	none
-	held(r Rl)
-end 'Sh'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-function eatSh(p Sh)
-	match p 'x1'
-		none then break
-		held(q) then q.fin(1)
-	end 'x1'
-end 'eatSh'
-
-function f(consumes z Sh)
-	var v = Sh.held(Rl.create(2))
-	v = z
-	eatSh(v)
-end 'f'
-
-function main() returns ExitCode
-	f(Sh.held(Rl.create(1)))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:48:6: cannot store an isolated 'Sh' into 'v', which holds a mutable 'Sh'; `merge` it first
-```
-
-<!-- test: model-hand-fa14-v-fill-vacant-one-path -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3196. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `v-fill-vacant-one-path` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Sh
-	none
-	held(r Rl)
-end 'Sh'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-function lg(x Num) returns Num
-	return x
-end 'lg'
-
-function eatSh(p Sh)
-	match p 'x1'
-		none then break
-		held(q) then q.fin(1)
-	end 'x1'
-end 'eatSh'
-
-function f(consumes z Sh)
-	var v = Sh.none
-	if lg(1) != 0 'i1'
-		v = Sh.held(Rl.create(2))
-	end 'i1'
-	v = z
-	eatSh(v)
-end 'f'
-
-function main() returns ExitCode
-	f(Sh.held(Rl.create(1)))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3196: <fragment>:55:6: cannot store an isolated 'Sh' into 'v', which holds a mutable 'Sh'; `merge` it first
+error E2013: specs/model-linear/model-hand-ap-m1-cond-loop-linear.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-ap-m1-cond-loop-linear.maxon:44:2: 'r' still holds its value at this 'return', which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-fa14-v-fill-then-assign-again -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `v-fill-then-assign-again` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `v-fill-then-assign-again` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -28826,7 +23985,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:49:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-fa14-v-fill-then-assign-again.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-fa14-v-fill-then-assign-again.maxon:39:16: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-fa14-v-fill-then-assign-again.maxon:44:2: 'v' still holds its value when its scope ends, which drops it, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-fa14-v-fill-then-assign-again.maxon:45:2: this assignment drops the value that 'v' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-fa14-v-fill-then-assign-again.maxon:46:2: this assignment drops the value that 'v' holds, but 'Sh' cannot be dropped ('Sh' holds 'Rl' in the payload 'r' of its case 'held'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-fa14-l-fn-param-send-twice -->
@@ -28910,58 +24073,8 @@ end 'main'
 error E3102: specs/model-linear/model-hand-fa14-l-fn-param-send-twice.maxon:60:13: use of moved value 'r': its ownership moved to parameter 'r'
 ```
 
-<!-- test: model-hand-fa14-l-borrowed-self-send -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3214. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `l-borrowed-self-send` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Fz
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	function f(a Zr2.handle)
-		try a.take(self) otherwise (sendFailure) 'h1'
-			match sendFailure 'x2'
-				serviceStopped(q) then q.g()
-			end 'x2'
-		end 'h1'
-	end 'f'
-	function g(destructs self)
-	end 'g'
-end 'Fz'
-
-service Zr2
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(t Fz)
-		t.g()
-	end 'take'
-end 'Zr2'
-
-function main() returns ExitCode
-	let a = spawn Zr2.create(0)
-	let t = Fz.create(0)
-	t.f(a)
-	t.g()
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:12:14: cannot hand 'self' to argument `t` of the message `Zr2.take`: it keeps a unique value, and 'self' is only borrowed by this code, and only the code that owns a unique value hands it to another green thread; move it in from its owner
-```
-
 <!-- test: model-hand-fa14-l-self-then-self -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `l-self-then-self` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
+The compiler refuses it with E3900, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l-self-then-self` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -29005,12 +24118,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:18:3: use of moved value 'self': its ownership moved to another binding at an earlier bind or assignment
+error E3900: specs/model-linear/model-hand-fa14-l-self-then-self.maxon:14:28: 'q' is borrowed, not owned, so it cannot be moved into a destructor; 'Fz' cannot be copied ('Fz' has a destructor), so move the whole value instead of copying it
+error E3102: specs/model-linear/model-hand-fa14-l-self-then-self.maxon:17:3: use of moved value 'self': its ownership moved to parameter 't'
+error E3966: specs/model-linear/model-hand-fa14-l-self-then-self.maxon:30:23: the parameter 't' of the message 'take' takes a 'Fz', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Fz'
 ```
 
 <!-- test: model-hand-fa14-l-self-no-handback -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `l-self-no-handback` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-SEND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l-self-no-handback` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -29049,12 +24163,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:12:3: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-fa14-l-self-no-handback.maxon:12:3: this try drops the error it catches without naming it, but 'Zr2.take.sendError' cannot be dropped ('Zr2.take.sendError' holds 'Fz' in the payload 't' of its case 'serviceStopped'; 'Fz' has a destructor): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value
+error E3966: specs/model-linear/model-hand-fa14-l-self-no-handback.maxon:25:23: the parameter 't' of the message 'take' takes a 'Fz', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes t Fz'
 ```
 
 <!-- test: model-hand-fa14-l-param-dropped -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `l-param-dropped` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `l-param-dropped` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -29096,7 +24210,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:34:10: this drops 'r', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-fa14-l-param-dropped.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3064: specs/model-linear/model-hand-fa14-l-param-dropped.maxon:32:2: result of pure function 'Rl.peek' must be used
+error E3919: specs/model-linear/model-hand-fa14-l-param-dropped.maxon:36:9: this value is dropped when the statement ends, because nothing takes it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-fa14-own-consuming-self-send -->
@@ -29234,8 +24350,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa14-own-consuming-self-dropped -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `own-consuming-self-dropped` of redteamFA14.hand_fa14c, in capmodel `reggio/REPORTFA14.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `own-consuming-self-dropped` of redteamFA14.hand_fa14c, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -29259,7 +24374,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:11:11: this drops 'self', a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E3919: specs/model-linear/model-hand-fa14-own-consuming-self-dropped.maxon:10:11: 'self' still holds its value when its scope ends, which drops it, but 'Fz' cannot be dropped ('Fz' has a destructor); a 'Fz' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-fa14-own-fn-param-chain -->
@@ -29486,8 +24601,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa14-a-vf-fill-then-copy -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-vf-fill-then-copy` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-vf-fill-then-copy` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -29539,7 +24653,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:45:9: use of moved value 'v': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-fa14-a-vf-fill-then-copy.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-fa14-a-vf-fill-then-copy.maxon:34:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-fa14-a-vf-fill-then-copy.maxon:39:2: 'v' still holds its value when its scope ends, which drops it, but 'Sn' cannot be dropped ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/model-hand-fa14-a-vf-fill-then-copy.maxon:40:2: this assignment drops the value that 'v' holds, but 'Sn' cannot be dropped ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-fa14-a-lp-sent-then-peeked -->
@@ -29609,8 +24726,7 @@ error E3102: specs/model-linear/model-hand-fa14-a-lp-sent-then-peeked.maxon:49:6
 ```
 
 <!-- test: model-hand-fa14-a-lp-union-param-sent-twice -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `a-lp-union-param-sent-twice` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-lp-union-param-sent-twice` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -29688,7 +24804,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:67:14: use of moved value 's': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:38:24: the parameter 's' of the message 'takeS' takes a 'Sn', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes s Sn'
+error E3900: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:46:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:53:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:58:14: 's' is borrowed, not owned, so it cannot be moved into parameter 's'; 'Sn' cannot be copied ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-fa14-a-lp-union-param-sent-twice.maxon:63:14: 's' is borrowed, not owned, so it cannot be moved into parameter 's'; 'Sn' cannot be copied ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-fa14-a-lp-param-then-isolated-decl-then-use -->
@@ -29744,8 +24865,7 @@ error E3102: specs/model-linear/model-hand-fa14-a-lp-param-then-isolated-decl-th
 ```
 
 <!-- test: model-hand-fa14-a-lp-param-assigned-then-sent -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `a-lp-param-assigned-then-sent` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-lp-param-assigned-then-sent` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -29806,850 +24926,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:48:2: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-```
-
-<!-- test: model-hand-fa16-msg-send-built-from-local -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `msg-send-built-from-local` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm2
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.keep = y
-		end 'x1'
-	end 'take'
-end 'Sm2'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Sm2.create(0, keep: Bx.create(0))
-	let b = Bx.create(1)
-	try k.take(Mp.m1(b)) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:73:13: 'Mp.m1(b)' crosses to the service it is sent to only as the whole of its region, and 'Mp' is not closed: 'Mp.y' is a plain 'Bx' that other code may still name. Declare 'y' `isolated`, pass a fresh value, or consume the value here
-```
-
-<!-- test: model-hand-fa16-msg-send-local-union -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `msg-send-local-union` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm2
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.keep = y
-		end 'x1'
-	end 'take'
-end 'Sm2'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Sm2.create(0, keep: Bx.create(0))
-	let b = Bx.create(1)
-	let m = Mp.m1(b)
-	try k.take(m) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:74:13: 'm' crosses to the service it is sent to only as the whole of its region, and 'Mp' is not closed: 'Mp.y' is a plain 'Bx' that other code may still name. Declare 'y' `isolated`, pass a fresh value, or consume the value here
-```
-
-<!-- test: model-hand-fa16-msg-send-isolated-param -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `msg-send-isolated-param` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function takeI(consumes m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then y.n = 2
-		end 'x1'
-	end 'takeI'
-end 'Sm'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Sm.create(0)
-	let b = Bx.create(1)
-	try k.takeI(Mp.m1(b)) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:72:14: 'Mp.m1(b)' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa16-msg-send-fresh -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `msg-send-fresh` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm2
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.keep = y
-		end 'x1'
-	end 'take'
-end 'Sm2'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Sm2.create(0, keep: Bx.create(0))
-	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa16-msg-param-handed-on -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `msg-param-handed-on` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm3
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(m Mp)
-		takeMpI(m)
-	end 'take'
-end 'Sm3'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function main() returns ExitCode
-	let k = spawn Sm3.create(0)
-	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then eatMp(q)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:55:11: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa16-handback-fresh-isolated -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `handback-fresh-isolated` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm2
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.keep = y
-		end 'x1'
-	end 'take'
-end 'Sm2'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function main() returns ExitCode
-	let k = spawn Sm2.create(0, keep: Bx.create(0))
-	let m = Mp.m1(Bx.create(1))
-	try k.take(m) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then takeMpI(q)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa16-handback-relayed-owned-param -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `handback-relayed-owned-param` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm2
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.keep = y
-		end 'x1'
-	end 'take'
-end 'Sm2'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function fwd(k Sm2.handle, m Mp)
-	try k.take(m) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then takeMpI(q)
-		end 'x2'
-	end 'h1'
-end 'fwd'
-
-function main() returns ExitCode
-	let k = spawn Sm2.create(0, keep: Bx.create(0))
-	let b = Bx.create(1)
-	fwd(k, m: Mp.m1(b))
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:71:13: 'm' crosses to the service it is sent to only as the whole of its region, and 'Mp' is not closed: 'Mp.y' is a plain 'Bx' that other code may still name. Declare 'y' `isolated`, pass a fresh value, or consume the value here
-```
-
-<!-- test: model-hand-fa16-relay-fresh -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `relay-fresh` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function relay(m Mp)
-	takeMpI(m)
-end 'relay'
-
-function main() returns ExitCode
-	relay(Mp.m1(Bx.create(1)))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:55:10: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa16-record-isolated-result -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `record-isolated-result` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpL
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'RpL'
-
-function isoR(r RpL) returns RpL
-	let u = r as RpL
-	return u
-end 'isoR'
-
-function main() returns ExitCode
-	let bV = Bx.create(1)
-	let u = isoR(RpL.create(bV, code: 1))
-	u.fin(1)
-	bV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:27:10: 'r as isolated RpL' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-fa16-consuming-self-result -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `consuming-self-result` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpS
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function iso(consumes self) returns RpS
-		let u = self as RpS
-		return u
-	end 'iso'
-end 'RpS'
-
-function main() returns ExitCode
-	let bV = Bx.create(1)
-	let u = RpS.create(bV).iso()
-	u.fin(1)
-	bV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:25:11: 'self as isolated RpS' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-fa16-merge-owned-param -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `merge-owned-param` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function mg(m Mp)
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let z = merge m
-	eatMp(z)
-end 'mg'
-
-function main() returns ExitCode
-	let b = Bx.create(1)
-	mg(Mp.m1(b))
-	b.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:55:10: 'm' is not an isolated value; `merge` moves an isolated region into the current one
+error E2013: specs/model-linear/model-hand-fa14-a-lp-param-assigned-then-sent.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-fa14-a-lp-param-assigned-then-sent.maxon:38:23: the parameter 'r' of the message 'take' takes a 'Rl', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Rl'
+error E3900: specs/model-linear/model-hand-fa14-a-lp-param-assigned-then-sent.maxon:44:10: 'r' is borrowed, not owned, so it cannot be moved into variable 'q'; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3900: specs/model-linear/model-hand-fa14-a-lp-param-assigned-then-sent.maxon:48:27: 'w' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-fa16-plain-finalize -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `plain-finalize` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `plain-finalize` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -30712,13 +24996,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-fa16-plain-finalize.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-fa16-plain-finalize.maxon:46:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-fa16-plain-finalize.maxon:47:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-fa16-plain-finalize.maxon:57:10: this value is dropped when the statement ends, because nothing takes it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3102: specs/model-linear/model-hand-fa16-plain-finalize.maxon:58:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa16-plain-relay -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `plain-relay` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `plain-relay` of redteamFA16.hand_fa16c, in capmodel `reggio/REPORTFA16.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -30785,8 +25072,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-fa16-plain-relay.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-fa16-plain-relay.maxon:46:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-fa16-plain-relay.maxon:47:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-fa16-plain-relay.maxon:61:12: this value is dropped when the statement ends, because nothing takes it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3102: specs/model-linear/model-hand-fa16-plain-relay.maxon:62:2: use of moved value 'b': its ownership moved to field 'y'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
 <!-- test: model-hand-fa16-closed-relay -->
@@ -30903,8 +25194,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-r-linear -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `E3102`; the compiler refuses it with E3102. Model program `r-linear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `E3102`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `r-linear` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -30949,12 +25239,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:42:10: use of moved value 'r': its ownership moved to another binding at an earlier bind or assignment
+error E2013: specs/model-linear/model-hand-fa17-r-linear.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-fa17-r-linear.maxon:32:10: 'r' is borrowed, not owned, so it cannot be moved into variable 'u'; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-fa17-r-linear.maxon:40:2: 'r' still holds its value at this 'return', which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-fa17-m-consume -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-consume` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `m-consume` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -30997,79 +25288,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:35:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
-```
-
-<!-- test: model-hand-fa17-m-send -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3214, E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-send` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-service S
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function plain() returns Num
-		return 5
-	end 'plain'
-
-	export function go(r Rl)
-		r.fin(1)
-	end 'go'
-end 'S'
-
-function f(mutates r Rl, s S.handle)
-	try s.go(r) otherwise ignore
-end 'f'
-
-function main() returns ExitCode
-	let s = spawn S.create(0)
-	var r = Rl.create(1)
-	f(r, s: s)
-	r.fin(1)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3214: <fragment>:51:11: cannot hand 'r' to argument `r` of the message `S.go`: it keeps a unique value, and 'r' is only borrowed by this code, and only the code that owns a unique value hands it to another green thread; move it in from its owner
-error E3224: <fragment>:58:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-fa17-m-consume.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-fa17-m-consume.maxon:32:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-fa17-m-consume.maxon:38:2: 'r' still holds its value at this 'return', which drops it, but 'Rl' cannot be dropped ('Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-fa17-m-relay-owned -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-relay-owned` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `m-relay-owned` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -31117,13 +25342,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:39:2: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
-error E3224: <fragment>:45:4: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-fa17-m-relay-owned.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-fa17-m-relay-owned.maxon:32:2: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-fa17-m-let-arg -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) refuses it by `R1-LET`; the compiler refuses it with E2013. Model program `m-let-arg` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R1-LET`, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `m-let-arg` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -31167,7 +25391,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:40:2: 'r' is a let and cannot be passed to the `mutable` parameter 'r'; bind it to a `var`
+error E2013: specs/model-linear/model-hand-fa17-m-let-arg.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E2013: specs/model-linear/model-hand-fa17-m-let-arg.maxon:37:4: 'r' cannot be changed because 'r' is a let; declare it with 'var'
 ```
 
 <!-- test: model-hand-fa17-m-owned-control -->
@@ -31218,8 +25443,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa17-m-union -->
-<!-- skip: language difference: a linear value is a value with a destructor, which cannot be copied or dropped, so the rules of ownership and the Droppable bound refuse what maxon's linear rules refuse (docs/DIFFERENCES.md: A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping) -->
-The model (`core-m3w-fa25`) refuses it by `C-LEND`; the compiler refuses it with E3224. The model reports the first rule that fails and the compiler every independent error, so the codes differ. Model program `m-union` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `C-LEND`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `m-union` of redteamFA17.hand_fa17a, in capmodel `reggio/REPORTFA17.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -31265,7 +25489,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3224: <fragment>:36:3: this linear value is only lent to this code (a parameter of a function that does not take it, or `self` of a method that does not take `consuming self`), and only the code that owns a linear value consumes it
+error E2013: specs/model-linear/model-hand-fa17-m-union.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-fa17-m-union.maxon:34:19: 'r' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-hand-fa17-m-union.maxon:41:2: 's' still holds its value at this 'return', which drops it, but 'Sn' cannot be dropped ('Sn' holds 'Rl' in the payload 'r' of its case 'notSent'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-fa21-r3-local-result -->
@@ -31325,671 +25551,8 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-fa23-p3-msg-to-iso-param -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-msg-to-iso-param` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm3
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(m Mp)
-		takeMpI(m)
-	end 'take'
-end 'Sm3'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function main() returns ExitCode
-	let k = spawn Sm3.create(0)
-	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:55:11: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa23-p3-msg-send-on -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-msg-send-on` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm2
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.keep = y
-		end 'x1'
-	end 'take'
-end 'Sm2'
-
-service Sm3
-	var n as Num
-	var k as Sm2.handle
-
-	static function create(n Num, k Sm2.handle) returns Self
-		return Self{n: n, k: k}
-	end 'create'
-
-	export function take(m Mp)
-		let s = self.k
-		try s.take(m) otherwise (sendFailure) 'h1'
-			match sendFailure 'x2'
-				serviceStopped(z) then eatMp(z)
-			end 'x2'
-		end 'h1'
-	end 'take'
-end 'Sm3'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let s = spawn Sm2.create(0, keep: Bx.create(0))
-	let kV = spawn Sm3.create(0, k: s.handle)
-	try kV.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:73:14: 'm' crosses to the service it is sent to only as the whole of its region, and 'Mp' is not closed: 'Mp.y' is a plain 'Bx' that other code may still name. Declare 'y' `isolated`, pass a fresh value, or consume the value here
-```
-
-<!-- test: model-hand-fa23-p3-msg-iso-local -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-msg-iso-local` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm3
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(m Mp)
-		let q = m as Mp
-		eatMp(q)
-	end 'take'
-end 'Sm3'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Sm3.create(0)
-	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:55:11: 'm as isolated Mp' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; initialize it with a fresh value, a clean call, a `swap` or an `isolated` local, or pass a copy
-```
-
-<!-- test: model-hand-fa23-p3-msg-rename -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-msg-rename` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm3
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(m Mp)
-		let q = m
-		takeMpI(q)
-	end 'take'
-end 'Sm3'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function main() returns ExitCode
-	let k = spawn Sm3.create(0)
-	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:56:11: 'q' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa23-p3-msg-merge -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-msg-merge` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm3
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(m Mp)
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		let z = merge m
-		eatMp(z)
-	end 'take'
-end 'Sm3'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Sm3.create(0)
-	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:55:11: 'm' is not an isolated value; `merge` moves an isolated region into the current one
-```
-
-<!-- test: model-hand-fa23-p3-msg-payload-iso -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-msg-payload-iso` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm3
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then takeB(y)
-		end 'x1'
-	end 'take'
-end 'Sm3'
-
-function takeB(consumes b Bx)
-end 'takeB'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Sm3.create(0)
-	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:57:21: 'y' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa23-p3-msg-record -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-msg-record` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpL
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'RpL'
-
-service Sr2
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(r RpL)
-		takeRI(r)
-	end 'take'
-end 'Sr2'
-
-function takeRI(consumes r RpL)
-	r.fin(1)
-end 'takeRI'
-
-function main() returns ExitCode
-	let k = spawn Sr2.create(0)
-	try k.take(RpL.create(Bx.create(1), code: 1)) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then z.fin(1)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:34:10: 'r' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
-<!-- test: model-hand-fa23-p3-factory -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `p3-factory` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sf3
-	var n as Num
-
-	static function create(m Mp) returns Self
-		takeMpI(m)
-		return Self{n: 1}
-	end 'create'
-
-	export function p() returns Num
-		return 1
-	end 'p'
-end 'Sf3'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function main() returns ExitCode
-	_ = spawn Sf3.create(Mp.m1(Bx.create(1)))
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:51:11: 'm' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
 <!-- test: model-hand-fa23-p3-ok-local-use -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p3-ok-local-use` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p3-ok-local-use` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -32063,99 +25626,15 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa23-p3-ok-stored-plain -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p3-ok-stored-plain` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm2
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.keep = y
-		end 'x1'
-	end 'take'
-end 'Sm2'
-
-function eatMp(m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 1
-	end 'x1'
-end 'eatMp'
-
-function main() returns ExitCode
-	let k = spawn Sm2.create(0, keep: Bx.create(0))
-	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(z) then eatMp(z)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-fa23-p3-ok-local-use.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-fa23-p3-ok-local-use.maxon:51:23: the parameter 'm' of the message 'take' takes a 'Mp', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes m Mp'
+error E3900: specs/model-linear/model-hand-fa23-p3-ok-local-use.maxon:58:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-fa23-p3-ok-local-use.maxon:59:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
 ```
 
 <!-- test: model-hand-fa23-p3-ok-marked -->
-<!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p3-ok-marked` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The compiler refuses it with E2013, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "A `let` is a read-only place". Model program `p3-ok-marked` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -32236,8 +25715,14 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
+```maxoncstderr
+error E2013: specs/model-linear/model-hand-fa23-p3-ok-marked.maxon:28:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3900: specs/model-linear/model-hand-fa23-p3-ok-marked.maxon:58:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-fa23-p3-ok-marked.maxon:59:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-fa23-p3-ok-marked.maxon:63:18: 'm' still holds its value when its scope ends, which drops it, but 'Mp' cannot be dropped ('Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3900: specs/model-linear/model-hand-fa23-p3-ok-marked.maxon:65:14: 'x' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E2013: specs/model-linear/model-hand-fa23-p3-ok-marked.maxon:66:14: 'y' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = y.clone()', or change the subject itself instead of a binding of it
+error E3919: specs/model-linear/model-hand-fa23-p3-ok-marked.maxon:72:2: 'sendFailure' still holds its value when its scope ends, which drops it, but 'Sm3.take.sendError' cannot be dropped ('Sm3.take.sendError' holds 'Mp' in the payload 'm' of its case 'serviceStopped'; 'Mp' holds 'Rl' in the payload 'x' of its case 'm0'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-hand-fa23-p3-ok-closed -->
@@ -32318,214 +25803,6 @@ function main() returns ExitCode
 	end 'h1'
 	k.handle.shutdown()
 	k.wait()
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa23-p4-hb-to-iso -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p4-hb-to-iso` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-union Mp
-	m0(x Rl)
-	m1(y Bx)
-end 'Mp'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-service Sm2
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(m Mp)
-		match m 'x1'
-			m0(x) then x.fin(1)
-			m1(y) then self.keep = y
-		end 'x1'
-	end 'take'
-end 'Sm2'
-
-function takeMpI(consumes m Mp)
-	match m 'x1'
-		m0(x) then x.fin(1)
-		m1(y) then y.n = 2
-	end 'x1'
-end 'takeMpI'
-
-function main() returns ExitCode
-	let k = spawn Sm2.create(0, keep: Bx.create(0))
-	try k.take(Mp.m1(Bx.create(1))) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then takeMpI(q)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa23-p4-hb-rec-to-iso -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p4-hb-rec-to-iso` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpL
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'RpL'
-
-service Sr
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(r RpL)
-		r.fin(1)
-	end 'take'
-
-	export function takeI(consumes r RpL)
-		r.fin(1)
-	end 'takeI'
-end 'Sr'
-
-function takeRI(consumes r RpL)
-	r.fin(1)
-end 'takeRI'
-
-function main() returns ExitCode
-	let k = spawn Sr.create(0, keep: Bx.create(0))
-	try k.take(RpL.create(Bx.create(1), code: 1)) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then takeRI(q)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
-<!-- test: model-hand-fa23-p4-hb-fin -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p4-hb-fin` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type RpL
-	var b as Bx
-	var code as Num
-
-	static function create(b Bx, code Num) returns Self
-		return Self{b: b, code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-end 'RpL'
-
-service Sr
-	var n as Num
-	var keep as Bx
-
-	static function create(n Num, consumes keep Bx) returns Self
-		// TODO: 'merge' region expressions are not supported in minimaxon
-		return Self{n: n, keep: merge keep}
-	end 'create'
-
-	export function take(r RpL)
-		r.fin(1)
-	end 'take'
-
-	export function takeI(consumes r RpL)
-		r.fin(1)
-	end 'takeI'
-end 'Sr'
-
-function main() returns ExitCode
-	let k = spawn Sr.create(0, keep: Bx.create(0))
-	try k.take(RpL.create(Bx.create(1), code: 1)) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then q.fin(2)
-		end 'x2'
-	end 'h1'
 	return 0
 end 'main'
 ```
@@ -32819,53 +26096,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-fa25-o-lin-r0-merge -->
-<!-- skip: 'merge' region expressions are not supported in minimaxon -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `o-lin-r0-merge` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-union Sn
-	ok
-	notSent(r Rl)
-end 'Sn'
-
-type Rl
-	var code as Num
-
-	static function create(code Num) returns Self
-		return Self{code: code}
-	end 'create'
-
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return self.code
-	end 'peek'
-
-	function set(c Num)
-		self.code = c
-	end 'set'
-
-	function wrap(consumes self) returns Sn
-		return Sn.notSent(self)
-	end 'wrap'
-end 'Rl'
-
-function main() returns ExitCode
-	let r = Rl.create(1)
-	// TODO: 'merge' region expressions are not supported in minimaxon
-	let m = merge r
-	m.fin(1)
-	return 0
-end 'main'
-```
-```exitcode
-0
-```
-
 <!-- test: model-hand-fa25-o-lin-r1-send -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `o-lin-r1-send` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
@@ -33076,109 +26306,6 @@ end 'main'
 0
 ```
 
-<!-- test: model-hand-fa25-c-plain-part-linear -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-linear` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Rq
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return 1
-	end 'peek'
-end 'Rq'
-
-service Sx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-
-	export function take(r Rq)
-		r.fin(1)
-	end 'take'
-end 'Sx'
-
-function main() returns ExitCode
-	let r = Rq.create(Bx.create(1))
-	_ = r.peek()
-	_ = r.peek()
-	let s = spawn Sx.create(0)
-	try s.take(r) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then q.fin(1)
-		end 'x2'
-	end 'h1'
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:46:13: 'r' crosses to the service it is sent to only as the whole of its region, and 'Rq' is not closed: 'Rq.b' is a plain 'Bx' that other code may still name. Declare 'b' `isolated`, pass a fresh value, or consume the value here
-```
-
-<!-- test: model-hand-fa25-c-plain-part-linear-isoparam -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-plain-part-linear-isoparam` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Rq
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return 1
-	end 'peek'
-end 'Rq'
-
-function useRq(consumes r Rq)
-	r.fin(1)
-end 'useRq'
-
-function main() returns ExitCode
-	let r = Rq.create(Bx.create(1))
-	_ = r.peek()
-	_ = r.peek()
-	useRq(r)
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:37:8: 'r' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
-```
-
 <!-- test: model-hand-fa25-a-cond-linear-same -->
 The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `a-cond-linear-same` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
@@ -33277,8 +26404,7 @@ error E3102: specs/model-linear/model-hand-fa25-a-cond-linear-same-then-use.maxo
 ```
 
 <!-- test: model-hand-fa25-a-cond-linear-two-vars -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `a-cond-linear-two-vars` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-COND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-cond-linear-two-vars` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -33323,12 +26449,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:41:13: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-fa25-a-cond-linear-two-vars.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-two-vars.maxon:38:11: 'r' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
+error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-two-vars.maxon:38:32: 'q' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-fa25-a-cond-linear-var-and-temp -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `a-cond-linear-var-and-temp` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-COND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-cond-linear-var-and-temp` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -33372,7 +26499,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:40:13: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-fa25-a-cond-linear-var-and-temp.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-var-and-temp.maxon:37:11: 'r' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-fa25-a-cond-linear-nested -->
@@ -33424,8 +26552,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa25-a-cond-linear-nested-two -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `a-cond-linear-nested-two` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-COND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-cond-linear-nested-two` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -33470,117 +26597,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:41:36: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
-```
-
-<!-- test: model-hand-fa25-c-kept-part-linear-send -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-kept-part-linear-send` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Rq
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return 1
-	end 'peek'
-end 'Rq'
-
-service SqL
-	var k as Num
-
-	static function create(k Num) returns Self
-		return Self{k: k}
-	end 'create'
-
-	export function take(r Rq)
-		r.fin(1)
-	end 'take'
-end 'SqL'
-
-function main() returns ExitCode
-	let r = Rq.create(Bx.create(1))
-	let kV = r.b
-	_ = r.peek()
-	let s = spawn SqL.create(0)
-	try s.take(r) otherwise (sendFailure) 'h1'
-		match sendFailure 'x2'
-			serviceStopped(q) then q.fin(1)
-		end 'x2'
-	end 'h1'
-	kV.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:46:13: 'r' crosses to the service it is sent to only as the whole of its region, and 'Rq' is not closed: 'Rq.b' is a plain 'Bx' that other code may still name. Declare 'b' `isolated`, pass a fresh value, or consume the value here
-```
-
-<!-- test: model-hand-fa25-c-kept-part-linear-isoparam -->
-<!-- skip: language difference: the regions of maxon, its immutable, isolated and unique values and its modify blocks, are replaced by owned values, borrows and frozen values, so the rule behind the code does not exist (docs/DIFFERENCES.md: No alias subtyping (an alias implementing another), characters, region capabilities) -->
-The model (`core-m3w-fa25`) refuses it by `C-RECOVER`; the compiler refuses it with E3200. Model program `c-kept-part-linear-isoparam` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
-
-```maxon
-typealias Num = int(i64.min to i64.max)
-
-type Bx
-	var n as Num
-
-	static function create(n Num) returns Self
-		return Self{n: n}
-	end 'create'
-end 'Bx'
-
-type Rq
-	var b as Bx
-
-	static function create(b Bx) returns Self
-		return Self{b: b}
-	end 'create'
-	function fin(destructs self, c Num)
-	end 'fin'
-
-	function peek() returns Num
-		return 1
-	end 'peek'
-end 'Rq'
-
-function useRq(consumes r Rq)
-	r.fin(1)
-end 'useRq'
-
-function main() returns ExitCode
-	let r = Rq.create(Bx.create(1))
-	let k = r.b
-	_ = r.peek()
-	useRq(r)
-	k.n = 5
-	return 0
-end 'main'
-```
-```maxoncstderr
-error E3200: <fragment>:37:8: 'r' is not isolated: only a clean call, a `swap` or an `isolated` local goes where an isolated value is wanted; pass a copy
+error E2013: specs/model-linear/model-hand-fa25-a-cond-linear-nested-two.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-nested-two.maxon:38:12: 'r' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
+error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-nested-two.maxon:38:55: 'q' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-fa25-a-cond-linear-temp-beside-nested -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `a-cond-linear-temp-beside-nested` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-COND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-cond-linear-temp-beside-nested` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -33624,12 +26647,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:40:24: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested.maxon:37:44: 'r' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
 ```
 
 <!-- test: model-hand-fa25-a-cond-linear-temp-beside-nested-sent -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `a-cond-linear-temp-beside-nested-sent` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-COND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-cond-linear-temp-beside-nested-sent` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -33693,12 +26716,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:57:25: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested-sent.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3966: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested-sent.maxon:42:21: the parameter 'r' of the message 'go' takes a 'Rl', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes r Rl'
+error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested-sent.maxon:54:45: 'r' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
+error E3900: specs/model-linear/model-hand-fa25-a-cond-linear-temp-beside-nested-sent.maxon:56:27: 'h' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
 ```
 
 <!-- test: model-hand-fa25-a-cond-linear-nested-both-temps -->
-<!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
-The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `a-cond-linear-nested-both-temps` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
+The compiler refuses it with E2013, where the earlier model refused it by `R-LIN-COND`, by the rule of docs/DIFFERENCES.md "A value has one owner". Model program `a-cond-linear-nested-both-temps` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -33742,5 +26767,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3223: <fragment>:40:58: this drops a linear value that was never consumed: call one of its finalizers (a `consuming self` method) on it, or move it into a call, a send or a `return`, on every path out of here, `throw`s and early `return`s included
+error E2013: specs/model-linear/model-hand-fa25-a-cond-linear-nested-both-temps.maxon:23:8: 'self.code' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
+error E3919: specs/model-linear/model-hand-fa25-a-cond-linear-nested-both-temps.maxon:37:78: 'r' is moved into the result of a conditional or match here on one path only, so the other path would drop it, but 'Rl' cannot be dropped; move it on every path, or end it on every path
 ```
