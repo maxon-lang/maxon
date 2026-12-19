@@ -627,13 +627,13 @@ gate). The row is timed, written and pushed by the gate of the commit that was p
 before the builds, which would otherwise end in a file that cannot take their row. The timing never fails the landing, which has happened: when it or its row fails, the `Landed:` line says `self compile time NOT recorded` or that the row is committed
 here and not on main, with the reason, which is the row's own. A landing that is pushed always prints its `Landed:` line, after the timing, which waits for the machine's lock and builds `maxon-bin/` thirteen times, so it comes
 minutes after the push: `Landing time:` is followed by `Timing the build of maxon-bin/ ...`, which says that the `Landed:` line follows. A tip that cannot be read after the push is `an unknown commit (<why>)` there. The `Landed:` line carries the time (`; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines compiled); its row is on main`) and,
-when it is marked, the watch in words. **Three figures are watched: C2's build time, the Cached column (C2's rebuild with a warm cache after a touch in one module) and Peak MB (the peak of
-C2's resident memory). Each grows with what the build compiles, so each is compared per thousand lines compiled (`maxon-bin/`'s, the runtime's and those of the library modules it reaches, each
+when it is marked, the watch in words. **Four figures are watched: C2's build time, the Cached column (C2's rebuild with a warm cache after a touch in one module), Peak MB (the peak of
+C2's resident memory) and Lint ms (the wall time of C2's `lint maxon-bin --tests`, which alone shows a lint that has stopped using every core). Each grows with what the build compiles, so each is compared per thousand lines compiled (`maxon-bin/`'s, the runtime's and those of the library modules it reaches, each
 compiled whole: the row's two columns of lines), never in absolute terms, with the median of the last five of this host's rows that have it and its Library lines** (at least three are needed; the rows are the machine's own, the whole Host cell, since the figures of two machines are not comparable). **A figure is marked when its rise over
 that median is more than the wider of two spreads:** that of those rows' own figures per thousand lines (from the least to the most, in percent of their median), and the widest of the spreads of the runs of it
-of those rows and of the landing's own five (the row's C2, Cached and Peak spread % columns), since five runs, and five rows' medians, can all fall on one side of a figure that varies from run to run. The line is therefore the noise the measurement shows of itself on that machine, never a fixed percentage, and a larger `maxon-bin/` or a wider reach into the library alone marks nothing. The words say which
-figure rose, by how much, and both spreads (`C2's build took ...`, `the cached rebuild after a touch took ...`, `the peak memory of C2's build was ...`; the Watch cell `C2 +x%`, `Cached +x%`,
-`Peak MB +x%`, each per thousand lines). The coordinator reads every `Landed:` line, so a drift too slow for the per-landing `gate selfab` (1.5% of noise) is seen by the landing that crosses it. The growth of the ladder is in the line too, after the watch: `; growth linear: g of the allocations made at the top rungs is 2.000, within 2.05`, `; growth BENT: ...` for a g over 2.05, `; growth NONDETERMINISTIC: ...` for a rung whose two builds allocated differently, a `; growth WATCH: ...` after the verdict when the processor time of the top rung grew over 2.30x, and `; growth ladder failed: <why>` for a ladder that could not be measured, which leaves no row of the second table. A ladder is recorded whatever its verdict, and the row commit's message says it in a paragraph after its subject; a bent ladder is read from the line and never fails the landing. CI does not run for a push that changes only the table (`paths-ignore` of `.github/workflows/ci.yml`).
+of those rows and of the landing's own five (the row's C2, Cached, Peak and Lint spread % columns), since five runs, and five rows' medians, can all fall on one side of a figure that varies from run to run. The line is therefore the noise the measurement shows of itself on that machine, never a fixed percentage, and a larger `maxon-bin/` or a wider reach into the library alone marks nothing. The words say which
+figure rose, by how much, and both spreads (`C2's build took ...`, `the cached rebuild after a touch took ...`, `the peak memory of C2's build was ...`, `the lint of maxon-bin/ took ...`; the Watch cell `C2 +x%`, `Cached +x%`,
+`Peak MB +x%`, `Lint +x%`, each per thousand lines; a rise of the lint's time is a `WATCH` like the others and never a failure, and a row before the column has no Lint ms and is left out of its history). The coordinator reads every `Landed:` line, so a drift too slow for the per-landing `gate selfab` (1.5% of noise) is seen by the landing that crosses it. The growth of the ladder is in the line too, after the watch: `; growth linear: g of the allocations made at the top rungs is 2.000, within 2.05`, `; growth lint weight: ...` (or `; growth lint HEAVY: ...` for a lint over 1.00 of the build's allocations), `; growth BENT: ...` for a g over 2.05, `; growth NONDETERMINISTIC: ...` for a rung whose two builds allocated differently, a `; growth WATCH: ...` after the verdict when the processor time of the top rung grew over 2.30x, and `; growth ladder failed: <why>` for a ladder that could not be measured, which leaves no row of the second table. A ladder is recorded whatever its verdict, and the row commit's message says it in a paragraph after its subject; a bent ladder is read from the line and never fails the landing. CI does not run for a push that changes only the table (`paths-ignore` of `.github/workflows/ci.yml`).
 
 `selftime` (`.\tools\gate.ps1 selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>]`) builds `maxon-bin/` of the tree (the repository's own by default) with the seed in that tree's own `.bootstrap/` (which makes C1; for another tree it is a copy, with its `.tag` record, of the repository's seed when the tree's `tools/scripts/seed-tag` pins that release, else the release the tree pins, fetched by that tree's `tools/scripts/fetch-seed.sh`, and a tree that has no pin there is refused with the fix named: give `selfab` a `--base-compiler`),
 with C1 (which makes C2) and with C2, each without the build cache and inside the tree, since the compilers find `runtime/` and `stdlib/` by walking up from their own executable, and
@@ -642,7 +642,7 @@ default). The seed and C1 build once, and C2 builds five times: its time and the
 times of the seed, C1 and C2, the size in bytes of C2's code (`.text` of the PE file on Windows, `__text` of the Mach-O file on macOS, the first segment after the headers on Linux), the peaks
 of C2's memory, the host, which is the machine's name and its target (`workstation x64-windows`, `coordinator x64-windows`, `cloud x64-linux`), the mark of the watch, and the
 cached rebuild: C2 rebuilding `maxon-bin/` with a warm build cache after a comment line is added to a source file of `check`, the median of five rebuilds, each after a touch of its own, which are counted as C2's builds are, in a copy of the tree with a cache of its own
-(`tools/gate/selftouch`, which `gate selfab` times its touches with too). Last come the Library lines: the lines that C1's build compiled besides `maxon-bin/`'s (its `lines compiled` with `--timings`), the runtime's and those of the library modules it reaches. Every timed build runs a fresh copy
+(`tools/gate/selftouch`, which `gate selfab` times its touches with too). Then come the Library lines: the lines that C1's build compiled besides `maxon-bin/`'s (its `lines compiled` with `--timings`), the runtime's and those of the library modules it reaches, and the spreads of the runs of C2's build, its rebuild and its peak. Last come Lint ms and Lint spread %: the wall time of C2's `lint maxon-bin --tests` (the lint of the compiler's own tree that the gate runs, uncached, with every core), the median of three runs timed as C2's builds are, and the spread of the three. A lint that exits other than 0 is no measurement: `selftime` fails naming its output and writes no row. Every timed build runs a fresh copy
 of its compiler beside it (`FreshCopy`), since Windows keeps one placement of the code for each executable file. The machine's name is the
 lowercased hostname (`Process.hostname`), or the value of `MAXON_SELFTIME_MACHINE` when that variable is set, which is how a cloud container, whose hostname changes, records as `cloud`. **Per OS:** the memory is the child's peak resident memory as the reap that took it measured it (`MxCollectedOutput.usage`: the peak working set on Windows, the maximum resident set on Linux and macOS); the library gives no peak commit, so that cell is `—`; the times are not comparable between machines, not even of one target. A timing is of a quiet
 machine (`tools/gate/quiet/quiet.maxon`). Its one reading of the machine is `Process.machineCpu` (each OS's own figure: `GetSystemTimes`,
@@ -676,14 +676,17 @@ the process): a build linear in the program gives g = 2.00 exactly, and a cost t
 `linearBound`, 2.05 (`tools/gate/scale/verdict.maxon`), which refuses n log n (about 2.15 at these sizes) and a quadratic stage from about 2.5% of the growth. The two builds of a rung must give
 identical allocations and bytes, or the run fails as nondeterministic. The lints are a second series judged by the same code: the allocations of a whole lint (the `heap:` line of `maxon lint --timings`,
 one figure for the lint, never one per phase) must also have g at the top pair within `linearBound`, and a rung's two lints must agree exactly; the words of a series that fails begin `lint`
-(`lint BENT`, `lint NONDETERMINISTIC`), and the verdict passes only when both series do. The bound is not tuned to pass: a build or a lint that exceeds it has a stage that grows faster than the program, and the
+(`lint BENT`, `lint NONDETERMINISTIC`). **A lint of one target allocates no more than the build of the same program:** at the top rung, `lint HEAVY` when the allocations of the lint divided by those of the build are over `lintBound`, 1.00
+(`tools/gate/scale/verdict.maxon`); a lint of a target makes no code, so the bound is a rule and no tuned number, and it sees the constant-factor cost that g, which cancels it, cannot. A lint that checks several targets reports once for each, and each report's `heap:` line is the process's total at that report
+(`tools/gate/timings`, `Report.allocated`), so the lint is weighed by the first report's, the first target's compile, and never by the whole, which g still reads; the verdict's words say how many targets the lint covers (`the lint (one target)`, `the lint's first compile (one of its 4 targets)`).
+The verdict passes only when both series and the weight do. The bound is not tuned to pass: a build or a lint that exceeds it has a stage that grows faster than the program, and the
 fix is in that stage. **Never a verdict:** bytes allocated, the processor time and peak memory of the faster build of each rung, and the time of each stage are recorded and printed. The
 processor time says `WATCH`, in words, when its plain top ratio f(top) / f(top-1) exceeds 2.30, read inside the quiet-machine check (`tools/gate/quiet`) that `selftime` holds its timings to, since the
 time is the machine's. The run takes the machine's lock of the heavy commands.
 
 **The recording.** After a landing whose commits the self compile time selects (above), the step that adds the row of `docs/self-compile-times.md` also runs `scale` with the compiler it just built and appends
 a row to the table "Growth with the size of a program" of the same file, in the same commit. The ladder is the default one (`--knob` unset, 6 rungs) and runs under the machine's lock the row's builds hold, after C2's own timings. The row is written whatever the verdict: a
-bent or nondeterministic ladder is a row whose Watch cell says `BENT` or `NONDETERMINISTIC`, or `lint BENT` or `lint NONDETERMINISTIC` for the lint series (with the `WATCH` of the processor time after it, if any), and the `Landed:` line and the row commit's message carry the same words (above); the row's last two columns are the top rung's lint allocations and g of them; a ladder that cannot be measured (a rung that does not build or lint clean, a program that prints another witness) leaves no row, says why on the line, and fails neither the self compile row nor the landing. The union that resolves a conflict of the file keeps the rows of both tables, each in the order of its dates and one for each commit and machine (`tools/gate/selftime/table.maxon`).
+bent or nondeterministic ladder is a row whose Watch cell says `BENT` or `NONDETERMINISTIC`, or `lint BENT` or `lint NONDETERMINISTIC` for the lint series, or `lint HEAVY` for a lint over the weight bound (with the `WATCH` of the processor time after it, if any), and the `Landed:` line and the row commit's message carry the same words (above); the row's last two columns are the top rung's lint allocations and g of them; a ladder that cannot be measured (a rung that does not build or lint clean, a program that prints another witness) leaves no row, says why on the line, and fails neither the self compile row nor the landing. The union that resolves a conflict of the file keeps the rows of both tables, each in the order of its dates and one for each commit and machine (`tools/gate/selftime/table.maxon`).
 
 **The step `compile grows linearly`** (`tools/gate/suites`, in the lane `checks`, so every host and every `main` job of CI runs it, and the focused gate when a path under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/gate/scale/` changes)
 holds the compiler under test to the same verdict on every change, not only after a landing. It runs the default ladder (the same generator, rungs, knobs, environment and witness check) with each rung built twice and linted twice, and judges the allocations of both series with
@@ -1842,9 +1845,9 @@ thread's context is `tpidr_el0`.
 ## Pipeline
 
 `maxon-bin/driver/compile.maxon` runs the pipeline for `build`, `execute`, `check`, the interpreter and the test runner as the task graph
-of "The modules phase" (`maxon-bin/driver/graph.maxon`): the `build` and `check` commands as messages of services, on every core
-(`buildPath`, `maxon-bin/driver/executor.maxon`), and `execute`, the interpreter, the test runner and the tools that read the compile's
-result on one thread (`execute`; the test runner runs many such compiles at once, one per test, as behaviours: see "Tests");
+of "The modules phase" (`maxon-bin/driver/graph.maxon`): the `build`, `check`, `lint` and `fix` commands as messages of services, on every core
+(`buildPath` and `driver.coresVerdict`, `maxon-bin/driver/executor.maxon`), and `execute`, the interpreter, the test runner and the tools that read the compile's
+result on one thread (`execute`; the test runner runs many such compiles at once, one per test, as behaviours, and `fix` of spec files and of the corpus runs its checks so on the lanes of its own: see "Tests");
 both make the same executable and the same diagnostics, whatever the number of workers. For one program, target, options and
 command, a build writes the same executable and debug information, and reports the same diagnostics, under every worker count
 (`MAXON_MAX_PROCS`), every hash seed and tier of the compiler's own process, every place the compiler is installed, every working
@@ -2100,8 +2103,11 @@ Two executors run the graph. `execute` (`maxon-bin/driver/graph.maxon`) runs the
 they were added: stage by stage, and within a stage in the module order (the dependency order from the check on, module order
 for parse, resolve and emit), so every task's inputs have run when it starts; the interpreter, `execute`, the test runner (whose
 tests run at once, each its own execute) and the tools that read what a compile made (`frontEnd`, `lowerLoaded`) use it, since
-they go on from the compile's result. The `build`
-and `check` commands run the tasks as messages of services (`maxon-bin/driver/executor.maxon`), on every core. The compile is
+they go on from the compile's result. The `build`,
+`check`, `lint` and `fix` commands run the tasks as messages of services (`maxon-bin/driver/executor.maxon`), on every core; a `lint` or a
+`fix` of programs takes the end of the compile as a verdict (`driver.CompileVerdict`: the errors located in the files, what the compile read
+of the target, and the timings it did not yet report), where a build takes the errors to settle them and a check answers its state. The
+`fix` of spec files and of the corpus runs each check as an `execute` on its own lane, since it runs on lanes already (`driver.CheckLanes`). The compile is
 prepared first (`prepareCompile`: `compileOf`, the task graph, and each compiled module's work taken out of the project), which
 blocks and never waits, so a message of a service makes it (`BuildWork.prepare` for a build, `StoreWork.prepareCheck` for the
 language server's check), and then started (`PreparedCompile.start`: the services spawned, the first arrivals sent, and the
@@ -2136,17 +2142,22 @@ runner and the language server check both, `build`, `check` and `fix` the first.
 before it runs, so a compile that leaves the tier out pays nothing for it, and an error of a tier the compile did not check is an internal error (a panic), never a
 finding filtered out. The gate lints each tree that one of its steps compiles in a step of its own, `lint <tree>` ("Tests").
 
-A compile that checks the lint tier has the goal `Goal.linted`. It lowers every module's bodies unoptimized, holds the runtime and makes no
+A compile that checks the lint tier has the goal `Goal.linted`. It lowers every module's bodies unoptimized only as far as the facts below, holds the runtime and makes no
 code. The rules of E3064 (a discarded pure result) and E3065 (an impure result dropped by a bare call) judge each discarded result from the
 program's effects, which are computed in two parts:
 
 - **The facts of a module** (`opt/effects.maxon`, `opt.ModuleEffects`) are made from the module's own lowered functions, before any expansion
   or pass of the optimizer. A function's fact holds its effect bit, the parameters it writes, the function-typed parameters it calls and its
-  call sites with what each argument is bound to; a call of a built-in holds what its lowering emitted at that call. The facts name every
+  call sites with what each argument is bound to; a call of a built-in holds what its lowering emitted at that call. What a value may
+  reach (a parameter's record, a call's result, what came from outside, a record the function made) is a row of words
+  (`opt.ReachRows`: two masks per depth below the value and a flags word), found by a fixpoint that widens the rows of the function's
+  registers, slots and records in place. The facts name every
   function and type by its link name, never by a handle, so one form serves a module that was lowered, loaded from the build cache or kept by
   the language server. They are stored in the module's cache entry (`CachedEntry.effects`) and restored with it.
 - **The program task joins them** (`opt/discards.maxon`, `opt.judgeDiscards`): the facts of the program's modules are joined as a least
-  fixpoint over the call graph, keyed by link name, over the summaries of the earlier compiles' modules (`opt.SettledEffects`). A run that
+  fixpoint over the call graph, keyed by link name, over the summaries of the earlier compiles' modules (`opt.SettledEffects`). A summary
+  is a flags word and the rows of what the function writes and returns, in flat tables by node, which each step of the fixpoint widens
+  in place. A run that
   shares the library settles the library's summaries once, as it prepares it (`SharedRuntime.prepare`), and those of each library it
   compiles again with a staged module's files of tests once too (`SharedRuntime.staged`), and each program's join settles only
   its own modules over them: no function of the library calls one of a program. Each discard site the checker recorded
@@ -2211,7 +2222,7 @@ directives took (`syntax.DirectiveWalker.targetReadAt`, kept as `ast.Tree.target
 holds differs from the one some target holds (`ast.intRangeHolds` and the judgments of `maxon-bin/check/spans.maxon`, the range of `ExitCode` among
 them); and a read of the target's system, which only `ast.Project.targetReadBy` and `ast.Project.systemAnswerBy` give and which the
 latter records only when a target of `ast.knownTargets` answers otherwise (an intrinsic's system, a host import, a missing facility, a
-type bound to its thread). A compile's reads (`driver.Run.targetReads`) are those of the modules its order reached, a module of the
+type bound to its thread). A compile's reads (`driver.targetReadsOf`) are those of the modules its order reached, a module of the
 library or of a scriptlib package among them, whether checked by this compile or prepared in a library that the run shares, and the runtime's
 source where the compile holds it (a lint of the runtime, a test of the runtime). The build cache keeps the reads with a module's tree, entry and checked state
 (`ast.ModuleLater.targetReads`, `driver.loadedReads`), so a module it loads holds what its check read; a read is never a field the cache derives. The test

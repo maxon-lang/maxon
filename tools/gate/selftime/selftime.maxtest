@@ -1,6 +1,6 @@
 typealias Records = Array with Record
 
-let tableHead = "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|\n"
+let tableHead = "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|\n"
 
 // growthHead is what the growth table of a file begins with, up to its first row.
 function growthHead() returns String
@@ -79,7 +79,7 @@ test 'a row has every cell, the host and the watch among them, and a dash for wh
 	var r = recordOf(pc, date: "2026-12-01", commit: "abcdef12", lines: 190000, c2: 2500, cached: 600)
 	r.peakCommit = 0
 	r.watch = "C2 +4.0%"
-	let want = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows | C2 +4.0% | 600 | 40000 | — | — | — |"
+	let want = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows | C2 +4.0% | 600 | 40000 | — | — | — | — | — |"
 	if r.row() != want then panic("the row is\n{r.row()}\nwant\n{want}")
 end 'a row has every cell, the host and the watch among them, and a dash for what was not measured'
 
@@ -87,11 +87,11 @@ test 'the Peak MB and Commit MB cells are what the system measured of the build,
 	let windows = ProcessUse.create(Reading.value(CpuTime.create(2000000000, system: 300000000)), peakResident: Reading.value(524288000), peakCommit: Reading.value(734003200))
 	var r = recordOf(pc, date: "2026-12-01", commit: "abcdef12", lines: 190000, c2: 2500, cached: 600)
 	noteMemory(r, build: try Build.measured(nanos(2500), usage: windows) otherwise panic("the build's processor time is given"))
-	let measured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | 700.0 | eric-pc x64-windows |  | 600 | 40000 | — | — | — |"
+	let measured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | 700.0 | eric-pc x64-windows |  | 600 | 40000 | — | — | — | — | — |"
 	if r.row() != measured then panic("the row is\n{r.row()}\nwant\n{measured}")
 	let elsewhere = ProcessUse.create(Reading.value(CpuTime.create(2000000000, system: 300000000)), peakResident: Reading.value(524288000), peakCommit: Reading.unsupported)
 	noteMemory(r, build: try Build.measured(nanos(2500), usage: elsewhere) otherwise panic("the build's processor time is given"))
-	let unmeasured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 | 40000 | — | — | — |"
+	let unmeasured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 | 40000 | — | — | — | — | — |"
 	if r.row() != unmeasured then panic("the row is\n{r.row()}\nwant\n{unmeasured}")
 end 'the Peak MB and Commit MB cells are what the system measured of the build, and a dash where it gives no figure'
 
@@ -213,7 +213,7 @@ test 'the widest spread of the runs of the rows compared with is the line when t
 	history.push(noisy.clone())
 	let within = watched(higher, history: history)
 	if within.marked() then panic("a rise inside the runs of a row compared with is marked: {within.words}")
-	if not noisy.row().endsWith("| — | — | 6.0 |") then panic("the spreads are not the row's last cells: {noisy.row()}")
+	if not noisy.row().endsWith("| — | — | 6.0 | — | — |") then panic("the spreads are not the row's last cells: {noisy.row()}")
 end 'the widest spread of the runs of the rows compared with is the line when the record own runs fell together'
 
 test 'a tree that grew is compared per line, never in milliseconds'
@@ -271,6 +271,95 @@ test 'the peak of the memory of C2 build is held to the same rule'
 	record.peakResident = 0
 	if watched(record, history: history).marked() then panic("a record with no peak is marked")
 end 'the peak of the memory of C2 build is held to the same rule'
+
+// linted is a record of the commit whose C2 lint took the milliseconds, over the library and runtime lines that every record has.
+function linted(commit String, lint Count) returns Record
+	var r = recordOf(coordinator, date: "2026-11-01", commit: commit, lines: 190000, c2: 2000, cached: 0)
+	r.lint = nanos(lint)
+	return r
+end 'linted'
+
+// lintSpread is five rows of the machine whose lints take about the given milliseconds, 4% apart from the least to the most.
+function lintSpread(lint Count) returns Records
+	var out = Records.create(0)
+	for permille in [990, 1000, 1010, 980, 1020] 'rows'
+		out.push(linted("l{permille}", lint: (try lint * permille otherwise panic("too long")) / 1000))
+	end 'rows'
+	return out
+end 'lintSpread'
+
+test 'the lint of maxon-bin is held to the same rule as the other figures: a rise past the rows spread, per thousand lines, is marked'
+	let over = watched(linted("now", lint: 63000), history: lintSpread(60000))
+	if over.cell != "Lint +5.0%" then panic("the cell is \"{over.cell}\"")
+	if not over.words.contains("the lint of maxon-bin/ took 331.58 ms per 1000 lines, 5.0% over the median 315.79 of 5 rows, whose spread is 4.0% (the runs' 0.0%)") then panic("the words are {over.words}")
+	if watched(linted("now", lint: 62000), history: lintSpread(60000)).marked() then panic("a rise inside the rows' spread is marked")
+	var noisy = linted("now", lint: 63000)
+	noisy.spreads.lint = 6.0
+	if watched(noisy, history: lintSpread(60000)).marked() then panic("a rise inside the lint's own runs is marked")
+	var grown = Records.create(0)
+	for r in lintSpread(48000) 'rows'
+		var each = r.clone()
+		each.lines = 152000 - testLibraryLines
+		grown.push(each)
+	end 'rows'
+	if watched(linted("now", lint: 60000), history: grown).marked() then panic("a tree 25% larger and 25% slower to lint is marked")
+end 'the lint of maxon-bin is held to the same rule as the other figures: a rise past the rows spread, per thousand lines, is marked'
+
+test 'a row before the Lint ms column has no cell, keeps its text, and is left out of the history'
+	let current = linted("old0", lint: 60000)
+	let old = "{try current.row().cutSuffix(" | 60000 | — |") otherwise panic("a row ends in its lint cells")} |"
+	if old.contains("60000") then panic("an old row has a lint cell: {old}")
+	let read = parseRow(old).unwrap()
+	if read.lint != 0.0 or read.spreads.lint != 0.0 then panic("an old row is read with a lint of {read.lint}")
+	var oldRows = tableHead.clone()
+	for i in 0 upto 5 'old'
+		oldRows = "{oldRows}{old.replace("old0", with: "old{i}")}\n"
+	end 'old'
+	var text = oldRows.clone()
+	for r in lintSpread(60000) 'new'
+		text = "{text}{r.row()}\n"
+	end 'new'
+	text = "{text}{tableTail()}"
+	let rows = try readRows(text) otherwise panic("a table of old and new rows is not read")
+	let compared = machineHistory(rows, record: linted("now", lint: 63000), of: Watched.lint)
+	if compared.count() != 5 then panic("the history of the lint has {compared.count()} rows")
+	for row in compared 'rows'
+		if row.lint == 0.0 then panic("an old row is in the history of the lint: {row.text}")
+	end 'rows'
+	if not watchRecord(rows, record: linted("now", lint: 63000)).marked() then panic("the rows that have a lint are not compared")
+	let oldText = "{oldRows}{tableTail()}"
+	let before = try readRows(oldText) otherwise panic("a table of old rows is not read")
+	if watchRecord(before, record: linted("now", lint: 90000)).marked() then panic("a lint is compared with rows that have none")
+	let inserted = withRow(oldText, record: linted("new0", lint: 60000))
+	if not inserted.contains(old.replace("old0", with: "old3")) then panic("a row of the table before the column changed:\n{inserted}")
+end 'a row before the Lint ms column has no cell, keeps its text, and is left out of the history'
+
+test 'the Lint ms and Lint spread % cells are the last two of a row, a dash for a lint not timed, and a row written is read back the same'
+	var r = linted("lint0000", lint: 61000)
+	r.spreads.lint = 3.2
+	if not r.row().endsWith("| — | — | — | 61000 | 3.2 |") then panic("the row is {r.row()}")
+	let back = parseRow(r.row()).unwrap()
+	if back.lint != 61000.0 or back.spreads.lint != 3.2 or back.text != r.row() then panic("the row is read back as {back.lint} ms, {back.spreads.lint}% and\n{back.text}")
+	if back.c2 != 2000.0 or back.library != testLibraryLines or back.spreads.c2 != 0.0 then panic("the cells before the lint's are not read as they were")
+	let untimed = recordOf(coordinator, date: "2026-11-01", commit: "none0000", lines: 190000, c2: 2000, cached: 0)
+	if not untimed.row().endsWith("| — | — | — | — | — |") then panic("a record with no lint has the row {untimed.row()}")
+	if parseRow(untimed.row()).unwrap().lint != 0.0 then panic("a dash is read as a lint")
+end 'the Lint ms and Lint spread % cells are the last two of a row, a dash for a lint not timed, and a row written is read back the same'
+
+test 'a lint that does not exit 0 fails its timing and names its output'
+	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+	var failing = LintRun.make(".", compiler: compiler.path, args: ["lint", "no-such-directory-for-the-lint-timing"])
+	let timed = try failing.timeOnce() otherwise (error) 'refused'
+		if not error.text().contains("no-such-directory-for-the-lint-timing") or not error.text().contains(compiler.path) then panic("the failure does not name the lint and its output: {error.text()}")
+		return
+	end 'refused'
+	panic("a lint that failed was timed as {timed.elapsed} ns")
+end 'a lint that does not exit 0 fails its timing and names its output'
+
+test 'the lint is timed an odd number of times, so that its median is a run'
+	if lintRuns mod 2 != 1 then panic("an even count of lint runs has no run's median")
+	if lintArguments().joined(separator: " ") != "lint maxon-bin --tests" then panic("the lint that is timed is {lintArguments().joined(separator: " ")}")
+end 'the lint is timed an odd number of times, so that its median is a run'
 
 test 'the machine is the lowercased hostname unless the variable names it'
 	if (try machine("", hostname: "DESKY") otherwise panic("refused")) != "desky" then panic("the hostname is not lowercased")
@@ -370,7 +459,7 @@ end 'a figure of a busy machine is timed once more, and no further'
 
 // readingOf is the reading of a rung whose builds and lints allocate alike, at the processor time in milliseconds.
 function readingOf(allocations Count, cpu Count) returns scale.RungReading
-	return scale.RungReading.make(allocations, bytes: allocations, lint: timings.Heap.make(allocations, bytes: allocations), cpu: nanos(cpu), peakBytes: 0, stages: timings.Stages.create(0))
+	return scale.RungReading.make(allocations, bytes: allocations, lint: timings.Allocated.make(timings.Heap.make(allocations, bytes: allocations), first: timings.Heap.make(allocations, bytes: allocations), reports: 1), cpu: nanos(cpu), peakBytes: 0, stages: timings.Stages.create(0))
 end 'readingOf'
 
 // repeatOf is a rung's two compiles of a series, of which the first made 5 allocations and the second made as many as it is given.
@@ -511,7 +600,7 @@ function expectGrowthWords(record Record, words String)
 end 'expectGrowthWords'
 
 test 'a landing says the growth in words, whatever the verdict: linear, bent, nondeterministic, watched, failed or none'
-	let within = "growth linear: g of the allocations made at the top rungs is 2.000, within 2.05; growth lint linear: g of the lint allocations made at the top rungs is 2.000, within 2.05"
+	let within = "growth linear: g of the allocations made at the top rungs is 2.000, within 2.05; growth lint linear: g of the lint allocations made at the top rungs is 2.000, within 2.05; growth lint weight: the lint (one target) made 103000 allocations at the top rung, 1.000 times the build's 103000, within 1.00"
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "line0000", ladder: linearLadder()), words: within)
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "bent0000", ladder: bentLadder()), words: "growth BENT: g of the allocations made at the top rungs is 2.300, over 2.05: a stage grows faster than the program")
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "nond0000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: true)), words: "growth NONDETERMINISTIC: rung 1 is nondeterministic")

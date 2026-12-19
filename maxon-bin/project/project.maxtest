@@ -151,6 +151,23 @@ test 'a source file of a module that cannot be read when the module is parsed is
 	requireUnreadable(errs, name: "gone.maxon")
 end 'a source file of a module that cannot be read when the module is parsed is refused as a source that cannot be read'
 
+test 'a record of the library that its table binds to the green thread is bound where parseModules parses it'
+	let files = [heldFile("pin.maxon", text: "public type __ManagedPin\n\tvar held as Count\nend '__ManagedPin'\n")]
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new(heldRoot, home: ast.Home.none(), target: ast.Target.host())
+	var walk = Walk.new()
+	if not discoverFilesInto(p, rootPath: heldRoot, files: SourceFiles.whole(files.clone()), walk: walk, errs: errs) then panic("the project held in memory has no root module")
+	p.moduleToChange(0).tier.isLibrary = true
+	let module = p.moduleAt(0).id
+	var ms = ast.lendModule(p, module: module, lent: ast.Lent.source, phase: ast.Phase.parse, inputs: ast.Inputs.new())
+	_ = parseModule(ms, p: p, memory: SourceFiles.whole(files.clone()), digests: false, errs: errs)
+	let declared = ast.declType(p, ms: ms, ref: ast.DeclRef.make(module, ordinal: 0))
+	if not declared.isSome() then panic("the record has no type")
+	let bound = ast.typeEntry(ms.types, reads: p.types, t: declared.unwrap()).threadBound
+	ast.giveBack(p, ms: ms)
+	if not bound then panic("a record the library table binds to its green thread is not bound after its parse")
+end 'a record of the library that its table binds to the green thread is bound where parseModules parses it'
+
 function heldFile(name String, consumes text String) returns SourceFile
 	return SourceFile.make(FilePath.joinedSpelling(heldRoot, name: name), text: text)
 end 'heldFile'

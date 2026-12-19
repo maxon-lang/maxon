@@ -445,8 +445,19 @@ enum FixTargets
 	every
 end 'FixTargets'
 
+// CheckLanes is who owns the cores while a program is checked (checkFixing), which the caller says, since only it knows what else
+// runs: the run of one program, or the lane of a run of several.
+enum CheckLanes
+	// everyCore is the check of a program that no other check runs beside, so that its compile runs as messages of services on
+	// every core: `lint`, `lint --fix`, `rewrite --owners`, and `fix` over program paths, which fixes one program at a time.
+	everyCore
+	// ownLane is the check of a program on a lane that others run beside, which compiles on the lane alone (execute): the jobs
+	// of a run of fix over spec files, the fix cases of the corpus runner, and a worker of the fuzz, one process of several.
+	ownLane
+end 'CheckLanes'
+
 // FixCheck is what the checks of a program found: its diagnostics, located in its files, each once and in order; what the
-// modules its checks reached read whose answer another target may give otherwise (driver.Run.targetReads); and how many of its
+// modules its checks reached read whose answer another target may give otherwise (targetReadsOf); and how many of its
 // targets it was checked for.
 type FixCheck
 	var errs as diag.ErrorList
@@ -460,14 +471,14 @@ end 'FixCheck'
 
 // checkFixing is the check of the program for each of its targets that checked tells it to check: the verdict of the program on
 // every target it may run on. The timings of each check are reported once the last has read its heap figures (TimingReport).
-function checkFixing(prog FixProgram, libraries FixLibraries, checked FixTargets) returns FixCheck
+function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, checked FixTargets) returns FixCheck
 	var all = diag.ErrorList.create(0)
 	var reads = ast.TargetReads.none()
 	var timed = TimingReports.create(0)
 	var checks = 0 as Count
 	for t in 0 upto prog.targets.count() 'targets'
 		if t > 0 and checked == FixTargets.whereVerdictsDiffer and not reads.any() then break 'targets'
-		let errs = checkFixingFor(prog, libraries: libraries, target: prog.targets.get(t), reads: reads, timed: timed)
+		let errs = checkFixingFor(prog, libraries: libraries, lanes: lanes, target: prog.targets.get(t), reads: reads, timed: timed)
 		checks = table.successor(checks)
 		for e in errs 'errors'
 			if not holdsError(all, e: e) then all.push(e.clone())
@@ -490,32 +501,54 @@ end 'holdsError'
 
 // checkFixingFor is the diagnostics of the program compiled for a target, located in its files, on the library the run shares
 // for the target when there is one and the program gets the library. reads takes what the modules the compile reached read
-// whose answer another target may give otherwise, and timed the reports of its timings.
-function checkFixingFor(prog FixProgram, libraries FixLibraries, target ast.Target, mutates reads ast.TargetReads, mutates timed TimingReports) returns diag.ErrorList
-	var errs = diag.ErrorList.create(0)
-	var loaded = loadedForFixing(prog, libraries: libraries, target: target, errs: errs)
-	reads.merge(compileLoaded(loaded.project, first: loaded.first, ready: Ready.none(), output: "", options: loaded.options, timed: timed, errs: errs))
-	diag.sortErrors(errs)
-	return errs
+// whose answer another target may give otherwise, and timed the reports of its timings. A compile of every core that failed on
+// names that modules it did not reach hide is made again with them, once, as a build does (hiddenModules).
+function checkFixingFor(prog FixProgram, libraries FixLibraries, lanes CheckLanes, target ast.Target, mutates reads ast.TargetReads, mutates timed TimingReports) returns diag.ErrorList
+	var options = fixOptions(prog, target: target)
+	var verdict = fixedVerdict(prog, libraries: libraries, lanes: lanes, options: options)
+	timed.append(exchange(verdict.timed, value: TimingReports.create(0)))
+	if not verdict.reachesAlso.isEmpty() 'again'
+		options.reachesAlso = verdict.reachesAlso.clone()
+		verdict = fixedVerdict(prog, libraries: libraries, lanes: lanes, options: options)
+		timed.append(exchange(verdict.timed, value: TimingReports.create(0)))
+	end 'again'
+	reads.merge(verdict.reads)
+	diag.sortErrors(verdict.errors)
+	return exchange(verdict.errors, value: diag.ErrorList.create(0))
 end 'checkFixingFor'
 
-// LoadedFix is a program loaded for a target to be fixed: the project, the index of its first own module, and its options.
+// fixedVerdict is the verdict of one compile of the program, loaded for the target that options name, from its parse, on the
+// cores that lanes says it may use.
+function fixedVerdict(prog FixProgram, libraries FixLibraries, lanes CheckLanes, options Options) returns CompileVerdict
+	var errs = diag.ErrorList.create(0)
+	var loaded = loadedForFixing(prog, libraries: libraries, options: options, errs: errs)
+	let first = loaded.first
+	var p = exchange(loaded.project, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone()))
+	let memory = exchange(loaded.memory, value: project.SourceFiles.disk())
+	return match lanes 'lanes'
+		everyCore gives coresVerdict(p, memory: memory, first: first, options: options, errs: errs)
+		ownLane gives laneVerdict(p, memory: memory, first: first, options: options, errs: errs)
+	end 'lanes'
+end 'fixedVerdict'
+
+// LoadedFix is a program loaded for a target to be fixed: the project, the index of its first own module, and the files that
+// its parse reads from memory.
 type LoadedFix
 	var project as ast.Project
 	var first as Count
-	var options as Options
+	var memory as project.SourceFiles
 
-	static function of(consumes project ast.Project, first Count, consumes options Options) returns LoadedFix
-		return LoadedFix{project: project, first: first, options: options}
+	static function of(consumes project ast.Project, first Count, consumes memory project.SourceFiles) returns LoadedFix
+		return LoadedFix{project: project, first: first, memory: memory}
 	end 'of'
 end 'LoadedFix'
 
-function loadedForFixing(prog FixProgram, libraries FixLibraries, target ast.Target, mutates errs diag.ErrorList) returns LoadedFix
-	let options = fixOptions(prog, target: target)
+// loadedForFixing is the program discovered and staged, not parsed, for the compile that options name (loadFixing).
+function loadedForFixing(prog FixProgram, libraries FixLibraries, options Options, mutates errs diag.ErrorList) returns LoadedFix
 	var p = fixProject(prog, libraries: libraries, options: options)
 	let first = p.moduleCount()
-	loadFixing(p, prog: prog, options: options, errs: errs)
-	return LoadedFix.of(p, first: first, options: options)
+	let memory = loadFixing(p, prog: prog, options: options, errs: errs)
+	return LoadedFix.of(p, first: first, memory: memory)
 end 'loadedForFixing'
 
 // fixOptions are the options that the program is checked under for a target.
@@ -557,9 +590,10 @@ function stagedModuleOf(prog FixProgram, options Options) returns String
 	return ""
 end 'stagedModuleOf'
 
-// loadFixing loads the program's files into p, as one file or as a project's directory, staged for the check of fix, which makes
-// no output (stageDiscovered).
-function loadFixing(mutates p ast.Project, prog FixProgram, options Options, mutates errs diag.ErrorList)
+// loadFixing discovers the program's files into p, as one file or as a project's directory, staged for the check of fix, which
+// makes no output (stageDiscovered), and gives the files that its parse reads from memory. It parses nothing: the compile starts
+// from the parse, and reaches only the library modules the program names.
+function loadFixing(mutates p ast.Project, prog FixProgram, options Options, mutates errs diag.ErrorList) returns project.SourceFiles
 	let first = p.moduleCount()
 	var memory as project.SourceFiles
 	var walk = project.Walk.new()
@@ -567,22 +601,24 @@ function loadFixing(mutates p ast.Project, prog FixProgram, options Options, mut
 		memory = project.discoverSourceInto(p, path: prog.fileAt(0).path, text: prog.fileAt(0).text, errs: errs)
 	end 'single' else 'project'
 		memory = project.SourceFiles.whole(prog.files.clone())
-		if not project.discoverFilesInto(p, rootPath: prog.root, files: memory, walk: walk, errs: errs) then return
+		if not project.discoverFilesInto(p, rootPath: prog.root, files: memory, walk: walk, errs: errs) then return memory
 	end 'project'
 	stageDiscovered(p, first: first, goal: goalOf("", options: options), options: options, memory: memory, walk: walk, errs: errs)
-	project.parseModules(p, first: first, memory: memory, errs: errs)
+	return memory
 end 'loadFixing'
 
 // qualifyFirst is the edits that write, before the program is checked, the module of each declaration of another module that
 // the program names bare, which loadedQualifications finds as the `qualify` command does, for the first target the program is
-// checked for.
+// checked for. It is the one load that parses every module of the program and of the library, since it reads a parsed project
+// and compiles none.
 // Where a fix of the check writes them one round at a time and stops at the diagnostic a test expects, leaving the names after
 // it bare, this writes every one of them at once, so that what a test expects is what it is about.
 function qualifyFirst(prog FixProgram, libraries FixLibraries) returns Choice
 	var choice = Choice.new()
 	var errs = diag.ErrorList.create(0)
 	let target = try prog.targets.get(0) otherwise panic("fix: a program with no target")
-	var loaded = loadedForFixing(prog, libraries: libraries, target: target, errs: errs)
+	var loaded = loadedForFixing(prog, libraries: libraries, options: fixOptions(prog, target: target), errs: errs)
+	project.parseModules(loaded.project, first: loaded.first, memory: loaded.memory, errs: errs)
 	if not allRecovered(errs) then return choice
 	let found = loadedQualifications(loaded.project, first: loaded.first)
 	for file in found.slots.files 'files'
@@ -872,7 +908,7 @@ let maxFixRounds = 64 as Count
 // With only, the fixes of that kind are the only ones made. A fix that is one of several changes, each of which keeps a meaning
 // the program may have (diag.Fix.isChoice), is made only with choices (`fix --choices`): without, the diagnostic stands and
 // its message names the choices.
-function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected Option with String, watches ast.StringList, only Option with diag.FixKind, choices bool) returns FixOutcome
+function fixProgram(consumes prog FixProgram, libraries FixLibraries, lanes CheckLanes, expected Option with String, watches ast.StringList, only Option with diag.FixKind, choices bool) returns FixOutcome
 	let original = prog.files.clone()
 	var current = prog
 	var changed = Flags.create(0)
@@ -891,7 +927,7 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 		if not choice.isEmpty() then _ = applyRound(current, choice: choice, changed: changed, fixed: fixed, applied: applied, kinds: kinds)
 	end 'qualifies'
 	for round in 0 upto table.successor(rounds) 'rounds'
-		let errs = checkFixing(current, libraries: libraries, checked: FixTargets.whereVerdictsDiffer).errs.clone()
+		let errs = checkFixing(current, libraries: libraries, lanes: lanes, checked: FixTargets.whereVerdictsDiffer).errs.clone()
 		if errs.count() == 0 'clean'
 			left = Option.none
 			break 'rounds'
@@ -1076,7 +1112,7 @@ function fixCommand(rest StringArray, options Options) returns ExitCode throws a
 	var tally = FixTally.new()
 	let libraries = prepareFixLibraries(knownTargetFlags(), programs: paths.count(), given: options)
 	for i in 0 upto paths.count() 'paths'
-		try takeFixResult(tally, result: fixProgramAt(paths.get(i), libraries: libraries, checkOnly: checkOnly, options: options, choices: choices))
+		try takeFixResult(tally, result: fixProgramAt(paths.get(i), libraries: libraries, lanes: CheckLanes.everyCore, checkOnly: checkOnly, options: options, choices: choices))
 	end 'paths'
 	printFixSummary(tally, checkOnly: checkOnly, unit: "programs")
 	return fixExitCode(tally, checkOnly: checkOnly)
@@ -1229,9 +1265,9 @@ function testFileProgram(path String, root String, given Options) returns Placed
 end 'testFileProgram'
 
 // fixProgramAt fixes the program at path: the files it changed are to be written, or with check named.
-function fixProgramAt(path String, libraries FixLibraries, checkOnly bool, options Options, choices bool) returns FixResult
+function fixProgramAt(path String, libraries FixLibraries, lanes CheckLanes, checkOnly bool, options Options, choices bool) returns FixResult
 	return match consumes placedProgramAt(path, options: options, readsTests: true) 'program'
-		read(prog) gives fixReadProgram(prog, libraries: libraries, checkOnly: checkOnly, choices: choices)
+		read(prog) gives fixReadProgram(prog, libraries: libraries, lanes: lanes, checkOnly: checkOnly, choices: choices)
 		refused(refusal) gives refusedFix(refusal)
 	end 'program'
 end 'fixProgramAt'
@@ -1246,9 +1282,9 @@ function refusedFix(consumes refusal projectfile.Refusal) returns FixResult
 end 'refusedFix'
 
 // fixReadProgram fixes the program prog that fixProgramAt read: the files it changed are to be written, or with check named.
-function fixReadProgram(consumes prog FixProgram, libraries FixLibraries, checkOnly bool, choices bool) returns FixResult
+function fixReadProgram(consumes prog FixProgram, libraries FixLibraries, lanes CheckLanes, checkOnly bool, choices bool) returns FixResult
 	var result = FixResult.new()
-	let outcome = fixProgram(prog, libraries: libraries, expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
+	let outcome = fixProgram(prog, libraries: libraries, lanes: lanes, expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
 	result.say(outcome.said)
 	result.tally.count(outcome)
 	if not outcome.anyChanged() then return result
@@ -1267,8 +1303,8 @@ function fixReadProgram(consumes prog FixProgram, libraries FixLibraries, checkO
 end 'fixReadProgram'
 
 // fixSource is the text that fix makes of one program file, path naming it in the diagnostics, and what fixing it came to.
-function fixSource(path String, text String, given Options, choices bool) returns FixOutcome
-	return fixProgram(FixProgram.ofText(path, text: text, given: given), libraries: noFixLibraries(), expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
+function fixSource(path String, text String, given Options, lanes CheckLanes, choices bool) returns FixOutcome
+	return fixProgram(FixProgram.ofText(path, text: text, given: given), libraries: noFixLibraries(), lanes: lanes, expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
 end 'fixSource'
 
 // isFixable is whether fix may change a spec test: one that the conversion did not skip, that runs a program rather than
@@ -1420,13 +1456,13 @@ let maxTestPasses = 8 as Count
 // fixed again as each pass left it until a pass changes nothing, so that one run of fix reaches the fixpoint that a second run
 // would find: a pass chooses how to fix a test by what the runner's compile of it reports, and a test whose fixes made its
 // expected error the first one, stopping there, is one that the next pass mends around that error (fixAroundExpected).
-function fixSpecTestAt(shared SharedRuntimes, libraries FixLibraries, given Options, exe String, skips CodeSkips, display String, text String, test SpecTest, checkOnly bool, choices bool) returns FixResult
+function fixSpecTestAt(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, skips CodeSkips, display String, text String, test SpecTest, checkOnly bool, choices bool) returns FixResult
 	let staged = stagedSections(text.sliceBytes(test.sourceStart, endPos: test.sourceFinish))
-	if staged.count() == 0 or test.skips.count() > 0 then return fixSpecTestPasses(shared, libraries: libraries, given: given, exe: exe, skips: skips, display: display, text: text, test: test, checkOnly: checkOnly, choices: choices)
+	if staged.count() == 0 or test.skips.count() > 0 then return fixSpecTestPasses(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, skips: skips, display: display, text: text, test: test, checkOnly: checkOnly, choices: choices)
 	// The program of a test that stages a library of its own is checked against that library, which no shared one is; the
 	// runner's compile of it, which fixing asks for too, stages its own beside exe (compileSpecSource).
 	let tiers = StagedTiers.stage(given.scratches, home: given.home, sections: staged, root: tiersRootOf("{exe}{fixTiersMark}"))
-	let result = fixSpecTestPasses(shared, libraries: noFixLibraries(), given: given.atHome(tiers.home), exe: exe, skips: skips, display: display, text: text, test: test, checkOnly: checkOnly, choices: choices)
+	let result = fixSpecTestPasses(shared, libraries: noFixLibraries(), lanes: lanes, given: given.atHome(tiers.home), exe: exe, skips: skips, display: display, text: text, test: test, checkOnly: checkOnly, choices: choices)
 	tiers.remove()
 	return result
 end 'fixSpecTestAt'
@@ -1436,12 +1472,12 @@ end 'fixSpecTestAt'
 let fixTiersMark = ".fix"
 
 // fixSpecTestPasses is fixSpecTestAt's passes of fixing the test against the library of home, or of libraries where they hold it.
-function fixSpecTestPasses(shared SharedRuntimes, libraries FixLibraries, given Options, exe String, skips CodeSkips, display String, text String, test SpecTest, checkOnly bool, choices bool) returns FixResult
+function fixSpecTestPasses(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, skips CodeSkips, display String, text String, test SpecTest, checkOnly bool, choices bool) returns FixResult
 	var result = FixResult.new()
 	var current = text.clone()
 	var at = test.clone()
 	for pass in 0 upto maxTestPasses 'passes'
-		var step = fixSpecTestPass(shared, libraries: libraries, given: given, exe: exe, skips: skips, display: display, text: current, test: at, choices: choices)
+		var step = fixSpecTestPass(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, skips: skips, display: display, text: current, test: at, choices: choices)
 		let edits = exchange(step.edits, value: syntax.Edits.create(0))
 		result.addPass(step)
 		if edits.count() == 0 then break 'passes'
@@ -1485,7 +1521,7 @@ function changedRange(text String, changed String, from Count) returns syntax.Ed
 end 'changedRange'
 
 // fixSpecTestPass is one pass of fixSpecTestAt over the test as text holds it: the edits of that text.
-function fixSpecTestPass(shared SharedRuntimes, libraries FixLibraries, given Options, exe String, skips CodeSkips, display String, text String, test SpecTest, choices bool) returns FixResult
+function fixSpecTestPass(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, skips CodeSkips, display String, text String, test SpecTest, choices bool) returns FixResult
 	var result = FixResult.new()
 	var marks = ""
 	let byHand = skipLineOf(skips, probe: CodeSkip.byHand(display.clone(), test: test.name.clone(), line: ""))
@@ -1518,7 +1554,7 @@ function fixSpecTestPass(shared SharedRuntimes, libraries FixLibraries, given Op
 		// A code that the table pairs with the expected one skips the test only where fixing does not get past it
 		// (unreachedSkipLine): a fix of an earlier diagnostic that reaches the expected error is the test's to run.
 		let pair = mismatch.unwrap()
-		fixSpecTest(shared, libraries: libraries, given: given, exe: exe, test: test, text: text, display: display, skips: skips, expected: Option.some(pair.expected.clone()), result: result, choices: choices)
+		fixSpecTest(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, test: test, text: text, display: display, skips: skips, expected: Option.some(pair.expected.clone()), result: result, choices: choices)
 		return result
 	end 'mismatched'
 	let grammar = grammarMint(test, text: text, display: display, found: found)
@@ -1527,9 +1563,9 @@ function fixSpecTestPass(shared SharedRuntimes, libraries FixLibraries, given Op
 		return result
 	end 'grammar'
 	if isFixable(test, text: text) 'runs'
-		fixSpecTest(shared, libraries: libraries, given: given, exe: exe, test: test, text: text, display: display, skips: skips, expected: Option.none, result: result, choices: choices)
+		fixSpecTest(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, test: test, text: text, display: display, skips: skips, expected: Option.none, result: result, choices: choices)
 	end 'runs' else if isFixableBlock(test, text: text) and not passesAsRun(test, text: text, display: display, found: found) 'refused'
-		fixAroundExpected(shared, libraries: libraries, given: given, exe: exe, test: test, text: text, display: display, result: result, choices: choices)
+		fixAroundExpected(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, test: test, text: text, display: display, result: result, choices: choices)
 	end 'refused'
 	return result
 end 'fixSpecTestPass'
@@ -1567,13 +1603,13 @@ end 'grammarMint'
 // The test is changed only when what is left is what it expects, as the runner compiles and compares it; where mending every
 // difference loses an error the test expects, the missing tries, the ends of owners and the copies alone are mended (Kept.tryOnly), and
 // where that loses one too, the test is left as it was. exe is where that compile may make its executable.
-function fixAroundExpected(shared SharedRuntimes, libraries FixLibraries, given Options, exe String, test SpecTest, text String, display String, mutates result FixResult, choices bool)
-	if mendAroundExpected(shared, libraries: libraries, given: given, exe: exe, test: test, text: text, display: display, tryOnly: false, result: result, choices: choices) then return
-	_ = mendAroundExpected(shared, libraries: libraries, given: given, exe: exe, test: test, text: text, display: display, tryOnly: true, result: result, choices: choices)
+function fixAroundExpected(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, test SpecTest, text String, display String, mutates result FixResult, choices bool)
+	if mendAroundExpected(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, test: test, text: text, display: display, tryOnly: false, result: result, choices: choices) then return
+	_ = mendAroundExpected(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, test: test, text: text, display: display, tryOnly: true, result: result, choices: choices)
 end 'fixAroundExpected'
 
 // mendAroundExpected is one try of fixAroundExpected, of the fixes that tryOnly allows, and says whether it changed the test.
-function mendAroundExpected(shared SharedRuntimes, libraries FixLibraries, given Options, exe String, test SpecTest, text String, display String, tryOnly bool, mutates result FixResult, choices bool) returns bool
+function mendAroundExpected(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, test SpecTest, text String, display String, tryOnly bool, mutates result FixResult, choices bool) returns bool
 	let fence = fenceText(test, text: text, base: compilerErrorFence, target: fixTarget(test))
 	if not fence.isSome() then return false
 	let expected = fence.unwrap().clone()
@@ -1581,7 +1617,7 @@ function mendAroundExpected(shared SharedRuntimes, libraries FixLibraries, given
 	let sections = splitSections(source)
 	var prog = specProgram(test, display: display, source: source, sections: sections, given: given)
 	prog.kept = Kept.of(test, expected: expected, display: display, sections: sections, tryOnly: tryOnly)
-	let outcome = fixProgram(prog, libraries: libraries, expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
+	let outcome = fixProgram(prog, libraries: libraries, lanes: lanes, expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: choices)
 	if not outcome.anyChanged() then return false
 	let fixed = fixedBlock(source, sections: sections, outcome: outcome)
 	let verdict = checkedFixed(shared, exe: exe, test: test, text: text, display: display, fixed: fixed, result: result)
@@ -1710,10 +1746,10 @@ end 'foundSkip'
 // diagnostics are the codes it lists, in order; otherwise it is skipped when the table names why for the first code the fixes leave (unreachedSkipLine), the
 // fixes stopping at a code that makes a pair of the table with the expected one. A program that is clean after the fixes is
 // changed so that the test fails for the one thing missing: the diagnostic.
-function fixSpecTest(shared SharedRuntimes, libraries FixLibraries, given Options, exe String, test SpecTest, text String, display String, skips CodeSkips, expected Option with String, mutates result FixResult, choices bool)
+function fixSpecTest(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, test SpecTest, text String, display String, skips CodeSkips, expected Option with String, mutates result FixResult, choices bool)
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 	let sections = splitSections(source)
-	let outcome = fixProgram(specProgram(test, display: display, source: source, sections: sections, given: given), libraries: libraries, expected: expected, watches: haltCodes(skips, expected: expected), only: Option.none, choices: choices)
+	let outcome = fixProgram(specProgram(test, display: display, source: source, sections: sections, given: given), libraries: libraries, lanes: lanes, expected: expected, watches: haltCodes(skips, expected: expected), only: Option.none, choices: choices)
 	result.say(outcome.said)
 	result.tally.count(outcome)
 	let skipped = leftSkip(skips, left: outcome.left, expected: expected)

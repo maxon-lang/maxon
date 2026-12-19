@@ -3,6 +3,34 @@
 // (ModuleWork) and on what it knows of the other modules (Known), the products of the stages it waited on; a task of the
 // project runs on the project and on what it knows.
 
+// EndTaker is who takes the end of a compile of services (finishCompile): a build, whose caller settles the errors, prints them and
+// may exit; a check of the store, which asks what its tasks found (Recheck) and answers with its checked state; or the caller
+// of a verdict (CompileVerdict), which takes the errors, located and unprinted, what the compile read of the target and the
+// reports of its timings, and has nothing printed, written or exited for it.
+union EndTaker
+	build
+	recheck(asked Recheck)
+	verdict
+
+	// rechecks is whether the end is a check of the store's.
+	function rechecks() returns bool
+		return match self 'taker'
+			recheck(_) gives true
+			build or
+			verdict gives false
+		end 'taker'
+	end 'rechecks'
+
+	// takesVerdict is whether the end is the caller of a verdict.
+	function takesVerdict() returns bool
+		return match self 'taker'
+			verdict gives true
+			build gives false
+			recheck(_) gives false
+		end 'taker'
+	end 'takesVerdict'
+end 'EndTaker'
+
 // Compile is what every task of one compile reads and none writes: how far it goes and how, the modules it compiles
 // (compiled), and what it reads of the work that ran before it (base).
 type Compile
@@ -16,10 +44,10 @@ type Compile
 	var output as String
 	var base as frozen with ast.CompileBase
 	var cache as CacheSetup
-	// recheck is what a check of the store asks besides a build's: the kept modules whose tasks give what they found when they
-	// last ran (KeptChecks), and the version of the texts it checks. tasked is, by module, whether the compile has tasks of it:
-	// every module it compiles, and every kept module that recheck holds the tasks of.
-	var recheck as Option with Recheck
+	// taker is who takes the compile's end. Where it is a check of the store it holds the kept modules whose tasks give what
+	// they found when they last ran (KeptChecks), and the version of the texts it checks. tasked is, by module, whether the
+	// compile has tasks of it: every module it compiles, and every kept module that the taker's recheck holds the tasks of.
+	var taker as EndTaker
 	var tasked as Placed
 	// libraryLater is, by module, whether the module has tasks and is the standard library's in a program's compile, whose
 	// resolve waits for the program's (resolvesModule).
@@ -38,8 +66,8 @@ type Compile
 	// text may then reach the library's exports to the library alone (writesAny).
 	var stagedInLibrary as bool
 
-	static function make(goal Goal, consumes compiled ast.CompiledSet, begun Count, makesProgram bool, consumes options Options, consumes output String, consumes base frozen with ast.CompileBase, consumes cache CacheSetup, consumes recheck Option with Recheck, consumes tasked Placed, consumes libraryLater Placed, consumes heads project.LibraryHeads, consumes libraryFiles LibraryFiles, consumes indexSetup IndexSetup, consumes index LibraryIndex, stagedInLibrary bool) returns Compile
-		return Compile{goal: goal, compiled: compiled, begun: begun, makesProgram: makesProgram, options: options, output: output, base: base, cache: cache, recheck: recheck, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagedInLibrary}
+	static function make(goal Goal, consumes compiled ast.CompiledSet, begun Count, makesProgram bool, consumes options Options, consumes output String, consumes base frozen with ast.CompileBase, consumes cache CacheSetup, consumes taker EndTaker, consumes tasked Placed, consumes libraryLater Placed, consumes heads project.LibraryHeads, consumes libraryFiles LibraryFiles, consumes indexSetup IndexSetup, consumes index LibraryIndex, stagedInLibrary bool) returns Compile
+		return Compile{goal: goal, compiled: compiled, begun: begun, makesProgram: makesProgram, options: options, output: output, base: base, cache: cache, taker: taker, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagedInLibrary}
 	end 'make'
 
 	// hasTasks is whether the compile has tasks of module m (tasked).
@@ -49,25 +77,28 @@ type Compile
 
 	// keptErrors are the errors that the task of stage of the kept module m found when it last ran, which its task gives again.
 	function keptErrors(m Count, stage Stage) returns diag.ErrorList
-		return match recheck 'r'
-			some(asked) gives asked.kept.errorsOf(m, stage: stage)
-			none panic("driver: module {m} is kept by a compile that holds no kept module's tasks")
-		end 'r'
+		return match taker 'taker'
+			recheck(asked) gives asked.kept.errorsOf(m, stage: stage)
+			build or
+			verdict panic("driver: module {m} is kept by a compile that holds no kept module's tasks")
+		end 'taker'
 	end 'keptErrors'
 
 	function version() returns Count
-		return match recheck 'r'
-			some(asked) gives asked.version
-			none panic("driver: a compile that is no check of the store has no version")
-		end 'r'
+		return match taker 'taker'
+			recheck(asked) gives asked.version
+			build or
+			verdict panic("driver: a compile that is no check of the store has no version")
+		end 'taker'
 	end 'version'
 
 	// keptOrderPart is the order part of the kept module m when it last ran (KeptChecks.orderParts).
 	function keptOrderPart(m Count) returns table.Digest
-		return match recheck 'r'
-			some(asked) gives asked.kept.orderPartOf(m)
-			none panic("driver: module {m} is kept by a compile that holds no kept module's tasks")
-		end 'r'
+		return match taker 'taker'
+			recheck(asked) gives asked.kept.orderPartOf(m)
+			build or
+			verdict panic("driver: module {m} is kept by a compile that holds no kept module's tasks")
+		end 'taker'
 	end 'keptOrderPart'
 
 	// hasLibrary is whether the compile is a program's with the standard library.
@@ -412,10 +443,11 @@ function everyModuleReferences(c Compile, known Known) returns check.ModuleRefer
 			continue 'modules'
 		end 'compiled'
 		let id = try m as diag.ModuleID otherwise panic("driver: a module past the handles")
-		let kept = match c.recheck 'r'
-			some(asked) gives asked.kept.referencesOf(m) if asked.kept.holds(m) else freeze(check.ModuleReferences.empty(id))
-			none gives freeze(check.ModuleReferences.empty(id))
-		end 'r'
+		let kept = match c.taker 'taker'
+			recheck(asked) gives asked.kept.referencesOf(m) if asked.kept.holds(m) else freeze(check.ModuleReferences.empty(id))
+			build or
+			verdict gives freeze(check.ModuleReferences.empty(id))
+		end 'taker'
 		references.push(kept)
 	end 'modules'
 	return references
@@ -439,10 +471,11 @@ end 'everyModuleEffects'
 // uncompiledFacts are the effect facts of the module m that the compile does not compile (everyModuleEffects).
 function uncompiledFacts(c Compile, m Count) returns frozen with opt.ModuleEffects
 	let id = try m as diag.ModuleID otherwise panic("driver: a module past the handles")
-	return match c.recheck 'r'
-		some(asked) gives asked.kept.factsOf(m) if asked.kept.holds(m) else freeze(opt.ModuleEffects.empty(id))
-		none gives freeze(opt.ModuleEffects.empty(id))
-	end 'r'
+	return match c.taker 'taker'
+		recheck(asked) gives asked.kept.factsOf(m) if asked.kept.holds(m) else freeze(opt.ModuleEffects.empty(id))
+		build or
+		verdict gives freeze(opt.ModuleEffects.empty(id))
+	end 'taker'
 end 'uncompiledFacts'
 
 function effectsOf(products Known) returns opt.ModuleEffectsList
@@ -1123,9 +1156,9 @@ end 'checkTask'
 // reads of other modules only the typings of those its calls, constants and instances reach, which its verify waited on. The
 // interpreter runs the IR as lowered (kept), with its primitives expanded as codegen's are (opt.expandModule): it tracks
 // borrows by the loads of slots, which SSA form has none of, and reports a drop of a register that holds nothing, which a
-// parameter that a moved value reaches may be. A lint leaves the IR as lowered, which its rules read. Past a failure of the
-// check (failedBefore), which only a lint's lower runs past (runsPastFailure), it lowers what is sound to lower alone
-// (ir.lowerModule's soundOnly), for its facts, and nothing more.
+// parameter that a moved value reaches may be. A lint's rules read the facts taken of the IR as lowered and nothing of the IR
+// (readsLoweredIr), so its lower ends there. Past a failure of the check (failedBefore), which only a lint's lower runs past
+// (runsPastFailure), it lowers what is sound to lower alone (ir.lowerModule's soundOnly), for its facts, and nothing more.
 function lowerModule(c Compile, mutates work ModuleWork, known Known, reader String, failedBefore bool, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
 	var found = diag.ErrorList.create(0)
 	var view as ast.Project
@@ -1149,10 +1182,10 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 		work.effects = freeze(opt.moduleEffects(view, ms: ms, fns: lowered, calls: calls, discards: view.typingAt(ast.modIndex(work.home.module)).discards, errorSites: work.checkState.checker.errorSites))
 		work.references = freeze(check.moduleReferences(view, ms: ms))
 	end 'facts'
-	if failedBefore 'facts'
+	if failedBefore or not readsLoweredIr(c.goal) 'unread'
 		appendErrors(errs, found: found)
 		return giveTask(work, ms: ms, stage: Stage.lower)
-	end 'facts'
+	end 'unread'
 	if found.count() == 0 'expanded'
 		opt.expandCalls(lowered, copies: copies)
 		// Before the interpreter's copy is kept and the optimizer runs, so that both meet the plant.

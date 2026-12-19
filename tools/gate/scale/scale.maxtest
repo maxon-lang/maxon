@@ -1,17 +1,30 @@
 // repositoryRoot is the repository's root as the tests of this directory reach it: they run in their file's directory.
 let repositoryRoot = "../../.."
 
-function reading(allocations Count, lint Count, cpuMillis sys.Nanos) returns RungReading
+// reading is a rung whose lint reported once for each of targets: its first report holds the share of the lint's allocations that
+// one target's compile made (every target's alike), the last all of them.
+function reading(allocations Count, lint Count, targets Count, cpuMillis sys.Nanos) returns RungReading
 	let cpu = try cpuMillis * sys.millisecond otherwise panic("a time past i64.max")
-	return RungReading.make(allocations, bytes: allocations, lint: timings.Heap.make(lint, bytes: lint), cpu: cpu, peakBytes: 0, stages: timings.Stages.create(0))
+	let share = try lint / targets otherwise panic("a lint of no targets")
+	let allocated = timings.Allocated.make(timings.Heap.make(lint, bytes: lint), first: timings.Heap.make(share, bytes: share), reports: targets)
+	return RungReading.make(allocations, bytes: allocations, lint: allocated, cpu: cpu, peakBytes: 0, stages: timings.Stages.create(0))
 end 'reading'
 
+// lintBelow is how much less than the build's the lint's constant cost is in a ladder that is not about the lint's weight, so that
+// the lint of the top rung is lighter than the build of it whatever each series' growth.
+let lintBelow = 50000
+
 // ladder is three rungs whose allocations grow by steps and then by next over a constant cost, at the processor times given, and
-// whose lint's allocations grow by the same steps and then by lintNext.
+// whose lint's allocations, of one target, grow by the same steps and then by lintNext over a constant cost lintBelow less.
 function ladder(constant Count, steps Count, next Count, lintNext Count, cpu Times) returns RungReadings
+	return weighed(constant, lintConstant: try constant - lintBelow otherwise panic("a constant below lintBelow"), targets: 1, steps: steps, next: next, lintNext: lintNext, cpu: cpu)
+end 'ladder'
+
+// weighed is ladder with the lint's constant cost given, and its allocations those of targets compiles of the program.
+function weighed(constant Count, lintConstant Count, targets Count, steps Count, next Count, lintNext Count, cpu Times) returns RungReadings
 	var readings = RungReadings.create(0)
 	var allocations = constant
-	var lint = constant
+	var lint = lintConstant
 	for (i, millis) in cpu.enumerated() 'rungs'
 		if i == 1 'second'
 			allocations = try allocations + steps otherwise panic("too many")
@@ -21,10 +34,10 @@ function ladder(constant Count, steps Count, next Count, lintNext Count, cpu Tim
 			allocations = try allocations + next otherwise panic("too many")
 			lint = try lint + lintNext otherwise panic("too many")
 		end 'third'
-		readings.push(reading(allocations, lint: lint, cpuMillis: millis))
+		readings.push(reading(allocations, lint: lint, targets: targets, cpuMillis: millis))
 	end 'rungs'
 	return readings
-end 'ladder'
+end 'weighed'
 
 typealias Times = Array with sys.Nanos
 
@@ -104,6 +117,41 @@ test 'the lint series is judged as the builds are: a bend of it fails as lint BE
 	if both.failures().count() != 2 then panic("a bend of each series: {both.words()}")
 end 'the lint series is judged as the builds are: a bend of it fails as lint BENT, and two lints that disagree as lint NONDETERMINISTIC'
 
+// heavier is the verdict on a ladder whose builds start at 100000 allocations and whose lints, of targets compiles, start at lintConstant,
+// both growing by the steps of a linear program and the lints by lintNext at the top.
+function heavier(lintConstant Count, targets Count, lintNext Count) returns Verdict
+	return try verdictOf(weighed(100000, lintConstant: lintConstant, targets: targets, steps: 1000, next: linearNext, lintNext: lintNext, cpu: [100, 200, 400]), repeats: agreeing()) otherwise panic("judged")
+end 'heavier'
+
+let heavyReason = "a lint of a target makes no code, so it allocates no more than the build of the same program"
+
+test 'a lint that allocates more than the build of the same program is lint HEAVY, one that allocates as many passes, and the verdicts of g stay'
+	let equal = heavier(100000, targets: 1, lintNext: linearNext)
+	if not equal.passes() then panic("a lint of as many allocations as the build: {equal.words()}")
+	if not equal.words().contains("lint weight: the lint (one target) made 103000 allocations at the top rung, 1.000 times the build's 103000, within 1.00") then panic("the words of a lint as heavy as the build are {equal.words()}")
+	let lighter = heavier(50000, targets: 1, lintNext: linearNext)
+	if not lighter.passes() then panic("a lint of half the allocations of the build: {lighter.words()}")
+	if heavier(100001, targets: 1, lintNext: linearNext).passes() then panic("a lint of one allocation more than the build passes")
+	expectOnlyFailure(heavier(150000, targets: 1, lintNext: linearNext), start: "lint HEAVY: the lint (one target) made 153000 allocations at the top rung, 1.485 times the build's 103000, over 1.00: {heavyReason}")
+	let bentAndHeavy = heavier(150000, targets: 1, lintNext: bentNext)
+	let failures = bentAndHeavy.failures()
+	if failures.count() != 2 or not failures.get(0).startsWith("lint BENT: g of the lint allocations made at the top rungs is 2.150") or not failures.get(1).startsWith("lint HEAVY: ") then panic("a lint that bends and is heavy fails as {bentAndHeavy.words()}")
+	let linearAndHeavy = heavier(150000, targets: 1, lintNext: linearNext)
+	if not linearAndHeavy.words().contains("lint linear: g of the lint allocations made at the top rungs is 2.000, within 2.05") then panic("the weight of a lint changed its g's verdict: {linearAndHeavy.words()}")
+end 'a lint that allocates more than the build of the same program is lint HEAVY, one that allocates as many passes, and the verdicts of g stay'
+
+test 'a lint of several targets is weighed by its first compile alone, and its words say how many targets it covers'
+	let covered = heavier(400000, targets: 4, lintNext: linearNext)
+	if not covered.passes() then panic("a lint whose four compiles allocate four times the build, each as much as it: {covered.words()}")
+	if not covered.words().contains("lint weight: the lint's first compile (one of its 4 targets) made 100750 allocations at the top rung, 0.978 times the build's 103000, within 1.00") then panic("the words of a lint of four targets are {covered.words()}")
+	expectOnlyFailure(heavier(800000, targets: 4, lintNext: linearNext), start: "lint HEAVY: the lint's first compile (one of its 4 targets) made 200750 allocations at the top rung, 1.949 times the build's 103000, over 1.00: {heavyReason}")
+end 'a lint of several targets is weighed by its first compile alone, and its words say how many targets it covers'
+
+test 'a heavy lint is a row whose Watch cell says lint HEAVY, with the lint allocations of the whole lint'
+	let heavy = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(weighed(100000, lintConstant: 150000, targets: 1, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 400]))) otherwise panic("a row")
+	if not heavy.endsWith("| 2.00 | 2.00 | lint HEAVY: the lint (one target) made 153000 allocations at the top rung, 1.485 times the build's 103000, over 1.00: {heavyReason} | 153000 | 2.000 |") then panic("the heavy row is\n{heavy}")
+end 'a heavy lint is a row whose Watch cell says lint HEAVY, with the lint allocations of the whole lint'
+
 // judged is the ladder that measureLadder makes of readings whose repeats agree.
 function judged(consumes readings RungReadings) returns Ladder
 	let verdict = try verdictOf(readings, repeats: agreeing()) otherwise panic("judged")
@@ -113,16 +161,16 @@ end 'judged'
 
 test 'the row of a ladder, its verdict that is not linear and its watch on the processor time'
 	let quiet = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1048576, next: 2097152, lintNext: 2097152, cpu: [100, 200, 400]))) otherwise panic("a row")
-	let want = "| 2026-12-12 | abc1234 | cloud x64-linux | 3 | 3245728 | 3.1 | 400 | — | 2.000 | 2.00 | 2.00 | — | 3245728 | 2.000 |"
+	let want = "| 2026-12-12 | abc1234 | cloud x64-linux | 3 | 3245728 | 3.1 | 400 | — | 2.000 | 2.00 | 2.00 | — | 3195728 | 2.000 |"
 	if quiet != want then panic("the row is\n{quiet}\nwhen it should be\n{want}")
 	let watched = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 500]))) otherwise panic("a row")
-	if not watched.endsWith("| 3.00 | 2.50 | WATCH: the processor time grew 2.50x at the top rung, over 2.30x | 103000 | 2.000 |") then panic("the watched row is\n{watched}")
+	if not watched.endsWith("| 3.00 | 2.50 | WATCH: the processor time grew 2.50x at the top rung, over 2.30x | 53000 | 2.000 |") then panic("the watched row is\n{watched}")
 	let bent = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: bentNext, lintNext: linearNext, cpu: [100, 200, 400]))) otherwise panic("a row")
-	if not bent.endsWith("| 2.00 | 2.00 | BENT: g of the allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program | 103000 | 2.000 |") then panic("the bent row is\n{bent}")
+	if not bent.endsWith("| 2.00 | 2.00 | BENT: g of the allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program | 53000 | 2.000 |") then panic("the bent row is\n{bent}")
 	let lintBent = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: linearNext, lintNext: bentNext, cpu: [100, 200, 400]))) otherwise panic("a row")
-	if not lintBent.endsWith("| 2.00 | 2.00 | lint BENT: g of the lint allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program | 103150 | 2.150 |") then panic("the row of a bent lint is\n{lintBent}")
+	if not lintBent.endsWith("| 2.00 | 2.00 | lint BENT: g of the lint allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program | 53150 | 2.150 |") then panic("the row of a bent lint is\n{lintBent}")
 	let both = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: bentNext, lintNext: bentNext, cpu: [100, 200, 500]))) otherwise panic("a row")
-	if not both.contains("| BENT: g of the allocations") or not both.contains("program; lint BENT: g of the lint allocations") or not both.endsWith("a stage grows faster than the program; WATCH: the processor time grew 2.50x at the top rung, over 2.30x | 103150 | 2.150 |") then panic("the row of a ladder that bends in both series and is watched is\n{both}")
+	if not both.contains("| BENT: g of the allocations") or not both.contains("program; lint BENT: g of the lint allocations") or not both.endsWith("a stage grows faster than the program; WATCH: the processor time grew 2.50x at the top rung, over 2.30x | 53150 | 2.150 |") then panic("the row of a ladder that bends in both series and is watched is\n{both}")
 end 'the row of a ladder, its verdict that is not linear and its watch on the processor time'
 
 // RungZero is rung 0 as the generator wrote it, and the compile of it that a test asks for with the compiler that runs the test.

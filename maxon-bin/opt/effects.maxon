@@ -13,7 +13,7 @@ export typealias FuncRefs = Array with Count
 export typealias TypeRefs = Array with Count
 
 // ArgKind is what an argument of a call is bound to: a closure the caller made (a body of its own), a named function, one
-// that no facts give (absent, which only the join binds), or any other value, by what it reaches (Reach).
+// that no facts give (absent, which only the join binds), or any other value, by what it reaches (ReachRows).
 export enum ArgKind
 	closure
 	function
@@ -22,38 +22,27 @@ export enum ArgKind
 end 'ArgKind'
 
 // ArgBinding is what an argument of a call is bound to: at is the body of a closure among the caller's bodies or the named
-// function, by its place among the module's function names, and levels what a value reaches at each depth below it, which
-// of a record the caller made is what the caller stored in it.
+// function, by its place among the module's function names, and levels, of a value alone, the ReachDepths rows of what it
+// reaches at each depth below it, which of a record the caller made is what the caller stored in it; a value that reaches
+// nothing, and any other kind, has no rows.
 export type ArgBinding
 	export var kind as ArgKind
 	export var at as Count
-	export var levels as ReachLevels
+	export var levels as ReachRows
 
 	export static function of(kind ArgKind, at Count) returns ArgBinding
-		return ArgBinding{kind: kind, at: at, levels: noLevels()}
+		return ArgBinding{kind: kind, at: at, levels: ReachRows.of(0)}
 	end 'of'
 
-	export static function reaching(consumes levels ReachLevels) returns ArgBinding
+	export static function reaching(consumes levels ReachRows) returns ArgBinding
 		return ArgBinding{kind: ArgKind.value, at: 0, levels: levels}
 	end 'reaching'
 
-	// unknown is a binding to anything, at every depth.
-	static function unknown() returns ArgBinding
-		var levels = ReachLevels.create(0)
-		for _ in 0 upto reachDepths() 'depths'
-			levels.push(Reach.outside())
-		end 'depths'
-		return ArgBinding.reaching(levels)
-	end 'unknown'
-
-	function copy() returns ArgBinding
-		return ArgBinding{kind: kind, at: at, levels: copyLevels(levels)}
-	end 'copy'
-
-	// reach is what the value reaches.
-	function reach() returns Reach
-		return levelAt(levels, depth: 0)
-	end 'reach'
+	// onlyParam is the one parameter a value reaches, at any depth, alone, or none.
+	function onlyParam() returns Option with Count
+		if levels.rows() == 0 then return Option.none
+		return levels.onlyParam(0)
+	end 'onlyParam'
 end 'ArgBinding'
 
 export typealias ArgBindings = Array with ArgBinding
@@ -75,24 +64,24 @@ export typealias ParamIndexes = Array with Count
 // FunctionEffects are the facts of one function, or of a body of a closure it holds: effect is whether it has an effect of
 // its own, which no call decides (OpEffect.effect, a write of what came from outside it, or no way to return); fails whether
 // an instruction of it may stop the program; writes what it writes through; returned what the values it returns reach at
-// each depth below them, which says what a write to the record a call of it returns, or to one below it, may reach
-// (EffectJoin); called the parameters it calls as closures;
-// calls its calls by name, in the order of its instructions, which a Reach's results count; drops the types of what it
+// each depth below them (ReachDepths rows), which says what a write to the record a call of it returns, or to one below it,
+// may reach (EffectJoin); called the parameters it calls as closures;
+// calls its calls by name, in the order of its instructions, which a row's results count; drops the types of what it
 // drops whose drop may do more than give memory back (ast.releasesOnDrop), each an effect; bodies the facts of the closures
 // it holds, by their index among its bodies.
 export type FunctionEffects
 	export var decl as Count
 	export var effect as bool
 	export var fails as bool
-	export var writes as Reach
-	export var returned as ReachLevels
+	export var writes as ReachRows
+	export var returned as ReachRows
 	export var called as ParamIndexes
 	export var calls as EffectCalls
 	export var drops as TypeRefs
 	export var bodies as FunctionEffectsList
 
 	export static function of(decl Count) returns FunctionEffects
-		return FunctionEffects{decl: decl, effect: false, fails: false, writes: Reach.nothing(), returned: noLevels(), called: ParamIndexes.create(0), calls: EffectCalls.create(0), drops: TypeRefs.create(0), bodies: FunctionEffectsList.create(0)}
+		return FunctionEffects{decl: decl, effect: false, fails: false, writes: ReachRows.of(1), returned: ReachRows.of(ReachDepths), called: ParamIndexes.create(0), calls: EffectCalls.create(0), drops: TypeRefs.create(0), bodies: FunctionEffectsList.create(0)}
 	end 'of'
 end 'FunctionEffects'
 
@@ -108,7 +97,9 @@ export type LoweredEffects
 	export var drops as TypeRefs
 
 	static function of(p ast.Project, mutates ms ast.ModuleState, call ir.LoweredOps, mutates refs EffectRefs) returns LoweredEffects
-		return LoweredEffects{node: call.node, effect: call.effect or copiesThroughTable(p, ms: ms, types: call.copies), fails: call.fails, callees: refs.funcRefs(call.callees), drops: refs.typeRefs(releasingOf(p, ms: ms, types: call.drops))}
+		let effect = call.effect or copiesThroughTable(p, ms: ms, types: call.copies, refs: refs)
+		let releasing = releasingOf(p, ms: ms, types: call.drops, refs: refs)
+		return LoweredEffects{node: call.node, effect: effect, fails: call.fails, callees: refs.funcRefs(call.callees), drops: refs.typeRefs(releasing)}
 	end 'of'
 
 	function copy() returns LoweredEffects
@@ -183,16 +174,36 @@ end 'ModuleEffects'
 export typealias ModuleEffectsList = Array with frozen with ModuleEffects
 
 // EffectRefs are the functions and the types that the facts of a module name, each once, at the place that a reference to
-// it gives, until their link names replace them.
+// it gives, until their link names replace them, and the answers to the questions the facts ask of a type, each asked of a
+// type once: whether its drop may do more than give memory back (ast.releasesOnDrop), and whether its copy runs code that
+// only a table names (ast.copiesThroughTable).
 type EffectRefs
 	var funcs as ast.FuncIDList
 	var types as ast.TypeIDList
 	var funcAt as table.IntMap with Count
 	var typeAt as table.IntMap with Count
+	var releasing as table.IntMap with bool
+	var copying as table.IntMap with bool
 
 	static function new() returns EffectRefs
-		return EffectRefs{funcs: ast.FuncIDList.create(0), types: ast.TypeIDList.create(0), funcAt: table.IntMap.new(), typeAt: table.IntMap.new()}
+		return EffectRefs{funcs: ast.FuncIDList.create(0), types: ast.TypeIDList.create(0), funcAt: table.IntMap.new(), typeAt: table.IntMap.new(), releasing: table.IntMap.new(), copying: table.IntMap.new()}
 	end 'new'
+
+	function releases(mutates self, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+		var slot as Count
+		if releasing.find(t as Count, slot: slot) then return releasing.valueAt(slot)
+		let answer = ast.releasesOnDrop(ms.types, reads: p.types, t: t)
+		releasing.insert(t as Count, value: answer)
+		return answer
+	end 'releases'
+
+	function copiesThroughTable(mutates self, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+		var slot as Count
+		if copying.find(t as Count, slot: slot) then return copying.valueAt(slot)
+		let answer = ast.copiesThroughTable(ms.types, reads: p.types, t: t)
+		copying.insert(t as Count, value: answer)
+		return answer
+	end 'copiesThroughTable'
 
 	function funcRef(mutates self, fid ast.FuncID) returns Count
 		let ref = placeOf(funcAt, key: fid as Count, next: funcs.count())
@@ -292,19 +303,19 @@ type RecordPlaces
 	end 'of'
 end 'RecordPlaces'
 
-// releasingOf are those of types whose drop may do more than give memory back (ast.releasesOnDrop).
-function releasingOf(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList) returns ast.TypeIDList
+// releasingOf are those of types whose drop may do more than give memory back (EffectRefs.releases).
+function releasingOf(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList, mutates refs EffectRefs) returns ast.TypeIDList
 	var releasing = ast.TypeIDList.create(0)
 	for t in types 'types'
-		if ast.releasesOnDrop(ms.types, reads: p.types, t: t) then releasing.push(t)
+		if refs.releases(p, ms: ms, t: t) then releasing.push(t)
 	end 'types'
 	return releasing
 end 'releasingOf'
 
-// copiesThroughTable is whether the copy of one of types runs code that only a table names (ast.copiesThroughTable).
-function copiesThroughTable(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList) returns bool
+// copiesThroughTable is whether the copy of one of types runs code that only a table names (EffectRefs.copiesThroughTable).
+function copiesThroughTable(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList, mutates refs EffectRefs) returns bool
 	for t in types 'types'
-		if ast.copiesThroughTable(ms.types, reads: p.types, t: t) then return true
+		if refs.copiesThroughTable(p, ms: ms, t: t) then return true
 	end 'types'
 	return false
 end 'copiesThroughTable'
@@ -317,10 +328,10 @@ function onErrorLine(tree ast.Tree, errorSites ast.U32List, at diag.U32) returns
 	return false
 end 'onErrorLine'
 
-// trackedParams is how many of a function's parameters a Reach tells apart; a value that reaches a later one is any value.
+// trackedParams is how many of a function's parameters a row tells apart; a value that reaches a later one is any value.
 let trackedParams = 64 as Count
 
-// trackedCalls is how many of a function's calls by name a Reach tells the results of apart; the result of a later one
+// trackedCalls is how many of a function's calls by name a row tells the results of apart; the result of a later one
 // reaches what its arguments reach, at any depth.
 let trackedCalls = 64 as Count
 
@@ -328,239 +339,298 @@ function maskBit(index Count) returns Word64
 	return (1 as Word64) shl (index as Word64)
 end 'maskBit'
 
-function inMask(mask Word64, index Count) returns bool
-	return (mask and maskBit(index)) != 0 as Word64
-end 'inMask'
-
 // lowestBit is the index of the lowest bit of mask, which holds one.
 function lowestBit(mask Word64) returns Count
-	for i in 0 upto trackedParams 'bits'
-		if inMask(mask, index: i) then return i
-	end 'bits'
-	panic("opt: the lowest bit of no bits")
+	if mask == 0 as Word64 then panic("opt: the lowest bit of no bits")
+	var rest = mask
+	var bit = 0 as Count
+	var width = trackedParams / 2
+	while width > 0 'halves'
+		if (rest and (maskBit(width) - 1)) == 0 as Word64 'low'
+			rest = rest shr (width as Word64)
+			bit = try bit + width otherwise panic("opt: a bit past the mask")
+		end 'low'
+		width = width / 2
+	end 'halves'
+	return bit
 end 'lowestBit'
 
-// MaxReachDepth is the deepest below a parameter's record or a call's that a Reach tells apart. A record that far below or
+// withoutLowestBit is mask with its lowest bit cleared.
+function withoutLowestBit(mask Word64) returns Word64
+	return mask and (mask - 1)
+end 'withoutLowestBit'
+
+// MaxReachDepth is the deepest below a parameter's record or a call's that a row tells apart. A record that far below or
 // further is at it, so a write at it reaches every record at it or below it. The standard library's iterators hold the
 // records of their collections three below a record that their callers make (a set's over a map's over its tables).
 let MaxReachDepth = 4 as Count
 
-// reachDepths is how many depths a Reach tells apart: from 0, the record itself, to MaxReachDepth.
-function reachDepths() returns Count
-	return MaxReachDepth + 1
-end 'reachDepths'
+// ReachDepths is how many depths a row tells apart: from 0, the record itself, to MaxReachDepth.
+let ReachDepths = 5 as Count
 
-// DepthMasks are a mask of parameters, or of calls, at each depth below their records, from 0, the record itself, to
-// MaxReachDepth.
-export typealias DepthMasks = Array with Word64
+// A row is ReachStride words: for each depth, from 0, the word of its parameters' mask and then the word of its calls' (a
+// bit each, by the parameter's or the call's place), and last the flags word, which is at ReachFlagsAt.
+let ParamsMask = 0 as Count
 
-// ReachLevels are what a value reaches at each depth below it, from 0, the value itself, to MaxReachDepth.
-export typealias ReachLevels = Array with Reach
+let ResultsMask = 1 as Count
 
-function levelAt(levels ReachLevels, depth Count) returns Reach
-	return (try levels.get(depth) otherwise panic("opt: a depth past MaxReachDepth")).copy()
-end 'levelAt'
+let DepthWords = 2 as Count
 
-function noMasks() returns DepthMasks
-	var masks = DepthMasks.create(0)
-	for _ in 0 upto reachDepths() 'depths'
-		masks.push(0 as Word64)
-	end 'depths'
-	return masks
-end 'noMasks'
+let ReachFlagsAt = 10 as Count
 
-function unionMasks(a DepthMasks, b DepthMasks) returns DepthMasks
-	var out = DepthMasks.create(0)
-	for d in 0 upto a.count() 'depths'
-		out.push(table.itemAt(a, at: d) or table.itemAt(b, at: d))
-	end 'depths'
-	return out
-end 'unionMasks'
+let ReachStride = 11 as Count
 
-function sameMasks(a DepthMasks, b DepthMasks) returns bool
-	for d in 0 upto a.count() 'depths'
-		if table.itemAt(a, at: d) != table.itemAt(b, at: d) then return false
-	end 'depths'
-	return true
-end 'sameMasks'
+// FlagOther is the flag of what came from outside the function, and FlagMade the flag of a record the function made.
+let FlagOther = 1 as Word64
 
-function anyMask(masks DepthMasks) returns Word64
-	var any = 0 as Word64
-	for mask in masks 'depths'
-		any = any or mask
-	end 'depths'
-	return any
-end 'anyMask'
+let FlagMade = 2 as Word64
 
-// heldMasks are masks one depth further down, where the deepest stays at MaxReachDepth.
-function heldMasks(masks DepthMasks) returns DepthMasks
-	var out = DepthMasks.create(0)
-	var above = 0 as Word64
-	for mask in masks 'depths'
-		out.push(above)
-		above = mask
-	end 'depths'
-	let deepest = table.itemAt(out, at: MaxReachDepth) or above
-	try out.set(MaxReachDepth, value: deepest) otherwise panic("opt: no deepest depth")
-	return out
-end 'heldMasks'
+typealias ReachWords = Array with Word64
 
-// deepenedMasks are masks with each bit at its depth and every depth below it.
-function deepenedMasks(masks DepthMasks) returns DepthMasks
-	var out = DepthMasks.create(0)
-	var above = 0 as Word64
-	for mask in masks 'depths'
-		above = above or mask
-		out.push(above)
-	end 'depths'
-	return out
-end 'deepenedMasks'
+// rowStart is the place of the first word of the row.
+function rowStart(row Count) returns Count
+	return try row * ReachStride otherwise panic("opt: rows past memory")
+end 'rowStart'
 
-function noLevels() returns ReachLevels
-	var levels = ReachLevels.create(0)
-	for _ in 0 upto reachDepths() 'depths'
-		levels.push(Reach.nothing())
-	end 'depths'
-	return levels
-end 'noLevels'
+// ReachRows are what registers, slots, records and values may hold the address of, as deep as a write through them goes, a
+// row each (ReachStride words, in one array): the record a parameter gives, or one at a depth below it (a bit of the
+// parameters' mask by depth); the record a call by name gave, or one at a depth below it (a bit of the calls' mask, by the
+// call's place among the function's calls, by depth); or what came from outside the function (other); or a record the
+// function made (made), whose contents the function's Reaches know. The depths are apart because a record below a
+// parameter's may be one its caller made, which a write to stays the caller's own while a write further down may not
+// (EffectJoin). The levels of a value are ReachDepths rows one after another: what it reaches at each depth below it.
+// A union is made in place and says whether it grew, so that no step of a fixpoint makes a row.
+export type ReachRows
+	var words as ReachWords
 
-function copyLevels(levels ReachLevels) returns ReachLevels
-	var out = ReachLevels.create(0)
-	for reach in levels 'depths'
-		out.push(reach.copy())
-	end 'depths'
-	return out
-end 'copyLevels'
+	// of is rows rows that reach nothing.
+	export static function of(rows Count) returns ReachRows
+		var words = ReachWords.create(0)
+		words.resize(try rows * ReachStride otherwise panic("opt: rows past memory"))
+		return ReachRows{words: words}
+	end 'of'
 
-function unionLevels(a ReachLevels, b ReachLevels) returns ReachLevels
-	var out = ReachLevels.create(0)
-	for d in 0 upto a.count() 'depths'
-		out.push(levelAt(a, depth: d).union(levelAt(b, depth: d)))
-	end 'depths'
-	return out
-end 'unionLevels'
-
-function sameLevels(a ReachLevels, b ReachLevels) returns bool
-	for d in 0 upto a.count() 'depths'
-		if not levelAt(a, depth: d).same(levelAt(b, depth: d)) then return false
-	end 'depths'
-	return true
-end 'sameLevels'
-
-// heldLevels are what a record holds at each depth below it where a store puts a value of levels in it: nothing at 0, the
-// record itself, which the store does not make, and what levels say one depth further up below that.
-function heldLevels(levels ReachLevels) returns ReachLevels
-	var out = ReachLevels.create(0)
-	var above = Reach.nothing()
-	for reach in levels 'depths'
-		out.push(above)
-		above = reach.copy()
-	end 'depths'
-	let deepest = levelAt(out, depth: MaxReachDepth).union(above)
-	try out.set(MaxReachDepth, value: deepest) otherwise panic("opt: no deepest depth")
-	return out
-end 'heldLevels'
-
-// Reach is what a register or a slot may hold the address of, as deep as a write through it goes: the record a parameter
-// gives, or one at a depth below it (params, a bit each, by depth); the record a call by name gave, or one at a depth below
-// it (results, a bit by the call's place among the function's calls, by depth); or what came from outside the function
-// (other); or a record the function made (made), whose contents the function's Reaches know. The depths are apart because a
-// record below a parameter's may be one its caller made, which a write to stays the caller's own while a write further down
-// may not (EffectJoin).
-export type Reach
-	export var params as DepthMasks
-	export var results as DepthMasks
-	export var other as bool
-	export var made as bool
-
-	static function nothing() returns Reach
-		return Reach{params: noMasks(), results: noMasks(), other: false, made: false}
-	end 'nothing'
-
-	static function param(index Count) returns Reach
-		if index >= trackedParams then return Reach.outside()
-		var reach = Reach.nothing()
-		try reach.params.set(0, value: maskBit(index)) otherwise panic("opt: no depth 0")
-		return reach
+	// param is the one row that reaches the record the parameter index gives.
+	export static function param(index Count) returns ReachRows
+		var rows = ReachRows.of(1)
+		rows.markParam(0, index: index)
+		return rows
 	end 'param'
 
-	static function outside() returns Reach
-		var reach = Reach.nothing()
-		reach.other = true
-		return reach
+	export static function outside() returns ReachRows
+		var rows = ReachRows.of(1)
+		rows.markOther(0)
+		return rows
 	end 'outside'
 
-	static function result(call Count) returns Reach
-		var reach = Reach.nothing()
-		try reach.results.set(0, value: maskBit(call)) otherwise panic("opt: no depth 0")
-		return reach
+	// result is the one row that reaches the record the call at the place call gave.
+	export static function result(call Count) returns ReachRows
+		var rows = ReachRows.of(1)
+		rows.markResult(0, call: call)
+		return rows
 	end 'result'
 
-	static function madeHere() returns Reach
-		var reach = Reach.nothing()
-		reach.made = true
-		return reach
+	export static function madeHere() returns ReachRows
+		var rows = ReachRows.of(1)
+		rows.markMade(0)
+		return rows
 	end 'madeHere'
 
-	function copy() returns Reach
-		return Reach{params: params.clone(), results: results.clone(), other: other, made: made}
-	end 'copy'
+	function rows() returns Count
+		return words.count() / ReachStride
+	end 'rows'
 
-	function union(that Reach) returns Reach
-		return Reach{params: unionMasks(params, b: that.params), results: unionMasks(results, b: that.results), other: other or that.other, made: made or that.made}
-	end 'union'
+	function wordAt(at Count) returns Word64
+		return try words.get(at) otherwise panic("opt: a word past the rows")
+	end 'wordAt'
 
-	function same(that Reach) returns bool
-		return sameMasks(params, b: that.params) and sameMasks(results, b: that.results) and other == that.other and made == that.made
-	end 'same'
+	function setWord(mutates self, at Count, value Word64)
+		try words.set(at, value: value) otherwise panic("opt: a word past the rows")
+	end 'setWord'
 
-	// paramsOnly is what this reaches of the parameters and from outside, with the records of calls and the function's own
-	// left out.
-	function paramsOnly() returns Reach
-		return Reach{params: params.clone(), results: noMasks(), other: other, made: false}
-	end 'paramsOnly'
+	// orWord adds bits to the word at place of the row.
+	function orWord(mutates self, row Count, place Count, bits Word64)
+		let at = try rowStart(row) + place otherwise panic("opt: rows past memory")
+		self.setWord(at, value: self.wordAt(at) or bits)
+	end 'orWord'
 
-	// paramsAny are the parameters this reaches, at any depth.
-	function paramsAny() returns Word64
-		return anyMask(params)
+	function markParam(mutates self, row Count, index Count)
+		if index >= trackedParams 'outside'
+			self.markOther(row)
+			return
+		end 'outside'
+		self.orWord(row, place: ParamsMask, bits: maskBit(index))
+	end 'markParam'
+
+	function markResult(mutates self, row Count, call Count)
+		self.orWord(row, place: ResultsMask, bits: maskBit(call))
+	end 'markResult'
+
+	function markOther(mutates self, row Count)
+		self.orWord(row, place: ReachFlagsAt, bits: FlagOther)
+	end 'markOther'
+
+	function markMade(mutates self, row Count)
+		self.orWord(row, place: ReachFlagsAt, bits: FlagMade)
+	end 'markMade'
+
+	// maskAt is the mask of kind (ParamsMask: the parameters, ResultsMask: the calls) that the row reaches at depth.
+	function maskAt(row Count, depth Count, kind Count) returns Word64
+		return self.wordAt(try rowStart(row) + depth * DepthWords + kind otherwise panic("opt: rows past memory"))
+	end 'maskAt'
+
+	function flags(row Count) returns Word64
+		return self.wordAt(try rowStart(row) + ReachFlagsAt otherwise panic("opt: rows past memory"))
+	end 'flags'
+
+	function other(row Count) returns bool
+		return (self.flags(row) and FlagOther) != 0 as Word64
+	end 'other'
+
+	function made(row Count) returns bool
+		return (self.flags(row) and FlagMade) != 0 as Word64
+	end 'made'
+
+	// anyAt is the mask of kind of the row at every depth together.
+	function anyAt(row Count, kind Count) returns Word64
+		var at = try rowStart(row) + kind otherwise panic("opt: rows past memory")
+		var any = 0 as Word64
+		for _ in 0 upto ReachDepths 'depths'
+			any = any or self.wordAt(at)
+			at = try at + DepthWords otherwise panic("opt: rows past memory")
+		end 'depths'
+		return any
+	end 'anyAt'
+
+	// paramsAny are the parameters the row reaches, at any depth.
+	function paramsAny(row Count) returns Word64
+		return self.anyAt(row, kind: ParamsMask)
 	end 'paramsAny'
 
-	// resultsAny are the calls whose records this reaches, at any depth.
-	function resultsAny() returns Word64
-		return anyMask(results)
+	// resultsAny are the calls whose records the row reaches, at any depth.
+	function resultsAny(row Count) returns Word64
+		return self.anyAt(row, kind: ResultsMask)
 	end 'resultsAny'
 
-	// held is what a load out of the records this reaches gives of what they hold, one depth down, but for what a record
-	// the function made holds (Reaches.heldOf): a load out of one may give another record the function made, as its buffer.
-	function held() returns Reach
-		return Reach{params: heldMasks(params), results: heldMasks(results), other: other, made: made}
-	end 'held'
-
-	// deepened is this with what the records it reaches hold, at any depth: a value lent from it, or a record that may hold it.
-	function deepened() returns Reach
-		return Reach{params: deepenedMasks(params), results: deepenedMasks(results), other: other, made: made}
-	end 'deepened'
-
-	// levels are what this reaches at each depth below it, where the function made none of what it holds.
-	function levels() returns ReachLevels
-		var out = ReachLevels.create(0)
-		var reach = self.copy()
-		for _ in 0 upto reachDepths() 'depths'
-			out.push(reach.copy())
-			reach = reach.held()
-		end 'depths'
-		return out
-	end 'levels'
-
-	// onlyParam is the one parameter this reaches, at any depth, alone, or none.
-	function onlyParam() returns Option with Count
-		let any = self.paramsAny()
-		if other or made or self.resultsAny() != 0 as Word64 or any == 0 as Word64 or (any and (any - 1)) != 0 then return Option.none
+	// onlyParam is the one parameter the row reaches, at any depth, alone, or none.
+	function onlyParam(row Count) returns Option with Count
+		let any = self.paramsAny(row)
+		if self.other(row) or self.made(row) or self.resultsAny(row) != 0 as Word64 or any == 0 as Word64 or withoutLowestBit(any) != 0 as Word64 then return Option.none
 		return Option.some(lowestBit(any))
 	end 'onlyParam'
-end 'Reach'
 
-typealias ReachList = Array with Reach
+	function isEmpty(row Count) returns bool
+		let at = rowStart(row)
+		for place in at upto (try at + ReachStride otherwise panic("opt: rows past memory")) 'words'
+			if self.wordAt(place) != 0 as Word64 then return false
+		end 'words'
+		return true
+	end 'isEmpty'
+
+	// same is whether the row of this and the row sourceRow of source reach the same.
+	function same(row Count, source ReachRows, sourceRow Count) returns bool
+		var from = rowStart(sourceRow)
+		let at = rowStart(row)
+		for place in at upto (try at + ReachStride otherwise panic("opt: rows past memory")) 'words'
+			if (try words.get(place) otherwise panic("opt: a word past the rows")) != (try source.words.get(from) otherwise panic("opt: a word past the rows")) then return false
+			from = try from + 1 otherwise panic("opt: rows past memory")
+		end 'words'
+		return true
+	end 'same'
+
+	// appendNone adds count rows that reach nothing after the last.
+	function appendNone(mutates self, count Count)
+		words.resize(try words.count() + (try count * ReachStride otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory"))
+	end 'appendNone'
+
+	// appendFrom adds count rows after the last, those of source from its row.
+	function appendFrom(mutates self, source ReachRows, row Count, count Count)
+		let first = self.rows()
+		self.appendNone(count)
+		self.copyRows(first, source: source, sourceRow: row, count: count)
+	end 'appendFrom'
+
+	// clearRows makes count rows from row reach nothing.
+	function clearRows(mutates self, row Count, count Count)
+		let at = rowStart(row)
+		for place in at upto (try at + (try count * ReachStride otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory")) 'words'
+			try words.set(place, value: 0 as Word64) otherwise panic("opt: a word past the rows")
+		end 'words'
+	end 'clearRows'
+
+	// copyRows makes count rows from row those of source from sourceRow.
+	function copyRows(mutates self, row Count, source ReachRows, sourceRow Count, count Count)
+		var from = rowStart(sourceRow)
+		let at = rowStart(row)
+		for place in at upto (try at + (try count * ReachStride otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory")) 'words'
+			try words.set(place, value: try source.words.get(from) otherwise panic("opt: a word past the rows")) otherwise panic("opt: a word past the rows")
+			from = try from + 1 otherwise panic("opt: rows past memory")
+		end 'words'
+	end 'copyRows'
+
+	// unionRows adds to count rows from row what the rows of source from sourceRow reach, and is whether any grew.
+	function unionRows(mutates self, row Count, source ReachRows, sourceRow Count, count Count) returns bool
+		var from = rowStart(sourceRow)
+		let at = rowStart(row)
+		var grew = false
+		for place in at upto (try at + (try count * ReachStride otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory")) 'words'
+			let have = try words.get(place) otherwise panic("opt: a word past the rows")
+			let wider = have or (try source.words.get(from) otherwise panic("opt: a word past the rows"))
+			if wider != have 'wider'
+				try words.set(place, value: wider) otherwise panic("opt: a word past the rows")
+				grew = true
+			end 'wider'
+			from = try from + 1 otherwise panic("opt: rows past memory")
+		end 'words'
+		return grew
+	end 'unionRows'
+
+	// setHeld makes the row that of what a load out of the records the row sourceRow of source reaches gives, one depth
+	// down, but for what a record the function made holds (Reaches.heldOf): the deepest stays at MaxReachDepth.
+	function setHeld(mutates self, row Count, source ReachRows, sourceRow Count)
+		let at = rowStart(row)
+		let from = rowStart(sourceRow)
+		for place in 0 upto ReachFlagsAt 'masks'
+			var held = 0 as Word64
+			if place >= DepthWords then held = source.wordAt(try from + (place - DepthWords) otherwise panic("opt: rows past memory"))
+			if place >= ReachFlagsAt - DepthWords then held = held or source.wordAt(try from + place otherwise panic("opt: rows past memory"))
+			self.setWord(try at + place otherwise panic("opt: rows past memory"), value: held)
+		end 'masks'
+		self.setWord(try at + ReachFlagsAt otherwise panic("opt: rows past memory"), value: source.wordAt(try from + ReachFlagsAt otherwise panic("opt: rows past memory")))
+	end 'setHeld'
+
+	// setDeepened makes the row that of the row sourceRow of source with what the records it reaches hold, at any depth: a
+	// value lent from it, or a record that may hold it.
+	function setDeepened(mutates self, row Count, source ReachRows, sourceRow Count)
+		let at = rowStart(row)
+		let from = rowStart(sourceRow)
+		var params = 0 as Word64
+		var results = 0 as Word64
+		for depth in 0 upto ReachDepths 'depths'
+			let place = depth * DepthWords
+			params = params or source.wordAt(try from + (place + ParamsMask) otherwise panic("opt: rows past memory"))
+			results = results or source.wordAt(try from + (place + ResultsMask) otherwise panic("opt: rows past memory"))
+			self.setWord(try at + (place + ParamsMask) otherwise panic("opt: rows past memory"), value: params)
+			self.setWord(try at + (place + ResultsMask) otherwise panic("opt: rows past memory"), value: results)
+		end 'depths'
+		self.setWord(try at + ReachFlagsAt otherwise panic("opt: rows past memory"), value: source.wordAt(try from + ReachFlagsAt otherwise panic("opt: rows past memory")))
+	end 'setDeepened'
+
+	// setParamsOnly makes the row that of what the row sourceRow of source reaches of the parameters, and from outside where
+	// keepsOther, with the records of calls and the function's own left out.
+	function setParamsOnly(mutates self, row Count, source ReachRows, sourceRow Count, keepsOther bool)
+		let at = rowStart(row)
+		let from = rowStart(sourceRow)
+		for depth in 0 upto ReachDepths 'depths'
+			let place = depth * DepthWords
+			self.setWord(try at + (place + ParamsMask) otherwise panic("opt: rows past memory"), value: source.wordAt(try from + (place + ParamsMask) otherwise panic("opt: rows past memory")))
+			self.setWord(try at + (place + ResultsMask) otherwise panic("opt: rows past memory"), value: 0 as Word64)
+		end 'depths'
+		var kept = 0 as Word64
+		if keepsOther then kept = source.wordAt(try from + ReachFlagsAt otherwise panic("opt: rows past memory")) and FlagOther
+		self.setWord(try at + ReachFlagsAt otherwise panic("opt: rows past memory"), value: kept)
+	end 'setParamsOnly'
+end 'ReachRows'
 
 typealias SlotStores = Array with Option with ir.Reg
 
@@ -593,27 +663,37 @@ end 'areaArgs'
 
 typealias StoreCounts = Array with Count
 
-typealias ContentsList = Array with ReachLevels
+typealias ContentsAt = Array with Count
 
-// Reaches are what each register and each slot of a function may hold the address of (Reach), and what each record the
-// function made holds at each depth below it, by the instruction that made it (contents), which a store into it, through its
-// register or an address into it, widens by the stored value one depth down (heldLevels). A store into a record the function
-// made or a call returned, through an address whose record no instruction is known to have made, widens stray at every
-// depth, which a load out of any such record gives too; a load through such an address gives what any record the function
-// made holds (anyHeld). The record that a slot's address addresses is the slot: a load through it gives what the slot holds,
-// as a load of the slot gives what a store through it put there, which is how a callee's lent place reaches its parameter.
+// Reaches are what each register and each slot of a function may hold the address of (ReachRows), and what each record the
+// function made holds at each depth below it, by the instruction that made it (contents: the levels of each instruction
+// that a register is rooted at), which a store into it, through its register or an address into it, widens by the stored
+// value one depth down. A store into a record the function made or a call returned, through an address whose record no
+// instruction is known to have made, widens stray at every depth, which a load out of any such record gives too; a load
+// through such an address gives what any record the function made holds (anyHeld). The record that a slot's address
+// addresses is the slot: a load through it gives what the slot holds, as a load of the slot gives what a store through it
+// put there, which is how a callee's lent place reaches its parameter.
+// held, gathered, given, stepA and stepB are the rows that one instruction's step works in, which no step leaves anything
+// in: held the levels a store puts in a record, gathered what the operands of an instruction reach together at each
+// depth, given what the instruction gives, and the steps the row a depth is made of.
 type Reaches
-	var regs as ReachList
-	var slots as ReachList
-	var contents as ContentsList
-	var stray as Reach
-	var anyHeld as Reach
+	var regs as ReachRows
+	var slots as ReachRows
+	var contents as ReachRows
+	var contentsAt as ContentsAt
+	var stray as ReachRows
+	var anyHeld as ReachRows
 	var roots as Roots
 	var stores as SlotStores
 	var callPlaces as CallPlaces
 	var areas as AreaArgs
 	var resultArea as Option with Count
 	var numbers as NumberMask
+	var held as ReachRows
+	var gathered as ReachRows
+	var given as ReachRows
+	var stepA as ReachRows
+	var stepB as ReachRows
 
 	// of is the reaches of f, whose definitions are defs, the argument each call passes as the area its callee writes its
 	// result to areas, and whose result area its caller passes is the parameter word resultArea, if any: the least that its
@@ -622,197 +702,269 @@ type Reaches
 	// A register given by a block's parameter may hold anything, and one of numbers, which hold a number, nothing.
 	static function of(f ir.IrFunction, defs Definitions, consumes areas AreaArgs, consumes resultArea Option with Count, numbers ir.RegList) returns Reaches
 		let mask = numberMask(f, numbers: numbers)
-		var regs = ReachList.create(0)
-		for _ in 0 upto f.regs.count() 'regs'
-			regs.push(Reach.nothing())
-		end 'regs'
-		var slots = ReachList.create(0)
-		for _ in 0 upto f.slots.count() 'slots'
-			slots.push(Reach.nothing())
-		end 'slots'
-		var contents = ContentsList.create(0)
 		var callPlaces = CallPlaces.create(0)
 		var calls = 0 as Count
 		for k in 0 upto f.instrs.count() 'instrs'
-			contents.push(noLevels())
 			callPlaces.push(calls)
 			if f.instrAt(k).op == ir.Opcode.opCall then calls = try calls + 1 otherwise panic("opt: calls past memory")
 		end 'instrs'
-		for r in f.blockParams 'params'
-			if numberAt(mask, r: r) then continue 'params'
-			try regs.set(ir.regIndex(r), value: Reach.outside()) otherwise panic("opt: a block's parameter past the registers")
-		end 'params'
 		let stores = slotStores(f)
 		let roots = rootsOf(f, defs: defs, stores: stores)
-		var made = Reaches{regs: regs, slots: slots, contents: contents, stray: Reach.nothing(), anyHeld: Reach.nothing(), roots: roots, stores: stores, callPlaces: callPlaces, areas: areas, resultArea: resultArea, numbers: mask}
+		var contentsAt = ContentsAt.create(0)
+		contentsAt.resize(f.instrs.count())
+		var rooted = Marks.create(0)
+		rooted.resize(f.instrs.count())
+		var rootRows = 0 as Count
+		for root in roots 'roots'
+			if not root.isSome() then continue 'roots'
+			let k = root.clone().unwrap()
+			if table.itemAt(rooted, at: k) then continue 'roots'
+			table.setItemAt(rooted, at: k, value: true)
+			table.setItemAt(contentsAt, at: k, value: rootRows)
+			rootRows = try rootRows + ReachDepths otherwise panic("opt: rows past memory")
+		end 'roots'
+		var made = Reaches{regs: ReachRows.of(f.regs.count()), slots: ReachRows.of(f.slots.count()), contents: ReachRows.of(rootRows), contentsAt: contentsAt, stray: ReachRows.of(1), anyHeld: ReachRows.of(1), roots: roots, stores: stores, callPlaces: callPlaces, areas: areas, resultArea: resultArea, numbers: mask.clone(), held: ReachRows.of(ReachDepths), gathered: ReachRows.of(ReachDepths), given: ReachRows.of(1), stepA: ReachRows.of(1), stepB: ReachRows.of(1)}
+		for r in f.blockParams 'params'
+			if numberAt(mask, r: r) then continue 'params'
+			made.regs.markOther(ir.regIndex(r))
+		end 'params'
 		var grew = true
+		var first = true
 		var reads = ir.RegList.create(0)
+		var settled = Marks.create(0)
+		settled.resize(f.instrs.count())
 		while grew 'sweeps'
 			grew = false
 			for k in 0 upto f.instrs.count() 'instrs'
+				if not first and table.itemAt(settled, at: k) then continue 'instrs'
 				if made.sweep(f, k: k, reads: reads) then grew = true
+				if first then table.setItemAt(settled, at: k, value: made.settles(f, k: k))
 			end 'instrs'
+			first = false
 		end 'sweeps'
 		return made
 	end 'of'
 
-	function reg(r ir.Reg) returns Reach
-		return (try regs.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")).copy()
-	end 'reg'
-
-	function slot(s Count) returns Reach
-		return (try slots.get(s) otherwise panic("opt: a slot past the function's")).copy()
-	end 'slot'
+	// settles is whether the instruction k adds the same in every sweep, since what it adds reads nothing a sweep widens: no
+	// register, slot or record. A later sweep leaves it out.
+	function settles(f ir.IrFunction, k Count) returns bool
+		let x = f.instrAt(k)
+		if ir.opEffectOf(x) == ir.OpEffect.place or x.op == ir.Opcode.opSlotAddr then return false
+		if x.op == ir.Opcode.opStoreSlot or x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot then return false
+		if table.itemAt(areas, at: k).isSome() then return false
+		if x.dst == ir.noReg or numberAt(numbers, r: x.dst) then return true
+		if ir.makesOwn(x) or x.op == ir.Opcode.opLoadParam or ir.opEffectOf(x) == ir.OpEffect.effect then return true
+		if x.op == ir.Opcode.opLoadGlobal or x.op == ir.Opcode.opGlobalAddr then return true
+		return x.op == ir.Opcode.opCall and table.itemAt(callPlaces, at: k) < trackedCalls
+	end 'settles'
 
 	// onlyStore is the register that the one store of slot gives it, or none where more than one store or none does.
 	function onlyStore(slot Count) returns Option with ir.Reg
 		return (try stores.get(slot) otherwise panic("opt: a slot past the function's")).clone()
 	end 'onlyStore'
 
-	// heldOf is what the records that r addresses hold at depth, from 1, of what the function stored in them: the one record
-	// the function made that r is known to address, or else any record the function made and any a call returned that r
-	// reaches.
-	function heldOf(r ir.Reg, depth Count) returns Reach
-		let root = try roots.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
-		if root.isSome() then return levelAt(try contents.get(root.clone().unwrap()) otherwise panic("opt: an instruction past the function's"), depth: depth).union(stray)
-		let reach = self.reg(r)
-		if reach.made then return anyHeld.copy()
-		if reach.resultsAny() != 0 as Word64 then return stray.copy()
-		return Reach.nothing()
-	end 'heldOf'
+	// contentsOf is the first row of the levels that the record made by the instruction root holds.
+	function contentsOf(root Count) returns Count
+		return table.itemAt(contentsAt, at: root)
+	end 'contentsOf'
 
-	// levelsOf are what a value read through r reaches at each depth below it, to deepest: a load out of the records that
-	// the depth above reaches.
-	function levelsOf(r ir.Reg, deepest Count) returns ReachLevels
-		var levels = ReachLevels.create(0)
-		var reach = self.reg(r)
-		levels.push(reach.copy())
+	// addHeldOf adds to the row of stepB what the records that r addresses hold at depth, from 1, of what the function stored
+	// in them: the one record the function made that r is known to address, or else any record the function made and any a
+	// call returned that r reaches.
+	function addHeldOf(mutates self, r ir.Reg, depth Count)
+		let root = table.itemAt(roots, at: ir.regIndex(r))
+		if root.isSome() 'rooted'
+			let at = try self.contentsOf(root.clone().unwrap()) + depth otherwise panic("opt: rows past memory")
+			_ = self.stepB.unionRows(0, source: self.contents, sourceRow: at, count: 1)
+			_ = self.stepB.unionRows(0, source: self.stray, sourceRow: 0, count: 1)
+			return
+		end 'rooted'
+		if self.regs.made(ir.regIndex(r)) then _ = self.stepB.unionRows(0, source: self.anyHeld, sourceRow: 0, count: 1)
+		if self.regs.resultsAny(ir.regIndex(r)) != 0 as Word64 and not self.regs.made(ir.regIndex(r)) then _ = self.stepB.unionRows(0, source: self.stray, sourceRow: 0, count: 1)
+	end 'addHeldOf'
+
+	// levelsInto makes the rows of held, from the first to deepest, what a value read through r reaches at each depth below
+	// it: a load out of the records the depth above reaches.
+	function levelsInto(mutates self, r ir.Reg, deepest Count)
+		if self.reachesNothing(r) 'nothing'
+			self.held.clearRows(0, count: (try deepest + 1 otherwise panic("opt: depths past memory")))
+			return
+		end 'nothing'
+		self.held.copyRows(0, source: self.regs, sourceRow: ir.regIndex(r), count: 1)
 		for depth in 1 upto (try deepest + 1 otherwise panic("opt: depths past memory")) 'depths'
-			reach = reach.held().union(self.heldOf(r, depth: depth))
-			levels.push(reach.copy())
+			self.stepB.setHeld(0, source: self.held, sourceRow: (depth - 1))
+			self.addHeldOf(r, depth: depth)
+			self.held.copyRows(depth, source: self.stepB, sourceRow: 0, count: 1)
 		end 'depths'
+	end 'levelsInto'
+
+	// reachesNothing is whether what a load through r gives reaches nothing at any depth: r reaches nothing itself and is
+	// rooted at no record.
+	function reachesNothing(r ir.Reg) returns bool
+		return self.regs.isEmpty(ir.regIndex(r)) and not table.itemAt(roots, at: ir.regIndex(r)).isSome()
+	end 'reachesNothing'
+
+	// levelsOf is what a value read through r reaches at each depth below it, all ReachDepths of them, in rows of its own, or
+	// none where it reaches nothing.
+	function levelsOf(mutates self, r ir.Reg) returns ReachRows
+		if self.reachesNothing(r) then return ReachRows.of(0)
+		self.levelsInto(r, deepest: MaxReachDepth)
+		var levels = ReachRows.of(ReachDepths)
+		levels.copyRows(0, source: self.held, sourceRow: 0, count: ReachDepths)
 		return levels
 	end 'levelsOf'
 
-	// readsLevels are what the operands of x reach together at each depth below them, to deepest.
-	function readsLevels(f ir.IrFunction, x ir.Instr, mutates reads ir.RegList, deepest Count) returns ReachLevels
+	// gather makes the rows of gathered, from the first to deepest, what the operands of x reach together at each depth below
+	// them.
+	function gather(mutates self, f ir.IrFunction, x ir.Instr, mutates reads ir.RegList, deepest Count)
 		reads.clear()
 		ir.instrReads(f, x: x, out: reads)
-		var levels = ReachLevels.create(0)
-		for _ in 0 upto (try deepest + 1 otherwise panic("opt: depths past memory")) 'depths'
-			levels.push(Reach.nothing())
-		end 'depths'
+		let depths = try deepest + 1 otherwise panic("opt: depths past memory")
+		self.gathered.clearRows(0, count: depths)
 		for r in reads 'reads'
-			levels = unionLevels(levels, b: self.levelsOf(r, deepest: deepest))
+			if deepest == 0 'itself'
+				_ = self.gathered.unionRows(0, source: self.regs, sourceRow: ir.regIndex(r), count: 1)
+				continue 'reads'
+			end 'itself'
+			self.levelsInto(r, deepest: deepest)
+			_ = self.gathered.unionRows(0, source: self.held, sourceRow: 0, count: depths)
 		end 'reads'
-		return levels
-	end 'readsLevels'
+	end 'gather'
 
-	// readsAt is what the operands of x reach together at depth.
-	function readsAt(f ir.IrFunction, x ir.Instr, mutates reads ir.RegList, depth Count) returns Reach
-		return levelAt(self.readsLevels(f, x: x, reads: reads, deepest: depth), depth: depth)
-	end 'readsAt'
+	// gatherAt makes given what the operands of x reach together at depth.
+	function gatherAt(mutates self, f ir.IrFunction, x ir.Instr, mutates reads ir.RegList, depth Count)
+		self.gather(f, x: x, reads: reads, deepest: depth)
+		self.given.copyRows(0, source: self.gathered, sourceRow: depth, count: 1)
+	end 'gatherAt'
+
+	// deepenGiven makes given what it reaches with what the records it reaches hold, at any depth (setDeepened).
+	function deepenGiven(mutates self)
+		self.stepA.copyRows(0, source: self.given, sourceRow: 0, count: 1)
+		self.given.setDeepened(0, source: self.stepA, sourceRow: 0)
+	end 'deepenGiven'
 
 	// sweep widens what the instruction k of f gives, the slot it stores and the record it stores into, by what its operands
 	// reach, and is whether any grew. A store puts a word, so the record it writes holds what its operands reach one depth
-	// down (heldLevels); the area a call passes for its callee's result holds what that result holds.
+	// down; the area a call passes for its callee's result holds what that result holds.
 	function sweep(mutates self, f ir.IrFunction, k Count, mutates reads ir.RegList) returns bool
 		let x = f.instrAt(k)
 		var grew = false
 		if ir.opEffectOf(x) == ir.OpEffect.place 'store'
-			let stored = heldLevels(self.readsLevels(f, x: x, reads: reads, deepest: MaxReachDepth))
-			grew = self.widenStored(ir.writtenPlace(x), by: stored)
-			grew = self.widenAddressedSlot(f, place: ir.writtenPlace(x), by: levelAt(stored, depth: 1)) or grew
+			self.gather(f, x: x, reads: reads, deepest: MaxReachDepth)
+			self.held.clearRows(0, count: 1)
+			for depth in 1 upto ReachDepths 'depths'
+				self.held.copyRows(depth, source: self.gathered, sourceRow: (depth - 1), count: 1)
+			end 'depths'
+			_ = self.held.unionRows(MaxReachDepth, source: self.gathered, sourceRow: MaxReachDepth, count: 1)
+			grew = self.widenStored(ir.writtenPlace(x))
+			grew = self.widenAddressedSlot(f, place: ir.writtenPlace(x)) or grew
 		end 'store'
 		if x.op == ir.Opcode.opSlotAddr 'slotAddress'
-			var held = noLevels()
-			try held.set(0, value: self.slot(ir.slotAddrSlot(x))) otherwise panic("opt: no depth 0")
-			grew = self.widenStored(x.dst, by: heldLevels(held)) or grew
+			self.held.clearRows(0, count: ReachDepths)
+			self.held.copyRows(1, source: self.slots, sourceRow: ir.slotAddrSlot(x), count: 1)
+			grew = self.widenStored(x.dst) or grew
 		end 'slotAddress'
-		let area = (try areas.get(k) otherwise panic("opt: an instruction past the function's")).clone()
+		let area = table.itemAt(areas, at: k).clone()
 		if area.isSome() 'area'
-			var held = self.given(f, k: k, x: x, reads: reads).levels()
-			let first = levelAt(held, depth: 1).union(levelAt(held, depth: 0))
-			try held.set(1, value: first) otherwise panic("opt: no depth 1")
-			try held.set(0, value: Reach.nothing()) otherwise panic("opt: no depth 0")
-			grew = self.widenStored(area.unwrap(), by: held) or grew
+			self.computeGiven(f, k: k, x: x, reads: reads)
+			self.stepA.copyRows(0, source: self.given, sourceRow: 0, count: 1)
+			self.held.copyRows(0, source: self.stepA, sourceRow: 0, count: 1)
+			for depth in 1 upto ReachDepths 'depths'
+				self.stepB.setHeld(0, source: self.stepA, sourceRow: 0)
+				self.held.copyRows(depth, source: self.stepB, sourceRow: 0, count: 1)
+				self.stepA.copyRows(0, source: self.stepB, sourceRow: 0, count: 1)
+			end 'depths'
+			self.stepA.copyRows(0, source: self.held, sourceRow: 0, count: 1)
+			_ = self.held.unionRows(1, source: self.stepA, sourceRow: 0, count: 1)
+			self.held.clearRows(0, count: 1)
+			grew = self.widenStored(area.unwrap()) or grew
 		end 'area'
-		if x.op == ir.Opcode.opStoreSlot then return self.widenSlot(ir.storeSlotSlot(x), by: self.reg(ir.storeSlotSrc(x))) or grew
+		if x.op == ir.Opcode.opStoreSlot then return self.slots.unionRows(ir.storeSlotSlot(x), source: self.regs, sourceRow: ir.regIndex(ir.storeSlotSrc(x)), count: 1) or grew
 		if x.dst == ir.noReg or numberAt(numbers, r: x.dst) then return grew
-		return self.widenReg(x.dst, by: self.given(f, k: k, x: x, reads: reads)) or grew
+		self.computeGiven(f, k: k, x: x, reads: reads)
+		return self.regs.unionRows(ir.regIndex(x.dst), source: self.given, sourceRow: 0, count: 1) or grew
 	end 'sweep'
 
-	// given is what the value that x, the instruction k of f, gives reaches: a call by name its own result, which the call's
-	// facts in the join say more of, and another call a value that may be lent from what it was given.
-	function given(f ir.IrFunction, k Count, x ir.Instr, mutates reads ir.RegList) returns Reach
-		if ir.makesOwn(x) then return Reach.madeHere()
+	// computeGiven makes given what the value that x, the instruction k of f, gives reaches: a call by name its own result,
+	// which the call's facts in the join say more of, and another call a value that may be lent from what it was given.
+	function computeGiven(mutates self, f ir.IrFunction, k Count, x ir.Instr, mutates reads ir.RegList)
+		self.given.clearRows(0, count: 1)
+		if ir.makesOwn(x) 'own'
+			self.given.markMade(0)
+			return
+		end 'own'
 		if x.op == ir.Opcode.opLoadParam 'loadParam'
-			if resultArea.isSome() and resultArea.clone().unwrap() == ir.loadParamParam(x) then return Reach.madeHere()
-			return Reach.param(ir.loadParamParam(x))
+			if resultArea.isSome() and resultArea.clone().unwrap() == ir.loadParamParam(x) 'area'
+				self.given.markMade(0)
+				return
+			end 'area'
+			self.given.markParam(0, index: ir.loadParamParam(x))
+			return
 		end 'loadParam'
-		if x.op == ir.Opcode.opLoadSlot then return self.slot(ir.loadSlotSlot(x))
-		if x.op == ir.Opcode.opMoveSlot then return self.slot(ir.moveSlotSlot(x))
-		if ir.opEffectOf(x) == ir.OpEffect.effect or x.op == ir.Opcode.opLoadGlobal or x.op == ir.Opcode.opGlobalAddr then return Reach.outside()
+		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot 'slot'
+			let slot = ir.loadSlotSlot(x) if x.op == ir.Opcode.opLoadSlot else ir.moveSlotSlot(x)
+			self.given.copyRows(0, source: self.slots, sourceRow: slot, count: 1)
+			return
+		end 'slot'
+		if ir.opEffectOf(x) == ir.OpEffect.effect or x.op == ir.Opcode.opLoadGlobal or x.op == ir.Opcode.opGlobalAddr 'outside'
+			self.given.markOther(0)
+			return
+		end 'outside'
 		if x.op == ir.Opcode.opCall 'call'
-			let place = try callPlaces.get(k) otherwise panic("opt: an instruction past the function's")
-			if place < trackedCalls then return Reach.result(place)
-			return self.readsAt(f, x: x, reads: reads, depth: 0).deepened()
+			let place = table.itemAt(callPlaces, at: k)
+			if place < trackedCalls 'tracked'
+				self.given.markResult(0, call: place)
+				return
+			end 'tracked'
+			self.gatherAt(f, x: x, reads: reads, depth: 0)
+			self.deepenGiven()
+			return
 		end 'call'
-		if ir.loadsThrough(x) then return self.readsAt(f, x: x, reads: reads, depth: 1)
-		if x.op == ir.Opcode.opCallValue or x.op == ir.Opcode.opCallRuntime then return self.readsAt(f, x: x, reads: reads, depth: 0).deepened()
-		return self.readsAt(f, x: x, reads: reads, depth: 0)
-	end 'given'
-
-	function widenReg(mutates self, r ir.Reg, by Reach) returns bool
-		let wider = self.reg(r).union(by)
-		if wider.same(self.reg(r)) then return false
-		try regs.set(ir.regIndex(r), value: wider) otherwise panic("opt: a register past the function's")
-		return true
-	end 'widenReg'
+		if ir.loadsThrough(x) 'loads'
+			self.gatherAt(f, x: x, reads: reads, depth: 1)
+			return
+		end 'loads'
+		self.gatherAt(f, x: x, reads: reads, depth: 0)
+		if x.op == ir.Opcode.opCallValue or x.op == ir.Opcode.opCallRuntime then self.deepenGiven()
+	end 'computeGiven'
 
 	// widenAddressedSlot widens the slot whose address place is, where one is, by what a store through place puts in it, which a
-	// load of the slot gives.
-	function widenAddressedSlot(mutates self, f ir.IrFunction, place ir.Reg, by Reach) returns bool
-		let root = (try roots.get(ir.regIndex(place)) otherwise panic("opt: a register past the function's")).clone()
+	// load of the slot gives: the row of held at depth 1.
+	function widenAddressedSlot(mutates self, f ir.IrFunction, place ir.Reg) returns bool
+		let root = table.itemAt(roots, at: ir.regIndex(place))
 		if not root.isSome() then return false
-		let made = f.instrAt(root.unwrap())
+		let made = f.instrAt(root.clone().unwrap())
 		if made.op != ir.Opcode.opSlotAddr then return false
-		return self.widenSlot(ir.slotAddrSlot(made), by: by)
+		return self.slots.unionRows(ir.slotAddrSlot(made), source: self.held, sourceRow: 1, count: 1)
 	end 'widenAddressedSlot'
 
-	function widenSlot(mutates self, s Count, by Reach) returns bool
-		let wider = self.slot(s).union(by)
-		if wider.same(self.slot(s)) then return false
-		try slots.set(s, value: wider) otherwise panic("opt: a slot past the function's")
-		return true
-	end 'widenSlot'
-
 	// widenStored widens what the records that the address place reaches hold by what a store through it puts there at each
-	// depth below them (by): the one record the function made that place is known to address, or else stray, where place may
-	// address a record the function made or a call returned. A store into a parameter's record or one from outside is a
+	// depth below them (held): the one record the function made that place is known to address, or else stray, where place
+	// may address a record the function made or a call returned. A store into a parameter's record or one from outside is a
 	// write of the function's.
-	function widenStored(mutates self, place ir.Reg, by ReachLevels) returns bool
-		let root = (try roots.get(ir.regIndex(place)) otherwise panic("opt: a register past the function's")).clone()
-		var all = Reach.nothing()
-		for reach in by 'depths'
-			all = all.union(reach)
-		end 'depths'
+	function widenStored(mutates self, place ir.Reg) returns bool
+		let root = table.itemAt(roots, at: ir.regIndex(place))
 		if root.isSome() 'root'
-			let k = root.unwrap()
-			let now = try contents.get(k) otherwise panic("opt: an instruction past the function's")
-			let wider = unionLevels(now, b: by)
-			if sameLevels(wider, b: now) then return false
-			try contents.set(k, value: wider) otherwise panic("opt: an instruction past the function's")
-			anyHeld = anyHeld.union(all)
+			let at = self.contentsOf(root.clone().unwrap())
+			if not self.contents.unionRows(at, source: self.held, sourceRow: 0, count: ReachDepths) then return false
+			self.addHeldToAnyHeld()
 			return true
 		end 'root'
-		let reach = self.reg(place)
-		if not reach.made and reach.resultsAny() == 0 as Word64 then return false
-		let grew = not stray.union(all).same(stray)
-		stray = stray.union(all)
-		anyHeld = anyHeld.union(all)
+		if not self.regs.made(ir.regIndex(place)) and self.regs.resultsAny(ir.regIndex(place)) == 0 as Word64 then return false
+		var grew = false
+		for depth in 0 upto ReachDepths 'depths'
+			grew = self.stray.unionRows(0, source: self.held, sourceRow: depth, count: 1) or grew
+		end 'depths'
+		self.addHeldToAnyHeld()
 		return grew
 	end 'widenStored'
+
+	// addHeldToAnyHeld adds what every row of held reaches to anyHeld.
+	function addHeldToAnyHeld(mutates self)
+		for depth in 0 upto ReachDepths 'depths'
+			_ = self.anyHeld.unionRows(0, source: self.held, sourceRow: depth, count: 1)
+		end 'depths'
+	end 'addHeldToAnyHeld'
 end 'Reaches'
 
 // NumberMask is whether each register of a function holds a number, by register.
@@ -884,14 +1036,15 @@ end 'rootOf'
 function functionEffects(p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, calls ir.CallRecord, mutates refs EffectRefs) returns FunctionEffects
 	var facts = FunctionEffects.of(refs.funcRef(f.decl))
 	let defs = definitions(f)
-	let reaches = Reaches.of(f, defs: defs, areas: areaArgs(p, ms: ms, f: f), resultArea: ir.resultAreaWord(p, ms: ms, fid: f.decl), numbers: calls.numbersOf(f))
+	var reaches = Reaches.of(f, defs: defs, areas: areaArgs(p, ms: ms, f: f), resultArea: ir.resultAreaWord(p, ms: ms, fid: f.decl), numbers: calls.numbersOf(f))
 	var ends = false
 	for b in f.blocks 'blocks'
 		if b.term.kind == ir.TermKind.termRet 'ret'
 			ends = true
 			let value = ir.retValue(b.term)
 			if value != ir.noReg 'value'
-				facts.returned = unionLevels(facts.returned, b: reaches.levelsOf(value, deepest: MaxReachDepth))
+				reaches.levelsInto(value, deepest: MaxReachDepth)
+				_ = facts.returned.unionRows(0, source: reaches.held, sourceRow: 0, count: ReachDepths)
 			end 'value'
 		end 'ret'
 		if b.term.kind == ir.TermKind.termTrap then facts.fails = true
@@ -907,10 +1060,10 @@ function functionEffects(p ast.Project, mutates ms ast.ModuleState, f ir.IrFunct
 	return facts
 end 'functionEffects'
 
-// noteWrite adds to facts a write of what reach says: of what came from outside, an effect.
-function noteWrite(mutates facts FunctionEffects, reach Reach)
-	if reach.other then facts.effect = true
-	facts.writes = facts.writes.union(reach)
+// noteWrite adds to facts a write of what the register r reaches: of what came from outside, an effect.
+function noteWrite(mutates facts FunctionEffects, reaches Reaches, r ir.Reg)
+	if reaches.regs.other(ir.regIndex(r)) then facts.effect = true
+	_ = facts.writes.unionRows(0, source: reaches.regs, sourceRow: ir.regIndex(r), count: 1)
 end 'noteWrite'
 
 // Definitions are the instruction that gives each register of a function, by register, or none for one that a block's
@@ -939,14 +1092,14 @@ function definitions(f ir.IrFunction) returns Definitions
 end 'definitions'
 
 // noteInstr adds to facts what x, an instruction of f, does.
-function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts FunctionEffects, f ir.IrFunction, x ir.Instr, reaches Reaches, defs Definitions, mutates refs EffectRefs)
+function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts FunctionEffects, f ir.IrFunction, x ir.Instr, mutates reaches Reaches, defs Definitions, mutates refs EffectRefs)
 	let effect = ir.opEffectOf(x)
 	if ir.instrCanFail(x) or effect == ir.OpEffect.aborts then facts.fails = true
 	if effect == ir.OpEffect.effect then facts.effect = true
-	if effect == ir.OpEffect.place or x.op == ir.Opcode.opDropAt then noteWrite(facts, reach: reaches.reg(ir.writtenPlace(x)))
+	if effect == ir.OpEffect.place or x.op == ir.Opcode.opDropAt then noteWrite(facts, reaches: reaches, r: ir.writtenPlace(x))
 	if effect == ir.OpEffect.operands 'operands'
 		for r in ir.writtenArgs(f, x: x) 'args'
-			noteWrite(facts, reach: reaches.reg(r))
+			noteWrite(facts, reaches: reaches, r: r)
 		end 'args'
 	end 'operands'
 	if effect == ir.OpEffect.call 'call'
@@ -958,12 +1111,12 @@ function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts Func
 	end 'call'
 	if effect == ir.OpEffect.callValue 'callValue'
 		let closure = bindingOf(f, r: f.argAt(ir.callValueArgsStart(x)), reaches: reaches, defs: defs, refs: refs)
-		let param = closure.reach().onlyParam()
+		let param = closure.onlyParam()
 		if closure.kind != ArgKind.value or not param.isSome() then facts.effect = true
 		if closure.kind == ArgKind.value and param.isSome() and not facts.called.contains(param.clone().unwrap()) then facts.called.push(param.clone().unwrap())
 	end 'callValue'
-	if effect == ir.OpEffect.copy and ast.copiesThroughTable(ms.types, reads: p.types, t: ir.copyTy(f, x: x)) then facts.effect = true
-	if effect == ir.OpEffect.drop and ast.releasesOnDrop(ms.types, reads: p.types, t: ir.droppedType(f, x: x)) 'drop'
+	if effect == ir.OpEffect.copy and refs.copiesThroughTable(p, ms: ms, t: ir.copyTy(f, x: x)) then facts.effect = true
+	if effect == ir.OpEffect.drop and refs.releases(p, ms: ms, t: ir.droppedType(f, x: x)) 'drop'
 		let t = refs.typeRef(ir.droppedType(f, x: x))
 		if not facts.drops.contains(t) then facts.drops.push(t)
 	end 'drop'
@@ -971,7 +1124,7 @@ end 'noteInstr'
 
 // bindingOf is what the register r of f, an argument of a call, is bound to: the closure or the named function that the
 // instruction giving it makes, through a slot that one store alone gives a value, or else what it reaches.
-function bindingOf(f ir.IrFunction, r ir.Reg, reaches Reaches, defs Definitions, mutates refs EffectRefs) returns ArgBinding
+function bindingOf(f ir.IrFunction, r ir.Reg, mutates reaches Reaches, defs Definitions, mutates refs EffectRefs) returns ArgBinding
 	let def = try defs.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
 	if def.isSome() 'given'
 		let x = f.instrAt(def.clone().unwrap())
@@ -982,5 +1135,5 @@ function bindingOf(f ir.IrFunction, r ir.Reg, reaches Reaches, defs Definitions,
 			if stored.isSome() then return bindingOf(f, r: stored.clone().unwrap(), reaches: reaches, defs: defs, refs: refs)
 		end 'slot'
 	end 'given'
-	return ArgBinding.reaching(reaches.levelsOf(r, deepest: MaxReachDepth))
+	return ArgBinding.reaching(reaches.levelsOf(r))
 end 'bindingOf'

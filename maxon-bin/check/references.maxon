@@ -626,27 +626,50 @@ function commentedBegin(t ast.Tree, begin Count) returns Count
 	return at
 end 'commentedBegin'
 
-// declarationUntil is where the lines of the top-level declaration whose first line starts at begin end, with one blank line
-// after them: a block's ends after its `end` line, which may be its second line where its body is empty, and any other's before
-// the next line that starts in the first column.
+// declarationUntil is where the lines of the declaration whose first line starts at begin end, with one blank line after
+// them: a block's ends after the `end` line that stands as far in as its first line, which may be its second line where its
+// body is empty, and any other's before the next line that stands no further in. A declaration that a type's body holds ends
+// with its own lines, so that the lines read for the declarations of a body add up to the body's.
 function declarationUntil(t ast.Tree, begin Count) returns Count
+	let depth = tabCount(t.text, at: begin)
 	var at = ast.logicalLineAfter(t, at: begin)
-	let block = startsWith(t.text, at: at, word: endWord) or indents(t.text, at: at)
+	let block = closesAt(t.text, at: at, depth: depth) or indentsPast(t.text, at: at, depth: depth)
 	while at < t.text.byteLength() 'lines'
-		if block and startsWith(t.text, at: at, word: endWord) 'end'
+		if block and closesAt(t.text, at: at, depth: depth) 'end'
 			at = ast.logicalLineAfter(t, at: at)
 			break 'lines'
 		end 'end'
-		if not block and not indents(t.text, at: at) then break 'lines'
+		if not block and not indentsPast(t.text, at: at, depth: depth) then break 'lines'
 		at = ast.logicalLineAfter(t, at: at)
 	end 'lines'
 	if at < t.text.byteLength() and t.lineTable.endOf(at) == at then at = t.lineTable.afterOf(at)
 	return at
 end 'declarationUntil'
 
-function indents(text String, at Count) returns bool
-	return at < text.byteLength() and (text.byteAt(at) == tabByte or text.byteAt(at) == spaceByte)
-end 'indents'
+// afterTabs is where the tabs that open the line that starts at at end.
+function afterTabs(text String, at Count) returns Count
+	var first = at
+	while first < text.byteLength() and text.byteAt(first) == tabByte 'indent'
+		first = table.successor(first)
+	end 'indent'
+	return first
+end 'afterTabs'
+
+function tabCount(text String, at Count) returns Count
+	return try afterTabs(text, at: at) - at otherwise panic("check: a line that starts after its own tabs")
+end 'tabCount'
+
+// closesAt is whether the line that starts at at is the `end` of a declaration whose first line is depth tabs in.
+function closesAt(text String, at Count, depth Count) returns bool
+	return tabCount(text, at: at) == depth and startsWith(text, at: afterTabs(text, at: at), word: endWord)
+end 'closesAt'
+
+// indentsPast is whether the line that starts at at stands further in than a line depth tabs in: a space counts as one more tab.
+function indentsPast(text String, at Count, depth Count) returns bool
+	let first = afterTabs(text, at: at)
+	let tabs = tabCount(text, at: at)
+	return tabs > depth or (tabs == depth and first < text.byteLength() and text.byteAt(first) == spaceByte)
+end 'indentsPast'
 
 function startsWith(text String, at Count, word String) returns bool
 	let until = try at + word.byteLength() otherwise panic("check: a word past a module")
@@ -684,10 +707,7 @@ end 'dropsNothing'
 // the first column, and in the body of a type, an interface's requirement and a case are seen as the declaration is, and a
 // member it marks visible as the member is.
 function exposureOf(text String, begin Count, kind ast.DeclKind) returns Exposure
-	var first = begin
-	while first < text.byteLength() and text.byteAt(first) == tabByte 'indent'
-		first = table.successor(first)
-	end 'indent'
+	let first = afterTabs(text, at: begin)
 	if first == begin then return Exposure.declared
 	if first != table.successor(begin) or kind == ast.DeclKind.funcDecl or kind == ast.DeclKind.constDecl then return Exposure.inside
 	for word in visibleWords 'visible'

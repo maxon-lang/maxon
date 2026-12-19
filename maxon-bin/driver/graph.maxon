@@ -53,8 +53,8 @@ enum Goal
 	checked
 	// instances finds the instances every module needs and holds the runtime, as a check does.
 	instances
-	// linted lowers every module's functions, unoptimized, and holds the runtime, as a check with the lint tier does: the lint
-	// rules read the lowered bodies, and no code is made.
+	// linted lowers every module's functions and takes the facts the lint rules read of them (effects and references), and holds
+	// the runtime, as a check with the lint tier does: no code is made and the lowered bodies are not kept.
 	linted
 	// lowered lowers every module's functions, for the interpreter.
 	lowered
@@ -350,6 +350,20 @@ function lowersBodies(goal Goal) returns bool
 	end 'g'
 end 'lowersBodies'
 
+// readsLoweredIr is whether anything after a module's lower reads the functions it lowered: what the interpreter runs and what
+// code is made of. The lint's rules read only the facts the lower takes of them (effects and references).
+function readsLoweredIr(goal Goal) returns bool
+	return match goal 'g'
+		declared gives false
+		checked gives false
+		instances gives false
+		linted gives false
+		lowered gives true
+		units gives true
+		executable gives true
+	end 'g'
+end 'readsLoweredIr'
+
 // makesCode is whether a compile compiles its modules' functions to code.
 function makesCode(goal Goal) returns bool
 	return match goal 'g'
@@ -517,33 +531,6 @@ type Run
 		return false
 	end 'doneAgain'
 
-	// targetReads are what the modules the compile reached read whose answer another target may give otherwise: each module's
-	// own reads, the runtime's included, and a module of the library or of the scriptlib packages that read any as
-	// TargetRead.reachedLibrary. A compile that stopped before its order counts every module it has, whose reach nothing decided.
-	function targetReads(p ast.Project) returns ast.TargetReads
-		var reads = ast.TargetReads.none()
-		for m in 0 upto p.moduleCount() 'modules'
-			if not self.reaches(m) then continue 'modules'
-			let tier = p.moduleAt(m).tier.clone()
-			let own = p.moduleAt(m).readsOfTarget()
-			if not own.any() then continue 'modules'
-			if tier.isLibrary or tier.isScriptlib 'library'
-				reads.note(ast.TargetRead.reachedLibrary)
-			end 'library' else 'program'
-				reads.merge(own)
-			end 'program'
-		end 'modules'
-		return reads
-	end 'targetReads'
-
-	// reaches is whether the compile reached module m (reached), which every module is where the order never ran.
-	function reaches(m Count) returns bool
-		return match reached 'reached'
-			some(placed) gives try placed.get(m) otherwise panic("Run.reached: an index past the end")
-			none gives true
-		end 'reached'
-	end 'reaches'
-
 	// generated is what the generate stage lowered, which is nothing when the check did not end without errors: the IR as
 	// lowered of a compile that keeps it or that makes no code.
 	function generated(mutates self) returns Generated
@@ -566,6 +553,30 @@ type Run
 	end 'workAt'
 end 'Run'
 
+// targetReadsOf are what the modules of p that a compile reached read whose answer another target may give otherwise: each
+// module's own reads, the runtime's included, and a module of the library or of the scriptlib packages that read any as
+// TargetRead.reachedLibrary. reached is, by module, what the compile's order decided (Ordered.reached); a compile that stopped
+// before its order counts every module it has, whose reach nothing decided.
+function targetReadsOf(p ast.Project, reached Option with Placed) returns ast.TargetReads
+	var reads = ast.TargetReads.none()
+	for m in 0 upto p.moduleCount() 'modules'
+		let counted = match reached 'reached'
+			some(placed) gives try placed.get(m) otherwise panic("targetReadsOf: an index past the end")
+			none gives true
+		end 'reached'
+		if not counted then continue 'modules'
+		let tier = p.moduleAt(m).tier.clone()
+		let own = p.moduleAt(m).readsOfTarget()
+		if not own.any() then continue 'modules'
+		if tier.isLibrary or tier.isScriptlib 'library'
+			reads.note(ast.TargetRead.reachedLibrary)
+		end 'library' else 'program'
+			reads.merge(own)
+		end 'program'
+	end 'modules'
+	return reads
+end 'targetReadsOf'
+
 // lowersOrFinds is whether a compile goes on past the check to the instances.
 function lowersOrFinds(goal Goal) returns bool
 	return match goal 'g'
@@ -581,8 +592,8 @@ end 'lowersOrFinds'
 
 // compileOf is the compile of the modules of p that compiled holds, from the stage from (parse, or resolve for
 // modules parsed already) as far as goal, which it seals what ran before (ast.sealProject), and, for a check of the store, gives
-// the tasks of the kept modules that recheck holds what they found before.
-function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes recheck Option with Recheck) returns Compile
+// the tasks of the kept modules that taker's recheck holds what they found before.
+function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes taker EndTaker) returns Compile
 	ast.sealProject(p, compiled: compiled)
 	var begun = 0 as Count
 	var names = freeze(ast.ProjectNames.unbuilt())
@@ -592,11 +603,11 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 	end 'parsed' else if from != Stage.parse 'from'
 		panic("driver: a compile starts at parse or resolve, not at {from}")
 	end 'from'
-	let tasked = taskedOf(compiled, recheck: recheck)
+	let tasked = taskedOf(compiled, taker: taker)
 	let libraryLater = libraryLaterOf(p, tasked: tasked, whole: takesLibraryWhole(p, goal: goal, options: options))
 	let cache = cacheSetupOf(p, compiled: compiled, options: options)
 	// A stopped compile skips tasks whose products a cache would keep as whole.
-	if recheck.isSome() and cache.enabled() then panic("driver: a compile that can be stopped uses the build cache")
+	if taker.rechecks() and cache.enabled() then panic("driver: a compile that can be stopped uses the build cache")
 	var heads = project.LibraryHeads.none()
 	var indexSetup = IndexSetup.off()
 	var index = LibraryIndex.absent()
@@ -606,7 +617,7 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 		indexSetup = indexSetupOf(p, files: libraryFiles, options: options, cache: cache)
 		index = readIndex(indexSetup, index: cache.index, store: cache.store)
 	end 'parsing'
-	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(ast.CompileBase.of(p, compiled: compiled, names: names)), cache: cache, recheck: recheck, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p))
+	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(ast.CompileBase.of(p, compiled: compiled, names: names)), cache: cache, taker: taker, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p))
 end 'compileOf'
 
 // stagesInLibrary is whether a module of p is staged in the library tier, which only the modules of a program can be: one its
@@ -618,14 +629,15 @@ function stagesInLibrary(p ast.Project) returns bool
 	return false
 end 'stagesInLibrary'
 
-// taskedOf is Compile.tasked: by module, whether it is compiled or a kept module whose tasks recheck holds.
-function taskedOf(compiled ast.CompiledSet, recheck Option with Recheck) returns Placed
+// taskedOf is Compile.tasked: by module, whether it is compiled or a kept module whose tasks the taker's recheck holds.
+function taskedOf(compiled ast.CompiledSet, taker EndTaker) returns Placed
 	var tasked = Placed.create(0)
 	for m in 0 upto compiled.moduleCount() 'modules'
-		let kept = match recheck 'r'
-			some(asked) gives asked.kept.holds(m)
-			none gives false
-		end 'r'
+		let kept = match taker 'taker'
+			recheck(asked) gives asked.kept.holds(m)
+			build or
+			verdict gives false
+		end 'taker'
 		tasked.push(compiled.compiles(m) or kept)
 	end 'modules'
 	return tasked
@@ -650,7 +662,7 @@ end 'startGraph'
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
 // not empty at the start. The run's timings are reported in its caller's time (reportTimings), as run.timed.
 function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList) returns Run
-	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: Option.none))
+	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: EndTaker.build))
 	takeHomes(run, p: p)
 	run.started = Outcome.start(startedKnown(run.compile, works: run.work), earlier: errs)
 	run.earlierErrors = errs.count()

@@ -1,0 +1,75 @@
+let LintCompileCaseDirName = "cli-lint-is-one-compile-whose-parse-is-timed"
+
+let LintCleanMainSource = "function main() returns ExitCode\n\tprint(\"\{alpha.first()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintCleanAlphaSource = "public function first() returns Count\n\treturn 1\nend 'first'\n"
+
+let LintPinMainSource = "function look(pin MachinePin) returns bool\n\treturn pin.held()\nend 'look'\n\nfunction main() returns ExitCode\n\tlet pin = MachinePin.acquire()\n\tlet held = async look(pin)\n\tprint(\"\{await held\}\\n\")\n\tpin.release()\n\treturn 0\nend 'main'\n"
+
+let LintTimingsFlag = "--timings"
+
+let LintParseStageRowPrefix = "  parse "
+
+let LintHeapLinePrefix = "heap: "
+
+// The diagnostics the program's errors owe: a parse error, an undeclared name, a duplicate declaration and a type mismatch.
+let LintOwedDiagnostics = ["error E2010: ", "alpha.maxon:2:", "error E3004: ", "alpha.maxon:6:", "error E3006: ", "beta.maxon:", "error E3005: ", "beta.maxon:10:"]
+
+function lintRun(staged harness.TreeCase, workers String, extra StringArray, metered bool = false) returns MxCollectedOutput
+	var arguments = StringArray from ["lint"]
+	arguments.append(extra.clone())
+	arguments.push("{staged.tree.path}")
+	var variables = [harness.MaxProcsVariable: workers.clone()]
+	if metered then variables.upsert(harness.PreemptVariable, value: harness.PreemptOff)
+	return harness.spawnCompiler(arguments, staged: staged.root, what: "`maxon lint` at {workers} workers", environment: Environment.inheritUpdating(variables))
+end 'lintRun'
+
+function lintLineStarting(output String, prefix String) returns String
+	for line in output.split("\n") 'lines'
+		if line.startsWith(prefix) then return line.clone()
+	end 'lines'
+	panic("the lint printed no line that starts with `{prefix}`. It wrote: {output}")
+end 'lintLineStarting'
+
+test 'a lint of a program with errors in three modules and four phases reports the same diagnostics and exit code at one worker, at two and at every processor'
+	let staged = harness.TreeCase.staged(LintCompileCaseDirName, files: errorsProgramFiles())
+	let first = lintRun(staged, workers: harness.OneWorker, extra: StringArray.create(0))
+	try Expect.equal(first.exitCode(), expected: 1, message: "the lint at one worker exited {first.exitCode()}. It wrote to stderr: {first.stderr}")
+	for owed in LintOwedDiagnostics 'owed'
+		try Expect.contains(first.stderr, needle: owed, message: "the lint at one worker did not report `{owed}`, so the program no longer has errors in every module and phase. It wrote: {first.stderr}")
+	end 'owed'
+	for workers in [TwoWorkers, MachineWorkers] 'counts'
+		let other = lintRun(staged, workers: workers, extra: StringArray.create(0))
+		try Expect.equal(other.exitCode(), expected: first.exitCode(), message: "the lint at {workers} workers exited {other.exitCode()}, and the one at one worker {first.exitCode()}")
+		try Expect.equal(other.stderr, expected: first.stderr, message: "the lint at {workers} workers reported other diagnostics than the one at one worker")
+		try Expect.equal(other.stdout, expected: first.stdout, message: "the lint at {workers} workers wrote other output than the one at one worker")
+	end 'counts'
+	staged.discard()
+end 'a lint of a program with errors in three modules and four phases reports the same diagnostics and exit code at one worker, at two and at every processor'
+
+test 'a lint with --timings of a clean program times its parse'
+	let staged = harness.TreeCase.staged("{LintCompileCaseDirName}-parse", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: LintCleanMainSource), harness.TreeFile.make("alpha/alpha.maxon", content: LintCleanAlphaSource)])
+	let linted = lintRun(staged, workers: MachineWorkers, extra: [LintTimingsFlag])
+	try Expect.equal(linted.exitCode(), expected: 0, message: "the lint with {LintTimingsFlag} exited {linted.exitCode()}. It wrote to stderr: {linted.stderr}")
+	let row = lintLineStarting(linted.stderr, prefix: LintParseStageRowPrefix)
+	try Expect.isFalse(row.contains(" 0.0 "), message: "the lint with {LintTimingsFlag} reports a parse stage of no time, so the compile it timed did not parse the program: `{row}`")
+	staged.discard()
+end 'a lint with --timings of a clean program times its parse'
+
+test 'a lint of a program that hands a machine pin to an async call reports E3217 as check does'
+	let staged = harness.TreeCase.staged("{LintCompileCaseDirName}-pin", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: LintPinMainSource)])
+	let linted = lintRun(staged, workers: MachineWorkers, extra: StringArray.create(0))
+	try Expect.equal(linted.exitCode(), expected: 1, message: "the lint of a program that hands a pin to an async call exited {linted.exitCode()}. It wrote to stderr: {linted.stderr}")
+	try Expect.contains(linted.stderr, needle: "error E3217: ", message: "the lint did not report E3217, which a check of the program does. It wrote: {linted.stderr}")
+	staged.discard()
+end 'a lint of a program that hands a machine pin to an async call reports E3217 as check does'
+
+test 'a program linted twice at one worker with preemption off makes the same allocations'
+	let staged = harness.TreeCase.staged("{LintCompileCaseDirName}-heap", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: LintCleanMainSource), harness.TreeFile.make("alpha/alpha.maxon", content: LintCleanAlphaSource)])
+	let warming = lintRun(staged, workers: harness.OneWorker, extra: [LintTimingsFlag], metered: true)
+	try Expect.equal(warming.exitCode(), expected: 0, message: "the lint that warms the caches exited {warming.exitCode()}. It wrote to stderr: {warming.stderr}")
+	let first = lintLineStarting(lintRun(staged, workers: harness.OneWorker, extra: [LintTimingsFlag], metered: true).stderr, prefix: LintHeapLinePrefix)
+	let second = lintLineStarting(lintRun(staged, workers: harness.OneWorker, extra: [LintTimingsFlag], metered: true).stderr, prefix: LintHeapLinePrefix)
+	try Expect.equal(second, expected: first, message: "the second lint at one worker made other allocations than the first")
+	staged.discard()
+end 'a program linted twice at one worker with preemption off makes the same allocations'

@@ -172,9 +172,11 @@ service ProjectStation
 	// homes is how many of the modules' homes the project holds.
 	var homes as Count
 	var timings as Timings
-	// orderParts and stale are what the order kept of what it decided (Ordered).
+	// orderParts, stale and reached are what the order kept of what it decided (Ordered): reached is, by module, whether the
+	// compile reaches it, and none before the order.
 	var orderParts as OrderParts
 	var stale as project.CountList
+	var reached as Option with Placed
 	// ended is what the compile's last task gives the compile's caller (result), and answered whether it has given it.
 	var ended as CompileEnd
 	var answered as bool
@@ -191,7 +193,7 @@ service ProjectStation
 			units.push(backend.CodeUnit.new())
 		end 'modules'
 		let earlier = errs.count()
-		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none}
+		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), reached: Option.none, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
@@ -333,6 +335,7 @@ service ProjectStation
 		var held = ordered
 		orderParts = exchange(held.orderParts, value: OrderParts.create(0))
 		stale = exchange(held.stale, value: project.CountList.create(0))
+		reached = Option.some(exchange(held.reached, value: Placed.create(0)))
 		if not stale.isEmpty() then return share(ctx)
 		entryPlan = held.plan.clone()
 		var none as Array with CheckStart
@@ -368,19 +371,24 @@ service ProjectStation
 		timings.addLink(linked)
 	end 'linkOrDrop'
 
-	// endTimings reports the timings of the runtime's compile (Ready.timed) and, where shown, of this one, at each end of the compile.
-	function endTimings(mutates self, ctx frozen with Context, shown bool)
-		var own = TimingReports.create(0)
-		if shown and timings.enabled then own.push(timingReportOf(exchange(timings, value: Timings.off()), options: ctx.compile.options, p: p, goal: ctx.compile.goal, compiled: ctx.compile.compiled))
-		reportTimings(ready.timed, errs: errs)
-		reportTimings(own, errs: errs)
-	end 'endTimings'
+	// endedTimings are the reports of the timings of the runtime's compile (Ready.timed) and, where shown, of this one, at each end
+	// of the compile. Each is reported at once, except where the compile's end is a verdict, which takes them undelivered: then
+	// they are given, and none are where they were reported.
+	function endedTimings(mutates self, ctx frozen with Context, shown bool) returns TimingReports
+		var reports = ready.timed.clone()
+		if shown and timings.enabled then reports.push(timingReportOf(exchange(timings, value: Timings.off()), options: ctx.compile.options, p: p, goal: ctx.compile.goal, compiled: ctx.compile.compiled))
+		if ctx.compile.taker.takesVerdict() then return reports
+		reportTimings(reports, errs: errs)
+		return TimingReports.create(0)
+	end 'endedTimings'
 
 	// finishCompile ends the compile in its last task, a task of the project, before which every task reported: it keeps the
-	// errors of the earliest phase that has any, in task order, places them, settles them (PathBuild.settled) and answers the
-	// compile's caller, or exits at once where nothing is left to do. The project holds every module's home, or, where the compile stopped at the order, the products of their stages that
-	// the order knew, from which the errors are placed. A check of the store prints nothing: it answers with the checked state
-	// (CheckedRun), and with what each task found, which its next check keeps of the modules it does not compile.
+	// errors of the earliest phase that has any, in task order, places them, and answers the compile's caller by the taker of its
+	// end (EndTaker): a build settles them (PathBuild.settled), or exits at once where nothing is left to do; a check of the
+	// store prints nothing and answers with the checked state (CheckedRun), and with what each task found, which its next check
+	// keeps of the modules it does not compile; a verdict prints nothing either, and never exits or writes a record. The project holds
+	// every module's home, or, where the compile stopped at the order, the products of their stages that the order knew, from which
+	// the errors are placed.
 	function finishCompile(mutates self, ctx frozen with Context, known Known)
 		for t in 0 upto ctx.graph.tasks.count() 'reported'
 			if t >= states.count() or states.get(t) == TaskState.waiting 'unreported'
@@ -389,13 +397,13 @@ service ProjectStation
 		end 'reported'
 		// A stopped compile skipped tasks that a whole one runs: nothing after this may read what it found.
 		if stopped 'stopped'
-			endTimings(ctx, shown: false)
+			_ = self.endedTimings(ctx, shown: false)
 			answer(ctx, given: CompileEnd.stopped())
 			return
 		end 'stopped'
 		// A compile done again ran every task, and its report counts as a compile of the build, as execute's does (runStages).
 		if doneAgain(known) 'again'
-			endTimings(ctx, shown: true)
+			_ = self.endedTimings(ctx, shown: true)
 			answer(ctx, given: CompileEnd.redo(timings.checkedKept))
 			return
 		end 'again'
@@ -410,25 +418,47 @@ service ProjectStation
 		if ctx.compile.options.reachesAlso.isEmpty() and ctx.compile.begun == 0 and earlier == 0 'retry'
 			let reaches = hiddenModules(p, errs: errs, found: errors)
 			if not reaches.isEmpty() 'again'
-				endTimings(ctx, shown: false)
-				answer(ctx, given: CompileEnd.retry(reaches, checkedKept: timings.checkedKept))
+				let undelivered = self.endedTimings(ctx, shown: false)
+				if ctx.compile.taker.takesVerdict() 'taker'
+					answer(ctx, given: CompileEnd.ofVerdict(CompileVerdict.retrying(reaches, timed: undelivered)))
+				end 'taker' else 'handedBack'
+					answer(ctx, given: CompileEnd.retry(reaches, checkedKept: timings.checkedKept))
+				end 'handedBack'
 				return
 			end 'again'
 		end 'retry'
 		var kept = KeptChecks.none()
-		if ctx.compile.recheck.isSome() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), effects: everyModuleEffects(ctx.compile, known: known), references: everyModuleReferences(ctx.compile, known: known))
+		if ctx.compile.taker.rechecks() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), effects: everyModuleEffects(ctx.compile, known: known), references: everyModuleReferences(ctx.compile, known: known))
 		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, options: ctx.compile.options, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options), errs: errs)
-		endTimings(ctx, shown: true)
+		let undelivered = self.endedTimings(ctx, shown: true)
 		placeLinked(ctx.compile, pending: pending, errs: errs)
 		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 		locateAuthoredErrors(p, errs: errs)
-		if ctx.compile.recheck.isSome() 'checked'
-			diag.sortErrors(errs)
-			let code = exitCodeOf(errs)
-			let run = CheckedRun.make(ctx.compile.version(), project: exchange(p, value: ast.Project.new("", home: ast.Home.none(), target: ctx.compile.options.target.clone())), errors: exchange(errs, value: diag.ErrorList.create(0)), kept: kept, stale: exchange(stale, value: project.CountList.create(0)), compiled: ctx.compile.compiled.clone())
-			answer(ctx, given: CompileEnd.ofCheck(code, run: run))
-			return
-		end 'checked'
+		match ctx.compile.taker 'taker'
+			verdict then self.answerVerdict(ctx, undelivered: undelivered)
+			recheck(_) then self.answerCheck(ctx, kept: kept)
+			build then self.answerBuild(ctx, known: known)
+		end 'taker'
+	end 'finishCompile'
+
+	// answerVerdict answers the caller of a verdict with the compile's errors, what its reached modules read of the target, which
+	// the modules' homes in the project hold, and the reports of its timings that were not delivered.
+	function answerVerdict(mutates self, ctx frozen with Context, consumes undelivered TimingReports)
+		let verdict = CompileVerdict.of(exchange(errs, value: diag.ErrorList.create(0)), reads: targetReadsOf(p, reached: reached), timed: undelivered)
+		answer(ctx, given: CompileEnd.ofVerdict(verdict))
+	end 'answerVerdict'
+
+	// answerCheck answers a check of the store with its checked state, and with what the tasks that kept (kept) found.
+	function answerCheck(mutates self, ctx frozen with Context, consumes kept KeptChecks)
+		diag.sortErrors(errs)
+		let code = exitCodeOf(errs)
+		let run = CheckedRun.make(ctx.compile.version(), project: exchange(p, value: ast.Project.new("", home: ast.Home.none(), target: ctx.compile.options.target.clone())), errors: exchange(errs, value: diag.ErrorList.create(0)), kept: kept, stale: exchange(stale, value: project.CountList.create(0)), compiled: ctx.compile.compiled.clone())
+		answer(ctx, given: CompileEnd.ofCheck(code, run: run))
+	end 'answerCheck'
+
+	// answerBuild settles the errors of a build, which the compile's caller reports, and answers it, or exits at once where the
+	// build's options leave nothing to do after it.
+	function answerBuild(mutates self, ctx frozen with Context, known Known)
 		let built = PathBuild.settled(exchange(errs, value: diag.ErrorList.create(0)), options: ctx.compile.options)
 		if ctx.compile.cache.enabled() then trimWhenDue(ctx.compile.cache)
 		recordAfter(ctx.compile.options.recordedProject, code: built.code)
@@ -441,7 +471,7 @@ service ProjectStation
 			return
 		end 'atOnce'
 		answer(ctx, given: CompileEnd.of(built, tests: testsOf(known).count()))
-	end 'finishCompile'
+	end 'answerBuild'
 end 'ProjectStation'
 
 // Context is what every message of a compile reads, frozen: the compile, its graph and who waits on each task, the files
@@ -495,6 +525,26 @@ service Signal
 	end 'create'
 end 'Signal'
 
+// CompileVerdict is what the end of a compile gives the caller that takes the verdict (EndTaker.verdict): the compile's errors,
+// located and unprinted; what the modules it reached read whose answer another target may give otherwise (targetReadsOf); the
+// reports of its timings, which its caller delivers once its last compile has read its heap figures (TimingReport); and the
+// library modules that a failed compile is to be done again with (hiddenModules), where the compile of services found names
+// that modules it did not reach hide, and then no errors or reads: a compile of one thread does that itself.
+type CompileVerdict
+	var errors as diag.ErrorList
+	var reads as ast.TargetReads
+	var timed as TimingReports
+	var reachesAlso as ast.StringList
+
+	static function of(consumes errors diag.ErrorList, consumes reads ast.TargetReads, consumes timed TimingReports) returns CompileVerdict
+		return CompileVerdict{errors: errors, reads: reads, timed: timed, reachesAlso: ast.StringList.create(0)}
+	end 'of'
+
+	static function retrying(consumes reaches ast.StringList, consumes timed TimingReports) returns CompileVerdict
+		return CompileVerdict{errors: diag.ErrorList.create(0), reads: ast.TargetReads.none(), timed: timed, reachesAlso: reaches}
+	end 'retrying'
+end 'CompileVerdict'
+
 // CompileEnd is what the end of a compile gives its caller: whether the compile is to be done again (doneAgain), else how
 // the build ended and how many tests the executable it made holds, which the caller runs where it runs tests.
 type CompileEnd
@@ -503,32 +553,38 @@ type CompileEnd
 	var tests as Count
 	// reachesAlso are the library modules a failed compile is to be done again with (hiddenModules), or none.
 	var reachesAlso as ast.StringList
-	// checked is what a check of the store ended with (Compile.recheck), and none for any other compile.
+	// checked is what a check of the store ended with (EndTaker.recheck), and none for any other compile.
 	var checked as CheckedEnd
 	// wasStopped is whether the compile, a check of the store, was stopped before it ended whole.
 	var wasStopped as bool
 	// checkedKept are the checked states that a compile to be done again or retried, and the compiles before it, wrote
 	// (Options.checkedKeptBefore).
 	var checkedKept as Count
+	// verdict is what a compile whose end is a verdict ended with (Compile.taker), and none for any other compile.
+	var verdict as Option with CompileVerdict
 
 	static function of(consumes built PathBuild, tests Count) returns CompileEnd
-		return CompileEnd{again: false, built: built, tests: tests, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: 0}
+		return CompileEnd{again: false, built: built, tests: tests, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: 0, verdict: Option.none}
 	end 'of'
 
 	static function redo(checkedKept Count) returns CompileEnd
-		return CompileEnd{again: true, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: checkedKept}
+		return CompileEnd{again: true, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: checkedKept, verdict: Option.none}
 	end 'redo'
 
 	static function retry(consumes reaches ast.StringList, checkedKept Count) returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: reaches, checked: Option.none, wasStopped: false, checkedKept: checkedKept}
+		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: reaches, checked: Option.none, wasStopped: false, checkedKept: checkedKept, verdict: Option.none}
 	end 'retry'
 
 	static function ofCheck(code ExitCode, consumes run CheckedRun) returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(code), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.some(run), wasStopped: false, checkedKept: 0}
+		return CompileEnd{again: false, built: PathBuild.ended(code), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.some(run), wasStopped: false, checkedKept: 0, verdict: Option.none}
 	end 'ofCheck'
 
+	static function ofVerdict(consumes verdict CompileVerdict) returns CompileEnd
+		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: 0, verdict: Option.some(verdict)}
+	end 'ofVerdict'
+
 	static function stopped() returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: true, checkedKept: 0}
+		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: true, checkedKept: 0, verdict: Option.none}
 	end 'stopped'
 end 'CompileEnd'
 
@@ -627,15 +683,15 @@ end 'PreparedCompile'
 // prepareCompile prepares the compile of the modules of p that compiled holds, from their parse, as far as goal, as messages
 // of services (PreparedCompile.start). memory holds the files that the parse reads from memory rather than disk; ready are the
 // units the program is linked with, errs the errors found before, trace the timeline that --trace writes when the compile ends,
-// and recheck, for a check of the store, what the kept modules' tasks found when they last ran, which the compile's end
-// answers with the checked state.
-function prepareCompile(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, consumes recheck Option with Recheck) returns PreparedCompile
+// and taker, who takes the compile's end (EndTaker): for a check of the store, what the kept modules' tasks found when they last
+// ran, which the compile's end answers with the checked state.
+function prepareCompile(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, consumes taker EndTaker) returns PreparedCompile
 	if not endsInProjectTask(goal) 'goal'
 		panic("driver: a compile of services ends in a task of the project, which the goal {goal} has none of at its end")
 	end 'goal'
 	var held = p
-	let stop = stopOf(recheck)
-	let c = compileOf(held, from: Stage.parse, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: recheck)
+	let stop = stopOf(taker)
+	let c = compileOf(held, from: Stage.parse, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: taker)
 	var graph = TaskGraph.new(c.compiled)
 	startGraph(graph, c: c, from: Stage.parse)
 	var works as Array with ModuleWork
@@ -648,11 +704,12 @@ function prepareCompile(consumes p ast.Project, consumes memory project.SourceFi
 end 'prepareCompile'
 
 // stopOf is the request that stops a compile, which only a check of the store has (Recheck).
-function stopOf(recheck Option with Recheck) returns Option with projectfile.StopRequest.handle
-	return match recheck 'r'
-		some(asked) gives Option.some(asked.stop.clone())
-		none gives Option.none
-	end 'r'
+function stopOf(taker EndTaker) returns Option with projectfile.StopRequest.handle
+	return match taker 'taker'
+		recheck(asked) gives Option.some(asked.stop.clone())
+		build or
+		verdict gives Option.none
+	end 'taker'
 end 'stopOf'
 
 // sendArrival sends what task does when one of the tasks it waits on ended and gave it arrival to the service of the task's

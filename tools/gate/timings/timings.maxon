@@ -49,17 +49,33 @@ export type Heap
 	end 'make'
 end 'Heap'
 
+export typealias Heaps = Array with Heap
+
+// Allocated is what the compiles of a text allocated. A lint reports once for each target it checks, each report's heap line being
+// the process's total at that report, so the first report's line is the first target's compile alone and the last is all of them.
+export type Allocated
+	export var total as Heap
+	export var first as Heap
+	export var reports as Count
+
+	export static function make(consumes total Heap, consumes first Heap, reports Count) returns Allocated
+		return Allocated{total: total, first: first, reports: reports}
+	end 'make'
+end 'Allocated'
+
 // Report is a report's table of stages and its total in milliseconds, and the line of the heap, which a compiler built before the
-// line existed does not print. lines is the sum of every report's line of the lines compiled, which a compiler built before that
-// line existed does not print either.
+// line existed does not print. heaps are the heap lines of every report of the text, in order: each is the process's total at its
+// report, so the first is the first compile alone and the last is all of them. lines is the sum of every report's line of the lines
+// compiled, which a compiler built before that line existed does not print either.
 export type Report
 	export var stages as Stages
 	export var total as FullRangeFloat
 	export var heap as Option with Heap
+	export var heaps as Heaps
 	export var lines as Option with Count
 
 	static function empty() returns Report
-		return Report{stages: Stages.create(0), total: 0.0, heap: Option.none, lines: Option.none}
+		return Report{stages: Stages.create(0), total: 0.0, heap: Option.none, heaps: Heaps.create(0), lines: Option.none}
 	end 'empty'
 
 	// millisOf is the milliseconds of the stage.
@@ -78,6 +94,12 @@ export type Report
 		end 'heap'
 	end 'heapUse'
 
+	// allocated is what the text's compiles allocated: the last report's heap line and the first's.
+	export function allocated() returns Allocated throws sys.Failure
+		let first = try heaps.get(0) otherwise throw sys.fail("--timings: the report has no line \"{heapPrefix} ...\" of what the compiler allocated")
+		return Allocated.make(try self.heapUse(), first: first.clone(), reports: heaps.count())
+	end 'allocated'
+
 	// linesCompiled are the lines that are not blank of every module that the build's compiles compiled, the runtime's among them
 	// when the build compiled it.
 	export function linesCompiled() returns Count throws sys.Failure
@@ -91,6 +113,7 @@ end 'Report'
 // read is the last report of the text that a compile with --timings wrote.
 export function read(text String) returns Report throws sys.Failure
 	var report = Report.empty()
+	var heaps = Heaps.create(0)
 	var inTable = false
 	var ended = false
 	var lines = 0 as Count
@@ -110,7 +133,9 @@ export function read(text String) returns Report throws sys.Failure
 		end 'compiled'
 		let fields = line.splitOn()
 		if ended and fields.count() == heapColumns and fields.get(0) == heapPrefix 'heap'
-			report.heap = Option.some(Heap.make(try countIn(fields, at: heapAllocationsAt, line: line), bytes: try countIn(fields, at: heapBytesAt, line: line)))
+			let heap = Heap.make(try countIn(fields, at: heapAllocationsAt, line: line), bytes: try countIn(fields, at: heapBytesAt, line: line))
+			heaps.push(Heap.make(heap.allocations, bytes: heap.bytes))
+			report.heap = Option.some(heap)
 			continue 'lines'
 		end 'heap'
 		if not inTable or fields.count() != stageColumns then continue 'lines'
@@ -127,6 +152,7 @@ export function read(text String) returns Report throws sys.Failure
 		end 'stage'
 	end 'lines'
 	if not ended then throw sys.fail("--timings: no table of stages ended by a \"{totalStage}\" row in\n{text}")
+	report.heaps = heaps
 	if linesRead then report.lines = Option.some(lines)
 	return report
 end 'read'

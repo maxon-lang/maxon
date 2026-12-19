@@ -24,17 +24,21 @@ function expectNoEffect(label String, facts FunctionEffects)
 	if facts.calls.count() != 0 then panic("{label}: it calls a function by name")
 end 'expectNoEffect'
 
+function maskHas(mask Word64, index Count) returns bool
+	return (mask and maskBit(index)) != 0 as Word64
+end 'maskHas'
+
 function expectNoWrites(label String, facts FunctionEffects)
-	if facts.writes.paramsAny() != 0 as Word64 then panic("{label}: it writes a parameter")
+	if facts.writes.paramsAny(0) != 0 as Word64 then panic("{label}: it writes a parameter")
 end 'expectNoWrites'
 
 function expectWritesOnly(label String, facts FunctionEffects, param Count)
-	if facts.writes.paramsAny() != maskBit(param) then panic("{label}: it writes other than parameter {param}")
+	if facts.writes.paramsAny(0) != maskBit(param) then panic("{label}: it writes other than parameter {param}")
 end 'expectWritesOnly'
 
 // expectWritesAt is that the function writes the records at depth below its parameter param, and no other.
 function expectWritesAt(label String, facts FunctionEffects, param Count, depth Count)
-	if table.itemAt(facts.writes.params, at: depth) != maskBit(param) then panic("{label}: it does not write at depth {depth} of parameter {param}")
+	if facts.writes.maskAt(0, depth: depth, kind: ParamsMask) != maskBit(param) then panic("{label}: it does not write at depth {depth} of parameter {param}")
 	expectWritesOnly(label, facts: facts, param: param)
 end 'expectWritesAt'
 
@@ -46,15 +50,14 @@ end 'expectPure'
 // expectOwnLevel is that what the function returns holds no parameter at depth, and holds there a record it made where made, or
 // else nothing it did not make.
 function expectOwnLevel(label String, facts FunctionEffects, depth Count, made bool)
-	let level = levelAt(facts.returned, depth: depth)
-	if level.paramsAny() != 0 as Word64 then panic("{label}: what it returns at depth {depth} holds a parameter")
-	if made and not level.made then panic("{label}: what it returns at depth {depth} holds no record it made")
-	if not made and level.other then panic("{label}: what it returns at depth {depth} holds what it did not make")
+	if facts.returned.paramsAny(depth) != 0 as Word64 then panic("{label}: what it returns at depth {depth} holds a parameter")
+	if made and not facts.returned.made(depth) then panic("{label}: what it returns at depth {depth} holds no record it made")
+	if not made and facts.returned.other(depth) then panic("{label}: what it returns at depth {depth} holds what it did not make")
 end 'expectOwnLevel'
 
 // returnedHolds is whether what the function returns holds its parameter 0 at depth below the record it returns.
 function returnedHolds(facts FunctionEffects, depth Count) returns bool
-	return inMask(table.itemAt(levelAt(facts.returned, depth: depth).params, at: 0), index: 0)
+	return maskHas(facts.returned.maskAt(depth, depth: 0, kind: ParamsMask), index: 0)
 end 'returnedHolds'
 
 function incremented(mutates b ir.FnBuilder, value ir.Reg) returns ir.Reg
@@ -132,7 +135,7 @@ test 'a function that computes from its parameter alone writes nothing and calls
 	b.finish(ir.newRet(sum))
 	let facts = effectsOf(b)
 	expectNoEffect("pure", facts: facts)
-	if facts.writes.paramsAny() != 0 as Word64 or facts.called.count() != 0 then panic("pure: it writes or calls a parameter")
+	if facts.writes.paramsAny(0) != 0 as Word64 or facts.called.count() != 0 then panic("pure: it writes or calls a parameter")
 end 'a function that computes from its parameter alone writes nothing and calls nothing'
 
 test 'a store through a parameter writes that parameter and is no effect of its own'
@@ -225,7 +228,7 @@ test 'a number computed from a parameter holds nothing of it, where the lowering
 	calls.addNumbers(ir.NumberRegs.make(0 as ast.FuncID, name: "counter", regs: ir.regs1(count)))
 	var refs = EffectRefs.new()
 	let numbered = functionEffects(p0, ms: ms, f: b.f, calls: calls, refs: refs)
-	if table.itemAt(levelAt(numbered.returned, depth: 1).params, at: 0) != 0 as Word64 then panic("counter: what it returns holds its parameter through a number")
+	if numbered.returned.maskAt(1, depth: 0, kind: ParamsMask) != 0 as Word64 then panic("counter: what it returns holds its parameter through a number")
 	if not returnedHolds(effectsOf(b), depth: 1) then panic("counter: with no record, what it returns does not hold what the word may address")
 end 'a number computed from a parameter holds nothing of it, where the lowering recorded it as a number'
 
@@ -251,7 +254,7 @@ test 'a store into a record the function made, through an address no instruction
 	storeSeven(b, record: inner)
 	b.finish(ir.newRet(zero))
 	let facts = effectsOf(b)
-	if not inMask(table.itemAt(facts.writes.params, at: 0), index: 0) then panic("stray: a write through what its record holds does not write parameter 0")
+	if not maskHas(facts.writes.maskAt(0, depth: 0, kind: ParamsMask), index: 0) then panic("stray: a write through what its record holds does not write parameter 0")
 end 'a store into a record the function made, through an address no instruction is known to give, reaches every load out of it'
 
 // addressOf is the address of the slot of the function.
@@ -287,28 +290,50 @@ test 'a store through what a load of a slot gives writes what a store through th
 	expectWritesAt("stored", facts: effectsOf(b), param: 0, depth: 0)
 end 'a store through what a load of a slot gives writes what a store through the slot address put there'
 
+// levelsOfRow is what a value reaches at each depth below it, where the function made none of what it holds: the one row, and
+// what is held below it one depth further down at each depth.
+function levelsOfRow(row ReachRows) returns ReachRows
+	var levels = ReachRows.of(ReachDepths)
+	var current = ReachRows.of(1)
+	current.copyRows(0, source: row, sourceRow: 0, count: 1)
+	for depth in 0 upto ReachDepths 'depths'
+		levels.copyRows(depth, source: current, sourceRow: 0, count: 1)
+		var next = ReachRows.of(1)
+		next.setHeld(0, source: current, sourceRow: 0)
+		current = next
+	end 'depths'
+	return levels
+end 'levelsOfRow'
+
+// deepenedRow is the row with what the records it reaches hold, at any depth.
+function deepenedRow(row ReachRows) returns ReachRows
+	var deepened = ReachRows.of(1)
+	deepened.setDeepened(0, source: row, sourceRow: 0)
+	return deepened
+end 'deepenedRow'
+
 // addCalling adds the facts of a function that calls the function first, passing it its parameter 0 where passing says so, and
 // passes the record that call returns to the function then. A function added is the declaration of its place in functions.
 function addCalling(mutates functions FunctionEffectsList, first Count, then Count, passing bool)
 	var f = FunctionEffects.of(functions.count())
 	var firstArgs = ArgBindings.create(0)
-	if passing then firstArgs.push(ArgBinding.reaching(Reach.param(0).levels()))
+	if passing then firstArgs.push(ArgBinding.reaching(levelsOfRow(ReachRows.param(0))))
 	f.calls.push(EffectCall.make(first, args: firstArgs))
 	var thenArgs = ArgBindings.create(0)
-	thenArgs.push(ArgBinding.reaching(Reach.result(0).levels()))
+	thenArgs.push(ArgBinding.reaching(levelsOfRow(ReachRows.result(0))))
 	f.calls.push(EffectCall.make(then, args: thenArgs))
 	functions.push(f)
 end 'addCalling'
 
 // madeAbove are what a function returns at each depth below it: a record it made above the depth made, and below what then
 // says.
-function madeAbove(made Count, then Reach) returns ReachLevels
-	var levels = ReachLevels.create(0)
-	for depth in 0 upto reachDepths() 'depths'
+function madeAbove(made Count, then ReachRows) returns ReachRows
+	var levels = ReachRows.of(0)
+	for depth in 0 upto ReachDepths 'depths'
 		if depth < made 'made'
-			levels.push(Reach.madeHere())
+			levels.appendFrom(ReachRows.madeHere(), row: 0, count: 1)
 		end 'made' else 'below'
-			levels.push(then.copy())
+			levels.appendFrom(then, row: 0, count: 1)
 		end 'below'
 	end 'depths'
 	return levels
@@ -317,16 +342,25 @@ end 'madeAbove'
 // addWriting adds the facts of a function that writes the record its parameter 0 gives at depth.
 function addWriting(mutates functions FunctionEffectsList, depth Count)
 	var f = FunctionEffects.of(functions.count())
-	f.writes = levelAt(Reach.param(0).levels(), depth: depth)
+	f.writes = ReachRows.of(1)
+	f.writes.copyRows(0, source: levelsOfRow(ReachRows.param(0)), sourceRow: depth, count: 1)
 	functions.push(f)
 end 'addWriting'
 
 // addReturning adds the facts of a function that returns levels.
-function addReturning(mutates functions FunctionEffectsList, consumes levels ReachLevels)
+function addReturning(mutates functions FunctionEffectsList, consumes levels ReachRows)
 	var f = FunctionEffects.of(functions.count())
 	f.returned = levels
 	functions.push(f)
 end 'addReturning'
+
+// shellRow is the row that a record holds which holds the parameter 0, below a record the function made: the parameter and the
+// records it holds, and a record the function made.
+function shellRow() returns ReachRows
+	var shell = deepenedRow(ReachRows.param(0))
+	_ = shell.unionRows(0, source: ReachRows.madeHere(), sourceRow: 0, count: 1)
+	return shell
+end 'shellRow'
 
 // freshModules are the facts of a module whose functions are, by name: make, which returns a record it made that holds its
 // parameter; lend, which returns its parameter; step, which writes the record of its parameter; deepStep, which writes
@@ -356,20 +390,20 @@ function freshModules() returns ModuleEffectsList
 	names.push("deepestStep")
 	names.push("deepestStepsNest")
 	var functions = FunctionEffectsList.create(0)
-	addReturning(functions, levels: madeAbove(1, then: Reach.param(0).deepened()))
-	addReturning(functions, levels: Reach.param(0).levels())
+	addReturning(functions, levels: madeAbove(1, then: deepenedRow(ReachRows.param(0))))
+	addReturning(functions, levels: levelsOfRow(ReachRows.param(0)))
 	addWriting(functions, depth: 0)
 	addWriting(functions, depth: 1)
 	addCalling(functions, first: 0, then: 2, passing: true)
 	addCalling(functions, first: 0, then: 3, passing: true)
 	addCalling(functions, first: 1, then: 2, passing: true)
-	addReturning(functions, levels: madeAbove(2, then: Reach.param(0).deepened().union(Reach.madeHere())))
+	addReturning(functions, levels: madeAbove(2, then: shellRow()))
 	addCalling(functions, first: 7, then: 3, passing: true)
 	addWriting(functions, depth: 2)
 	addCalling(functions, first: 7, then: 9, passing: true)
-	addReturning(functions, levels: Reach.outside().levels())
+	addReturning(functions, levels: levelsOfRow(ReachRows.outside()))
 	addCalling(functions, first: 11, then: 2, passing: false)
-	addReturning(functions, levels: madeAbove(3, then: Reach.param(0).deepened()))
+	addReturning(functions, levels: madeAbove(3, then: deepenedRow(ReachRows.param(0))))
 	addCalling(functions, first: 13, then: 9, passing: true)
 	addWriting(functions, depth: 3)
 	addCalling(functions, first: 13, then: 15, passing: true)
@@ -390,6 +424,21 @@ function freshJoin() returns EffectJoin
 	return EffectJoin.of(freshModules(), base: freeze(SettledEffects.none()))
 end 'freshJoin'
 
+function isFree(join EffectJoin, node Count) returns bool
+	return summaryFree(join.bitsAt(node))
+end 'isFree'
+
+// sameSummary is whether the summary of node is the same in both joins.
+function sameSummary(a EffectJoin, b EffectJoin, node Count) returns bool
+	if a.summaries.flagsAt(node) != b.summaries.flagsAt(node) or a.summaries.calledAt(node) != b.summaries.calledAt(node) then return false
+	if not a.summaries.written.same(node, source: b.summaries.written, sourceRow: node) then return false
+	for depth in 0 upto ReachDepths 'depths'
+		let row = try node * ReachDepths + depth otherwise panic("rows past memory")
+		if not a.summaries.returning.same(row, source: b.summaries.returning, sourceRow: row) then return false
+	end 'depths'
+	return true
+end 'sameSummary'
+
 // userModules are the facts of a module whose functions call, on the record that make returns, step, which writes it, and
 // deepStep, which writes what it holds, and then the modules after.
 function userModules(after ModuleEffectsList) returns ModuleEffectsList
@@ -409,43 +458,42 @@ test 'a join over the settled summaries of a library gives its functions what th
 	let whole = EffectJoin.of(userModules(freshModules()), base: freeze(SettledEffects.none()))
 	let over = EffectJoin.of(userModules(ModuleEffectsList.create(0)), base: freeze(SettledEffects.of(freshModules())))
 	for node in 0 upto 2 'users'
-		if over.summaryAt(node).grew(whole.summaryAt(node)) or whole.summaryAt(node).grew(over.summaryAt(node)) then panic("over: node {node} is summarized apart from the whole join's")
+		if not sameSummary(over, b: whole, node: node) then panic("over: node {node} is summarized apart from the whole join's")
 	end 'users'
-	if not over.summaryAt(0).free() then panic("stepsMadeHere: a write to the record make returned is not its own")
-	if over.summaryAt(1).free() then panic("deepStepsMadeHere: a write below the record make returned, which holds its parameter, is free")
+	if not isFree(over, node: 0) then panic("stepsMadeHere: a write to the record make returned is not its own")
+	if isFree(over, node: 1) then panic("deepStepsMadeHere: a write below the record make returned, which holds its parameter, is free")
 end 'a join over the settled summaries of a library gives its functions what the join with the library modules gives them'
 
 test 'a write to the record a fresh call returned is the caller own, and one below it reaches what the record holds'
 	let join = freshJoin()
-	if levelAt(join.summaryAt(0).returning, depth: 0).paramsAny() != 0 as Word64 or levelAt(join.summaryAt(0).returning, depth: 0).other or table.itemAt(levelAt(join.summaryAt(1).returning, depth: 0).params, at: 0) != maskBit(0) then panic("returns: make returns other than a record it made, or lend other than its parameter")
-	if not join.summaryAt(4).free() then panic("stepsMade: a write to the record make returned is not its own")
-	if join.summaryAt(5).free() then panic("deepStepsMade: a write below the record make returned, which holds its parameter, is free")
-	if join.summaryAt(6).free() then panic("stepsLent: a write to the record lend returned, its parameter, is free")
+	if join.summaries.returning.paramsAny(0) != 0 as Word64 or join.summaries.returning.other(0) or join.summaries.returning.maskAt(ReachDepths, depth: 0, kind: ParamsMask) != maskBit(0) then panic("returns: make returns other than a record it made, or lend other than its parameter")
+	if not isFree(join, node: 4) then panic("stepsMade: a write to the record make returned is not its own")
+	if isFree(join, node: 5) then panic("deepStepsMade: a write below the record make returned, which holds its parameter, is free")
+	if isFree(join, node: 6) then panic("stepsLent: a write to the record lend returned, its parameter, is free")
 end 'a write to the record a fresh call returned is the caller own, and one below it reaches what the record holds'
 
 test 'a write to a record that the record a call returned directly holds stays the caller own where the callee made it, and one below it does not'
 	let join = freshJoin()
-	if not join.summaryAt(8).free() then panic("deepStepsShell: a write to the record shell made and holds directly is not its caller's own")
-	if join.summaryAt(10).free() then panic("deeperStepsShell: a write below the record shell made, which holds its parameter, is free")
+	if not isFree(join, node: 8) then panic("deepStepsShell: a write to the record shell made and holds directly is not its caller's own")
+	if isFree(join, node: 10) then panic("deeperStepsShell: a write below the record shell made, which holds its parameter, is free")
 end 'a write to a record that the record a call returned directly holds stays the caller own where the callee made it, and one below it does not'
 
 test 'a write to a record two below the record a call returned stays the caller own where the callee made it, and one below it does not'
 	let join = freshJoin()
-	if not join.summaryAt(14).free() then panic("deeperStepsNest: a write to the record nest made two below what it returns is not its caller's own")
-	if join.summaryAt(16).free() then panic("deepestStepsNest: a write below the records nest made, which holds its parameter, is free")
+	if not isFree(join, node: 14) then panic("deeperStepsNest: a write to the record nest made two below what it returns is not its caller's own")
+	if isFree(join, node: 16) then panic("deepestStepsNest: a write below the records nest made, which holds its parameter, is free")
 end 'a write to a record two below the record a call returned stays the caller own where the callee made it, and one below it does not'
 
 test 'a write at the deepest depth a reach tells apart reaches every record below it'
-	var masks = noMasks()
-	try masks.set(MaxReachDepth, value: maskBit(0)) otherwise panic("saturated: no deepest depth")
-	if table.itemAt(heldMasks(masks), at: MaxReachDepth) != maskBit(0) then panic("saturated: a load below the deepest depth leaves it")
-	let below = levelAt(Reach.param(0).levels(), depth: MaxReachDepth)
-	if table.itemAt(below.params, at: MaxReachDepth) != maskBit(0) or table.itemAt(below.held().params, at: MaxReachDepth) != maskBit(0) then panic("saturated: the record of a parameter far below is not at the deepest depth")
+	let below = levelsOfRow(ReachRows.param(0))
+	var held = ReachRows.of(1)
+	held.setHeld(0, source: below, sourceRow: MaxReachDepth)
+	if below.maskAt(MaxReachDepth, depth: MaxReachDepth, kind: ParamsMask) != maskBit(0) or held.maskAt(0, depth: MaxReachDepth, kind: ParamsMask) != maskBit(0) then panic("saturated: the record of a parameter far below is not at the deepest depth")
 end 'a write at the deepest depth a reach tells apart reaches every record below it'
 
 test 'a write to what a call returned from outside is an effect'
 	let join = freshJoin()
-	if join.summaryAt(12).free() then panic("stepsGlobal: a write to the record global returned from outside is free")
+	if isFree(join, node: 12) then panic("stepsGlobal: a write to the record global returned from outside is free")
 end 'a write to what a call returned from outside is an effect'
 
 // siteCalling is the statement at node 1 that discards the call at node 2 of callee.
@@ -472,7 +520,7 @@ end 'a discard is judged by the function its lowering called at the call, a call
 
 // searchSite is the summary of a statement that discards a call of callee: search, which calls its parameter 0; pure; or
 // missing, which no facts give; or of one through an interface value's table where witnessed.
-function searchSite(callee ast.FuncID, witnessed bool) returns Summary
+function searchSite(callee ast.FuncID, witnessed bool) returns Word64
 	var names = ast.StringList.create(0)
 	names.push("search")
 	names.push("pure")
@@ -494,15 +542,19 @@ function searchSite(callee ast.FuncID, witnessed bool) returns Summary
 	modules.push(freeze(facts))
 	let join = EffectJoin.of(modules, base: freeze(SettledEffects.none()))
 	let held = modules.get(0)
-	return join.siteSummary(held, site: try held.discards.get(0) otherwise panic("searchSite: no site"))
+	return join.siteBits(0, site: try held.discards.get(0) otherwise panic("searchSite: no site"))
 end 'searchSite'
 
 test 'a discarded call is judged by its callee own summary, one no facts give by none, and a call through a table as an effect'
 	let search = searchSite(0 as ast.FuncID, witnessed: false)
-	if search.free() or not search.impure() then panic("search: a callee that calls its parameter is free, whatever the site binds it to")
-	if not searchSite(1 as ast.FuncID, witnessed: false).free() then panic("pure: a callee with no effect is not free")
+	if summaryFree(search) or not summaryImpure(search) then panic("search: a callee that calls its parameter is free, whatever the site binds it to")
+	if not summaryFree(searchSite(1 as ast.FuncID, witnessed: false)) then panic("pure: a callee with no effect is not free")
 	let missing = searchSite(2 as ast.FuncID, witnessed: false)
-	if missing.free() or missing.impure() then panic("missing: a callee that no facts give has a verdict")
-	let table = searchSite(2 as ast.FuncID, witnessed: true)
-	if table.free() or not table.impure() then panic("table: a call through an interface value's table is not an effect")
+	if summaryFree(missing) or summaryImpure(missing) then panic("missing: a callee that no facts give has a verdict")
+	let through = searchSite(2 as ast.FuncID, witnessed: true)
+	if summaryFree(through) or not summaryImpure(through) then panic("table: a call through an interface value's table is not an effect")
 end 'a discarded call is judged by its callee own summary, one no facts give by none, and a call through a table as an effect'
+
+test 'a row is the words of the depths and the flags, and the depths are one more than the deepest'
+	if ReachDepths != MaxReachDepth + 1 or ReachStride != ReachDepths * DepthWords + 1 or ReachFlagsAt != ReachDepths * DepthWords then panic("rows: the stride is not the masks of every depth and the flags")
+end 'a row is the words of the depths and the flags, and the depths are one more than the deepest'

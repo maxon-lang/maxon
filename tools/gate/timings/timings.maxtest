@@ -37,3 +37,23 @@ test 'a report with no heap line or lines compiled is read, and asking for them 
 	end 'none'
 	panic("a report of a compiler that prints no lines compiled gave {compiled}")
 end 'a report with no heap line or lines compiled is read, and asking for them fails'
+
+test 'the heap line of every report is kept in order, each the process total at its report, and the first is the first compile alone'
+	var lines = StringArray.create(0)
+	for heap in ["10 allocations made, 100 bytes allocated", "25 allocations made, 250 bytes allocated", "31 allocations made, 310 bytes allocated"] 'reports'
+		lines.push("compile timings, goal linted: total 10.0 ms")
+		lines.push("  stage                            ms       %")
+		lines.push("  parse                          10.0  100.0%")
+		lines.push("  total                          10.0  100.0%")
+		lines.push("heap: {heap}")
+	end 'reports'
+	let report = try read(lines.joined(separator: "\n")) otherwise panic("the report was refused")
+	if report.heaps.count() != 3 then panic("{report.heaps.count()} heap lines are kept of 3 reports")
+	if report.heaps.get(1).allocations != 25 or report.heaps.get(2).bytes != 310 then panic("the heap lines are not in the order of the reports")
+	let allocated = try report.allocated() otherwise panic("the reports have heap lines")
+	if allocated.first.allocations != 10 or allocated.first.bytes != 100 then panic("the first heap line is {allocated.first.allocations} and {allocated.first.bytes}")
+	if allocated.total.allocations != 31 or allocated.total.bytes != 310 or allocated.reports != 3 then panic("the total is {allocated.total.allocations} of {allocated.reports} reports")
+	let none = try read("compile timings: total 1.0 ms\n  parse 1.0 100.0%\n  total 1.0 100.0%\n") otherwise panic("the report was refused")
+	let unexpected = try none.allocated() otherwise return
+	panic("a report with no heap line has {unexpected.reports} reports allocated")
+end 'the heap line of every report is kept in order, each the process total at its report, and the first is the first compile alone'

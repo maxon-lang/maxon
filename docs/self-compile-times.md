@@ -57,9 +57,9 @@ had committed, which only Windows tells: `—` on the other hosts, and on rows b
 not those of another, even of one target: Host is the machine's name and its target (`eric-pc x64-windows`, `coordinator
 x64-windows`, `cloud x64-linux`), the name being the lowercased hostname or the value of `MAXON_SELFTIME_MACHINE` when that is
 set, and the watch compares a row only with the last five rows of its own Host cell. Watch is empty, or says which of C2's time,
-Cached ms and Peak MB rose, per thousand lines compiled (`maxon-bin/` lines and Library lines), over the median of that machine's last five rows that have it and Library lines (with
+Cached ms, Peak MB and Lint ms rose, per thousand lines compiled (`maxon-bin/` lines and Library lines), over the median of that machine's last five rows that have it and Library lines (with
 at least three) by more than the wider of those rows' spread (least to most, in percent of their median) and the widest spread of the runs
-of those rows and of the row's own five runs (the C2, Cached and Peak spread % columns, `—` on the rows before them; `gate land` says it in words on its `Landed:` line); rows before 2026-12-13 were marked over a fixed 3%. Before each of C2's timed builds and rebuilds `gate selftime` waits,
+of those rows and of the row's own runs (the C2, Cached, Peak and Lint spread % columns, `—` on the rows before them; `gate land` says it in words on its `Landed:` line); rows before 2026-12-13 were marked over a fixed 3%. Before each of C2's timed builds and rebuilds `gate selftime` waits,
 in windows of a second and for at most 30 s, until the other processes' use of the machine's processors is back to this machine's
 baseline (read once a run, before the seed's build, and printed with its lines) plus a margin, and says each wait; `busy machine` marks a row whose build stayed busy through both of its attempts, and is compared with nothing; a
 Watch cell that begins `unsettled` marks a row with a build the machine did not settle before in 30 s, whose rises read as possibly
@@ -68,10 +68,10 @@ column existed) or with a target alone is the coordinator's machine, and is read
 and its target). The rows up to 2026-11-29 were taken on the coordinator's machine, except the row of 134702cd, which was
 taken on `eric-pc` and whose cell was corrected. Cached ms is C2 rebuilding `maxon-bin/` with a warm build cache after one comment
 line is added to a source file of `check`, a module in the middle of the graph (the median of five, each after a touch of its own, in a copy
-of the tree with a cache of its own): what a change of one module costs; rows before 2026-11-29 have none.
+of the tree with a cache of its own): what a change of one module costs; rows before 2026-11-29 have none. Lint ms is the wall time of C2 linting `maxon-bin/` with its tests (`lint maxon-bin --tests`), the median of three runs, each timed after the machine has settled as C2's are, and Lint spread % the spread of those runs; rows before 2026-12-18 have neither cell, and the watch leaves them out of its history. A lint that exits other than 0 fails the measurement, which writes no row.
 
-| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|
+| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
 | 2026-11-21 | 750979c | cutover: seed, Go compiler removed | 49378 | 7723 | 7850 | 7355 | — |
 | 2026-11-21 | 8cbb12d | fix command; specs at 2,251 | 50660 | 7972 | 7113 | 7132 | — |
 | 2026-11-21 | c840d38 | formatter selftests | 50743 | 7810 | 7145 | 7422 | — |
@@ -1056,8 +1056,9 @@ agree on exactly; CPU ms and Peak MB are the processor time and peak memory of t
 difference ratios `(f(r) - f(r-1)) / (f(r-1) - f(r-2))` at the top pair of rungs, which are 2.00 for a build linear in the program. Lint allocations
 are the allocations made by the top rung's lint, one figure for the whole lint, which both lints of a rung agree on exactly, and g lint is their
 difference ratio at the top pair; the rows from before the lint series have `—` in both. `gate scale` fails a run whose g of the allocations of the
-builds or of the lints exceeds 2.05. A landing records its ladder whatever the verdict, so Watch says `BENT` for a g of the builds over 2.05 and
-`NONDETERMINISTIC` for a rung whose two builds allocated differently, and `lint BENT` and `lint NONDETERMINISTIC` for the same of the lints, and a
+builds or of the lints exceeds 2.05, or whose top rung's lint of one target allocates more than the build of the same program (a lint makes no code, so the
+bound is a ratio of 1.00 of the lint's allocations, those of its first target's compile where it checked several, to the build's). A landing records its ladder whatever the verdict, so Watch says `BENT` for a g of the builds over 2.05 and
+`NONDETERMINISTIC` for a rung whose two builds allocated differently, `lint BENT` and `lint NONDETERMINISTIC` for the same of the lints, and `lint HEAVY` for a lint over that ratio, and a
 ladder that could not be measured at all has no row. CPU ratio is the plain ratio of the top rung's processor time to the rung below, and Watch also
 says `WATCH` when that ratio is over 2.30 (the time is the machine's, so it is a reading and never a verdict). Watch is `—` for a linear ladder
 whose time grew within bounds. Only allocations decide; bytes, processor time and memory are recorded for the reader.

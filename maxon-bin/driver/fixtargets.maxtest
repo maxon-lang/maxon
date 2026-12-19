@@ -15,6 +15,55 @@ let targetSystemProgram = "function main() returns ExitCode\n\t_ = __Raw.callImp
 // A program that names only types of modules that read nothing of the target.
 let targetlessProgram = "typealias Names = Array with String\n\ntypealias Counts = Map with String, Count\n\nfunction counts() returns Counts\n\treturn [\"a\": 1]\nend 'counts'\n\nfunction main() returns ExitCode\n\tlet names = Names from [\"a\", \"b\"]\n\tprint(\"\{counts().count()\} \{names.count()\}\\n\")\n\treturn 0\nend 'main'\n"
 
+// A parse error, a name the library hides from the program (E3008, found by a second compile that reaches the module), and a
+// cycle of two types that every module is ordered by.
+let laneParseErrorProgram = "function main() returns ExitCode\n\treturn (\nend 'main'\n"
+
+let laneHiddenProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n\nfunction bare(s PemScanner) returns ExitCode\n\treturn 1\nend 'bare'\n\nfunction qualified(s stdlib.PemScanner) returns ExitCode\n\treturn 2\nend 'qualified'\n"
+
+let laneCycleProgram = "let A = B + 1\n\nlet B = A + 1\n\nfunction main() returns ExitCode\n\tprint(\"\{A\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// A pin handed to an async call (E3217).
+let lanePinProgram = "function look(pin MachinePin) returns bool\n\treturn pin.held()\nend 'look'\n\nfunction main() returns ExitCode\n\tlet pin = MachinePin.acquire()\n\tlet held = async look(pin)\n\tprint(\"\{await held\}\\n\")\n\tpin.release()\n\treturn 0\nend 'main'\n"
+
+test 'a program found wrong is judged the same on every core and on its own lane'
+	var process = TestProcess.start()
+	let given = process.options(checkoutHome())
+	requireLanesFind("parse.maxon", text: laneParseErrorProgram, code: "E2", given: given)
+	requireLanesFind("hidden.maxon", text: laneHiddenProgram, code: "E3008", given: given)
+	requireLanesFind("cycle.maxon", text: laneCycleProgram, code: "E2012", given: given)
+	requireLanesFind("pin.maxon", text: lanePinProgram, code: "E3217", given: given)
+	process.ended()
+end 'a program found wrong is judged the same on every core and on its own lane'
+
+// requireLanesFind holds the check of the program of text on every core and on its own lane to one verdict, whose first error
+// has a code that begins with code.
+function requireLanesFind(path String, text String, code String, given Options)
+	let everyCore = checkedSource(path, text: text, tier: diag.CodeTier.build, checks: Checks.cheap, lanes: CheckLanes.everyCore, given: given, libraries: noFixLibraries())
+	let ownLane = checkedSource(path, text: text, tier: diag.CodeTier.build, checks: Checks.cheap, lanes: CheckLanes.ownLane, given: given, libraries: noFixLibraries())
+	if everyCore.errs.count() == 0 then panic("{path}: the check on every core found nothing")
+	if not everyCore.errs.get(0).code.startsWith(code) then panic("{path}: the check on every core found {formattedErrors(everyCore.errs)}, not {code}")
+	requireLanesAgree(path, everyCore: everyCore, ownLane: ownLane)
+end 'requireLanesFind'
+
+// A library module that no word of the program reaches is not parsed, so its syntax error is not the program's.
+test 'a syntax error in a library module that no word of the program reaches is not found'
+	var made = TestDirectory.make("fix-targets", of: "unreached")
+	let library = madeIn(made.path, name: "stdlib")
+	writeTestFile(FilePath.joinedSpelling(madeIn(library, name: "core"), name: "Core.maxon"), text: "public function one() returns Count\n\treturn 1\nend 'one'\n")
+	writeTestFile(FilePath.joinedSpelling(madeIn(library, name: "zbroken"), name: "Broken.maxon"), text: "public function broken() returns Count\n\treturn (\nend 'broken'\n")
+	let path = FilePath.joinedSpelling(madeIn(made.path, name: "program"), name: "plain.maxon")
+	writeTestFile(path, text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	var home = checkoutHome()
+	home.library = Option.some(library.clone())
+	let options = made.process.options(home.clone())
+	for lanes in [CheckLanes.everyCore, CheckLanes.ownLane] 'lanes'
+		let found = checkedPath(path, options: options, shared: false, checks: Checks.cheap, lanes: lanes)
+		if found.errs.count() > 0 then panic("the check of a program whose words reach no module of the library but its core found {formattedErrors(found.errs)}")
+	end 'lanes'
+	made.ended()
+end 'a syntax error in a library module that no word of the program reaches is not found'
+
 // A program that reaches a library module whose files hold a conditional (TargetRead.reachedLibrary).
 let targetFilePathProgram = "function main() returns ExitCode\n\tlet path = try FilePath.from(\"a/b\") otherwise panic(\"a path\")\n\tprint(\"\{path.path\}\\n\")\n\treturn 0\nend 'main'\n"
 
@@ -92,7 +141,7 @@ test 'a lint of the runtime checks every target'
 	var made = TestDirectory.make("fix-targets", of: "runtime")
 	var options = made.process.options(home.clone())
 	options.checkedTier = diag.CodeTier.lint
-	let cheap = checkedPath(runtime, options: options, shared: false, checks: Checks.cheap)
+	let cheap = checkedPath(runtime, options: options, shared: false, checks: Checks.cheap, lanes: CheckLanes.everyCore)
 	made.ended()
 	if not cheap.reads.holds(ast.TargetRead.conditional) or cheap.checks != ast.knownTargets().count() then panic("a lint of the runtime read {cheap.reads.text()} and was checked {cheap.checks} times")
 end 'a lint of the runtime checks every target'
@@ -102,7 +151,9 @@ function checkedProgram(of String, text String, shared bool) returns FixCheck
 	var made = TestDirectory.make("fix-targets", of: of)
 	let path = FilePath.joinedSpelling(made.path, name: "{of}.maxon")
 	writeTestFile(path, text: text)
-	let found = checkedPath(path, options: made.process.options(checkoutHome()), shared: shared, checks: Checks.cheap)
+	let options = made.process.options(checkoutHome())
+	let found = checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.everyCore)
+	requireLanesAgree(path, everyCore: found, ownLane: checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.ownLane))
 	made.ended()
 	return found
 end 'checkedProgram'
@@ -163,8 +214,8 @@ enum Checks
 	first
 end 'Checks'
 
-// checkedAs is the check of prog for the targets that checks names.
-function checkedAs(consumes prog FixProgram, libraries FixLibraries, checks Checks) returns FixCheck
+// checkedAs is the check of prog for the targets that checks names, on the cores that lanes names.
+function checkedAs(consumes prog FixProgram, libraries FixLibraries, checks Checks, lanes CheckLanes) returns FixCheck
 	var held = prog
 	if checks == Checks.first 'first'
 		var alone = ast.TargetList.create(0)
@@ -172,23 +223,23 @@ function checkedAs(consumes prog FixProgram, libraries FixLibraries, checks Chec
 		held.targets = alone
 	end 'first'
 	return match checks 'checks'
-		cheap gives checkFixing(held, libraries: libraries, checked: FixTargets.whereVerdictsDiffer)
-		every gives checkFixing(held, libraries: libraries, checked: FixTargets.every)
-		first gives checkFixing(held, libraries: libraries, checked: FixTargets.every)
+		cheap gives checkFixing(held, libraries: libraries, lanes: lanes, checked: FixTargets.whereVerdictsDiffer)
+		every gives checkFixing(held, libraries: libraries, lanes: lanes, checked: FixTargets.every)
+		first gives checkFixing(held, libraries: libraries, lanes: lanes, checked: FixTargets.every)
 	end 'checks'
 end 'checkedAs'
 
 // checkedSource is the check of the program of text, called path, for the codes of tier, on libraries where they hold the
 // library of a target.
-function checkedSource(path String, text String, tier diag.CodeTier, checks Checks, given Options, libraries FixLibraries) returns FixCheck
+function checkedSource(path String, text String, tier diag.CodeTier, checks Checks, lanes CheckLanes, given Options, libraries FixLibraries) returns FixCheck
 	var prog = FixProgram.ofText(path, text: text, given: given)
 	prog.checkedTier = tier
-	return checkedAs(prog, libraries: libraries, checks: checks)
+	return checkedAs(prog, libraries: libraries, checks: checks, lanes: lanes)
 end 'checkedSource'
 
 // checkedPath is the check of the program at path for the codes of the tier that options check, on the library of the first
 // target prepared for it where shared says so.
-function checkedPath(path String, options Options, shared bool, checks Checks) returns FixCheck
+function checkedPath(path String, options Options, shared bool, checks Checks, lanes CheckLanes) returns FixCheck
 	var needed = noTargetFlags()
 	if shared then try needed.set(0, value: true) otherwise panic("needed: no first target")
 	let libraries = prepareFixLibraries(needed, programs: 2 if shared else 1, given: options)
@@ -197,7 +248,7 @@ function checkedPath(path String, options Options, shared bool, checks Checks) r
 		refused(_) panic("the program at {path} was refused")
 	end 'program'
 	prog.checkedTier = options.checkedTier
-	return checkedAs(prog, libraries: libraries, checks: checks)
+	return checkedAs(prog, libraries: libraries, checks: checks, lanes: lanes)
 end 'checkedPath'
 
 // madeIn is the directory called name in dir, which it makes.
@@ -211,14 +262,33 @@ function requireSourceForced(path String, text String, kind ast.TargetRead)
 	let tier = diag.CodeTier.build
 	var process = TestProcess.start()
 	let given = process.options(checkoutHome())
-	let cheap = checkedSource(path, text: text, tier: tier, checks: Checks.cheap, given: given, libraries: noFixLibraries())
-	requireForced(cheap, first: checkedSource(path, text: text, tier: tier, checks: Checks.first, given: given, libraries: noFixLibraries()), kind: kind)
+	for lanes in [CheckLanes.everyCore, CheckLanes.ownLane] 'lanes'
+		let cheap = checkedSource(path, text: text, tier: tier, checks: Checks.cheap, lanes: lanes, given: given, libraries: noFixLibraries())
+		requireForced(cheap, first: checkedSource(path, text: text, tier: tier, checks: Checks.first, lanes: lanes, given: given, libraries: noFixLibraries()), kind: kind)
+	end 'lanes'
+	requireLanesAgree(path, everyCore: checkedSource(path, text: text, tier: tier, checks: Checks.cheap, lanes: CheckLanes.everyCore, given: given, libraries: noFixLibraries()), ownLane: checkedSource(path, text: text, tier: tier, checks: Checks.cheap, lanes: CheckLanes.ownLane, given: given, libraries: noFixLibraries()))
 	process.ended()
 end 'requireSourceForced'
 
 function requirePathForced(path String, options Options, shared bool, kind ast.TargetRead)
-	requireForced(checkedPath(path, options: options, shared: shared, checks: Checks.cheap), first: checkedPath(path, options: options, shared: shared, checks: Checks.first), kind: kind)
+	for lanes in [CheckLanes.everyCore, CheckLanes.ownLane] 'lanes'
+		requireForced(checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: lanes), first: checkedPath(path, options: options, shared: shared, checks: Checks.first, lanes: lanes), kind: kind)
+	end 'lanes'
+	requireLanesAgree(path, everyCore: checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.everyCore), ownLane: checkedPath(path, options: options, shared: shared, checks: Checks.cheap, lanes: CheckLanes.ownLane))
 end 'requirePathForced'
+
+// requireLanesAgree holds the check on every core and the check on the caller's own lane to one verdict: the same errors, in
+// the same order and places, the same reads, and the same number of targets checked.
+function requireLanesAgree(name String, everyCore FixCheck, ownLane FixCheck)
+	if everyCore.errs.count() != ownLane.errs.count() then panic("{name}: the check on every core found {formattedErrors(everyCore.errs)}\nand the check on its own lane {formattedErrors(ownLane.errs)}")
+	for i in 0 upto everyCore.errs.count() 'errors'
+		let e = everyCore.errs.get(i)
+		let o = ownLane.errs.get(i)
+		if e.code != o.code or e.file != o.file or e.line != o.line or e.col != o.col or e.message != o.message then panic("{name}: error {i} is {e.format()} on every core and {o.format()} on its own lane")
+	end 'errors'
+	if everyCore.reads.text() != ownLane.reads.text() then panic("{name}: the check on every core read {everyCore.reads.text()} and the check on its own lane {ownLane.reads.text()}")
+	if everyCore.checks != ownLane.checks then panic("{name}: the check on every core checked {everyCore.checks} targets and the check on its own lane {ownLane.checks}")
+end 'requireLanesAgree'
 
 // requireForced holds the cheap check to a read of kind and to a check of every target, which is every target's verdict, and
 // which holds an error that the first target's check alone does not find.

@@ -5,7 +5,7 @@
 // C2's build, the host and C2's rebuild with a warm cache after one module is touched (cachedRebuild); the host is the machine's
 // name and its target: the times of two machines are not comparable, even of one target, and the watch compares a machine only with
 // itself. The numbers are a record and not a benchmark, except the figures the watch reads: C2's time, the peak of its memory and its
-// cached rebuild, each the median of timedRuns runs.
+// cached rebuild, each the median of timedRuns runs, and the time of C2's lint of maxon-bin/ with its tests, the median of lintRuns.
 // C2 then runs the ladder of `gate scale`, and its row goes in the file's second table beside the row of the builds.
 
 let treeFlag = "--tree="
@@ -24,6 +24,16 @@ let machineVariable = "MAXON_SELFTIME_MACHINE"
 // the median: one run, or the fastest of two or three, falls anywhere in the spread of one binary's runs (~7% on a quiet VM). It is odd,
 // so that the median is a run's own reading.
 let timedRuns = 5
+
+// lintRuns is how many times C2's lint is timed, of which the row has the median: a lint is the length of a build, and three runs keep
+// the landing's own run of the gate short. It is odd for the reason timedRuns is.
+let lintRuns = 3
+
+// lintArguments are the arguments of the lint that the Lint ms column times: maxon-bin/ with the files of its tests, as the gate's
+// step that lints the compiler runs it, so the column holds the lint that every gate waits for.
+function lintArguments() returns StringArray
+	return ["lint", "maxon-bin", "--tests"]
+end 'lintArguments'
 
 // Readings are what the runs of a watched build read of one figure, in the order they were made.
 typealias Readings = Array with Count
@@ -299,7 +309,7 @@ type Timing implements sys.DirectoryWork
 		record.library = byC1.compiled - record.lines
 		quiet.say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
 		var uncached = UncachedRun.make(tree, compiler: c2, output: c3)
-		let byC2 = try medianOf(uncached, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", baseline: baseline, log: log) otherwise (error) 'c2'
+		let byC2 = try medianOf(uncached, count: timedRuns, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", baseline: baseline, log: log) otherwise (error) 'c2'
 			quiet.say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
 			return
 		end 'c2'
@@ -310,6 +320,11 @@ type Timing implements sys.DirectoryWork
 		record.textBytes = try codeSize(c2) otherwise (error) 'size'
 			throw sys.fail("selftime: {error.text()}")
 		end 'size'
+		var linting = LintRun.make(tree, compiler: c2, args: lintArguments())
+		let byLint = try medianOf(linting, count: lintRuns, what: "the lint of maxon-bin/ by {c2}", done: "C2 lints maxon-bin/", baseline: baseline, log: log)
+		record.lint = byLint.elapsed
+		record.spreads.lint = byLint.elapsedSpread
+		noteBuild(record, build: byLint)
 		record.growth = measureGrowth(repository, compiler: c2, stamped: record, log: log)
 		var rebuildLog = ""
 		let cached = try cachedRebuild(repository, tree: tree, compiler: c2, module: cachedModule, baseline: baseline, log: rebuildLog, said: log) otherwise (error) 'cached'
@@ -395,6 +410,24 @@ type UncachedRun implements TimedRun
 	end 'timeOnce'
 end 'UncachedRun'
 
+// LintRun is C2's lint in the tree, uncached, of the arguments given (lintArguments). A lint that does not exit 0 ended early or on a
+// finding, and its time is no measurement of the lint: the run fails with the output, and so does the row.
+type LintRun implements TimedRun
+	var tree as String
+	var compiler as String
+	var args as StringArray
+
+	static function make(tree String, compiler String, args StringArray) returns LintRun
+		return LintRun{tree: tree.clone(), compiler: compiler.clone(), args: args.clone()}
+	end 'make'
+
+	function timeOnce(mutates self) returns Build throws sys.Failure
+		let timed = try selftouch.timedBuild(tree, env: compilers.cacheOffEnvironment(), compiler: compiler, args: args)
+		if not timed.out.succeeded then throw sys.fail("selftime: {compiler} {args.joined(separator: " ")} {timed.out.ending}\n{timed.out.output}")
+		return try Build.measured(timed.elapsed, usage: timed.out.usage)
+	end 'timeOnce'
+end 'LintRun'
+
 // TouchRun is C2's rebuild of maxon-bin/ in a copy of the tree with a warm build cache after the module's source is touched, with
 // what the compiler wrote.
 type TouchRun implements TimedRun
@@ -430,16 +463,16 @@ function watchedRun(mutates run R, what String, baseline quiet.Baseline, log qui
 	return last
 end 'watchedRun'
 
-// medianOf makes timedRuns watched runs, saying each as done, and gives their median (medianRuns).
-function medianOf(mutates run R, what String, done String, baseline quiet.Baseline, log quiet.Log) uses R returns Build throws sys.Failure where R implements TimedRun
+// medianOf makes count watched runs, an odd number, saying each as done, and gives their median (medianRuns).
+function medianOf(mutates run R, count Count, what String, done String, baseline quiet.Baseline, log quiet.Log) uses R returns Build throws sys.Failure where R implements TimedRun
 	var runs = Builds.create(0)
-	for made in 1 upto try timedRuns + 1 otherwise panic("selftime: too many runs") 'runs'
+	for made in 1 upto try count + 1 otherwise panic("selftime: too many runs") 'runs'
 		let timed = try watchedRun(run, what: what, baseline: baseline, log: log)
-		quiet.say(log, line: "{done} in {timed.elapsed / sys.millisecond} ms (run {made} of {timedRuns})")
+		quiet.say(log, line: "{done} in {timed.elapsed / sys.millisecond} ms (run {made} of {count})")
 		runs.push(timed)
 	end 'runs'
 	let median = medianRuns(runs)
-	quiet.say(log, line: "{done} in {median.elapsed / sys.millisecond} ms, the median of {timedRuns} runs, which spread {median.elapsedSpread:.1}%")
+	quiet.say(log, line: "{done} in {median.elapsed / sys.millisecond} ms, the median of {count} runs, which spread {median.elapsedSpread:.1}%")
 	return median
 end 'medianOf'
 
@@ -491,7 +524,7 @@ end 'cachedRebuild'
 // timedRebuilds fills the copy's cache with one build and gives the median of the rebuilds after a touch.
 function timedRebuilds(mutates touching TouchRun, module String, baseline quiet.Baseline, said quiet.Log) returns Build throws sys.Failure
 	_ = try touching.copied.build(touching.log)
-	return try medianOf(touching, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", baseline: baseline, log: said)
+	return try medianOf(touching, count: timedRuns, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", baseline: baseline, log: said)
 end 'timedRebuilds'
 
 // countSelfLines is the lines of the tree's maxon-bin/ that are not blank, which is what the rows have counted since the first.
