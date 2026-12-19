@@ -1061,6 +1061,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | b404bddd | A denial the filesystem did not record is its own named cause in the directory specs (#174) | 292051 | 4314 | 4582 | 4716 | 13196132 | 1201.1 | 1249.5 | desky x64-windows | C2 +7.3% | 2537 | 86055 | 3.7 | 6.5 | 0.6 | 10341 | 7.6 |
 | 2026-12-19 | 6f58ec1b | A failed send through an interface handle gives a linear kind's arguments back (#430) | 292351 | 3092 | 3475 | 3064 | 12954540 | 1197.2 | — | joyces-macbook-pro.local arm64-macos |  | 1616 | 85998 | 2.4 | 1.5 | 1.3 | 5726 | 1.3 |
 | 2026-12-19 | 1296be58 | A message's await error and a generic service's request union have names (#432, #433) | 292749 | 3299 | 3286 | 3071 | 12967084 | 1194.5 | — | joyces-macbook-pro.local arm64-macos |  | 1628 | 85998 | 7.7 | 1.6 | 1.8 | 5698 | 1.2 |
+| 2026-12-19 | 299f3eb7 | The language server runs a project file again by one rule, and a runner ended from outside is the host's (#517) | 293762 | 4492 | 4530 | 4557 | 13255268 | 1200.2 | 1249.6 | desky x64-windows |  | 2625 | 86056 | 1.3 | 9.4 | 1.2 | 9985 | 2.9 |
 
 ## Growth with the size of a program
 
@@ -1280,6 +1281,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | b404bddd | desky x64-windows | 6 | 68279438 | 10487.2 | 9328 | 1115.8 | 2.025 | 2.32 | 1.96 | — | 49934364 | 2.032 |
 | 2026-12-19 | 6f58ec1b | joyces-macbook-pro.local arm64-macos | 6 | 67924790 | 10487.7 | 5465 | 1133.7 | 2.026 | 2.19 | 1.90 | — | 49932794 | 2.032 |
 | 2026-12-19 | 1296be58 | joyces-macbook-pro.local arm64-macos | 6 | 67958309 | 10487.9 | 5457 | 1128.8 | 2.026 | 2.20 | 1.90 | — | 49957405 | 2.032 |
+| 2026-12-19 | 299f3eb7 | desky x64-windows | 6 | 68313354 | 10489.8 | 9000 | 1124.3 | 2.025 | 2.07 | 1.86 | — | 49935601 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
