@@ -121,20 +121,29 @@ end 'PostedWatches'
 
 // Timers are the timers that post a message, by their id from 1: when each is due, or was at its last fire, its period in
 // nanoseconds (0 for a Timer), the record it is armed with or 0, the record of its last fire while that is queued and has
-// not started or 0, and whether it is on the list of the armed. next is no later than the earliest armed timer is due, or
-// noTimer while none is armed, so that a turn looks at the list only once a timer may be due.
+// not started or 0, and whether it is on the list of the armed. The list is the order the timers were put on it, which seqs
+// keeps, and the armed timers are a min-heap by when each is due and then by that order. A timer that is disarmed stays on
+// the list, dead and off the heap, keeping its place if it is armed again, until the next takeDue sweeps the dead off. next is
+// no later than the earliest armed timer is due, or noTimer while none is armed, so that a turn looks at the heap only once a
+// timer may be due.
 type Timers
 	var whens as ir.WordList
 	var periods as ir.WordList
 	var armedRecords as project.CountList
 	var inFlights as project.CountList
 	var onList as BoolList
-	var list as project.CountList
+	var seqs as project.CountList
+	var heap as project.CountList
+	var heapPlaces as project.CountList
+	var dead as project.CountList
+	var deadMarks as BoolList
+	var listed as Count
 	var next as ir.Word
 	var armedCount as Count
 
 	static function new() returns Timers
-		var t = Timers{whens: ir.WordList.create(0), periods: ir.WordList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), onList: BoolList.create(0), list: project.CountList.create(0), next: noTimer, armedCount: 0}
+		var t = Timers{whens: ir.WordList.create(0), periods: ir.WordList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), onList: BoolList.create(0), seqs: project.CountList.create(0), heap: project.CountList.create(0), heapPlaces: project.CountList.create(0), dead: project.CountList.create(0), deadMarks: BoolList.create(0), listed: 0, next: noTimer, armedCount: 0}
+		t.heap.push(0)
 		_ = t.add()
 		return t
 	end 'new'
@@ -147,6 +156,9 @@ type Timers
 		armedRecords.push(0)
 		inFlights.push(0)
 		onList.push(false)
+		seqs.push(0)
+		heapPlaces.push(0)
+		deadMarks.push(false)
 		return id
 	end 'add'
 
@@ -154,9 +166,12 @@ type Timers
 		return try whens.get(t) otherwise panic("interp: no timer {t}")
 	end 'when'
 
+	// setWhen moves the fire of a timer, and its place on the heap while it is on it.
 	function setWhen(mutates self, t Count, at ir.Word)
 		try whens.set(t, value: at) otherwise panic("interp: no timer {t}")
 		self.lowerNext(at)
+		let place = self.heapPlace(t)
+		if place != 0 then self.reseat(place)
 	end 'setWhen'
 
 	function period(t Count) returns ir.Word
@@ -184,67 +199,152 @@ type Timers
 		if next == noTimer or at < next then next = at
 	end 'lowerNext'
 
-	// arm arms timer t with record at at: one that was armed already keeps its place on the list, as an entry on the
-	// runtime's heap is modified where it is.
+	// arm arms timer t with record at at: one that was armed already keeps its place on the list, and so does one that was
+	// disarmed and has not been swept off it, as an entry on the runtime's heap is modified where it is.
 	function arm(mutates self, t Count, record Count, at ir.Word)
 		if self.armed(t) == 0 then armedCount = table.successor(armedCount)
 		try armedRecords.set(t, value: record) otherwise panic("interp: no timer {t}")
-		let listed = try onList.get(t) otherwise panic("interp: no timer {t}")
-		if not listed 'list'
+		let listedAlready = try onList.get(t) otherwise panic("interp: no timer {t}")
+		if not listedAlready 'list'
 			try onList.set(t, value: true) otherwise panic("interp: no timer {t}")
-			list.push(t)
+			listed = table.successor(listed)
+			try seqs.set(t, value: listed) otherwise panic("interp: no timer {t}")
 		end 'list'
 		self.setWhen(t, at: at)
+		if self.heapPlace(t) == 0 then self.heapPut(t)
 	end 'arm'
 
 	// disarm takes the record off an armed timer, which is left dead on the list.
 	function disarm(mutates self, t Count)
 		try armedRecords.set(t, value: 0) otherwise panic("interp: no timer {t}")
 		armedCount = table.predecessor(armedCount)
+		self.heapTake(t)
+		let listedAlready = try onList.get(t) otherwise panic("interp: no timer {t}")
+		let marked = try deadMarks.get(t) otherwise panic("interp: no timer {t}")
+		if listedAlready and not marked 'dead'
+			try deadMarks.set(t, value: true) otherwise panic("interp: no timer {t}")
+			dead.push(t)
+		end 'dead'
 	end 'disarm'
 
 	// takeDue takes the armed timers due at now off the list, in the order they are due, those due at once in the order they
 	// are on it, and sweeps the dead off; next becomes the earliest of those left.
 	function takeDue(mutates self, now ir.Word) returns project.CountList
+		let swept = exchange(dead, value: project.CountList.create(0))
+		for t in swept 'sweep'
+			try deadMarks.set(t, value: false) otherwise panic("interp: no timer {t}")
+			if self.armed(t) == 0 then try onList.set(t, value: false) otherwise panic("interp: no timer {t}")
+		end 'sweep'
 		var due = project.CountList.create(0)
-		var kept = project.CountList.create(0)
-		var earliest = noTimer
-		let current = exchange(list, value: project.CountList.create(0))
-		for t in current 'timers'
-			let at = self.when(t)
-			if self.armed(t) == 0 or at <= now 'off'
-				try onList.set(t, value: false) otherwise panic("interp: no timer {t}")
-				if self.armed(t) != 0 then due.push(t)
-				continue 'timers'
-			end 'off'
-			kept.push(t)
-			if earliest == noTimer or at < earliest then earliest = at
-		end 'timers'
-		list = kept
-		next = earliest
-		// An insertion sort by when, which keeps the order of the list among those due at once.
-		var sorted = project.CountList.create(0)
-		for t in due 'insert'
-			var at = sorted.count()
-			while at > 0 'back'
-				let before = try sorted.get(at - 1) otherwise panic("interp: a sorted timer past the list")
-				if self.when(before) <= self.when(t) then break 'back'
-				at = at - 1
-			end 'back'
-			sorted.insert(at, value: t)
-		end 'insert'
-		return sorted
+		while self.heap.count() > 1 and self.when(self.top()) <= now 'due'
+			let t = self.top()
+			self.heapTake(t)
+			try onList.set(t, value: false) otherwise panic("interp: no timer {t}")
+			due.push(t)
+		end 'due'
+		_ = self.earliest()
+		return due
 	end 'takeDue'
 
 	// earliest is when the earliest armed timer is due, or noTimer, which next becomes.
 	function earliest(mutates self) returns ir.Word
 		var at = noTimer
-		for t in list 'timers'
-			if self.armed(t) != 0 and (at == noTimer or self.when(t) < at) then at = self.when(t)
-		end 'timers'
+		if self.heap.count() > 1 then at = self.when(self.top())
 		next = at
 		return at
 	end 'earliest'
+
+	// top is the armed timer due first, of a heap that holds one.
+	function top() returns Count
+		return self.heapAt(1)
+	end 'top'
+
+	// heapPlace is where timer t is on the heap, from 1, or 0 while it is not on it.
+	function heapPlace(t Count) returns Count
+		return try heapPlaces.get(t) otherwise panic("interp: no timer {t}")
+	end 'heapPlace'
+
+	// heapAt is the timer at a place of the heap.
+	function heapAt(place Count) returns Count
+		return try heap.get(place) otherwise panic("interp: a place {place} past the heap of timers")
+	end 'heapAt'
+
+	// dueBefore is whether timer a is due before timer b: by when, and at one time in the order they are on the list.
+	function dueBefore(a Count, b Count) returns bool
+		let wa = self.when(a)
+		let wb = self.when(b)
+		if wa != wb then return wa < wb
+		let sa = try seqs.get(a) otherwise panic("interp: no timer {a}")
+		let sb = try seqs.get(b) otherwise panic("interp: no timer {b}")
+		return sa < sb
+	end 'dueBefore'
+
+	// seat puts timer t at a place of the heap.
+	function seat(mutates self, t Count, place Count)
+		try heap.set(place, value: t) otherwise panic("interp: a place {place} past the heap of timers")
+		try heapPlaces.set(t, value: place) otherwise panic("interp: no timer {t}")
+	end 'seat'
+
+	// heapPut puts timer t on the heap.
+	function heapPut(mutates self, t Count)
+		let place = self.heap.count()
+		heap.push(t)
+		self.seat(t, place: place)
+		_ = self.siftUp(place)
+	end 'heapPut'
+
+	// heapTake takes timer t off the heap, where it is on it: the last timer of the heap fills its place.
+	function heapTake(mutates self, t Count)
+		let place = self.heapPlace(t)
+		if place == 0 then return
+		let last = table.predecessor(self.heap.count())
+		let moved = self.heapAt(last)
+		_ = try heap.pop() otherwise panic("interp: the heap of timers is empty")
+		try heapPlaces.set(t, value: 0) otherwise panic("interp: no timer {t}")
+		if place == last then return
+		self.seat(moved, place: place)
+		self.reseat(place)
+	end 'heapTake'
+
+	// reseat moves the timer at a place of the heap to where its time puts it.
+	function reseat(mutates self, place Count)
+		let at = self.siftUp(place)
+		self.siftDown(at)
+	end 'reseat'
+
+	// siftUp moves the timer at a place up while it is due before its parent, and says where it comes to rest.
+	function siftUp(mutates self, place Count) returns Count
+		var at = place
+		while at > 1 'up'
+			let parent = at / 2
+			let t = self.heapAt(at)
+			let above = self.heapAt(parent)
+			if not self.dueBefore(t, b: above) then break 'up'
+			self.seat(above, place: at)
+			self.seat(t, place: parent)
+			at = parent
+		end 'up'
+		return at
+	end 'siftUp'
+
+	// siftDown moves the timer at a place down while a child is due before it.
+	function siftDown(mutates self, place Count)
+		var at = place
+		let size = self.heap.count()
+		while true 'down'
+			let left = try at * 2 otherwise panic("interp: a place past the heap of timers")
+			if left >= size then break 'down'
+			var child = left
+			let right = table.successor(left)
+			if right < size and self.dueBefore(self.heapAt(right), b: self.heapAt(left)) then child = right
+			let t = self.heapAt(at)
+			let below = self.heapAt(child)
+			if not self.dueBefore(below, b: t) then break 'down'
+			self.seat(below, place: at)
+			self.seat(t, place: child)
+			at = child
+		end 'down'
+	end 'siftDown'
 end 'Timers'
 
 // timerGrid is the next tick of a periodic timer whose last tick was at last: the first of last plus a whole number of periods
