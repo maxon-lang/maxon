@@ -1,0 +1,50 @@
+// A requirement that takes a value that cannot be dropped has an error of its own for its send, `Taker.take.sendError`, whose
+// case serviceStopped holds the arguments: a send through `Taker.handle` to a service that has stopped fails with it, the
+// service's stub having moved the arguments into it, and the sender, which owns the error, ends the token it gives back.
+//> the sender: ended token 1
+//> refused 1
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+interface Taker
+	function take(consumes token Token)
+end 'Taker'
+
+service Sink implements Taker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes token Token)
+		token.end("sink")
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let stopped = sink.stopped()
+	let h = sink.handle as Taker.handle
+	h.shutdown()
+	await stopped
+	var refused = 0 as Amount
+	try h.take(Token.make(1)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token) then token.end("the sender")
+		end 'why'
+		refused = refused + 1
+	end 'refused'
+	print("refused {refused}\n")
+	sink.wait()
+	return 0
+end 'main'

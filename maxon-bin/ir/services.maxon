@@ -76,19 +76,13 @@ end 'lowerSend'
 // sendMessage sends the message c to the service of handle with the arguments captures, which move into its behaviour: the
 // send of lowerSend, and of a send stub (lowerSendStub), which a send through an interface handle calls.
 function sendMessage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, handleTy ast.TypeID, captures RegList, mark Count) returns Reg
-	let site = siteOf(l, p: p, node: c.node)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).policy != ast.noType 'policy'
 		return lowerPolicySend(l, p: p, ms: ms, c: c, handle: handle, handleTy: handleTy, captures: captures, mark: mark)
 	end 'policy'
 	var behaviourCaptures = captures.clone()
 	addMark(l, p: p, ms: ms, handler: c.info.fn, captures: behaviourCaptures)
-	// The reserve gives the service's record where it took a place, which the message's behaviour names, and else a word
-	// below sendRecordFloor (reservedRecord).
-	let status = entry(l, p: p, site: site, symbol: Rt.rtServiceReserve, kind: IrKind.kindScalar, args: argsOf1(handle))
 	let ok = l.b.newBlock()
-	let failed = reserveFailed(l, status: status)
-	let stub = stoppedFailure(l, p: p, ms: ms, c: c, status: status, captures: captures, mark: mark)
-	branch(l, cond: failed, ifTrue: stub, ifFalse: ok, next: ok)
+	let status = reserveOrFail(l, p: p, ms: ms, c: c, handle: handle, captures: captures, mark: mark, ok: ok)
 	let reply = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info.replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: status, captures: behaviourCaptures)
 	popPending(l, n: mark)
 	if reply == noReg then return konst(l, value: 0 as Word)
@@ -116,6 +110,17 @@ end 'queueBehaviour'
 // service table, which is a multiple of a word and above the first page; below it are the cases of SendError plus 1.
 let sendRecordFloor = 4096 as Word
 
+// reserveOrFail reserves a place for the message c on the service of handle (rt.service.reserve) and goes on in ok where it
+// took one, and to its send's failure (sendFailure) where the service has stopped. It gives the word the reserve gave: the
+// service's record where it took a place, which the message's behaviour names, and else a word below sendRecordFloor.
+function reserveOrFail(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, captures RegList, mark Count, ok BlockID) returns Reg
+	let status = entry(l, p: p, site: siteOf(l, p: p, node: c.node), symbol: Rt.rtServiceReserve, kind: IrKind.kindScalar, args: argsOf1(handle))
+	let failed = reserveFailed(l, status: status)
+	let stub = sendFailure(l, p: p, ms: ms, c: c, status: status, captures: captures, mark: mark)
+	branch(l, cond: failed, ifTrue: stub, ifFalse: ok, next: ok)
+	return status
+end 'reserveOrFail'
+
 // reserveFailed is whether the word a reserve gave is a failure: below sendRecordFloor.
 function reserveFailed(mutates l Lowerer, status Reg) returns Reg
 	return compareWith(l, op: CmpOp.cmpLt, a: status, value: sendRecordFloor, unsigned: true)
@@ -126,25 +131,26 @@ function recordOf(mutates l Lowerer, p ast.Project, site diag.Site, handle Reg) 
 	return entry(l, p: p, site: site, symbol: Rt.rtServiceRecord, kind: IrKind.kindScalar, args: argsOf1(handle))
 end 'recordOf'
 
-// stoppedFailure is the block a send of the message c goes to when its service has stopped. The arguments are still in flight,
-// so the failure drops them, unless the kind takes a value that cannot be dropped (docs/SUBSET.md, "Services"), whose send fails with
-// the error the compiler made for it, which holds the arguments, moved into it here, for the sender to end.
-function stoppedFailure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, status Reg, captures RegList, mark Count) returns BlockID
-	let errTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).sendErrTy
-	if errTy == ast.noType then return sendStopped(l, p: p, ms: ms, send: c.node, status: status)
+// sendFailure is the block a send of the message c goes to when its service has stopped, or has stopped since the generation the
+// handle names, with status, the word of the reserve that failed. The arguments are still in flight, so the failure drops them,
+// unless the kind takes a value that cannot be dropped (docs/SUBSET.md, "Services"), whose send fails with the error the
+// compiler made for it at the instance of the service it reaches (CallInfo.sendErrTy), which holds the arguments, moved into it
+// here, for the sender to end. Every send that fails with its arguments in flight fails through it.
+function sendFailure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, status Reg, captures RegList, mark Count) returns BlockID
+	if not ast.givesArgumentsBack(p, errTy: c.info.sendErrTy) then return sendStopped(l, p: p, ms: ms, send: c.node, status: status)
 	let build = l.b.newBlock()
 	let resume = l.cur
 	l.cur = build
-	let error = stoppedError(l, p: p, ms: ms, errTy: errTy, captures: captures)
+	let error = stoppedError(l, p: p, ms: ms, errTy: c.info.sendErrTy, captures: captures)
 	// The arguments are the error's now, so the failure drops what else is in flight, and not them.
 	let moved = takePending(l, first: mark)
-	let errDrop = errorDropType(l, p: p, ms: ms, t: errTy)
+	let errDrop = errorDropType(l, p: p, ms: ms, t: c.info.sendErrTy)
 	let stub = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: error, errDrop: errDrop)
 	restorePending(l, taken: moved)
 	l.b.terminate(l.cur, t: newJump(stub))
 	l.cur = resume
 	return build
-end 'stoppedFailure'
+end 'sendFailure'
 
 // sendStopped is the block a send goes to when its service has stopped, with status, the word of SendError's serviceStopped
 // (its case plus 1): where the handler of the try that covers the send's await binds the error merged with the await's
@@ -211,7 +217,7 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let done = l.b.newBlock()
 	let wasQueued = compareWith(l, op: CmpOp.cmpEq, a: status, value: 0 as Word, unsigned: false)
 	branch(l, cond: wasQueued, ifTrue: queued, ifFalse: notTaken, next: notTaken)
-	let stopped = sendStopped(l, p: p, ms: ms, send: c.node, status: status)
+	let stopped = sendFailure(l, p: p, ms: ms, c: c, status: status, captures: captures, mark: mark)
 	let isBehind = compareWith(l, op: CmpOp.cmpEq, a: status, value: sendBehind, unsigned: false)
 	branch(l, cond: isBehind, ifTrue: behind, ifFalse: stopped, next: behind)
 	let message = arrivingMessage(l, p: p, ms: ms, handler: c.info.fn, captures: captures)
@@ -226,10 +232,7 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		l.b.terminate(l.cur, t: newBranch(replaces, ifTrue: queue, ifFalse: refused))
 	end 'other'
 	l.cur = queue
-	let again = entry(l, p: p, site: site, symbol: Rt.rtServiceReserve, kind: IrKind.kindScalar, args: argsOf1(handle))
-	let stoppedAgain = sendStopped(l, p: p, ms: ms, send: c.node, status: again)
-	let failedAgain = reserveFailed(l, status: again)
-	l.b.terminate(l.cur, t: newBranch(failedAgain, ifTrue: stoppedAgain, ifFalse: queued))
+	_ = reserveOrFail(l, p: p, ms: ms, c: c, handle: handle, captures: captures, mark: mark, ok: queued)
 	l.cur = refused
 	if busy 'busy'
 		var refusal = noBlock
@@ -417,8 +420,9 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	values.append(captures.clone())
 	let box = boxedRecord(l, p: p, ms: ms, t: boxTy, values: values)
 	popPending(l, n: mark)
+	if ast.givesArgumentsBack(p, errTy: c.info.sendErrTy) then panic("ir: a coalescing kind takes a value that cannot be dropped, which E3967 refuses")
 	let status = konst(l, value: sendStoppedWord)
-	let stopped = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: status, errDrop: ast.noType)
+	let stopped = sendStopped(l, p: p, ms: ms, send: c.node, status: status)
 	let word = pendingWord(l, slot: slot)
 	let left = entry(l, p: p, site: site, symbol: Rt.rtServicePutPending, kind: IrKind.kindManaged, args: argsOf3(handle, b: word, c: box))
 	let refused = compare(l, op: CmpOp.cmpEq, a: left, b: box, unsigned: false)

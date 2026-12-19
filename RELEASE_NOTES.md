@@ -15,6 +15,12 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A send to a generic service of a message that takes a value that cannot be dropped gives the arguments back when it fails,
+  as a send to a service with no type parameters does, where it failed with `SendError` and dropped them unended: its error
+  is the message's own, whose case `serviceStopped` holds them, and a `try` that drops it (`otherwise ignore`, a value) or a
+  handler that leaves it holding them is `E3919`.
+  Fix: name the error, `otherwise (e)`, and end what it holds with `match consumes e`, as in
+  `serviceStopped(token) then token.close()`.
 - The `wait()` of a `StreamingSubprocess`, and a `pollExit()` or `pollTermination()` that sees the child's exit, let go of the
   child on every host, as Go's `Process.Wait` does: from then on `details()` throws `notFound` on every host, where a host
   that had not reaped the child answered its details, and on Windows every handle the run held to the child is closed at once,

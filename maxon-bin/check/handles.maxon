@@ -126,6 +126,7 @@ function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.
 			checkFail(c.modID, off: off, code: diag.errNotAMessage, msg: "`interface {ifaceName}` requires `{name}`, and `service {stateName}` implements it{how} — so it is not a message of `{stateName}`, and `{ifaceName}.handle` cannot send it to every service behind it. Declare `{name}` {place} as an `export` or `public` instance method", errs: errs)
 			continue 'requirements'
 		end 'notMessage'
+		if not givesBackAsRequired(c, p: p, ms: ms, off: off, state: state, iface: iface, req: reqs.get(i), method: method, errs: errs) then continue 'requirements'
 		let disagreement = messageDisagreement(p, ms: ms, method: method)
 		if disagreement.isSome() 'disagrees'
 			let why = disagreement.unwrap()
@@ -134,16 +135,47 @@ function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.
 	end 'requirements'
 end 'requireHandleMessages'
 
+// givesBackAsRequired refuses the message method of state, which meets the requirement req of iface, where its send gives its
+// arguments back and a send of the requirement does not: the message takes a value that cannot be dropped through a type that
+// the conformance binds (isSendRequirement), so a send through the interface handle would fail with an error that differs for
+// each service behind it. The conformance holds the requirement's other parameters to the message's, so a send of the
+// requirement that gives its arguments back is one of a message that gives them back.
+function givesBackAsRequired(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, state ast.TypeID, iface ast.TypeID, req ast.Requirement, method ast.FuncID, mutates errs diag.ErrorList) returns bool
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).sendErrTy == ast.noType or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).sendErrTy != ast.noType then return true
+	let stateName = nameOfType(p, ms: ms, t: state)
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name.clone()
+	let declaring = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: req.iface))
+	let bound = match consumes boundParamOf(p, ms: ms, iface: req.iface, sig: req.sig) 'bound'
+		some(b) gives b
+		none gives panic("check: a requirement met by a message whose send gives its arguments back made no error of its own, yet takes no type a conformance binds")
+	end 'bound'
+	let through = boundTypeText(p, ms: ms, iface: req.iface, bound: bound.bound)
+	let atBound = (try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).params.get(bound.at) otherwise panic("check: a message has fewer parameters than the requirement it meets, after the conformance held them equal")).clone()
+	var takes = "{linearText(p, ms: ms, param: atBound)}, a value that cannot be dropped, through {through} of '{declaring}.{name}'"
+	if not holdsDestructor(c, p: p, ms: ms, t: atBound.ty) 'elsewhere'
+		let linear = match consumes linearParam(c, p: p, ms: ms, f: method) 'linear'
+			some(param) gives param
+			none gives panic("check: a message whose send gives its arguments back takes no value that cannot be dropped")
+		end 'linear'
+		takes = "{linearText(p, ms: ms, param: linear)}, a value that cannot be dropped, and '{declaring}.{name}' takes '{bound.param.name}' through {through}"
+	end 'elsewhere'
+	checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: "the message '{stateName}.{name}' takes {takes}, so a failed send would hand back an error that differs for each binding of '{declaring}': send it through '{stateName}.handle', whose send gives the arguments back in '{stateName}.{name}.{ast.sendErrorSuffix}'", errs: errs)
+	return false
+end 'givesBackAsRequired'
+
+// boundTypeText names bound, the type of the interface iface that a conformance binds, in a sentence: 'Self' or an associated
+// type.
+function boundTypeText(p ast.Project, ms ast.ModuleState, iface ast.TypeID, bound ast.TypeID) returns String
+	if bound == ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).selfParam then return "'Self'"
+	return "the associated type '{nameOfType(p, ms: ms, t: bound)}'"
+end 'boundTypeText'
+
 // messageDisagreement says how the send of the message method may fail beyond what the requirement it meets declares, which a
 // send through an interface handle passes and awaits, and is none where it may not: the conformance holds its parameters,
 // reply and error to the requirement's, and its send and the await of its reply fail with more where its policy may refuse or
-// shed it (busy) or its type implements StopsNow (serviceStopped), and its send fails with its arguments where it takes a
-// value that cannot be dropped.
+// shed it (busy) or its type implements StopsNow (serviceStopped).
 function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns Option with String
 	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
-	if handler.sendErrTy != ast.noType 'linear'
-		return Option.some("takes a value that cannot be dropped, so its send fails with its arguments handed back in an error of its own, which a send through the interface handle cannot give back yet")
-	end 'linear'
 	if ast.answersBusy(handler, voidTy: p.builtins.voidTy) 'refused'
 		return Option.some("replies and names a policy that may refuse it while its service is behind, so its send may fail with busy, which a send through the interface handle cannot")
 	end 'refused'
@@ -158,8 +190,8 @@ end 'messageDisagreement'
 let sendReceivers = 1 as Count
 
 // callInterfaceSend types a send through an interface handle of the requirement of its interface named so: its arguments
-// move into the service as a message's do, it fails with SendError, and where the requirement returns or throws it gives
-// the reply's promise, of what the requirement returns and throws.
+// move into the service as a message's do, it fails with what a send of the requirement does (ast.sendErrorOf), and where the
+// requirement returns or throws it gives the reply's promise, of what the requirement returns and throws.
 function callInterfaceSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let iface = ast.serviceState(ms.types, reads: p.types, t: handle)
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
@@ -177,6 +209,7 @@ function callInterfaceSend(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	_ = refusesUncrossingResult(c, p: p, ms: ms, node: call, code: diag.errNotSendable, what: "the requirement '{callee}'", verb: "returns", t: at.result, advice: "", errs: errs)
 	if failedSince(errs, mark: mark) then return ast.noType
 	var info = signatureCall(p, ms: ms, kind: ast.CallKind.callSend, fn: sig, sig: sig, receiver: handle, specs: at.specs)
+	info.sendErrTy = ast.sendErrorOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: sig, args: ast.TypeIDList.create(0))
 	let replies = at.result != p.builtins.voidTy or at.thrown != ast.noType
 	let kept = replies and c.discardedSend != call
 	info.replyKept = kept

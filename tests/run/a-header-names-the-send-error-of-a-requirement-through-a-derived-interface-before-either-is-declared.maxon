@@ -1,0 +1,115 @@
+// A header that names the error of a requirement's send through an interface that extends the one declaring it, before
+// either interface is declared, names the declaring interface's error, whichever of the two comes first: `Keeper` before
+// `Taker`, and `Giver` before `Holder`. A send through the base interface's handle hands its error to a function that
+// takes it by the derived interface's name, and the other way round.
+export typealias Amount = int(0 to 1000000)
+
+type Refusals
+	var taken as Option with Keeper.take.sendError
+	var given as Option with Holder.give.sendError
+
+	static function make(consumes taken Option with Keeper.take.sendError, consumes given Option with Holder.give.sendError) returns Self
+		return Self{taken: taken, given: given}
+	end 'make'
+
+	function end(destructs self)
+		match consumes self.taken 'taken'
+			some(e) then endTaken(e)
+			none then print("no take refused\n")
+		end 'taken'
+		match consumes self.given 'given'
+			some(e) then endGiven(e)
+			none then print("no give refused\n")
+		end 'given'
+	end 'end'
+end 'Refusals'
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+interface Keeper extends Taker
+	function count() returns Amount
+end 'Keeper'
+
+interface Taker
+	function take(consumes token Token)
+end 'Taker'
+
+interface Giver
+	function give(consumes token Token)
+end 'Giver'
+
+interface Holder extends Giver
+	function size() returns Amount
+end 'Holder'
+
+service Sink implements Keeper, Holder
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes token Token)
+		token.end("sink take")
+	end 'take'
+
+	export function give(consumes token Token)
+		token.end("sink give")
+	end 'give'
+
+	export function count() returns Amount
+		return 0
+	end 'count'
+
+	export function size() returns Amount
+		return 0
+	end 'size'
+end 'Sink'
+
+function endTaken(consumes e Keeper.take.sendError)
+	match consumes e 'why'
+		serviceStopped(token) then token.end("taken back")
+	end 'why'
+end 'endTaken'
+
+function endGiven(consumes e Giver.give.sendError)
+	match consumes e 'why'
+		serviceStopped(token) then token.end("given back")
+	end 'why'
+end 'endGiven'
+
+function taken(h Taker.handle) returns Option with Taker.take.sendError
+	try h.take(Token.make(1)) otherwise (e) 'refused'
+		return Option.some(e)
+	end 'refused'
+	return Option.none
+end 'taken'
+
+function given(h Holder.handle) returns Option with Giver.give.sendError
+	try h.give(Token.make(2)) otherwise (e) 'refused'
+		return Option.some(e)
+	end 'refused'
+	return Option.none
+end 'given'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let stopped = sink.stopped()
+	sink.handle.shutdown()
+	await stopped
+	let refusals = Refusals.make(taken(sink.handle as Taker.handle), given: given(sink.handle as Holder.handle))
+	refusals.end()
+	sink.wait()
+	return 0
+end 'main'
+
+//> taken back: ended token 1
+//> given back: ended token 2

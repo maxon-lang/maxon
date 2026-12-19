@@ -1,0 +1,75 @@
+// Two services of different types behind `Taker.handle`, held in one array: a send to each goes through its own stub, and a send
+// to the one that has stopped fails with `Taker.take.sendError`, the error of every service behind the handle, which the sender
+// ends the same way whichever service refused it.
+//> left: ended token 1
+//> the sender: ended token 2
+//> right: ended token 3
+//> right: ended token 4
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+interface Taker
+	function take(consumes token Token)
+end 'Taker'
+
+service Left implements Taker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes token Token)
+		token.end("left")
+	end 'take'
+end 'Left'
+
+service Right implements Taker
+	var name as String
+
+	static function create() returns Self
+		return Self{name: "right"}
+	end 'create'
+
+	export function take(consumes token Token)
+		token.end(self.name)
+	end 'take'
+end 'Right'
+
+typealias Takers = Array with Taker.handle
+
+function offer(h Taker.handle, consumes token Token)
+	try h.take(token) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(back) then back.end("the sender")
+		end 'why'
+	end 'refused'
+end 'offer'
+
+function main() returns ExitCode
+	let left = spawn Left.create()
+	let right = spawn Right.create()
+	let stopped = left.stopped()
+	var takers = Takers.create(0)
+	takers.push(left.handle as Taker.handle)
+	takers.push(right.handle as Taker.handle)
+	offer(takers.get(0), token: Token.make(1))
+	left.handle.shutdown()
+	await stopped
+	offer(takers.get(0), token: Token.make(2))
+	offer(takers.get(1), token: Token.make(3))
+	offer(takers.get(1), token: Token.make(4))
+	right.handle.shutdown()
+	left.wait()
+	right.wait()
+	return 0
+end 'main'

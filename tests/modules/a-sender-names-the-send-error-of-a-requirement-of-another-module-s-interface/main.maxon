@@ -1,0 +1,38 @@
+// A sender in a third module names the error of the send of a requirement as its interface's module does, `a.Taker.take.sendError`,
+// in the `throws` clause that propagates it and in the parameter of the function that ends it, for a service of another module
+// behind `a.Taker.handle`. An interface that extends the one that declares the requirement names the same error,
+// `a.Keeper.take.sendError`, so a send through `a.Keeper.handle` is ended by the same function.
+//> sink: ended token 1
+//> taker: ended token 2
+//> keeper: ended token 3
+function offer(h a.Taker.handle, consumes token a.Token) throws a.Taker.take.sendError
+	try h.take(token)
+end 'offer'
+
+function offerKept(h a.Keeper.handle, consumes token a.Token) throws a.Keeper.take.sendError
+	try h.take(token)
+end 'offerKept'
+
+function settle(consumes refused a.Taker.take.sendError, by String)
+	match consumes refused 'why'
+		serviceStopped(token) then token.end(by)
+	end 'why'
+end 'settle'
+
+function main() returns ExitCode
+	let sink = spawn b.Sink.create()
+	let stopped = sink.stopped()
+	try offer(sink.handle as a.Taker.handle, token: a.Token.make(1)) otherwise (e) 'refused'
+		settle(e, by: "taker")
+	end 'refused'
+	sink.handle.shutdown()
+	await stopped
+	try offer(sink.handle as a.Taker.handle, token: a.Token.make(2)) otherwise (e) 'refused'
+		settle(e, by: "taker")
+	end 'refused'
+	try offerKept(sink.handle as a.Keeper.handle, token: a.Token.make(3)) otherwise (e) 'refused'
+		settle(e, by: "keeper")
+	end 'refused'
+	sink.wait()
+	return 0
+end 'main'

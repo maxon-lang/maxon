@@ -1,0 +1,58 @@
+// A function that sends through `Taker.handle` names the error of the requirement's send, `Taker.take.sendError`, in its
+// `throws`, and a bare try propagates it; the caller matches its case serviceStopped, whose fields are the requirement's
+// parameters in order, and ends the token with the label that came back with it.
+//> sink: ended token 1 with one
+//> main: ended token 2 with seven
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String, note String)
+		print("{by}: ended token {self.id} with {note}\n")
+	end 'end'
+end 'Token'
+
+interface Taker
+	function take(consumes token Token, label String)
+end 'Taker'
+
+service Sink implements Taker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes token Token, label String)
+		token.end("sink", note: label)
+	end 'take'
+end 'Sink'
+
+function offer(h Taker.handle, consumes token Token, consumes label String) throws Taker.take.sendError
+	try h.take(token, label: label)
+end 'offer'
+
+function settle(consumes refused Taker.take.sendError)
+	match consumes refused 'why'
+		serviceStopped(token, label) then token.end("main", note: label)
+	end 'why'
+end 'settle'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let stopped = sink.stopped()
+	let h = sink.handle as Taker.handle
+	try offer(h, token: Token.make(1), label: "one") otherwise (e) 'refused'
+		settle(e)
+	end 'refused'
+	h.shutdown()
+	await stopped
+	try offer(h, token: Token.make(2), label: "seven") otherwise (e) 'refused'
+		settle(e)
+	end 'refused'
+	sink.wait()
+	return 0
+end 'main'

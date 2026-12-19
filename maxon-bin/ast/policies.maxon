@@ -208,6 +208,27 @@ export function answersBusy(f FuncEntry, voidTy TypeID) returns bool
 	return f.policy != noType and hasReply(f, voidTy: voidTy)
 end 'answersBusy'
 
+// sendErrorOf is what a send of handler, a message or a requirement of an interface, fails with, at args, the type arguments
+// of the instance of the generic service whose message it is: the error the compiler made for a kind that takes a value that
+// cannot be dropped (givesArgumentsBack), SendBusyError where it has a reply and a policy other than Keep, which may refuse it
+// with busy, and SendError, only "stopped", otherwise.
+export function sendErrorOf(p Project, mutates tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, handler FuncID, args TypeIDList) returns TypeID
+	let entry = funcEntry(ft, funcReads: funcReads, f: handler)
+	if entry.sendErrTy != noType 'gives'
+		if args.count() == 0 then return entry.sendErrTy
+		return substituteType(tt, reads: reads, t: entry.sendErrTy, params: entry.generics, args: args)
+	end 'gives'
+	if answersBusy(entry, voidTy: p.builtins.voidTy) then return p.builtins.sendBusyErrorTy
+	return p.builtins.sendErrorTy
+end 'sendErrorOf'
+
+// givesArgumentsBack is whether errTy, what a send fails with (sendErrorOf), holds the arguments the send was given, moved
+// into its case serviceStopped where it fails: the error the compiler made, which no built-in error of a send is.
+export function givesArgumentsBack(p Project, errTy TypeID) returns bool
+	if errTy == noType then panic("ast: a send whose error is not known")
+	return errTy != p.builtins.sendErrorTy and errTy != p.builtins.sendBusyErrorTy
+end 'givesArgumentsBack'
+
 // pendingWords is how many pending words the messages of the type nt take, of those declared so far.
 export function pendingWords(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns Count
 	var words = 0 as Count

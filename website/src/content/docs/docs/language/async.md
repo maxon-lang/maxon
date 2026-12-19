@@ -359,7 +359,12 @@ services it ended as their owner.
 
 - **Every send is a throwing call**, written `try h.message(...)` with an `otherwise`, propagated, or inside a
   block-form `try`; a send without `try` where nothing catches is **E3057**. It fails, with `SendError`, only as
-  `serviceStopped`. A mailbox has no capacity: a send never waits for room and never fails because the service is
+  `serviceStopped`. A message that takes a value that cannot be dropped (a `File`, a `Timer`) fails instead with an
+  error of its own, `Sink.take.sendError`, whose one case `serviceStopped` holds the arguments, in the order of the
+  parameters, so the sender gets them back: `try h.take(file) otherwise (e)` ends them with `match consumes e`, and dropping
+  the error is **E3919**. A function that propagates it names it, `throws Sink.take.sendError` (`lib.Sink.take.sendError`
+  from another module); naming one of a kind that takes nothing that cannot be dropped is **E3011**, and one of a generic
+  service's message **E2015**. A mailbox has no capacity: a send never waits for room and never fails because the service is
   busy.
 - **Replies.** A message that returns or throws replies. `try await h.total() otherwise 0` sends and awaits; `let p =
   try h.total()` sends and keeps the reply as a promise (`Promise with T`, or `Promise with (T, E)` for a message that
@@ -489,8 +494,11 @@ Output: `total=5`.
   implements `StopsNow`, is sent through the type's own handle.
 - `shutdown()`, `stopped()`, `notifyStopped(m)` and `clone()` work through an interface handle; `stopNow()` works
   through the handle of an interface that is or extends `StopsNow`, and is **E3952** through any other.
-- A message that takes a value that cannot be dropped is not sent through an interface handle (**E3177**); that
-  returns in a later release.
+- A requirement that takes a value that cannot be dropped has an error of its own, `Taker.take.sendError` (an interface
+  that extends `Taker` names the same one): a send through `Taker.handle` fails with it, its case `serviceStopped`
+  holding the arguments, whichever service is behind the handle. A requirement that takes its value through an associated
+  type or `Self` has none, so a message that takes a value that cannot be dropped through such a binding is sent through
+  the service's own handle (**E3177**).
 
 ## Holders Never Wait
 

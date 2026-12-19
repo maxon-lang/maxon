@@ -1,0 +1,89 @@
+// A requirement that replies and takes a value that cannot be dropped: a send through `Taker.handle` that keeps the reply's
+// promise, one that discards it, and one awaited in the same try each fail with `Taker.take.sendError` where the service has
+// stopped, holding the token, and no promise is made; where it runs, the kept promise and the await give the reply. The await
+// of a reply that throws nothing fails only with the send's error, so `try await` binds `Taker.take.sendError`.
+//> sink: ended token 1
+//> kept: replied 1
+//> sink: ended token 2
+//> sink: ended token 3
+//> awaited: replied 3
+//> kept: ended token 4
+//> discarded: ended token 5
+//> awaited: ended token 6
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+interface Taker
+	function take(consumes token Token) returns Amount
+end 'Taker'
+
+service Sink implements Taker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes token Token) returns Amount
+		let id = token.id
+		token.end("sink")
+		return id
+	end 'take'
+end 'Sink'
+
+function settle(consumes refused Taker.take.sendError, by String)
+	match consumes refused 'why'
+		serviceStopped(token) then token.end(by)
+	end 'why'
+end 'settle'
+
+function kept(h Taker.handle, consumes token Token) returns Amount
+	let reply = try h.take(token) otherwise (e) 'refused'
+		settle(e, by: "kept")
+		return 0
+	end 'refused'
+	return await reply
+end 'kept'
+
+function discarded(h Taker.handle, consumes token Token)
+	_ = try h.take(token) otherwise (e) 'refused'
+		settle(e, by: "discarded")
+		return
+	end 'refused'
+end 'discarded'
+
+function sentAndAwaited(h Taker.handle, consumes token Token) returns Amount throws Taker.take.sendError
+	return try await h.take(token)
+end 'sentAndAwaited'
+
+function awaited(h Taker.handle, consumes token Token) returns Amount
+	return try sentAndAwaited(h, token: token) otherwise (e) 'refused'
+		settle(e, by: "awaited")
+		return 0
+	end 'refused'
+end 'awaited'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let stopped = sink.stopped()
+	let h = sink.handle as Taker.handle
+	print("kept: replied {kept(h, token: Token.make(1))}\n")
+	discarded(h, token: Token.make(2))
+	print("awaited: replied {awaited(h, token: Token.make(3))}\n")
+	h.shutdown()
+	await stopped
+	_ = kept(h, token: Token.make(4))
+	discarded(h, token: Token.make(5))
+	_ = awaited(h, token: Token.make(6))
+	sink.wait()
+	return 0
+end 'main'

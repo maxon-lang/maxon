@@ -1,0 +1,51 @@
+// A send through `Taker.handle` of a requirement that takes a value that cannot be dropped moves the arguments to the service
+// where it is running: its message ends each token, the ones queued before the shutdown included, and no send fails.
+//> sink: ended token 1
+//> sink: ended token 2
+//> sink: ended token 3
+//> refused false
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+interface Taker
+	function take(consumes token Token)
+end 'Taker'
+
+service Sink implements Taker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes token Token)
+		token.end("sink")
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let h = sink.handle as Taker.handle
+	var refused = false
+	for id in 1 upto 4 'sends'
+		try h.take(Token.make(id as Amount)) otherwise (e) 'refused'
+			match consumes e 'why'
+				serviceStopped(token) then token.end("the sender")
+			end 'why'
+			refused = true
+		end 'refused'
+	end 'sends'
+	h.shutdown()
+	sink.wait()
+	print("refused {refused}\n")
+	return 0
+end 'main'

@@ -1,0 +1,51 @@
+// A service that stops itself with `self.stop()` refuses what is sent after: a send through `Taker.handle` once it has stopped
+// fails with `Taker.take.sendError`, holding the token, which the sender ends.
+//> sink: ended token 1
+//> the sender: ended token 2
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+interface Taker
+	function take(consumes token Token)
+end 'Taker'
+
+service Sink implements Taker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes token Token)
+		token.end("sink")
+		self.stop()
+	end 'take'
+end 'Sink'
+
+function offer(h Taker.handle, consumes token Token)
+	try h.take(token) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(back) then back.end("the sender")
+		end 'why'
+	end 'refused'
+end 'offer'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	let stopped = sink.stopped()
+	let h = sink.handle as Taker.handle
+	offer(h, token: Token.make(1))
+	await stopped
+	offer(h, token: Token.make(2))
+	sink.wait()
+	return 0
+end 'main'

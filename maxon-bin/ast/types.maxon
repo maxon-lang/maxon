@@ -1005,9 +1005,10 @@ export type FuncEntry
 	// the compiler made for the await (docs/SUBSET.md, "Stops"): the handler's cases, then busy where its policy sheds, then
 	// serviceStopped where its type implements StopsNow. It is noType where the await fails with errTy alone.
 	export var awaitErrTy as TypeID
-	// sendErrTy is, for a message with a parameter that cannot be dropped, the error of its send, which the compiler made (docs/SUBSET.md,
-	// "Services"): a union with the case serviceStopped, whose payload is the message's arguments, given back to the sender that
-	// must end them. It is noType where the send fails with the built-in SendError.
+	// sendErrTy is, for a message, or a requirement of an interface, with a parameter that cannot be dropped, the error of its
+	// send, which the compiler made (docs/SUBSET.md, "Services"): a union with the case serviceStopped, whose payload is the
+	// arguments, given back to the sender that must end them, at the declaration's own type parameters for a message of a generic
+	// service (sendErrorOf). It is noType where the send fails with a built-in error.
 	export var sendErrTy as TypeID
 	// deferredTy is, for a message that defers its reply with `reply.later()` (docs/SUBSET.md, "Deferred replies"), the reply type its
 	// header declares, and deferredErrTy the error it declares, ReplyStopped: its senders await those, while the function
@@ -4080,20 +4081,23 @@ export function isInterfaceHandle(tt TypeSlot, reads TypeTable, t TypeID) return
 	return hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.builtinService) and typeKind(tt, reads: reads, t: serviceState(tt, reads: reads, t: t)) == TypeKind.interfaceTy
 end 'isInterfaceHandle'
 
-// sendStubKey is the key among a module's instances of the send stub of the handler through the interface handle ifaceHandle
-// that gives reply.
-function sendStubKey(handler FuncID, ifaceHandle TypeID, reply TypeID) returns String
-	return "send;{handler};{ifaceHandle};{reply}"
+// sendStubKey is the key among a module's instances of the send stub of the handler of the service of the handle sendTy through
+// the interface handle ifaceHandle that gives reply: a message of a generic service is one handler for each instance of it.
+function sendStubKey(handler FuncID, sendTy TypeID, ifaceHandle TypeID, reply TypeID) returns String
+	return "send;{handler};{sendTy};{ifaceHandle};{reply}"
 end 'sendStubKey'
 
 // sendStub is the function that the table of a service's handle as the interface handle ifaceHandle calls for the message
-// handler: it takes the service's handle, then the message's arguments, which it moves, and sends them as a send through the
-// handle sendTy, the service's own, would, giving the reply's promise (reply), or nothing where the message does not reply,
-// and failing with SendError. One for each in the slot of the module whose stage asks for it, as an instance is.
-export function sendStub(mutates ft FuncSlot, funcReads FuncTable, module diag.ModuleID, handler FuncID, sendTy TypeID, ifaceHandle TypeID, reply TypeID, sendError TypeID, consumes name String) returns FuncID
-	let key = sendStubKey(handler, ifaceHandle: ifaceHandle, reply: reply)
+// handler: it takes the service's handle, then the message's arguments, which it moves, at the instance of the service that
+// sendTy, the service's own handle, names, and sends them as a send through sendTy would, giving the reply's promise (reply), or
+// nothing where the message does not reply, and failing with sendError, what a send of the requirement fails with. One for
+// each in the slot of the module whose stage asks for it, as an instance is.
+export function sendStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, handler FuncID, sendTy TypeID, ifaceHandle TypeID, reply TypeID, sendError TypeID, consumes name String) returns FuncID
+	let key = sendStubKey(handler, sendTy: sendTy, ifaceHandle: ifaceHandle, reply: reply)
 	var slot as Count
 	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
+	let generics = cloneTypeArgs(funcEntry(ft, funcReads: funcReads, f: handler).generics)
+	let args = stubTypeArgs(ft, funcReads: funcReads, tt: tt, reads: reads, handler: handler, sendTy: sendTy)
 	var stub = FuncEntry.make(name, visibility: "export", module: module, nodeID: 0 as NodeID)
 	stub.hasReceiver = true
 	stub.selfConv = Convention.convLet
@@ -4101,9 +4105,10 @@ export function sendStub(mutates ft FuncSlot, funcReads FuncTable, module diag.M
 	stub.sendsTo = handler
 	stub.retTy = reply
 	stub.errTy = sendError
-	for param in funcEntry(ft, funcReads: funcReads, f: handler).params 'params'
+	for param in funcEntry(ft, funcReads: funcReads, f: handler).params.clone() 'params'
 		var spec = param.clone()
 		spec.conv = Convention.convConsumes
+		spec.ty = substituteType(tt, reads: reads, t: spec.ty, params: generics, args: args)
 		stub.paramTypes.push(spec.ty)
 		stub.addParam(spec)
 	end 'params'
@@ -4111,6 +4116,13 @@ export function sendStub(mutates ft FuncSlot, funcReads FuncTable, module diag.M
 	ft.instCache.insert(key, value: id)
 	return id
 end 'sendStub'
+
+// stubTypeArgs are the type arguments of the handler that a send stub sends to through the handle sendTy: those of the instance
+// of the generic service that sendTy names, and none for a handler with no type parameters, as a stop's, every handle's.
+export function stubTypeArgs(ft FuncSlot, funcReads FuncTable, tt TypeSlot, reads TypeTable, handler FuncID, sendTy TypeID) returns TypeIDList
+	if funcEntry(ft, funcReads: funcReads, f: handler).generics.count() == 0 then return TypeIDList.create(0)
+	return cloneTypeArgs(typeArgsOf(tt, reads: reads, t: serviceState(tt, reads: reads, t: sendTy)))
+end 'stubTypeArgs'
 
 // stubBehaviour is the function, named name, of the behaviour that the send stub stub queues, or of the one its shutdown ends
 // the state with. Like the stub, it is in the slot of the module whose stage lowers the stub, under the stub's module, the

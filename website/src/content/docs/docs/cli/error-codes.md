@@ -1002,7 +1002,7 @@ The compiler reports it as:
 
 ### E3114 — `semanticAmbiguousWitnessDispatch`
 
-A method call on a type parameter names a method that more than one of its bounds declares.
+A call through a type parameter, an interface value or an interface handle, or the name of the error of a send through an interface, reaches a requirement that two of the interfaces it goes through declare: rename one of them.
 
 ### E3116 — `semanticStaticRequirementNotDispatchable`
 

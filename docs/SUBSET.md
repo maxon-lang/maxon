@@ -2874,7 +2874,12 @@ maxon's surface, on the records of the service table, behaviours and green threa
   is one service per instance, as any generic type's code is one function per instance: its handle is the handle of the
   instance (`Box.handle with Small`, written through a typealias as any instance is), and each instance has its own send of
   each message, its own body of each message on the service and its own finish, found and made where a module needs them as
-  every instance is. The declaration is checked once with `T` opaque; what its state holds and what a message takes or replies
+  every instance is. A message of it that takes a value that cannot be dropped gives the arguments of a failed send back as
+  any service's does ("A linear kind" below): where a parameter names a type parameter, the union is over the service's type
+  parameters and the message's entry holds it at them, which a send substitutes at the instance of the handle it goes through,
+  and a message whose reply may fail at its await with more than its handler throws has the await's error any service's has;
+  the name of a generic service's send error is `E2015`, as its `Box.request` is, and a sender takes the error with
+  `otherwise (e)` and ends it with `match consumes e`. The declaration is checked once with `T` opaque; what its state holds and what a message takes or replies
   at a type `T` builds is judged at each spawn, at the instance it starts, and told there (`requireInstanceCrossing`,
   `requireInstanceState`: `E3217`, `E3140`, `E3216`, `E3956`); a message parameter that is `T` itself is refused at the
   spawn, as maxon's is. As maxon does, the spawn reads the type arguments off the factory's arguments, and `E2015` refuses a
@@ -2983,7 +2988,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
     `DropOldest`, `Latest`, `PerClientFair` and a program's own all may drop a message), and its service does not implement `StopsNow`
     (`E3969`, naming the kind: an ordinary end drains the queue);
   - no posted message names it (`E3968`, beside `E3955`, at the post: a source of posted messages cancels or outlives them);
-  - it is sent through its service's own handle, so a service that has one does not become an `I.handle` (`E3177`; "a send of a kind that holds a value that cannot be dropped through an `I.handle`" in "Where it differs from Maxon" in DIFFERENCES.md).
+  - it is sent through an `I.handle` only where the requirement it meets takes the value as declared: a message that takes it
+    through an associated type or `Self` of the interface, which each conformance binds, makes the service's handle no
+    `I.handle` (`E3177`, where it becomes one), since a requirement that names such a type has no error of its own (below).
 
   Its send is not dropped when it fails but handed back: **the send's error** is a union the compiler makes for the kind, named as
   maxon's is, `Sink.take.sendError`, with one case `serviceStopped(token, label)` whose payload is every argument the send was given,
@@ -2994,11 +3001,32 @@ maxon's surface, on the records of the service table, behaviours and green threa
   its send with the same error, and its await with the handler's own. The senders of other kinds are as before, `SendError`, with
   no arguments.
 
+  **A requirement's send error.** A requirement of an interface that takes, as declared, a value that cannot be dropped has an
+  error of its own too, `Taker.take.sendError`, with the one case `serviceStopped` of its parameters, which the interface's
+  module makes in the same pass as its services' (`declareSendErrors`): a send through `Taker.handle` fails with it, whichever
+  service is behind the handle, the stub of each service's table (`ir.handleTable`) moving its own arguments into it, which
+  the conformance holds to the message's parameters, type for type and convention for convention (`check.witnessMatches`).
+  An interface that extends `Taker` names the same error, `Keeper.take.sendError`, wherever the two are declared, since a
+  name of the module's own is looked for in the interfaces' declarations, whose requirements the declare stage reaches in
+  source order (`check.requirementDeclarers`), and a diagnostic names the error by the interface that declares the
+  requirement; a requirement that two interfaces it extends declare has no such name (`E3114`, as a send through its handle
+  is), and a typealias of the module names none through an interface whose `extends` clause names a typealias, since its
+  parents are declared after the typealiases (`E2015`). A requirement that is static, has type parameters of its own, or names an
+  associated type or `Self` in a parameter (`check.isSendRequirement`) has none, since no send through a handle reaches the
+  first two and the error of the last would differ for each binding: its send through the handle fails with `SendError`,
+  and a message that meets it and takes a value that cannot be dropped is `E3177`. One place answers what a send fails with,
+  `ast.sendErrorOf`, for a message at the instance it reaches and for a requirement, and one predicate,
+  `ast.givesArgumentsBack`, whether that error holds the arguments; every send that fails with its arguments in flight fails
+  through one constructor, `ir.sendFailure`.
+
   **The error is named in a type**, as maxon names it: `Sink.take.sendError`, or `lib.Sink.take.sendError` from another module, in a
-  `throws` clause, a parameter or a result. A function that sends the kind declares `throws Sink.take.sendError` and
+  `throws` clause, a parameter or a result, and a requirement's as its interface's, `Taker.take.sendError` or
+  `lib.Taker.take.sendError`. A function that sends the kind declares `throws Sink.take.sendError` and
   propagates the error with a `try`, and its caller ends the arguments it holds by the same rule (`E3919`). A name that no error
-  answers to is `E3011`, with the reason: the service declares no such message, the function is no message, or the kind takes
-  nothing that cannot be dropped and fails with `SendError` (where maxon makes an error for every kind). The name takes no type
+  answers to is `E3011`, with the reason: the service declares no such message or the interface requires none, the function is
+  no message, the requirement is one no send through a handle reaches or one that names an associated type or `Self`, or the
+  kind takes nothing that cannot be dropped and fails with `SendError` (where maxon makes an error for every kind). The name of
+  a generic service's error is `E2015` (above). The name takes no type
   argument: a `with` after it is `E2055`. The service's own module
   makes the error once its headers are all declared, since only then is a kind known to take such a value, so a header may name it
   before: where a name of a service of the module is resolved, `allocSendError` makes the union empty (`PendingSendError`), a
@@ -3346,7 +3374,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   argument, a return, a field, an element, a message's argument) or by `h as I.handle`; an interface handle becomes no
   other, not even the handle of an interface its own extends (`E3005`, as an interface value does not), and a call through it of a
   requirement of `I` is a send of the service's message of that name (`E3136` for any other name), whose arguments move, which
-  fails with `SendError` and whose reply, where the requirement returns or throws, is a promise of what the requirement
+  fails with what a send of the requirement does, `SendError` or the requirement's own error that holds the arguments
+  ("A requirement's send error" above), and whose reply, where the requirement returns or throws, is a promise of what the requirement
   returns and throws. The handle of an interface with associated types is at the binding its `with` writes: `Sink.handle with
   Amount` is the handle at `Sink with Amount`, its `with` judged as every written `with` is (`E2055` on an interface that
   declares no `uses`, `E2056` for a count other than its associated types'), a service's handle becomes one only where its type
@@ -3362,8 +3391,12 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `stopped()`, `mostQueued()`, `notifyStopped(m)`, `clone()` and `shutdown()` are every handle's; `stopNow()` is the handle's
   where `I` is or extends `StopsNow` (`interface Stoppable extends StopsNow`), whose every service implements it, and
   `E3952` through any other, since no requirement fails with `serviceStopped`; `post(m)` is `E3954`, since a posted message is
-  a value of the message union of the service's own type. A message that takes a value that cannot be dropped is not met by a service whose handle becomes an `I.handle` (`E3177`, "a send of a kind that holds a value that cannot be dropped through an `I.handle`" in "Where it differs from Maxon" in DIFFERENCES.md: its
-  send fails with an error of its own that holds the arguments, which no requirement declares). A posted kind's handler that sends through an `I.handle` is `E3957`: the handle does not name the
+  a value of the message union of the service's own type. A message that takes a value that cannot be dropped through an
+  associated type or `Self`, which the conformance binds, is `E3177`: the requirement it meets has no error of its own, and its
+  send would give the arguments back in an error that differs for each service behind the handle ("A message that takes a
+  value that cannot be dropped through a binding, behind an `I.handle`" in "Where it differs from Maxon" in
+  DIFFERENCES.md). The table of a generic service's instance holds the stubs of that instance, each sending to the message at
+  its type arguments (`ir.stubSend`). A posted kind's handler that sends through an `I.handle` is `E3957`: the handle does not name the
   policy of each service behind it. An interface handle is an interface value (see "Interface values in the IR" in COMPILER.md): one word, the
   box of the table of the type's handle as `I.handle` and the type's handle, made where the handle becomes one (in the frame,
   where only lent), so a send allocates nothing. The table's drop and copy entries are the handle's, and its methods are send

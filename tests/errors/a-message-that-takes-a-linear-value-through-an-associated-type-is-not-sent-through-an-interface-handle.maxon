@@ -1,0 +1,39 @@
+// A requirement that takes its value through an associated type takes nothing that cannot be dropped as declared, so its send
+// through `Sink.handle` has no error of its own: the error of a failed send would differ for each binding. A service that binds
+// the associated type to a type that cannot be dropped makes a message whose send gives the token back, and its handle does
+// not become the interface's.
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+	function close(destructs self)
+	end 'close'
+end 'Token'
+
+interface Sink uses Item
+	function take(consumes value Item)
+end 'Sink'
+
+service Bin implements Sink with Token
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes value Token)
+		value.close()
+	end 'take'
+end 'Bin'
+
+function main() returns ExitCode
+	let bin = spawn Bin.create()
+	let h = bin.handle as Sink.handle with Token
+	h.shutdown()
+	bin.wait()
+	return 0
+end 'main'
+
+// expect-error: E3177 at 33:21

@@ -1,0 +1,39 @@
+// A generic service that implements StopsNow gets the error of the await of each message that replies, as one with no type
+// parameters does: a message queued behind one that calls `self.stopNow()` is dropped, so its reply fails its sender's await
+// with serviceStopped, which the handler of the try that sends and awaits it matches (a send that comes after the stop fails
+// with the same case of the merged error).
+//> halting
+//> get: serviceStopped
+export typealias Amount = int(0 to 1000000)
+
+service Box uses T implements StopsNow where T implements sendable
+	var held as T
+
+	static function create(consumes held T) returns Self
+		return Self{held: held}
+	end 'create'
+
+	export function halt()
+		print("halting\n")
+		self.stopNow()
+	end 'halt'
+
+	export function get() returns Amount
+		return 2
+	end 'get'
+end 'Box'
+
+function main() returns ExitCode
+	let box = spawn Box.create(5 as Amount)
+	try box.halt() otherwise panic("the box runs until it halts")
+	let two = try await box.get() otherwise (e) 'stopped'
+		match e 'why'
+			serviceStopped then print("get: serviceStopped\n")
+		end 'why'
+		box.wait()
+		return 0
+	end 'stopped'
+	print("get: replied {two}\n")
+	box.wait()
+	return 1
+end 'main'

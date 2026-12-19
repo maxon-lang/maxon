@@ -76,13 +76,14 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 			none gives panic("ir: '{stateName}' has no message '{name}' after the verify stage held it to '{ifaceName}'")
 		end 'own'
 		let reply = stubReply(p, ms: ms, iface: iface, req: reqs.get(i))
-		let kept = ast.sendStub(ms.funcs, funcReads: p.funcs, module: declaring, handler: handler, sendTy: concrete, ifaceHandle: wanted, reply: reply, sendError: p.builtins.sendErrorTy, name: "{name} as {ifaceLink}")
+		let sendError = stubSendError(p, ms: ms, handler: handler, concrete: concrete, req: reqs.get(i), stateName: stateName)
+		let kept = ast.sendStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: declaring, handler: handler, sendTy: concrete, ifaceHandle: wanted, reply: reply, sendError: sendError, name: "{name} as {ifaceLink}")
 		methods.push(kept)
 		if reply == p.builtins.voidTy 'noReply'
 			discarding.push(kept)
 		end 'noReply' else 'replies'
 			// A send whose reply is discarded keeps no cell, so the behaviour drops the reply, as through the service's own handle.
-			discarding.push(ast.sendStub(ms.funcs, funcReads: p.funcs, module: declaring, handler: handler, sendTy: concrete, ifaceHandle: wanted, reply: p.builtins.voidTy, sendError: p.builtins.sendErrorTy, name: "{name} as {ifaceLink} discarded"))
+			discarding.push(ast.sendStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: declaring, handler: handler, sendTy: concrete, ifaceHandle: wanted, reply: p.builtins.voidTy, sendError: sendError, name: "{name} as {ifaceLink} discarded"))
 		end 'replies'
 	end 'methods'
 	for stop in tableStops(p, ms: ms, iface: iface) 'stops'
@@ -92,12 +93,27 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 			none gives panic("ir: a handle has no {name}")
 		end 'handleMethod'
 		// A stop's stub is keyed by the type's own handle, the one it stops, since a built-in method is every handle's.
-		methods.push(ast.sendStub(ms.funcs, funcReads: p.funcs, module: declaring, handler: method, sendTy: concrete, ifaceHandle: concrete, reply: p.builtins.voidTy, sendError: ast.noType, name: name))
+		methods.push(ast.sendStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: declaring, handler: method, sendTy: concrete, ifaceHandle: concrete, reply: p.builtins.voidTy, sendError: ast.noType, name: name))
 	end 'stops'
 	methods.append(discarding)
 	let symbol = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: concrete)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}"
 	return Option.some(WitnessTable.make(symbol, concrete: concrete, iface: wanted, methods: methods))
 end 'handleTable'
+
+// stubSendError is what the stub of handler, the message of the service of the handle concrete that meets the requirement req,
+// fails with: what a send of req fails with (ast.sendErrorOf), the same for every service behind the interface handle. Where it
+// gives the arguments back, the message's send gives them back in an error of the same payload, since the conformance holds the
+// message's parameters to the requirement's (check.isSendRequirement leaves none that a conformance binds), and the stub builds
+// the requirement's error of its own arguments; a message that gives them back to a requirement that does not is E3177.
+function stubSendError(p ast.Project, mutates ms ast.ModuleState, handler ast.FuncID, concrete ast.TypeID, req ast.Requirement, stateName String) returns ast.TypeID
+	let required = ast.sendErrorOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: req.sig, args: ast.TypeIDList.create(0))
+	let args = ast.stubTypeArgs(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, handler: handler, sendTy: concrete)
+	let own = ast.sendErrorOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: handler, args: args)
+	if ast.givesArgumentsBack(p, errTy: own) != ast.givesArgumentsBack(p, errTy: required) 'disagrees'
+		panic("ir: the send of '{stateName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).name}' and of the requirement it meets disagree on giving the arguments back, after the verify stage held them to agree (E3177)")
+	end 'disagrees'
+	return required
+end 'stubSendError'
 
 // stubReply is what a send of the requirement req through a handle of iface gives, as the send's check typed it: the promise
 // of its reply, of what it returns and throws at iface's binding, or nothing where it does neither.
@@ -133,12 +149,13 @@ function stopSlot(p ast.Project, ms ast.ModuleState, handleTy ast.TypeID, stop H
 end 'stopSlot'
 
 // lowerInterfaceSend sends the message c through the interface handle box: the arguments move to the stub of the table,
-// which sends them to the service and gives the reply's promise, or fails with SendError.
+// which sends them to the service and gives the reply's promise, or fails with what a send of the requirement does
+// (CallInfo.sendErrTy): SendError, or the requirement's own error, which holds the arguments the stub moved into it.
 function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, box Reg, handleTy ast.TypeID, mark Count) returns Reg
 	let args = messageArgs(l, p: p, ms: ms, c: c)
 	var dst = noReg
 	if c.info.replyKept then dst = newReg(l, kind: IrKind.kindManaged)
-	let err = newReg(l, kind: IrKind.kindScalar)
+	let err = errorRegOf(l, p: p, ms: ms, errTy: c.info.sendErrTy)
 	let floats = argumentFloats(l, p: p, ms: ms, c: c)
 	let slot = interfaceSlot(p, ms: ms, handleTy: handleTy, sig: c.info.fn, kept: c.info.replyKept)
 	let call = l.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: slot, recv: box, args: args, err: err, sig: FloatSignature.make(floats, result: false))
@@ -146,7 +163,12 @@ function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	// The stub has the arguments now, and drops them itself where the send fails.
 	popPending(l, n: mark)
 	let ok = l.b.newBlock()
-	let stopped = sendStopped(l, p: p, ms: ms, send: c.node, status: err)
+	var stopped = noBlock
+	if ast.givesArgumentsBack(p, errTy: c.info.sendErrTy) 'givesBack'
+		stopped = thrownFailure(l, p: p, ms: ms, err: err, t: c.info.sendErrTy, at: c.node)
+	end 'givesBack' else 'dropped'
+		stopped = sendStopped(l, p: p, ms: ms, send: c.node, status: err)
+	end 'dropped'
 	continueUnlessFailed(l, err: err, failed: stopped, ok: ok)
 	if dst == noReg then return konst(l, value: 0 as Word)
 	return dst
@@ -183,13 +205,12 @@ end 'receivedInterface'
 // lowerSendStub is the IR of a send stub: it takes the service's handle, lent, and the message's arguments, which it owns,
 // and sends them as a send through that handle does, or makes the stop of a stop's stub.
 function lowerSendStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns IrFunction
-	// A send that fails gives its SendError to the caller, the send through the interface handle.
+	// A send that fails gives its error to the caller, the send through the interface handle.
 	var l = startStub(p, ms: ms, fn: fn, instances: instances)
 	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let handle = paramReg(l, index: 0 as Count, kind: IrKind.kindScalar)
 	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: stub.sendsTo).clone()
-	var info = ast.CallInfo.make(ast.CallKind.callSend, fn: stub.sendsTo, receiverTy: stub.ownerTy)
-	info.paramSpecs = stub.params.clone()
+	var info = stubSend(p, ms: ms, stub: fn)
 	info.body = stubBody(l, p: p, ms: ms, stub: fn)
 	let stop = stopAsked(handler.intrinsic)
 	if stop.isSome() 'stop'
@@ -214,6 +235,17 @@ function lowerSendStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID,
 	let reply = sendMessage(l, p: p, ms: ms, c: c, handle: handle, handleTy: stub.ownerTy, captures: captures, mark: mark)
 	return finishStub(l, p: p, ms: ms, fn: fn, result: reply, instances: instances)
 end 'lowerSendStub'
+
+// stubSend is the send that the send stub stub makes: of its handler, at the instance of the service of its handle, with the
+// stub's parameters, failing as the stub does. The instances stage notes what it reaches by it, as the stub's lowering sends it.
+function stubSend(p ast.Project, mutates ms ast.ModuleState, stub ast.FuncID) returns ast.CallInfo
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: stub).clone()
+	var info = ast.CallInfo.make(ast.CallKind.callSend, fn: entry.sendsTo, receiverTy: entry.ownerTy)
+	info.typeArgs = ast.stubTypeArgs(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, handler: entry.sendsTo, sendTy: entry.ownerTy)
+	info.paramSpecs = entry.params.clone()
+	info.sendErrTy = entry.errTy
+	return info
+end 'stubSend'
 
 // stubBody is the function of the behaviour that a send stub queues, or of the one its shutdown ends the state with.
 function stubBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stub ast.FuncID) returns ast.FuncID

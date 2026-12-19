@@ -1,0 +1,57 @@
+// A copy of `Taker.handle` kept past the end of its service is stale: the end stepped the generation of the service's record, so
+// a send through the copy fails as one to a stopped service, with `Taker.take.sendError` holding the token, even where a service
+// spawned since has the record, and never reaches that service.
+//> first: ended token 1
+//> the sender: ended token 2
+//> second: ended token 3
+export typealias Amount = int(0 to 1000000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String)
+		print("{by}: ended token {self.id}\n")
+	end 'end'
+end 'Token'
+
+interface Taker
+	function take(consumes token Token)
+end 'Taker'
+
+service Sink implements Taker
+	var name as String
+
+	static function create(consumes name String) returns Self
+		return Self{name: name}
+	end 'create'
+
+	export function take(consumes token Token)
+		token.end(self.name)
+	end 'take'
+end 'Sink'
+
+function offer(h Taker.handle, consumes token Token)
+	try h.take(token) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(back) then back.end("the sender")
+		end 'why'
+	end 'refused'
+end 'offer'
+
+function main() returns ExitCode
+	let first = spawn Sink.create("first")
+	let kept = first.handle as Taker.handle
+	offer(kept, token: Token.make(1))
+	first.handle.shutdown()
+	first.wait()
+	let second = spawn Sink.create("second")
+	offer(kept, token: Token.make(2))
+	offer(second.handle as Taker.handle, token: Token.make(3))
+	second.handle.shutdown()
+	second.wait()
+	return 0
+end 'main'

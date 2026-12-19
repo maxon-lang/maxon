@@ -1977,10 +1977,10 @@
   what it finds there. The spec tests that expect maxon's code for such a source, or that expect a later pass's code for
   a form the grammar refuses, are skipped with this reason; one that expects maxon's `E2010` and gets it at another place, where
   minimaxon's grammar stops, has its `maxoncstderr` block written by `fix` (`grammarMint`) as minimaxon's parser words and places that error.
-- **A send of a kind that holds a value that cannot be dropped through an `I.handle`.** Such a kind is sent through its service's own handle; a service that has one does not become an `I.handle` (`E3177`) (#430).
+- **A message that takes a value that cannot be dropped through a binding, behind an `I.handle`.** A requirement that names an associated type or `Self` in a parameter has no error of its own for its send, which would differ for each binding, so a service whose message takes a value that cannot be dropped through such a binding does not become an `I.handle` (`E3177`): it is sent through the service's own handle, whose send gives the arguments back in the message's error (`check.givesBackAsRequired`).
 - **A `PendingView`'s `age(i)`.** It is not provided; a policy reads a waiting message's place, size and hops (#431).
 - **Naming a message's compiler-made error in a type.** A program cannot; it keeps an array of such replies only as `[first]` and `push` infer its type (#432).
-- **The request union of a generic service.** A service has one only when it has no type parameters, and naming a generic service's `Box.request` in a type is refused (`E2015`, `check.requestTypeOf`) (#433).
+- **The request union of a generic service.** A service has one only when it has no type parameters, and naming a generic service's `Box.request` in a type is refused (`E2015`, `check.requestTypeOf`), as is naming the error of the send of its message, `Box.take.sendError`, which a sender takes with `otherwise (e)` and ends with `match consumes e` (`check.sendErrorNamed`) (#433).
 - **Debug info for a box split into slots.** A record whose box became a slot per field reads as optimized out (see "Debug info" in COMPILER.md) (#434).
 - **`lsp-server`.** The language server is `maxon lsp`; there is no `lsp-server` command (#405).
 - **`dap-server`.** The Debug Adapter Protocol server is `maxon dap`; there is no `dap-server` command (#411).
@@ -2916,7 +2916,8 @@
   is taken once per message, and an exchange lends it to `respondLater`, so only a deferred answer costs a count of it.
   A responder may be sent to a service in a message, under the rules of a kind that carries a value that cannot be dropped:
   the kind takes it `consumes` (`E3966`), names no policy or `@policy Keep` (`E3967`), is not posted (`E3968`), and is
-  sent through the service's own handle, not an interface's (`E3177`). The service does not implement StopsNow (`E3969`).
+  sent through the service's own handle or the handle of an interface whose requirement takes the responder as declared
+  (`E3177`). The service does not implement StopsNow (`E3969`).
   So a service that receives responders is a Keep service that is never stopped at once. A send to it that fails gives
   the responder back to the sender in the message's own error (`Auth.check.sendError`, case `serviceStopped`), which
   must answer it, for example with `fail(StatusCode.serviceUnavailable)`.
