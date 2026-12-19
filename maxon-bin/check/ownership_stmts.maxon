@@ -51,10 +51,7 @@ function visitStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		return cur
 	end 'expansion'
 	if k == ast.NodeKind.discardStmt 'discard'
-		let value = ast.discardStmtValue(ms.tree(), id: st)
-		let out = eval(o, p: p, ms: ms, e: value, s: s)
-		requireTemporaryDroppable(o, p: p, ms: ms, e: value, site: ms.tree().startOf(st), s: out, kind: OwnDropKind.dropDiscard)
-		return out
+		return discarded(o, p: p, ms: ms, e: ast.discardStmtValue(ms.tree(), id: st), site: ms.tree().startOf(st), s: s)
 	end 'discard'
 	if k == ast.NodeKind.exprStmt 'expr'
 		let e = ast.exprStmtE(ms.tree(), id: st)
@@ -583,21 +580,24 @@ end 'tryStmtOwn'
 function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
 	let call = ast.ifTryStmtCall(ms.tree(), id: st)
 	let name = ast.ifTryStmtName(ms.tree(), id: st).clone()
+	let binds = ast.ifTryStmtBinds(ms.tree(), id: st)
 	let mark = o.inFlight.count()
 	let added = enterTry(o, handles: true)
 	var after = s
-	if name != "" 'binds'
+	if binds 'binds'
 		if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: call)) 'borrows'
 			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: call), code: diag.errBorrowEscapes, msg: "'{name}' would hold a borrow, which 'if try' cannot bind; bind it with 'let {name} = try ... otherwise ...'")
 		end 'borrows'
 		after = consume(o, p: p, ms: ms, e: call, dest: OwnDest.make(OwnDestKind.destVariable, name: name.clone()), s: after)
-	end 'binds' else 'bare'
+	end 'binds' else if ast.ifTryStmtDiscards(ms.tree(), id: st) 'discards'
+		after = discarded(o, p: p, ms: ms, e: call, site: ms.tree().startOf(st), s: after)
+	end 'discards' else 'bare'
 		after = expr(o, p: p, ms: ms, e: call, s: after)
 	end 'bare'
 	let entry = leaveTryEntry(o, added: added)
 	land(o, mark: mark)
 	let scope = o.obliged.count()
-	if name != "" 'bound'
+	if binds 'bound'
 		let sym = ownLocalOf(o, node: st)
 		oblige(o, p: p, ms: ms, l: sym, site: offsetOfOwn(o, p: p, ms: ms, node: st))
 		after = without(after, l: sym)

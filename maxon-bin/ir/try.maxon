@@ -402,29 +402,31 @@ end 'visitTryStmt'
 // runs when the call succeeds, which owns the result the call gave. A failure of that block is not the call's, so the try
 // ends before it. The temporaries of the call are a scope of their own, which a failure drops and the block that runs on
 // success ends: both paths go on to the same join, which would drop them a second time on the failure's if the statement
-// held them.
+// held them. A result that `_` discards is dropped with them before that block starts, not when it ends.
 function visitIfTryStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
 	let call = ast.ifTryStmtCall(p.moduleAt(l.mi).tree, id: s)
 	let failed = l.b.newBlock()
 	let join = l.b.newBlock()
+	let discards = ast.ifTryStmtDiscards(p.moduleAt(l.mi).tree, id: s)
 	_ = enterTry(l, target: failed, binding: tryBindingSlot(l, p: p, node: call))
 	pushScope(l, block: false)
-	if ast.ifTryStmtName(p.moduleAt(l.mi).tree, id: s) != "" 'bind'
+	if ast.ifTryStmtBinds(p.moduleAt(l.mi).tree, id: s) 'bind'
 		let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
 		declareLocal(l, slot: slotOf(sym), in: DeclaredIn.block)
 		storeConverted(l, p: p, ms: ms, slot: slotOf(sym), e: call, target: sym.ty)
 		leaveTry(l)
 		pushScope(l, block: true)
 		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
-	end 'bind' else 'bare'
+	end 'bind' else 'unbound'
 		_ = lowerExpr(l, p: p, ms: ms, e: call)
 		leaveTry(l)
+		if discards then popScope(l, p: p, ms: ms)
 		pushScope(l, block: true)
-	end 'bare'
+	end 'unbound'
 	countPoint(l, p: p, at: p.moduleAt(l.mi).points.thenAt(s))
 	lowerBlock(l, p: p, ms: ms, ref: ast.ifTryStmtThenRef(p.moduleAt(l.mi).tree, id: s))
 	popScope(l, p: p, ms: ms)
-	popScope(l, p: p, ms: ms)
+	if not discards then popScope(l, p: p, ms: ms)
 	goTo(l, target: join)
 	l.cur = failed
 	countPoint(l, p: p, at: p.moduleAt(l.mi).points.elseAt(s))

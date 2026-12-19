@@ -4769,8 +4769,12 @@ end 'failed'
 
 - `if var value = try …` makes the binding reassignable inside the block.
 - The `else` block is optional, and so is its `(e)` binding.
+- `if let _ = try call() 'label'` (or `if var _`) runs the block when the call succeeds and binds nothing: the call's
+  result is dropped where the block starts, as `_ = call()` drops it. A call that returns nothing has no result to take
+  (**E3059**), and a call of a function with no effect is **E3064**, as under `_ =`.
 - `if try call() 'label'`, with no binding, is only for a call that returns nothing; testing a call that
-  returns a value that way discards the value and is **E3124**.
+  returns a value that way discards the value and is **E3124**: bind it with `if let name = try …`, or discard it with
+  `if let _ = try …`.
 
 ### Errors in Other Positions
 

@@ -304,10 +304,10 @@ test 'a brace that closes no interpolation is escaped'
 	expectText(escapeBareCloseBraces("\"\\\{x\} \{y\} \{f(\"a\}\")\}\""), want: "\"\\\{x\\\} \{y\} \{f(\"a\\\}\")\}\"", what: "the escaped braces")
 end 'a brace that closes no interpolation is escaped'
 
-test 'a conditional try that binds a discard binds nothing'
+test 'a conditional try that binds a discard is left as written'
 	let res = programConverted("function main() returns ExitCode\n\tif let _ = try f() 'ok'\n\t\treturn 1\n\tend 'ok'\n\treturn 0\nend 'main'\n")
-	expectHolds(res.text, part: "\tif try f() 'ok'\n", what: "the conditional try")
-end 'a conditional try that binds a discard binds nothing'
+	expectHolds(res.text, part: "\tif let _ = try f() 'ok'\n", what: "the conditional try")
+end 'a conditional try that binds a discard is left as written'
 
 test 'a merge is the value it merges'
 	let res = programConverted("function main() returns ExitCode\n\tlet a = make()\n\tlet b = merge a\n\treturn b\nend 'main'\n")
@@ -467,6 +467,19 @@ test 'freeze, merge and swap rewrite when a region operand follows, and a second
 	let want = "function main() returns ExitCode\n\tlet m = a\n\tlet c = f(a)\n\tlet fx = freeze(x)\n\tlet fp = freeze((x))\n\tlet fa = freeze([1, 2])\n\tlet fs = freeze(\"abc\".toByteArray())\n\tlet selfFrozen = freeze(Self\{n: 1\})\n\tlet old = exchange(a, value: b)\n\tlet kept = freeze(x) + merge(a) + swap(1, right: 2)\n\treturn 0\nend 'main'\n"
 	expectStableProgram(src, want: want, what: "rewritten region expressions")
 end 'freeze, merge and swap rewrite when a region operand follows, and a second run changes nothing'
+
+test 'a swap that is the subject of a match ends before the label of the match'
+	expectStableProgram("function main() returns ExitCode\n\tmatch swap w.u with Ub.u0 'x1'\n\t\tu0 then break\n\tend 'x1'\n\treturn 0\nend 'main'\n", want: "function main() returns ExitCode\n\tmatch exchange(w.u, value: Ub.u0) 'x1'\n\t\tu0 then break\n\tend 'x1'\n\treturn 0\nend 'main'\n", what: "a swap as a match's subject")
+end 'a swap that is the subject of a match ends before the label of the match'
+
+test 'an expression ends before the label of its block and takes the label of its own otherwise'
+	let held = splitLines("swap a with b 'm'\n").get(0).clone()
+	let heldEnd = parseExprEnd(held.code, from: 3)
+	if heldEnd != 4 then panic("parseExprEnd stopped at {heldEnd}, not before the label of the block")
+	let handled = splitLines("swap a with try f() otherwise 'h'\n").get(0).clone()
+	let handledEnd = parseExprEnd(handled.code, from: 3)
+	if handledEnd != handled.code.count() then panic("parseExprEnd stopped at {handledEnd}, not after the label of the otherwise")
+end 'an expression ends before the label of its block and takes the label of its own otherwise'
 
 test 'freeze, merge and swap follow the same rule in a maxtest source literal'
 	let src = "test 'sample'\n\tlet doc = \"function main(merge Count, freeze Count) returns ExitCode\\n\\t_ = merge\\n\\tlet a = merge as ExitCode\\n\\tlet b = freeze as ExitCode\\n\\tlet c = merge x\\n\\tlet d = freeze y\\n\\tlet e = swap p with q\\n\\treturn a\\nend 'main'\\n\"\nend 'sample'\n"

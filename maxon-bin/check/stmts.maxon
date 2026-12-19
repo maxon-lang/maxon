@@ -136,7 +136,7 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) == ast.NodeKind.spawnExpr 'oneShot'
 		noteOneShot(c, p: p, ms: ms, spawn: value, owner: t, errs: errs)
 	end 'oneShot'
-	if t != ast.noType and not failedSince(errs, mark: mark) then noteDiscard(c, p: p, ms: ms, statement: s, value: value, door: ast.DiscardDoor.explicit, at: s)
+	if t != ast.noType and not failedSince(errs, mark: mark) then noteDiscard(c, p: p, ms: ms, statement: s, value: value, door: ast.DiscardDoor.explicit, offset: offsetOf(c, p: p, ms: ms, node: s))
 	if c.acts != acts or t == ast.noType or failedSince(errs, mark: mark) then return
 	var fix = diag.Fix.none()
 	if not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: t).missing 'plain'
@@ -146,15 +146,15 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 end 'checkDiscard'
 
 // noteDiscard records, where the check records them (Checker.lints), the call value whose result the statement
-// takes none of through door, its finding standing where at starts; a value under a try is its call. A value that is no call of a
+// takes none of through door, its finding standing at offset; a value under a try is its call. A value that is no call of a
 // function is not recorded, nor a call of one that returns nothing or of a chainable method, its receiver in and the
 // receiver's type out, whose result is never refused.
-function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, statement ast.NodeID, value ast.NodeID, door ast.DiscardDoor, at ast.NodeID)
+function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, statement ast.NodeID, value ast.NodeID, door ast.DiscardDoor, offset diag.U32)
 	if not c.lints then return
 	let call = calledNode(ms.tree(), value: value)
 	let callee = recordedCallee(c, t: ms.tree(), call: call)
 	if callee == ast.noFunc or keepsNoResult(p, ms: ms, f: callee) then return
-	c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: offsetOf(c, p: p, ms: ms, node: at), subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal, acts: true))
+	c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: offset, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal, acts: true))
 end 'noteDiscard'
 
 // noteBinding records, where the check records them (Checker.lints), the value that the `let` or `var` s binds, which acts where its check
@@ -328,7 +328,7 @@ function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		// inferDiverging marked the statement by the function the callee's name is bound to, which the typed call must be.
 		if inferred and not never then panic("check: a call that inferDiverging found never comes back calls a function that does")
 		if never then ast.setExprStmtDiverges(ms.ownTree, id: s)
-		if not catches then noteDiscard(c, p: p, ms: ms, statement: s, value: e, door: ast.DiscardDoor.statement, at: e)
+		if not catches then noteDiscard(c, p: p, ms: ms, statement: s, value: e, door: ast.DiscardDoor.statement, offset: offsetOf(c, p: p, ms: ms, node: e))
 	end 'typed'
 end 'checkExprStmt'
 
@@ -386,6 +386,14 @@ let tryKeywordWidth = 4 as Count
 function ifTryKeywordOffset(tree ast.Tree, call ast.NodeID) returns diag.U32
 	return try (ast.exprStart(tree, e: call) - tryKeywordWidth) as diag.U32 otherwise panic("a conditional try starts before its 'try'")
 end 'ifTryKeywordOffset'
+
+// discardBinderWidth is the width of the `_ = ` before the 'try' of `if let _ = try`.
+let discardBinderWidth = 4 as Count
+
+// ifTryDiscardOffset is where the `_` of `if let _ = try` is, which the verdict on the call it discards is reported at.
+function ifTryDiscardOffset(tree ast.Tree, call ast.NodeID) returns diag.U32
+	return try (ast.exprStart(tree, e: call) - tryKeywordWidth - discardBinderWidth) as diag.U32 otherwise panic("a conditional try starts before its '_'")
+end 'ifTryDiscardOffset'
 
 // failVoidTry refuses a 	ry of a call that returns nothing where a value is needed, and tells whether e was one.
 function failVoidTry(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns bool
@@ -448,11 +456,12 @@ function calleeText(tree ast.Tree, call ast.NodeID) returns String
 end 'calleeText'
 
 // checkIfTryStmt types a conditional try: its call can fail, and what it gives is bound for the block that runs when it does
-// not. The else block runs on a failure, and names the error when it asks. The error binding is keyed by the call, the
-// binding of the result by the statement.
+// not, or dropped by `_`, which binds nothing and discards the result as '_ =' does. The else block runs on a failure, and
+// names the error when it asks. The error binding is keyed by the call, the binding of the result by the statement.
 function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let call = ast.ifTryStmtCall(ms.tree(), id: s)
-	let name = ast.ifTryStmtName(ms.tree(), id: s).clone()
+	let binds = ast.ifTryStmtBinds(ms.tree(), id: s)
+	let discards = ast.ifTryStmtDiscards(ms.tree(), id: s)
 	if ms.tree().kindOf(call) != ast.NodeKind.callExpr and ms.tree().kindOf(call) != ast.NodeKind.awaitExpr 'notCall'
 		checkFail(c.modID, off: ifTryKeywordOffset(ms.tree(), call: call), code: diag.errExpressionError, msg: "'if try' tests a call that can fail: write the call after 'try'", errs: errs)
 		return
@@ -463,18 +472,19 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if t == ast.noType then return
 	let hasValue = t != p.builtins.voidTy and t != p.builtins.neverTy
 	let at = ifTryKeywordOffset(ms.tree(), call: call)
-	if name == "" and hasValue 'discards'
+	if not binds and not discards and hasValue 'bare'
 		checkFail(c.modID, off: at, code: diag.errIfTryDiscardsResult, msg: diag.ifTryDiscardsResult(ifTryTargetText(c, p: p, ms: ms, target: call)), errs: errs)
 		return
-	end 'discards'
-	if name != "" and not hasValue 'noValue'
+	end 'bare'
+	if (binds or discards) and not hasValue 'noValue'
 		checkFail(c.modID, off: at, code: diag.errErrorTypeMismatch, msg: diag.callReturnsNoValue(ifTryVoidText(c, p: p, ms: ms, target: call)), errs: errs)
 		return
 	end 'noValue'
 	pushScope(c)
-	if name != "" 'bind'
-		bindLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: ast.ifTryStmtIsVar(ms.tree(), id: s), off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
+	if binds 'bind'
+		bindLet(c, p: p, ms: ms, s: s, name: ast.ifTryStmtName(ms.tree(), id: s).clone(), t: t, isVar: ast.ifTryStmtIsVar(ms.tree(), id: s), off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
 	end 'bind'
+	if discards then noteDiscard(c, p: p, ms: ms, statement: s, value: call, door: ast.DiscardDoor.explicit, offset: ifTryDiscardOffset(ms.tree(), call: call))
 	checkStmts(c, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: s), errs: errs)
 	popScope(c)
 	let failed = ast.ifTryStmtErrName(ms.tree(), id: s).clone()

@@ -475,10 +475,10 @@ lineStmt returns [Stmt stmt]
     | {atExpressionStatement}? stmt=exprStmt
     ;
 
-// A conditional try runs its block only when its call succeeds, binding the result, and its else block only when the call
-// fails, naming the error. Its else may be another if, which a plain if's may be too.
+// A conditional try runs its block only when its call succeeds, binding the result (_ binds none and drops it), and its else
+// block only when the call fails, naming the error. Its else may be another if, which a plain if's may be too.
 ifTryStmt
-    : 'if' ('let' name=Name{declares} '=' | isVar='var' name=Name{declares} '=')? 'try' call=expr label=Label
+    : 'if' ('let' name=(Name | '_'){declares} '=' | isVar='var' name=(Name | '_'){declares} '=')? 'try' call=expr label=Label
       then=block
       'end' end=endLabel?
       ( hasElse='else'

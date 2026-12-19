@@ -416,11 +416,12 @@ end 'forms'
   and refuses anything else that fails in the block (`E3991`), which a `try ... otherwise` of its own handles instead. A
   `try` block's handler without a name catches every error; a `try` expression and an `if try` cover one error type
   whatever their handler (see "Errors of the program").
-- A conditional try, `if let x = try call() 'label'` (`if var x` for a binding that may be assigned) and `if try call() 'label'` for a
+- A conditional try, `if let x = try call() 'label'` (`if var x` for a binding that may be assigned), `if let _ = try call() 'label'`
+  (`if var _`) for a result that is dropped where the block starts, as `_ =` drops it, and `if try call() 'label'` for a
   call that returns nothing, runs its block only when the call succeeds, with the result bound there. An `else (e) 'label'`
   block, whose `(e)` is optional, runs when it fails, and `e` has the one error the call fails with, which need not be
   matched; with no `else` the failure is dropped, and the enclosing function need not throw. `if try` over a call that returns
-  a value is `E3124`. The call is covered by the statement as by a `try ... otherwise`, but the blocks are not. Its `else` may be
+  a value is `E3124`, and `if let _ = try` over a call that returns nothing is `E3059`, as the bound form is. The call is covered by the statement as by a `try ... otherwise`, but the blocks are not. Its `else` may be
   another `if` instead of a block, a conditional try or a plain one (`end 'a' else if let b = try other() 'b'`), which names no
   error, and a plain `if`'s `else` may be a conditional try too, as in maxon. What is tested may be an await of a promise as well as a call (`if let x = try await p 'ok'`), as in
   maxon: the promise's failure goes to the `else`.

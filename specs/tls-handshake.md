@@ -1955,7 +1955,6 @@ partial-message-then-alert unexpectedMessage closed=false
 ```
 
 <!-- test: tls-handshake.a-private-key-signs-for-each-scheme-that-fits-it -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 <!-- tier: stdlib/net/tls -->
 `TlsPrivateKey.sign` signs under every scheme that fits the key and refuses the others: the signature verifies under the certificate's key and not for another message (ECDSA P-256, Ed25519, and RSA under the three RSA-PSS and three PKCS #1 v1.5 schemes), a P-384 signature is the canra `ecdsa-sign-p384` vector's, a key and a scheme that do not fit are `internalError`, and an RSA-PSS salt shorter than the digest is `internalError`.
 ```maxon
@@ -1963,18 +1962,18 @@ function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
 		return symbol - 0x57
 	end 'letter'
-	return symbol - 0x30
+	return try symbol - 0x30 otherwise panic("out of range")
 end 'digit'
 
 function fromHex(hex String) returns ByteArray
-	let bytes = ByteArray.create(0)
+	var bytes = ByteArray.create(0)
 	var high = 0 as Byte
 	var isHigh = true
 	for symbol in hex.bytes() 'eachSymbol'
 		if isHigh 'first'
 			high = digit(symbol)
 		end 'first' else 'second'
-			bytes.push(high * 16 + digit(symbol))
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
 		end 'second'
 		isHigh = not isHigh
 	end 'eachSymbol'
@@ -1984,7 +1983,7 @@ end 'fromHex'
 function toHex(bytes ByteArray) returns String
 	var text = ""
 	for byte in bytes 'eachByte'
-		text.append("{byte:02x}")
+		text = "{text}{byte:02x}"
 	end 'eachByte'
 	return text
 end 'toHex'

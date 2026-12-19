@@ -1,0 +1,89 @@
+// `if let _ = try f()` and `if var _ = try f()` run the call, and then the block when it succeeds or the else block when it
+// fails, binding nothing. The result is dropped where the block starts: a String, an owned record and a scalar leave the live
+// boxes of the process, inside the block and after it, as they were before the statement.
+typealias Amount = int(i64.min to i64.max)
+
+enum Failure implements Error
+	refused
+end 'Failure'
+
+type Parcel is noncopyable
+	export var note as String
+
+	static function pack(note String) returns Self
+		return Self{note: note.clone()}
+	end 'pack'
+end 'Parcel'
+
+function text(label String, refuses bool) returns String throws Failure
+	print("call {label}\n")
+	if refuses then throw Failure.refused
+	return "made {label} with a text long enough to live on the heap"
+end 'text'
+
+function parcel(label String, refuses bool) returns Parcel throws Failure
+	print("call {label}\n")
+	if refuses then throw Failure.refused
+	return Parcel.pack("parcel {label} with a note long enough to live on the heap")
+end 'parcel'
+
+function amount(label String, refuses bool) returns Amount throws Failure
+	print("call {label}\n")
+	if refuses then throw Failure.refused
+	return 4
+end 'amount'
+
+function discardLet(label String, refuses bool)
+	let before = HeapStats.allocationsLive()
+	if let _ = try text(label, refuses: refuses) 'made'
+		print("{label} ran, nothing held: {HeapStats.allocationsLive() == before}\n")
+	end 'made' else (e) 'failed'
+		print("{label} failed with {e}\n")
+	end 'failed'
+	print("{label} done, nothing held: {HeapStats.allocationsLive() == before}\n")
+end 'discardLet'
+
+function discardVar(label String, refuses bool)
+	let before = HeapStats.allocationsLive()
+	if var _ = try parcel(label, refuses: refuses) 'made'
+		print("{label} ran, nothing held: {HeapStats.allocationsLive() == before}\n")
+	end 'made' else 'failed'
+		print("{label} failed\n")
+	end 'failed'
+	print("{label} done, nothing held: {HeapStats.allocationsLive() == before}\n")
+end 'discardVar'
+
+function discardScalar(label String, refuses bool)
+	if let _ = try amount(label, refuses: refuses) 'made'
+		print("{label} ran\n")
+	end 'made' else 'failed'
+		print("{label} failed\n")
+	end 'failed'
+end 'discardScalar'
+
+function main() returns ExitCode
+	discardLet("let ok", refuses: false)
+	discardLet("let bad", refuses: true)
+	discardVar("var ok", refuses: false)
+	discardVar("var bad", refuses: true)
+	discardScalar("scalar ok", refuses: false)
+	discardScalar("scalar bad", refuses: true)
+	return 0
+end 'main'
+
+//> call let ok
+//> let ok ran, nothing held: true
+//> let ok done, nothing held: true
+//> call let bad
+//> let bad failed with refused
+//> let bad done, nothing held: true
+//> call var ok
+//> var ok ran, nothing held: true
+//> var ok done, nothing held: true
+//> call var bad
+//> var bad failed
+//> var bad done, nothing held: true
+//> call scalar ok
+//> scalar ok ran
+//> call scalar bad
+//> scalar bad failed

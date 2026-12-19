@@ -817,7 +817,7 @@ The compiler reports it as:
 
 ### E3064 — `semanticDiscardedPureResult`
 
-The result of a call of a function that has no effect is discarded, by a bare call statement or by '\_ =': the call does nothing. Delete the call, or use its result.
+The result of a call of a function that has no effect is discarded, by a bare call statement, by '\_ =' or by the '\_' of 'if let \_ = try': the call does nothing. Delete the call, or use its result.
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
@@ -1018,11 +1018,11 @@ A call through a value of a bare interface, or a send through the handle of one,
 
 ### E3124 — `ifTryDiscardsResult`
 
-An 'if try' with no binding tests a call that returns a value, which it discards.
+A bare 'if try' tests a call that returns a value, which it would discard: bind the result with 'if let name = try ...', or write 'if let \_ = try ...' to discard it.
 
 The compiler reports it as:
 
-- `'if try' discards the result of '{callee}': only a call that returns nothing may be tested bare — bind the result with 'if let'`
+- `'if try' discards the result of '{callee}': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'`
 
 ### E3126 — `heldAssociatedTypeBindingNotConforming`
 

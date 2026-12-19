@@ -876,6 +876,9 @@ end 'main'
 ```maxoncstderr
 error E3124: specs/if-try/error.if-try-discards-a-result.maxon:15:5: 'if try' discards the result of 'answer': only a call that returns nothing may be tested bare — bind the result with 'if let'
 ```
+```Maxoncstderr:arm64-macos
+error E3124: specs/if-try/error.if-try-discards-a-result.maxon:15:5: 'if try' discards the result of 'answer': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
+```
 
 <!-- test: error.if-try-discards-a-non-bool-result -->
 ONE law, not a type-keyed one. `bool` is only where the misreading is loudest; the refusal is on
@@ -906,6 +909,9 @@ end 'main'
 ```
 ```maxoncstderr
 error E3124: specs/if-try/error.if-try-discards-a-non-bool-result.maxon:17:5: 'if try' discards the result of 'mayFail': only a call that returns nothing may be tested bare — bind the result with 'if let'
+```
+```Maxoncstderr:arm64-macos
+error E3124: specs/if-try/error.if-try-discards-a-non-bool-result.maxon:17:5: 'if try' discards the result of 'mayFail': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
 ```
 
 <!-- test: if-try-void-callee-runs-its-effect -->
@@ -949,7 +955,6 @@ end 'main'
 ```
 
 <!-- test: if-try-impure-result-may-be-discarded -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 An IMPURE callee's result may be dropped, provided the program SAYS so: `_` is the discard
 identifier, and writing it is the whole of what the rule asks for. The call still runs — the
 counter it bumps proves it — and the then-block still tests only whether it threw.
@@ -963,7 +968,7 @@ enum MyError implements Error
 end 'MyError'
 
 function impureFail(succeed bool, mutates calls Integer) returns Integer throws MyError
-	calls = calls + 1
+	calls = try calls + 1 otherwise panic("out of range")
 	if not succeed 'check'
 		throw MyError.failed
 	end 'check'
@@ -991,7 +996,6 @@ end 'main'
 ```
 
 <!-- test: error.if-try-pure-result-is-not-saved-by-discard -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 `_` does not save a PURE callee, and that is the rule's point rather than a gap in it: a pure call
 whose answer nobody wants is the wrong call. The site has to bind the result and USE it, or ask a
 function that answers the question it actually has — `s.contains(x)` rather than a discarded
@@ -1086,7 +1090,6 @@ error E3059: specs/if-try/error.if-try-binds-a-void-result.maxon:14:13: type mis
 ```
 
 <!-- test: error.if-try-discards-a-void-result -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 `_` is exempt from the unused checks, not from arithmetic: it discards a result, and a void call has
 no result to discard. Refused on the same code as its named-binding sibling, because it is the same
 mistake with a different spelling — and it compiled clean before, binding nothing from nothing.

@@ -12740,7 +12740,7 @@ end 'main'
 ```
 
 <!-- test: model-hand-fa23-p2-swap-field -->
-The compiler refuses it with E2010, where the earlier model accepted it, by the rule of docs/DIFFERENCES.md "After the cutover: a swap as a match's subject". Model program `p2-swap-field` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
+The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `p2-swap-field` of redteamFA23.hand_fa23, in capmodel `reggio/REPORTFA23.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -12775,8 +12775,8 @@ function mkUb() returns Ub
 end 'mkUb'
 
 function main() returns ExitCode
-	let w = Wu.create(mkUb(), n: 0)
-	match exchange(w.u, value: Ub.u0 'x1')
+	var w = Wu.create(mkUb(), n: 0)
+	match consumes exchange(w.u, value: Ub.u0) 'x1'
 		u0 then break
 		u1(o) then takeB(o)
 	end 'x1'
@@ -12784,8 +12784,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2010: specs/model-unions/model-hand-fa23-p2-swap-field.maxon:35:36: Expected ')' but got 'x1'
+```exitcode
+0
 ```
 
 <!-- test: model-hand-fa23-p2-cond-vars -->

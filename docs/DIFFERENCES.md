@@ -1977,8 +1977,6 @@
   what it finds there. The spec tests that expect maxon's code for such a source, or that expect a later pass's code for
   a form the grammar refuses, are skipped with this reason; one that expects maxon's `E2010` and gets it at another place, where
   minimaxon's grammar stops, has its `maxoncstderr` block written by `fix` (`grammarMint`) as minimaxon's parser words and places that error.
-- **`if let _ = try f()`.** An `if let` binds a name; the discard `_` is not in the grammar (#428).
-- **A swap as a match's subject.** `match swap x with y 'm'` is not read; the program swaps first and matches the value it took (#429).
 - **A send of a kind that holds a value that cannot be dropped through an `I.handle`.** Such a kind is sent through its service's own handle; a service that has one does not become an `I.handle` (`E3177`) (#430).
 - **A `PendingView`'s `age(i)`.** It is not provided; a policy reads a waiting message's place, size and hops (#431).
 - **Naming a message's compiler-made error in a type.** A program cannot; it keeps an array of such replies only as `[first]` and `push` infer its type (#432).

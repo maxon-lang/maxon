@@ -580,7 +580,6 @@ error E3004: <fragment>:3:9: call to undefined function 'frobnicate'
 ```
 
 <!-- test: unknown-function-result-method-call-under-if-try-discarding-the-value -->
-<!-- skip: language difference: minimaxon does not yet read if let _ = try f(), until after the cutover (docs/DIFFERENCES.md: After the cutover: `if let _ = try f()`) -->
 An `if let _ = try` over a method called on the result names the CALL.
 ```maxon
 function main() returns ExitCode

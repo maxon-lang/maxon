@@ -697,7 +697,7 @@ condition     = expression
 if_try_stmt   = 'if' 'try' expression LABEL NEWLINE             (* only for a call that returns nothing; E3124 otherwise *)
                 body
                 'end' LABEL [ else_clause ]
-              | 'if' ('let' | 'var') IDENTIFIER '=' 'try' expression LABEL NEWLINE
+              | 'if' ('let' | 'var') ( IDENTIFIER | '_' ) '=' 'try' expression LABEL NEWLINE
                 body
                 'end' LABEL [ else_clause ]
 ```
