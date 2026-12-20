@@ -1,0 +1,17 @@
+// On Linux no stop reaches a thread in an uninterruptible wait, and the time it ran before the wait is still owed. A start of a
+// child puts its thread in one (the clone waits for the child's execve), so a tick meets such a thread many times in a program
+// that does little but start children, and the profile charges it at the tick that holds it. An exiting thread may stand in such
+// a wait too, before the system shows its exit, and is then gone at that tick.
+
+let ChildStartsFixtureName = "childstarts"
+
+let UnreadableStackName = "[unreadable stack]"
+
+test 'a thread in an uninterruptible wait is sampled once it wakes, not as an unreadable stack'
+	let staged = builtFixture("profile-a-thread-in-an-uninterruptible-wait-is-sampled-once-it-wakes", fixture: ChildStartsFixtureName)
+	let run = try completedRun(staged, options: [FastestSamplingFlag], subject: "the child-starts fixture")
+	try expectSections(run.stdout, headers: [StacksHeader])
+	let names = rowNames(sectionRows(harness.outputLines(run.stdout), header: StacksHeader))
+	try Expect.isFalse(names.contains(UnreadableStackName), message: "the profile charged a thread it could not stop to '{UnreadableStackName}'. It printed:{harness.LineFeed}{run.stdout}")
+	harness.discardStagedDir(staged)
+end 'a thread in an uninterruptible wait is sampled once it wakes, not as an unreadable stack'

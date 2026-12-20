@@ -295,7 +295,7 @@ type FrameWalk
 			if not stopped.isSome() then return Option.none
 			return self.programEntry(memory, code: code, seed: stopped.unwrap(), base: base)
 		end 'trampoline'
-		if self.inPreemptPrologue(code, frame: frame) then return self.preemptStopped(memory, code: code, frame: frame)
+		if self.unrecordedPreempt(code, frame: frame) then return self.preemptStopped(memory, code: code, frame: frame)
 		let back = self.returnOf(memory, code: code, frame: frame)
 		if not back.isSome() then return Option.none
 		let r = back.unwrap()
@@ -318,44 +318,67 @@ type FrameWalk
 		end 'arch'
 	end 'preemptedLink'
 
-	// Before arm64's stub has its frame record, its link register is still the stopped code's and no return. x64's stub keeps a
-	// record over the word the stop wrote from its second instruction on and stands on that word at its first, so its general
-	// rule finds the stopped code. A sidecar without the stub's figures holds the whole stub to this rule, so that no walk
-	// takes a stale link register for the stopped code.
-	function inPreemptPrologue(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
+	// The stub has no frame record the registers lead to in its prologue, and on arm64 once it has loaded the stopped code's frame
+	// pointer back; x64 loads it by the leave before its return. A sidecar without the stub's figures holds the whole stub to this
+	// rule, so that no walk takes a stale register for the stopped code's.
+	function unrecordedPreempt(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
 		if not frame.top or not self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) then return false
+		let name = match arch 'arch'
+			x64 gives mxdbg.AsyncPreemptX64PrologueBytesFigureName
+			arm64 gives mxdbg.AsyncPreemptArm64PrologueBytesFigureName
+		end 'arch'
+		return match consumes code.sidecar().figureCountNamed(name) 'prologue'
+			some(bytes) gives self.offsetInFunction(code, frame: frame) < bytes or self.inPreemptEpilogue(code, frame: frame)
+			none gives true
+		end 'prologue'
+	end 'unrecordedPreempt'
+
+	function inPreemptEpilogue(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
 		return match arch 'arch'
 			x64 gives false
-			arm64 gives match consumes code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64PrologueBytesFigureName) 'prologue'
-				some(bytes) gives self.offsetInFunction(code, frame: frame) < bytes
+			arm64 gives match consumes code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64EpilogueBytesFigureName) 'epilogue'
+				some(bytes) gives self.bytesLeftInFunction(code, frame: frame) <= bytes
 				none gives true
-			end 'prologue'
+			end 'epilogue'
 		end 'arch'
-	end 'inPreemptPrologue'
+	end 'inPreemptEpilogue'
 
-	// The stop wrote the stopped code's address in the word below the stack pointer it stopped the code with: the frame's own at
-	// the stub's first instruction, and its frame's size above it after.
+	// The stop wrote the stopped code's address in the word below the stack pointer it stopped the code with: the stub's frame is
+	// made by its first instruction, and on arm64 released by the one before its last.
 	function preemptStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
 		var entry = frame.sp
-		if self.offsetInFunction(code, frame: frame) > 0 'moved'
-			let size = code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64FrameBytesFigureName)
+		if self.offsetInFunction(code, frame: frame) == 0 'unmade'
+			entry = plus(entry, by: target.preemptResumeMoved(system))
+		end 'unmade' else if arch == ast.TargetArch.x64 or self.bytesLeftInFunction(code, frame: frame) > arm64InstructionBytes 'made'
+			let name = match arch 'arch'
+				x64 gives mxdbg.AsyncPreemptX64FrameBytesFigureName
+				arm64 gives mxdbg.AsyncPreemptArm64FrameBytesFigureName
+			end 'arch'
+			let size = code.sidecar().figureCountNamed(name)
 			if not size.isSome() then return Option.none
-			entry = plus(frame.sp, by: size.unwrap())
-		end 'moved'
+			entry = plus(entry, by: size.unwrap())
+		end 'made'
 		let pc = memory.readWord(minus(entry, by: wordBytes))
 		if not pc.isSome() then return Option.none
 		return Option.some(PhysicalFrame.make(pc.unwrap(), sp: entry, fp: frame.fp, link: frame.link.clone(), top: true))
 	end 'preemptStopped'
 
 	function offsetInFunction(code C, frame PhysicalFrame) uses C returns Count where C implements CodeSource
-		let reader = code.sidecar()
-		let offset = minus(frame.pc, by: textBase)
-		let f = match consumes reader.functionAt(offset) 'f'
-			some(found) gives found
-			none gives panic("debugger: a frame in no function has no offset in one")
-		end 'f'
-		return minus(offset, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
+		return minus(minus(frame.pc, by: textBase), by: self.functionWord(code, frame: frame, field: mxdbg.MxdbgFuncCodeStart))
 	end 'offsetInFunction'
+
+	function bytesLeftInFunction(code C, frame PhysicalFrame) uses C returns Count where C implements CodeSource
+		return minus(self.functionWord(code, frame: frame, field: mxdbg.MxdbgFuncCodeEnd), by: minus(frame.pc, by: textBase))
+	end 'bytesLeftInFunction'
+
+	// functionWord is a field of the sidecar's row of the function a top frame stands in.
+	function functionWord(code C, frame PhysicalFrame, field Count) uses C returns Count where C implements CodeSource
+		let reader = code.sidecar()
+		return match consumes reader.functionAt(minus(frame.pc, by: textBase)) 'f'
+			some(f) gives reader.word(reader.funcs, i: f, field: field) as Count
+			none gives panic("debugger: a frame in no function has no place in one")
+		end 'f'
+	end 'functionWord'
 
 	// The trampoline's return is no return to the code the signal stopped. On Linux the handler's return lands on its first
 	// instruction (atTrampolineEntry), so a frame that is a return address may stand there too.

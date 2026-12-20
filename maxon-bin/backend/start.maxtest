@@ -55,3 +55,63 @@ test 'the path of a coverage build follows the last counter of its image'
 	if at != target.sum(image, b: mxdbg.covCounterOffset(3)) then panic("the path does not follow the last counter")
 	if not holdsAt(u, at: at, bytes: systemPath(path, system: ast.TargetSystem.linux)) then panic("the path is not the one Linux's open takes")
 end
+
+// The instructions of rt.asyncPreempt's x64 form that the shape of its frame is held by: the lea of rsp from itself by a 32-bit
+// displacement, up to the displacement, and the pushfq after the prologue, then the popfq, leave and ret that end it.
+let preemptLowering = 0x24A48D48 as Count
+
+let preemptPushfq = 0x9C as Count
+
+let preemptEnding = 0xC3C99D as Count
+
+let preemptEndingBytes = 3 as Count
+
+// The opcodes of a move of a general register to memory and from it, and of movups, after its 0F.
+let preemptStoreOpcode = 0x89 as Count
+
+let preemptLoadOpcode = 0x8B as Count
+
+let preemptVectorOpcode = 0x0F as Count
+
+// preemptGenerals is how many general registers the stub saves apart from its frame record.
+let preemptGenerals = 14 as Count
+
+// pastMoves is where count moves between a register and the stack, each by the opcode, end in the code from at: an optional
+// prefix, the opcode (with the byte after it for movups), then the ModRM and SIB bytes of rsp with a displacement of 8 or 32 bits,
+// or none. Anything else there, a push among it, is refused.
+function pastMoves(code ByteArray, at Count, count Count, opcode Count, what String) returns Count
+	var i = at
+	for nth in 0 upto count 'moves'
+		if (codeByte(code, at: i) and 0xF0) == 0x40 then i = target.sum(i, b: 1)
+		if codeByte(code, at: i) != opcode then panic("{what} {nth} of rt.asyncPreempt is not a move: {codeByte(code, at: i)}")
+		if opcode == preemptVectorOpcode then i = target.sum(i, b: 1)
+		let modRm = codeByte(code, at: target.sum(i, b: 1))
+		if (modRm and 7) != 4 or codeByte(code, at: target.sum(i, b: 2)) != 0x24 then panic("{what} {nth} of rt.asyncPreempt is not on the stack pointer")
+		i = target.sum(i, b: 3)
+		if modRm >= 0x80 'wide'
+			i = target.sum(i, b: 4)
+		end 'wide' else if modRm >= 0x40 'narrow'
+			i = target.sum(i, b: 1)
+		end 'narrow'
+	end 'moves'
+	return i
+end 'pastMoves'
+
+test 'rt.asyncPreempt on x64 lowers the stack pointer once by its whole frame and saves every register by a move'
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.windows] 'systems'
+		var u = CodeUnit.new()
+		emitAsyncPreempt(u, system: system)
+		let code = u.asm.code.clone()
+		let lowered = try target.asyncPreemptX64FrameBytes - target.preemptResumeMoved(system) otherwise panic("a frame below zero")
+		if target.readLittle(code, at: 0, width: 4) != preemptLowering then panic("rt.asyncPreempt does not open with the lea of rsp")
+		if target.readLittle(code, at: 4, width: 4) != 0x100000000 - lowered then panic("rt.asyncPreempt does not lower rsp by {lowered} bytes")
+		if codeByte(code, at: target.asyncPreemptX64PrologueBytes) != preemptPushfq then panic("rt.asyncPreempt does not save the flags after its frame record")
+		let saves = target.sum(target.asyncPreemptX64PrologueBytes, b: 1)
+		let saved = pastMoves(code, at: pastMoves(code, at: saves, count: preemptGenerals, opcode: preemptStoreOpcode, what: "save"), count: vectorRegisters, opcode: preemptVectorOpcode, what: "vector save")
+		let ending = try code.count() - preemptEndingBytes otherwise panic("a stub of no code")
+		if target.readLittle(code, at: ending, width: preemptEndingBytes) != preemptEnding then panic("rt.asyncPreempt does not end in popfq, leave and ret")
+		let loads = try ending - (saved - saves) otherwise panic("a stub shorter than its saves")
+		let loaded = pastMoves(code, at: pastMoves(code, at: loads, count: vectorRegisters, opcode: preemptVectorOpcode, what: "vector load"), count: preemptGenerals, opcode: preemptLoadOpcode, what: "load")
+		if loaded != ending then panic("rt.asyncPreempt has {ending} bytes before its end, and its loads end at {loaded}")
+	end 'systems'
+end 'rt.asyncPreempt on x64 lowers the stack pointer once by its whole frame and saves every register by a move'

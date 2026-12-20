@@ -25,7 +25,7 @@ let holdLookNanos = 200000 as Count
 
 let settleNanos = 1000000 as Count
 
-let settleLooks = 5000 as Count
+let settleWaitNanos = 5000 * nanosPerMilli
 
 let readRoom = 4096 as Count
 
@@ -116,7 +116,8 @@ end 'token'
 // firstChild waits until the process of an id has started a child, which its children file names, and gives the child's id.
 function firstChild(pid Count) returns Count
 	let buffer = alloc(readRoom)
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		let length = readSmallFile("/proc/{pid}/task/{pid}/children", buffer: buffer, room: readRoom)
 		var child = 0 as Count
 		if not failed(length) 'read'
@@ -130,6 +131,7 @@ function firstChild(pid Count) returns Count
 			free(buffer)
 			return child
 		end 'started'
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	panic("the shell {pid} did not start its sleeper")
@@ -138,12 +140,14 @@ end 'firstChild'
 // awaitSleeper waits until the shell of an id has become its sleeper, whose name the end answers it by.
 function awaitSleeper(pid Count)
 	let buffer = alloc(readRoom)
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		let length = readSmallFile("/proc/{pid}/comm", buffer: buffer, room: readRoom)
 		if not failed(length) and stringOfBytes(buffer, length: length) == sleeperComm 'became'
 			free(buffer)
 			return
 		end 'became'
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	panic("the shell {pid} did not become its sleeper")
@@ -153,9 +157,11 @@ end 'awaitSleeper'
 function awaitZombie(pid Count) returns bool
 	let scratch = alloc(statScratchBytes)
 	var zombie = false
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		zombie = statState(fieldAt(scratch, offset: detailsStatBytes), read: statRead(pid, scratch: scratch)) == zombieState
 		if zombie then break 'looks'
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	free(scratch)

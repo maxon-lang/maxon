@@ -15,7 +15,7 @@ let zombieState = 0x5A as Byte
 
 let settleNanos = 1000000 as Count
 
-let settleLooks = 5000 as Count
+let settleWaitNanos = 5000 * nanosPerMilli
 
 let endedBoundMs = 5000 as Count
 
@@ -60,10 +60,12 @@ function awaitLeaderLeft(pid Count) returns bool
 	let scratch = alloc(statScratchBytes)
 	let numbers = fieldAt(scratch, offset: detailsStatBytes)
 	var left = false
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		let read = statRead(pid, scratch: scratch)
 		left = statState(numbers, read: read) == zombieState and statHas(read, wanted: statBitThreads) and __Raw.loadWord(numbers, offset: statThreadsOffset) >= 2
 		if left then break 'looks'
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	free(scratch)

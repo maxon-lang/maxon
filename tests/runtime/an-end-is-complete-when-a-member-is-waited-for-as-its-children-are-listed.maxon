@@ -22,7 +22,7 @@ let holdLookNanos = 200000 as Count
 
 let settleNanos = 1000000 as Count
 
-let settleLooks = 5000 as Count
+let settleWaitNanos = 5000 * nanosPerMilli
 
 let readRoom = 4096 as Count
 
@@ -116,9 +116,11 @@ function awaitReaped(pid Count) returns bool
 	_ = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: __Raw.addressOf(status), arg3: 0, arg4: 0)
 	let scratch = alloc(statScratchBytes)
 	var gone = false
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		gone = failed(statRead(pid, scratch: scratch))
 		if gone then break 'looks'
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	free(scratch)
@@ -128,12 +130,14 @@ end 'awaitReaped'
 // awaitSleeper waits until the shell of an id has become its sleeper, whose name the end answers it by.
 function awaitSleeper(pid Count)
 	let buffer = alloc(readRoom)
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		let length = readSmallFile("/proc/{pid}/comm", buffer: buffer, room: readRoom)
 		if not failed(length) and stringOfBytes(buffer, length: length) == sleeperComm 'became'
 			free(buffer)
 			return
 		end 'became'
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	panic("the shell {pid} did not become its sleeper")

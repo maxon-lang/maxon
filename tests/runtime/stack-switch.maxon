@@ -1,8 +1,8 @@
 // The entry stub's code for green threads, used by hand: two stacks that rt.stackSwitch switches between, the second
 // started at rt.greenStart, the link's table of the code a green thread may be stopped in, and a thread stopped where it
-// spins and made to return into rt.asyncPreempt, by SuspendThread and SetThreadContext on Windows and by the preemption
+// spins and made to resume in rt.asyncPreempt, by SuspendThread and SetThreadContext on Windows and by the preemption
 // signal, whose handler rewrites the signal's context, on Linux and macOS. The stop is the runtime's resumeAt, which writes
-// the return address below the stopped stack pointer, and the code the trampoline calls holds the slot to that address and
+// the resume address below the stopped stack pointer and leaves that where it was, but on Windows, and the code the trampoline calls holds the slot to that address and
 // acknowledges the stop by clearing the context's pending preemption, which ends the spin.
 //> switched 1000 times, sum 500500
 //> preemptible: the test's code yes, the runtime's alloc no
@@ -209,12 +209,17 @@ function testSpinner(context Count)
 	__Raw.storeRelease(stop, offset: testDoneOffset, value: 1)
 end 'testSpinner'
 
-// testStop has the thread stopped where the words pc and sp of its saved registers say return there from rt.asyncPreempt,
+// testStop has the thread stopped where the words pc and sp of its saved registers say go on there from rt.asyncPreempt,
 // as the monitor's stop does, and keeps in the stop record where it stopped it and the slot below its stack pointer.
 function testStop(stop Count, pc Count, sp Count)
 	__Raw.storeWord(stop, offset: testStoppedAtOffset, value: __Raw.loadWord(pc, offset: 0))
 	__Raw.storeWord(stop, offset: testSlotOffset, value: resumeSlot(__Raw.loadWord(sp, offset: 0)))
+	var resumedWith = __Raw.loadWord(sp, offset: 0)
+	#if os(Windows)
+		resumedWith = resumeSlot(resumedWith)
+	#endif
 	resumeAt(pc, sp: sp)
+	if __Raw.loadWord(sp, offset: 0) != resumedWith then panic("the stop moved the stack pointer, which only Windows' does, to the resume slot")
 end 'testStop'
 
 // testPreempted is what rt.asyncPreempt calls on the stopped thread, with its context, as asyncPreempted is: it holds the
@@ -229,7 +234,7 @@ end 'testPreempted'
 
 #if os(Linux) or os(macOS)
 	// testSignal is what rt.preemptHandler calls with the signal's context on the stopped thread: it makes the stopped
-	// code return into rt.asyncPreempt.
+	// code resume in rt.asyncPreempt.
 	function testSignal(signalContext Count)
 		let pc = signalRegisterAddress(signalContext, register: SignalRegister.pc)
 		testStop(__Raw.wrappingAdd(__Raw.threadContext(), right: contextBytes), pc: pc, sp: signalRegisterAddress(signalContext, register: SignalRegister.sp))

@@ -1,0 +1,144 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// On Linux no stop reaches a thread in an uninterruptible wait: a hold of it answers `uninterruptible`, which says only to ask
+// again, since an exiting thread may wait so before the system shows its exit, and once its process ends every hold of it answers
+// `threadGone`. The program starts itself as a child and, as the child's tracer, keeps the process that the child starts stopped
+// before it has executed, so the child's thread stays in its clone, which waits uninterruptibly for the execve, until the child ends.
+//> a hold in the wait: uninterruptible
+//> a hold once the process ends: threadGone
+typealias TraceWord = int(0 to i64.max)
+
+typealias TracedThreads = Array with DebuggeeThreadId
+
+let ptraceSeize = 0x4206
+
+let ptraceInterrupt = 0x4207
+
+// traceStarts is PTRACE_O_EXITKILL, PTRACE_O_TRACEVFORK and PTRACE_O_TRACECLONE.
+let traceStarts = 0x0010000C
+
+let trapSignal = 5
+
+let killSignal = 9
+
+let reportBudgetMs = 10000
+
+let goneDeadlineMs = 20000
+
+let retryMs = 1
+
+function child() returns ExitCode
+	print("ready\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise return 9
+	let own = try Process.executablePath() otherwise return 2
+	_ = try Subprocess.run(Executable.path(own), arguments: ["one", "two"], deadline: goneDeadlineMs) otherwise return 3
+	return 0
+end 'child'
+
+function traced(request TraceWord, thread DebuggeeThreadId, data TraceWord) returns bool
+	return __Builtins.debugTraceRequest(request, try thread as TraceWord otherwise panic("a thread id is no negative word"), 0, data) != 0
+end 'traced'
+
+function isThreadOf(trace ProcessTrace, pid Pid, thread DebuggeeThreadId) returns bool
+	return not trace.threadState(pid as DebuggeeProcessId, thread: thread).hasLeft()
+end 'isThreadOf'
+
+// startedBy is the process that a thread stopped at the event of its clone made, or none for a thread of its own process.
+function startedBy(trace ProcessTrace, thread DebuggeeThreadId, pid Pid) returns Option with DebuggeeThreadId
+	let made = try trace.cloneChild(thread) otherwise return Option.none
+	// The stop a traced thread begins with names no process.
+	if made != 0 and not isThreadOf(trace, pid: pid, thread: made) then return Option.some(made)
+	return Option.none
+end 'startedBy'
+
+// letGo detaches a thread of the child that runs traced: it is interrupted and its next stop answered with the signal it held.
+function letGo(trace ProcessTrace, thread DebuggeeThreadId)
+	_ = traced(ptraceInterrupt, thread: thread, data: 0)
+	match trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(thread)) 'report'
+		nothing or
+		exited or
+		killed then return
+		stopped(_, signal, event) then _ = trace.detach(thread, signal: signal if event == TraceEvent.signalStop else 0)
+	end 'report'
+end 'letGo'
+
+// heldStart runs the traced child until one of its threads starts a process, lets every thread of the child go, that one into the
+// wait of its clone, and is the thread and the process, which stays stopped.
+function heldStart(trace ProcessTrace, pid Pid, threads TracedThreads) returns (DebuggeeThreadId, DebuggeeThreadId)
+	var known = threads.clone()
+	while true 'reports'
+		let (thread, signal, event) = match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(pid as DebuggeeProcessId)) 'report'
+			stopped(at, held, what) gives (at, held, what)
+			nothing or
+			exited or
+			killed panic("the child started no process")
+		end 'report'
+		// The started process may report its first stop before the thread that started it does, and stays in it.
+		if not isThreadOf(trace, pid: pid, thread: thread) then continue 'reports'
+		if not known.contains(thread) then known.push(thread)
+		let plain = event == TraceEvent.signalStop
+		let made = Option.none as Option with DebuggeeThreadId if plain or signal != trapSignal else startedBy(trace, thread: thread, pid: pid)
+		if made.isSome() 'started'
+			let started = made.unwrap()
+			_ = trace.detach(thread, signal: 0)
+			for other in known 'others'
+				if other != thread then letGo(trace, thread: other)
+			end 'others'
+			return (thread, started)
+		end 'started'
+		_ = trace.resume(thread, signal: signal if plain else 0, stepping: false)
+	end 'reports'
+end 'heldStart'
+
+// heldUntil holds the thread again until its hold answers other than skipped, and is that answer.
+function heldUntil(mutates sampled SampledProcess, thread SampledThread, skipped String) returns String
+	let started = Clock.nowMs()
+	while Clock.remainingMs(started, deadlineMs: goneDeadlineMs) > 0 'holds'
+		let outcome = try sampled.hold(thread) otherwise panic("a listed thread of the child is holdable")
+		if outcome.name != skipped then return outcome.name
+		match outcome 'hold'
+			held(stopped) then try sampled.resume(stopped) otherwise panic("a held thread resumes once")
+			threadGone or
+			uninterruptible or
+			unreadable then break
+		end 'hold'
+		sleep(retryMs)
+	end 'holds'
+	return skipped.clone()
+end 'heldUntil'
+
+function main() returns ExitCode
+	if CommandLine.args().count() == 3 then return 0
+	if CommandLine.args().count() == 2 then return child()
+	let own = try Process.executablePath() otherwise return 2
+	var streaming = try StreamingSubprocess.spawn(Executable.path(own), arguments: ["child"]) otherwise return 3
+	var out = try streaming.takeStdout() otherwise return 4
+	_ = try out.readLine() otherwise return 5
+	let pid = try streaming.processId() otherwise return 6
+	var sampled = try SampledProcess.open(pid) otherwise return 7
+	var trace = ProcessTrace.create()
+	var threads = TracedThreads.create(0)
+	for thread in sampled.threads() 'threads'
+		let id = thread.id as DebuggeeThreadId
+		if not traced(ptraceSeize, thread: id, data: traceStarts) then return 8
+		threads.push(id)
+	end 'threads'
+	try streaming.writeStdinLine("go") otherwise return 9
+	let (waiting, started) = heldStart(trace, pid: pid, threads: threads)
+	for thread in sampled.threads() 'listed'
+		if thread.id != (waiting as SampledThreadId) then continue 'listed'
+		// The thread runs on from its detach into the wait, where the hold finds it.
+		print("a hold in the wait: {heldUntil(sampled, thread: thread, skipped: "held")}\n")
+		_ = signalProcess(pid as DebuggeeProcessId, signal: killSignal)
+		print("a hold once the process ends: {heldUntil(sampled, thread: thread, skipped: "uninterruptible")}\n")
+	end 'listed'
+	_ = signalProcess(started as DebuggeeProcessId, signal: killSignal)
+	_ = trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(started))
+	sampled.close()
+	trace.close()
+	_ = streaming.endTree()
+	_ = try streaming.wait() otherwise 0
+	streaming.release()
+	return 0
+end 'main'

@@ -152,44 +152,26 @@ hdr "Check 2: producer killed mid-entry — the monitor must not hang"
 # are inside the ring leaves, with high probability, an entry that was reserved and will never be
 # committed. The monitor must notice the producer is gone, report the abandoned entry, and STOP —
 # the pre-commit-bit loop condition (readCursor < writeCursor) would spin on it forever.
-"$MAXON" monitor --filter=log "$DS" >"$WORK/kill-trace.txt" 2>&1 &
-MON_PID=$!
-
-# The stress runs for seconds, so any moment in here is mid-flight — this is not a window we are
-# trying to hit precisely.
-sleep 0.6
-taskkill //F //IM "$DS_IMAGE" >"$WORK/kill.log" 2>&1
+pwsh -NoProfile -File "$HERE/end-producer.ps1" -Maxon "$(cygpath -w "$MAXON")" -Image "$(cygpath -w "$DS")" \
+	-Trace "$(cygpath -w "$WORK/kill-trace.txt")" -Summary "$(cygpath -w "$WORK/kill-summary.txt")" \
+	-TimeoutSeconds "$KILL_TIMEOUT" >"$WORK/kill.log" 2>&1
 killed=$?
+echo "  $(cat "$WORK/kill.log")"
 
-waited=0
-while kill -0 "$MON_PID" 2>/dev/null && [ "$waited" -lt "$KILL_TIMEOUT" ]; do
-	sleep 1
-	waited=$((waited + 1))
-done
-
-if kill -0 "$MON_PID" 2>/dev/null; then
-	kill -9 "$MON_PID" 2>/dev/null
-	bad "the monitor was STILL RUNNING ${KILL_TIMEOUT}s after the producer was killed — it HUNG"
-else
-	wait "$MON_PID"
-	krc=$?
-	echo "  monitor exit=$krc after ${waited}s (taskkill rc=$killed)"
-
-	if [ "$killed" != 0 ]; then
-		bad "taskkill did not find $DS_IMAGE — the producer had already finished, so nothing was tested"
-	else
-		pass "the monitor terminated after the producer was killed mid-entry"
-	fi
-fi
+case "$killed" in
+	0) pass "the monitor terminated after the producer was killed mid-entry" ;;
+	2) bad "the monitor was STILL RUNNING ${KILL_TIMEOUT}s after the producer was killed — it HUNG" ;;
+	*) bad "no running producer $DS_IMAGE was ended, so nothing was tested" ;;
+esac
 
 # The abandoned count is REPORTED, not swallowed. Whether the kill lands inside an entry or between
 # two of them is a race, so a zero count is not a failure — but a non-zero one must be visible.
-if grep -aq 'abandoned (producer died mid-entry)' "$WORK/kill-trace.txt"; then
-	echo "  reported: $(grep -ao '[0-9]* abandoned (producer died mid-entry)' "$WORK/kill-trace.txt" | head -1)"
+if grep -aq 'abandoned (producer died mid-entry)' "$WORK/kill-summary.txt"; then
+	echo "  reported: $(grep -ao '[0-9]* abandoned (producer died mid-entry)' "$WORK/kill-summary.txt" | head -1)"
 	pass "the abandoned entry was reported in the summary"
 else
 	echo "  (the kill landed between entries this run — nothing was abandoned)"
-	grep -a '^\[debugstream\]' "$WORK/kill-trace.txt" | head -1 | sed 's/^/  /'
+	grep -a '^\[debugstream\]' "$WORK/kill-summary.txt" | head -1 | sed 's/^/  /'
 fi
 
 echo

@@ -271,12 +271,14 @@ let preemptEnd = 0x1400 as Count
 
 let preemptedSp = 0x1C00 as Count
 
-// x64's rt.asyncPreempt opens with push rbp; mov rbp, rsp; pushfq; then pushes of the registers.
-let x64PreemptCode = 0x5251509CE5894855 as Count
+// x64's rt.asyncPreempt opens with lea rsp, [rsp - 384], the displacement as Linux's is, and ends in leave; ret.
+let x64PreemptCode = 0xFFFFFE8024A48D48 as Count
 
-// preemptEngine debugs the program on a processor, whose memory from rt.asyncPreempt's code on holds the stub's first word,
-// the slot the stop wrote spin's address in, and below it the frame pointer x64's stub pushes first.
-function preemptEngine(arch ast.TargetArch) returns DebugEngine with CodeHost
+let x64PreemptEnd = 0xC3C9000000000000 as Count
+
+// preemptEngine debugs the program on a processor, whose memory from rt.asyncPreempt's code on holds the stub's first word
+// and last, the slot the stop wrote spin's address in, and below it the frame pointer the stub stores.
+function preemptEngine(arch ast.TargetArch, system ast.TargetSystem) returns DebugEngine with CodeHost
 	var words = project.CountList.create(0)
 	for i in 0 upto wordAt(preemptedSp, base: preemptStart) 'zeros'
 		words.push(0)
@@ -286,16 +288,19 @@ function preemptEngine(arch ast.TargetArch) returns DebugEngine with CodeHost
 	let stub = ir.rtSymbol(ir.Rt.rtAsyncPreempt)
 	let reader = match arch 'arch'
 		arm64 gives stubSidecar("arm64-macos", stub: stub, codeStart: preemptStart as mxdbg.MxdbgIndex, codeEnd: preemptEnd as mxdbg.MxdbgIndex, prologue: target.asyncPreemptArm64PrologueBytes, frameSize: target.asyncPreemptArm64FrameBytes)
-		x64 gives stubSidecar("x64-linux", stub: stub, codeStart: preemptStart as mxdbg.MxdbgIndex, codeEnd: preemptEnd as mxdbg.MxdbgIndex, prologue: 0x40, frameSize: 0x200)
+		x64 gives stubSidecar("x64-windows" if system == ast.TargetSystem.windows else "x64-linux", stub: stub, codeStart: preemptStart as mxdbg.MxdbgIndex, codeEnd: preemptEnd as mxdbg.MxdbgIndex, prologue: target.asyncPreemptX64PrologueBytes, frameSize: target.asyncPreemptX64FrameBytes)
 	end 'arch'
-	if arch == ast.TargetArch.x64 then placed(words, at: 0, value: x64PreemptCode)
+	if arch == ast.TargetArch.x64 'code'
+		placed(words, at: 0, value: x64PreemptCode)
+		placed(words, at: wordAt(minus(preemptEnd, by: wordBytes), base: preemptStart), value: x64PreemptEnd)
+	end 'code'
 	return DebugEngine.make(CodeHost.over(WordMemory.of(preemptStart, words: words)), reader: reader, textRva: 0, budgetMs: 1000)
 end 'preemptEngine'
 
 // expectSpinBelowPreempt holds a walk from registers in rt.asyncPreempt at an offset to spin where it was stopped.
-function expectSpinBelowPreempt(arch ast.TargetArch, at Count, sp Count, fp Count, what String)
+function expectSpinBelowPreempt(arch ast.TargetArch, at Count, sp Count, fp Count, what String, system ast.TargetSystem = ast.TargetSystem.linux)
 	let registers = stoppedRegisters(arch, pc: plus(preemptStart, by: at), sp: sp, fp: fp, link: staleLink)
-	expectSpinBelow(preemptEngine(arch), registers: registers, stub: ir.rtSymbol(ir.Rt.rtAsyncPreempt), sp: preemptedSp, what: what)
+	expectSpinBelow(preemptEngine(arch, system: system), registers: registers, stub: ir.rtSymbol(ir.Rt.rtAsyncPreempt), sp: preemptedSp, what: what)
 end 'expectSpinBelowPreempt'
 
 test 'a walk from arm64 rt.asyncPreempt at its first instruction or in its prologue goes on at the address the stop wrote'
@@ -304,12 +309,26 @@ test 'a walk from arm64 rt.asyncPreempt at its first instruction or in its prolo
 	expectSpinBelowPreempt(arch, at: 0x80, sp: minus(preemptedSp, by: figureNamed(mxdbg.AsyncPreemptArm64FrameBytesFigureName)), fp: spinFp, what: "inside the prologue")
 end 'a walk from arm64 rt.asyncPreempt at its first instruction or in its prologue goes on at the address the stop wrote'
 
-test 'a walk from x64 rt.asyncPreempt goes on at the address the stop wrote by its rule for every function'
-	let arch = ast.TargetArch.x64
-	let slot = minus(preemptedSp, by: wordBytes)
-	let record = minus(slot, by: wordBytes)
-	expectSpinBelowPreempt(arch, at: 0, sp: slot, fp: spinFp, what: "at the first instruction")
-	expectSpinBelowPreempt(arch, at: 1, sp: record, fp: spinFp, what: "past the push of rbp")
-	expectSpinBelowPreempt(arch, at: 4, sp: record, fp: record, what: "past the frame record")
-	expectSpinBelowPreempt(arch, at: 0x80, sp: minus(record, by: 0x180), fp: record, what: "in the body")
-end 'a walk from x64 rt.asyncPreempt goes on at the address the stop wrote by its rule for every function'
+test 'a walk from arm64 rt.asyncPreempt once it has loaded the frame pointer back goes on at the address the stop wrote'
+	let arch = ast.TargetArch.arm64
+	let branch = minus(minus(preemptEnd, by: arm64InstructionBytes), by: preemptStart)
+	expectSpinBelowPreempt(arch, at: minus(branch, by: arm64InstructionBytes), sp: minus(preemptedSp, by: figureNamed(mxdbg.AsyncPreemptArm64FrameBytesFigureName)), fp: spinFp, what: "at the release of the frame")
+	expectSpinBelowPreempt(arch, at: branch, sp: preemptedSp, fp: spinFp, what: "at the branch")
+end 'a walk from arm64 rt.asyncPreempt once it has loaded the frame pointer back goes on at the address the stop wrote'
+
+test 'a walk from x64 rt.asyncPreempt goes on at the address the stop wrote from every instruction of the stub'
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.windows] 'systems'
+		let made = minus(preemptedSp, by: target.asyncPreemptX64FrameBytes)
+		let slot = minus(preemptedSp, by: wordBytes)
+		let record = minus(slot, by: wordBytes)
+		let saved = minus(made, by: wordBytes)
+		let left = minus(preemptEnd, by: preemptStart)
+		expectSpinBelowPreempt(ast.TargetArch.x64, at: 0, sp: minus(preemptedSp, by: target.preemptResumeMoved(system)), fp: spinFp, what: "at the first instruction", system: system)
+		expectSpinBelowPreempt(ast.TargetArch.x64, at: 8, sp: made, fp: spinFp, what: "past the lea of rsp", system: system)
+		expectSpinBelowPreempt(ast.TargetArch.x64, at: 16, sp: made, fp: spinFp, what: "past the store of rbp", system: system)
+		expectSpinBelowPreempt(ast.TargetArch.x64, at: 24, sp: made, fp: record, what: "past the frame record", system: system)
+		expectSpinBelowPreempt(ast.TargetArch.x64, at: 0x80, sp: saved, fp: record, what: "in the body", system: system)
+		expectSpinBelowPreempt(ast.TargetArch.x64, at: minus(left, by: 2), sp: made, fp: record, what: "at the leave", system: system)
+		expectSpinBelowPreempt(ast.TargetArch.x64, at: minus(left, by: 1), sp: slot, fp: spinFp, what: "at the return", system: system)
+	end 'systems'
+end 'a walk from x64 rt.asyncPreempt goes on at the address the stop wrote from every instruction of the stub'

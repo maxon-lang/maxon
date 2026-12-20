@@ -424,6 +424,7 @@
 
 	public union SampleHold
 		threadGone
+		uninterruptible
 		unreadable
 		held(thread HeldThread)
 	end 'SampleHold'
@@ -739,7 +740,10 @@
 
 		/// Stop `thread` and keep it stopped until `resume`, reading its registers at the stop. Throws `unknownThread` for a
 		/// thread `threads()` did not hand out or `release` let go, `alreadyHeld` for a thread held already, and `ownProcess`
-		/// where the process is the caller's own, whose held thread could hold a lock the caller's next step takes.
+		/// where the process is the caller's own, whose held thread could hold a lock the caller's next step takes. `uninterruptible`,
+		/// on Linux, is a thread in a wait of the kernel that nothing but its end ends, which no stop reaches: it is not held, and
+		/// a hold asked again once the wait is over stops it or finds it gone, since an exiting thread may wait so before the
+		/// system shows its exit.
 		public function hold(mutates self, thread SampledThread) returns SampleHold throws SamplerError
 			try self.requireHeld(thread)
 			let raw = thread.rawHandle()
@@ -748,7 +752,7 @@
 			#if os(Linux)
 				let id = try raw as debuggee.DebuggeeThreadId otherwise panic("out of range")
 				match self.seizeForStop(id) 'seized'
-					uninterruptible then return SampleHold.unreadable
+					uninterruptible then return SampleHold.uninterruptible
 					gone then return SampleHold.threadGone
 					held then break
 				end 'seized'
@@ -786,12 +790,16 @@
 		/// describes the stop its registers were read at.
 		public function exitBegun(held HeldThread) returns bool throws SamplerError
 			try self.requireHold(held)
-			return self.exiting(held.thread.rawHandle())
+			#if os(Linux)
+				// Only a SIGKILL takes a held thread out of its stop, and the thread leaves it before the system shows it exiting.
+				return not self.threadState(held.thread.rawHandle()).isIn(debuggee.TraceProcessState.traceStopped)
+			#else
+				return self.exiting(held.thread.rawHandle())
+			#endif
 		end 'exitBegun'
 
-		// exiting is whether the thread's exit has begun. On Windows its exit status is no longer STILL_ACTIVE. On Linux a thread
-		// a SIGKILL ends leaves its stop without the tracer, and is leaving. On macOS a thread the exit of its task terminated
-		// answers no state and no information.
+		// exiting is whether the system shows the thread's exit begun. On Windows its exit status is no longer STILL_ACTIVE. On
+		// macOS a thread the exit of its task terminated answers no state and no information.
 		function exiting(raw debuggee.RegisterWord) returns bool
 			#if os(Windows) and arch(x64)
 				if not self.readBasicInformation(raw) then return false

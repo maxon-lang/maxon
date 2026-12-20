@@ -1,0 +1,61 @@
+// Two green threads hand a turn to each other and spin for it with no call, so that on one processor every turn takes a stop of
+// the one that waits. Each first calls deep and returns, so that rt.asyncPreempt's frame lies on stack it used and gave back: the
+// gate runs the program on one processor under memcheck too, which reports what a stop writes outside the stack only there.
+//> 40 turns taken
+
+let testTurns = 40 as Count
+
+let testPlayers = 2 as Count
+
+let testDepth = 100 as Count
+
+// The word the green threads share: how many turns have been taken. A turn is the green thread's whose number it is modulo the two.
+let testRecordBytes = 8 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let turns = alloc(testRecordBytes)
+	__Raw.storeWord(turns, offset: 0, value: 0)
+	let first = testPlayer(turns, number: 0)
+	let second = testPlayer(turns, number: 1)
+	_ = greenAwait(first)
+	_ = greenAwait(second)
+	write(standardOutputStream, text: itoa(__Raw.loadAcquire(turns, offset: 0), unsigned: true))
+	write(standardOutputStream, text: " turns taken\n")
+	free(turns)
+	return 0
+end 'testCoordinator'
+
+function testPlayer(turns Count, number Count) returns Count
+	let player = greenSpawn(__Raw.codeAddress("testPlay"))
+	greenSetArgument(player, index: 0, value: turns)
+	greenSetArgument(player, index: 1, value: number)
+	greenReady(player)
+	return player
+end 'testPlayer'
+
+function testDescend(depth Count) returns Count
+	if depth == 0 then return 0
+	return __Raw.wrappingAdd(testDescend(__Raw.wrappingSub(depth, right: 1)), right: 1)
+end 'testDescend'
+
+function testPlay(g Count) returns Count
+	let turns = greenArgument(g, index: 0)
+	var turn = greenArgument(g, index: 1)
+	if testDescend(testDepth) != testDepth then panic("the calls were not as deep as asked")
+	while turn < testTurns 'turns'
+		while __Raw.loadAcquire(turns, offset: 0) != turn 'spin'
+			__Raw.spinPause()
+		end 'spin'
+		turn = __Raw.wrappingAdd(turn, right: 1)
+		__Raw.storeRelease(turns, offset: 0, value: turn)
+		turn = __Raw.wrappingAdd(turn, right: testPlayers - 1)
+	end 'turns'
+	return 0
+end 'testPlay'

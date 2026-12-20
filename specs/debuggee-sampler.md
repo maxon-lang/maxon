@@ -488,6 +488,7 @@ function main() returns ExitCode
 	let outcome = try sampled.hold(first) otherwise return 6
 	match outcome 'result'
 		threadGone then print("gone\n")
+		uninterruptible then print("uninterruptible\n")
 		unreadable then print("unreadable\n")
 		held(stopped) then print("held {stopped.registers.programCounter != 0} {stackReads(sampled, held: stopped)}\n")
 	end 'result'
@@ -611,6 +612,7 @@ function readAndDrop(pid Pid) returns Option with ByteArray
 	let held = match outcome 'result'
 		held(stopped) gives stopped.clone()
 		threadGone or
+		uninterruptible or
 		unreadable panic("a waiting thread of the child is held with its registers")
 	end 'result'
 	let bytes = try sampled.read(held, address: held.registers.stackPointer(), count: 16) otherwise panic("a held thread's memory is readable")
@@ -665,6 +667,7 @@ function holdEveryThreadAndDrop(pid Pid) returns bool
 		match outcome 'result'
 			held then continue 'eachThread'
 			threadGone or
+			uninterruptible or
 			unreadable then return false
 		end 'result'
 	end 'eachThread'
@@ -691,7 +694,8 @@ the thread was leaving, which is the thread's end and not a failure to read it. 
 fills a large heap and waits for a line, then holds every thread of the child, one after another and again, from the
 moment it sends the line until each is gone. The child's exit spends milliseconds tearing the heap down, so holds land
 while it exits: on Linux the seize of an exiting thread succeeds and no stop follows (the kernel stops a thread for its
-tracer only on its way back to user code), and a thread an exit kills leaves a stop it was held in.
+tracer only on its way back to user code), and a thread an exit kills leaves a stop it was held in. An exiting thread may
+also stand in an uninterruptible wait before the system shows its exit, which a hold answers `uninterruptible`.
 
 ```maxon
 let HeapBytes = 268435456
@@ -740,6 +744,7 @@ function heldUntilGone(mutates sampled SampledProcess, threads SampledThreadArra
 			match outcome 'result'
 				held(stopped) then try sampled.resume(stopped) otherwise panic("a held thread resumes once")
 				threadGone then continue 'eachThread'
+				uninterruptible then break
 				unreadable then unreadableHolds = try unreadableHolds + 1 otherwise panic("a count of holds past a word")
 			end 'result'
 			kept.push(thread.clone())
@@ -1043,6 +1048,7 @@ function main() returns ExitCode
 	sampled.close()
 	return match outcome 'which'
 		threadGone or
+		uninterruptible or
 		unreadable gives 3
 		held gives 4
 	end 'which'

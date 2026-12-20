@@ -149,20 +149,6 @@ jobs:
           Set-ItemProperty $key -Name DumpFolder -Value $dumps -Type ExpandString
           Set-ItemProperty $key -Name DumpType -Value 1 -Type DWord
           Set-ItemProperty $key -Name DumpCount -Value 20 -Type DWord
-      # GitHub's Windows images carry no App Installer, whose winget alias is the packaged (MSIX) program that
-      # tests/runtime/a-packaged-program-starts-attached-and-detached.maxon starts, and fails without.
-      # Microsoft.WinGet.Client looks releases up through GitHub's API, and reads GITHUB_TOKEN for it: unauthenticated,
-      # the runner's shared address spends the anonymous rate limit.
-      - &windows-winget
-        name: Install App Installer, which provides winget (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          Install-PSResource -Name Microsoft.WinGet.Client -Repository PSGallery -TrustRepository -Scope CurrentUser
-          Repair-WinGetPackageManager -Latest -Force
-          if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { throw "App Installer left no winget alias on PATH" }
       - &gate-windows
         name: Gate, the part ${{ matrix.part }} (Windows)
         if: runner.os == 'Windows'
@@ -220,9 +206,37 @@ jobs:
       - *windows-git
       - uses: actions/checkout@v5
       - *macos-developer-tools
+      # The gate's step `memcheck of a preempted program`, of the part run, runs valgrind, and fails in CI where it is missing.
+      - name: Install valgrind (x64 Linux)
+        if: runner.os == 'Linux' && runner.arch == 'X64' && contains(matrix.part, 'run')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind
       - *gate-unix
       - *windows-crash-dumps
-      - *windows-winget
+      # GitHub's Windows images carry no App Installer, whose winget alias is the packaged (MSIX) program that
+      # tests/runtime/a-packaged-program-starts-attached-and-detached.maxon starts, and fails without: the corpus, of the part run.
+      # Its files come from the release's own addresses: Microsoft.WinGet.Client asks GitHub's API, which refuses a runner at times.
+      - name: Install App Installer, which provides winget (Windows)
+        if: runner.os == 'Windows' && contains(matrix.part, 'run')
+        shell: powershell
+        env:
+          WINGET_RELEASE: https://github.com/microsoft/winget-cli/releases/download/v1.30.320
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = Join-Path $env:RUNNER_TEMP 'app-installer'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $bundle = 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle'
+          $dependencies = 'DesktopAppInstaller_Dependencies.zip'
+          foreach ($file in $bundle, $dependencies) {
+            curl.exe -fsSL --retry 5 --retry-all-errors -o (Join-Path $dir $file) "$env:WINGET_RELEASE/$file"
+            if ($LASTEXITCODE -ne 0) { throw "$file was not downloaded (curl exit $LASTEXITCODE)" }
+          }
+          Expand-Archive (Join-Path $dir $dependencies) (Join-Path $dir 'dependencies')
+          $packages = (Get-ChildItem (Join-Path $dir 'dependencies\x64') -File).FullName
+          Add-AppxPackage -Path (Join-Path $dir $bundle) -DependencyPath $packages
+          if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { throw "App Installer left no winget alias on PATH" }
       - *gate-windows
       - *windows-crash-dumps-upload
 

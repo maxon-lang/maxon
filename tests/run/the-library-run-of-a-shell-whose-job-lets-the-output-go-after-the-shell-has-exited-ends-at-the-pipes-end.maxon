@@ -4,14 +4,16 @@
 // for that end and returns the shell's own status and the job's id, with no error, every time: run after run, and as many runs at
 // once, each on a thread of a parallel loop. The job sees the exit by the shell's state in `ps`, which is gone or a zombie once the
 // shell has exited, where `kill -0` would still find the zombie that a Linux run's reaper keeps until the run is let go, and wait for
-// ever. Each job is ended by the id it was given. Windows has no such shell, no `ps` and no fork that holds the parent's handles
-// until it redirects.
+// ever. Each job is ended by the identity it had as its run gave its id. Windows has no such shell, no `ps` and no fork that holds
+// the parent's handles until it redirects.
 // unsupported-targets: x64-windows
 // native-only: foreignProgram
 //> serial runs 8, ran 8, errors 0, mismatches 0
 //> loaded runs 64, ran 64, errors 0, mismatches 0
 
-let Script = "p=$$; (while ps -o stat= -p $p | grep -qv Z; do :; done; exec >/dev/null 2>&1; exec sleep 61) & echo $!"
+// The size is given because Linux's `ps` otherwise asks the terminal the runner sits on, and writes to its error of one it finds
+// too small.
+let Script = "export COLUMNS=80 LINES=24; p=$$; (while ps -o stat= -p $p | grep -qv Z; do :; done; exec >/dev/null 2>&1; exec sleep 61) & echo $!"
 
 let SerialRuns = 8
 
@@ -24,7 +26,7 @@ let RunDeadlineMs = 60000
 
 typealias RunCount = int(0 to 1000000)
 
-typealias Jobs = Array with Pid
+typealias Jobs = Array with ProcessIdentity
 
 type Tally
 	var ran as RunCount
@@ -43,7 +45,7 @@ type Tally
 		self.mismatches = try self.mismatches + other.mismatches otherwise panic("more mismatches than runs")
 		if self.first == "" then self.first = other.first.clone()
 		for job in other.jobs 'jobs'
-			self.jobs.push(job)
+			self.jobs.push(job.clone())
 		end 'jobs'
 	end 'add'
 
@@ -51,10 +53,10 @@ type Tally
 		if self.first == "" then self.first = reason.clone()
 	end 'failed'
 
-	// endJobs ends each job by the id its shell said, and says how many runs it counted.
+	// endJobs ends each job that still runs, by its identity, and says how many runs it counted.
 	function endJobs(mutates self, label String) returns String
 		for job in self.jobs 'jobs'
-			let handle = try Process.open(job) otherwise continue 'jobs'
+			let handle = try job.open() otherwise continue 'jobs'
 			try handle.kill() otherwise panic("the job {job} refused its kill")
 			handle.close()
 		end 'jobs'
@@ -87,7 +89,13 @@ function runOnce(mutates tally Tally, name String)
 		tally.failed("{name} gave no job id: [{out.stdout}]")
 		return
 	end 'unsaid'
-	tally.jobs.push(job)
+	let handle = try Process.open(job) otherwise (e) 'unopened'
+		tally.mismatches = try tally.mismatches + 1 otherwise panic("more mismatches than runs")
+		tally.failed("{name}'s job {job} could not be opened: {e.name}")
+		return
+	end 'unopened'
+	tally.jobs.push(handle.identity())
+	handle.close()
 	let exited = match out.status 'status'
 		exited(code) gives code == 0
 		signalled gives false

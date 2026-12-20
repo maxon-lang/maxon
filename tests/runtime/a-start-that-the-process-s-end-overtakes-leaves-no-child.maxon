@@ -6,6 +6,7 @@
 // seconds once the child is created (testHoldStartCreated) and ends at once; a child of the runner (created after it, so that a process
 // listing the id of a parent that is gone and whose id the runner was given is not taken for one) exits within a bound that is far
 // below that. A child that is left is ended by the test.
+// deadline-ms: 30000
 //> the runner ended while its start held the child: true
 //> no child of the runner is left: true
 
@@ -13,17 +14,18 @@ let runnerMode = "runner"
 
 let sleeperMode = "sleeper"
 
-// The deadline of the wait for the runner, which ends at once, and how long its child is waited for after it. The child would sleep
-// for sleeperMs.
-let runnerDeadlineMs = 5000 as Count
+// How long the runner waits for its start to be held.
+let holdWaitMs = 5000 as Count
+
+// The deadline of the wait for the runner, past the runner's own, and how long its child is waited for after it. The child would
+// sleep for sleeperMs.
+let runnerDeadlineMs = holdWaitMs + 2000
 
 let goneBoundMs = 10000 as Count
 
 let sleeperMs = 20000 as Count
 
 let holdLookMs = 1 as Count
-
-let holdLooks = 5000 as Count
 
 let runnerUnheld = 4 as Count
 
@@ -140,8 +142,10 @@ end 'dropArguments'
 		testHoldsChange(scheduler, clear: everyHold, add: testHoldStartCreated)
 		let starter = greenSpawn(__Raw.codeAddress("startRunner"))
 		greenReady(starter)
-		for _ in 0 upto holdLooks 'looks'
+		let deadline = eventDeadline(holdWaitMs * nanosPerMilli)
+		while true 'looks'
 			if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0 then osExitAtOnce(0)
+			if monotonicNanos() >= deadline then break 'looks'
 			sleepMs(holdLookMs)
 		end 'looks'
 		return runnerUnheld

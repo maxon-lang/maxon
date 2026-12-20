@@ -159,6 +159,7 @@ function attachedProfile(request ProfileRequest, mutates program ProfiledProgram
 		if not exit.isSome() and deadline.passed() then break
 	end 'ticks'
 	timer.close()
+	if not exit.isSome() then charges.tick(sampler, last: true)
 	#if bootstrap(true)
 		let billed = match ast.Target.host().system 'system'
 			windows gives sampler.billed()
@@ -305,7 +306,10 @@ type ProcessSampler implements ThreadSampler
 		end 'holding'
 		return match consumes hold 'outcome'
 			threadGone gives self.endedHold(process, thread: sampled)
-			unreadable gives self.unreadHold(process, thread: sampled)
+			#if not bootstrap(true)
+				uninterruptible gives ThreadHold.waiting(self.clockOf(process, thread: sampled))
+			#endif
+			unreadable gives ThreadHold.unreadable(self.clockOf(process, thread: sampled))
 			held(h) gives self.keptHold(process, held: h)
 		end 'outcome'
 	end 'hold'
@@ -318,23 +322,31 @@ type ProcessSampler implements ThreadSampler
 		return ThreadHold.gone
 	end 'endedHold'
 
-	function unreadHold(mutates self, consumes process SampledProcess, thread SampledThread) returns ThreadHold
+	// clockOf gives back the process of a hold that stopped nothing, and is the least the thread has run.
+	function clockOf(mutates self, consumes process SampledProcess, thread SampledThread) returns ThreadCpuNanos
 		var reading = process
 		let after = threadReading(reading, thread: thread)
 		self.processCell.fill(reading)
-		return ThreadHold.unreadable(after.least())
-	end 'unreadHold'
+		return after.least()
+	end 'clockOf'
 
-	// keptHold keeps a held thread for the walk or the resume that lets it go, its clock read while it stands still.
+	// keptHold keeps a held thread for the walk or the resume that lets it go, its clock read while it stands still. A held thread
+	// reads as running only where the exit of its process took it out of its stop.
 	function keptHold(mutates self, consumes process SampledProcess, consumes held HeldThread) returns ThreadHold
 		var reading = process
-		let cpu = match threadReading(reading, thread: held.thread) 'reading'
-			settled(c) gives c
-			running gives panic("profile: the clock of a held thread read as a running one's")
-		end 'reading'
+		let clock = threadReading(reading, thread: held.thread)
+		let running = match clock 'clock'
+			settled gives false
+			running gives true
+		end 'clock'
+		if running 'left'
+			if not exitBegunOf(reading, held: held) then panic("profile: the clock of a held thread read as a running one's")
+			resumed(reading, held: held)
+			return self.endedHold(reading, thread: held.thread)
+		end 'left'
 		self.processCell.fill(reading)
 		holding.fill(held)
-		return ThreadHold.held(cpu)
+		return ThreadHold.held(clock.least())
 	end 'keptHold'
 
 	// stackOf reads whether the thread's exit has begun once the walk is done and before the resume: an exit begun by then may

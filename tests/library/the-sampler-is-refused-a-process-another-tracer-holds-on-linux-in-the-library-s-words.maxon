@@ -4,14 +4,14 @@
 // with `CAP_SYS_PTRACE` is refused as any other user is, and no `ptrace_scope` of Yama's changes it): a sampler holds a thread
 // of a child, and a second `SampledProcess.open` of the child throws `notAttachable`, a refusal and not a missing process, whose
 // message is the host's refusal as the debuggee library words it. A process of another user is no target, since root traces it.
-// A thread in an uninterruptible wait (one that is still faulting in its program's pages) is `unreadable`, so the child says
+// A thread in an uninterruptible wait (one that is still faulting in its program's pages) is `uninterruptible`, so the child says
 // it is ready before it is held and the hold is asked again, within a bound, while it answers so. The child is ended whatever
 // the opens answer.
 //> notAttachable
 //> the library's refusal true
 let childSleepMs = 60000
 
-let holdAttempts = 200
+let holdWithinMs = 5000
 
 let holdRetryMs = 25
 
@@ -40,15 +40,17 @@ end 'whileHeld'
 function holdingOne(mutates holder SampledProcess, pid Pid) returns ExitCode
 	let threads = holder.threads()
 	let thread = try threads.get(0) otherwise return 5
-	for _ in 0 upto holdAttempts 'attempts'
+	let begun = Clock.nowMs()
+	while true 'attempts'
 		let outcome = try holder.hold(thread) otherwise return 6
 		match outcome 'hold'
 			threadGone then return 7
+			uninterruptible or
 			unreadable then sleep(holdRetryMs)
 			held(stopped) then return whileHeld(holder, held: stopped, pid: pid)
 		end 'hold'
+		if Clock.elapsedMs(begun) >= holdWithinMs then return 12
 	end 'attempts'
-	return 12
 end 'holdingOne'
 
 function tracedBy(pid Pid) returns ExitCode

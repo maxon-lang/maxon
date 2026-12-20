@@ -16,7 +16,7 @@ let holdLookNanos = 200000 as Count
 
 let settleNanos = 1000000 as Count
 
-let settleLooks = 5000 as Count
+let settleWaitNanos = 5000 * nanosPerMilli
 
 let childrenRoom = 4096 as Count
 
@@ -121,7 +121,8 @@ end 'token'
 // firstChild waits until the process of an id has started a child, which its children file names, and gives the child's id.
 function firstChild(pid Count) returns Count
 	let buffer = alloc(childrenRoom)
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		let length = readSmallFile("/proc/{pid}/task/{pid}/children", buffer: buffer, room: childrenRoom)
 		var child = 0 as Count
 		if not failed(length) 'read'
@@ -135,6 +136,7 @@ function firstChild(pid Count) returns Count
 			free(buffer)
 			return child
 		end 'started'
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	panic("the shell {pid} did not start its sleeper")
@@ -144,12 +146,14 @@ end 'firstChild'
 // under way, which runs no more, has not given them yet, and one that has been waited for has no stat to read.
 function awaitEnded(pid Count)
 	let look = alloc(stopLookBytes)
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		let state = pidLook(pid, look: look)
 		if state == lookEnded or state == lookUnread 'ended'
 			free(look)
 			return
 		end 'ended'
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	panic("the killed shell {pid} did not end")

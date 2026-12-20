@@ -165,12 +165,20 @@ let movToRm = 0x89 as Byte
 
 let rbpFromRsp = 0xE5 as Byte
 
+// leaOfRsp is the first bytes, as a little-endian word of loweredPrologueBytes, of a lea of rsp from itself plus a 32-bit
+// displacement, which starts rt.asyncPreempt alone: its frame record is stored by a move and not pushed.
+let leaOfRsp = 0x24A48D48 as Count
+
+let loweredPrologueBytes = 4 as Count
+
 // x64TopReturn: one that saves rbp is unwound through it once it is set, and a leaf with no frame by the registers it has
 // pushed at the instruction it stands on, which the bytes of its prologue and epilogue say.
 function x64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Option with Return where M implements ProgramMemory
 	if at >= code.count() then return Option.none
 	let framed = code.count() >= framedPrologueBytes and code.get(0) == pushRbp and code.get(1) == rexW and code.get(2) == movToRm and code.get(3) == rbpFromRsp
+	let lowered = code.count() >= loweredPrologueBytes and word(code, at: 0, width: loweredPrologueBytes) == leaOfRsp
 	if at == 0 or code.get(at) == returnByte then return returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
+	if lowered and at >= prologue then return x64RecordReturn(memory, fp: frame.fp)
 	if framed 'framed'
 		if at == 1 'pushed'
 			let savedFp = memory.readWord(frame.sp)

@@ -3,6 +3,7 @@
 // releases it, so that its reap is the event queue's, which no wait needs: on macOS that reap leaves the shell a zombie while its
 // group has another member that has not ended, and the zombie holds the group's id. The tree there is the groups that this program's
 // runs hold, and the sleeper is of it as a member of the shell's group.
+// deadline-ms: 60000
 // native-only: hostProcesses
 // unsupported-targets: x64-windows
 //> the shell has ended: true
@@ -15,7 +16,7 @@ let identifyMode = "identify"
 let sleeperName = "sleep"
 
 // How long the program looks for a process to reach a state, and how long it pauses between two looks.
-let lookBoundMs = 10000 as Milliseconds
+let lookBoundMs = 10000
 
 let lookPauseMs = 10 as Milliseconds
 
@@ -50,20 +51,20 @@ end 'jobOf'
 
 // shellEnded looks, as long as lookBoundMs, for the shell to have ended, which reaps nothing.
 function shellEnded(shell StreamingSubprocess) returns bool
-	var waited = 0 as Milliseconds
-	while waited < lookBoundMs 'looks'
+	let begun = Clock.nowMs()
+	while true 'looks'
 		let ended = try shell.hasEnded() otherwise return false
 		if ended then return true
+		if Clock.elapsedMs(begun) >= lookBoundMs then break 'looks'
 		sleep(lookPauseMs)
-		waited = waited + lookPauseMs
 	end 'looks'
 	return false
 end 'shellEnded'
 
 // becameSleeper looks, as long as lookBoundMs, for the process of an identity to be the sleeper.
 function becameSleeper(job ProcessIdentity) returns bool
-	var waited = 0 as Milliseconds
-	while waited < lookBoundMs 'looks'
+	let begun = Clock.nowMs()
+	while true 'looks'
 		let entry = try Process.entry(job.pid) otherwise return false
 		let isJob = match entry.identity() 'read'
 			value(identity) gives identity == job
@@ -72,8 +73,8 @@ function becameSleeper(job ProcessIdentity) returns bool
 			ended gives false
 		end 'read'
 		if isJob and entry.name() == sleeperName then return true
+		if Clock.elapsedMs(begun) >= lookBoundMs then break 'looks'
 		sleep(lookPauseMs)
-		waited = waited + lookPauseMs
 	end 'looks'
 	return false
 end 'becameSleeper'

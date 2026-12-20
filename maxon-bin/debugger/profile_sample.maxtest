@@ -39,8 +39,8 @@ test 'a thread that runs less than a period owes a sample where its phase puts t
 end 'a thread that runs less than a period owes a sample where its phase puts the end of a period in its run'
 
 // The threads of the scripted process, by id: one that spins in its own code, one the system gives no registers of, one that
-// ends before its first hold, one listed only from the second listing, one that never runs, and one whose exit begins while it
-// stands held.
+// ends before its first hold, one listed only from the second listing, one that never runs, one whose exit begins while it
+// stands held, and two that wait where no hold reaches them for their first waitingHolds holds: one is held after, and one is gone.
 let spinningThread = 1 as Count
 
 let unreadableThread = 2 as Count
@@ -52,6 +52,12 @@ let lateThread = 4 as Count
 let sleepingThread = 5 as Count
 
 let exitingThread = 6 as Count
+
+let wakingThread = 7 as Count
+
+let endingWaitThread = 8 as Count
+
+let waitingHolds = 2 as Count
 
 typealias ScriptedReadings = Array with project.CountList
 
@@ -106,6 +112,8 @@ type ScriptedSampler implements ThreadSampler
 		if thread == endingThread then return ThreadHold.gone
 		let cpu = nextReading(held, taken: heldTaken, thread: thread) if running.contains(thread) else (try table.itemAt(lastRead, at: thread) as ThreadCpuNanos otherwise panic("a scripted reading past a word"))
 		if thread == unreadableThread then return ThreadHold.unreadable(cpu)
+		if (thread == wakingThread or thread == endingWaitThread) and table.itemAt(holds, at: thread) <= waitingHolds then return ThreadHold.waiting(cpu)
+		if thread == endingWaitThread then return ThreadHold.gone
 		standing = Option.some(thread)
 		return ThreadHold.held(cpu)
 	end 'hold'
@@ -235,14 +243,19 @@ test 'a settled thread is held only at the tick it owes, and charged every sampl
 	assertOneThreadTicked([1000 as Count, 1000, 1300], held: project.CountList.create(0), running: false, ticks: 2, holds: "1 1 0", charged: "3 1")
 end 'a settled thread is held only at the tick it owes, and charged every sample it owes in one capture'
 
-test 'a thread whose exit began while it stood held is dropped uncharged, as one that ended before its hold'
+// owingThreeEach is a process of the threads listed, each of which owes three samples at its first tick.
+function owingThreeEach(listed project.CountList) returns ScriptedSampler
 	var listings = ScriptedReadings.create(0)
-	listings.push([spinningThread, exitingThread])
+	listings.push(listed.clone())
 	var readings = ScriptedReadings.create(0)
-	for thread in 0 to exitingThread 'threads'
-		readings.push([1000 as Count, 1300] if thread == spinningThread or thread == exitingThread else project.CountList.create(0))
+	for thread in 0 to endingWaitThread 'threads'
+		readings.push([1000 as Count, 1300] if listed.contains(thread) else project.CountList.create(0))
 	end 'threads'
-	var sampler = ScriptedSampler.settled(listings, unheld: readings)
+	return ScriptedSampler.settled(listings, unheld: readings)
+end 'owingThreeEach'
+
+test 'a thread whose exit began while it stood held is dropped uncharged, as one that ended before its hold'
+	var sampler = owingThreeEach([spinningThread, exitingThread])
 	var charges = chargesOver(sampler)
 	charges.tick(sampler)
 	table.assertEqStr(threadsSampled(charges), expected: "{spinningThread}", label: "the threads sampled after the exiting one was walked")
@@ -250,6 +263,30 @@ test 'a thread whose exit began while it stood held is dropped uncharged, as one
 	let report = finished(charges)
 	table.assertEqStr("{report.weight()} {report.captures}", expected: "3 1", label: "the samples and the captures, the spinning thread's alone")
 end 'a thread whose exit began while it stood held is dropped uncharged, as one that ended before its hold'
+
+// waitingThreadsTicked is the report of a process whose two waiting threads each owe three samples, after ticks ticks, the last of
+// them the last tick of a program the profile ends where lastTick says so, held to the threads it still samples then.
+function waitingThreadsTicked(ticks Count, lastTick bool, sampled String) returns ProfileReport
+	var sampler = owingThreeEach([wakingThread, endingWaitThread])
+	var charges = chargesOver(sampler)
+	for tick in 1 to ticks 'ticks'
+		charges.tick(sampler, last: lastTick and tick == ticks)
+	end 'ticks'
+	table.assertEqStr(threadsSampled(charges), expected: sampled, label: "the threads sampled after {ticks} ticks")
+	return finished(charges)
+end 'waitingThreadsTicked'
+
+test 'a thread that waits where no hold reaches it is charged at the tick that holds it, and never where it is gone by then'
+	let waiting = waitingThreadsTicked(waitingHolds, lastTick: false, sampled: "{wakingThread} {endingWaitThread}")
+	table.assertEqStr("{waiting.weight()} {waiting.captures} {waiting.stacksUnreadable}", expected: "0 0 0", label: "the samples, the captures and the unreadable ones while both wait")
+	let over = waitingThreadsTicked(table.successor(waitingHolds), lastTick: false, sampled: "{wakingThread}")
+	table.assertEqStr("{over.weight()} {over.captures} {over.stacksUnreadable}", expected: "3 1 0", label: "the samples, the captures and the unreadable ones once both waits are over")
+end 'a thread that waits where no hold reaches it is charged at the tick that holds it, and never where it is gone by then'
+
+test 'the last tick of a program the profile ends charges a thread that still waits to the unreadable stack'
+	let report = waitingThreadsTicked(1, lastTick: true, sampled: "{wakingThread} {endingWaitThread}")
+	table.assertEqStr("{report.weight()} {report.captures} {report.stacksUnreadable}", expected: "6 2 2", label: "the samples, the captures and the unreadable ones")
+end 'the last tick of a program the profile ends charges a thread that still waits to the unreadable stack'
 
 // namedFrames are a held stack's frames, outermost first, a runtime frame marked with a star, then its identity and whether it
 // was truncated.

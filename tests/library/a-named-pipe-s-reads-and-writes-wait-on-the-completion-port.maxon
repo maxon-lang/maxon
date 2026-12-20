@@ -3,6 +3,7 @@
 // has closed it, and a write to a pipe that a server reads writes all of it. Each server is PowerShell's NamedPipeServerStream,
 // run by a coroutine of this program's while the program opens the pipe; until the server has made its pipe an open finds none
 // (notFound), so the open is tried again every 100 ms, which lets the coroutine run, until the server has made it.
+// deadline-ms: 60000
 // runs: manual
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 // native-only: outsideMachine
@@ -13,7 +14,9 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 typealias Bytes = __ManagedMemory with Byte
 
-let tries = 200 as Count
+let serverWaitMs = 20000
+
+let copyWaitMs = 10000
 
 // serve runs a PowerShell script to its end and says how it ended.
 function serve(script String) returns String
@@ -45,23 +48,23 @@ end 'failureName'
 
 // opened is the pipe opened to read or to write, once its server has made it.
 function opened(path String, reads bool) returns __ManagedFile throws __ManagedFileError
-	for _ in 0 upto tries 'wait'
+	let begun = Clock.nowMs()
+	while true 'wait'
 		if reads 'read'
 			let reader = try __ManagedFile.openRead(path.addressableBytes()) otherwise (e) 'unread'
-				if e != __ManagedFileError.notFound then throw e
+				if e != __ManagedFileError.notFound or Clock.elapsedMs(begun) >= serverWaitMs then throw e
 				sleep(100)
 				continue 'wait'
 			end 'unread'
 			return reader
 		end 'read'
 		let writer = try __ManagedFile.openWrite(path.addressableBytes()) otherwise (e) 'unwritten'
-			if e != __ManagedFileError.notFound then throw e
+			if e != __ManagedFileError.notFound or Clock.elapsedMs(begun) >= serverWaitMs then throw e
 			sleep(100)
 			continue 'wait'
 		end 'unwritten'
 		return writer
 	end 'wait'
-	throw __ManagedFileError.notFound
 end 'opened'
 
 function readPipe(path String, mutates buffer Bytes) returns String throws __ManagedFileError
@@ -90,12 +93,13 @@ end 'writePipe'
 
 // received is what the second server wrote to its file, once it has written all of it.
 function received(out FilePath) returns String
-	for _ in 0 upto tries 'wait'
+	let begun = Clock.nowMs()
+	while true 'wait'
 		let text = try File.readText(out) otherwise ""
 		if text == "pong" then return text
+		if Clock.elapsedMs(begun) >= copyWaitMs then return "nothing"
 		sleep(50)
 	end 'wait'
-	return "nothing"
 end 'received'
 
 function main() returns ExitCode

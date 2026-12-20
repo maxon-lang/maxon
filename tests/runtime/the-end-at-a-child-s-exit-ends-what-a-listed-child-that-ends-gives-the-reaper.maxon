@@ -30,7 +30,7 @@ let holdLookNanos = 200000 as Count
 
 let settleNanos = 1000000 as Count
 
-let settleLooks = 5000 as Count
+let settleWaitNanos = 5000 * nanosPerMilli
 
 let childrenRoom = 4096 as Count
 
@@ -170,7 +170,8 @@ end 'childIds'
 
 // otherChild waits until the process of an id has a child other than one, and gives its id.
 function otherChild(pid Count, except Count) returns Count
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		let ids = childIds(pid)
 		for i in 0 upto idsCount(ids) 'ids'
 			let id = __Raw.loadWord(idsAt(ids, index: i, each: wordBytes), offset: 0)
@@ -180,6 +181,7 @@ function otherChild(pid Count, except Count) returns Count
 			end 'other'
 		end 'ids'
 		freeUncounted(ids)
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	panic("the reaper {pid} was given no child but {except}")
@@ -187,8 +189,10 @@ end 'otherChild'
 
 // awaitParent waits until the process of an id has a parent, which it has once the parent it had has given it on at its end.
 function awaitParent(pid Count, parent Count)
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		if parentOf(pid) == parent then return
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	panic("the sleeper {pid} was not given to {parent}")

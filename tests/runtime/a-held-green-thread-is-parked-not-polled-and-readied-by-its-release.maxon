@@ -14,13 +14,13 @@ let parkArgument = 1 as Count
 let flagBytes = 8 as Count
 
 // settleNanos is how long main sleeps before it counts, for the worker to have been through execute and found held, and heldNanos
-// how long it counts over: a worker that thread polls goes through it about once a millisecond. releaseRounds and roundNanos
-// bound the wait for a released worker, 2 s, which the monitor's round (at most 10 ms) is far inside.
+// how long it counts over: a worker that thread polls goes through it about once a millisecond. releaseWaitMs bounds
+// the wait for a released worker, looked for every roundNanos, which the monitor's round (at most 10 ms) is far inside.
 let settleNanos = 20000000 as Count
 
 let heldNanos = 100000000 as Count
 
-let releaseRounds = 2000 as Count
+let releaseWaitMs = 2000 as Count
 
 let roundNanos = 1000000 as Count
 
@@ -54,10 +54,9 @@ function heldRound(parks bool)
 	if pushes != 0 then panic("a held green thread was put back on the global run queue {pushes} times while it was held (parks: {parks})")
 	if __Raw.loadAcquire(flag, offset: 0) != unset then panic("a held green thread ran (parks: {parks})")
 	holdGreen(scheduler, g: worker, held: false)
-	var rounds = 0 as Count
+	let deadline = eventDeadline(releaseWaitMs * nanosPerMilli)
 	while __Raw.loadAcquire(flag, offset: 0) == unset 'release'
-		if rounds >= releaseRounds then panic("a released green thread was not readied after {releaseRounds} rounds of its release (parks: {parks})")
-		rounds = __Raw.wrappingAdd(rounds, right: 1)
+		if monotonicNanos() >= deadline then panic("a released green thread was not readied within {releaseWaitMs} ms of its release (parks: {parks})")
 		greenSleep(roundNanos)
 	end 'release'
 	_ = greenAwait(worker)

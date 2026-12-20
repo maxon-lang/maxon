@@ -29,7 +29,7 @@ let settleMicros = 1000 as Count
 
 let settleNanos = settleMicros * 1000
 
-let settleLooks = 5000 as Count
+let settleWaitNanos = 5000 * nanosPerMilli
 
 let childrenRoom = 4096 as Count
 
@@ -113,7 +113,8 @@ end 'token'
 // settle waits until the shell of an id has started its sleepers, which its children file names.
 function settle(pid Count)
 	let buffer = alloc(childrenRoom)
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		let length = readSmallFile("/proc/{pid}/task/{pid}/children", buffer: buffer, room: childrenRoom)
 		var ids = 0 as Count
 		if not failed(length) 'read'
@@ -125,6 +126,7 @@ function settle(pid Count)
 			free(buffer)
 			return
 		end 'settled'
+		if monotonicNanos() >= deadline then break 'looks'
 		sleepMicros(__Raw.threadContext(), micros: settleMicros)
 	end 'looks'
 	panic("the shell {pid} did not start its sleepers")
@@ -133,8 +135,10 @@ end 'settle'
 // awaitStarted waits until the tracking's list of the children this program started holds a number of them.
 function awaitStarted(count Count)
 	let tracking = descendantTracking(schedulerOf(__Raw.threadContext()))
-	for _ in 0 upto settleLooks 'looks'
+	let deadline = eventDeadline(settleWaitNanos)
+	while true 'looks'
 		if __Raw.loadAcquire(tracking, offset: trackHostCountOffset) == count then return
+		if monotonicNanos() >= deadline then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	panic("the reapers of the runs let go were not waited for")

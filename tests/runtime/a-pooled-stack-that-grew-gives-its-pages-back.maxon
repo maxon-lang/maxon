@@ -24,8 +24,8 @@ let recordBytes = 16 as Count
 
 let recordArgument = 0 as Count
 
-// waitRounds and roundNanos bound the wait for the pages to go: 5 s, where a processor that has found nothing to run does it at once.
-let waitRounds = 5000 as Count
+// goneWaitMs bounds the wait for the pages to go, looked for every roundNanos, where a processor that has found nothing to run does it at once.
+let goneWaitMs = 5000 as Count
 
 let roundNanos = 1000000 as Count
 
@@ -39,10 +39,9 @@ function main() returns ExitCode
 	_ = greenAwait(worker)
 	let deepest = __Raw.loadWord(record, offset: deepestOffset)
 	if deepest == 0 then panic("the worker did not recurse")
-	var rounds = 0 as Count
+	let deadline = eventDeadline(goneWaitMs * nanosPerMilli)
 	while not gaveBack(deepest) 'wait'
-		if rounds >= waitRounds then panic("a pooled stack that grew still holds its pages after {waitRounds} rounds of its processors idling")
-		rounds = __Raw.wrappingAdd(rounds, right: 1)
+		if monotonicNanos() >= deadline then panic("a pooled stack that grew still holds its pages after {goneWaitMs} ms of its processors idling")
 		greenSleep(roundNanos)
 	end 'wait'
 	free(record)

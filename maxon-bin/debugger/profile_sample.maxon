@@ -56,10 +56,12 @@ union ThreadReading
 	end 'least'
 end 'ThreadReading'
 
-// ThreadHold is what holding a thread came to: the thread had ended; the system gave no registers of it, and it runs on with the
-// least it has run; or it stands held, its clock read while it stands still.
+// ThreadHold is what holding a thread came to: the thread had ended; it waits where the system can stop it only once the wait is
+// over; the system gave no registers of it, and it runs on with the least it has run; or it stands held, its clock read while it
+// stands still.
 union ThreadHold
 	gone
+	waiting(atLeast ThreadCpuNanos)
 	unreadable(atLeast ThreadCpuNanos)
 	held(cpu ThreadCpuNanos)
 end 'ThreadHold'
@@ -133,8 +135,10 @@ type ThreadCharges
 	// tick holds every thread whose settled reading owes a sample, and every thread the host reports running, whose reading may
 	// lag what it ran. A held thread is charged from its clock read while it stands still: the stack it stands in carries every
 	// sample it owes in one capture, and a thread that owes none is let go unwalked. A thread that ended before its hold, or whose
-	// exit began while it stood held, is dropped uncharged.
-	function tick(mutates self, mutates sampler S) uses S where S implements ThreadSampler
+	// exit began while it stood held, is dropped uncharged. One that waits where no hold reaches it keeps what it owes for the tick
+	// that holds it, or drops it as gone: an exiting thread may wait so before the system shows its exit. The last tick of a program
+	// the profile ends charges it to no stack, since no later one comes.
+	function tick(mutates self, mutates sampler S, last bool = false) uses S where S implements ThreadSampler
 		var at = 0 as Count
 		while at < threads.count() 'threads'
 			let id = table.itemAt(threads, at: at).id
@@ -142,7 +146,7 @@ type ThreadCharges
 				settled(cpu) gives self.owedAt(at, cpu: cpu) > 0
 				running gives true
 			end 'reading'
-			if holds and not self.chargedHold(sampler.hold(id), sampler: sampler, at: at) 'gone'
+			if holds and not self.chargedHold(sampler.hold(id), sampler: sampler, at: at, last: last) 'gone'
 				_ = try threads.remove(at) otherwise panic("profile: a thread past the threads sampled")
 				continue 'threads'
 			end 'gone'
@@ -156,9 +160,10 @@ type ThreadCharges
 
 	// chargedHold charges a held thread what its reading owes and gives whether the thread was still there to be charged. One the
 	// system gave no registers of runs on, charged from the least it has run.
-	function chargedHold(mutates self, consumes hold ThreadHold, mutates sampler S, at Count) uses S returns bool where S implements ThreadSampler
+	function chargedHold(mutates self, consumes hold ThreadHold, mutates sampler S, at Count, last bool) uses S returns bool where S implements ThreadSampler
 		match consumes hold 'hold'
 			gone then return false
+			waiting(atLeast) then self.chargedUnreadable(at, owed: self.owedAt(at, cpu: atLeast) if last else 0)
 			unreadable(atLeast) then self.chargedUnreadable(at, owed: self.owedAt(at, cpu: atLeast))
 			held(cpu) then return self.chargedHeld(sampler, at: at, owed: self.owedAt(at, cpu: cpu))
 		end 'hold'

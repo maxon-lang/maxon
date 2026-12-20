@@ -148,7 +148,7 @@ probeArmedRegistration() {
 
 	{
 		echo "probe: SIGKILL worker $first at $(date +%T)"
-		kill -KILL "$first" 2>/dev/null
+		killRecorded "$first" KILL
 		sleep 5
 		if kill -0 "$parent" 2>/dev/null; then
 			alive="still running"
@@ -161,7 +161,7 @@ probeArmedRegistration() {
 		echo "probe: SIGKILL the remaining workers at $(date +%T)"
 		for w in $workers; do
 			[ "$w" = "$first" ] && continue
-			kill -KILL "$w" 2>/dev/null
+			killRecorded "$w" KILL
 		done
 		sleep 5
 		if kill -0 "$parent" 2>/dev/null; then

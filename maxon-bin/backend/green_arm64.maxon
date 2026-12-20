@@ -206,6 +206,8 @@ let preemptGeneralSlots = 31
 
 let preemptLinkSlot = 30
 
+let preemptRecordRegister = 29
+
 let preemptFlagsDisp = 248
 
 let preemptVectorsDisp = 256
@@ -261,13 +263,18 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.arm64Load(resume, base: target.Arm64Register.sp, disp: preemptFlagsDisp)
 	encodeArm64MsrNzcv(u.asm.code, src: resume)
 	for r in 0 upto preemptGeneralSlots 'loadGprs'
-		if arm64Preserved(r) 'saved'
+		if arm64Preserved(r) and r != preemptRecordRegister 'saved'
 			u.asm.arm64Load(target.arm64RegisterOf(regNumOfCount(r)), base: target.Arm64Register.sp, disp: arm64Disp(r * wordBytes))
 		end 'saved'
 	end 'loadGprs'
 	u.asm.arm64Load(resume, base: target.Arm64Register.sp, disp: resumeDisp)
+	// The frame record leads a walk to the stopped code until x29 is loaded, last, and from there the rows do.
+	u.asm.arm64Load(target.Arm64Register.x29, base: target.Arm64Register.sp, disp: arm64Disp(preemptRecordDisp))
+	let restored = u.asm.pos()
 	u.asm.arm64ReleaseStack(target.asyncPreemptArm64FrameBytes)
 	u.asm.arm64JumpRegister(resume)
+	let epilogue = try u.asm.pos() - restored otherwise panic("backend: an epilogue that ends before it starts")
+	if epilogue != target.asyncPreemptArm64EpilogueBytes then panic("backend: rt.asyncPreempt's epilogue is {epilogue} bytes, and asyncPreemptArm64EpilogueBytes says {target.asyncPreemptArm64EpilogueBytes}")
 	u.setSectionStack(target.asyncPreemptArm64FrameBytes)
 end 'emitArm64AsyncPreempt'
 

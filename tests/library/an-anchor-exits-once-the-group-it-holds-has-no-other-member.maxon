@@ -3,6 +3,7 @@
 // sleeper. On macOS the run's anchor, this program's own image and its child, leads the group that the shell was started into, and
 // holds it once the wait has reaped the shell. This program kills the sleeper, and the anchor's next look at its group finds no member
 // but itself, and it exits: the listing holds no child of this program, looked for as long as a bound.
+// deadline-ms: 60000
 // native-only: foreignProgram
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 //> the job became the sleeper: true
@@ -17,7 +18,7 @@ let script = "p=$$; (while kill -0 $p 2>/dev/null; do :; done; exec sleep 61) >/
 let sleeperName = "sleep"
 
 // How long the program looks for a process to change, and how long it pauses between two looks.
-let lookBoundMs = 10000 as Milliseconds
+let lookBoundMs = 10000
 
 let lookPauseMs = 10 as Milliseconds
 
@@ -37,12 +38,12 @@ end 'jobOfShell'
 
 // becameSleeper looks, as long as lookBoundMs, for the process of an id to be the sleeper.
 function becameSleeper(job Pid) returns bool
-	var waited = 0 as Milliseconds
-	while waited < lookBoundMs 'looks'
+	let begun = Clock.nowMs()
+	while true 'looks'
 		let entry = try Process.entry(job) otherwise return false
 		if entry.name() == sleeperName then return true
+		if Clock.elapsedMs(begun) >= lookBoundMs then break 'looks'
 		sleep(lookPauseMs)
-		waited = waited + lookPauseMs
 	end 'looks'
 	return false
 end 'becameSleeper'
@@ -60,11 +61,11 @@ end 'childCount'
 
 // childrenGone looks, as long as lookBoundMs, for the listing to hold no child of this program.
 function childrenGone() returns bool
-	var waited = 0 as Milliseconds
-	while waited < lookBoundMs 'looks'
+	let begun = Clock.nowMs()
+	while true 'looks'
 		if childCount() == 0 then return true
+		if Clock.elapsedMs(begun) >= lookBoundMs then break 'looks'
 		sleep(lookPauseMs)
-		waited = waited + lookPauseMs
 	end 'looks'
 	return false
 end 'childrenGone'

@@ -1042,7 +1042,7 @@ end 'honourAsk'
 
 // stopFinding is what a thread the monitor has stopped (suspended on Windows, in the preemption signal's handler on Linux
 // and macOS), at an instruction and a stack pointer, was found doing, as the count of preemption it is counted in:
-// preemptCountStoppedOffset when it may be made to return into rt.asyncPreempt, which it may when it runs a green thread
+// preemptCountStoppedOffset when it may be made to resume in rt.asyncPreempt, which it may when it runs a green thread
 // that the monitor asked to stop, it is not in a call into the system, no test of the runtime holds green threads unstopped
 // (testHoldNoPreempt), the instruction is of the code that the link marks preemptible (the program's, never the runtime's, a
 // routine, the stub or a DLL's), and the stack pointer is within the green thread's stack, at least asyncPreemptStackBytes above
@@ -1097,22 +1097,26 @@ function preemptibleAt(address Count) returns bool
 	return false
 end 'preemptibleAt'
 
-// resumeSlot is the word rt.asyncPreempt returns through for a green thread stopped with a stack pointer: the word below
+// resumeSlot is the word rt.asyncPreempt resumes through for a green thread stopped with a stack pointer: the word below
 // it, which no code's data is in.
 function resumeSlot(stackPointer Count) returns Count
 	return __Raw.wrappingSub(stackPointer, right: wordBytes)
 end 'resumeSlot'
 
-// resumeAt has a thread stopped where the words pc and sp of its saved registers say return there from rt.asyncPreempt:
-// it writes the address it was stopped at in its resume slot and sends it to the stub, whose x64 form starts with the
-// stack pointer at the slot and returns through it, and whose arm64 form keeps the slot below the stack pointer and
-// branches through it. The slot is written before the thread runs the stub's first instruction, so a walk of the stack,
-// a sample or a dump finds the stopped code through it from there on. The slot must be writable by the stopping thread:
-// Windows grows a stack through its guard page only for the thread whose stack it is.
+// resumeAt has a thread stopped where the words pc and sp of its saved registers say go on there from rt.asyncPreempt: it
+// writes the address it was stopped at in its resume slot, the top word of the stub's frame, and sends it to the stub. The
+// slot is written before the thread runs the stub's first instruction, so a walk of the stack, a sample or a dump finds the
+// stopped code through it from there on. The slot must be writable by the stopping thread: Windows grows a stack through its
+// guard page only for the thread whose stack it is.
+//
+// The stack pointer stays where it was, unlike Go's pushCall, since memcheck does not see a signal's handler move it and would
+// hold the stub's frame to be outside the stack: until the stub lowers it nothing writes the slot, as the kernel delivers a
+// signal on the thread's signal stack, or past the red zone. On Windows it moves to the slot, as Go's PushCall moves it: a
+// special user APC may run as the thread resumes, and the kernel lays its frame right below the stack pointer.
 function resumeAt(pc Count, sp Count)
 	let slot = resumeSlot(__Raw.loadWord(sp, offset: 0))
 	__Raw.storeWord(slot, offset: 0, value: __Raw.loadWord(pc, offset: 0))
-	#if arch(x64)
+	#if os(Windows)
 		__Raw.storeWord(sp, offset: 0, value: slot)
 	#endif
 	__Raw.storeWord(pc, offset: 0, value: __Raw.asyncPreemptAddress())
