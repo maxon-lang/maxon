@@ -6,10 +6,10 @@
 // hold every processor while a ticker sleeps testTicks times, which it does only as the monitor stops spinners, and the
 // asks stay within one a slice for each processor.
 //
-// How long the monitor takes to run depends on the machine's load, so the test never assumes it: the raw call goes on
-// until the first ask has come and testBlockMillis have passed, and the spinners until the ticker has run, each up to
-// testDeadlineNanos, and only then is a missing ask or tick an error. The most asks allowed is measured against the time
-// that really passed.
+// How long the monitor takes to run depends on the machine's load, so no time decides that it did not: the raw call goes on until
+// the first ask has come and testBlockMillis have passed, and the spinners until the ticker has run, so a monitor that never asks or
+// never stops a spinner leaves the test running until the runner's deadline, whose dump shows who holds each processor. The most
+// asks allowed is measured against the time that really passed.
 // runs: alone
 //> a raw call was asked to stop once a slice, and the ticker ran while every processor spun
 
@@ -19,9 +19,6 @@ let testBlockMillis = 300 as Count
 // testChunkMillis is how long one raw sleep lasts: the raw call goes on in chunks until the ask has come.
 let testChunkMillis = 20 as Count
 
-// testDeadlineNanos is how long each half waits for the monitor before the test fails, within the runner's 10 seconds.
-let testDeadlineNanos = 4000000000 as Count
-
 let testTicks = 5 as Count
 
 // testReaskSlack is how many more signals than one each reaskLongestNanos the raw call may get: its first ask, the asks
@@ -30,21 +27,19 @@ let testReaskSlack = 10 as Count
 
 let testTickNanos = 1000000 as Count
 
-// The record the green threads share: the flag that ends the spinners, how many spin, how many times the ticker woke, the
-// time the half gives up at, and what the raw call needs: the asks before it and the time before which it does not end.
+// The record the green threads share: the flag that ends the spinners, how many spin, and what the raw call needs: the asks before
+// it and the time before which it does not end. testSpinnersOffset holds how many spinners there are.
 let testFlagOffset = 0 as Count
 
 let testSpinningOffset = 8 as Count
 
-let testTicksOffset = 16 as Count
+let testBaselineOffset = 16 as Count
 
-let testGiveUpOffset = 24 as Count
+let testMinimumOffset = 24 as Count
 
-let testBaselineOffset = 32 as Count
+let testSpinnersOffset = 32 as Count
 
-let testMinimumOffset = 40 as Count
-
-let testRecordBytes = 48 as Count
+let testRecordBytes = 40 as Count
 
 function main() returns ExitCode
 	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
@@ -55,13 +50,15 @@ end 'main'
 
 function testCoordinator(g Count) returns Count
 	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
 	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testFlagOffset, value: 0)
+	__Raw.storeWord(shared, offset: testSpinningOffset, value: 0)
 	var asks = testAsks(scheduler)
 	let stops = __Raw.loadAcquire(scheduler, offset: schedPreemptStopsOffset)
 	var start = osClockNanos()
 	__Raw.storeWord(shared, offset: testBaselineOffset, value: asks)
 	__Raw.storeWord(shared, offset: testMinimumOffset, value: __Raw.wrappingAdd(start, right: testBlockMillis * nanosPerMilli))
-	__Raw.storeWord(shared, offset: testGiveUpOffset, value: __Raw.wrappingAdd(start, right: testDeadlineNanos))
 	let blocker = greenSpawn(__Raw.codeAddress("testBlocker"))
 	greenSetArgument(blocker, index: 0, value: shared)
 	greenReady(blocker)
@@ -74,14 +71,11 @@ function testCoordinator(g Count) returns Count
 	if blockStops > mostStops 'flooded'
 		panic("the monitor signalled the raw call {blockStops} times in {blockElapsed / nanosPerMilli} ms, more than once each {reaskLongestNanos / nanosPerMicro} us: at most {mostStops}")
 	end 'flooded'
-	if blockAsks == 0 'unasked'
-		panic("a green thread in a raw call for {testDeadlineNanos / nanosPerMilli} ms was never asked to stop")
-	end 'unasked'
 	let spinners = osProcessorCount()
+	__Raw.storeWord(shared, offset: testSpinnersOffset, value: spinners)
 	let list = alloc(try spinners * wordBytes otherwise panic("too many processors"))
 	asks = testAsks(scheduler)
 	start = osClockNanos()
-	__Raw.storeWord(shared, offset: testGiveUpOffset, value: __Raw.wrappingAdd(start, right: testDeadlineNanos))
 	for i in 0 upto spinners 'spawn'
 		let spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
 		greenSetArgument(spinner, index: 0, value: shared)
@@ -96,11 +90,9 @@ function testCoordinator(g Count) returns Count
 		_ = greenAwait(__Raw.loadWord(list, offset: try i * wordBytes otherwise panic("too many processors")))
 	end 'await'
 	testCheckPace(__Raw.wrappingSub(testAsks(scheduler), right: asks), elapsed: __Raw.wrappingSub(osClockNanos(), right: start), procs: spinners, what: "the spinners")
-	if __Raw.loadWord(shared, offset: testTicksOffset) != testTicks 'unticked'
-		panic("the ticker did not run {testTicks} times in {testDeadlineNanos / nanosPerMilli} ms while every processor spun")
-	end 'unticked'
 	free(list)
 	free(shared)
+	testHoldsChange(scheduler, clear: testWatch, add: 0)
 	testWrite("a raw call was asked to stop once a slice, and the ticker ran while every processor spun\n")
 	return 0
 end 'testCoordinator'
@@ -121,60 +113,46 @@ function testCheckPace(asks Count, elapsed Count, procs Count, what String)
 end 'testCheckPace'
 
 // testBlocker sleeps in the system with no bracket, so it holds its processor and the monitor sees it running, until the
-// monitor has asked it to stop and the least time has passed, or the time to give up.
+// monitor has asked it to stop and the least time has passed.
 function testBlocker(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
 	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
 	let baseline = __Raw.loadWord(shared, offset: testBaselineOffset)
 	let minimum = __Raw.loadWord(shared, offset: testMinimumOffset)
-	let giveUp = __Raw.loadWord(shared, offset: testGiveUpOffset)
-	var finished = false
-	while not finished 'blocking'
+	while osClockNanos() < minimum or testAsks(scheduler) == baseline 'blocking'
 		testBlock(testChunkMillis)
-		let now = osClockNanos()
-		finished = now >= giveUp or (now >= minimum and testAsks(scheduler) != baseline)
 	end 'blocking'
 	return 0
 end 'testBlocker'
 
-// testSpinsPerClock is how many rounds a spinner spins between two reads of the clock. The read is the runtime's code,
-// which the monitor never stops, so a spinner that read the clock every round would be in it nearly all the time and be
-// stopped only when an ask happened to find it between two reads; this way it spends all but a sliver of its time in the
-// program's code, as the busy loop the test is about does.
-let testSpinsPerClock = 65536 as Count
-
+// testSpinner spins in the program's code alone, where the monitor can stop it, until the ticker is done.
 function testSpinner(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
-	let giveUp = __Raw.loadWord(shared, offset: testGiveUpOffset)
 	_ = __Raw.atomicAdd(shared, offset: testSpinningOffset, value: 1)
-	var spins = 0 as Count
+	testStateChanged(schedulerOfThread())
 	while __Raw.loadWord(shared, offset: testFlagOffset) == 0 'spin'
 		__Raw.spinPause()
-		spins = __Raw.wrappingAdd(spins, right: 1)
-		if spins == testSpinsPerClock 'look'
-			if osClockNanos() >= giveUp then break 'spin'
-			spins = 0
-		end 'look'
 	end 'spin'
 	return 0
 end 'testSpinner'
 
-// testTicker sleeps until every spinner spins, then testTicks times more, each wake one that only a stop of a spinner lets
-// it run, and ends the spinners. It counts its wakes, and stops counting at the time to give up, when the spinners end.
+// testTicker waits until every spinner spins, then sleeps testTicks times, each wake one that only a stop of a spinner lets it run,
+// and ends the spinners.
 function testTicker(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
-	let giveUp = __Raw.loadWord(shared, offset: testGiveUpOffset)
-	while __Raw.loadWord(shared, offset: testSpinningOffset) != osProcessorCount() and osClockNanos() < giveUp 'started'
+	watchUntil(__Raw.codeAddress("testEverySpins"), argument: shared)
+	for _ in 0 upto testTicks 'ticks'
 		greenSleep(testTickNanos)
-	end 'started'
-	for i in 0 upto testTicks 'ticks'
-		greenSleep(testTickNanos)
-		if osClockNanos() >= giveUp then break 'ticks'
-		__Raw.storeWord(shared, offset: testTicksOffset, value: __Raw.wrappingAdd(__Raw.loadWord(shared, offset: testTicksOffset), right: 1))
 	end 'ticks'
 	__Raw.storeWord(shared, offset: testFlagOffset, value: 1)
 	return 0
 end 'testTicker'
+
+// testEverySpins reads the count of spinners from the record: osProcessorCount may make a blocking call, which a watch's condition
+// may not.
+function testEverySpins(shared Count) returns Count
+	return set if __Raw.loadAcquire(shared, offset: testSpinningOffset) == __Raw.loadWord(shared, offset: testSpinnersOffset) else unset
+end 'testEverySpins'
 
 // testTimespecBytes is a timespec, its seconds and its nanoseconds, a word each on Linux and macOS.
 let testTimespecBytes = 16 as Count
