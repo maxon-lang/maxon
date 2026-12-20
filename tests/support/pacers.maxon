@@ -1,0 +1,202 @@
+// The pacers of the tests of a ticker's grid: a service that arms a Ticker with a next(m) in the handler of each tick and keeps
+// what the tests read of its ticks, and the helpers that read it.
+// with: waiters
+// with: tickers
+
+// Pacer arms a ticker of any period and handles each tick for count ticks, busy ms of work in each handler. It counts the ticks
+// that came early (before the k-th period), and those off the grid: a tick is off it only if it is so for every origin of the
+// grid, which starts when the ticker is made, a moment the service does not see, between the readings of the clock before and
+// after notifyEvery (made, in whole milliseconds after the start), however long the making takes on a loaded or emulated machine.
+export service Pacer implements Ends
+	var tickers as Tickers
+	var waiting as Waiters
+	var start as InstantMs
+	var period as DurationMs
+	var work as DurationMs
+	var most as Amount
+	var ticks as Amount
+	var early as Amount
+	var calledAt as DurationMs
+	var lastAt as DurationMs
+	var made as DurationMs
+	var offGrid as Amount
+
+	static function create() returns Self
+		return Self{tickers: Tickers.create(0), waiting: Waiters.none(), start: Clock.nowMs(), period: 0, work: 0, most: 0, ticks: 0, early: 0, calledAt: 0, lastAt: 0, made: 0, offGrid: 0}
+	end 'create'
+
+	export function begin(mutates self, every DurationMs, busy DurationMs, count Amount) returns Amount
+		self.period = every
+		self.work = busy
+		self.most = count
+		self.ticks = 0
+		self.early = 0
+		self.calledAt = 0
+		self.lastAt = 0
+		self.offGrid = 0
+		self.start = Clock.nowMs()
+		self.tickers.push(Ticker.notifyEvery(every, message: self.handle.post(Pacer.Message.tick)))
+		self.made = Clock.elapsedMs(self.start)
+		return count
+	end 'begin'
+
+	export function tick(mutates self)
+		let at = Clock.elapsedMs(self.start)
+		self.ticks = try self.ticks + 1 otherwise self.ticks
+		let due = try self.period * (self.ticks as DurationMs) otherwise 0
+		if at < due then self.early = try self.early + 1 otherwise self.early
+		if self.ticks > 1 and at < gridBound(self.calledAt, made: self.made, period: self.period) 'off'
+			self.offGrid = try self.offGrid + 1 otherwise self.offGrid
+		end 'off'
+		self.lastAt = at
+		var t = try self.tickers.pop() otherwise panic("a tick with no ticker")
+		if self.ticks == self.most 'last'
+			t.cancel()
+			self.waiting.reached(self.ticks)
+			return
+		end 'last'
+		if self.work > 0 then sleep(self.work as Milliseconds)
+		self.calledAt = Clock.elapsedMs(self.start)
+		t.next(self.handle.post(Pacer.Message.tick))
+		self.tickers.push(t)
+	end 'tick'
+
+	// untilLast answers with the ticks handled once the last one has been, at once if it has.
+	export function untilLast(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: self.most, now: self.ticks)
+		return
+	end 'untilLast'
+
+	export function earlyTicks() returns Amount
+		return self.early
+	end 'earlyTicks'
+
+	export function offGridTicks() returns Amount
+		return self.offGrid
+	end 'offGridTicks'
+
+	export function lastTickAt() returns DurationMs
+		return self.lastAt
+	end 'lastTickAt'
+
+	function finish(consumes self)
+		_ = cancelTickers(self.tickers)
+	end 'finish'
+end 'Pacer'
+
+// lapEarly runs a lap of count ticks, every ms apart with busy ms of work in each handler, to its last tick, and says how many
+// of them came early.
+export function lapEarly(p Pacer.handle, every DurationMs, busy DurationMs, count Amount) returns Amount
+	let begun = try p.begin(every, busy: busy, count: count) otherwise panic("a send to a service that runs")
+	_ = await begun
+	let last = try p.untilLast() otherwise panic("a send to a service that runs")
+	_ = try await last otherwise panic("the ticker ended before its last tick")
+	let early = try p.earlyTicks() otherwise panic("a send to a service that runs")
+	return await early
+end 'lapEarly'
+
+export function offGridOf(p Pacer.handle) returns Amount
+	let pending = try p.offGridTicks() otherwise panic("a send to a service that runs")
+	return await pending
+end 'offGridOf'
+
+export function lastOf(p Pacer.handle) returns DurationMs
+	let pending = try p.lastTickAt() otherwise panic("a send to a service that runs")
+	return await pending
+end 'lastOf'
+
+// gridBound is the first reading a tick may have after a next(m) read at c, over every grid whose origin is between the
+// readings 0 and made: c itself when some such origin puts a point at c (c mod period within made), and else the next point
+// of the grid that starts at 0, c rounded up to a multiple of the period. With made 0 it is c rounded up.
+function gridBound(c DurationMs, made DurationMs, period DurationMs) returns DurationMs
+	if period == 0 then return c
+	let past = c mod period
+	if past <= made then return c
+	return try c + period - past otherwise c
+end 'gridBound'
+
+export let latePeriod = 10 as DurationMs
+
+export let lateBy = 35 as DurationMs
+
+// LatePacer is a ticker of latePeriod whose first tick's handler ends lateBy after the tick, so that the ticks that pass while it
+// runs are the ticker's to skip. It is cancelled at its third tick, and keeps when each of the three came and when its next(m)
+// was called in the first and the second.
+export service LatePacer implements Ends
+	var tickers as Tickers
+	var waiting as Waiters
+	var start as InstantMs
+	var ticks as Amount
+	var second as DurationMs
+	var third as DurationMs
+	var firstCall as DurationMs
+	var secondCall as DurationMs
+
+	static function create() returns Self
+		return Self{tickers: Tickers.create(0), waiting: Waiters.none(), start: Clock.nowMs(), ticks: 0, second: 0, third: 0, firstCall: 0, secondCall: 0}
+	end 'create'
+
+	export function begin(mutates self) returns Amount
+		self.start = Clock.nowMs()
+		self.tickers.push(Ticker.notifyEvery(latePeriod, message: self.handle.post(LatePacer.Message.tick)))
+		return 0
+	end 'begin'
+
+	export function tick(mutates self)
+		let at = Clock.elapsedMs(self.start)
+		self.ticks = try self.ticks + 1 otherwise self.ticks
+		var t = try self.tickers.pop() otherwise panic("a tick with no ticker")
+		if self.ticks == 1 'late'
+			let until = latePeriod + lateBy
+			if at < until then sleep((until - at) as Milliseconds)
+		end 'late'
+		if self.ticks == 2 then self.second = at
+		if self.ticks == 3 'third'
+			self.third = at
+			t.cancel()
+			self.waiting.reached(self.ticks)
+			return
+		end 'third'
+		let called = Clock.elapsedMs(self.start)
+		if self.ticks == 1 'first'
+			self.firstCall = called
+		end 'first' else 'second'
+			self.secondCall = called
+		end 'second'
+		t.next(self.handle.post(LatePacer.Message.tick))
+		self.tickers.push(t)
+	end 'tick'
+
+	// untilThird answers with the ticks handled once the third has been, at once if it has.
+	export function untilThird(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: 3, now: self.ticks)
+		return
+	end 'untilThird'
+
+	// at is when the second or third tick came (which 2 or 3), or when the first or second tick's next(m) was called (which
+	// 1 or 4).
+	export function at(which Amount) returns DurationMs
+		if which == 1 then return self.firstCall
+		if which == 2 then return self.second
+		return self.third if which == 3 else self.secondCall
+	end 'at'
+
+	function finish(consumes self)
+		_ = cancelTickers(self.tickers)
+	end 'finish'
+end 'LatePacer'
+
+// awaitThird starts the ticker and waits for its third tick.
+export function awaitThird(p LatePacer.handle)
+	let begun = try p.begin() otherwise panic("a send to a service that runs")
+	_ = await begun
+	let reached = try p.untilThird() otherwise panic("a send to a service that runs")
+	_ = try await reached otherwise panic("the ticker ended before its third tick")
+end 'awaitThird'
+
+export function atOf(p LatePacer.handle, which Amount) returns DurationMs
+	let pending = try p.at(which) otherwise panic("a send to a service that runs")
+	return await pending
+end 'atOf'

@@ -6,32 +6,38 @@
 //> risky failed
 //> risky=5
 //> logged=2
-export typealias Amount = int(0 to 1000000)
+// with: waiters
 
-export enum StartError implements Error
+enum StartError implements Error
 	negative
 end 'StartError'
 
-export enum RiskError implements Error
+enum RiskError implements Error
 	tooBig
 end 'RiskError'
 
 service Slow
 	var seen as Amount
+	var looks as Amount
 
 	static function create() returns Self
 		sleep(200)
-		return Self{seen: 0}
+		return Self{seen: 0, looks: 0}
 	end 'create'
 
 	static function checked(start Amount, negative bool) returns Self throws StartError
 		if negative then throw StartError.negative
-		return Self{seen: start}
+		return Self{seen: start, looks: 0}
 	end 'checked'
 
 	export function note(mutates self, text String)
 		if text != "" then self.seen = try self.seen + 1 otherwise 0
 	end 'note'
+
+	export function look(mutates self) returns Amount
+		self.looks = try self.looks + 1 otherwise 0
+		return self.looks
+	end 'look'
 
 	export function count() returns Amount
 		return self.seen
@@ -45,18 +51,23 @@ end 'Slow'
 
 service Log
 	var lines as Amount
+	var waiting as Waiters
 
 	static function create() returns Self
-		return Self{lines: 0}
+		return Self{lines: 0, waiting: Waiters.none()}
 	end 'create'
 
 	export function add(mutates self, text String)
 		if text != "" then self.lines = try self.lines + 1 otherwise 0
+		self.waiting.reached(self.lines)
 	end 'add'
 
-	export function count() returns Amount
-		return self.lines
-	end 'count'
+	// untilLines answers with the lines counted once there are n, at once if there are.
+	export function untilLines(mutates self, n Amount) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: n, now: self.lines)
+		return
+	end 'untilLines'
 end 'Log'
 
 service Worker
@@ -94,7 +105,7 @@ function main() returns ExitCode
 		end 'refused'
 	end 'fill'
 	if startsChecked(true) then print("unexpected service\n")
-	_ = try slow.count() otherwise panic("the service runs")
+	_ = try slow.look() otherwise panic("the service runs")
 	print("slow={try await slow.count() otherwise 0}\n")
 	let bad = try slow.risky(50) otherwise panic("the service runs")
 	let r = try await bad otherwise 0
@@ -107,10 +118,8 @@ function main() returns ExitCode
 	try worker.work(log.handle) otherwise ignore
 	worker.handle.shutdown()
 	worker.wait()
-	while (try await log.count() otherwise 0) < 2 'logging'
-		sleep(1)
-	end 'logging'
-	print("logged={try await log.count() otherwise 0}\n")
+	let logging = try log.untilLines(2) otherwise panic("the service runs")
+	print("logged={try await logging otherwise 0}\n")
 	log.handle.shutdown()
 	log.wait()
 	slow.handle.shutdown()

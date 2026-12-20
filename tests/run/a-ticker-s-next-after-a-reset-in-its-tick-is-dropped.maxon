@@ -3,16 +3,19 @@
 // ticker is armed already, so m is dropped, never handled, and the reset's message posts a period after the reset, not on
 // the old grid, which would be 6 ms after it; the tick after that is two periods after the reset. Twenty rounds of it, and
 // the ticker is cancelled at the end, with nothing left.
+// with: waiters
+// with: tickers
 //> 20 resets in a tick's handler: every next after one dropped, every reset's tick at least 10 ms after it, the next at least 20
-export typealias Amount = int(0 to 1000000)
-
-typealias Tickers = Array with Ticker
 
 let period = 10 as DurationMs
 
 let twoPeriods = 20 as DurationMs
 
 let rounds = 20 as Amount
+
+// windowMs is how long after the last tick the look for a violation goes on: two periods and a millisecond, past the one
+// grid point that a ticker not ended would still have had.
+let windowMs = 21 as DurationMs
 
 // The tags of a tick: one of the grid, the message of a next after a reset, which must be dropped, and the reset's.
 let gridTag = 0 as Amount
@@ -23,14 +26,14 @@ let resetTag = 2 as Amount
 
 service Pacer implements Ends
 	var tickers as Tickers
+	var window as Window
 	var round as Amount
 	var resetAt as InstantMs
 	var seenReset as bool
 	var violations as Amount
-	var finished as bool
 
 	static function create() returns Self
-		return Self{tickers: Tickers.create(0), round: 0, resetAt: Clock.nowMs(), seenReset: false, violations: 0, finished: false}
+		return Self{tickers: Tickers.create(0), window: Window.none(), round: 0, resetAt: Clock.nowMs(), seenReset: false, violations: 0}
 	end 'create'
 
 	function violated(mutates self, what String)
@@ -66,7 +69,7 @@ service Pacer implements Ends
 		end 'after'
 		if self.round == rounds 'last'
 			t.cancel()
-			self.finished = true
+			self.window.open(windowMs, message: self.handle.post(Pacer.Message.windowEnd))
 			return
 		end 'last'
 		self.round = try self.round + 1 otherwise self.round
@@ -78,21 +81,21 @@ service Pacer implements Ends
 		self.tickers.push(t)
 	end 'tick'
 
-	export function isDone() returns bool
-		return self.finished
-	end 'isDone'
+	export function windowEnd(mutates self)
+		self.window.close(self.violations)
+	end 'windowEnd'
 
-	export function report() returns Amount
-		return self.violations
+	// report answers with the violations once the window after the last tick has ended, at once if it has.
+	export function report(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.window.wait(pending, value: self.violations)
+		return
 	end 'report'
 
 	function finish(consumes self)
-		var ts = self.tickers
-		while ts.count() > 0 'cancel'
-			let t = ts.pop()
-			t.cancel()
-		end 'cancel'
-		ts.dropEmpty()
+		_ = cancelTickers(self.tickers)
+		var w = self.window
+		w.cancel()
 	end 'finish'
 end 'Pacer'
 
@@ -101,14 +104,8 @@ function main() returns ExitCode
 	let done = p.stopped()
 	let begun = try p.begin() otherwise panic("a send to a service that runs")
 	_ = await begun
-	while true 'wait'
-		let pending = try p.isDone() otherwise panic("a send to a service that runs")
-		if await pending then break
-		sleep(5)
-	end 'wait'
-	sleep(30)
 	let reported = try p.report() otherwise panic("a send to a service that runs")
-	let violations = await reported
+	let violations = try await reported otherwise panic("the service ended before its window")
 	if violations == 0 'clean'
 		print("{rounds} resets in a tick's handler: every next after one dropped, every reset's tick at least 10 ms after it, the next at least 20\n")
 	end 'clean' else 'violated'

@@ -1,26 +1,31 @@
 // A service's factory that throws nothing names the handle of the service its spawn starts as `self.handle`: it runs as
 // the service's first behaviour, so a message it sends to its own service runs after the state it returns is stored, and
 // one it hands to another service reaches the same service. Each step here waits for the one before it, so the count is
-// one answer: the factory's own bump, after its state of 10, and the registry's, sent before the note was counted.
+// one answer: the factory's own bump, after its state of 10, and the registry's, sent before the note was answered.
 //> noted: 1
 //> counted: 12
-let notedWithinMs = 5000
+// with: waiters
 
 service Registry
-	var noted as Count
+	var noted as Amount
+	var waiting as Waiters
 
 	static function create() returns Self
-		return Self{noted: 0}
+		return Self{noted: 0, waiting: Waiters.none()}
 	end 'create'
 
 	export function note(mutates self, counter Counter.handle)
 		self.noted = try self.noted + 1 otherwise 0
 		try counter.bump() otherwise ignore
+		self.waiting.reached(self.noted)
 	end 'note'
 
-	export function count() returns Count
-		return self.noted
-	end 'count'
+	// untilNoted answers with the notes counted once there is one, at once if there is.
+	export function untilNoted(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: 1, now: self.noted)
+		return
+	end 'untilNoted'
 end 'Registry'
 
 service Counter
@@ -44,13 +49,7 @@ end 'Counter'
 function main() returns ExitCode
 	let registry = spawn Registry.create()
 	let counter = spawn Counter.create(registry.handle)
-	var noted = 0 as Count
-	let begun = Clock.nowMs()
-	while true 'wait'
-		noted = try await registry.count() otherwise 0
-		if noted > 0 or Clock.elapsedMs(begun) >= notedWithinMs then break 'wait'
-		sleep(2)
-	end 'wait'
+	let noted = try await registry.untilNoted() otherwise 0
 	print("noted: {noted}\n")
 	print("counted: {try await counter.count() otherwise 0}\n")
 	counter.handle.shutdown()

@@ -6,15 +6,26 @@
 //> a spent timer's reset says false
 //> rearmed: fired again after at least 10 ms
 //> a reset to earlier fired after at least 10 ms
+// with: waiters
 //> a cancelled timer never fired: 4 fires in all
-export typealias Amount = int(0 to 1000000)
+
+// windowMs is the wait of the timer whose message ends the look for a fire of the cancelled timer: past the 10 ms that one
+// was set for, so its message is handled after any that the cancelled one would have posted.
+let windowMs = 30 as DurationMs
 
 service Watcher
 	var fires as Amount
+	var reached as Waiters
+	var windowed as Waiters
 
 	static function create() returns Self
-		return Self{fires: 0}
+		return Self{fires: 0, reached: Waiters.none(), windowed: Waiters.none()}
 	end 'create'
+
+	function arrived(mutates self)
+		self.fires = try self.fires + 1 otherwise 0
+		self.reached.reached(self.fires)
+	end 'arrived'
 
 	export function fired(mutates self, start InstantMs, least Amount, what String)
 		let waited = try Clock.nowMs() - start otherwise 0
@@ -23,7 +34,7 @@ service Watcher
 		end 'late' else 'early'
 			print("{what} early: {waited} ms of {least}\n")
 		end 'early'
-		self.fires = try self.fires + 1 otherwise 0
+		self.arrived()
 	end 'fired'
 
 	export function moved(mutates self, start InstantMs, least Amount)
@@ -33,23 +44,31 @@ service Watcher
 		end 'late' else 'early'
 			print("a reset to later fired early: {waited} ms of {least}\n")
 		end 'early'
-		self.fires = try self.fires + 1 otherwise 0
+		self.arrived()
 	end 'moved'
 
-	export function count() returns Amount
-		return self.fires
-	end 'count'
+	// untilFires answers with the fires counted once there are n, at once if there are.
+	export function untilFires(mutates self, n Amount) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.reached.until(pending, n: n, now: self.fires)
+		return
+	end 'untilFires'
+
+	// untilWindow answers with the fires counted when the window's timer fires.
+	export function untilWindow(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.windowed.park(pending)
+		return
+	end 'untilWindow'
+
+	export function windowEnd(mutates self)
+		self.windowed.answer(self.fires)
+	end 'windowEnd'
 end 'Watcher'
 
-function firesOf(w Watcher.handle) returns Amount
-	let pending = try w.count() otherwise panic("a send to a service that runs")
-	return await pending
-end 'firesOf'
-
 function awaitFires(w Watcher.handle, n Amount)
-	while firesOf(w) < n 'wait'
-		sleep(2)
-	end 'wait'
+	let pending = try w.untilFires(n) otherwise panic("a send to a service that runs")
+	_ = try await pending otherwise panic("the service ended before its fires")
 end 'awaitFires'
 
 function main() returns ExitCode
@@ -69,8 +88,11 @@ function main() returns ExitCode
 	awaitFires(w, n: 4)
 	let dropped = Timer.notifyAfter(10, message: w.post(Watcher.Message.fired(Clock.nowMs(), least: 10, what: "a cancelled timer fired")))
 	dropped.cancel()
-	sleep(60)
-	print("a cancelled timer never fired: {firesOf(w)} fires in all\n")
+	let windowReply = try w.untilWindow() otherwise panic("a send to a service that runs")
+	let window = Timer.notifyAfter(windowMs, message: w.post(Watcher.Message.windowEnd))
+	let fires = try await windowReply otherwise panic("the service ended before its window")
+	print("a cancelled timer never fired: {fires} fires in all\n")
+	window.cancel()
 	t.cancel()
 	early.cancel()
 	w.handle.shutdown()

@@ -14,12 +14,10 @@
 // schedule): 180 rounds send each producer nearly three turns, so that a send slowed later than at turnBehaviours finds a
 // producer's queue past its bound: a runtime that slowed at 128 queues 129 in a producer and 252 in a consumer. A consumer
 // reaches 65 to 130 here, as it did at 400 rounds, short of the argument's worst case of 201, which only a worse mistake passes.
+// with: waiters
+// with: consumers
 // schedules: 6
 //> handled=1260, produced=1080, every queue within its bound
-export typealias Amount = int(0 to 1000000)
-
-typealias Divisor = int(1 to 1000000)
-
 let rounds = 180 as Amount
 
 let producerCount = 6 as Amount
@@ -28,42 +26,15 @@ let consumerCount = 3 as Amount
 
 let work = 30 as Amount
 
-let sinkModulus = 1000 as Divisor
-
-let handledInAll = 1260 as Amount
-
-let producedInAll = 1080 as Amount
+// handledEach is the share of each consumer, a third of the 1260 messages handled in all: the sends of its two producers and
+// the one of every third round of main's.
+let handledEach = 420 as Amount
 
 let turn = 64 as Count
 
 typealias Consumers = Array with Consumer.owner
 
 typealias Producers = Array with Producer.owner
-
-service Consumer
-	var handled as Amount
-	var sink as Amount
-	// modulus is a field, so that each spin of take costs a division that the compiler cannot fold into a multiplication: the
-	// consumer is slower than the sends to it with few spins, where the interpreter, which counts instructions, runs it fast.
-	var modulus as Divisor
-
-	static function create() returns Self
-		return Self{handled: 0, sink: 0, modulus: sinkModulus}
-	end 'create'
-
-	export function take(mutates self)
-		self.handled = try self.handled + 1 otherwise 0
-		var spun = self.sink
-		for i in 0 upto work 'work'
-			spun = (spun + i) mod self.modulus
-		end 'work'
-		self.sink = spun
-	end 'take'
-
-	export function count() returns Amount
-		return self.handled
-	end 'count'
-end 'Consumer'
 
 service Producer
 	var to as Consumer.handle
@@ -94,7 +65,7 @@ end 'handledBy'
 function main() returns ExitCode
 	var consumers = Consumers.create(0)
 	for i in 0 upto consumerCount 'consumers'
-		let consumer = spawn Consumer.create()
+		let consumer = spawn Consumer.create(handledEach, spins: work)
 		consumers.push(consumer)
 	end 'consumers'
 	var producers = Producers.create(0)
@@ -108,9 +79,10 @@ function main() returns ExitCode
 		end 'each'
 		try (try consumers.get(r mod consumerCount) otherwise panic("consumers: index out of range")).take() otherwise ignore
 	end 'rounds'
-	while handledBy(consumers) < handledInAll 'drain'
-		sleep(1)
-	end 'drain'
+	for c in consumers 'share'
+		let pending = try c.untilShare() otherwise panic("a send to a service that runs")
+		_ = try await pending otherwise panic("a consumer ended before it handled its share")
+	end 'share'
 	var produced = 0 as Amount
 	var within = true
 	for p in producers 'producers'

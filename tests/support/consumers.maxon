@@ -1,0 +1,43 @@
+// The slow consumer of the tests of backpressure, and the typealias of the divisor its work spins on.
+// with: waiters
+
+export typealias Divisor = int(1 to 1000000)
+
+export let sinkModulus = 1000 as Divisor
+
+// Consumer handles each take with spins turns of work, and answers untilShare once it has handled its share. The modulus is a
+// field, so that each spin of take costs a division that the compiler cannot fold into a multiplication: the consumer is slower
+// than the sends to it with few spins, where the interpreter, which counts instructions, runs it fast.
+export service Consumer
+	var handled as Amount
+	var waiting as Waiters
+	var share as Amount
+	var spins as Amount
+	var sink as Amount
+	var modulus as Divisor
+
+	static function create(share Amount, spins Amount) returns Self
+		return Self{handled: 0, waiting: Waiters.none(), share: share, spins: spins, sink: 0, modulus: sinkModulus}
+	end 'create'
+
+	export function take(mutates self)
+		self.handled = try self.handled + 1 otherwise 0
+		var spun = self.sink
+		for i in 0 upto self.spins 'work'
+			spun = (spun + i) mod self.modulus
+		end 'work'
+		self.sink = spun
+		self.waiting.reached(self.handled)
+	end 'take'
+
+	// untilShare answers with the messages handled once it has handled its share, at once if it has.
+	export function untilShare(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: self.share, now: self.handled)
+		return
+	end 'untilShare'
+
+	export function count() returns Amount
+		return self.handled
+	end 'count'
+end 'Consumer'

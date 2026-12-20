@@ -1,8 +1,8 @@
 // PendingView.age(i) gives how long the message at i has waited in the queue as of when the view opened, in monotonic
 // nanoseconds: non-negative, non-increasing from oldest to newest, and throwing ArrayError.indexOutOfBounds past count.
 // schedules: 6
+// with: waiters
 //> views: 1, old handled: 0, fresh handled: 80, shed: 1, checks: true
-export typealias Amount = int(0 to 1000000)
 
 let minOldAge = 30000000 as DurationNanos
 
@@ -82,19 +82,24 @@ type ShedByAge implements SheddingPolicy with Target.Message
 end 'ShedByAge'
 
 service Ready
-	var started as bool
+	var marks as Amount
+	var waiting as Waiters
 
 	static function create() returns Self
-		return Self{started: false}
+		return Self{marks: 0, waiting: Waiters.none()}
 	end 'create'
 
 	export function mark(mutates self)
-		self.started = true
+		self.marks = try self.marks + 1 otherwise 0
+		self.waiting.reached(self.marks)
 	end 'mark'
 
-	export function isMarked() returns bool
-		return self.started
-	end 'isMarked'
+	// untilMarked answers with the marks counted once the hold has marked, at once if it has.
+	export function untilMarked(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: 1, now: self.marks)
+		return
+	end 'untilMarked'
 end 'Ready'
 
 service Target
@@ -149,9 +154,7 @@ function main() returns ExitCode
 	let target = spawn Target.create(ShedByAge.create())
 	let sender = spawn Sender.create()
 	try target.hold(holdMs, ready: ready.handle) otherwise ignore
-	while not (try await ready.isMarked() otherwise false) 'waitHold'
-		sleep(retryMs)
-	end 'waitHold'
+	_ = try await ready.untilMarked() otherwise panic("the ready service ended before the hold marked")
 	_ = try await sender.sendBatch(target.handle) otherwise false
 	let summary = try await target.report() otherwise ""
 	print("{summary}\n")

@@ -1,15 +1,13 @@
 // A shedding view that opens on a single queued message (last == first) clears the horizon when the view finishes instead
 // of leaving it wedged on that message, so subsequent bursts while behind still trigger shedding.
 // schedules: 6
+// with: waiters
 //> burst1 handled: 0, burst2 handled: 0, shed: 400, non-empty views: 2, saw empty view: true
-export typealias Amount = int(0 to 1000000)
 
 // Exceeds three native turns (3 * 64) so preemption during the burst cannot prevent markBehind from setting serviceBehind.
 let burstSize = 200 as Amount
 
 let holdMs = 150 as Milliseconds
-
-let retryMs = 5 as Milliseconds
 
 type ShedAll implements SheddingPolicy with Target.Message
 	var nonEmptyViews as Amount
@@ -39,18 +37,23 @@ end 'ShedAll'
 
 service Stage
 	var value as Amount
+	var waiting as Waiters
 
 	static function create() returns Self
-		return Self{value: 0}
+		return Self{value: 0, waiting: Waiters.none()}
 	end 'create'
 
 	export function advance(mutates self)
 		self.value = try self.value + 1 otherwise 0
+		self.waiting.reached(self.value)
 	end 'advance'
 
-	export function current() returns Amount
-		return self.value
-	end 'current'
+	// reach answers with the stage once it is n or more, at once if it is.
+	export function reach(mutates self, n Amount) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: n, now: self.value)
+		return
+	end 'reach'
 end 'Stage'
 
 service Target
@@ -106,9 +109,8 @@ service Sender
 end 'Sender'
 
 function waitStage(stage Stage.handle, target Amount)
-	while (try await stage.current() otherwise target) < target 'wait'
-		sleep(retryMs)
-	end 'wait'
+	let pending = try stage.reach(target) otherwise panic("a send to a service that runs")
+	_ = try await pending otherwise panic("the stage ended before it reached its target")
 end 'waitStage'
 
 function main() returns ExitCode

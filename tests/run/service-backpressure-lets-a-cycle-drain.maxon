@@ -1,27 +1,37 @@
 // Two services that flood each other keep draining: a service that is itself behind is not muted when it sends to one that
 // is behind, so neither waits on the other for ever, and every message of the cycle is handled under every schedule.
 // schedules: 30
+// with: waiters
 //> handled=600
-export typealias Amount = int(0 to 1000000)
 
 let starts = 60 as Amount
 
 let hops = 4 as Amount
 
-// handledInAll is every message of the cycle: each start, and the hops it is passed on for, to each of the two.
-let handledInAll = 600 as Amount
+// handledEach is the share of each of the two, half of the 600 messages of the cycle: each start and the hops it is passed on
+// for make 5 messages, 3 of them its own peer's and 2 the other's, and each peer has 60 starts.
+let handledEach = 300 as Amount
 
 service Peer
 	var handled as Amount
+	var waiting as Waiters
 
 	static function create() returns Self
-		return Self{handled: 0}
+		return Self{handled: 0, waiting: Waiters.none()}
 	end 'create'
 
 	export function ping(mutates self, left Amount, me Peer.handle, other Peer.handle)
 		self.handled = try self.handled + 1 otherwise 0
 		if left > 0 then try other.ping(left - 1, me: other.clone(), other: me.clone()) otherwise ignore
+		self.waiting.reached(self.handled)
 	end 'ping'
+
+	// untilHandled answers with the messages handled once it has handled its share, at once if it has.
+	export function untilHandled(mutates self) returns Amount throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.until(pending, n: handledEach, now: self.handled)
+		return
+	end 'untilHandled'
 
 	export function count() returns Amount
 		return self.handled
@@ -34,6 +44,11 @@ function handledBy(a Peer.handle, b Peer.handle) returns Amount
 	return try first + second otherwise 0
 end 'handledBy'
 
+function awaitHandled(peer Peer.handle)
+	let pending = try peer.untilHandled() otherwise panic("a send to a service that runs")
+	_ = try await pending otherwise panic("the service ended before it handled its share")
+end 'awaitHandled'
+
 function main() returns ExitCode
 	let a = spawn Peer.create()
 	let b = spawn Peer.create()
@@ -41,9 +56,8 @@ function main() returns ExitCode
 		try a.ping(hops, me: a.handle, other: b.handle) otherwise ignore
 		try b.ping(hops, me: b.handle, other: a.handle) otherwise ignore
 	end 'start'
-	while handledBy(a, b: b) < handledInAll 'drain'
-		sleep(1)
-	end 'drain'
+	awaitHandled(a.handle)
+	awaitHandled(b.handle)
 	print("handled={handledBy(a, b: b)}\n")
 	b.handle.shutdown()
 	b.wait()

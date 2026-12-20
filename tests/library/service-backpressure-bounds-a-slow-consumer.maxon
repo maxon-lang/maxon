@@ -17,46 +17,17 @@
 // The instance is small, because the interpreter's time grows with the square of the messages (3000 of them took it 15 s
 // a schedule): 400 are over six turns, so that a send slowed later than at turnBehaviours finds the queue past a bound. A
 // runtime that slowed at 65 queues 66 in direct, and one that slowed at 128 queues 129 in direct and past the relay's bound.
+// with: waiters
+// with: consumers
 // schedules: 6
 //> direct: handled=400, within its bound
 //> relayed: handled=400, the relay and the consumer within their bounds
-export typealias Amount = int(0 to 1000000)
-
-typealias Divisor = int(1 to 1000000)
-
 let messages = 400 as Amount
 
 let work = 70 as Amount
 
-let sinkModulus = 1000 as Divisor
-
 // turn is the runtime's turnBehaviours: the interpreter's turn is shorter, so the bounds hold there with room.
 let turn = 64 as Count
-
-service Consumer
-	var handled as Amount
-	var sink as Amount
-	// modulus is a field, so that each spin of take costs a division that the compiler cannot fold into a multiplication: the
-	// consumer is slower than the sends to it with few spins, where the interpreter, which counts instructions, runs it fast.
-	var modulus as Divisor
-
-	static function create() returns Self
-		return Self{handled: 0, sink: 0, modulus: sinkModulus}
-	end 'create'
-
-	export function take(mutates self)
-		self.handled = try self.handled + 1 otherwise 0
-		var spun = self.sink
-		for i in 0 upto work 'work'
-			spun = (spun + i) mod self.modulus
-		end 'work'
-		self.sink = spun
-	end 'take'
-
-	export function count() returns Amount
-		return self.handled
-	end 'count'
-end 'Consumer'
 
 service Relay
 	var to as Consumer.handle
@@ -71,10 +42,8 @@ service Relay
 end 'Relay'
 
 function drained(consumer Consumer.handle) returns Amount
-	while (try await consumer.count() otherwise 0) < messages 'drain'
-		sleep(1)
-	end 'drain'
-	return try await consumer.count() otherwise 0
+	let pending = try consumer.untilShare() otherwise panic("a send to a service that runs")
+	return try await pending otherwise panic("the consumer ended before it handled every message")
 end 'drained'
 
 function within(most Count, bound Count) returns String
@@ -82,7 +51,7 @@ function within(most Count, bound Count) returns String
 end 'within'
 
 function main() returns ExitCode
-	let consumer = spawn Consumer.create()
+	let consumer = spawn Consumer.create(messages, spins: work)
 	for i in 0 upto messages 'direct'
 		try consumer.take() otherwise ignore
 	end 'direct'
@@ -90,7 +59,7 @@ function main() returns ExitCode
 	let directMost = consumer.mostQueued()
 	print("direct: handled={direct}, {within(directMost, bound: turn + 1)} its bound\n")
 	if directMost > turn + 1 then print("most queued: {directMost}\n")
-	let relayed = spawn Consumer.create()
+	let relayed = spawn Consumer.create(messages, spins: work)
 	let relay = spawn Relay.create(relayed.handle)
 	for i in 0 upto messages 'relayed'
 		try relay.pass() otherwise ignore

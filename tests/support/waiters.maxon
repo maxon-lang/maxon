@@ -1,0 +1,82 @@
+// The replies that a service of a test keeps while the state a caller asked about has not come, and answers when it has, and the
+// window that ends a look for something that must not come.
+
+export typealias Amount = int(0 to 1000000)
+
+typealias Replies = Array with Reply with Amount
+
+typealias Timers = Array with Timer
+
+export type Waiters
+	var target as Amount
+	var replies as Replies
+
+	export static function none() returns Waiters
+		return Waiters{target: 0, replies: Replies.create(0)}
+	end 'none'
+
+	// until answers with now once it is n or more, and else keeps the reply for the handler that brings it there (reached).
+	export function until(mutates self, consumes pending Reply with Amount, n Amount, now Amount)
+		self.target = n
+		self.hold(pending, ready: now >= n, value: now)
+	end 'until'
+
+	// hold answers with value at once when ready, and else keeps the reply for the handler that calls answer.
+	export function hold(mutates self, consumes pending Reply with Amount, ready bool, value Amount)
+		if ready 'now'
+			pending.answer(value)
+		end 'now' else 'later'
+			self.park(pending)
+		end 'later'
+	end 'hold'
+
+	export function park(mutates self, consumes pending Reply with Amount)
+		self.replies.push(pending)
+	end 'park'
+
+	export function reached(mutates self, now Amount)
+		if now >= self.target then self.answer(now)
+	end 'reached'
+
+	export function answer(mutates self, value Amount)
+		while self.replies.count() > 0 'each'
+			let pending = self.replies.pop()
+			pending.answer(value)
+		end 'each'
+	end 'answer'
+end 'Waiters'
+
+// Window is the look for something that must not come: the message of its timer is handled after any that a ticker or timer not
+// ended would have posted before its deadline, so what the service holds when it is handled is what came.
+export type Window
+	var timers as Timers
+	var waiting as Waiters
+	export var ended as bool
+
+	export static function none() returns Window
+		return Window{timers: Timers.create(0), waiting: Waiters.none(), ended: false}
+	end 'none'
+
+	export function open(mutates self, ms DurationMs, consumes message PostedMessage)
+		self.timers.push(Timer.notifyAfter(ms, message: message))
+	end 'open'
+
+	// close ends the window and answers the callers that waited for it with value.
+	export function close(mutates self, value Amount)
+		self.ended = true
+		self.waiting.answer(value)
+	end 'close'
+
+	export function wait(mutates self, consumes pending Reply with Amount, value Amount)
+		self.waiting.hold(pending, ready: self.ended, value: value)
+	end 'wait'
+
+	export function cancel(consumes self)
+		var ts = self.timers
+		while ts.count() > 0 'each'
+			let t = ts.pop()
+			t.cancel()
+		end 'each'
+		ts.dropEmpty()
+	end 'cancel'
+end 'Window'

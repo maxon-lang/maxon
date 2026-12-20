@@ -13,6 +13,8 @@ typealias Tally = int(0 to 1000)
 
 typealias Words = Promise with String
 
+typealias Napping = Array with Words
+
 enum NapError implements Error
 	tooLong
 end 'NapError'
@@ -33,6 +35,11 @@ function fails(ms Milliseconds) returns Tally throws NapError
 	throw NapError.tooLong
 end 'fails'
 
+function firstIsComplete(promises Napping) returns bool
+	let first = try promises.get(0) otherwise panic("the promise was pushed")
+	return first.isComplete()
+end 'firstIsComplete'
+
 function main() returns ExitCode
 	let a = async nap(1000, tag: "1")
 	a.cancel()
@@ -40,18 +47,17 @@ function main() returns ExitCode
 	let outer = async relay(inner)
 	outer.cancel()
 	let b = async nap(60000, tag: "2 early")
-	sleep(10)
+	Scheduler.yield()
 	b.cancel()
-	let c = async nap(1, tag: "3")
-	print("c complete={c.isComplete()}\n")
-	while not c.isComplete() 'running'
-		sleep(1)
-	end 'running'
-	print("c complete={c.isComplete()}\n")
-	let three = await c
+	var napping = Napping.create(0)
+	napping.push(async nap(1, tag: "3"))
+	print("c complete={firstIsComplete(napping)}\n")
+	_ = napping.awaitAny()
+	print("c complete={firstIsComplete(napping)}\n")
+	let three = await napping.remove(0)
 	print("{three}\n" if three == "3" else "wrong\n")
 	let d = async fails(60000)
-	sleep(5)
+	Scheduler.yield()
 	d.cancel()
 	let e = async fails(1)
 	let n = try await e otherwise (err) 'failed'
