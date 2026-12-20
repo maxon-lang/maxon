@@ -8,7 +8,7 @@ test 'wsl runs the program through its launcher in one shell command line'
 	wanted.push("--exec")
 	wanted.push("/bin/sh")
 	wanted.push("-c")
-	wanted.push("exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-deadline')\" '42-7' 10000 500 '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
+	wanted.push("exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-deadline')\" '42-7' 10000 60000 '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
 	if got.count() != wanted.count() then panic("runners: wsl is started with {got.count()} arguments when it should be {wanted.count()}")
 	for i in 0 upto wanted.count() 'arguments'
 		if got.get(i) != wanted.get(i) then panic("runners: argument {i} of wsl is {got.get(i)} when it should be {wanted.get(i)}")
@@ -16,7 +16,7 @@ test 'wsl runs the program through its launcher in one shell command line'
 	let route = launch.route.clone().unwrap()
 	let asking = route.arguments.joined(separator: " ")
 	if asking != "--exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-ask')\" '42-7' \"$0\"" then panic("runners: the route of a wsl run asks with {asking}")
-	if launch.deadlineMs != 70500 then panic("runners: wsl.exe's run has a deadline of {launch.deadlineMs} ms when it should be the backstop of 70500 ms")
+	if launch.deadlineMs != 130000 then panic("runners: wsl.exe's run has a deadline of {launch.deadlineMs} ms when it should be the backstop of 130000 ms")
 end 'wsl runs the program through its launcher in one shell command line'
 
 // quotedWords are a program's arguments that a shell would split, expand or lose unquoted.
@@ -457,7 +457,7 @@ end 'wslStart'
 // program's time out, which its launcher frames; a run whose RunEnd was asked is the RunEnd's end.
 test 'a run through WSL that its backstop ended is reported as a transport that did not end'
 	let backstopped = endedKind(endedRun(wslStart(Option.none), survivors: "", stdout: "", stderr: "hung"))
-	if not backstopped.startsWith("the transport did not end: the run through WSL lasted 61000 ms, past the deadline of 500 ms") then panic("runners: a run through WSL that its backstop ended is reported as {backstopped}")
+	if not backstopped.startsWith("the transport did not end: the run through WSL lasted 120500 ms, past the deadline of 500 ms") then panic("runners: a run through WSL that its backstop ended is reported as {backstopped}")
 	let runEnd = spawn RunEnd.create()
 	let asked = try await runEnd.handle.end() otherwise false
 	if not asked then panic("runners: the RunEnd was not asked")
@@ -578,3 +578,24 @@ test 'a line that a difference shows keeps its beginning and its end'
 	if shown.byteLength() > shownLineLimit + 3 then panic("runners: a long line is shown in {shown.byteLength()} bytes")
 	if oneLine("a\nb", limit: shownLineLimit) != "a\\nb" then panic("runners: a short line is shown as {oneLine("a\nb", limit: shownLineLimit)}")
 end 'a line that a difference shows keeps its beginning and its end'
+
+// lateAnswerMs is how long the late program takes to answer the ask for its dump, as one that a loaded machine gives no processor does.
+let lateAnswerMs = 1500
+
+// lateSource watches SIGQUIT, writes the marker, and answers the ask lateAnswerMs after it comes, in place of the runtime's dump.
+function lateSource(marker String) returns String
+	return "function main() returns ExitCode\n\tvar watch = try InterruptWatch.watch([Signal.quit]) otherwise return 3\n\t{markerWrite(marker)}\n\t_ = watch.next()\n\tsleep({lateAnswerMs})\n\tprintError(\"answered late\\n\")\n\twatch.cancel()\n\treturn 2\nend 'main'\n"
+end 'lateSource'
+
+// The runtime's own dump is as late on a machine whose processors are taken, which no test can arrange; Windows has no signal that a
+// program could answer late.
+test 'a program that answers the ask for its dump late is reported with its answer'
+	let host = linuxHost()
+	if not host.isSome() then return
+	let linux = host.unwrap()
+	let made = TestDirectory.make(runnerUse, of: "late")
+	let marker = markerIn(made.root)
+	let run = heldRun("late", source: lateSource(programPath(marker, runner: linux.runner)), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the late program", target: linux.target, runner: linux.runner)
+	let report = timedOutOf(run, what: "the late program")
+	if not findText(report, needle: "stderr: answered late").isSome() then panic("runners: the report of a program that answered late holds no answer: {report}")
+end 'a program that answers the ask for its dump late is reported with its answer'
