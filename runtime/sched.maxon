@@ -391,8 +391,7 @@ function findRunnable(context Count) returns Count
 		sweepForQuiet(scheduler)
 		lostWakeHold(scheduler, mark: 0, waitFor: testNoProcSeen)
 		dropHold(context, scheduler: scheduler)
-		trimFreeStacks(proc)
-		lock(scheduler, offset: schedLockOffset)
+		lockToIdle(scheduler, proc: proc)
 		if globalQueued(scheduler) 'late'
 			let late = globalGet(scheduler, proc: proc, most: 0)
 			unlock(scheduler, offset: schedLockOffset)
@@ -452,7 +451,7 @@ end 'startedAfterMain'
 // starts, and no timer or event is waited for. It says whether the thread was handed a processor again, and false on the main
 // thread once every processor is idle (drainEnded).
 function idleAfterMain(context Count, scheduler Count) returns bool
-	lock(scheduler, offset: schedLockOffset)
+	lockToIdle(scheduler, proc: __Raw.loadWord(context, offset: contextProcOffset))
 	_ = idleProc(context, scheduler: scheduler)
 	return stopThread(context)
 end 'idleAfterMain'
@@ -1122,7 +1121,7 @@ function handOffProc(scheduler Count, proc Count)
 	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) == 0 and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == 0 'nobody'
 		if startSpinning(scheduler, proc: proc) then return
 	end 'nobody'
-	lock(scheduler, offset: schedLockOffset)
+	lockToIdle(scheduler, proc: proc)
 	if globalQueued(scheduler) 'late'
 		unlock(scheduler, offset: schedLockOffset)
 		startThreadFor(scheduler, proc: proc, spinning: false)
@@ -1157,9 +1156,19 @@ function releaseProc(context Count) returns Count
 	return proc
 end 'releaseProc'
 
-// idleProcPut is Go's pidleput, under the lock: the processor, whose queue is empty, joins the idle ones, which may end the
-// main thread's drain, so the caller lets the lock go with unlockForDrain.
+// lockToIdle takes the scheduler's lock to put a processor of the caller's among the idle ones (idleProcPut), and trims its pooled
+// stacks first: the trim makes system calls, which the lock is not held across, and no thread may reach the processor's stacks once
+// it is idle. Go's pidleput trims nothing, since a collection clears the stack cache of every processor, an idle one's too
+// (flushallmcaches); here nothing comes to an idle processor later.
+function lockToIdle(scheduler Count, proc Count)
+	trimFreeStacks(proc)
+	lock(scheduler, offset: schedLockOffset)
+end 'lockToIdle'
+
+// idleProcPut is Go's pidleput, under the lock (lockToIdle): the processor, whose queue is empty, joins the idle ones, which may end
+// the main thread's drain, so the caller lets the lock go with unlockForDrain.
 function idleProcPut(scheduler Count, proc Count)
+	if holdsUntrimmed(__Raw.loadWord(proc, offset: procFreeStacksOffset)) then panic("a processor goes idle with a pooled stack untrimmed")
 	__Raw.storeRelease(proc, offset: procStatusOffset, value: procIdle)
 	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
 	listPush(scheduler, head: schedIdleProcsOffset, item: proc, link: procLinkOffset)

@@ -898,7 +898,7 @@ end 'takeFreeStack'
 // putFreeStack keeps a stack for reuse on the processor, and sends half of what it keeps to the scheduler's list when it
 // keeps too many, which gives back to the system what it has no room for; a stack that grew past stackKeptBytes goes back
 // at once where the system says so (stackGrew). A stack put is untrimmed: it keeps the pages its last green thread committed
-// until its processor finds nothing to run (trimFreeStacks) or it is spilled, and a stack on the scheduler's list is always
+// until its processor goes idle (trimFreeStacks) or it is spilled, and a stack on the scheduler's list is always
 // trimmed, since it is trimmed before the lock that another thread takes it by. The system calls are made outside the lock.
 // Go's gfput, which keeps a stack of the starting size and frees the others, whose pages its stack cache gives back.
 function putFreeStack(scheduler Count, proc Count, stack Count)
@@ -940,19 +940,24 @@ function putFreeStack(scheduler Count, proc Count, stack Count)
 	end 'release'
 end 'putFreeStack'
 
-// trimFreeStacks is the processor's pass over its pooled stacks once it has found nothing to run, which gives back the pages
+// trimFreeStacks is the pass over a processor's pooled stacks before it goes idle (lockToIdle), which gives back the pages
 // of each stack put since the last pass (trimStack): the untrimmed ones are the head of the list, since a put pushes there and
-// a trim marks them all, so the pass ends at the first trimmed one. It runs off the put path, once per stay in the pool, and
-// before the processor's thread stops, outside the scheduler's lock. Go's stackcache_clear, which hands a processor's cached
+// a trim marks them all, so the pass ends at the first trimmed one. It runs off the put path, once per stay in the pool, on the
+// thread that has the processor in hand, the monitor included, outside the scheduler's lock. Go's stackcache_clear, which hands a processor's cached
 // stacks to the global pool when the collector runs, whose pages the scavenger returns, in place of a collector's cycle: a
 // processor with nothing to run is the end of a burst of green threads.
 function trimFreeStacks(proc Count)
 	var stack = __Raw.loadWord(proc, offset: procFreeStacksOffset)
-	while stack != noStack and __Raw.loadWord(stack, offset: pooledStackTrimmedOffset) == unset 'untrimmed'
+	while holdsUntrimmed(stack) 'untrimmed'
 		trimStack(stack)
 		stack = __Raw.loadWord(stack, offset: pooledStackNextOffset)
 	end 'untrimmed'
 end 'trimFreeStacks'
+
+// holdsUntrimmed is whether a processor's list of pooled stacks from one on has an untrimmed stack, which then is its first.
+function holdsUntrimmed(stack Count) returns bool
+	return stack != noStack and __Raw.loadWord(stack, offset: pooledStackTrimmedOffset) == unset
+end 'holdsUntrimmed'
 
 // trimStack gives back the pages of a pooled stack that only the caller reaches (on its processor's list, or taken off it for a
 // spill), and marks it trimmed.
