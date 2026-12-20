@@ -1,10 +1,11 @@
 // The round of an end on Windows that begins past the bound is the last: an end whose members go on starting processes, each starting the
 // next before it ends, is over by its bound and not complete, whatever that round found. A job's end (jobMembersEnded) is run on a green
 // thread of its own with its deadline passed, and the test holds it after its listing (testHoldMemberLooked) while the one member
-// starts its successor and ends: the round has ended every member that it found, and the job counted a process as it began. The
-// sweep of an open tree (sweepEnd) is held between its listing and the open of what it listed (testHoldListedOpen) until its bound has
-// passed and the root has started another child: the last round ends that child, and the sweep answers that the tree may go on. The
-// root's children lead no tree of their own (spawnFlagDetachInTree), so they are of the sweep's, and no job ends them with the root.
+// starts its successor and ends, and the console host that the system made for that member after it: the round, which looks once at
+// each process it found, finds every one ended, and the job counted a process as it began, so the end is unfinished. The sweep of an
+// open tree (sweepEnd) is held between its listing and the open of what it listed (testHoldListedOpen) until its bound has passed and
+// the root has started another child: the last round ends that child, and the sweep answers that the tree may go on. The root's
+// children lead no tree of their own (spawnFlagDetachInTree), so they are of the sweep's, and no job ends them with the root.
 // with: runtime/members
 // with: runtime/ends
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
@@ -52,17 +53,68 @@ let laterLine = "later"
 		return 0
 	end 'root'
 
+	// programTree is the tree of the program's descendants, the one that an end of them ends.
+	function programTree() returns Count
+		return __Raw.loadWord(descendantTracking(schedulerOfThread()), offset: trackHostOffset)
+	end 'programTree'
+
+	// imageOf is the name of the executable of an open process, as the system gives it while the process runs.
+	function imageOf(process Count) returns String
+		let room = allocUncounted(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
+		var units = 0 as Count
+		var image = "of no image"
+		if imagePathRead(process, room: room, unitsAddress: __Raw.addressOf(units)) 'read'
+			var length = 0 as Count
+			let name = imageNameOf(room, units: units, lengthAddress: __Raw.addressOf(length))
+			image = stringOfBytes(name, length: length)
+		end 'read'
+		freeUncounted(room)
+		return image
+	end 'imageOf'
+
+	// imageOfId is imageOf of the process of an id.
+	function imageOfId(pid Count) returns String
+		let process = processOpened(pid, ends: false)
+		if process == 0 then return "of no process"
+		let image = imageOf(process)
+		closeHandle(process)
+		return image
+	end 'imageOfId'
+
+	// listedMembers is the id and the image of each member that the listing of a held end holds.
+	function listedMembers() returns String
+		let tree = programTree()
+		var text = ""
+		for i in 0 upto treeMemberCount(tree) 'members'
+			let member = treeMember(tree, index: i)
+			text = "{text} {__Raw.loadWord(member, offset: heldPidOffset)} {imageOf(__Raw.loadWord(member, offset: heldHandleOffset))}"
+		end 'members'
+		return text
+	end 'listedMembers'
+
+	// listedEnded waits for each member that the listing of a held end holds to have ended. One of them is the member's console host,
+	// which ends by itself some time after its last client has: an end that looked before that would count it as running on.
+	function listedEnded(listed String)
+		let tree = programTree()
+		let deadline = runDeadline(memberWithinMs)
+		for i in 0 upto treeMemberCount(tree) 'members'
+			let member = treeMember(tree, index: i)
+			let process = __Raw.loadWord(member, offset: heldHandleOffset)
+			if process == noMemberHandle or not endedByDeadline(process, deadline: deadline, greenThread: true) then panic("the member {__Raw.loadWord(member, offset: heldPidOffset)} of those listed did not end:{listed}")
+		end 'members'
+	end 'listedEnded'
+
 	// jobEnder ends the members of the tracking's tree past the bound, naming them.
 	function jobEnder(g Count) returns Count
 		let trial = greenArgument(g, index: 0)
 		var found = foundNew(osProcessId(), record: noMember)
-		let tree = __Raw.loadWord(descendantTracking(schedulerOfThread()), offset: trackHostOffset)
-		__Raw.storeWord(trial, offset: trialSurvivedOffset, value: jobMembersEnded(tree, tracking: trackOff, terminates: true, foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: monotonicNanos(), greenThread: greenWalk(), causeAddress: __Raw.wrappingAdd(trial, right: trialCauseOffset), unendedAddress: __Raw.wrappingAdd(trial, right: trialUnendedOffset)))
+		__Raw.storeWord(trial, offset: trialSurvivedOffset, value: jobMembersEnded(programTree(), tracking: trackOff, terminates: true, foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: monotonicNanos(), greenThread: greenWalk(), causeAddress: __Raw.wrappingAdd(trial, right: trialCauseOffset), unendedAddress: __Raw.wrappingAdd(trial, right: trialUnendedOffset)))
 		freeUncounted(found)
 		return 0
 	end 'jobEnder'
 
-	// jobTrial is whether a job's end past its bound is over while the successor of the member it found runs.
+	// jobTrial is whether a job's end past its bound is over, and unfinished, while the successor of the member it found runs. Where it
+	// is not, a line of the test's output says what the end answered.
 	function jobTrial(rendezvous Count) returns bool
 		osProcessClose(selfStarted(memberMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach))
 		let first = heldMember(rendezvous, line: memberLine, step: "the member")
@@ -71,20 +123,26 @@ let laterLine = "later"
 		__Raw.storeWord(trial, offset: trialCauseOffset, value: leftEnded)
 		__Raw.storeWord(trial, offset: trialUnendedOffset, value: 0)
 		let ender = startHeld(__Raw.codeAddress("jobEnder"), argument: trial, holds: testHoldMemberLooked, step: "the end of the job's members")
+		let listed = listedMembers()
 		memberLetGo(first)
 		let successor = heldMember(rendezvous, line: successorLine, step: "the successor")
 		let successorOpen = opened(memberPid(successor))
 		if osProcessWait(firstOpen, ms: memberWithinMs) != processWaitEnded then panic("the member did not end")
+		listedEnded(listed)
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 		_ = greenAwait(ender)
-		let over = __Raw.loadWord(trial, offset: trialSurvivedOffset) == 1 and __Raw.loadWord(trial, offset: trialCauseOffset) == leftUnfinished and __Raw.loadWord(trial, offset: trialUnendedOffset) == 0
+		let survived = __Raw.loadWord(trial, offset: trialSurvivedOffset)
+		let cause = __Raw.loadWord(trial, offset: trialCauseOffset)
+		let unended = __Raw.loadWord(trial, offset: trialUnendedOffset)
 		let runs = not openHasEnded(successorOpen)
+		let over = survived == 1 and cause == leftUnfinished and unended == 0 and runs
+		if not over then print("the end left {survived}, its cause {cause} where an unfinished one's is {leftUnfinished}, and the unended member {unended} {imageOfId(unended)}; it had listed{listed}; the successor {memberPid(successor)} runs: {runs}\n")
 		_ = descendantsEnded()
 		osProcessClose(firstOpen)
 		osProcessClose(successorOpen)
 		memberLetGo(successor)
 		free(trial)
-		return over and runs
+		return over
 	end 'jobTrial'
 
 	// sweepTrial holds the sweep of the root's tree past its bound while the root starts a child that the first listing did not have.
@@ -103,7 +161,9 @@ let laterLine = "later"
 		greenSleep(shortTreeEndMs * nanosPerMilli)
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 		endReturned(ending)
-		print("a sweep whose bound has passed is not complete: {endAnswer(ending) == processEndTreeSurvived}\n")
+		let answer = endAnswer(ending)
+		if answer != processEndTreeSurvived then print("the sweep answered {answer}, where one that is not complete answers {processEndTreeSurvived}\n")
+		print("a sweep whose bound has passed is not complete: {answer == processEndTreeSurvived}\n")
 		print("the sweep ended what the root started after the listing: {osProcessWait(laterOpen, ms: memberWithinMs) == processWaitEnded}\n")
 		_ = descendantsEnded()
 		endDropped(ending)
