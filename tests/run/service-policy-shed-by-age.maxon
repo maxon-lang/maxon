@@ -1,0 +1,165 @@
+// PendingView.age(i) gives how long the message at i has waited in the queue as of when the view opened, in monotonic
+// nanoseconds: non-negative, non-increasing from oldest to newest, and throwing ArrayError.indexOutOfBounds past count.
+// schedules: 6
+//> views: 1, old handled: 0, fresh handled: 80, shed: 1, checks: true
+export typealias Amount = int(0 to 1000000)
+
+let minOldAge = 30000000 as DurationNanos
+
+let minAgeGap = 25000000 as DurationNanos
+
+let shedGap = 15000000 as DurationNanos
+
+let gapNanos = 30000000 as DurationNanos
+
+let freshCount = 80 as Amount
+
+let holdMs = 200 as Milliseconds
+
+let gapDelayMs = 30 as Milliseconds
+
+let retryMs = 5 as Milliseconds
+
+type ShedByAge implements SheddingPolicy with Target.Message
+	var views as Amount
+	var shedCount as Amount
+	var checksOk as bool
+
+	static function create() returns Self
+		return Self{views: 0, shedCount: 0, checksOk: true}
+	end 'create'
+
+	static function admit(arrival Arrival, message Target.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	static function checkOob(pending PendingView with Target.Message, index Count) returns bool
+		_ = try pending.age(index) otherwise (e) 'oob'
+			return match e 'why'
+				indexOutOfBounds gives true
+				emptySlot gives false
+			end 'why'
+		end 'oob'
+		return false
+	end 'checkOob'
+
+	function shed(mutates self, pending PendingView with Target.Message)
+		if not ShedByAge.checkOob(pending, index: pending.count) then self.checksOk = false
+		let farIndex = try pending.count + 10 otherwise pending.count
+		if not ShedByAge.checkOob(pending, index: farIndex) then self.checksOk = false
+		if pending.count == 0 then return
+		self.views = try self.views + 1 otherwise 0
+		if pending.count != freshCount + 1 then self.checksOk = false
+		let firstAge = try pending.age(0) otherwise (e) 'err'
+			self.checksOk = false
+			return
+		end 'err'
+		let firstFreshAge = try pending.age(1) otherwise (e) 'err'
+			self.checksOk = false
+			return
+		end 'err'
+		if firstAge < minOldAge then self.checksOk = false
+		let minFirst = try firstFreshAge + minAgeGap otherwise minOldAge
+		if firstAge < minFirst then self.checksOk = false
+		var prev = firstAge
+		for i in 1 upto pending.count 'monotonic'
+			let cur = try pending.age(i) otherwise (e) 'err'
+				self.checksOk = false
+				return
+			end 'err'
+			if prev < cur then self.checksOk = false
+			prev = cur
+		end 'monotonic'
+		let cutoff = try firstFreshAge + shedGap otherwise firstAge
+		for i in 0 upto pending.count 'decide'
+			let age = try pending.age(i) otherwise return
+			if age > cutoff 'tooOld'
+				try pending.shed(i) otherwise return
+				self.shedCount = try self.shedCount + 1 otherwise 0
+			end 'tooOld'
+		end 'decide'
+	end 'shed'
+end 'ShedByAge'
+
+service Ready
+	var started as bool
+
+	static function create() returns Self
+		return Self{started: false}
+	end 'create'
+
+	export function mark(mutates self)
+		self.started = true
+	end 'mark'
+
+	export function isMarked() returns bool
+		return self.started
+	end 'isMarked'
+end 'Ready'
+
+service Target
+	var policy as ShedByAge
+	var oldHandled as Amount
+	var freshHandled as Amount
+
+	static function create(consumes policy ShedByAge) returns Self
+		return Self{policy: policy, oldHandled: 0, freshHandled: 0}
+	end 'create'
+
+	export function hold(ms Milliseconds, ready Ready.handle)
+		try ready.mark() otherwise ignore
+		sleep(ms)
+	end 'hold'
+
+	@policy self.policy
+	export function work(mutates self, old bool)
+		if old 'old'
+			self.oldHandled = try self.oldHandled + 1 otherwise 0
+		end 'old' else 'fresh'
+			self.freshHandled = try self.freshHandled + 1 otherwise 0
+		end 'fresh'
+	end 'work'
+
+	export function report() returns String
+		return "views: {self.policy.views}, old handled: {self.oldHandled}, fresh handled: {self.freshHandled}, shed: {self.policy.shedCount}, checks: {self.policy.checksOk}"
+	end 'report'
+end 'Target'
+
+service Sender
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sendBatch(target Target.handle) returns bool
+		try target.work(true) otherwise ignore
+		let afterOld = Clock.nowNanos()
+		sleep(gapDelayMs)
+		while Clock.elapsedNanos(afterOld) < gapNanos 'waitGap'
+			sleep(retryMs)
+		end 'waitGap'
+		for _ in 0 upto freshCount 'fresh'
+			try target.work(false) otherwise ignore
+		end 'fresh'
+		return true
+	end 'sendBatch'
+end 'Sender'
+
+function main() returns ExitCode
+	let ready = spawn Ready.create()
+	let target = spawn Target.create(ShedByAge.create())
+	let sender = spawn Sender.create()
+	try target.hold(holdMs, ready: ready.handle) otherwise ignore
+	while not (try await ready.isMarked() otherwise false) 'waitHold'
+		sleep(retryMs)
+	end 'waitHold'
+	_ = try await sender.sendBatch(target.handle) otherwise false
+	let summary = try await target.report() otherwise ""
+	print("{summary}\n")
+	sender.handle.shutdown()
+	sender.wait()
+	target.handle.shutdown()
+	target.wait()
+	ready.handle.shutdown()
+	ready.wait()
+	return 0
+end 'main'

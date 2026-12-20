@@ -297,6 +297,7 @@ entry	ServicePendingHeld	rt.service.pendingHeld	Source	call	change	other	-	-	(ha
 entry	ServiceTakePending	rt.service.takePending	Source	call	change	other	lent	-	(state address, slot) -> the box the pending word of the slot held, leaving 0: what the behaviour of a pending message runs
 entry	ServiceUnderLoad	rt.service.underLoad	Source	call	change	other	-	-	() -> bool: whether the service whose message runs is behind; false off a message
 entry	ServiceShedStart	rt.service.shedStart	Source	call	change	other	-	-	(state address, horizon slot) -> 0 to run the message, 1 where it is shed, 2 where the policies' shed is due first, 3 where its service was stopped at once: rt.service.start of a message of a type with shedding kinds
+entry	ServiceShedEnd	rt.service.shedEnd	Source	call	change	other	-	-	(state address, horizon slot): clears the shedding horizon where the views ended at the starting message
 entry	ServiceShedMarked	rt.service.shedMarked	Source	call	change	other	-	-	(state address) -> bool: whether the message that starts is shed, once the policies' shed has run
 entry	ServiceViewOpen	rt.service.viewOpen	Source	call	change	other	lent	-	(state address, horizon slot, policy) -> view: the queued messages of the kinds of a shedding policy, from the one that starts up to the newest its first view saw
 entry	ServiceViewCount	rt.service.viewCount	Source	call	change	other	-	-	(view) -> count: the messages of a view
@@ -304,6 +305,8 @@ entry	ServiceViewClose	rt.service.viewClose	Source	call	change	other	-	-	(view):
 entry	ServiceViewMessages	rt.service.viewMessages	Source	call	change	other	lent	-	(view) -> array: the messages of a view, each a value of its service's message union lent where it waits in the queue
 entry	ServiceViewMark	rt.service.viewMark	Source	call	change	other	-	-	(view, index, shed bool): marks a message of a view shed, or kept
 entry	ServiceViewMarked	rt.service.viewMarked	Source	call	change	other	-	-	(view, index) -> bool: whether a message of a view is marked shed
+entry	ServiceNow	rt.service.now	Source	call	change	other	-	-	() -> nanoseconds: the monotonic clock for a shedding message's enqueue time and a view's open time, with no blocking bracket
+entry	ServiceViewEnqueuedAt	rt.service.viewEnqueuedAt	Source	call	change	other	-	-	(view, index) -> nanoseconds: the monotonic clock reading recorded when the message at index was queued
 entry	ReplyNew	rt.reply.new	Source	call	change	other	fresh	-	(service, body) -> promise: the cell a message's reply comes back in, which an await of a promise waits for as it waits for a coroutine; it holds the record of the service the message goes to and the code address of its behaviour (bodyaddr of its body, which gives a behaviour body's thunk), which a report of a deadlock names the reply by
 entry	ReplyGive	rt.reply.give	Source	call	change	other	-	-	(promise, value, error): what the behaviour of a message calls with what its handler returned and failed with, which readies the green thread that awaits the reply
 entry	ServiceStateHeld	rt.service.stateHeld	Source	call	change	other	-	-	(state address) -> bool: whether a service still holds its state, which the behaviour a stop queues drops where it can hold a Reply
@@ -869,6 +872,7 @@ function	ServicePendingHeld	servicePendingHeld(handle Count, slot Count) Bool
 function	ServiceTakePending	serviceTakePending(state Count, slot Count) Count
 function	ServiceUnderLoad	serviceUnderLoad() Bool
 function	ServiceShedStart	serviceShedStart(state Count, slot Count) Count
+function	ServiceShedEnd	serviceShedEnd(state Count, slot Count)
 function	ServiceShedMarked	serviceShedMarked(state Count) Bool
 function	ServiceViewOpen	serviceViewOpen(state Count, slot Count, policy Count) Count
 function	ServiceViewCount	serviceViewCount(view Count) Count
@@ -876,6 +880,8 @@ function	ServiceViewClose	serviceViewClose(view Count)
 function	ServiceViewMessages	serviceViewMessages(view Count) Count
 function	ServiceViewMark	serviceViewMark(view Count, index Count, shed Bool)
 function	ServiceViewMarked	serviceViewMarked(view Count, index Count) Bool
+function	ServiceNow	serviceNow() Count
+function	ServiceViewEnqueuedAt	serviceViewEnqueuedAt(view Count, index Count) Count
 function	ReplyNew	replyNew(service Count, body Count) Count
 function	ReplyGive	replyGive(promise Count, value Count, error Count)
 function	ServiceStateHeld	serviceStateHeld(state Count) Bool
@@ -1247,8 +1253,9 @@ readable	ExitSet	whether Process.setExitCode set the code the process ends with
 # one worker on one machine, the interpreter's one thread, which the default processor count is all of, and no processors
 # whose runs a run log records, so its drain writes nothing and names no green thread.
 family	Answer	giveNum	value	-
-parameter	n	ir.Word	zero=0 cannotAsk=ir.wordOfBits(interpTrustCannotAsk) rootsNone=ir.wordOfBits(interpRootsNone) workers=interpretedWorkers machine=interpretedMachine
+parameter	n	ir.Word	zero=0 cannotAsk=ir.wordOfBits(interpTrustCannotAsk) rootsNone=ir.wordOfBits(interpRootsNone) workers=interpretedWorkers machine=interpretedMachine clock=vm.clockNanos
 interp	SchedCurrentMachine	run=Answer n=machine
+interp	ServiceNow	run=Answer n=clock
 interp	HeapThreadBytes	run=Answer n=zero
 interp	HeapProcessBytes	run=Answer n=zero
 interp	HeapScavenge	run=Answer n=zero

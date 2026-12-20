@@ -1978,7 +1978,6 @@
   a form the grammar refuses, are skipped with this reason; one that expects maxon's `E2010` and gets it at another place, where
   minimaxon's grammar stops, has its `maxoncstderr` block written by `fix` (`grammarMint`) as minimaxon's parser words and places that error.
 - **A message that takes a value that cannot be dropped through a binding, behind an `I.handle`.** A requirement that names an associated type or `Self` in a parameter has no error of its own for its send, which would differ for each binding, so a service whose message takes a value that cannot be dropped through such a binding does not become an `I.handle` (`E3177`): it is sent through the service's own handle, whose send gives the arguments back in the message's error (`check.givesBackAsRequired`).
-- **A `PendingView`'s `age(i)`.** It is not provided; a policy reads a waiting message's place, size and hops (#431).
 - **Debug info for a box split into slots.** A record whose box became a slot per field reads as optimized out (see "Debug info" in COMPILER.md) (#434).
 - **`lsp-server`.** The language server is `maxon lsp`; there is no `lsp-server` command (#405).
 - **`dap-server`.** The Debug Adapter Protocol server is `maxon dap`; there is no `dap-server` command (#411).

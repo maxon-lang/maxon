@@ -1,0 +1,141 @@
+// A shedding view that opens on a single queued message (last == first) clears the horizon when the view finishes instead
+// of leaving it wedged on that message, so subsequent bursts while behind still trigger shedding.
+// schedules: 6
+//> burst1 handled: 0, burst2 handled: 0, shed: 400, non-empty views: 2, saw empty view: true
+export typealias Amount = int(0 to 1000000)
+
+// Exceeds three native turns (3 * 64) so preemption during the burst cannot prevent markBehind from setting serviceBehind.
+let burstSize = 200 as Amount
+
+let holdMs = 150 as Milliseconds
+
+let retryMs = 5 as Milliseconds
+
+type ShedAll implements SheddingPolicy with Target.Message
+	var nonEmptyViews as Amount
+	var emptyViews as Amount
+	var shedCount as Amount
+
+	static function create() returns Self
+		return Self{nonEmptyViews: 0, emptyViews: 0, shedCount: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Target.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Target.Message)
+		if pending.count == 0 'empty'
+			self.emptyViews = try self.emptyViews + 1 otherwise 0
+			return
+		end 'empty'
+		self.nonEmptyViews = try self.nonEmptyViews + 1 otherwise 0
+		for i in 0 upto pending.count 'each'
+			try pending.shed(i) otherwise return
+			self.shedCount = try self.shedCount + 1 otherwise 0
+		end 'each'
+	end 'shed'
+end 'ShedAll'
+
+service Stage
+	var value as Amount
+
+	static function create() returns Self
+		return Self{value: 0}
+	end 'create'
+
+	export function advance(mutates self)
+		self.value = try self.value + 1 otherwise 0
+	end 'advance'
+
+	export function current() returns Amount
+		return self.value
+	end 'current'
+end 'Stage'
+
+service Target
+	var policy as ShedAll
+	var burst1Handled as Amount
+	var burst2Handled as Amount
+
+	static function create(consumes policy ShedAll) returns Self
+		return Self{policy: policy, burst1Handled: 0, burst2Handled: 0}
+	end 'create'
+
+	export function hold(ms Milliseconds, ready Stage.handle)
+		try ready.advance() otherwise ignore
+		sleep(ms)
+	end 'hold'
+
+	@policy self.policy
+	export function work(mutates self, burst Amount)
+		if burst == 1 'first'
+			self.burst1Handled = try self.burst1Handled + 1 otherwise 0
+		end 'first' else 'second'
+			self.burst2Handled = try self.burst2Handled + 1 otherwise 0
+		end 'second'
+	end 'work'
+
+	export function report() returns String
+		return "burst1 handled: {self.burst1Handled}, burst2 handled: {self.burst2Handled}, shed: {self.policy.shedCount}, non-empty views: {self.policy.nonEmptyViews}, saw empty view: {self.policy.emptyViews > 0}"
+	end 'report'
+end 'Target'
+
+service Sender
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sendBurstAndHold(target Target.handle, burst Amount, ms Milliseconds, ready Stage.handle)
+		for _ in 0 upto burstSize 'burst'
+			try target.work(burst) otherwise ignore
+		end 'burst'
+		try target.hold(ms, ready: ready.clone()) otherwise ignore
+	end 'sendBurstAndHold'
+
+	export function sendHold(target Target.handle, ms Milliseconds, ready Stage.handle)
+		try target.hold(ms, ready: ready.clone()) otherwise ignore
+	end 'sendHold'
+
+	export function sendBurst(target Target.handle, burst Amount, ready Stage.handle)
+		for _ in 0 upto burstSize 'burst'
+			try target.work(burst) otherwise ignore
+		end 'burst'
+		try ready.advance() otherwise ignore
+	end 'sendBurst'
+end 'Sender'
+
+function waitStage(stage Stage.handle, target Amount)
+	while (try await stage.current() otherwise target) < target 'wait'
+		sleep(retryMs)
+	end 'wait'
+end 'waitStage'
+
+function main() returns ExitCode
+	let ready = spawn Stage.create()
+	let target = spawn Target.create(ShedAll.create())
+	let sender1 = spawn Sender.create()
+	let sender2 = spawn Sender.create()
+	let sender3 = spawn Sender.create()
+	try target.hold(holdMs, ready: ready.handle) otherwise ignore
+	waitStage(ready.handle, target: 1)
+	try sender1.sendBurstAndHold(target.handle, burst: 1, ms: holdMs, ready: ready.handle) otherwise ignore
+	waitStage(ready.handle, target: 2)
+	try sender2.sendHold(target.handle, ms: holdMs, ready: ready.handle) otherwise ignore
+	waitStage(ready.handle, target: 3)
+	try sender3.sendBurst(target.handle, burst: 2, ready: ready.handle) otherwise ignore
+	waitStage(ready.handle, target: 4)
+	let summary = try await target.report() otherwise ""
+	print("{summary}\n")
+	sender3.handle.shutdown()
+	sender3.wait()
+	sender2.handle.shutdown()
+	sender2.wait()
+	sender1.handle.shutdown()
+	sender1.wait()
+	target.handle.shutdown()
+	target.wait()
+	ready.handle.shutdown()
+	ready.wait()
+	return 0
+end 'main'

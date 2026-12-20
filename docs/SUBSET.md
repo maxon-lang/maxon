@@ -3166,7 +3166,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   the start of a message while the service is behind, once for the messages queued since its last view ended, so each
   message is in one view at most. Its `pending` holds the queued messages of the kinds that name the policy, the oldest
   first, from the one that starts up to the newest queued when the first view of that start was made: `pending.count` of
-  them, `pending.turnSize`, `pending.message(i)` (the message, lent where it waits), `pending.shed(i)`, `pending.keep(i)` and
+  them, `pending.turnSize`, `pending.message(i)` (the message, lent where it waits), `pending.age(i)` (how long the message
+  at `i` has waited in the queue, as `clock.DurationNanos`, measured against the monotonic timestamp `openedAt` snapshotted
+  once when the view opens and clamped to `0` if `openedAt < enqueuedAt`), `pending.shed(i)`, `pending.keep(i)` and
   `pending.isShed(i)`, which fail with `indexOutOfBounds` past `count`. A message marked shed is not handled: its behaviour drops what it holds when it reaches the head, and it keeps
   its sender's order. `DropOldest` queues every message and sheds the oldest of its kinds until a turn of them is left. A
   policy with state is a field of the service that its factory sets, named by `@policy self.field` (`E3018` for a field
@@ -3175,16 +3177,19 @@ maxon's surface, on the records of the service table, behaviours and green threa
   message of a coalescing kind waits in its kind's pending word, which the next send replaces, so no view could lend it. A
   shed message with a reply answers `busy` at its sender's await (see "Stops"). A message's policy is declared once every
   type of its module is, so a policy may be declared after its service. Every behaviour of a type with shedding kinds holds
-  a mark word as its first capture (its kind's policy, and whether it is shed) and its case of the message union as its
-  second, the service a horizon word after its pending words, and its messages start by `rt.service.shedStart`: a load of
-  the horizon and of the mark, and, where the service is behind, the views, each an array of the queued messages of its
-  policy's kinds that lends each from the behaviour's case on (`rt.service.viewMessages`) and gives them back before it is
-  dropped (`rt.service.viewClose`); a type with no shedding kind holds neither and starts its messages as before.
-  The interpreter models the same: a service is behind where the runtime's rule finds it so at the turn limit the run draws; a view's messages are
-  boxes whose cells hold the behaviour's arguments until it is closed; its oracles count a shed message as delivered once, in
-  its sender's order. `fuzz --services` sends walks as kinds of the library's `PerClientFair` and of a program's policy that
-  reads their hops in admit and shed. `age(i)` is not provided ("a `PendingView`'s `age(i)`" in "Where
-  it differs from Maxon").
+  a mark word as its first capture (its kind's policy, and whether it is shed), an `enqueuedAt` monotonic timestamp as its
+  second (captured via `rt.service.now` after reservation for kinds with a shedding policy, `0` otherwise), and its case of
+  the message union as its third, the service a horizon word after its pending words, and its messages start by
+  `rt.service.shedStart`: a load of the horizon and of the mark, and, where the service is behind, the views, each an array
+  of the queued messages of its policy's kinds that lends each from the behaviour's case on (`rt.service.viewMessages`),
+  snapshots `openedAt` via `rt.service.now` right after `rt.service.viewOpen` returns (so `pending.age(i)` reads
+  `enqueuedAt` through `rt.service.viewEnqueuedAt` against that snapshot), and gives them back before it is dropped
+  (`rt.service.viewClose`), followed by `rt.service.shedEnd` to clear the horizon if the view ended at the starting message; a type with no shedding kind holds none of these and starts its messages without `shedStart`.
+  The interpreter models the same: a service is behind where the runtime's rule finds it so at the turn limit the run draws;
+  a view's messages are boxes whose cells hold the behaviour's arguments until it is closed; `rt.service.now` reads its
+  simulated clock and `rt.service.viewEnqueuedAt` reads the queued behaviour's `enqueuedAt` capture; its oracles count a
+  shed message as delivered once, in its sender's order. `fuzz --services` sends walks as kinds of the library's
+  `PerClientFair` and of a program's policy that reads their hops in admit and shed.
 - **Fed from outside** (`verifyFirstHops` in `maxon-bin/check/policies.maxon`): a kind that a post names,
   `h.post(Conn.Message.readable())` or `h.post(Sup.Message.childStopped(id))`, is fed by a source that cannot be slowed, the
   event queue or the end of a child, so the work its handler passes on must say what becomes of it while its receiver is

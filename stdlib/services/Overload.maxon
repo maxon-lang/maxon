@@ -24,7 +24,8 @@ end 'SheddingPolicy'
 /// What a shedding policy's `shed` sees: the messages of the kinds that name it, queued on the service, the oldest first,
 /// from the one that starts to the newest queued when the view was made; `count` of them, and the runtime's `turnSize`.
 /// `message(i)` lends the message at i where it waits in the queue, as a case of the service's message union, which `shed`
-/// may read but never keep. A message marked by `shed(i)` is not handled: its behaviour drops what it holds and counts as
+/// may read but never keep. `age(i)` gives how long the message at i has waited in the queue as of when the view opened,
+/// in monotonic nanoseconds. A message marked by `shed(i)` is not handled: its behaviour drops what it holds and counts as
 /// handled for its sender's order. `keep(i)` takes the mark back, and every message is kept until it is marked. An index
 /// past `count` fails with `indexOutOfBounds`.
 public type PendingView uses Message
@@ -32,11 +33,19 @@ public type PendingView uses Message
 	let messages as Array with Message
 	public let count as Count
 	public let turnSize as Count
+	let openedAt as Count
 
 	public function message(i Count) returns borrowed Message throws ArrayError
 		if i >= messages.count() then throw ArrayError.indexOutOfBounds
 		return messages.get(i)
 	end 'message'
+
+	public function age(i Count) returns clock.DurationNanos throws ArrayError
+		if i >= count then throw ArrayError.indexOutOfBounds
+		let enqueuedAt = __Builtins.serviceViewEnqueuedAt(view, index: i)
+		if openedAt < enqueuedAt then return 0 as clock.DurationNanos
+		return (openedAt - enqueuedAt) as clock.DurationNanos
+	end 'age'
 
 	public function shed(i Count) throws ArrayError
 		if i >= count then throw ArrayError.indexOutOfBounds

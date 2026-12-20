@@ -374,14 +374,15 @@ end 'serviceUnderLoad'
 
 // Shedding (docs/SUBSET.md, "Overload policies"). Every behaviour of a service whose type has kinds of a SheddingPolicy holds a mark
 // word as its first capture (markOffset): which of the type's shedding policies its kind names, times markPolicyUnit, plus
-// markShed once a policy sheds it; its second is its case of the type's message union, so that from it on its captures are a
+// markShed once a policy sheds it; its second is its monotonic enqueue time in nanoseconds (enqueuedAtOffset), 0 for a kind
+// no shedding policy names; its third is its case of the type's message union, so that from it on its captures are a
 // value of the union, which a view lends where it lies (messageOffset). Such a service
 // has one word after its pending words, its horizon: the newest message the last views were given, or 0. A message's start
 // (serviceShedStart) is where the policies' shed is due: while the service is behind and the messages of the last views have
 // all started, so each message is in at most one view. A view (serviceViewOpen) is the messages of one policy's kinds from the
 // one that starts up to the horizon, the tail of the queue the first view of a start found, and a message a policy marked
 // runs its behaviour's thunk all the same, which drops what it holds instead of running the handler. A service whose type
-// has no shedding kind holds no mark and no horizon, and its messages start as they did.
+// has no shedding kind holds no mark, no enqueue time and no horizon, and its messages start as they did.
 let shedRun = 0 as Count
 
 let shedDropped = 1 as Count
@@ -398,9 +399,14 @@ function markOffset() returns Count
 	return recordWordOffset(1)
 end 'markOffset'
 
-// messageOffset is where a behaviour's message, its case and its arguments, starts: after its mark.
+// enqueuedAtOffset is where a behaviour of a shedding service holds its monotonic enqueue time in nanoseconds.
+function enqueuedAtOffset() returns Count
+	return recordWordOffset(2)
+end 'enqueuedAtOffset'
+
+// messageOffset is where a behaviour's message, its case and its arguments, starts: after its mark and enqueue time.
 function messageOffset() returns Count
-	return __Raw.wrappingAdd(markOffset(), right: wordBytes)
+	return __Raw.wrappingAdd(enqueuedAtOffset(), right: wordBytes)
 end 'messageOffset'
 
 // runningRecord is the record of the behaviour the green thread runs.
@@ -434,6 +440,14 @@ function serviceShedStart(state Count, slot Count) returns Count
 	if (gate and serviceBehind) != 0 or (gate and serviceQueued) >= turnBehaviours then return shedDue
 	return markedShed(record)
 end 'serviceShedStart'
+
+// Clear horizon when the view ended at the starting message, which is already past serviceShedStart and will never clear it.
+function serviceShedEnd(state Count, slot Count)
+	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
+	if __Raw.loadWord(pendingBox(handle), offset: pendingOffset(slot)) == runningRecord() 'self'
+		__Raw.storeWord(pendingBox(handle), offset: pendingOffset(slot), value: noHorizon)
+	end 'self'
+end 'serviceShedEnd'
 
 function serviceShedMarked(state Count) returns bool
 	return markedShed(runningRecord()) == shedDropped
@@ -514,6 +528,14 @@ end 'serviceViewMark'
 function serviceViewMarked(view Count, index Count) returns bool
 	return (__Raw.loadWord(viewRecord(view, index: index), offset: markOffset()) and markShed) != 0
 end 'serviceViewMarked'
+
+function serviceNow() returns Count
+	return monotonicNanos()
+end 'serviceNow'
+
+function serviceViewEnqueuedAt(view Count, index Count) returns Count
+	return __Raw.loadWord(viewRecord(view, index: index), offset: enqueuedAtOffset())
+end 'serviceViewEnqueuedAt'
 
 // noteQueued keeps the most messages a slowed send found queued with its own. Every count past turnBehaviours is reached
 // by a slowed send, so the most is exact once it passes a turn's worth, and a send that is not slowed writes nothing.

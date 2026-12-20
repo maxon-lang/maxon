@@ -887,10 +887,8 @@ end 'entryServicePutPending'
 
 // entryServiceTakePending gives the box of a pending word, given the address of the service's state, and leaves it empty.
 function entryServiceTakePending(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let svc = stateService(vm, f: f, x: x, what: "rt.service.takePending")
-	let slot = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
-	let at = vm.h.oDataAt(svc)
-	let box = exchange(vm.h.sharedAt(at).pendingAt(slot), value: 0)
+	let target = StateSlot.from(vm, f: f, x: x, what: "rt.service.takePending")
+	let box = exchange(vm.h.sharedAt(target.at).pendingAt(target.slot), value: 0)
 	if box == 0 then panic("interp: a pending message's behaviour found its word empty")
 	giveRef(vm, x: x, o: box)
 end 'entryServiceTakePending'
@@ -1529,13 +1527,17 @@ let shedDue = 2 as ir.Word
 
 let markPolicyUnit = 4294967296 as Count
 
-// The captures of a behaviour of a type with shedding kinds: its mark, then its case of the message union, then the
-// arguments, which with the case are the union's value a view lends.
-let messageCapture = 1 as Count
+// The captures of a behaviour of a type with shedding kinds: its mark, its monotonic enqueue time, its case of the message
+// union, then the arguments, which with the case are the union's value a view lends.
+let messageCapture = 2 as Count
 
 function markOf(vm Vm, b Count) returns Count
 	return ir.bitsOfWord(try vm.behaviours.capturesNAt(b).get(0) otherwise panic("capturesNAt: index out of range"))
 end 'markOf'
+
+function enqueuedAtOf(vm Vm, b Count) returns ir.Word
+	return try vm.behaviours.capturesNAt(b).get(1) otherwise panic("capturesNAt: index out of range")
+end 'enqueuedAtOf'
 
 // stateService is the service whose state the address an entry is given is.
 function stateService(mutates vm Vm, f ir.IrFunction, x ir.Instr, what String) returns Count
@@ -1582,6 +1584,25 @@ function entryServiceShedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 	giveNum(vm, x: x, n: answer)
 end 'entryServiceShedStart'
 
+// StateSlot is the service data index and pending slot decoded from a (state, slot) runtime entry.
+type StateSlot
+	var at as Count
+	var slot as Count
+
+	static function from(mutates vm Vm, f ir.IrFunction, x ir.Instr, what String) returns StateSlot
+		let svc = stateService(vm, f: f, x: x, what: what)
+		return StateSlot{at: vm.h.oDataAt(svc), slot: ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))}
+	end 'from'
+end 'StateSlot'
+
+// Clear horizon when the view ended at the starting message, which is already past entryServiceShedStart and will never clear it.
+function entryServiceShedEnd(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let target = StateSlot.from(vm, f: f, x: x, what: "rt.service.shedEnd")
+	if vm.h.sharedAt(target.at).pendingAt(target.slot) == vm.threadAt(vm.cur).behaviour 'self'
+		try vm.h.sharedAt(target.at).pending.set(target.slot, value: 0) otherwise panic("SharedData.pending: an index past the end")
+	end 'self'
+end 'entryServiceShedEnd'
+
 // entryServiceShedMarked is what becomes of the message that starts once the policies' shed has run.
 function entryServiceShedMarked(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let b = vm.threadAt(vm.cur).behaviour
@@ -1592,19 +1613,17 @@ end 'entryServiceShedMarked'
 // entryServiceViewOpen gives a view of the behaviours of a shedding policy's kinds queued on the service, from the one that
 // starts up to the horizon, which the first view of a start sets to the newest queued.
 function entryServiceViewOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let svc = stateService(vm, f: f, x: x, what: "rt.service.viewOpen")
-	let at = vm.h.oDataAt(svc)
-	let slot = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
+	let target = StateSlot.from(vm, f: f, x: x, what: "rt.service.viewOpen")
 	let policy = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
-	if vm.h.sharedAt(at).queueCount() == 0 or vm.h.sharedAt(at).queueAt(0) != vm.threadAt(vm.cur).behaviour 'head'
+	if vm.h.sharedAt(target.at).queueCount() == 0 or vm.h.sharedAt(target.at).queueAt(0) != vm.threadAt(vm.cur).behaviour 'head'
 		panic("interp: a view of a service whose message that starts is not first in its queue")
 	end 'head'
-	let newest = try vm.h.sharedAt(at).queueCount() - 1 otherwise panic("interp: a view of an empty queue")
-	if vm.h.sharedAt(at).pendingAt(slot) == 0 then try vm.h.sharedAt(at).pending.set(slot, value: vm.h.sharedAt(at).queueAt(newest)) otherwise panic("SharedData.pending: an index past the end")
-	let last = vm.h.sharedAt(at).pendingAt(slot)
+	let newest = try vm.h.sharedAt(target.at).queueCount() - 1 otherwise panic("interp: a view of an empty queue")
+	if vm.h.sharedAt(target.at).pendingAt(target.slot) == 0 then try vm.h.sharedAt(target.at).pending.set(target.slot, value: vm.h.sharedAt(target.at).queueAt(newest)) otherwise panic("SharedData.pending: an index past the end")
+	let last = vm.h.sharedAt(target.at).pendingAt(target.slot)
 	var held = project.CountList.create(0)
-	for i in 0 upto vm.h.sharedAt(at).queueCount() 'queue'
-		let b = vm.h.sharedAt(at).queueAt(i)
+	for i in 0 upto vm.h.sharedAt(target.at).queueCount() 'queue'
+		let b = vm.h.sharedAt(target.at).queueAt(i)
 		if markOf(vm, b: b) / markPolicyUnit == policy then held.push(b)
 		if b == last then break 'queue'
 	end 'queue'
@@ -1741,3 +1760,8 @@ function entryServiceViewMarked(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let b = viewBehaviour(vm, f: f, x: x)
 	giveFlag(vm, x: x, b: markOf(vm, b: b) mod 2 == 1)
 end 'entryServiceViewMarked'
+
+function entryServiceViewEnqueuedAt(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let b = viewBehaviour(vm, f: f, x: x)
+	giveNum(vm, x: x, n: enqueuedAtOf(vm, b: b))
+end 'entryServiceViewEnqueuedAt'

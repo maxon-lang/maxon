@@ -79,10 +79,10 @@ function sendMessage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).policy != ast.noType 'policy'
 		return lowerPolicySend(l, p: p, ms: ms, c: c, handle: handle, handleTy: handleTy, captures: captures, mark: mark)
 	end 'policy'
-	var behaviourCaptures = captures.clone()
-	addMark(l, p: p, ms: ms, handler: c.info.fn, captures: behaviourCaptures)
 	let ok = l.b.newBlock()
 	let status = reserveOrFail(l, p: p, ms: ms, c: c, handle: handle, captures: captures, mark: mark, ok: ok)
+	var behaviourCaptures = captures.clone()
+	addMark(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), handler: c.info.fn, captures: behaviourCaptures)
 	let reply = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info.replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: status, captures: behaviourCaptures)
 	popPending(l, n: mark)
 	if reply == noReg then return konst(l, value: 0 as Word)
@@ -251,7 +251,7 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	end 'dropped'
 	l.cur = queued
 	var behaviourCaptures = captures.clone()
-	addMark(l, p: p, ms: ms, handler: c.info.fn, captures: behaviourCaptures)
+	addMark(l, p: p, ms: ms, site: site, handler: c.info.fn, captures: behaviourCaptures)
 	let record = recordOf(l, p: p, site: site, handle: handle)
 	let reply = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: c.info.replyKept, pendingSlot: ast.noPendingSlot, shot: ast.noFunc, record: record, captures: behaviourCaptures)
 	l.b.terminate(l.cur, t: newJump(done))
@@ -435,7 +435,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	l.b.terminate(l.cur, t: newBranch(refused, ifTrue: stopped, ifFalse: done))
 	l.cur = first
 	var marked = RegList.create(0)
-	addMark(l, p: p, ms: ms, handler: c.info.fn, captures: marked)
+	addMark(l, p: p, ms: ms, site: site, handler: c.info.fn, captures: marked)
 	let record = recordOf(l, p: p, site: site, handle: handle)
 	_ = queueBehaviour(l, p: p, ms: ms, c: c, handleTy: handleTy, factory: false, cell: false, pendingSlot: slot, shot: ast.noFunc, record: record, captures: marked)
 	l.b.terminate(l.cur, t: newJump(done))
@@ -473,8 +473,8 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	if pending then boxTy = pendingType(l, p: p, ms: ms, handler: target)
 	let sheds = not factory and handlerSheds(p, ms: ms, handler: c.info.fn)
 	let stops = not factory and handlerStops(p, ms: ms, handler: c.info.fn)
-	// A message of a type with shedding kinds is given its mark word and its case before its arguments.
-	let first = 3 if sheds else 1
+	// A message of a type with shedding kinds is given its mark word, enqueue time and case before its arguments.
+	let first = 4 if sheds else 1
 	let cellIndex = first if pending else params + first
 	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info.body, name: behaviourBodyName(l, p: p, ms: ms))
 	inner.b.f.paramCount = cellIndex + (1 if cell else 0)
@@ -888,18 +888,25 @@ function serviceDecl(p ast.Project, ms ast.ModuleState, handler ast.FuncID) retu
 	return ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin()
 end 'serviceDecl'
 
-// addMark puts the mark word of a message of the kind handler first among the captures of its behaviour, where its type has
-// shedding kinds, and its case of the type's message union second: the case and the arguments after it are the words of a
+// addMark puts the mark word, monotonic enqueue time and message union case of a message of the kind handler before the
+// captures of its behaviour, where its type has shedding kinds: the case and the arguments after it are the words of a
 // value of the union, which a view lends a policy's shed where the message waits.
-function addMark(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, handler ast.FuncID, mutates captures RegList)
+function addMark(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, mutates captures RegList)
 	if not handlerSheds(p, ms: ms, handler: handler) then return
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 	let policy = try f.shedPolicy as Word otherwise panic("ir: a shedding policy past a word")
 	let mark = try policy * markPolicyUnit otherwise panic("ir: a mark past a word")
+	var enqueuedAt = noReg
+	if f.shedPolicy != ast.noShedPolicy 'timed'
+		enqueuedAt = entry(l, p: p, site: site, symbol: Rt.rtServiceNow, kind: IrKind.kindScalar, args: RegList.create(0))
+	end 'timed' else 'untimed'
+		enqueuedAt = konst(l, value: 0 as Word)
+	end 'untimed'
 	let decl = serviceDecl(p, ms: ms, handler: handler)
 	let messages = ast.messageUnionOf(p, ms: ms, nt: decl)
 	let kind = try ast.messageCase(ms.types, reads: p.types, u: messages, kind: f.name) as Word otherwise panic("ir: a message case past a word")
 	captures.insert(0, value: konst(l, value: kind))
+	captures.insert(0, value: enqueuedAt)
 	captures.insert(0, value: konst(l, value: mark))
 end 'addMark'
 
@@ -1003,10 +1010,11 @@ function runSheds(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutat
 				break 'methods'
 			end 'this'
 		end 'methods'
-		if not found then return
+		if not found then break 'policies'
 		runShed(inner, l: l, p: p, ms: ms, site: site, decl: decl, state: state, horizon: horizon, number: number, kind: rep)
 		number = table.successor(number)
 	end 'policies'
+	entryVoid(inner, p: p, site: site, symbol: Rt.rtServiceShedEnd, args: argsOf2(state, b: horizon))
 end 'runSheds'
 
 // runShed calls the shed of the shedding policy number of the service type decl, which the message kind names.
@@ -1016,11 +1024,13 @@ function runShed(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutate
 	let viewTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: shed).paramTypeAt(0)
 	let policyWord = konst(inner, value: try number as Word otherwise panic("ir: a shedding policy past a word"))
 	let view = entry(inner, p: p, site: site, symbol: Rt.rtServiceViewOpen, kind: IrKind.kindScalar, args: argsOf3(state, b: horizon, c: policyWord))
+	let openedAt = entry(inner, p: p, site: site, symbol: Rt.rtServiceNow, kind: IrKind.kindScalar, args: RegList.create(0))
 	var fields = RegList.create(0)
 	fields.push(view)
 	fields.push(entry(inner, p: p, site: site, symbol: Rt.rtServiceViewMessages, kind: IrKind.kindManaged, args: argsOf1(view)))
 	fields.push(entry(inner, p: p, site: site, symbol: Rt.rtServiceViewCount, kind: IrKind.kindScalar, args: argsOf1(view)))
 	fields.push(entry(inner, p: p, site: site, symbol: Rt.rtServiceTurn, kind: IrKind.kindScalar, args: RegList.create(0)))
+	fields.push(openedAt)
 	// The view is lent to shed, and dropped here: a box, since it holds the array of its messages.
 	let pending = builtinRecord(inner, p: p, ms: ms, t: viewTy, values: fields)
 	var args = RegList.create(0)
