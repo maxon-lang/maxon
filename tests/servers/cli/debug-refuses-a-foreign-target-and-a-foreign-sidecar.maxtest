@@ -1,0 +1,106 @@
+let ForeignTargetDebugCaseDirName = "cli-debug-refuses-foreign-target"
+
+let ForeignSidecarSubjectDirName = "cli-debug-refuses-foreign-sidecar-subject"
+
+let ForeignSidecarDonorDirName = "cli-debug-refuses-foreign-sidecar-donor"
+
+let ForeignVersionSidecarDirName = "cli-debug-refuses-sidecar-format-version"
+
+let DebugDumpInfoFlag = "--dump-info"
+
+typealias HeaderFieldOffset = int(0 to 1024)
+
+// Offset of the 32-bit little-endian format version in a `.mxdbg` header (maxon-bin/mxdbg/format.maxon: MxdbgOffVersion).
+let SidecarVersionOffset = 8 as HeaderFieldOffset
+
+let ForeignSidecarSubjectSource = "function main() returns ExitCode\n\tprint(\"subject\\n\")\n\treturn 1\nend 'main'\n"
+
+let ForeignSidecarDonorSource = "function main() returns ExitCode\n\tprint(\"subject\\n\")\n\treturn 2\nend 'main'\n"
+
+function foreignDebugTargetFor(host String) returns String
+	if host == "x64-windows" then return "x64-linux"
+	return "x64-windows"
+end 'foreignDebugTargetFor'
+
+function readLittleEndian32(bytes ByteArray, offset HeaderFieldOffset) returns Count
+	let b0 = (try bytes.get(offset as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
+	let b1 = (try bytes.get((offset + 1) as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
+	let b2 = (try bytes.get((offset + 2) as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
+	let b3 = (try bytes.get((offset + 3) as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
+	return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+end 'readLittleEndian32'
+
+function writeLittleEndian32(mutates bytes ByteArray, offset HeaderFieldOffset, value Count)
+	try bytes.set(offset as ElementIndex, value: (value and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
+	try bytes.set((offset + 1) as ElementIndex, value: ((value shr 8) and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
+	try bytes.set((offset + 2) as ElementIndex, value: ((value shr 16) and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
+	try bytes.set((offset + 3) as ElementIndex, value: ((value shr 24) and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
+end 'writeLittleEndian32'
+
+function expectSidecarRefused(executable FilePath, staged FilePath, runsSessions bool, needles StringArray, what String) throws TestFailure
+	let refusedDump = harness.spawnCompiler([harness.DebugCommandName, DebugDumpInfoFlag, "{executable.path}", "header"], staged: staged)
+	try Expect.equal(refusedDump.exitCode(), expected: 1, message: "`debug --dump-info` accepted {what}: {refusedDump.stdout}{refusedDump.stderr}")
+	for needle in needles 'eachDumpNeedle'
+		try Expect.contains(refusedDump.stderr, needle: needle, message: "`debug --dump-info` refusal of {what} did not mention `{needle}`: {refusedDump.stderr}")
+	end 'eachDumpNeedle'
+	if not runsSessions then return
+	let refusedSession = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=run", "{executable.path}"], staged: staged)
+	try Expect.equal(refusedSession.exitCode(), expected: 1, message: "a debug session accepted {what}: {refusedSession.stdout}{refusedSession.stderr}")
+	for needle in needles 'eachSessionNeedle'
+		try Expect.contains(refusedSession.stderr, needle: needle, message: "the session refusal of {what} did not mention `{needle}`: {refusedSession.stderr}")
+	end 'eachSessionNeedle'
+	try Expect.equal(eventLines(refusedSession.stdout, start: StopEventStart).count(), expected: 0, message: "the session stopped the program while holding {what}: {refusedSession.stdout}")
+end 'expectSidecarRefused'
+
+test 'debug refuses an executable built for another target naming both targets before launching'
+	if not (try harness.sessionsRun()) then return
+	let host = harness.hostTarget()
+	let foreign = foreignDebugTargetFor(host)
+	let program = harness.stagedProgram(ForeignTargetDebugCaseDirName, source: ForeignSidecarSubjectSource)
+	let caseDir = try program.parent() otherwise panic("a staged program sits in a directory")
+	let outputStem = caseDir.join("foreign-prog")
+	let built = harness.spawnBuild(program, staged: caseDir, output: outputStem, label: "foreign target build", extraArguments: ["--target={foreign}"])
+	try Expect.equal(built.exitCode(), expected: 0, message: "cross-building for {foreign} failed: {built.stdout}{built.stderr}")
+	let foreignExe = caseDir.join("foreign-prog{harness.WindowsExecutableSuffix if foreign == "x64-windows" else ""}")
+	try Expect.isTrue(File.exists(foreignExe), message: "cross-build did not write {foreignExe.path}")
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=run", "{foreignExe.path}"], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let reported = "{session.stdout}{session.stderr}"
+	try Expect.equal(session.exitCode(), expected: 1, message: "debugging a {foreign} image on {host} did not exit 1. {reported}")
+	try Expect.contains(reported, needle: foreign, message: "the foreign-target refusal does not name `{foreign}`. {reported}")
+	try Expect.contains(reported, needle: host, message: "the foreign-target refusal does not name `{host}`. {reported}")
+	try Expect.equal(eventLines(session.stdout, start: StopEventStart).count(), expected: 0, message: "the debugger stopped a foreign-target image instead of refusing it before launch. {reported}")
+end 'debug refuses an executable built for another target naming both targets before launching'
+
+test 'debug refuses a sidecar whose build id belongs to another executable'
+	let subjectExe = harness.debuggeeIn(ForeignSidecarSubjectDirName, source: ForeignSidecarSubjectSource)
+	let donorExe = harness.debuggeeIn(ForeignSidecarDonorDirName, source: ForeignSidecarDonorSource)
+	let subjectDir = harness.testScratchDir().join(ForeignSidecarSubjectDirName)
+	let donorDir = harness.testScratchDir().join(ForeignSidecarDonorDirName)
+	let controlDump = harness.spawnCompiler([harness.DebugCommandName, DebugDumpInfoFlag, "{subjectExe.path}", "header"], staged: subjectDir)
+	try Expect.equal(controlDump.exitCode(), expected: 0, message: "control `debug --dump-info` on the subject's own sidecar failed: {controlDump.stderr}")
+	let runsSessions = try harness.sessionsRun()
+	if runsSessions 'controlSession'
+		let controlSession = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=run", "{subjectExe.path}"], staged: subjectDir)
+		try Expect.equal(controlSession.exitCode(), expected: 0, message: "control debug session with the subject's own sidecar failed: {controlSession.stdout}{controlSession.stderr}")
+	end 'controlSession'
+	let donorBytes = harness.fileBytes(harness.debugInfoBeside(donorExe))
+	harness.writeStagedBytes(harness.debugInfoBeside(subjectExe), content: donorBytes)
+	try expectSidecarRefused(subjectExe, staged: subjectDir, runsSessions: runsSessions, needles: ["different build"], what: "a foreign sidecar")
+	harness.discardStagedDir(subjectDir)
+	harness.discardStagedDir(donorDir)
+end 'debug refuses a sidecar whose build id belongs to another executable'
+
+test 'debug refuses a sidecar written under another format version and reports both versions'
+	let executable = harness.debuggeeIn(ForeignVersionSidecarDirName, source: ForeignSidecarSubjectSource)
+	let caseDir = harness.testScratchDir().join(ForeignVersionSidecarDirName)
+	let sidecar = harness.debugInfoBeside(executable)
+	var bytes = harness.fileBytes(sidecar)
+	let expectedVersion = readLittleEndian32(bytes, offset: SidecarVersionOffset)
+	let otherVersion = try expectedVersion - 1 otherwise panic("sidecar format version is 0")
+	writeLittleEndian32(bytes, offset: SidecarVersionOffset, value: otherVersion)
+	harness.writeStagedBytes(sidecar, content: bytes)
+	let runsSessions = try harness.sessionsRun()
+	try expectSidecarRefused(executable, staged: caseDir, runsSessions: runsSessions, needles: ["version {otherVersion}", "version {expectedVersion}"], what: "a sidecar with format version {otherVersion}")
+	harness.discardStagedDir(caseDir)
+end 'debug refuses a sidecar written under another format version and reports both versions'

@@ -1,0 +1,131 @@
+let MonitorStreamCaseDirName = "cli-monitor-streams-log-and-sched-events"
+
+let MonitorHeldPipeCaseDirName = "cli-monitor-does-not-wait-for-held-pipe"
+
+let MonitorCommandWord = "monitor"
+
+let MonitorDebugStreamFlag = "--debugstream"
+
+let MonitorAsyncTraceFlag = "--async-trace"
+
+let MonitorFilterLogFlag = "--filter=log"
+
+let MonitorFilterSchedFlag = "--filter=sched"
+
+let MonitorAnswerLine = "answer 42"
+
+let MonitorLogMessage = "monitor-log-ping"
+
+let MonitorPhaseName = "monitorPhase"
+
+let MonitorHeldPipeExitCode = 7
+
+let MonitorHeldPipeOutputLine = "monitor-held-pipe: program output"
+
+let MonitorHeldPipeReadyMessage = "holding"
+
+let MonitorHeldPipeBoundMs = 15000 as SocketDeadlineMs
+
+let MonitorHeldPipeWaitMs = 15000 as WaitDeadlineMs
+
+let MonitorHolderIdentityFile = "holder.id"
+
+function monitorStreamSource() returns String
+	return "typealias Answer = int(0 to 255)\n\nfunction answerLater(base Answer) returns Answer\n\tlet phase = __DebugStream.nameId(\"{MonitorPhaseName}\")\n\t__DebugStream.phaseBegin(phase, 1)\n\t__DebugStream.text(1, 2, 1, \"{MonitorLogMessage}\")\n\tsleep(1)\n\t__DebugStream.phaseEnd(phase, 1)\n\treturn try base + 1 otherwise 0\nend 'answerLater'\n\nfunction main() returns ExitCode\n\tlet pending = async answerLater(41)\n\tlet answer = await pending\n\tprint(\"answer \{answer\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'monitorStreamSource'
+
+function waitForMonitorHolderExit(identity ProcessIdentity)
+	let handle = try identity.open() otherwise return
+	_ = try handle.waitExit(WaitDeadline.within(MonitorHeldPipeWaitMs)) otherwise 'unwaited'
+		handle.close()
+		return
+	end 'unwaited'
+	handle.close()
+end 'waitForMonitorHolderExit'
+
+function monitorHeldPipeSource() returns String
+	let hold = harness.functionSource("hold", statements: ["let args = CommandLine.args()", "let localPort = (try args.get(2) otherwise panic(\"no local port\")).clone()", "let testPort = (try args.get(3) otherwise panic(\"no test port\")).clone()", "_ = cameTo(localPort, said: \"started\", held: false)", "_ = cameTo(testPort, said: \"{MonitorHeldPipeReadyMessage}\", held: true)", "return 0"])
+	var mainStatements = ["let args = CommandLine.args()", "if args.count() > 2 then return hold()", "let testPort = (try args.get(1) otherwise panic(\"no test port argument\")).clone()", "let me = try Process.executablePath() otherwise return 2", "let listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise return 3", "var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: [\"hold\", \"\{listener.port()\}\", testPort.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise panic(\"holder did not start\")", "let sleeper = try child.openProcess() otherwise panic(\"holder could not be opened\")", "child.release()", "if not cameFrom(listener, boundMs: {harness.ChildRunDeadlineMs}) then panic(\"holder did not announce start\")", "let recorded = sleeper.identity()", "sleeper.close()", "let idFile = try FilePath.from(\"{MonitorHolderIdentityFile}\") otherwise panic(\"identity file path\")", "try File.writeText(idFile, content: \"\{recorded.toString()\}\\n\") otherwise panic(\"could not write holder identity\")", "print(\"{MonitorHeldPipeOutputLine}\\n\")", "return {MonitorHeldPipeExitCode}"]
+	return harness.sourceText([harness.cameToSource(), harness.cameFromSource(), hold, "", harness.functionSource("main", statements: mainStatements)])
+end 'monitorHeldPipeSource'
+
+test 'monitor streams log and sched events for a debugstream and async-trace build'
+	let program = harness.stagedProgram(MonitorStreamCaseDirName, source: monitorStreamSource())
+	let staged = try program.parent() otherwise panic("a staged program sits in a directory")
+	let executable = harness.buildStagedSource(program, staged: staged, what: "the monitor log and sched program", extraArguments: [MonitorDebugStreamFlag, MonitorAsyncTraceFlag])
+	let allRun = harness.spawnCompiler([MonitorCommandWord, "{executable.path}"], staged: staged, what: "`maxon monitor`")
+	let allStdout = harness.withoutCarriageReturns(allRun.stdout)
+	let allSaid = "stdout: {allStdout}\nstderr: {harness.withoutCarriageReturns(allRun.stderr)}"
+	try Expect.equal(allRun.exitCode(), expected: 0, message: "`maxon monitor` exited {allRun.exitCode()}. {allSaid}")
+	try Expect.contains(allStdout, needle: MonitorAnswerLine, message: "the monitored program did not print its answer. {allSaid}")
+	try Expect.contains(allStdout, needle: "log_phase_begin {MonitorPhaseName}", message: "`maxon monitor` did not stream the log phase begin event. {allSaid}")
+	try Expect.contains(allStdout, needle: "log_text ", message: "`maxon monitor` did not stream the log text event. {allSaid}")
+	try Expect.contains(allStdout, needle: MonitorLogMessage, message: "`maxon monitor` did not include the logged text. {allSaid}")
+	try Expect.contains(allStdout, needle: "GoCreate ", message: "`maxon monitor` did not stream a GoCreate scheduler event. {allSaid}")
+	try Expect.contains(allStdout, needle: "GoEnd ", message: "`maxon monitor` did not stream a GoEnd scheduler event. {allSaid}")
+	let logOnly = harness.spawnCompiler([MonitorCommandWord, MonitorFilterLogFlag, "{executable.path}"], staged: staged, what: "`maxon monitor --filter=log`")
+	let logStdout = harness.withoutCarriageReturns(logOnly.stdout)
+	try Expect.equal(logOnly.exitCode(), expected: 0, message: "`maxon monitor {MonitorFilterLogFlag}` exited {logOnly.exitCode()}. stdout: {logStdout} stderr: {logOnly.stderr}")
+	try Expect.contains(logStdout, needle: MonitorLogMessage, message: "`maxon monitor {MonitorFilterLogFlag}` did not stream the log event. stdout: {logStdout}")
+	try Expect.isFalse(logStdout.contains("GoCreate "), message: "`maxon monitor {MonitorFilterLogFlag}` leaked a scheduler event. stdout: {logStdout}")
+	let schedOnly = harness.spawnCompiler([MonitorCommandWord, MonitorFilterSchedFlag, "{executable.path}"], staged: staged, what: "`maxon monitor --filter=sched`")
+	let schedStdout = harness.withoutCarriageReturns(schedOnly.stdout)
+	try Expect.equal(schedOnly.exitCode(), expected: 0, message: "`maxon monitor {MonitorFilterSchedFlag}` exited {schedOnly.exitCode()}. stdout: {schedStdout} stderr: {schedOnly.stderr}")
+	try Expect.contains(schedStdout, needle: "GoCreate ", message: "`maxon monitor {MonitorFilterSchedFlag}` did not stream GoCreate. stdout: {schedStdout}")
+	try Expect.isFalse(schedStdout.contains(MonitorLogMessage), message: "`maxon monitor {MonitorFilterSchedFlag}` leaked a log event. stdout: {schedStdout}")
+	harness.discardStagedDir(staged)
+end 'monitor streams log and sched events for a debugstream and async-trace build'
+
+test 'monitor exits promptly when its program exits while a grandchild still holds the output pipe'
+	let program = harness.stagedProgram(MonitorHeldPipeCaseDirName, source: monitorHeldPipeSource())
+	let staged = try program.parent() otherwise panic("a staged program sits in a directory")
+	let executable = harness.buildStagedSource(program, staged: staged, what: "the monitor held-pipe program", extraArguments: [MonitorDebugStreamFlag])
+	var rendezvous = harness.Rendezvous.open()
+	var monitor = try StreamingSubprocess.spawnWithEnvironment(Executable.path(harness.testedCompilerPath()), arguments: [MonitorCommandWord, "{executable.path}", "{rendezvous.port()}"], workingDirectory: WorkingDirectory.at(staged.clone()), environment: Environment.inherit) otherwise (e) 'spawnFailed'
+		rendezvous.close()
+		panic("the gate could not run — could not start `maxon monitor` ({e.displayReason()})")
+	end 'spawnFailed'
+	var stdoutReader = harness.serverOutput(monitor, what: "`maxon monitor`")
+	let arrived = try rendezvous.heard(MonitorHeldPipeBoundMs) otherwise (e) 'unheard'
+		_ = monitor.endTree()
+		monitor.release()
+		rendezvous.close()
+		try Expect.fail("the grandchild holding the output pipe never reached the rendezvous: {e.explained()}")
+		panic("Expect.fail returned")
+	end 'unheard'
+	if arrived != MonitorHeldPipeReadyMessage 'wrongMessage'
+		_ = monitor.endTree()
+		monitor.release()
+		rendezvous.close()
+		try Expect.fail("unexpected rendezvous message from holder: {arrived}")
+		return
+	end 'wrongMessage'
+	// Wait for `maxon monitor` to exit WHILE the rendezvous is still holding the grandchild alive with the inherited pipe open.
+	let exitCode = try monitor.wait(WaitDeadline.within(MonitorHeldPipeWaitMs)) otherwise (e) 'stuck'
+		rendezvous.letAllGo()
+		rendezvous.close()
+		_ = monitor.endTree()
+		monitor.release()
+		try Expect.fail("`maxon monitor` did not exit within {MonitorHeldPipeWaitMs} ms while the grandchild still held the output pipe ({e.displayReason()})")
+		panic("Expect.fail returned")
+	end 'stuck'
+	let idPath = staged.join(MonitorHolderIdentityFile)
+	let holderIdentity = try ProcessIdentity.fromString(harness.fileText(idPath).trim().clone()) otherwise (e) 'badId'
+		rendezvous.letAllGo()
+		rendezvous.close()
+		monitor.release()
+		panic("the gate could not run — invalid holder identity: {e.name}")
+	end 'badId'
+	rendezvous.letAllGo()
+	rendezvous.close()
+	let stdoutBytes = try stdoutReader.readToEnd() otherwise (e) 'unread'
+		monitor.release()
+		panic("could not read `maxon monitor` stdout: {e.displayReason()}")
+	end 'unread'
+	let forwarded = harness.withoutCarriageReturns(String.from(stdoutBytes))
+	monitor.release()
+	waitForMonitorHolderExit(holderIdentity)
+	harness.discardStagedDir(staged)
+	try Expect.equal(exitCode, expected: MonitorHeldPipeExitCode, message: "`maxon monitor` exited {exitCode}, expected the monitored program's exit {MonitorHeldPipeExitCode}. stdout: {forwarded}")
+	try Expect.contains(forwarded, needle: MonitorHeldPipeOutputLine, message: "`maxon monitor` did not forward the program's output. stdout: {forwarded}")
+end 'monitor exits promptly when its program exits while a grandchild still holds the output pipe'

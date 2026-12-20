@@ -1,0 +1,77 @@
+let DetachCompletesCaseDirName = "cli-debug-detach-lets-program-finish"
+
+let DetachRefusesCaseDirName = "cli-debug-detach-refuses-live-commands"
+
+let DetachMarkerFileName = "detached-finished.txt"
+
+let DetachProgramExitCode = 7
+
+let DetachOrphanedExitCode = 97
+
+let DetachAnchorMarker = "accumulate(rounds)"
+
+let DetachEventStart = "\{\"event\":\"detached\""
+
+let DetachExitEventStart = "\{\"event\":\"exit\""
+
+let DetachErrorEventStart = "\{\"event\":\"error\""
+
+let DetachLocalsEventStart = "\{\"event\":\"locals\""
+
+function detachProgramSource() returns String
+	return "typealias Step = int(0 to 1000000)\n\nfunction accumulate(limit Step) returns Step\n\tvar total = 0 as Step\n\tvar i = 0 as Step\n\twhile i < limit 'sum'\n\t\ttotal = try total + i otherwise total\n\t\ti = i + 1\n\tend 'sum'\n\treturn total\nend 'accumulate'\n\nfunction main() returns ExitCode\n\tvar value = 0 as Step\n\tvar rounds = 0 as Step\n\twhile rounds < 4 'spin'\n\t\tvalue = try value + accumulate(rounds) otherwise value\n\t\trounds = rounds + 1\n\tend 'spin'\n\tlet marker = try FilePath.from(\"{DetachMarkerFileName}\") otherwise panic(\"marker path\")\n\ttry File.writeText(marker, content: \"\{value\}\\n\") otherwise panic(\"marker write\")\n\treturn {DetachProgramExitCode}\nend 'main'\n"
+end 'detachProgramSource'
+
+function detachExitCodeOf(line String) returns Count
+	let doc = try Json.parse(line) otherwise panic("an exit event is no JSON: {line}")
+	let code = try doc.getInt(doc.root, key: "code") otherwise panic("an exit event has no `code`: {line}")
+	return try code as Count otherwise panic("exit code out of range: {code}")
+end 'detachExitCodeOf'
+
+function detachErrorMessageOf(line String) returns String
+	let doc = try Json.parse(line) otherwise panic("an error event is no JSON: {line}")
+	return try doc.getString(doc.root, key: "message") otherwise panic("an error event has no `message`: {line}")
+end 'detachErrorMessageOf'
+
+function runDetachedSession(caseDirName String, afterDetach String) returns MxCollectedOutput throws TestFailure
+	let source = detachProgramSource()
+	let executable = harness.debuggeeIn(caseDirName, source: source)
+	let caseDir = harness.testScratchDir().join(caseDirName)
+	let marker = caseDir.join(DetachMarkerFileName)
+	let breakLine = sourceLineStarting(source, text: DetachAnchorMarker)
+	let suffix = "" if afterDetach.isEmpty() else ";{afterDetach}"
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break main.maxon:{breakLine};run;detach{suffix}", "--cwd={caseDir.path}", "{executable.path}"], staged: caseDir)
+	let markerWritten = File.exists(marker)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.equal(eventLines(session.stdout, start: StopEventStart).count(), expected: 1, message: "the program was not stopped once before detaching. {said}")
+	try Expect.equal(eventLines(session.stdout, start: DetachEventStart).count(), expected: 1, message: "the session emitted no `detached` event. {said}")
+	let exits = eventLines(session.stdout, start: DetachExitEventStart)
+	try Expect.equal(exits.count(), expected: 1, message: "the detached program did not report its exit once. {said}")
+	let exitCode = detachExitCodeOf(try exits.get(0) otherwise panic("checked one exit"))
+	try Expect.notEqual(exitCode, expected: DetachOrphanedExitCode, message: "the detached program exited with the orphaned exit code {DetachOrphanedExitCode}. {said}")
+	try Expect.equal(exitCode, expected: DetachProgramExitCode, message: "the detached program exited {exitCode}, expected {DetachProgramExitCode}. {said}")
+	try Expect.isTrue(markerWritten, message: "the detached program never reached its completion marker {DetachMarkerFileName}. {said}")
+	return session
+end 'runDetachedSession'
+
+test 'detaching from a stopped program lets it run to completion with its own exit code'
+	if not (try harness.sessionsRun()) then return
+	let session = try runDetachedSession(DetachCompletesCaseDirName, afterDetach: "")
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.equal(session.exitCode(), expected: 0, message: "a session that detached exited {session.exitCode()}. {said}")
+	try Expect.equal(eventLines(session.stdout, start: DetachErrorEventStart).count(), expected: 0, message: "detaching emitted an error event. {said}")
+end 'detaching from a stopped program lets it run to completion with its own exit code'
+
+test 'live commands issued after detach are refused while the detached program finishes'
+	if not (try harness.sessionsRun()) then return
+	let session = try runDetachedSession(DetachRefusesCaseDirName, afterDetach: "continue;locals;backtrace")
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	let errors = eventLines(session.stdout, start: DetachErrorEventStart)
+	try Expect.equal(errors.count(), expected: 3, message: "each live command after detach (continue, locals, backtrace) must be refused. {said}")
+	for line in errors 'eachError'
+		try Expect.contains(detachErrorMessageOf(line), needle: "detach", message: "the refusal of a live command after detach does not explain that the session detached: {line}")
+	end 'eachError'
+	try Expect.equal(eventLines(session.stdout, start: DetachLocalsEventStart).count(), expected: 0, message: "`locals` after detach answered live state. {said}")
+	try Expect.equal(eventLines(session.stdout, start: BacktraceEventStart).count(), expected: 0, message: "`backtrace` after detach answered frames. {said}")
+end 'live commands issued after detach are refused while the detached program finishes'

@@ -416,3 +416,70 @@ test 'a task whose runner something else ended ends with its own exit code'
 	table.assertEqStr(refused.refusal.text, expected: "error: app.maxproj was killed by signal 9 (kill)\n", label: "the refusal's sentences")
 	requireCode(refused.refusal, expected: posixKilledCode)
 end 'a task whose runner something else ended ends with its own exit code'
+
+function appRequest() returns RunRequest
+	return RunRequest.make("app.maxproj", entry: "app", base: ManifestBase.workingDirectory, depth: 0, kind: RunKind.sources, basis: Basis.none())
+end 'appRequest'
+
+function resolvedOf(consumes step Step) returns DescribedBuild
+	return match consumes step 'step'
+		resolved(described) gives described
+		run or
+		rooted or
+		ended or
+		refused panic("the step is not a resolved description")
+	end 'step'
+end 'resolvedOf'
+
+function settingsRefusalOf(described String, target ast.Target) returns Refusal
+	let built = resolvedOf(resolveDescription(described, request: appRequest()))
+	return match consumes settingsOf(built, target: target) 'settings'
+		refused(refusal) gives refusal
+		read panic("settingsOf did not refuse {described}")
+	end 'settings'
+end 'settingsRefusalOf'
+
+test 'malformed description fields are refused naming the field'
+	let target = ast.Target.linuxX64()
+	let badInputs = refusedOf(resolveDescription("\{\"output\": \"\", \"sources\": [\"src\"], \"inputs\": \"config.txt\"\}", request: appRequest())).refusal.clone()
+	table.assertEqStr(badInputs.text, expected: "error: app.maxproj's `inputs` is not a list of strings\n", label: "inputs not a list")
+	requireCode(badInputs, expected: refusedExitCode)
+	let badDefines = settingsRefusalOf("\{\"output\": \"\", \"sources\": [\"src\"], \"defines\": \"A=1\"\}", target: target)
+	table.assertEqStr(badDefines.text, expected: "error: app.maxproj's `defines` is not a list of strings\n", label: "defines not a list")
+	requireCode(badDefines, expected: refusedExitCode)
+	let badDefineEntry = settingsRefusalOf("\{\"output\": \"\", \"sources\": [\"src\"], \"defines\": [42]\}", target: target)
+	table.assertEqStr(badDefineEntry.text, expected: "error: app.maxproj's `defines` is not a list of strings\n", label: "define entry not a string")
+	requireCode(badDefineEntry, expected: refusedExitCode)
+	let badDefinePair = settingsRefusalOf("\{\"output\": \"\", \"sources\": [\"src\"], \"defines\": [\"Greeting\"]\}", target: target)
+	table.assertEqStr(badDefinePair.text, expected: "error: app.maxproj's `defines` holds `Greeting`, which is not a `<name>=<value>` pair\n", label: "define without separator")
+	requireCode(badDefinePair, expected: refusedExitCode)
+	let badVersion = settingsRefusalOf("\{\"output\": \"\", \"sources\": [\"src\"], \"version\": 123\}", target: target)
+	table.assertEqStr(badVersion.text, expected: "error: app.maxproj's `version` is not a string\n", label: "version not a string")
+	requireCode(badVersion, expected: refusedExitCode)
+end 'malformed description fields are refused naming the field'
+
+#if not os(Windows)
+	let linkToolDeadlineMs = 10000 as WaitDeadlineMs
+
+	test 'a description input naming a link to a directory is refused'
+		let dir = scratchDirectory("input-dir-link")
+		let targetDir = FilePath.joinedSpelling(dir, name: "target")
+		let linkPath = FilePath.joinedSpelling(dir, name: "link")
+		try Directory.createAll(pathOf(targetDir)) otherwise panic("{targetDir} cannot be made")
+		let linked = try Subprocess.run(Executable.name("ln"), arguments: ["-s", targetDir.clone(), linkPath.clone()], deadline: linkToolDeadlineMs) otherwise panic("ln -s failed to start")
+		if linked.exitCode() != 0 then panic("ln -s exited {linked.exitCode()}: {linked.stderr}")
+		let refused = refusedOf(resolveDescription("\{\"output\": \"\", \"sources\": [\"src\"], \"inputs\": [\"link\"]\}", request: outerRequest(dir))).refusal.clone()
+		try File.delete(pathOf(linkPath)) otherwise panic("{linkPath} cannot be deleted")
+		try Directory.delete(pathOf(targetDir)) otherwise panic("{targetDir} cannot be deleted")
+		try Directory.delete(pathOf(dir)) otherwise panic("{dir} cannot be deleted")
+		table.assertEqStr(refused.text, expected: "error: outer.maxproj's `inputs` holds `{linkPath}`, which is a directory, not a file\n", label: "input link to directory")
+		requireCode(refused, expected: refusedExitCode)
+	end 'a description input naming a link to a directory is refused'
+#endif
+
+let methodInsideTypeProject = "type Tally\n\tvar count as ExitCode\n\n\texport function current() returns ExitCode\n\t\treturn self.count\n\tend 'current'\n\n\tpublic function other() returns ExitCode\n\t\treturn self.count\n\tend 'other'\nend 'Tally'\n\nexport function app() returns ExitCode\n\treturn 0\nend 'app'\n"
+
+test 'an exported method inside a type is not offered as a target'
+	let targets = rosterTargets(rosterOfText(methodInsideTypeProject.clone(), path: "app.maxproj", conditions: runnerConditions()))
+	table.assertEqStr(entryWordsOf(targets).joined(separator: listSeparator), expected: "app", label: "only top-level targets are offered")
+end 'an exported method inside a type is not offered as a target'

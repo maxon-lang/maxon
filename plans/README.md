@@ -31,7 +31,6 @@ plan). In short:
 | [kept-answers](kept-answers.md): The compiler answers every by-name, by-type and per-compile question from one kept, keyed answer, and a ladder per program dimension shows it | #308 | P1 | 11 | A | 3 |  |
 | [determinism](determinism.md): Compiler output, caches, allocation counts and reports are a function of the program: one environment gate, one source order key, and a table walk that names its order | #311 | P1 | 7 | A | 4 | landed, 1c deferred |
 | [constants](constants.md): A constant is declared once; a copy across a boundary no name crosses is sealed, read or pinned, and a gate refuses any other | #53 | P2 | 3 | A | 5 | deferred |
-| [unused-methods](unused-methods.md): maxon lint reports a method nothing uses, and its spelling census counts only what can name a declaration | #69 | P2 | 3 | A | 6 | deferred |
 | [generics](generics.md): A generic body is judged once, from its bounds alone, and every instance the program writes or infers is judged once at one door | #310 | P0 | 8 | B | 1 |  |
 | [map-string-cost](map-string-cost.md): A stored element has one door per operation, reached alike from concrete, generic and library code: Map, String and hash cost what Go's do | #82 | P1 | 10 | B | 2 |  |
 | [structural-equality](structural-equality.md): One verdict per type supplies equals, compare, hash and clone, and every door reads it; each Map and Set hashes under its own seed | #312 | P1 | 8 | B | 2 |  |

@@ -1,0 +1,107 @@
+let ProjectFileDebugInfoCaseDirName = "cli-project-file-debug-info-false"
+
+let ProjectFileSecondStageCaseDirName = "cli-project-file-second-stage"
+
+let ProjectFileSpacedArgCaseDirName = "cli-project-file-rebuild-with-output-spaced-arg"
+
+let ProjectFileCompilerEnvCaseDirName = "cli-project-file-sees-maxon-compiler"
+
+let ProjectFileBuiltStem = "program"
+
+let ProjectFileSecondStageVariable = "MAXON_SECOND_STAGE"
+
+let ProjectFileSecondStageValue = "1"
+
+let ProjectFileMarkerName = "ran.txt"
+
+let ProjectFileSecondStageExitCode = 7
+
+let ProjectFileSpacedOutputArg = "--output=spaced program"
+
+let ProjectFileCompilerPrefix = "MAXON_COMPILER=["
+
+let ProjectFileCompilerSuffix = "]"
+
+function projectFileNoSidecarManifest() returns String
+	return "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"{ProjectFileBuiltStem}\", debugInfo: false)\n\treturn 0\nend 'build'\n"
+end 'projectFileNoSidecarManifest'
+
+function projectFileRebuildWithOutputManifest() returns String
+	return "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"{ProjectFileBuiltStem}\", rebuildWithOutput: true)\n\treturn 0\nend 'build'\n"
+end 'projectFileRebuildWithOutputManifest'
+
+function projectFileSecondStageProgram() returns String
+	return "let MarkerFileName = \"{ProjectFileMarkerName}\"\n\nlet StageVariable = \"{ProjectFileSecondStageVariable}\"\n\nlet Unset = \"<unset>\"\n\nlet RanExitCode = {ProjectFileSecondStageExitCode}\n\nfunction main() returns ExitCode\n\tlet stage = try Process.environmentVariable(StageVariable) otherwise Unset\n\tvar record = \"stage=\{stage\}\\n\"\n\tvar atProgramName = true\n\tfor arg in CommandLine.args() 'eachArg'\n\t\tif atProgramName 'programName'\n\t\t\tatProgramName = false\n\t\t\tcontinue\n\t\tend 'programName'\n\t\trecord = \"\{record\}arg=\{arg\}\\n\"\n\tend 'eachArg'\n\tlet marker = try FilePath.from(MarkerFileName) otherwise panic(\"the marker path is spellable\")\n\ttry File.writeText(marker, content: record) otherwise panic(\"the marker could not be written\")\n\treturn RanExitCode\nend 'main'\n"
+end 'projectFileSecondStageProgram'
+
+function projectFileReportsCompilerManifest() returns String
+	return "let CompilerVariable = \"MAXON_COMPILER\"\n\nlet Unset = \"<unset>\"\n\nexport function build() returns ExitCode\n\tlet compiler = try Process.environmentVariable(CompilerVariable) otherwise Unset\n\tprint(\"\{CompilerVariable\}=[\{compiler\}]\\n\")\n\tBuild.build(\".\", output: \"{ProjectFileBuiltStem}\")\n\treturn 0\nend 'build'\n"
+end 'projectFileReportsCompilerManifest'
+
+test 'a project file with debug_info false builds the executable without a .mxdbg sidecar'
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: projectFileNoSidecarManifest()), harness.TreeFile.make(harness.StagedProgramFileName, content: harness.WellFormedMainSource)]
+	let staged = harness.CommandCase.stagedIn(ProjectFileDebugInfoCaseDirName, files: files)
+	let built = staged.run([harness.BuildCommandName])
+	let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+	try Expect.equal(built.exitCode(), expected: 0, message: "`maxon build` with debug_info false exited {built.exitCode()}. {said}")
+	let executable = harness.executableIn(staged.tree, stem: ProjectFileBuiltStem)
+	try Expect.isTrue(File.exists(executable), message: "`maxon build` exited 0 and wrote no executable at {executable.path}. {said}")
+	let sidecar = harness.debugInfoBeside(executable)
+	try Expect.isFalse(File.exists(sidecar), message: "the project file set debug_info to false, yet `{sidecar.path}` was written. {said}")
+	staged.discard()
+end 'a project file with debug_info false builds the executable without a .mxdbg sidecar'
+
+test 'a project file with rebuild_with_output does not run a third stage under MAXON_SECOND_STAGE and still runs its second stage when up to date'
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: projectFileRebuildWithOutputManifest()), harness.TreeFile.make(harness.StagedProgramFileName, content: projectFileSecondStageProgram())]
+	let staged = harness.CommandCase.stagedIn(ProjectFileSecondStageCaseDirName, files: files)
+	let marker = staged.tree.join(ProjectFileMarkerName)
+	let executable = harness.executableIn(staged.tree, stem: ProjectFileBuiltStem)
+	var secondStageEnv = EnvMap.create()
+	secondStageEnv.upsert(ProjectFileSecondStageVariable, value: ProjectFileSecondStageValue)
+	let guarded = staged.runWithEnvironment([harness.BuildCommandName], overrides: secondStageEnv)
+	let guardedSaid = "It wrote to stdout: {guarded.stdout} and to stderr: {guarded.stderr}"
+	try Expect.equal(guarded.exitCode(), expected: 0, message: "`maxon build` with {ProjectFileSecondStageVariable} already set exited {guarded.exitCode()}. {guardedSaid}")
+	try Expect.isTrue(File.exists(executable), message: "`maxon build` with {ProjectFileSecondStageVariable} set wrote no executable at {executable.path}. {guardedSaid}")
+	try Expect.isFalse(File.exists(marker), message: "`maxon build` with {ProjectFileSecondStageVariable} already set ran the program it wrote: a second stage never starts a third. {guardedSaid}")
+	let upToDate = staged.run([harness.BuildCommandName])
+	let upToDateSaid = "It wrote to stdout: {upToDate.stdout} and to stderr: {upToDate.stderr}"
+	try Expect.contains(upToDate.stdout, needle: UpToDateReportPrefix, message: "a second `maxon build` of an unchanged target did not report `{UpToDateReportPrefix}`. {upToDateSaid}")
+	try Expect.equal(upToDate.exitCode(), expected: ProjectFileSecondStageExitCode, message: "an up-to-date target with rebuild_with_output did not exit with the second stage's code {ProjectFileSecondStageExitCode}. {upToDateSaid}")
+	try Expect.isTrue(File.exists(marker), message: "an up-to-date target with rebuild_with_output did not run its second stage. {upToDateSaid}")
+	try Expect.equal(harness.withoutCarriageReturns(harness.fileText(marker)), expected: "stage={ProjectFileSecondStageValue}\narg={harness.BuildCommandName}\n", message: "the second stage did not record {ProjectFileSecondStageVariable}={ProjectFileSecondStageValue} and the build invocation. {upToDateSaid}")
+	staged.discard()
+end 'a project file with rebuild_with_output does not run a third stage under MAXON_SECOND_STAGE and still runs its second stage when up to date'
+
+test 'a project file with rebuild_with_output hands an argument holding a space intact to the second stage'
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: projectFileRebuildWithOutputManifest()), harness.TreeFile.make(harness.StagedProgramFileName, content: projectFileSecondStageProgram())]
+	let staged = harness.CommandCase.stagedIn(ProjectFileSpacedArgCaseDirName, files: files)
+	let built = staged.run([harness.BuildCommandName, ProjectFileSpacedOutputArg])
+	let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+	try Expect.equal(built.exitCode(), expected: ProjectFileSecondStageExitCode, message: "`maxon build {ProjectFileSpacedOutputArg}` did not exit with the second stage's code {ProjectFileSecondStageExitCode}. {said}")
+	let marker = staged.tree.join(ProjectFileMarkerName)
+	try Expect.isTrue(File.exists(marker), message: "the second stage never ran and wrote no {marker.path}. {said}")
+	let expected = "stage={ProjectFileSecondStageValue}\narg={harness.BuildCommandName}\narg={ProjectFileSpacedOutputArg}\n"
+	try Expect.equal(harness.withoutCarriageReturns(harness.fileText(marker)), expected: expected, message: "the second stage did not receive the spaced argument intact. {said}")
+	staged.discard()
+end 'a project file with rebuild_with_output hands an argument holding a space intact to the second stage'
+
+test 'a project file sees MAXON_COMPILER naming the compiler running the build'
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: projectFileReportsCompilerManifest()), harness.TreeFile.make(harness.StagedProgramFileName, content: harness.WellFormedMainSource)]
+	let staged = harness.CommandCase.stagedIn(ProjectFileCompilerEnvCaseDirName, files: files)
+	let built = staged.run([harness.BuildCommandName])
+	let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+	try Expect.equal(built.exitCode(), expected: 0, message: "`maxon build` over a project file reporting MAXON_COMPILER exited {built.exitCode()}. {said}")
+	try Expect.contains(built.stdout, needle: ProjectFileCompilerPrefix, message: "the project file's MAXON_COMPILER report did not reach stdout. {said}")
+	let afterParts = built.stdout.split(ProjectFileCompilerPrefix)
+	let afterPrefix = (try afterParts.get(1) otherwise panic("stdout contained {ProjectFileCompilerPrefix} just above")).clone()
+	let reportedParts = afterPrefix.split(ProjectFileCompilerSuffix)
+	let reported = (try reportedParts.get(0) otherwise panic("MAXON_COMPILER report was not closed by {ProjectFileCompilerSuffix}")).clone()
+	let reportedPath = try FilePath.from(reported) otherwise 'notAPath'
+		try Expect.fail("MAXON_COMPILER was '{reported}', which is not a spellable path. {said}")
+		panic("Expect.fail returned")
+	end 'notAPath'
+	let compiler = harness.testedCompilerPath()
+	try Expect.isTrue(File.exists(reportedPath), message: "MAXON_COMPILER was '{reported}', which names no existing file. {said}")
+	try Expect.isTrue(reportedPath.normalize() == compiler.normalize(), message: "MAXON_COMPILER was '{reported}', not the compiler running the build, {compiler.path}. {said}")
+	staged.discard()
+end 'a project file sees MAXON_COMPILER naming the compiler running the build'

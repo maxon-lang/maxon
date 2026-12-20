@@ -92,6 +92,34 @@ test 'errors'
 	expectError("let s = \"\}\"\n", expectedMessage: "a '\}' in a string is written '\\\}'", label: "bareBrace")
 end 'errors'
 
+function expectMalformedLiteral(label String, quote String, body ByteArray, badByte Byte)
+	var bytes = "let c = {quote}".toByteArray()
+	for b in body 'body'
+		bytes.push(b)
+	end 'body'
+	for b in "{quote}\n".toByteArray() 'tail'
+		bytes.push(b)
+	end 'tail'
+	let expected = "malformed UTF-8 at byte 0x{badByte:02x}: a source file is UTF-8, with no overlong form, surrogate or code point above U+10FFFF; save it as UTF-8"
+	match lex(String.from(bytes)) 'res'
+		ok(_) then panic("{label}: expected malformed UTF-8 error, but lexing succeeded")
+		err(e) then checkMalformedError(e, expected: expected, label: label)
+	end 'res'
+end 'expectMalformedLiteral'
+
+function checkMalformedError(e diag.CompileError, expected String, label String)
+	table.assertEqStr(e.code, expected: diag.errInvalidEscape, label: "{label}: code")
+	checkErrorMessage(e.message, expected: expected, label: label)
+end 'checkMalformedError'
+
+test 'a character literal and a string literal holding a surrogate or malformed UTF-8 in raw bytes are refused'
+	expectMalformedLiteral("surrogate in char", quote: "'", body: [0xED, 0xA0, 0x80], badByte: 0xED)
+	expectMalformedLiteral("surrogate in string", quote: "\"", body: [0xED, 0xBF, 0xBF], badByte: 0xED)
+	expectMalformedLiteral("truncated in char", quote: "'", body: [0xC3], badByte: 0xC3)
+	expectMalformedLiteral("lone continuation in string", quote: "\"", body: [0x61, 0x80], badByte: 0x80)
+	expectMalformedLiteral("invalid byte in char", quote: "'", body: [0xFF], badByte: 0xFF)
+end 'a character literal and a string literal holding a surrogate or malformed UTF-8 in raw bytes are refused'
+
 typealias Places = Array with Count
 
 typealias Kinds = Array with TokenKind

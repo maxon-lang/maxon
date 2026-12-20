@@ -1,0 +1,27 @@
+let RecordLayoutGuardCaseDirName = "cli-build-a-record-layout-guard-fails-when-the-record-grows"
+
+let LayoutGuardCurrentDirName = "current"
+
+let LayoutGuardStaleDirName = "stale"
+
+let LayoutGuardCurrentBytes = 16 as Count
+
+let LayoutGuardStaleBytes = 8 as Count
+
+let LayoutGuardOutOfRangeCode = "E3005"
+
+function recordLayoutGuardSource(size Count) returns String
+	return "typealias Slot = int(0 to 1000)\n\ntypealias GuardedSize = int({size} to {size})\n\ntype Pair\n\texport var left as Slot\n\texport var right as Slot\n\n\tstatic function guardedBytes() returns GuardedSize\n\t\treturn sizeof(Pair) as GuardedSize\n\tend 'guardedBytes'\nend 'Pair'\n\nfunction main() returns ExitCode\n\tif Pair.guardedBytes() > 0 then return 0\n\treturn 1\nend 'main'\n"
+end 'recordLayoutGuardSource'
+
+test 'a record guarded by its byte size stops compiling when a field is added without the guard being updated'
+	let files = [harness.TreeFile.make("{LayoutGuardCurrentDirName}/{harness.StagedProgramFileName}", content: recordLayoutGuardSource(LayoutGuardCurrentBytes)), harness.TreeFile.make("{LayoutGuardStaleDirName}/{harness.StagedProgramFileName}", content: recordLayoutGuardSource(LayoutGuardStaleBytes))]
+	let staged = harness.CommandCase.stagedIn(RecordLayoutGuardCaseDirName, files: files)
+	let outputOption = "{harness.OutputOptionPrefix}{staged.outsideTreeOutput()}"
+	let current = staged.run([harness.BuildCommandName, LayoutGuardCurrentDirName, outputOption.clone()])
+	try Expect.equal(current.exitCode(), expected: 0, message: "the build of a record whose guard names its real size exited {current.exitCode()}. It wrote to stdout: {current.stdout} and to stderr: {current.stderr}")
+	let stale = staged.run([harness.BuildCommandName, LayoutGuardStaleDirName, outputOption])
+	try Expect.equal(stale.exitCode(), expected: 1, message: "a record whose guard names a size it no longer has did not fail with exit 1. It wrote to stdout: {stale.stdout} and to stderr: {stale.stderr}")
+	try Expect.contains(stale.stderr, needle: LayoutGuardOutOfRangeCode, message: "the stale layout guard was refused, but not as {LayoutGuardOutOfRangeCode}. It wrote to stderr: {stale.stderr}")
+	staged.discard()
+end 'a record guarded by its byte size stops compiling when a field is added without the guard being updated'

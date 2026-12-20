@@ -2,16 +2,14 @@
 
 The corpus is the old server's `tests/mcp` (65 cases in files, plus its `McpHarness`), brought through the converter and
 reshaped onto `McpClient` and `ChildTree`, which drive `maxon mcp` over its stdio, and onto `harness/`. A case that does not
-convert is REMOVED below with the issue that brings its subject back, or is COVERED by a case that holds its point.
+convert is REMOVED below with its reason, or is COVERED by a case that holds its point.
 
 ## REMOVED
 
-Counts per issue: #414: 1, #415: 5, #407's ruling: 5.
-
-- `check-reports-a-discarded-pure-result`: the lint rules are not checked (#414); no diagnostic refuses a discarded pure result.
+- `check-reports-a-discarded-pure-result`: `check` leaves lint rules out (`maxon lint` checks them, not `check`).
 - `run-scale-test-*` (4 cases: `answers-its-document-and-leaves-none`, `answers-the-corpus-and-tree-digests-and-whether-the-last-row-was-comparable`,
-  `check-row-answers-the-verdict-and-runs-no-ladder`, `measures-the-lint-checks`) and `scale-defaults-agree-with-help`: `run_scale_test`
-  waits for #415.
+  `check-row-answers-the-verdict-and-runs-no-ladder`, `measures-the-lint-checks`) and `scale-defaults-agree-with-help`: `gate scale` is a command
+  of the gate with no MCP tool.
 - `rebuild-sweeps-retired-images` and the two cases of the sweep of retired images beside a build's output
   (`a-build-into-an-output-with-no-previous-image-sweeps-nothing-beside-it`,
   `a-build-of-another-compiler-sweeps-the-retired-images-beside-its-output`): a build keeps no `.previous` image and no retired

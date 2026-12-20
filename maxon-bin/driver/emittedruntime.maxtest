@@ -1,0 +1,103 @@
+let pinHolderSource = "type PinHolder\n\tvar pin as Option with MachinePin\n\n\tstatic function empty() returns Self\n\t\treturn Self\{pin: Option.none\}\n\tend 'empty'\n\n\tfunction release(destructs self)\n\t\tmatch consumes pin 'held'\n\t\t\tsome(held) then held.release()\n\t\t\tnone then break\n\t\tend 'held'\n\tend 'release'\nend 'PinHolder'\n\nfunction main() returns ExitCode\n\tlet holder = PinHolder.empty()\n\tholder.release()\n\treturn 0\nend 'main'\n"
+
+let processHandleHolderSource = "typealias SampledList = Array with SampledProcess\n\nfunction main() returns ExitCode\n\tlet held = SampledList.create(0)\n\tprint(\"\{held.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let handleCloneArraySource = "service Worker\n\tfunction ping()\n\tend 'ping'\nend 'Worker'\n\ntypealias WorkerHandles = Array with Worker.handle\n\nfunction main() returns ExitCode\n\tlet held = WorkerHandles.create(0)\n\tlet copies = held.clone()\n\tprint(\"\{copies.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let pinOnlySource = "function main() returns ExitCode\n\tlet pin = MachinePin.acquire()\n\tlet held = pin.held()\n\tpin.release()\n\tprint(\"held \{held\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let emittedIrProbeSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let schedulerEntrySymbol = "mainRun"
+
+let profilerCloseSymbol = "profileClose"
+
+let profilerOpenSymbol = "profileOpenTarget"
+
+let loadAcquireOp = "loadacquire"
+
+let storeReleaseOp = "storerelease"
+
+let loadRawOp = "loadraw"
+
+let storeRawOp = "storeraw"
+
+let dsReserveMinAcquires = 2 as Count
+
+let dsReserveReleases = 2 as Count
+
+let stealMinAcquires = 3 as Count
+
+let stealMinReleases = 1 as Count
+
+function buildMappedProgram(made TestDirectory, shared SharedRuntime, name String, source String, what String) returns CompiledProgram
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	try File.writeText(try FilePath.from(file) otherwise panic("{what}: {file} is not a path"), content: source) otherwise panic("{what}: cannot write {file}")
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	var options = testOptions(shared.blankOptions())
+	options.emitMap = true
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileProjectWith(shared, path: file, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("{what}: {name} does not compile: {joinErrors(errs)}")
+	return compiled
+end 'buildMappedProgram'
+
+function requireUnscheduled(made TestDirectory, shared SharedRuntime, name String, source String) returns String
+	let compiled = buildMappedProgram(made, shared: shared, name: name, source: source, what: "emitted runtime")
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	if compiled.generated.scheduled then panic("emitted runtime: {name} installed the scheduler")
+	if linksSymbol(exe, symbol: schedulerEntrySymbol) then panic("emitted runtime: {name} linked {schedulerEntrySymbol}")
+	return exe
+end 'requireUnscheduled'
+
+function opCountIn(functions IrFunctionTexts, name String, op String, required bool) returns Count
+	for f in functions 'functions'
+		if f.name == name then return countOps(f.lines, op: op)
+	end 'functions'
+	if required then panic("emitted runtime: the runtime IR has no function {name}")
+	return 0
+end 'opCountIn'
+
+function requireOpCount(functions IrFunctionTexts, name String, op String, expected Count)
+	let found = opCountIn(functions, name: name, op: op, required: true)
+	if found != expected then panic("emitted runtime: {name} expected {expected} {op}, got {found}")
+end 'requireOpCount'
+
+test 'programs that only hold pin or handle types or clone an empty handle array lay out no scheduler, and pinning lays out no profiler'
+	var made = TestDirectory.make("emitted-runtime", of: "stripping")
+	let shared = runtimePreparedWith(made, switches: ast.RuntimeSwitches.none())
+	_ = requireUnscheduled(made, shared: shared, name: "pin-holder", source: pinHolderSource)
+	_ = requireUnscheduled(made, shared: shared, name: "handle-holder", source: processHandleHolderSource)
+	_ = requireUnscheduled(made, shared: shared, name: "handle-clone", source: handleCloneArraySource)
+	let pinExe = requireUnscheduled(made, shared: shared, name: "pin-only", source: pinOnlySource)
+	let linksClose = linksSymbol(pinExe, symbol: profilerCloseSymbol)
+	let linksOpen = linksSymbol(pinExe, symbol: profilerOpenSymbol)
+	let out = ranProgram(pinExe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "emitted runtime: pin-only")
+	made.ended()
+	if linksClose or linksOpen then panic("emitted runtime: pin-only linked the profiler runtime")
+	if target.exitCodeOf(out.status) != 0 then panic("emitted runtime: pin-only exited {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	table.assertEqStr(out.stdout, expected: "held true\n", label: "pin-only stdout")
+end 'programs that only hold pin or handle types or clone an empty handle array lay out no scheduler, and pinning lays out no profiler'
+
+test 'shared memory, debug stream producer and run queue steal lower ordered accesses to loadAcquire and storeRelease'
+	var made = TestDirectory.make("emitted-runtime", of: "ordering")
+	let compiled = switchedProbe(made, name: "ordering-probe", source: emittedIrProbeSource, switches: ast.RuntimeSwitches.none(), what: "emitted runtime")
+	made.ended()
+	let functions = irFunctionTexts(compiled.generated.irText)
+	requireOpCount(functions, name: "shmReadWord", op: loadAcquireOp, expected: 1)
+	requireOpCount(functions, name: "shmReadWord", op: loadRawOp, expected: 0)
+	requireOpCount(functions, name: "shmWriteWord", op: storeReleaseOp, expected: 1)
+	requireOpCount(functions, name: "shmWriteWord", op: storeRawOp, expected: 0)
+	let reserveAcquires = opCountIn(functions, name: "dsReserve", op: loadAcquireOp, required: true)
+	if reserveAcquires < dsReserveMinAcquires then panic("emitted runtime: dsReserve expected >= {dsReserveMinAcquires} {loadAcquireOp}, got {reserveAcquires}")
+	requireOpCount(functions, name: "dsReserve", op: storeReleaseOp, expected: dsReserveReleases)
+	requireOpCount(functions, name: "dsCommit", op: storeReleaseOp, expected: 1)
+	requireOpCount(functions, name: "dsCommit", op: storeRawOp, expected: 0)
+	let stealOnlyAcquires = opCountIn(functions, name: "runqSteal", op: loadAcquireOp, required: true)
+	let grabAcquires = opCountIn(functions, name: "runqGrab", op: loadAcquireOp, required: false)
+	let stealAcquires = try stealOnlyAcquires + grabAcquires otherwise panic("emitted runtime: acquire count overflows")
+	let stealReleases = opCountIn(functions, name: "runqSteal", op: storeReleaseOp, required: true)
+	if stealAcquires < stealMinAcquires or stealReleases < stealMinReleases 'steal'
+		panic("emitted runtime: runqSteal/runqGrab expected >= {stealMinAcquires} {loadAcquireOp} and >= {stealMinReleases} {storeReleaseOp}, got {stealAcquires} and {stealReleases}")
+	end 'steal'
+end 'shared memory, debug stream producer and run queue steal lower ordered accesses to loadAcquire and storeRelease'

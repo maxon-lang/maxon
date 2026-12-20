@@ -346,3 +346,46 @@ test 'a host call of more words than registers passes the rest on the stack from
 		panic("a host call of ten words stores {storesAtSp(ten, word: 0)} words at sp+0, {storesAtSp(ten, word: 1)} at sp+8 and {storesAtSp(ten, word: 2)} at sp+16, not 1, 1 and 0")
 	end 'ten'
 end 'a host call of more words than registers passes the rest on the stack from sp+0'
+
+let arm64OrderedMask = 0xFFFFFC00 as Count
+
+let arm64LdarBits = 0xC8DFFC00 as Count
+
+let arm64StlrBits = 0xC89FFC00 as Count
+
+function orderedAccessOf(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "ordered", paramCount: 2)
+	let addr = b.reg()
+	b.emit(ir.newLoadParam(addr, param: 0))
+	let value = b.reg()
+	b.emit(ir.newLoadParam(value, param: 1))
+	var store = ir.Instr.make(ir.Opcode.opStoreRelease)
+	store.a = addr
+	store.b = value
+	b.emit(store)
+	let loaded = b.reg()
+	var load = ir.Instr.make(ir.Opcode.opLoadAcquire)
+	load.dst = loaded
+	load.a = addr
+	b.emit(load)
+	b.finish(ir.newRet(loaded))
+	return b.f
+end 'orderedAccessOf'
+
+test 'arm64 lowers and encodes opLoadAcquire to Ldar and opStoreRelease to Stlr'
+	var c = ByteArray.create(0)
+	encodeArm64Ldar(c, dest: target.Arm64Register.x0, base: target.Arm64Register.x1)
+	expectEncoded(c, expected: "20fcdfc8", label: "ldar")
+	encodeArm64Stlr(c, src: target.Arm64Register.x0, base: target.Arm64Register.x1)
+	expectEncoded(c, expected: "20fc9fc8", label: "stlr")
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
+		var p = ir.irProject(target: ast.Target.make(ast.TargetArch.arm64, system: system))
+		let id = addFunction(p, name: "ordered", errTy: ast.noType)
+		let code = unitOf(p, f: orderedAccessOf(id)).asm.code.clone()
+		let ldars = arm64InstructionsOf(code, mask: arm64OrderedMask, bits: arm64LdarBits)
+		let stlrs = arm64InstructionsOf(code, mask: arm64OrderedMask, bits: arm64StlrBits)
+		if ldars != 1 or stlrs != 1 'ordered'
+			panic("arm64 {ast.systemName(system)}: expected 1 ldar and 1 stlr, got {ldars} and {stlrs}")
+		end 'ordered'
+	end 'systems'
+end 'arm64 lowers and encodes opLoadAcquire to Ldar and opStoreRelease to Stlr'

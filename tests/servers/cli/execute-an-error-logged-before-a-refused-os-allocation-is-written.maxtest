@@ -1,0 +1,27 @@
+let LoggedBeforeOomCaseDirName = "cli-execute-an-error-logged-before-a-refused-os-allocation-is-written"
+
+let LoggedBeforeOomRequest = "281474976710656"
+
+let LoggedBeforeOomExitCode = 2
+
+let LoggedBeforeOomLine = "level=ERROR msg=boom"
+
+let LoggedBeforeOomDiagnostic = "fatal error: runtime: out of memory"
+
+function loggedBeforeOomSource() returns String
+	return "function main() returns ExitCode\n\tlet log = Logger.console(stream: LogStream.standardError)\n\tlog.info(\"one\")\n\tlog.error(\"boom\")\n\tvar bytes = ByteArray.create(0)\n\tbytes.reserve({LoggedBeforeOomRequest})\n\tprint(\"\{bytes.count()\}\")\n\treturn 0\nend 'main'\n"
+end 'loggedBeforeOomSource'
+
+test 'an error logged before a refused operating system allocation reaches stderr ahead of the out-of-memory diagnostic'
+	let staged = harness.CommandCase.stagedProgram(LoggedBeforeOomCaseDirName, program: loggedBeforeOomSource())
+	let ran = staged.run([harness.ExecuteCommandName, harness.StagedProgramFileName])
+	let stderr = harness.withoutCarriageReturns(ran.stderr)
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {stderr}"
+	try Expect.equal(ran.exitCode(), expected: LoggedBeforeOomExitCode, message: "the program exited {ran.exitCode()} rather than the out-of-memory exit {LoggedBeforeOomExitCode}. {said}")
+	try Expect.contains(stderr, needle: LoggedBeforeOomLine, message: "the error logged before the refusal never reached stderr. {said}")
+	try Expect.contains(stderr, needle: LoggedBeforeOomDiagnostic, message: "the allocator ended the process without writing `{LoggedBeforeOomDiagnostic}`. {said}")
+	let loggedAt = try stderr.findFirst(LoggedBeforeOomLine) otherwise panic("stderr contained the logged error just above")
+	let fatalAt = try stderr.findFirst(LoggedBeforeOomDiagnostic) otherwise panic("stderr contained the out-of-memory diagnostic just above")
+	try Expect.isTrue(loggedAt < fatalAt, message: "the logged error did not appear ahead of `{LoggedBeforeOomDiagnostic}`. {said}")
+	staged.discard()
+end 'an error logged before a refused operating system allocation reaches stderr ahead of the out-of-memory diagnostic'

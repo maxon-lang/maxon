@@ -77,8 +77,9 @@ support; LSP, VS Code or MCP behaviour.
   `docs/*.md` file that owns each surface; the error codes' page comes from `maxon-bin/diag/codes.tsv` and `messages.tsv`.
 - **Then regenerate the site:** `node website/scripts/sync-docs.mjs`. The reference pages are generated from
   those sources and `website.yml` fails on drift, so a hand edit to a generated page is overwritten.
-- **Grep the docs for what changed:** a statement the change made false is found that way. The doc-coverage corpora
-  (`tests/cli`, `tests/mcp`, `tests/docs`) return with the features they cover.
+- **Grep the docs for what changed:** a statement the change made false is found that way. The doc-coverage checks
+  live in `tests/servers/cli/cli-reference-*`, `tests/servers/mcp/reference-documents-*` and
+  `maxon-bin/driver/stdlibreference.maxtest`.
 
 ## Code Quality
 
