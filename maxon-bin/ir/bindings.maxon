@@ -14,6 +14,9 @@ export let noBinding = 4294967295 as Count
 // noAnchor is the block of an anchor whose instruction's block no path reaches any more: the definition never happens.
 export let noAnchor = 4294967295 as Count
 
+// noPiece is a binding that describes a whole local rather than one field of a split aggregate.
+export let noPiece = 4294967295 as Count
+
 // DebugKind is what an entry of a function's debug list says: an inline site (numbered by its place among the sites), a local
 // or parameter of the source (a binding, numbered by its place in the list), a definition of a binding (an assignment, the
 // declaration or a parameter's entry) and the register that holds the value it gives, or noReg for a binding that stays in
@@ -56,10 +59,11 @@ export type DebugEntry
 	export var offset as Count
 	export var edge as Count
 	export var depth as Count
+	export var piece as Count
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece}
 	end 'unset'
 
 	export function anchored() returns bool
@@ -242,7 +246,7 @@ export type Definitions
 		if binding == noBinding then return
 		var i = table.itemAt(head, at: placeIn(firstPlace, block: block, offset: offset))
 		while i != noDefinition 'chain'
-			if f.debugAt(i).binding == binding 'same'
+			if f.debugAt(i).kind == DebugKind.debugValue and f.debugAt(i).binding == binding and f.debugAt(i).edge == noAnchor 'same'
 				if r != noReg then (try f.debug.get(i) otherwise panic("ir: a definition past the debug list")).reg = r
 				return
 			end 'same'
@@ -539,7 +543,7 @@ end 'onEdgeOf'
 
 // pushDebug adds entry to f's debug list, and to edgeEntries where it happens on one edge alone. Every push of an entry that
 // can be on an edge goes through it.
-function pushDebug(mutates f IrFunction, consumes entry DebugEntry)
+export function pushDebug(mutates f IrFunction, consumes entry DebugEntry)
 	if entry.edge != noAnchor then f.edgeEntries.push(f.debug.count())
 	f.debug.push(entry)
 end 'pushDebug'
@@ -634,6 +638,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		let body = movedSite(callee.debugAt(i).body, siteBase: copy.site, copySite: copy.site)
 		var local = DebugEntry.local(callee.debugAt(i).name.clone(), ty: callee.debugAt(i).ty, param: noBinding, slot: slot, byRef: callee.debugAt(i).byRef, body: body)
 		local.depth = carriedDepth(callee.debugAt(i).depth, base: depthBase)
+		local.piece = callee.debugAt(i).piece
 		f.debug.push(local)
 	end 'locals'
 	for i in 0 upto callee.debug.count() 'anchored'
@@ -645,6 +650,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 			entry.binding = carriedBinding(carried, binding: entry.binding)
 		end 'binding'
 		if entry.reg != noReg then entry.reg = renamedReg(at.names, r: entry.reg)
+		if entry.slot != noBinding then entry.slot = try at.slots + entry.slot otherwise panic("ir: a slot past memory")
 		if entry.block != noAnchor 'copied'
 			if entry.block >= callee.blocks.count() then panic("ir: a callee's anchor in block b{entry.block} of {callee.blocks.count()}")
 			entry.offset = copiedOffset(callee, b: entry.block, offset: entry.offset)

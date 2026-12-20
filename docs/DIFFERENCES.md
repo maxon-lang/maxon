@@ -841,7 +841,7 @@
   read or a write of any length, a window of its scratch region at a time, where maxon's refuses one past 512 bytes. It holds
   a thread it suspends by the thread's id, never by the value of the handle that named it, and `resumeAll` lets every one go.
 - **The debug info sidecar**, which `build`, `run` and `test` write unless `--no-debug-info` (see "Debug info" in COMPILER.md),
-  is maxon's format, version 13. A `--coverage` build fills its coverage points, where a point that no code carries is
+  is maxon's format, version 14. A `--coverage` build fills its coverage points, where a point that no code carries is
   eliminated only while code of its function is live: a function that no code is left of reads as never run, where maxon's
   read it as eliminated. The globals are this runtime's words
   (`g.mainContext`, `g.tlsSlot`, `g.tlsOffset`, `g.processStart`, `g.pinDepth`, `g.exitCode`, `g.exitSet`, those the target
@@ -855,7 +855,9 @@
   the kind `string` is not indirect; an enum's and a union's cases are at their case index, not a raw tag; every integer is
   8 bytes. A register is numbered as the target's register file numbers it (the general registers, then the vector ones),
   and a type is named as the checker spells it. A local carries the inline site whose body declares it, as maxon's do,
-  and its records say where it is held, not its lexical scope. A local is a constant where its type is
+  and its records say where it is held, not its lexical scope. Each 40-byte local record carries a piece-offset column
+  (`MxdbgLocalPieceOffset`, `MxdbgWholeLocal` for a whole local), so a local whose box or frame area became per-field slots
+  carries one word-level piece record per 64-bit word at its byte offset. A local is a constant where its type is
   a constant type, and a constant or a folded record
   where its one register is a constant's, a constant past the record's figure in two constant words (the flag
   `constantWords`, 8, minimaxon's) where maxon's is optimized out.
@@ -1978,7 +1980,6 @@
   a form the grammar refuses, are skipped with this reason; one that expects maxon's `E2010` and gets it at another place, where
   minimaxon's grammar stops, has its `maxoncstderr` block written by `fix` (`grammarMint`) as minimaxon's parser words and places that error.
 - **A message that takes a value that cannot be dropped through a binding, behind an `I.handle`.** A requirement that names an associated type or `Self` in a parameter has no error of its own for its send, which would differ for each binding, so a service whose message takes a value that cannot be dropped through such a binding does not become an `I.handle` (`E3177`): it is sent through the service's own handle, whose send gives the arguments back in the message's error (`check.givesBackAsRequired`).
-- **Debug info for a box split into slots.** A record whose box became a slot per field reads as optimized out (see "Debug info" in COMPILER.md) (#434).
 - **`lsp-server`.** The language server is `maxon lsp`; there is no `lsp-server` command (#405).
 - **`dap-server`.** The Debug Adapter Protocol server is `maxon dap`; there is no `dap-server` command (#411).
 - **`mcp-server`.** The MCP server is `maxon mcp`; there is no `mcp-server` command (#407). It has no `--dev` and no `repoRoot`:

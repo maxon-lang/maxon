@@ -80,8 +80,8 @@ function readSidecar(mutates w mxdbg.MxdbgWriter, targetTriple String = "x64-win
 end 'readSidecar'
 
 // addOverMain adds a local that holds over the whole of main, whose figure is value, declared by the body of site.
-function addOverMain(mutates w mxdbg.MxdbgWriter, name String, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgIndex, typeId mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex, site mxdbg.MxdbgIndex = mxdbg.MxdbgNoInlineSite)
-	w.addLocal(name, locKind: kind, locValue: try value as mxdbg.MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: flags, site: site)
+function addOverMain(mutates w mxdbg.MxdbgWriter, name String, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgIndex, typeId mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex, site mxdbg.MxdbgIndex = mxdbg.MxdbgNoInlineSite, pieceOffset mxdbg.MxdbgIndex = mxdbg.MxdbgWholeLocal)
+	w.addLocal(name, locKind: kind, locValue: try value as mxdbg.MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: flags, site: site, pieceOffset: pieceOffset)
 end 'addOverMain'
 
 // renderedNamed is the display of the local of the name at the start of main.
@@ -141,3 +141,167 @@ test 'a frame reads the locals of its own body, an inlined copy its own'
 	if hasLocal(reader, scope: own, name: "twice") then panic("main's own body has the copy's twice")
 	if not hasLocal(reader, scope: copy, name: "twice") then panic("the copy of scaled has no twice")
 end 'a frame reads the locals of its own body, an inlined copy its own'
+
+let splitFramePointer = 0x2000 as Count
+
+let splitSlotOffset = -8 as mxdbg.MxdbgRecordFigure
+
+function addStructType(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, inPlace bool)
+	let kind = mxdbg.MxdbgTypeKindInPlaceStruct if inPlace else mxdbg.MxdbgTypeKindStruct
+	w.addType(name, kind: kind, size: size, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+end 'addStructType'
+
+// splitStructSidecar describes main with a split struct rec (register, constant, 2-word inline String, nested in-place
+// Point with a spilled word and a constant word, and a dead field with no piece) and split boxed unions: hit, miss, found.
+function splitStructSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addType("String", kind: mxdbg.MxdbgTypeKindString, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	addStructType(w, name: "Point", size: 16, inPlace: true)
+	w.addField("x", offset: 0, typeId: 0)
+	w.addField("y", offset: 8, typeId: 0)
+	addStructType(w, name: "Record", size: 56, inPlace: false)
+	w.addField("regField", offset: 0, typeId: 0)
+	w.addField("constField", offset: 8, typeId: 0)
+	w.addField("label", offset: 16, typeId: 1)
+	w.addField("pt", offset: 32, typeId: 2)
+	w.addField("dead", offset: 48, typeId: 0)
+	addShape(w, at: 4)
+	w.addType("Found", kind: mxdbg.MxdbgTypeKindUnion, size: 24, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addField("hit", offset: 0, typeId: 2)
+	w.addField("miss", offset: 1, typeId: 5)
+	let hiLen = addWideConstant(w, value: inlineE)
+	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 3, flags: 0, pieceOffset: 0)
+	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.constant, value: 22, typeId: 3, flags: 0, pieceOffset: 8)
+	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.constant, value: 0x6968, typeId: 3, flags: 0, pieceOffset: 16)
+	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.constant, value: hiLen, typeId: 3, flags: mxdbg.MxdbgLocalFlagConstantWords, pieceOffset: 24)
+	w.addLocal("rec", locKind: mxdbg.MxdbgLocKind.stackSlot, locValue: splitSlotOffset, typeId: 3, scopeStart: 0, scopeEnd: 16, flags: 0, site: mxdbg.MxdbgNoInlineSite, pieceOffset: 32)
+	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.constant, value: 55, typeId: 3, flags: 0, pieceOffset: 40)
+	addOverMain(w, name: "hit", kind: mxdbg.MxdbgLocKind.constant, value: 2, typeId: 4, flags: 0, pieceOffset: 0)
+	addOverMain(w, name: "hit", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 4, flags: 0, pieceOffset: 8)
+	addOverMain(w, name: "miss", kind: mxdbg.MxdbgLocKind.constant, value: 0, typeId: 4, flags: 0, pieceOffset: 0)
+	addOverMain(w, name: "found", kind: mxdbg.MxdbgLocKind.constant, value: 0, typeId: 6, flags: 0, pieceOffset: 0)
+	addOverMain(w, name: "found", kind: mxdbg.MxdbgLocKind.constant, value: 17, typeId: 6, flags: 0, pieceOffset: 8)
+	addOverMain(w, name: "found", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 6, flags: 0, pieceOffset: 16)
+	return readSidecar(w)
+end 'splitStructSidecar'
+
+function splitMemory() returns WordMemory
+	return WordMemory.of(splitFramePointer - 8, words: [44])
+end 'splitMemory'
+
+function splitRegisters(reg0 Count) returns RegisterFile
+	var regs = registersOf(ast.TargetArch.x64, pc: 0, sp: splitFramePointer - 16, fp: splitFramePointer, lr: 0)
+	setRegister(regs.words, number: 0, value: reg0)
+	return regs
+end 'splitRegisters'
+
+function expectNode(tree ValueTree, index Count, display String, unavailable String)
+	let node = tree.nodeAt(index)
+	if node.display != display or node.unavailable != unavailable then panic("{node.name}: got '{node.display}' ({node.unavailable}), want '{display}' ({unavailable})")
+end 'expectNode'
+
+function splitPathSummary(host WordMemory, reader mxdbg.MxdbgReader, reading Reading, path String) returns Option with String
+	let shown = renderPath(host, reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none), reading: reading, path: path)
+	if not shown.isSome() then return Option.none
+	let tree = shown.unwrap()
+	let node = tree.nodeAt(try tree.roots.get(0) otherwise panic("a path shown as no value"))
+	return Option.some("{node.display}|{node.unavailable}")
+end 'splitPathSummary'
+
+function splitVerdict(host WordMemory, reader mxdbg.MxdbgReader, reading Reading, spelled String) returns ConditionVerdict
+	let condition = parsedCondition(spelled)
+	return match consumes armCondition(reader, f: 0, offset: 0, condition: condition, hidden: 0) 'arming'
+		armed(armed) gives conditionVerdict(host, reader: reader, reading: reading, armed: armed)
+		unconditional or
+		refused gives panic("'{spelled}' is not armed")
+	end 'arming'
+end 'splitVerdict'
+
+function childAt(tree ValueTree, parent Count, index Count) returns Count
+	return try tree.nodeAt(parent).children.get(index) otherwise panic("missing child {index}")
+end 'childAt'
+
+function renderSplitLocal(mutates tree ValueTree, reader mxdbg.MxdbgReader, host WordMemory, reading Reading, name String, display String) returns Count
+	let node = renderLocal(tree, host: host, reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none), reading: reading, name: name)
+	expectNode(tree, index: node, display: display, unavailable: "")
+	return node
+end 'renderSplitLocal'
+
+function expectSplitRecord(reader mxdbg.MxdbgReader, host WordMemory, reading Reading, regDisplay String, regUnavailable String)
+	var tree = ValueTree.new()
+	let rec = renderSplitLocal(tree, reader: reader, host: host, reading: reading, name: "rec", display: structDisplay)
+	if tree.nodeAt(rec).children.count() != 5 then panic("rec has {tree.nodeAt(rec).children.count()} children")
+	expectNode(tree, index: childAt(tree, parent: rec, index: 0), display: regDisplay, unavailable: regUnavailable)
+	expectNode(tree, index: childAt(tree, parent: rec, index: 1), display: "22", unavailable: "")
+	expectNode(tree, index: childAt(tree, parent: rec, index: 2), display: "\"hi\" (len=2)", unavailable: "")
+	let pt = childAt(tree, parent: rec, index: 3)
+	expectNode(tree, index: pt, display: structDisplay, unavailable: "")
+	expectNode(tree, index: childAt(tree, parent: pt, index: 0), display: "44", unavailable: "")
+	expectNode(tree, index: childAt(tree, parent: pt, index: 1), display: "55", unavailable: "")
+	expectNode(tree, index: childAt(tree, parent: rec, index: 4), display: "", unavailable: optimizedOutReason)
+end 'expectSplitRecord'
+
+function expectSplitUnion(reader mxdbg.MxdbgReader, host WordMemory, reading Reading, name String, display String, payload Option with String)
+	var tree = ValueTree.new()
+	let node = renderSplitLocal(tree, reader: reader, host: host, reading: reading, name: name, display: display)
+	let count = tree.nodeAt(node).children.count()
+	match payload 'payload'
+		some(want) then expectUnionChild(tree, node: node, want: want)
+		none then expectNoChildren(name, count: count)
+	end 'payload'
+end 'expectSplitUnion'
+
+function expectNoChildren(name String, count Count)
+	if count != 0 then panic("{name} has {count} children")
+end 'expectNoChildren'
+
+function expectUnionChild(tree ValueTree, node Count, want String)
+	if tree.nodeAt(node).children.count() != 1 then panic("union has {tree.nodeAt(node).children.count()} children")
+	expectNode(tree, index: childAt(tree, parent: node, index: 0), display: want, unavailable: "")
+end 'expectUnionChild'
+
+function expectSplitPaths(host WordMemory, reader mxdbg.MxdbgReader, reading Reading, paths StringArray, wanted StringArray)
+	for i in 0 upto paths.count() 'paths'
+		let path = paths.get(i)
+		let want = try wanted.get(i) otherwise panic("missing expected summary for {path}")
+		let got = splitPathSummary(host, reader: reader, reading: reading, path: path)
+		if not got.isSome() then panic("{path} resolved to none")
+		expectAnswer(got.unwrap(), wanted: want)
+	end 'paths'
+end 'expectSplitPaths'
+
+test 'a split struct reads register, constant, string, nested in-place and dead fields'
+	expectSplitRecord(splitStructSidecar(), host: splitMemory(), reading: readingOf(Option.some(splitRegisters(11))), regDisplay: "11", regUnavailable: "")
+end 'a split struct reads register, constant, string, nested in-place and dead fields'
+
+test 'an outer frame reads spilled split fields while register pieces report in-register'
+	let reader = splitStructSidecar()
+	let host = splitMemory()
+	let reading = Reading.framed(splitFramePointer)
+	expectSplitRecord(reader, host: host, reading: reading, regDisplay: "", regUnavailable: inRegisterReason)
+	expectSplitPaths(host, reader: reader, reading: reading, paths: ["rec.regField", "rec.pt.x", "rec.dead"], wanted: ["|{inRegisterReason}", "44|", "|{optimizedOutReason}"])
+end 'an outer frame reads spilled split fields while register pieces report in-register'
+
+test 'a split boxed union renders its tag and payload and steps into its active case'
+	let reader = splitStructSidecar()
+	let host = splitMemory()
+	let reading = readingOf(Option.some(splitRegisters(9)))
+	expectSplitUnion(reader, host: host, reading: reading, name: "hit", display: "square", payload: Option.some("9"))
+	expectSplitUnion(reader, host: host, reading: reading, name: "miss", display: "empty", payload: Option.none)
+	if splitPathSummary(host, reader: reader, reading: reading, path: "miss.square").isSome() then panic("miss.square resolved")
+	expectSplitPaths(host, reader: reader, reading: reading, paths: ["hit.square", "found.hit.x", "found.hit.y"], wanted: ["9|", "17|", "9|"])
+end 'a split boxed union renders its tag and payload and steps into its active case'
+
+test 'paths and breakpoint conditions read split fields and treat dead or register-only fields as unreadable'
+	let reader = splitStructSidecar()
+	let host = splitMemory()
+	let top = readingOf(Option.some(splitRegisters(11)))
+	let outer = Reading.framed(splitFramePointer)
+	expectSplitPaths(host, reader: reader, reading: top, paths: ["rec.regField", "rec.label", "rec.pt.x", "rec.pt.y", "rec.dead"], wanted: ["11|", "\"hi\" (len=2)|", "44|", "55|", "|{optimizedOutReason}"])
+	if splitVerdict(host, reader: reader, reading: top, spelled: "rec.regField == 11") != ConditionVerdict.holds then panic("rec.regField == 11 did not hold")
+	if splitVerdict(host, reader: reader, reading: top, spelled: "rec.constField == 21") != ConditionVerdict.fails then panic("rec.constField == 21 did not fail")
+	if splitVerdict(host, reader: reader, reading: top, spelled: "rec.pt.x == 44") != ConditionVerdict.holds then panic("rec.pt.x == 44 did not hold")
+	if splitVerdict(host, reader: reader, reading: top, spelled: "rec.dead == 0") != ConditionVerdict.unreadable then panic("dead split field is not unreadable")
+	if splitVerdict(host, reader: reader, reading: outer, spelled: "rec.regField == 11") != ConditionVerdict.unreadable then panic("register piece in outer frame is not unreadable")
+	if splitVerdict(host, reader: reader, reading: outer, spelled: "rec.pt.x == 44") != ConditionVerdict.holds then panic("spilled split field in outer frame did not hold")
+end 'paths and breakpoint conditions read split fields and treat dead or register-only fields as unreadable'

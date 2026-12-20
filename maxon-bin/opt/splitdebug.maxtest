@@ -1,0 +1,239 @@
+function splitRecordType(mutates p ast.Project, consumes name String, hasString bool) returns ast.TypeID
+	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: name)
+	entry.addField("a", ty: p.builtins.stringTy if hasString else p.builtins.countTy, isVar: true, exported: true)
+	entry.addField("b", ty: p.builtins.countTy, isVar: true, exported: true)
+	return ir.allocRootType(p, entry: entry)
+end 'splitRecordType'
+
+function splitVerify(p ast.Project, f ir.IrFunction, label String)
+	let problems = ir.verifyIr(p, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, optimized: false)
+	if problems.count() > 0 then panic("{label}: verifyIr failed: {problems.get(0)}")
+end 'splitVerify'
+
+function finishKept(mutates b ir.BpFn) returns ir.IrFunction
+	var f = b.b.finish()
+	if f.keepsSpans 'spans'
+		for _ in 0 upto f.instrs.count() 'fill'
+			f.spans.push(ir.noSpan)
+		end 'fill'
+	end 'spans'
+	return f
+end 'finishKept'
+
+function finishReturningSum(mutates b ir.BpFn, join ir.BlockID, left ir.Reg, right ir.Reg) returns ir.IrFunction
+	let sum = b.bin(join, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
+	b.b.terminate(join, t: ir.newRet(sum))
+	return finishKept(b)
+end 'finishReturningSum'
+
+function addLocal(mutates f ir.IrFunction, consumes name String, ty ast.TypeID, body Count, reg ir.Reg, block Count, offset Count) returns Count
+	let id = f.debug.count()
+	f.debug.push(ir.DebugEntry.local(name, ty: ty, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: body))
+	f.debug.push(ir.DebugEntry.value(id, reg: reg, block: block, offset: offset))
+	return id
+end 'addLocal'
+
+function expectPiece(f ir.IrFunction, name String, piece Count, body Count, label String) returns Count
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if e.kind == ir.DebugKind.debugLocal and e.name == name and e.piece == piece 'found'
+			if e.body != body then panic("{label}: piece '{name}' +{piece} has body {e.body}, not {body}")
+			if e.param != ir.noBinding or e.byRef or e.slot != ir.noBinding then panic("{label}: piece '{name}' +{piece} has invalid param/byRef/slot")
+			return i
+		end 'found'
+	end 'entries'
+	panic("{label}: missing piece debugLocal '{name}' +{piece}")
+end 'expectPiece'
+
+function expectDebugAt(f ir.IrFunction, kind ir.DebugKind, binding Count, reg ir.Reg, block Count, label String)
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if e.kind == kind and e.binding == binding and e.block == block and (kind != ir.DebugKind.debugValue or e.reg == reg) then return
+	end 'entries'
+	panic("{label}: missing {kind.name}(binding={binding}, reg=%{reg}, block=b{block})")
+end 'expectDebugAt'
+
+function expectPieceValues(f ir.IrFunction, name String, off0 Count, off1 Count, r0 ir.Reg, r1 ir.Reg, rMut ir.Reg, rJoin ir.Reg, sets p0 Count, sets p1 Count)
+	p0 = expectPiece(f, name: name, piece: off0, body: ir.ownBody, label: "{name}+{off0}")
+	p1 = expectPiece(f, name: name, piece: off1, body: ir.ownBody, label: "{name}+{off1}")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p0, reg: r0, block: 0, label: "first entry")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p1, reg: r1, block: 0, label: "second entry")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p1, reg: rMut, block: 1, label: "second mutated")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p1, reg: rJoin, block: 2, label: "second join")
+end 'expectPieceValues'
+
+function initAggregate(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, off0 Count, v0 ir.Reg, off1 Count, v1 ir.Reg)
+	b.b.emit(blk, i: ir.newStoreField(obj, offset: off0, src: v0, borrow: false))
+	b.b.emit(blk, i: ir.newStoreField(obj, offset: off1, src: v1, borrow: false))
+end 'initAggregate'
+
+function emitLoadField(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Count) returns ir.Reg
+	let dst = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(blk, i: ir.newLoadField(dst, obj: obj, offset: offset))
+	return dst
+end 'emitLoadField'
+
+function runSplitAndVerify(mutates f ir.IrFunction, p ast.Project, isBox bool, label String)
+	var split = SplitDebug.new()
+	var ssa = Ssa.new()
+	if isBox 'box'
+		var boxes = BoxSlots.new()
+		var joins = BoxJoins.new()
+		if not boxes.promote(f, joins: joins, split: split, ssa: ssa, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins) then panic("expected BoxSlots promotion")
+	end 'box' else 'area'
+		var areas = FrameAreas.new()
+		if not areas.promote(f, split: split, ssa: ssa) then panic("expected FrameAreas promotion")
+	end 'area'
+	ssa.construct(f)
+	splitVerify(p, f: f, label: label)
+end 'runSplitAndVerify'
+
+function emitJoinArm(mutates b ir.BpFn, arm ir.BlockID, join ir.BlockID, tyIdx ir.Index, first ir.Word, second ir.Word)
+	let box = b.b.f.newReg(ir.IrKind.kindManaged)
+	b.b.emit(arm, i: ir.newAlloc(box, bytes: 16, ty: tyIdx, drop: 0))
+	let c0 = b.konst(arm, value: first)
+	let c1 = b.konst(arm, value: second)
+	initAggregate(b, blk: arm, obj: box, off0: 0, v0: c0, off1: 8, v1: c1)
+	b.jumpTo(arm, target: join, args: ir.regs1(box))
+end 'emitJoinArm'
+
+function buildJoinBoxFn(mutates p ast.Project, ty ast.TypeID, keepsSpans bool) returns ir.IrFunction
+	var b = ir.BpFn.new(p)
+	b.b.f.keepsSpans = keepsSpans
+	let tyIdx = ir.indexOf(b.b.f.types.count())
+	b.b.f.types.push(ty)
+	let entry = b.block()
+	let cond = b.loadedParam(entry, param: 0)
+	let left = b.block()
+	let right = b.block()
+	let join = b.block()
+	b.b.terminate(entry, t: ir.newBranch(cond, ifTrue: left, ifFalse: right))
+	emitJoinArm(b, arm: left, join: join, tyIdx: tyIdx, first: 10, second: 20)
+	emitJoinArm(b, arm: right, join: join, tyIdx: tyIdx, first: 30, second: 40)
+	// Only offset 0 is read in join; offset 8 is dead so SSA places no block param for it.
+	let joined = b.b.blockParam(join, kind: ir.IrKind.kindManaged)
+	let loaded = emitLoadField(b, blk: join, obj: joined, offset: 0)
+	b.b.terminate(join, t: ir.newRet(loaded))
+	var f = finishKept(b)
+	if keepsSpans then _ = addLocal(f, name: "pt", ty: ty, body: 2, reg: joined, block: 3, offset: 0)
+	return f
+end 'buildJoinBoxFn'
+
+function expectSameIr(a ir.IrFunction, b ir.IrFunction, label String)
+	if a.regs.count() != b.regs.count() then panic("{label}: reg count differs ({a.regs.count()} vs {b.regs.count()})")
+	if a.instrs.count() != b.instrs.count() then panic("{label}: instr count differs ({a.instrs.count()} vs {b.instrs.count()})")
+	if a.blockParams.count() != b.blockParams.count() then panic("{label}: blockParams count differs ({a.blockParams.count()} vs {b.blockParams.count()})")
+	for k in 0 upto a.instrs.count() 'instrs'
+		let x = a.instrAt(k)
+		let y = b.instrAt(k)
+		if x.op != y.op or x.dst != y.dst or x.a != y.a or x.b != y.b or x.c != y.c then panic("{label}: instr {k} differs")
+	end 'instrs'
+end 'expectSameIr'
+
+test 'BoxSlots split debug handles BoxJoins, dead field without minting regs, and preserves keepsSpans parity'
+	var p = ir.irProject()
+	let ty = splitRecordType(p, name: "Pair", hasString: false)
+	var withSpans = buildJoinBoxFn(p, ty: ty, keepsSpans: true)
+	var withoutSpans = buildJoinBoxFn(p, ty: ty, keepsSpans: false)
+	runSplitAndVerify(withSpans, p: p, isBox: true, label: "BoxJoins with spans")
+	runSplitAndVerify(withoutSpans, p: p, isBox: true, label: "BoxJoins without spans")
+	expectSameIr(withSpans, b: withoutSpans, label: "keepsSpans parity")
+	if withoutSpans.debug.count() != 0 then panic("not keepsSpans emitted debug entries")
+	let p0 = expectPiece(withSpans, name: "pt", piece: 0, body: 2, label: "BoxJoins")
+	let p8 = expectPiece(withSpans, name: "pt", piece: 8, body: 2, label: "BoxJoins")
+	if p0 >= p8 then panic("piece bindings not ordered by ascending byte offset")
+	expectDebugAt(withSpans, kind: ir.DebugKind.debugValue, binding: p0, reg: withSpans.blockParam(3, i: 1), block: 3, label: "offset 0 join param")
+	expectDebugAt(withSpans, kind: ir.DebugKind.debugEnd, binding: p8, reg: ir.noReg, block: 3, label: "dead offset 8 end")
+	expectDebugAt(withSpans, kind: ir.DebugKind.debugEnd, binding: 0, reg: ir.noReg, block: 3, label: "whole local end")
+end 'BoxSlots split debug handles BoxJoins, dead field without minting regs, and preserves keepsSpans parity'
+
+function buildConditionalMutFn(mutates b ir.BpFn, obj ir.Reg, off0 Count, v0 ir.Reg, off1 Count, v1 ir.Reg, mutVal ir.Word, sets v2 ir.Reg, sets joinRead ir.Reg) returns ir.BlockID
+	let entry = ir.blockOf(0)
+	let branch = b.block()
+	let joinBlk = b.block()
+	let cond = b.loadedParam(entry, param: 0)
+	initAggregate(b, blk: entry, obj: obj, off0: off0, v0: v0, off1: off1, v1: v1)
+	b.b.terminate(entry, t: ir.newBranch(cond, ifTrue: branch, ifFalse: joinBlk))
+	v2 = b.konst(branch, value: mutVal)
+	b.b.emit(branch, i: ir.newStoreField(obj, offset: off1, src: v2, borrow: false))
+	b.b.terminate(branch, t: ir.newJump(joinBlk))
+	joinRead = emitLoadField(b, blk: joinBlk, obj: obj, offset: off1)
+	return joinBlk
+end 'buildConditionalMutFn'
+
+function expectSoleJoinParam(f ir.IrFunction, block Count) returns ir.Reg
+	if f.blockAt(block).paramCount != 1 then panic("expected 1 SSA param at b{block}, got {f.blockAt(block).paramCount}")
+	return f.blockParam(block, i: 0)
+end 'expectSoleJoinParam'
+
+function keptBp(mutates p ast.Project) returns ir.BpFn
+	var b = ir.BpFn.new(p)
+	b.b.f.keepsSpans = true
+	return b
+end 'keptBp'
+
+test 'BoxSlots split debug handles aliasing, field mutation, conditional join watch, move, drop, and reassignment'
+	var p = ir.irProject()
+	let ty = splitRecordType(p, name: "NamedPair", hasString: true)
+	var b = keptBp(p)
+	let entry = b.block()
+	let sInit = b.b.f.newReg(ir.IrKind.kindString)
+	b.b.emit(entry, i: ir.newConst(sInit, value: 0))
+	let v1 = b.konst(entry, value: 11)
+	let tyIdx = ir.indexOf(b.b.f.types.count())
+	b.b.f.types.push(ty)
+	let box1 = b.b.f.newReg(ir.IrKind.kindManaged)
+	b.b.emit(entry, i: ir.newAlloc(box1, bytes: 24, ty: tyIdx, drop: 0))
+	var v2 as ir.Reg
+	var readB as ir.Reg
+	let join = buildConditionalMutFn(b, obj: box1, off0: 0, v0: sInit, off1: 16, v1: v1, mutVal: 22, v2: v2, joinRead: readB)
+	let addr0 = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(join, i: ir.newFieldAddr(addr0, obj: box1, offset: 0))
+	let moved0 = b.b.f.newReg(ir.IrKind.kindString)
+	b.b.emit(join, i: ir.newMoveAt(moved0, addr: addr0))
+	b.b.emit(join, i: ir.newDrop(box1, ty: tyIdx))
+	let box2 = b.b.f.newReg(ir.IrKind.kindManaged)
+	b.b.emit(join, i: ir.newAlloc(box2, bytes: 24, ty: tyIdx, drop: 0))
+	let v3 = b.konst(join, value: 33)
+	b.b.emit(join, i: ir.newStoreField(box2, offset: 16, src: v3, borrow: false))
+	let read2 = emitLoadField(b, blk: join, obj: box2, offset: 16)
+	var f = finishReturningSum(b, join: join, left: readB, right: read2)
+	let idA = addLocal(f, name: "a", ty: ty, body: ir.ownBody, reg: box1, block: 0, offset: 6)
+	let idAlias = addLocal(f, name: "alias", ty: ty, body: ir.ownBody, reg: box1, block: 0, offset: 6)
+	f.debug.push(ir.DebugEntry.value(idA, reg: box2, block: 2, offset: 7))
+	f.debug.push(ir.DebugEntry.scopeEnd(idAlias, block: 2, offset: 7))
+	runSplitAndVerify(f, p: p, isBox: true, label: "full box split")
+	let phi16 = expectSoleJoinParam(f, block: 2)
+	var a0 as Count
+	var a16 as Count
+	var al0 as Count
+	var al16 as Count
+	expectPieceValues(f, name: "a", off0: 0, off1: 16, r0: sInit, r1: v1, rMut: v2, rJoin: phi16, p0: a0, p1: a16)
+	expectPieceValues(f, name: "alias", off0: 0, off1: 16, r0: sInit, r1: v1, rMut: v2, rJoin: phi16, p0: al0, p1: al16)
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: a0, reg: ir.noReg, block: 2, label: "a+0 end in join")
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al0, reg: ir.noReg, block: 2, label: "alias+0 end in join")
+	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: a16, reg: v3, block: 2, label: "a+16 reassigned")
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al16, reg: ir.noReg, block: 2, label: "alias+16 end")
+end 'BoxSlots split debug handles aliasing, field mutation, conditional join watch, move, drop, and reassignment'
+
+test 'FrameAreas split debug splits frame area words into pieces and watches joins'
+	var p = ir.irProject()
+	var b = keptBp(p)
+	b.b.f.frameBoxes = 2
+	let entry = b.block()
+	let fa = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(entry, i: ir.newFrameArea(fa, words: 2, box: 0))
+	let c0 = b.konst(entry, value: 100)
+	let c1 = b.konst(entry, value: 200)
+	var c2 as ir.Reg
+	var l1 as ir.Reg
+	let join = buildConditionalMutFn(b, obj: fa, off0: 0, v0: c0, off1: 8, v1: c1, mutVal: 300, v2: c2, joinRead: l1)
+	let l0 = emitLoadField(b, blk: join, obj: fa, offset: 0)
+	var f = finishReturningSum(b, join: join, left: l0, right: l1)
+	_ = addLocal(f, name: "tup", ty: ast.noType, body: ir.ownBody, reg: fa, block: 0, offset: 6)
+	runSplitAndVerify(f, p: p, isBox: false, label: "FrameAreas split")
+	var t0 as Count
+	var t8 as Count
+	expectPieceValues(f, name: "tup", off0: 0, off1: 8, r0: c0, r1: c1, rMut: c2, rJoin: expectSoleJoinParam(f, block: 2), p0: t0, p1: t8)
+	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: 0, reg: ir.noReg, block: 0, label: "whole tuple end")
+end 'FrameAreas split debug splits frame area words into pieces and watches joins'

@@ -20,7 +20,7 @@ let MxdbgMagicByte3 = 66 as Byte
 let MxdbgMagicByte4 = 71 as Byte
 
 // MxdbgFormatVersion is maxon's version of what the file means; a reader refuses one it does not know.
-let MxdbgFormatVersion = 13 as Count
+let MxdbgFormatVersion = 14 as Count
 
 // MxdbgSidecarExtension is appended to the executable's path with its extension still on: foo.exe -> foo.exe.mxdbg.
 let MxdbgSidecarExtension = ".mxdbg"
@@ -100,7 +100,7 @@ let MxdbgTypeEntrySize = 36 as Count
 
 let MxdbgFieldEntrySize = 16 as Count
 
-let MxdbgLocalEntrySize = 36 as Count
+let MxdbgLocalEntrySize = 40 as Count
 
 // A coverage point's record is the point whose counter has its index in the .mxcov image: the code of the first row that
 // carries its span (0 when none does), its place, the place of the branch it is an arm of (0 and 0 for a statement), the
@@ -283,6 +283,11 @@ export let MxdbgLocalFlags = 28 as Count
 
 export let MxdbgLocalSite = 32 as Count
 
+export let MxdbgLocalPieceOffset = 36 as Count
+
+// MxdbgWholeLocal is the piece offset of a local record that describes the whole local rather than one split field word.
+export let MxdbgWholeLocal = 4294967295 as MxdbgIndex
+
 // What a type record's kind word says, maxon's: how a reader takes the bytes at a local's location. string and array are
 // heap records (minimaxon's String is its two words in place, see MxdbgLocalFlagSecondWord), function a function value,
 // managedRecord a word that points at what the sidecar does not describe, unionWord a union held as one tagged word.
@@ -403,6 +408,28 @@ export let MxdbgLocalFlagByRef = 4 as MxdbgIndex
 // constantWords, minimaxon's, says that a Constant's value is past its figure, which is then the first of the two constant
 // words that hold it.
 export let MxdbgLocalFlagConstantWords = 8 as MxdbgIndex
+
+let MxdbgLocalFlagPieceForbidden = MxdbgLocalFlagIndirect or MxdbgLocalFlagSecondWord or MxdbgLocalFlagByRef
+
+let machineWordBytes = 8 as Count
+
+// mxdbgPieceLocalRefusal is why a local record at index i with pieceOffset, kindWord and flags is invalid, or none.
+// A split piece describes one machine word at a word-aligned byte offset, never a foldedAggregate and never Indirect,
+// SecondWord or ByRef; it is not bounded by the local's type size because a FrameArea of a builtinView holds three words
+// while its debug type is an 8-byte ManagedRecord.
+function mxdbgPieceLocalRefusal(i Count, pieceOffset MxdbgIndex, kindWord MxdbgIndex, flags MxdbgIndex) returns Option with String
+	if pieceOffset == MxdbgWholeLocal then return Option.none
+	if (pieceOffset as Count) mod machineWordBytes != 0 'unaligned'
+		return Option.some("local {i} has piece offset {pieceOffset}, which is not a multiple of {machineWordBytes}")
+	end 'unaligned'
+	if kindWord == mxdbgLocKindWord(MxdbgLocKind.foldedAggregate) 'folded'
+		return Option.some("local {i} is a folded aggregate with piece offset {pieceOffset}")
+	end 'folded'
+	if (flags and MxdbgLocalFlagPieceForbidden) != 0 'flags'
+		return Option.some("local {i} has piece offset {pieceOffset} with flags {flags} that a split piece cannot carry")
+	end 'flags'
+	return Option.none
+end 'mxdbgPieceLocalRefusal'
 
 // mxdbgHoldsConstantWords is whether a local of the kind word and the flags is held by the constant words from its figure on.
 export function mxdbgHoldsConstantWords(kindWord MxdbgIndex, flags MxdbgIndex) returns bool

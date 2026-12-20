@@ -71,3 +71,49 @@ end 'expectReason'
 test 'the figure of a word with only its sign bit set is the lowest figure'
 	if mxdbgHalfFigure(0x80000000, high: false) != i32.min or mxdbgHalfFigure(0xFFFFFFFF00000000, high: true) != -1 then panic("the halves of a word with the sign bits set")
 end 'the figure of a word with only its sign bit set is the lowest figure'
+
+test 'split piece local records round-trip from the writer to the reader'
+	var w = writerOfMain()
+	let first = w.addConstantWord(mxdbgHalfFigure(0x123456789ABCDEF0, high: false))
+	_ = w.addConstantWord(mxdbgHalfFigure(0x123456789ABCDEF0, high: true))
+	w.addLocal("whole", locKind: MxdbgLocKind.register, locValue: 0, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagIndirect, site: MxdbgNoInlineSite)
+	w.addLocal("split", locKind: MxdbgLocKind.register, locValue: 1, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: 0, site: MxdbgNoInlineSite, pieceOffset: 0)
+	w.addLocal("split", locKind: MxdbgLocKind.stackSlot, locValue: -16, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: 0, site: MxdbgNoInlineSite, pieceOffset: 8)
+	// Piece offset 16 exceeds Pair's 8-byte type size, as a FrameArea of a builtinView does.
+	w.addLocal("split", locKind: MxdbgLocKind.constant, locValue: try first as MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagConstantWords, site: MxdbgNoInlineSite, pieceOffset: 16)
+	let r = match consumes MxdbgReader.parse(built(w)) 'parsed'
+		read(reader) gives reader
+		refused(reason) gives panic("the sidecar was refused: {reason}")
+	end 'parsed'
+	if r.localCount() != 4 then panic("expected 4 locals, got {r.localCount()}")
+	if r.word(r.locals, i: 0, field: MxdbgLocalPieceOffset) != MxdbgWholeLocal then panic("whole local piece offset")
+	if r.word(r.locals, i: 1, field: MxdbgLocalPieceOffset) != 0 then panic("piece 0 offset")
+	if r.word(r.locals, i: 2, field: MxdbgLocalPieceOffset) != 8 then panic("piece 8 offset")
+	if r.word(r.locals, i: 3, field: MxdbgLocalPieceOffset) != 16 then panic("piece 16 offset")
+	if r.constantValue(3).unwrap() != 0x123456789ABCDEF0 then panic("wide constant piece value")
+end 'split piece local records round-trip from the writer to the reader'
+
+function requirePieceRefused(field Count, value MxdbgIndex, want String)
+	var w = writerOfMain()
+	_ = w.addConstantWord(1)
+	w.addLocal("split", locKind: MxdbgLocKind.register, locValue: 0, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: 0, site: MxdbgNoInlineSite, pieceOffset: 0)
+	var image = built(w)
+	let localTableOff = readDword(image, offset: MxdbgOffLocalTableOff) as Count
+	patchDword(image, offset: sumOf(localTableOff, b: field), value: value)
+	match consumes MxdbgReader.parse(image) 'parsed'
+		read(_) then panic("invalid split piece local was read instead of refused with '{want}'")
+		refused(reason) then expectReason(reason, want: want)
+	end 'parsed'
+end 'requirePieceRefused'
+
+test 'invalid split piece local records are refused by the reader and validator'
+	requirePieceRefused(MxdbgLocalPieceOffset, value: 4, want: "local 0 has piece offset 4, which is not a multiple of 8")
+	requirePieceRefused(MxdbgLocalLocKind, value: mxdbgLocKindWord(MxdbgLocKind.foldedAggregate), want: "local 0 is a folded aggregate with piece offset 0")
+	requirePieceRefused(MxdbgLocalFlags, value: MxdbgLocalFlagIndirect, want: "local 0 has piece offset 0 with flags 1 that a split piece cannot carry")
+	requirePieceRefused(MxdbgLocalFlags, value: MxdbgLocalFlagSecondWord, want: "local 0 has piece offset 0 with flags 2 that a split piece cannot carry")
+	requirePieceRefused(MxdbgLocalFlags, value: MxdbgLocalFlagByRef, want: "local 0 has piece offset 0 with flags 4 that a split piece cannot carry")
+	if not mxdbgPieceLocalRefusal(0, pieceOffset: 4, kindWord: mxdbgLocKindWord(MxdbgLocKind.register), flags: 0).isSome() then panic("unaligned piece accepted")
+	if not mxdbgPieceLocalRefusal(0, pieceOffset: 0, kindWord: mxdbgLocKindWord(MxdbgLocKind.foldedAggregate), flags: 0).isSome() then panic("foldedAggregate piece accepted")
+	if not mxdbgPieceLocalRefusal(0, pieceOffset: 0, kindWord: mxdbgLocKindWord(MxdbgLocKind.register), flags: MxdbgLocalFlagIndirect).isSome() then panic("Indirect piece accepted")
+	if mxdbgPieceLocalRefusal(0, pieceOffset: 16, kindWord: mxdbgLocKindWord(MxdbgLocKind.constant), flags: MxdbgLocalFlagConstantWords).isSome() then panic("valid constantWords piece refused")
+end 'invalid split piece local records are refused by the reader and validator'

@@ -56,4 +56,3 @@ See [the CLI reference](/docs/cli/) for every flag.
 - **`maxon profile run <exe>`**. The library's `Sampler` it is built on is in this release.
 - **`--async-trace`, `--census-by-tag` and `--allocations-by-tag`** among the
   diagnostic options of `build`. `--timings`, `--metrics=<file>` and `--trace=<file>` show where a compile spends its time.
-- **Debug info for a record whose box the optimizer split into slots**, which reads as optimized out.

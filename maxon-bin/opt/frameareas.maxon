@@ -36,7 +36,7 @@ type FrameAreas
 
 	// promote makes slots of the words of each frame area of f that nothing but word reads and writes names, and gives
 	// whether it made any.
-	function promote(mutates self, mutates f ir.IrFunction) returns bool
+	function promote(mutates self, mutates f ir.IrFunction, mutates split SplitDebug, mutates ssa Ssa) returns bool
 		if not self.findAreas(f) then return false
 		self.findUses(f)
 		var any = false
@@ -66,6 +66,19 @@ type FrameAreas
 				end 'promoted'
 			end 'store'
 		end 'rewrite'
+		if f.keepsSpans 'debug'
+			split.begin(f, classes: areaBox.count())
+			split.setNumberedRegClasses(areaOfReg, kept: kept, none: noArea)
+			for a in 0 upto areaBox.count() 'areas'
+				if (try kept.get(a) otherwise panic("kept: index out of range")) then continue 'areas'
+				let start = table.itemAt(wordStart, at: a)
+				for w in 0 upto table.itemAt(areaWords, at: a) 'words'
+					let idx = areaSum(start, b: w)
+					if (try wordSeen.get(idx) otherwise panic("wordSeen: index out of range")) then split.addPart(a, offset: try w * ir.wordBytes otherwise panic("opt: an offset past memory"), slot: table.itemAt(wordSlot, at: idx))
+				end 'words'
+			end 'areas'
+			split.record(f, ssa: ssa)
+		end 'debug'
 		return true
 	end 'promote'
 

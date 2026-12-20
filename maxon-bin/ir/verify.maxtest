@@ -276,3 +276,35 @@ test 'a datum returned from a function that lends nothing is refused'
 	fb.finish(newRet(0 as Reg))
 	bpRefused("returned", p: p, f: fb.f, fragment: "b0 returns %0, a datum, from a function that lends nothing")
 end 'a datum returned from a function that lends nothing is refused'
+
+function pieceDebugFn(mutates p ast.Project, value Word, param Count, byRef bool, piece Count) returns IrFunction
+	var b = BpFn.new(p)
+	let entry = b.block()
+	b.returnsConstant(entry, value: value)
+	var f = b.b.finish()
+	var local = DebugEntry.local("x", ty: ast.noType, param: param, slot: noBinding, byRef: byRef, body: ownBody)
+	local.piece = piece
+	f.debug.push(local)
+	return f
+end 'pieceDebugFn'
+
+function expectPieceRefused(mutates p ast.Project, label String, param Count, byRef bool, piece Count, fragment String)
+	let f = pieceDebugFn(p, value: 0, param: param, byRef: byRef, piece: piece)
+	bpRefused(label, p: p, f: f, fragment: fragment)
+end 'expectPieceRefused'
+
+test 'piece debugLocal and transient debugValue slot rules are verified'
+	var p = irProject()
+	expectPieceRefused(p, label: "unaligned piece", param: noBinding, byRef: false, piece: 4, fragment: "not a multiple of")
+	expectPieceRefused(p, label: "piece param", param: 0, byRef: false, piece: wordBytes, fragment: "is a piece and a parameter")
+	expectPieceRefused(p, label: "piece byRef", param: noBinding, byRef: true, piece: wordBytes, fragment: "is a piece and byRef")
+	var badSlot = pieceDebugFn(p, value: 0, param: noBinding, byRef: false, piece: wordBytes)
+	var badVal = DebugEntry.value(0, reg: noReg, block: 0, offset: 0)
+	badVal.slot = 0
+	badSlot.debug.push(badVal)
+	bpRefused("transient slot", p: p, f: badSlot, fragment: "still names slot 0")
+	var ok = pieceDebugFn(p, value: 7, param: noBinding, byRef: false, piece: wordBytes)
+	ok.debug.push(DebugEntry.value(0, reg: 0 as Reg, block: 0, offset: 1))
+	let problems = bpProblems(p, f: ok)
+	if problems.count() > 0 then panic("valid piece refused: {problems.get(0)}")
+end 'piece debugLocal and transient debugValue slot rules are verified'

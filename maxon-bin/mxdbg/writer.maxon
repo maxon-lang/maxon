@@ -113,7 +113,7 @@ export type MxdbgWriter
 
 	// addLocal adds a local of the function added last, which its window grows by: there is no function id, so a record
 	// belongs to the function being described.
-	export function addLocal(mutates self, name String, locKind MxdbgLocKind, locValue MxdbgRecordFigure, typeId MxdbgIndex, scopeStart MxdbgIndex, scopeEnd MxdbgIndex, flags MxdbgIndex, site MxdbgIndex)
+	export function addLocal(mutates self, name String, locKind MxdbgLocKind, locValue MxdbgRecordFigure, typeId MxdbgIndex, scopeStart MxdbgIndex, scopeEnd MxdbgIndex, flags MxdbgIndex, site MxdbgIndex, pieceOffset MxdbgIndex = MxdbgWholeLocal)
 		if funcNames.count() == 0 'noFunctionYet'
 			panic("MxdbgWriter.addLocal: a local record was added before any function; a local grows the window of the function it belongs to")
 		end 'noFunctionYet'
@@ -126,6 +126,7 @@ export type MxdbgWriter
 		locals.localEnds.push(scopeEnd)
 		locals.localFlags.push(flags)
 		locals.localSites.push(site)
+		locals.localPieces.push(pieceOffset)
 	end 'addLocal'
 
 	// addType registers a type; its id is its place, which a field or a local names it by.
@@ -352,6 +353,7 @@ export type MxdbgWriter
 			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalScopeEnd), value: locals.localEndAt(i))
 			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalFlags), value: locals.localFlagAt(i))
 			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalSite), value: locals.localSiteAt(i))
+			patchDword(buf, offset: sumOf(rec, b: MxdbgLocalPieceOffset), value: table.itemAt(locals.localPieces, at: i))
 		end 'locals'
 	end 'writeLocals'
 
@@ -375,6 +377,10 @@ export type MxdbgWriter
 				if locals.localSiteAt(k) != MxdbgNoInlineSite and locals.localSiteAt(k) as Count >= siteNames.count() 'site'
 					panic("MxdbgWriter: local {k} is in inline site {locals.localSiteAt(k)}, past the {siteNames.count()} sites")
 				end 'site'
+				match consumes mxdbgPieceLocalRefusal(k, pieceOffset: table.itemAt(locals.localPieces, at: k), kindWord: locals.localKindAt(k), flags: locals.localFlagAt(k)) 'piece'
+					some(reason) then panic("MxdbgWriter: {reason}")
+					none then break
+				end 'piece'
 			end 'locals'
 		end 'functionsLocals'
 		for i in 0 upto types.typeNames.count() 'types'
@@ -531,9 +537,10 @@ type MxdbgLocalColumns
 	var localEnds as Words
 	var localFlags as Words
 	var localSites as Words
+	var localPieces as Words
 
 	static function create() returns MxdbgLocalColumns
-		return MxdbgLocalColumns{funcLocalFirsts: Words.create(0), localNames: Words.create(0), localKinds: Words.create(0), localValues: Figures.create(0), localTypes: Words.create(0), localStarts: Words.create(0), localEnds: Words.create(0), localFlags: Words.create(0), localSites: Words.create(0)}
+		return MxdbgLocalColumns{funcLocalFirsts: Words.create(0), localNames: Words.create(0), localKinds: Words.create(0), localValues: Figures.create(0), localTypes: Words.create(0), localStarts: Words.create(0), localEnds: Words.create(0), localFlags: Words.create(0), localSites: Words.create(0), localPieces: Words.create(0)}
 	end 'create'
 
 	function funcLocalFirstAt(at Count) returns borrowed MxdbgIndex

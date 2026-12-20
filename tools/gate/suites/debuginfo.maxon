@@ -21,7 +21,7 @@ let overflowLine = "overflow.maxon:3:2  (in export::down)"
 // function, the run to it, its locals, a step over a line, a field, the backtrace and a word that is no command.
 let conversationInput = "break named\nrun\nlocals\nnext\nprint pair.left\nbt\nbogus\n"
 
-let debugPrograms = ["overflow", "locals", "holdings", "params", "constants"]
+let debugPrograms = ["overflow", "locals", "holdings", "params", "constants", "split"]
 
 let debugProgramPrefix = "debug-info-"
 
@@ -333,8 +333,8 @@ function holdsAt(all StringArray, owner String, name String, at Count) returns b
 	return false
 end 'holdsAt'
 
-// noRecordsOverlap is whether, in every function of the dump, no two located records of a local of one word and one inlined
-// body overlap.
+// noRecordsOverlap is whether, in every function of the dump, no two located records of a local of one word, one split
+// piece offset and one inlined body overlap.
 function noRecordsOverlap(all StringArray) returns bool
 	var keys = StringArray.create(0)
 	var ranges = LocalRanges.create(0)
@@ -345,25 +345,39 @@ function noRecordsOverlap(all StringArray) returns bool
 			continue 'lines'
 		end 'function'
 		if line.contains("optimized-out") then continue 'lines'
-		let gap = indexFrom(line, needle: "  [0x", from: 8)
-		if not gap.isSome() then continue 'lines'
-		let local = line.sliceBytes(8, endPos: gap.unwrap()).clone()
-		let range = localRange(line, name: local)
+		let range = rangeAt(line, from: localIndent.byteLength())
 		if not range.isSome() then continue 'lines'
-		let body = indexFrom(line, needle: "  in [", from: 0)
-		let bodyText = line.sliceBytes(body.unwrap(), endPos: line.byteLength()).clone() if body.isSome() else ""
-		let key = "{local} {line.contains("(second word)")} {bodyText}"
 		let r = range.unwrap()
+		let local = line.sliceBytes(localIndent.byteLength(), endPos: r.nameEnd).clone()
+		let key = localOverlapKey(line, local: local, from: r.nameEnd)
 		for (i, k) in keys.enumerated() 'earlier'
 			if k != key then continue 'earlier'
 			let other = try ranges.get(i) otherwise panic("debug info: a key without its range")
-			if r.start < other.stop and other.start < r.stop then return false
+			if r.lo < other.stop and other.start < r.hi then return false
 		end 'earlier'
 		keys.push(key)
-		ranges.push(r)
+		ranges.push(LocalRange.make(r.lo, stop: r.hi))
 	end 'lines'
 	return true
 end 'noRecordsOverlap'
+
+function localOverlapKey(line String, local String, from Count) returns String
+	let body = indexFrom(line, needle: inlinedBodyMark, from: from)
+	var bodyText = ""
+	var pieceStop = line.byteLength()
+	if body.isSome() 'inlined'
+		let bodyAt = body.unwrap()
+		bodyText = line.sliceBytes(bodyAt, endPos: line.byteLength()).clone()
+		pieceStop = bodyAt
+	end 'inlined' else 'own'
+		let typeSep = indexFrom(line, needle: typeSeparator, from: from)
+		if typeSep.isSome() then pieceStop = typeSep.unwrap()
+	end 'own'
+	let piecePrefix = line.sliceBytes(from, endPos: pieceStop)
+	let pieceAt = indexFrom(piecePrefix, needle: " +0x", from: 0)
+	let pieceText = piecePrefix.sliceBytes(pieceAt.unwrap(), endPos: piecePrefix.byteLength()).clone() if pieceAt.isSome() else ""
+	return "{local} {line.contains(secondWordMark)}{pieceText} {bodyText}"
+end 'localOverlapKey'
 
 // LocalRange is the code a local's line of the dump holds it over.
 type LocalRange
@@ -810,6 +824,85 @@ function holdingsSteps(source String) returns SessionSteps
 	return all
 end 'holdingsSteps'
 
+let splitFile = "split.maxon"
+
+// splitExpected is what the dump of the split program must show on every target: split pieces for heap boxes promoted by
+// BoxSlots (including constant fields, BoxJoins across a branch and a loop, and a split box carried into an inlined copy)
+// and an in-place record promoted by FrameAreas, with no overlapping records per local piece.
+function splitExpected() returns Expects
+	var all = Expects.create(0)
+	all.push(wholeLine(["        p  [0x", ")  ", " +0x0000  : Item"]))
+	all.push(wholeLine(["        p  [0x", ")  ", " +0x0008  : Item"]))
+	all.push(wholeLine(["        p  [0x", ")  ", " +0x0010  : Item"]))
+	all.push(wholeLine(["        p  [0x", ")  ", " +0x0018  : Item"]))
+	all.push(wholeLine(["        p  [0x", ")  constant 42 +0x0028  : Item"]))
+	all.push(wholeLine(["        p  [0x", ")  constant 33 +0x0028  : Item"]))
+	all.push(wholeLine(["        chosen  [0x", ")  ", " +0x0000  : Item"]))
+	all.push(wholeLine(["        chosen  [0x", ")  ", " +0x0008  : Item"]))
+	all.push(wholeLine(["        chosen  [0x", ")  ", " +0x0010  : Item"]))
+	all.push(wholeLine(["        chosen  [0x", ")  ", " +0x0018  : Item"]))
+	all.push(wholeLine(["        chosen  [0x", ")  constant 77 +0x0028  : Item"]))
+	all.push(wholeLine(["        box  [0x", ")  ", " +0x0000  in [", "]  : Item"]))
+	all.push(wholeLine(["        box  [0x", ")  ", " +0x0008  in [", "]  : Item"]))
+	all.push(wholeLine(["        box  [0x", ")  ", " +0x0010  in [", "]  : Item"]))
+	all.push(wholeLine(["        box  [0x", ")  constant 42 +0x0028  in [", "]  : Item"]))
+	all.push(wholeLine(["        pt  [0x", ")  ", " +0x0000  : Point"]))
+	all.push(wholeLine(["        pt  [0x", ")  ", " +0x0008  : Point"]))
+	all.push(Expect.oneValueEach)
+	return all
+end 'splitExpected'
+
+function pushSplitItemChecks(mutates all SessionSteps, name String, count String, text String, nestedId String, nestedTag String, fixed String)
+	all.push(countOf("{name}.count", display: count))
+	all.push(textOf("{name}.name", display: quoted(text, length: text.byteLength())))
+	if nestedId != "" then all.push(countOf("{name}.nested.id", display: nestedId))
+	if nestedTag != "" then all.push(textOf("{name}.nested.tag", display: quoted(nestedTag, length: nestedTag.byteLength())))
+	all.push(countOf("{name}.fixed", display: fixed))
+end 'pushSplitItemChecks'
+
+function pushSplitStop(mutates all SessionSteps, owner String, line Count, name String, count String, text String, nestedId String, nestedTag String, fixed String)
+	all.push(stopAt("continue", reason: "breakpoint", owner: owner, line: line, file: splitFile))
+	pushSplitItemChecks(all, name: name, count: count, text: text, nestedId: nestedId, nestedTag: nestedTag, fixed: fixed)
+end 'pushSplitStop'
+
+// splitSteps drive the split program: live inspection of BoxSlots-promoted structs before and after field mutation (scalar,
+// String, nested heap pointer, dead field, constant field), inside an inlined callee, across a BoxJoins branch, under a
+// conditional breakpoint on a split field in a BoxJoins loop, and a FrameAreas-promoted in-place Point.
+function splitSteps(source String) returns SessionSteps
+	let beforeMutate = lineOf(source, marker: "p.count = try p.count + 20")
+	let afterMutate = lineOf(source, marker: "print(\"mutated ")
+	let inlinedPrint = lineOf(source, marker: "print(\"\{box.name\}")
+	let branchStop = lineOf(source, marker: "print(\"branch ")
+	let loopStop = lineOf(source, marker: "total = try total + p.count")
+	let frameStop = lineOf(source, marker: "print(\"point ")
+	var all = SessionSteps.create(0)
+	all.push(breakAt(beforeMutate, owner: "Item.mutateSplit", file: splitFile))
+	all.push(breakAt(afterMutate, owner: "Item.mutateSplit", file: splitFile))
+	all.push(breakAt(inlinedPrint, owner: "Item.inlinedSplit", file: splitFile))
+	all.push(breakAt(branchStop, owner: "splitBranch", file: splitFile))
+	all.push(SessionStep.make("break {loopStop} if p.count == 12", event: wholeLine(["{breakpointEvent("set", owner: "Item.loopSplit", file: splitFile)}\"line\":{loopStop},", ",\"condition\":\"p.count == 12\"\}"])))
+	all.push(breakAt(frameStop, owner: "splitFrame", file: splitFile))
+	all.push(stopAt("run", reason: "breakpoint", owner: "Item.mutateSplit", line: beforeMutate, file: splitFile))
+	all.push(SessionStep.make("print p", event: wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"p\",\"type\":\"Item\",\"kind\":\"Struct\",\"display\":\"\{…\}\",\"children\":[\{\"name\":\"count\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"3\"\},\{\"name\":\"name\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"{quoted("alpha", length: 5)}\"\},\{\"name\":\"nested\",\"type\":\"Inner\",\"kind\":\"Struct\",\"display\":\"\{…\}\",\"children\":[\{\"name\":\"id\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"7\"\},\{\"name\":\"tag\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"{quoted("leaf", length: 4)}\"\}]\},\{\"name\":\"dead\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"\",\"unavailable\":\"optimized-out\"\},\{\"name\":\"fixed\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"42\"\}]\}\}"])))
+	all.push(SessionStep.make("print p.dead", event: wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"p.dead\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"\",\"unavailable\":\"optimized-out\"\}\}"])))
+	pushSplitItemChecks(all, name: "p", count: "3", text: "alpha", nestedId: "7", nestedTag: "leaf", fixed: "42")
+	all.push(stopAt("continue", reason: "breakpoint", owner: "Item.mutateSplit", line: afterMutate, file: splitFile))
+	all.push(countOf("p.count", display: "23"))
+	all.push(stopAt("continue", reason: "breakpoint", owner: "Item.inlinedSplit", line: inlinedPrint, file: splitFile))
+	all.push(SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::Item.inlinedSplit\",\"file\":\"{splitFile}\",\"line\":{inlinedPrint},", "\"inlined\":true\}"])))
+	all.push(SessionStep.make("locals", event: startsLine(["\{\"event\":\"locals\",\"function\":\"export::Item.inlinedSplit\",\"locals\":[", "\{\"name\":\"box\",\"type\":\"Item\",\"kind\":\"Struct\",\"display\":\"\{…\}\",\"children\":[\{\"name\":\"count\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\},\{\"name\":\"name\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"{quoted("copied", length: 6)}\"\},\{\"name\":\"nested\",\"type\":\"Inner\",\"kind\":\"Struct\",\"display\":\"\",\"unavailable\":\"optimized-out\"\},\{\"name\":\"dead\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"\",\"unavailable\":\"optimized-out\"\},\{\"name\":\"fixed\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"42\"\}]\}"])))
+	pushSplitItemChecks(all, name: "box", count: "1", text: "copied", nestedId: "", nestedTag: "", fixed: "42")
+	pushSplitStop(all, owner: "splitBranch", line: branchStop, name: "chosen", count: "6", text: "low", nestedId: "", nestedTag: "lo", fixed: "77")
+	pushSplitStop(all, owner: "Item.loopSplit", line: loopStop, name: "p", count: "12", text: "even-2", nestedId: "52", nestedTag: "even", fixed: "33")
+	all.push(stopAt("continue", reason: "breakpoint", owner: "splitFrame", line: frameStop, file: splitFile))
+	all.push(SessionStep.make("locals", event: startsLine(["\{\"event\":\"locals\",\"function\":\"export::splitFrame\",\"locals\":[", "\{\"name\":\"pt\",\"type\":\"Point\",\"kind\":\"Struct\",\"display\":\"\{…\}\",\"children\":[\{\"name\":\"x\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"11\"\},\{\"name\":\"y\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"12\"\}]\}]\}"])))
+	all.push(SessionStep.make("print pt", event: wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"pt\",\"type\":\"Point\",\"kind\":\"Struct\",\"display\":\"\{…\}\",\"children\":[\{\"name\":\"x\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"11\"\},\{\"name\":\"y\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"12\"\}]\}\}"])))
+	all.push(countOf("pt.x", display: "11"))
+	all.push(countOf("pt.y", display: "12"))
+	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	return all
+end 'splitSteps'
+
 let hexDigits = "0123456789abcdef"
 
 // hexText is the number as 0x and its lowercase hexadecimal digits.
@@ -867,10 +960,12 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try imageOffsetsSymbolize(suite, exe: FilePath.joinedSpelling(root, name: "overflow-{t}.exe"))
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "holdings-{t}.exe"), expected: holdingsExpected(), what: "the holdings of the program built for {t}")
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "constants-{t}.exe"), expected: constantsExpected(), what: "the constants of the program built for {t}")
+			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "split-{t}.exe"), expected: splitExpected(), what: "the split aggregates of the program built for {t}")
 		end 'targets'
 		if debugServedTargets.contains(suite.host.target) 'session'
 			try debuggerSession(suite, session: hostBuilt(suite, root: root, stem: "locals"), lines: localsLines)
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "holdings"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
+			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "split"), steps: splitSteps(try sys.readText(FilePath.joinedSpelling(root, name: "split.maxon"))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps())
 			try outputSessions(suite, root: root)
 			try launchSessions(suite, root: root)

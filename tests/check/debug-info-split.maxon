@@ -1,0 +1,109 @@
+// Exercises debug info for aggregates split into per-field slots: heap boxes split by BoxSlots (scalar, String, nested heap
+// pointer, dead field, constant field, field mutation, BoxJoins across a branch and a loop, and a split box inside an
+// inlined callee) and an in-place record split by FrameAreas.
+type Point
+	export var x as Count
+	export var y as Count
+
+	static function make(x Count, y Count) returns Point
+		return Point{x: x, y: y}
+	end 'make'
+end 'Point'
+
+type Inner
+	export var id as Count
+	export var tag as String
+
+	static function make(id Count, consumes tag String) returns Inner
+		return Inner{id: id, tag: tag}
+	end 'make'
+end 'Inner'
+
+type Item
+	export var count as Count
+	export var name as String
+	export var nested as Inner
+	export var dead as Count
+	export var fixed as Count
+
+	static function make(count Count, consumes name String, consumes nested Inner, dead Count, fixed Count) returns Item
+		return Item{count: count, name: name, nested: nested, dead: dead, fixed: fixed}
+	end 'make'
+
+	static function inlinedSplit(base Count, consumes label String, consumes inner Inner) returns Count
+		let box = Item{count: base, name: label, nested: inner, dead: 111, fixed: 42}
+		print("{box.name}\n")
+		return try box.count + box.fixed otherwise 0
+	end 'inlinedSplit'
+
+	static function mutateSplit(n Count) returns Count
+		var p = Item{count: try n + 2 otherwise 0, name: "alpha", nested: makeInner(7, tag: "leaf", depth: 1), dead: 999, fixed: 42}
+		_ = note(0)
+		p.count = try p.count + 20 otherwise 0
+		_ = note(0)
+		print("mutated {p.count} {p.name} {p.nested.id} {p.nested.tag} {p.fixed}\n")
+		return p.count
+	end 'mutateSplit'
+
+	static function loopSplit(limit Count) returns Count
+		var total = 0 as Count
+		for i in 0 upto limit 'turns'
+			var p as Item
+			if i mod 2 == 0 'even'
+				p = Item{count: i, name: "even-{i}", nested: makeInner(try i + 50 otherwise 0, tag: "even", depth: 1), dead: 888, fixed: 33}
+			end 'even' else 'odd'
+				p = Item{count: i, name: "odd-{i}", nested: makeInner(try i + 60 otherwise 0, tag: "odd", depth: 1), dead: 888, fixed: 33}
+			end 'odd'
+			_ = note(0)
+			p.count = try p.count + 10 otherwise 0
+			_ = note(0)
+			total = try total + p.count + p.nested.id + p.fixed otherwise 0
+			print("loop {p.count} {p.name} {p.nested.id} {p.fixed}\n")
+		end 'turns'
+		return total
+	end 'loopSplit'
+end 'Item'
+
+function note(n Count) returns Count
+	if n > 0 'more'
+		return try note(n - 1) + 1 otherwise 0
+	end 'more'
+	return 0
+end 'note'
+
+function makeInner(id Count, consumes tag String, depth Count) returns Inner
+	if depth > 0 'more'
+		return makeInner(id, tag: tag, depth: depth - 1)
+	end 'more'
+	return Inner.make(id, tag: tag)
+end 'makeInner'
+
+function splitBranch(n Count) returns Count
+	var chosen as Item
+	if n > 10 'high'
+		chosen = Item.make(try n + 100 otherwise 0, name: "high", nested: makeInner(20, tag: "hi", depth: 1), dead: 1, fixed: 77)
+	end 'high' else 'low'
+		chosen = Item.make(n + 5, name: "low", nested: makeInner(10, tag: "lo", depth: 1), dead: 2, fixed: 77)
+	end 'low'
+	_ = note(0)
+	print("branch {chosen.count} {chosen.name} {chosen.nested.tag} {chosen.fixed}\n")
+	return chosen.count
+end 'splitBranch'
+
+function splitFrame(n Count) returns Count
+	let pt = Point.make(try n + 10 otherwise 0, y: try n + 11 otherwise 0)
+	_ = note(0)
+	print("point {pt.x} {pt.y}\n")
+	return try pt.x + pt.y otherwise 0
+end 'splitFrame'
+
+function main() returns ExitCode
+	let n = CommandLine.args().count()
+	let m = Item.mutateSplit(n)
+	let a = Item.inlinedSplit(n, label: "copied", inner: makeInner(99, tag: "deep", depth: 1))
+	let b = splitBranch(n)
+	let c = Item.loopSplit(n + 4)
+	let d = splitFrame(n)
+	print("{m} {a} {b} {c} {d}\n")
+	return 0
+end 'main'

@@ -49,14 +49,59 @@ let packedElementBytes = 1 as Count
 
 let unionPayloadAt = 8 as Count
 
+// SplitWord is one word of an aggregate whose fields were split into separate locations: the word read, or why it could not
+// be read.
+union SplitWord
+	held(word Count)
+	unread(reason String)
+end 'SplitWord'
+
+// SplitBox holds the live words of a split aggregate local, keyed by their byte offset from the aggregate's start.
+type SplitBox
+	var offsets as project.CountList
+	var words as Array with SplitWord
+
+	static function new() returns SplitBox
+		return SplitBox{offsets: project.CountList.create(0), words: Array.create(0)}
+	end 'new'
+
+	function pieceAt(offset Count) returns Option with SplitWord
+		for i in 0 upto offsets.count() 'pieces'
+			if offsets.get(i) == offset then return Option.some((try words.get(i) otherwise panic("debugger: a split piece offset without its word")).clone())
+		end 'pieces'
+		return Option.none
+	end 'pieceAt'
+
+	function wordAt(offset Count) returns Option with Count
+		return match consumes self.pieceAt(offset) 'found'
+			some(word) gives match word 'word'
+				held(w) gives Option.some(w)
+				unread(_) gives Option.none
+			end 'word'
+			none gives Option.none
+		end 'found'
+	end 'wordAt'
+
+	function reasonAt(offset Count) returns String
+		return match consumes self.pieceAt(offset) 'found'
+			some(word) gives match word 'word'
+				held(_) gives readFailedReason.clone()
+				unread(reason) gives reason.clone()
+			end 'word'
+			none gives optimizedOutReason.clone()
+		end 'found'
+	end 'reasonAt'
+end 'SplitBox'
+
 // Source is where a value is: words already read (a String's two), a place in the program's memory, the one byte of a
-// packed array's element in it, a place offset bytes into the value the sidecar's constant words from first hold, or
-// nowhere.
+// packed array's element in it, a place offset bytes into the value the sidecar's constant words from first hold, a place
+// offset bytes into a split aggregate's live field words, or nowhere.
 union Source
 	words(first Count, second Count)
 	memory(address Count)
 	byte(address Count)
 	folded(first Count, offset Count)
+	split(box SplitBox, offset Count)
 	nowhere
 end 'Source'
 
@@ -65,6 +110,7 @@ function shifted(source Source, by Count) returns Source
 	return match source 'source'
 		memory(address) gives Source.memory(plus(address, by: by))
 		folded(first, offset) gives Source.folded(first, offset: plus(offset, by: by))
+		split(box, offset) gives Source.split(box.clone(), offset: plus(offset, by: by))
 		words(_, _) gives panic("debugger: words already read are no place a field is in")
 		byte(_) gives panic("debugger: a packed element's byte is no place a field is in")
 		nowhere gives Source.nowhere
@@ -192,16 +238,18 @@ function renderPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, n
 end 'renderPlace'
 
 // LocalRecords are the records of a local of a name at an offset: the one of its first word that holds there, the one of a
-// String's second word (a String, or a union held as its words), whether one is optimized out, and the local's type, the
-// holding record's, which a local of the name in another scope may not share, and else the last record's.
+// String's second word (a String, or a union held as its words), the live piece records of a split aggregate, whether one is
+// optimized out, and the local's type, the holding record's, which a local of the name in another scope may not share, and
+// else the last record's.
 type LocalRecords
 	var held as Option with Count
 	var second as Option with Count
+	var pieces as project.CountList
 	var optimizedOut as bool
 	var typeId as Count
 
 	static function none() returns LocalRecords
-		return LocalRecords{held: Option.none, second: Option.none, optimizedOut: false, typeId: 0}
+		return LocalRecords{held: Option.none, second: Option.none, pieces: project.CountList.create(0), optimizedOut: false, typeId: 0}
 	end 'none'
 end 'LocalRecords'
 
@@ -210,13 +258,16 @@ function localRecords(reader mxdbg.MxdbgReader, scope LocalScope, name String) r
 	var records = LocalRecords.none()
 	for k in window.first upto window.stop 'locals'
 		if reader.nameOf(reader.locals, i: k) != name or not scope.declares(reader, k: k) then continue 'locals'
-		if not records.held.isSome() then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
+		if not records.held.isSome() and records.pieces.count() == 0 then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
 		if reader.localKind(k) == mxdbg.MxdbgLocKind.optimizedOut 'gone'
 			records.optimizedOut = true
 			continue 'locals'
 		end 'gone'
 		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= scope.offset and scope.offset < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count 'live'
-			if (reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagSecondWord) != 0 'second'
+			if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalPieceOffset) != mxdbg.MxdbgWholeLocal 'piece'
+				records.pieces.push(k)
+				if not records.held.isSome() then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
+			end 'piece' else if (reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagSecondWord) != 0 'second'
 				records.second = Option.some(k)
 			end 'second' else 'first'
 				records.held = Option.some(k)
@@ -234,15 +285,16 @@ union LocalPlace
 end 'LocalPlace'
 
 // localPlace is where a local of a name is at the offset: its record's word, a String's two words, the place a parameter
-// taken by `mutates` or `sets` holds the address of, or a folded aggregate's box.
+// taken by `mutates` or `sets` holds the address of, a folded aggregate's box, or a split aggregate's live field words.
 function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, name String) uses M returns LocalPlace where M implements ProgramMemory
 	let records = localRecords(reader, scope: scope, name: name)
 	let typeId = records.typeId
 	let typeName = reader.nameOf(reader.types, i: typeId)
-	if not records.held.isSome() 'missing'
+	if not records.held.isSome() 'notWhole'
+		if records.pieces.count() > 0 then return splitPlace(host, reader: reader, reading: reading, typeId: typeId, pieces: records.pieces)
 		if records.optimizedOut then return LocalPlace.missing(typeName.clone(), reason: optimizedOutReason.clone())
 		return LocalPlace.missing("", reason: notLiveHereReason.clone())
-	end 'missing'
+	end 'notWhole'
 	let record = records.held.unwrap()
 	if reader.localKind(record) == mxdbg.MxdbgLocKind.foldedAggregate then return LocalPlace.placed(typeId, place: Place.box(Source.folded(reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue) as Count, offset: 0)))
 	let byRef = (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagByRef) != 0
@@ -261,6 +313,22 @@ function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading 
 	if words.count() < 2 then return LocalPlace.missing(typeName.clone(), reason: notLiveHereReason.clone())
 	return LocalPlace.placed(typeId, place: Place.value(Source.words(first, second: words.get(1))))
 end 'localPlace'
+
+// splitPlace resolves each live piece record individually so spilled fields stay readable in outer frames where register
+// fields cannot be read.
+function splitPlace(host M, reader mxdbg.MxdbgReader, reading Reading, typeId Count, pieces project.CountList) uses M returns LocalPlace where M implements ProgramMemory
+	var box = SplitBox.new()
+	for k in pieces 'pieces'
+		let pieceOffset = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalPieceOffset) as Count
+		let word = match consumes recordWord(host, record: k, reader: reader, reading: reading) 'read'
+			some(w) gives SplitWord.held(w)
+			none gives SplitWord.unread(unreadReason(reader, record: k, reading: reading))
+		end 'read'
+		box.offsets.push(pieceOffset)
+		box.words.push(word)
+	end 'pieces'
+	return LocalPlace.placed(typeId, place: Place.box(Source.split(box, offset: 0)))
+end 'splitPlace'
 
 // recordWord is the word a local's record says where to find: a register of the stopped frame, a slot from its frame pointer,
 // or the constant it is.
@@ -320,9 +388,32 @@ function firstWord(host M, reader mxdbg.MxdbgReader, source Source) uses M retur
 		memory(address) gives host.readWord(address)
 		byte(address) gives byteWord(host.readMemory(address, count: packedElementBytes))
 		folded(first, offset) gives reader.constantBits(first, offset: offset)
+		split(box, offset) gives box.wordAt(offset)
 		nowhere gives Option.none
 	end 'source'
 end 'firstWord'
+
+function unreadWordReason(source Source) returns String
+	return match source 'source'
+		split(box, offset) gives box.reasonAt(offset)
+		words or
+		memory or
+		byte or
+		folded or
+		nowhere gives readFailedReason.clone()
+	end 'source'
+end 'unreadWordReason'
+
+function unreadStringReason(source Source) returns String
+	return match source 'source'
+		split(box, offset) gives box.reasonAt(offset) if not box.wordAt(offset).isSome() else (box.reasonAt(plus(offset, by: wordBytes)) if not box.wordAt(plus(offset, by: wordBytes)).isSome() else readFailedReason.clone())
+		words or
+		memory or
+		byte or
+		folded or
+		nowhere gives readFailedReason.clone()
+	end 'source'
+end 'unreadStringReason'
 
 function byteWord(consumes read Option with ByteArray) returns Option with Count
 	return match consumes read 'read'
@@ -346,7 +437,7 @@ function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, n
 		return renderInPlace(tree, host: host, reader: reader, name: name, typeId: typeId, source: source)
 	end 'inPlace'
 	let read = firstWord(host, reader: reader, source: source)
-	if not read.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
+	if not read.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: unreadWordReason(source))
 	let raw = read.unwrap()
 	if kindWord == mxdbg.MxdbgTypeKindPrimitive 'primitive'
 		if isBoolType(reader, typeId: typeId) 'bool'
@@ -395,19 +486,20 @@ function renderInPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader,
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let kind = mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord))
 	return match source 'source'
-		words(_, _) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
-		byte(_) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
-		memory(_) gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: source)
-		folded(_, _) gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: source)
+		words or
+		byte gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
+		memory or
+		folded or
+		split gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: source)
 		nowhere gives missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
 	end 'source'
 end 'renderInPlace'
 
-// renderBox is a record or a union from its box, which is at the place box: in the program's memory, or the constant words of
-// a folded aggregate.
+// renderBox is a record or a union from its box, which is at the place box: in the program's memory, the constant words of
+// a folded aggregate, or a split aggregate's live field words.
 function renderBox(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, box Source) uses M returns Count where M implements ProgramMemory
 	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
-	if kindWord == mxdbg.MxdbgTypeKindStruct then return renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: box)
+	if kindWord == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kindWord) then return renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: box)
 	if kindWord == mxdbg.MxdbgTypeKindUnion then return renderUnion(tree, host: host, reader: reader, name: name, typeId: typeId, kind: mxdbg.mxdbgTypeKindName(kindWord), box: box)
 	return missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: mxdbg.mxdbgTypeKindName(kindWord), reason: layoutNotDescribedReason)
 end 'renderBox'
@@ -426,7 +518,7 @@ end 'renderFields'
 function renderString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, source Source) uses M returns Count where M implements ProgramMemory
 	return match consumes stringText(host, reader: reader, source: source, most: mostTextBytes) 'text'
 		some(text) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "\"{String.from(text.bytes)}\" (len={text.length})")
-		none gives missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
+		none gives missing(tree, name: name, typeName: typeName, kind: kind, reason: unreadStringReason(source))
 	end 'text'
 end 'renderString'
 
@@ -481,8 +573,9 @@ end 'StringWords'
 function stringWords(host M, reader mxdbg.MxdbgReader, source Source) uses M returns Option with StringWords where M implements ProgramMemory
 	return match source 'source'
 		words(first, second) gives Option.some(StringWords.make(first, lengthWord: second))
-		memory(_) gives stringWordsAt(host, reader: reader, place: source)
-		folded(_, _) gives stringWordsAt(host, reader: reader, place: source)
+		memory or
+		folded or
+		split gives stringWordsAt(host, reader: reader, place: source)
 		byte(_) gives panic("debugger: a packed element's byte holds no String")
 		nowhere gives Option.none
 	end 'source'
@@ -498,7 +591,7 @@ end 'stringWordsAt'
 // renderUnion is the case a union's box, at the place box, holds, with its payload as a child.
 function renderUnion(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Source) uses M returns Count where M implements ProgramMemory
 	let read = firstWord(host, reader: reader, source: box)
-	if not read.isSome() then return missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: kind, reason: readFailedReason)
+	if not read.isSome() then return missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: kind, reason: unreadWordReason(box))
 	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(read.unwrap()), payload: shifted(box, by: unionPayloadAt))
 end 'renderUnion'
 
@@ -507,7 +600,7 @@ end 'renderUnion'
 function renderUnionString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, source Source) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let words = stringWords(host, reader: reader, source: source)
-	if not words.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
+	if not words.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: unreadStringReason(source))
 	let held = words.unwrap()
 	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: stringCaseChoice(held), payload: Source.words(held.bytesAt, second: held.lengthWord))
 end 'renderUnionString'
@@ -924,7 +1017,7 @@ end 'fieldPlace'
 function fieldsAt(host M, reader mxdbg.MxdbgReader, typeId Count, place Place) uses M returns Option with Source where M implements ProgramMemory
 	let kind = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	return match place 'place'
-		box(source) gives Option.some(source.clone()) if kind == mxdbg.MxdbgTypeKindStruct or kind == mxdbg.MxdbgTypeKindUnion else Option.none
+		box(source) gives Option.some(source.clone()) if kind == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kind) or kind == mxdbg.MxdbgTypeKindUnion else Option.none
 		value(source) gives (inPlaceAt(source) if mxdbg.mxdbgTypeKindIsInPlace(kind) else boxAt(host, reader: reader, source: source))
 	end 'place'
 end 'fieldsAt'
@@ -932,10 +1025,11 @@ end 'fieldsAt'
 // inPlaceAt is where a record held in place has its fields: the place it is at, none for words already read.
 function inPlaceAt(source Source) returns Option with Source
 	return match source 'source'
-		memory(_) gives Option.some(source.clone())
-		folded(_, _) gives Option.some(source.clone())
-		words(_, _) gives Option.none
-		byte(_) gives Option.none
+		memory or
+		folded or
+		split gives Option.some(source.clone())
+		words or
+		byte or
 		nowhere gives Option.none
 	end 'source'
 end 'inPlaceAt'

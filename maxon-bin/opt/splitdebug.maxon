@@ -1,0 +1,380 @@
+// Debug info for aggregates whose fields become slots (BoxSlots, FrameAreas): when a box or a frame area is split into
+// per-field slots, a local bound to its address loses the whole-object pointer and gets one piece debugLocal per distinct
+// byte offset it holds, anchored to the transient field slots that SSA construction then resolves to field registers.
+
+let noSplitClass = 4294967295 as Count
+
+let unvisitedSplitClass = 4294967294 as Count
+
+let noSplitPart = 4294967295 as Count
+
+let noAffected = 4294967295 as Count
+
+type SplitDebug
+	var classCount as Count
+	var regClass as Array with Count
+	var partClass as Array with Count
+	var partOffset as Array with Count
+	var partSlot as Array with Count
+	var slotToPart as Array with Count
+	var partsByClass as table.Csr
+	var affectedIdx as Array with Count
+	var affected as Array with Count
+	var affClassFrom as Array with Count
+	var affClassTo as Array with Count
+	var classesByAff as table.Csr
+	var affPieceStart as Array with Count
+	var affPieceEnd as Array with Count
+	var pieceOff as Array with Count
+	var pieceBind as Array with Count
+	var scratchOffs as Array with Count
+	var evEntry as Array with Count
+	var evBlock as Array with Count
+	var edgeEvEntry as Array with Count
+	var edgeEvBlock as Array with Count
+	var nonEdgeByBlock as table.Csr
+	var edgeByBlock as table.Csr
+	var inClass as Array with Count
+	var inWork as Array with bool
+	var work as Array with Count
+	var succ as ir.SuccessorVisitor
+
+	static function new() returns SplitDebug
+		return SplitDebug{classCount: 0, regClass: Array.create(0), partClass: Array.create(0), partOffset: Array.create(0), partSlot: Array.create(0), slotToPart: Array.create(0), partsByClass: table.Csr.new(), affectedIdx: Array.create(0), affected: Array.create(0), affClassFrom: Array.create(0), affClassTo: Array.create(0), classesByAff: table.Csr.new(), affPieceStart: Array.create(0), affPieceEnd: Array.create(0), pieceOff: Array.create(0), pieceBind: Array.create(0), scratchOffs: Array.create(0), evEntry: Array.create(0), evBlock: Array.create(0), edgeEvEntry: Array.create(0), edgeEvBlock: Array.create(0), nonEdgeByBlock: table.Csr.new(), edgeByBlock: table.Csr.new(), inClass: Array.create(0), inWork: Array.create(0), work: Array.create(0), succ: ir.SuccessorVisitor.new()}
+	end 'new'
+
+	function begin(mutates self, f ir.IrFunction, classes Count)
+		classCount = classes
+		fillCounts(regClass, n: f.regs.count(), value: noSplitClass)
+		fillCounts(slotToPart, n: f.slots.count(), value: noSplitPart)
+		partClass.clear()
+		partOffset.clear()
+		partSlot.clear()
+	end 'begin'
+
+	function setRegClass(mutates self, r Count, c Count)
+		table.setItemAt(regClass, at: r, value: c)
+	end 'setRegClass'
+
+	function setNumberedRegClasses(mutates self, regNumber Array with Count, kept Array with bool, none Count)
+		for r in 0 upto regNumber.count() 'regs'
+			let n = table.itemAt(regNumber, at: r)
+			if n == none then continue 'regs'
+			let c = try n - none - 1 otherwise panic("opt: a number below its first")
+			if not (try kept.get(c) otherwise panic("kept: index out of range")) then self.setRegClass(r, c: c)
+		end 'regs'
+	end 'setNumberedRegClasses'
+
+	function addPart(mutates self, c Count, offset Count, slot Count)
+		let p = partClass.count()
+		partClass.push(c)
+		partOffset.push(offset)
+		partSlot.push(slot)
+		table.setItemAt(slotToPart, at: slot, value: p)
+	end 'addPart'
+
+	function record(mutates self, mutates f ir.IrFunction, mutates ssa Ssa)
+		if not f.keepsSpans or f.debug.count() == 0 then return
+		let origCount = f.debug.count()
+		if not self.findAffected(f, origCount: origCount) then return
+		self.mintPieces(f)
+		self.indexEvents(f, origCount: origCount)
+		for a in 0 upto affected.count() 'bindings'
+			self.analyzeAndEmit(f, ssa: ssa, a: a)
+		end 'bindings'
+		self.rewriteEvents(f, origCount: origCount)
+	end 'record'
+
+	function findAffected(mutates self, mutates f ir.IrFunction, origCount Count) returns bool
+		fillCounts(affectedIdx, n: origCount, value: noAffected)
+		affected.clear()
+		affClassFrom.clear()
+		affClassTo.clear()
+		for i in 0 upto origCount 'scan'
+			let c = self.promotedClassAt(f, i: i)
+			if c == noSplitClass then continue 'scan'
+			let b = f.debugAt(i).binding
+			// An already-split piece holds a pointer field rather than an inline aggregate, so end it instead of nesting pieces.
+			if f.debugAt(b).piece != ir.noPiece or f.debugAt(i).block == ir.noAnchor 'drop'
+				endDebugValue(f, i: i)
+				continue 'scan'
+			end 'drop'
+			if table.itemAt(affectedIdx, at: b) == noAffected 'first'
+				table.setItemAt(affectedIdx, at: b, value: 0)
+				affected.push(b)
+			end 'first'
+		end 'scan'
+		if affected.count() == 0 then return false
+		affected.sort()
+		for a in 0 upto affected.count() 'number'
+			table.setItemAt(affectedIdx, at: table.itemAt(affected, at: a), value: a)
+		end 'number'
+		for i in 0 upto origCount 'classes'
+			let c = self.promotedClassAt(f, i: i)
+			if c == noSplitClass then continue 'classes'
+			let a = table.itemAt(affectedIdx, at: f.debugAt(i).binding)
+			if a != noAffected 'held'
+				affClassFrom.push(a)
+				affClassTo.push(c)
+			end 'held'
+		end 'classes'
+		partsByClass.buildIndexes(partClass, nodes: classCount)
+		classesByAff.build(affClassFrom, targets: affClassTo, nodes: affected.count())
+		return true
+	end 'findAffected'
+
+	function promotedClassAt(f ir.IrFunction, i Count) returns Count
+		if f.debugAt(i).kind != ir.DebugKind.debugValue then return noSplitClass
+		let r = f.debugAt(i).reg
+		if r == ir.noReg then return noSplitClass
+		return table.itemAt(regClass, at: ir.regIndex(r))
+	end 'promotedClassAt'
+
+	function mintPieces(mutates self, mutates f ir.IrFunction)
+		affPieceStart.clear()
+		affPieceEnd.clear()
+		pieceOff.clear()
+		pieceBind.clear()
+		for a in 0 upto affected.count() 'bindings'
+			let b = table.itemAt(affected, at: a)
+			affPieceStart.push(pieceOff.count())
+			scratchOffs.clear()
+			for e in classesByAff.rowStart(a) upto classesByAff.rowEnd(a) 'classes'
+				let c = classesByAff.entryAt(e)
+				for pe in partsByClass.rowStart(c) upto partsByClass.rowEnd(c) 'parts'
+					scratchOffs.push(table.itemAt(partOffset, at: partsByClass.entryAt(pe)))
+				end 'parts'
+			end 'classes'
+			scratchOffs.sort()
+			for j in 0 upto scratchOffs.count() 'offsets'
+				let off = table.itemAt(scratchOffs, at: j)
+				if j > 0 and table.itemAt(scratchOffs, at: table.predecessor(j)) == off then continue 'offsets'
+				let newBind = f.debug.count()
+				var local = ir.DebugEntry.local(f.debugAt(b).name.clone(), ty: f.debugAt(b).ty, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: f.debugAt(b).body)
+				local.depth = f.debugAt(b).depth
+				local.piece = off
+				f.debug.push(local)
+				pieceOff.push(off)
+				pieceBind.push(newBind)
+			end 'offsets'
+			affPieceEnd.push(pieceOff.count())
+		end 'bindings'
+	end 'mintPieces'
+
+	function indexEvents(mutates self, f ir.IrFunction, origCount Count)
+		evEntry.clear()
+		evBlock.clear()
+		edgeEvEntry.clear()
+		edgeEvBlock.clear()
+		for i in 0 upto origCount 'entries'
+			if not f.debugAt(i).anchored() or f.debugAt(i).block == ir.noAnchor then continue 'entries'
+			let relevant = f.debugAt(i).endsScopes() or table.itemAt(affectedIdx, at: f.debugAt(i).binding) != noAffected
+			if not relevant then continue 'entries'
+			if f.debugAt(i).edge == ir.noAnchor 'nonEdge'
+				evEntry.push(i)
+			end 'nonEdge' else 'edge'
+				edgeEvBlock.push(f.debugAt(i).block)
+				edgeEvEntry.push(i)
+			end 'edge'
+		end 'entries'
+		evEntry.sortBy(function(a Count, b Count) gives splitEventOrder(f, a: a, b: b))
+		for i in evEntry 'blocks'
+			evBlock.push(f.debugAt(i).block)
+		end 'blocks'
+		nonEdgeByBlock.build(evBlock, targets: evEntry, nodes: f.blocks.count())
+		edgeByBlock.build(edgeEvBlock, targets: edgeEvEntry, nodes: f.blocks.count())
+	end 'indexEvents'
+
+	function analyzeAndEmit(mutates self, mutates f ir.IrFunction, mutates ssa Ssa, a Count)
+		let bnd = table.itemAt(affected, at: a)
+		let depth = f.debugAt(bnd).depth
+		let n = f.blocks.count()
+		if n == 0 then return
+		fillCounts(inClass, n: n, value: unvisitedSplitClass)
+		ir.resetFlags(inWork, n: n)
+		work.clear()
+		table.setItemAt(inClass, at: 0, value: noSplitClass)
+		try inWork.set(0, value: true) otherwise panic("inWork: index out of range")
+		work.push(0)
+		while work.count() > 0 'flow'
+			let blk = work.pop()
+			try inWork.set(blk, value: false) otherwise panic("inWork: index out of range")
+			var cur = table.itemAt(inClass, at: blk)
+			let first = f.blockAt(blk).first
+			let length = try f.blockAt(blk).endAt - first otherwise panic("opt: a block that ends before it starts")
+			var ev = nonEdgeByBlock.rowStart(blk)
+			let evEnd = nonEdgeByBlock.rowEnd(blk)
+			for off in 0 upto length 'instrs'
+				ev = self.applyEventsAt(f, ev: ev, evEnd: evEnd, off: off, bnd: bnd, depth: depth, cur: cur)
+				let fail = ir.failTarget(f.instrAt(try first + off otherwise panic("opt: an instruction past memory")))
+				if fail != ir.noBlock then self.propagate(ir.blockIndex(fail), incoming: cur)
+			end 'instrs'
+			ev = self.applyEventsAt(f, ev: ev, evEnd: evEnd, off: length, bnd: bnd, depth: depth, cur: cur)
+			succ.clear()
+			ir.visitTerm(succ, f: f, t: f.blockAt(blk).term)
+			for e in 0 upto succ.out.count() 'edges'
+				var edgeCur = cur
+				for ee in edgeByBlock.rowStart(blk) upto edgeByBlock.rowEnd(blk) 'edgeEv'
+					let entry = edgeByBlock.entryAt(ee)
+					if f.debugAt(entry).edge == e then edgeCur = self.stepEvent(f, entry: entry, bnd: bnd, depth: depth, cur: edgeCur)
+				end 'edgeEv'
+				self.propagate(ir.blockIndex(succ.outAt(e)), incoming: edgeCur)
+			end 'edges'
+		end 'flow'
+		for blk in 0 upto n 'emit'
+			var cur = table.itemAt(inClass, at: blk)
+			if cur == unvisitedSplitClass then continue 'emit'
+			if cur != noSplitClass and not self.hasEventAtZero(f, blk: blk, bnd: bnd, depth: depth) 'watch'
+				for pe in partsByClass.rowStart(cur) upto partsByClass.rowEnd(cur) 'parts'
+					let p = partsByClass.entryAt(pe)
+					let pb = self.pieceFor(a, offset: table.itemAt(partOffset, at: p))
+					ssa.watchSplit(blk, slot: table.itemAt(partSlot, at: p), binding: pb)
+				end 'parts'
+			end 'watch'
+			let first = f.blockAt(blk).first
+			let length = try f.blockAt(blk).endAt - first otherwise panic("opt: a block that ends before it starts")
+			var ev = nonEdgeByBlock.rowStart(blk)
+			let evEnd = nonEdgeByBlock.rowEnd(blk)
+			for off in 0 upto length 'instrs'
+				ev = self.applyEventsAt(f, ev: ev, evEnd: evEnd, off: off, bnd: bnd, depth: depth, cur: cur)
+				if cur == noSplitClass then continue 'instrs'
+				let k = try first + off otherwise panic("opt: an instruction past memory")
+				let op = f.instrAt(k).op
+				if op != ir.Opcode.opStoreSlot and op != ir.Opcode.opMoveSlot and op != ir.Opcode.opDropSlot then continue 'instrs'
+				let s = ir.instrSlot(f.instrAt(k))
+				let p = table.itemAt(slotToPart, at: s)
+				if p == noSplitPart or table.itemAt(partClass, at: p) != cur then continue 'instrs'
+				let pb = self.pieceFor(a, offset: table.itemAt(partOffset, at: p))
+				let after = table.successor(off)
+				if op == ir.Opcode.opStoreSlot 'store'
+					emitSplitValue(f, binding: pb, slot: s, block: blk, offset: after, edge: ir.noAnchor)
+				end 'store' else 'ended'
+					emitSplitEnd(f, binding: pb, block: blk, offset: after, edge: ir.noAnchor)
+				end 'ended'
+			end 'instrs'
+		end 'emit'
+	end 'analyzeAndEmit'
+
+	function propagate(mutates self, target Count, incoming Count)
+		let old = table.itemAt(inClass, at: target)
+		let merged = incoming if old == unvisitedSplitClass else (old if old == incoming else noSplitClass)
+		if merged == old then return
+		table.setItemAt(inClass, at: target, value: merged)
+		if not (try inWork.get(target) otherwise panic("inWork: index out of range")) 'queue'
+			try inWork.set(target, value: true) otherwise panic("inWork: index out of range")
+			work.push(target)
+		end 'queue'
+	end 'propagate'
+
+	function applyEventsAt(f ir.IrFunction, ev Count, evEnd Count, off Count, bnd Count, depth Count, mutates cur Count) returns Count
+		var i = ev
+		while i < evEnd 'events'
+			let entry = nonEdgeByBlock.entryAt(i)
+			if f.debugAt(entry).offset != off then break 'events'
+			cur = self.stepEvent(f, entry: entry, bnd: bnd, depth: depth, cur: cur)
+			i = table.successor(i)
+		end 'events'
+		return i
+	end 'applyEventsAt'
+
+	function stepEvent(f ir.IrFunction, entry Count, bnd Count, depth Count, cur Count) returns Count
+		if f.debugAt(entry).endsScopes() 'scopes'
+			if depth != ir.noBinding and f.debugAt(entry).depth <= depth then return noSplitClass
+			return cur
+		end 'scopes'
+		if f.debugAt(entry).binding != bnd then return cur
+		if f.debugAt(entry).kind == ir.DebugKind.debugValue then return self.promotedClassAt(f, i: entry)
+		return noSplitClass
+	end 'stepEvent'
+
+	function hasEventAtZero(f ir.IrFunction, blk Count, bnd Count, depth Count) returns bool
+		for ev in nonEdgeByBlock.rowStart(blk) upto nonEdgeByBlock.rowEnd(blk) 'events'
+			let entry = nonEdgeByBlock.entryAt(ev)
+			if f.debugAt(entry).offset > 0 then return false
+			if f.debugAt(entry).endsScopes() 'scopes'
+				if depth != ir.noBinding and f.debugAt(entry).depth <= depth then return true
+			end 'scopes' else if f.debugAt(entry).binding == bnd 'own'
+				return true
+			end 'own'
+		end 'events'
+		return false
+	end 'hasEventAtZero'
+
+	// Rewriting original events after slot-transition emission ensures an event at (b, k + 1) overrides an opStoreSlot at k.
+	function rewriteEvents(mutates self, mutates f ir.IrFunction, origCount Count)
+		for i in 0 upto origCount 'entries'
+			if not f.debugAt(i).anchored() or f.debugAt(i).endsScopes() then continue 'entries'
+			let a = table.itemAt(affectedIdx, at: f.debugAt(i).binding)
+			if a == noAffected then continue 'entries'
+			let blk = f.debugAt(i).block
+			if blk == ir.noAnchor then continue 'entries'
+			let off = f.debugAt(i).offset
+			let edge = f.debugAt(i).edge
+			let c = self.promotedClassAt(f, i: i)
+			if c != noSplitClass 'promoted'
+				endDebugValue(f, i: i)
+				for k in table.itemAt(affPieceStart, at: a) upto table.itemAt(affPieceEnd, at: a) 'pieces'
+					let pb = table.itemAt(pieceBind, at: k)
+					let s = self.slotFor(c, offset: table.itemAt(pieceOff, at: k))
+					if s != ir.noBinding 'present'
+						emitSplitValue(f, binding: pb, slot: s, block: blk, offset: off, edge: edge)
+					end 'present' else 'absent'
+						emitSplitEnd(f, binding: pb, block: blk, offset: off, edge: edge)
+					end 'absent'
+				end 'pieces'
+			end 'promoted' else 'other'
+				for k in table.itemAt(affPieceStart, at: a) upto table.itemAt(affPieceEnd, at: a) 'pieces'
+					emitSplitEnd(f, binding: table.itemAt(pieceBind, at: k), block: blk, offset: off, edge: edge)
+				end 'pieces'
+			end 'other'
+		end 'entries'
+	end 'rewriteEvents'
+
+	function pieceFor(a Count, offset Count) returns Count
+		for k in table.itemAt(affPieceStart, at: a) upto table.itemAt(affPieceEnd, at: a) 'pieces'
+			if table.itemAt(pieceOff, at: k) == offset then return table.itemAt(pieceBind, at: k)
+		end 'pieces'
+		panic("opt: a split piece offset was not minted")
+	end 'pieceFor'
+
+	function slotFor(c Count, offset Count) returns Count
+		for pe in partsByClass.rowStart(c) upto partsByClass.rowEnd(c) 'parts'
+			let p = partsByClass.entryAt(pe)
+			if table.itemAt(partOffset, at: p) == offset then return table.itemAt(partSlot, at: p)
+		end 'parts'
+		return ir.noBinding
+	end 'slotFor'
+end 'SplitDebug'
+
+function fillCounts(mutates a Array with Count, n Count, value Count)
+	a.clear()
+	a.reserve(n)
+	for _ in 0 upto n 'fill'
+		a.push(value)
+	end 'fill'
+end 'fillCounts'
+
+function splitEventOrder(f ir.IrFunction, a Count, b Count) returns Ordering
+	let byOffset = table.countOrder(f.debugAt(a).offset, b: f.debugAt(b).offset)
+	if byOffset != Ordering.equalTo then return byOffset
+	return table.countOrder(a, b: b)
+end 'splitEventOrder'
+
+function endDebugValue(mutates f ir.IrFunction, i Count)
+	var ended = ir.DebugEntry.scopeEnd(f.debugAt(i).binding, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
+	ended.edge = f.debugAt(i).edge
+	try f.debug.set(i, value: ended) otherwise panic("opt: a debug entry past the list")
+end 'endDebugValue'
+
+function emitSplitValue(mutates f ir.IrFunction, binding Count, slot Count, block Count, offset Count, edge Count)
+	var dv = ir.DebugEntry.value(binding, reg: ir.noReg, block: block, offset: offset)
+	dv.slot = slot
+	dv.edge = edge
+	ir.pushDebug(f, entry: dv)
+end 'emitSplitValue'
+
+function emitSplitEnd(mutates f ir.IrFunction, binding Count, block Count, offset Count, edge Count)
+	var de = ir.DebugEntry.scopeEnd(binding, block: block, offset: offset)
+	de.edge = edge
+	ir.pushDebug(f, entry: de)
+end 'emitSplitEnd'

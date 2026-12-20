@@ -20,6 +20,16 @@ let knownEmpty = ir.noReg
 // String.
 let entryZeroConsts = 3 as Count
 
+type SplitWatch
+	var block as Count
+	var slot as Count
+	var binding as Count
+
+	static function make(block Count, slot Count, binding Count) returns SplitWatch
+		return SplitWatch{block: block, slot: slot, binding: binding}
+	end 'make'
+end 'SplitWatch'
+
 export type Ssa
 	export var analysis as Analysis
 	// What construction did, over every function it was given: the slots promoted and those that stay in the frame, the
@@ -89,30 +99,54 @@ export type Ssa
 	var keptNames as ir.SlotNames
 	var moves as ir.AnchorMoves
 	var definitions as ir.Definitions
+	// SplitDebug watches: (block, slot) -> piece debugLocal binding to define on placed block params.
+	var splitWatches as Array with SplitWatch
+	var watchByBlock as table.Csr
 	// Never prepared: no instruction that names a slot calls anything.
 	var calls as ir.CallUses
 	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
+		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), splitWatches: Array.create(0), watchByBlock: table.Csr.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
 	end 'new'
+
+	function watchSplit(mutates self, block Count, slot Count, binding Count)
+		splitWatches.push(SplitWatch.make(block, slot: slot, binding: binding))
+	end 'watchSplit'
 
 	// construct puts the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures in
 	// SSA form. A function with a refusal is never compiled, so it is left as it is.
 	export function construct(mutates self, mutates f ir.IrFunction)
+		if f.refusals.count() > 0 'refused'
+			splitWatches.clear()
+			return
+		end 'refused'
+		// Process nested bodies before f without reading or clearing watches registered for f.
+		for i in 0 upto f.bodies.count() 'bodies'
+			self.constructUnwatched(f.bodies.get(i))
+		end 'bodies'
+		self.constructOne(f, watched: true)
+		splitWatches.clear()
+	end 'construct'
+
+	function constructUnwatched(mutates self, mutates f ir.IrFunction)
 		if f.refusals.count() > 0 then return
 		for i in 0 upto f.bodies.count() 'bodies'
-			self.construct(f.bodies.get(i))
+			self.constructUnwatched(f.bodies.get(i))
 		end 'bodies'
+		self.constructOne(f, watched: false)
+	end 'constructUnwatched'
+
+	function constructOne(mutates self, mutates f ir.IrFunction, watched bool)
 		if f.keepsSpans then ir.slotNames(f, names: names)
 		if f.blocks.count() == 0 then return
 		if not self.classify(f) 'allStay'
-			if f.keepsSpans then self.nameValues(f, promotes: false)
+			if f.keepsSpans then self.nameValues(f, promotes: false, watched: watched)
 			return
 		end 'allStay'
 		analysis.dominance(f)
 		if analysis.flow.graph.pred.rowLength(0) > 0 'entryEntered'
-			self.splitEntry(f)
+			self.splitEntry(f, watched: watched)
 			analysis.dominance(f)
 		end 'entryEntered'
 		for b in 0 upto f.blocks.count() 'reached'
@@ -125,15 +159,15 @@ export type Ssa
 		// Renaming gives the definitions it finds here their values, so they are indexed before it.
 		if f.keepsSpans then definitions.begin(f)
 		self.rename(f)
-		if f.keepsSpans then self.nameValues(f, promotes: true)
+		if f.keepsSpans then self.nameValues(f, promotes: true, watched: watched)
 		self.compact(f)
-	end 'construct'
+	end 'constructOne'
 
 	// nameValues gives each binding of the source its values, once renaming has read every store through the values it
 	// stores: the value each store to its promoted slot stores (the stores renaming removed, which keep the slot's first
 	// number) and each parameter placed for the slot, or the slot it stays in. Where no slot is promoted (promotes is false)
 	// renaming has not run and every store stays: a binding with no definition would be shown over the whole function.
-	function nameValues(mutates self, mutates f ir.IrFunction, promotes bool)
+	function nameValues(mutates self, mutates f ir.IrFunction, promotes bool, watched bool)
 		if not promotes then definitions.begin(f)
 		keptNames.clear()
 		for v in 0 upto f.slots.count() 'kept'
@@ -156,9 +190,27 @@ export type Ssa
 			end 'stores'
 		end 'blocks'
 		if not promotes then return
+		let hasWatches = watched and splitWatches.count() > 0 and paramReg.count() > 0
+		if hasWatches 'indexWatch'
+			order.clear()
+			for w in 0 upto splitWatches.count() 'blocks'
+				order.push(splitWatches.get(w).block)
+			end 'blocks'
+			watchByBlock.buildIndexes(order, nodes: f.blocks.count())
+		end 'indexWatch'
 		for k in 0 upto paramReg.count() 'params'
-			definitions.hold(f, binding: try names.get(try paramSlot.get(k) otherwise panic("paramSlot: index out of range")) otherwise panic("names: index out of range"), r: paramReg.get(k), block: table.itemAt(paramBlock, at: k), offset: 0)
+			let pb = table.itemAt(paramBlock, at: k)
+			let ps = try paramSlot.get(k) otherwise panic("paramSlot: index out of range")
+			let pr = paramReg.get(k)
+			definitions.hold(f, binding: try names.get(ps) otherwise panic("names: index out of range"), r: pr, block: pb, offset: 0)
+			if hasWatches 'watches'
+				for e in watchByBlock.rowStart(pb) upto watchByBlock.rowEnd(pb) 'watch'
+					let w = try splitWatches.get(watchByBlock.entryAt(e)) otherwise panic("splitWatches: index out of range")
+					if w.slot == ps then definitions.hold(f, binding: w.binding, r: pr, block: pb, offset: 0)
+				end 'watch'
+			end 'watches'
 		end 'params'
+		ir.renameBound(f, repl: repl)
 		ir.reslot(f, promoted: promotable, kept: newSlot)
 	end 'nameValues'
 
@@ -204,7 +256,7 @@ export type Ssa
 
 	// splitEntry gives a function whose entry is the target of an edge, a loop at its start, a new entry that only jumps to
 	// the old one, which becomes the last block: the entry takes no parameters, and a join may need some.
-	function splitEntry(mutates self, mutates f ir.IrFunction)
+	function splitEntry(mutates self, mutates f ir.IrFunction, watched bool)
 		for k in 0 upto f.instrs.count() 'fails'
 			if ir.failTarget(f.instrs.get(k)) == 0 'intoEntry'
 				panic("opt: a failure edge into the entry of {f.name}, which the builder never makes")
@@ -215,6 +267,11 @@ export type Ssa
 		let old = exchange(f.blockAt(0), value: ir.Block.make(first, endAt: first, params: 0, paramCount: 0, term: ir.newJump(moved)))
 		f.blocks.push(old)
 		ir.moveAnchors(f, from: 0, to: ir.blockIndex(moved))
+		if watched 'remapWatch'
+			for w in 0 upto splitWatches.count() 'watch'
+				if splitWatches.get(w).block == 0 then splitWatches.get(w).block = ir.blockIndex(moved)
+			end 'watch'
+		end 'remapWatch'
 		retargetFrom = 0 as ir.BlockID
 		retargetTo = moved
 		extending = false
@@ -432,6 +489,20 @@ export type Ssa
 	function slotValues(mutates self, mutates f ir.IrFunction, b Count, offset Count)
 		var i = definitions.firstAt(b, offset: offset)
 		while i != ir.noDefinition 'chain'
+			let entrySlot = f.debugAt(i).slot
+			if entrySlot != ir.noBinding 'split'
+				if not table.itemAt(promotable, at: entrySlot) then panic("opt: a split-piece debug entry names an unpromoted slot")
+				// Read cur directly without valueOf so debug info never allocates registers or zero-constants.
+				let value = try cur.get(entrySlot) otherwise panic("cur: index out of range")
+				if value != knownEmpty 'held'
+					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = value
+					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).slot = ir.noBinding
+				end 'held' else 'empty'
+					endDebugValue(f, i: i)
+				end 'empty'
+				i = definitions.nextAt(i)
+				continue 'chain'
+			end 'split'
 			let slot = f.debugAt(f.debugAt(i).binding).slot
 			if f.debugAt(i).reg == ir.noReg and slot != ir.noBinding and table.itemAt(promotable, at: slot) 'promoted'
 				let value = self.valueOf(f, v: slot)

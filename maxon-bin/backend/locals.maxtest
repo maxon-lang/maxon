@@ -415,3 +415,63 @@ let stackedParams = 10 as Count
 test 'a breakpoint on a function finds each parameter passed on the stack in its place there'
 	requirePassedOnHeld(stackedParams, kind: mxdbg.MxdbgLocKind.stackSlot)
 end 'a breakpoint on a function finds each parameter passed on the stack in its place there'
+
+function declaredPiece(mutates f ir.IrFunction, name String, piece Count) returns Count
+	let idx = ir.declaredLocal(f, name: name, slot: ir.noBinding)
+	(try f.debug.get(idx) otherwise panic("debug: index out of range")).piece = piece
+	return idx
+end 'declaredPiece'
+
+function hasPieceRecord(sel Selector, name String, piece Count, kind mxdbg.MxdbgLocKind) returns bool
+	for r in 0 upto sel.u.debugLocals.count() 'records'
+		let rec = sel.u.debugLocals.get(r)
+		if rec.name == name and rec.piece == piece and rec.kind == kind then return true
+	end 'records'
+	return false
+end 'hasPieceRecord'
+
+// Split piece harvesting groups by (body, name, piece), maps a 2-word String piece at offset off to pieces at off and
+// off + 8 with second = false, captures constant-folded pieces, suppresses bogus whole-local optimizedOut when any piece
+// is placed, and still emits whole-local optimizedOut when all pieces and the whole local are dead.
+test 'split piece harvesting emits distinct word-level pieces and suppresses whole-local optimized-out when placed'
+	var p = ir.irProject()
+	var span as ir.Word
+	var v as ir.Reg
+	var b = paramFunction(p, name: "splitHarvest", span: span, param: v)
+	let box = b.alloc(24)
+	let text = b.str("hello")
+	b.storeWord(box, offset: 0, src: text)
+	b.storeWord(box, offset: 16, src: v)
+	let constField = b.constant(42)
+	let deadVal = b.cmp(ir.CmpOp.cmpLt, left: v, right: constField, unsigned: false)
+	_ = ir.declaredLocal(b.f, name: "s", slot: ir.noBinding)
+	let piece0 = declaredPiece(b.f, name: "s", piece: 0)
+	let piece8 = declaredPiece(b.f, name: "s", piece: 8)
+	let piece16 = declaredPiece(b.f, name: "s", piece: 16)
+	let piece32 = declaredPiece(b.f, name: "s", piece: 32)
+	ir.holdIn(b.f, binding: piece0, r: v, block: 0, offset: 1)
+	ir.holdIn(b.f, binding: piece8, r: constField, block: 0, offset: 6)
+	ir.holdIn(b.f, binding: piece16, r: text, block: 0, offset: 3)
+	ir.holdIn(b.f, binding: piece32, r: deadVal, block: 0, offset: 7)
+	// allDead has a whole local and a dead split piece, neither placed: emits only whole-local optimizedOut.
+	_ = ir.declaredLocal(b.f, name: "allDead", slot: ir.noBinding)
+	let deadPiece = declaredPiece(b.f, name: "allDead", piece: 0)
+	ir.holdIn(b.f, binding: deadPiece, r: deadVal, block: 0, offset: 7)
+	spannedReturn(b, r: box, span: span)
+	let sel = harvested(p, f: b.f, symbol: "splitHarvest")
+	if not hasPieceRecord(sel, name: "s", piece: 0, kind: mxdbg.MxdbgLocKind.register) then panic("s+0 register piece missing")
+	if not hasPieceRecord(sel, name: "s", piece: 8, kind: mxdbg.MxdbgLocKind.constant) then panic("s+8 constant piece missing")
+	if not hasPieceRecord(sel, name: "s", piece: 16, kind: mxdbg.MxdbgLocKind.register) then panic("s+16 string first word piece missing")
+	if not hasPieceRecord(sel, name: "s", piece: 24, kind: mxdbg.MxdbgLocKind.register) then panic("s+24 string second word piece missing")
+	for r in 0 upto sel.u.debugLocals.count() 'check'
+		let rec = sel.u.debugLocals.get(r)
+		if rec.name == "s" 'split'
+			if rec.piece == ir.noPiece then panic("s emitted bogus whole-local record of kind {rec.kind}")
+			if rec.second then panic("s piece at {rec.piece} kept second=true")
+			if rec.kind == mxdbg.MxdbgLocKind.optimizedOut then panic("s emitted optimizedOut for piece {rec.piece}")
+			if rec.piece == 8 and rec.value != 42 then panic("s+8 constant value is {rec.value}, want 42")
+		end 'split'
+		if rec.name == "allDead" and rec.piece != ir.noPiece then panic("allDead emitted piece record at {rec.piece}")
+	end 'check'
+	if not hasPieceRecord(sel, name: "allDead", piece: ir.noPiece, kind: mxdbg.MxdbgLocKind.optimizedOut) then panic("allDead missing whole-local optimizedOut")
+end 'split piece harvesting emits distinct word-level pieces and suppresses whole-local optimized-out when placed'

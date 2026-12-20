@@ -56,3 +56,47 @@ test 'a copy holds more inline sites than 16 bits number'
 	let lastCall = sitesOf(f).get(table.predecessor(sitesOf(f).count())).call
 	expectSpan(f, span: lastCall, module: 2 as diag.ModuleID, site: copySite, offset: (nested - 1) as diag.U32, what: "the call of the last site")
 end 'a copy holds more inline sites than 16 bits number'
+
+test 'carryLocals preserves piece and remaps body depth reg slot and block'
+	var caller = keptFunction(1)
+	_ = ownSpan(caller.origins, module: 1 as diag.ModuleID, offset: 0)
+	_ = caller.newSlot(IrKind.kindScalar)
+	_ = caller.newSlot(IrKind.kindScalar)
+	caller.debug.push(DebugEntry.local("outer", ty: ast.noType, param: noBinding, slot: 0, byRef: false, body: ownBody))
+	let callSpan = ownSpan(caller.origins, module: 1 as diag.ModuleID, offset: 12)
+	var callee = keptFunction(2)
+	_ = ownSpan(callee.origins, module: 2 as diag.ModuleID, offset: 0)
+	let rParam = callee.newReg(IrKind.kindScalar)
+	let rField = callee.newReg(IrKind.kindScalar)
+	callee.instrs.push(newLoadParam(rParam, param: 0))
+	callee.instrs.push(newConst(rField, value: 42))
+	callee.blocks.push(Block.make(0, endAt: 2, params: 0, paramCount: 0, term: newRet(rField)))
+	var pieceLocal = DebugEntry.local("pt", ty: ast.noType, param: noBinding, slot: noBinding, byRef: false, body: ownBody)
+	pieceLocal.depth = 3
+	pieceLocal.piece = wordBytes
+	callee.debug.push(pieceLocal)
+	var val = DebugEntry.value(0, reg: rField, block: 0, offset: 2)
+	val.slot = 1
+	callee.debug.push(val)
+	let copy = inlineInto(caller, callee: callee, call: callSpan)
+	var names = RegList.create(0)
+	names.push(regOf(10))
+	names.push(regOf(11))
+	var blocks = BlockIDList.create(0)
+	blocks.push(blockOf(5))
+	let rel = Relocation.make(names, blocks: blocks, args: 0, cases: 0, slots: 2, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, datums: Array.create(0), tables: Array.create(0))
+	let before = caller.debug.count()
+	carryLocals(caller, callee: callee, at: rel, copy: copy)
+	let carriedLocal = caller.debugAt(before)
+	if carriedLocal.kind != DebugKind.debugLocal then panic("carried local has wrong kind")
+	if carriedLocal.piece != wordBytes then panic("carried piece is {carriedLocal.piece}, not {wordBytes}")
+	if carriedLocal.body != copy.site then panic("carried body is {carriedLocal.body}, not {copy.site}")
+	if carriedLocal.depth != before + 3 then panic("carried depth is {carriedLocal.depth}, not {before + 3}")
+	let carriedVal = caller.debugAt(table.successor(before))
+	if carriedVal.kind != DebugKind.debugValue then panic("carried value has wrong kind")
+	if carriedVal.binding != before then panic("carried value binding is {carriedVal.binding}, not {before}")
+	if carriedVal.reg != regOf(11) then panic("carried value reg is %{carriedVal.reg}, not %11")
+	if carriedVal.slot != 3 then panic("carried value slot is {carriedVal.slot}, not 3")
+	if carriedVal.block != 5 then panic("carried value block is b{carriedVal.block}, not b5")
+	if carriedVal.offset != 1 then panic("carried value offset is {carriedVal.offset}, not 1")
+end 'carryLocals preserves piece and remaps body depth reg slot and block'
