@@ -1,0 +1,42 @@
+// A started green thread that runs a child with its output collected, once main has returned, gets the child's end and all it wrote: the green
+// threads that read and wait for the run are parts of it. The run waits for events, which do not hold the program's end off, so another green
+// thread is in a blocking call until the run has ended.
+// model-gap: files
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/outlasting
+// with: runtime/runs
+// with: runtime/threads
+//> the child wrote: from the child
+//> the blocking call ended
+
+let childMode = "child"
+
+let childWithinMs = 60000 as Count
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: childMode) 'child'
+		print("from the child")
+		return 0
+	end 'child'
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldDrainAsk)
+	let called = newWord()
+	let note = newWord()
+	_ = startParty(__Raw.codeAddress("callUntilWoken"), argument: note)
+	_ = startParty(__Raw.codeAddress("runs"), argument: called, second: note)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	return 0
+end 'main'
+
+function runs(g Count) returns Count
+	let called = greenArgument(g, index: 0)
+	inCallUntilAsked(called)
+	free(called)
+	let argv = bytesNew()
+	token(argv, text: ownPath())
+	token(argv, text: childMode)
+	print("the child wrote: {runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: childWithinMs)}\n")
+	endCall(greenArgument(g, index: 1))
+	return 0
+end 'runs'

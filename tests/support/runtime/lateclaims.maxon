@@ -1,0 +1,38 @@
+// The parties of a test that has one thread claim the event queue as the drain's end is decided (testHoldLateClaim): a green thread that
+// sleeps an hour, its timer armed before main returns, and one in a blocking call until the claimant is held before its claim, so that the
+// drain is not over before. Main's green thread is pinned to the thread that runs it, whichever that is, and the test names that thread
+// the claimant (schedLateClaimantOffset): it runs on once main returns and goes on to the claim.
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/watches
+
+let hourNanos = 3600000000000 as Count
+
+// claimLate starts the parties, with testHoldLateClaim and the holds of after, and returns once the caller is in its blocking call.
+export function claimLate(after Count)
+	if not schedPin() then panic("main cannot keep its thread")
+	__Raw.storeRelease(schedulerOfThread(), offset: schedLateClaimantOffset, value: __Raw.threadContext())
+	let called = newWord()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldLateClaim or after)
+	awaitParked(startParty(__Raw.codeAddress("sleepsAnHour"), argument: 0))
+	_ = startParty(__Raw.codeAddress("callsUntilHeld"), argument: called)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+end 'claimLate'
+
+function sleepsAnHour(g Count) returns Count
+	greenSleep(hourNanos)
+	return 0
+end 'sleepsAnHour'
+
+function callsUntilHeld(g Count) returns Count
+	let called = greenArgument(g, index: 0)
+	let scheduler = schedulerOfThread()
+	enterBlocking()
+	__Raw.storeRelease(called, offset: 0, value: set)
+	testStateChanged(scheduler)
+	holdUntil(scheduler, hold: testHoldLateClaim, bits: testEndHeld, value: testEndHeld)
+	exitBlocking()
+	free(called)
+	return 0
+end 'callsUntilHeld'

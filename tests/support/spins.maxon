@@ -1,0 +1,39 @@
+// Handlers that keep their service without waiting, as one that computes does, so that what they outlast comes while they run: a span of
+// time, and the close of a connection by another party, which says when a step of its own is done.
+
+export typealias SpinMs = int(0 to 1000)
+
+export function spin(ms SpinMs)
+	let from = Clock.nowMs()
+	while Clock.elapsedMs(from) < ms as DurationMs 'turns'
+		turn()
+	end 'turns'
+end 'spin'
+
+function turn()
+end 'turn'
+
+export function lineListener() returns TcpListener
+	return try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("no loopback")
+end 'lineListener'
+
+// lineTaken is the other party's end of the connection that a handler makes as it starts to spin (spinUntilClosed).
+export function lineTaken(consumes listener TcpListener) returns TcpClient
+	var listening = listener
+	let line = try listening.accept() otherwise panic("the listener waits with no deadline")
+	try listening.close() otherwise ignore
+	return line
+end 'lineTaken'
+
+// spinUntilClosed connects to the port of a lineListener and spins until the other end is closed.
+export function spinUntilClosed(port NetworkPort)
+	var line = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("no loopback")
+	while true 'turns'
+		match try line.readAvailable(1) otherwise ReadAttempt.ended 'read'
+			ended then break 'turns'
+			wouldBlock then turn()
+			bytes(_) then panic("nothing is written")
+		end 'read'
+	end 'turns'
+	try line.close() otherwise ignore
+end 'spinUntilClosed'

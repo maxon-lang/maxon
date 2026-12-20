@@ -62,3 +62,23 @@ test 'a directory made for a use removes the directories that ended processes le
 	if not keptOtherUse then panic("{endedOfOtherUse.path}, of another use, was removed by a make of {sweptUse}")
 	if not keptRunning then panic("{running.path}, of this process, which runs, was removed")
 end 'a directory made for a use removes the directories that ended processes left for that use'
+
+test 'a run directory is removed and names each entry that the program left in it'
+	var process = TestProcess.start()
+	let run = try Scratch.make(process.scratches(), store: Option.none, kind: "minimaxon-run-directory", suffix: "") otherwise panic("the scratch of a run cannot be made")
+	let clean = RunDirectory.make(run, name: "clean")
+	let cleanLeft = clean.ended()
+	let cleanRemoved = not Directory.isDirectory(FilePath.init(clean.path))
+	let dirty = RunDirectory.make(run, name: "dirty")
+	try File.writeText(FilePath.init(dirty.path).join("b.txt"), content: "x") otherwise panic("a file cannot be written in {dirty.path}")
+	try File.writeText(FilePath.init(dirty.path).join("a.txt"), content: "x") otherwise panic("a file cannot be written in {dirty.path}")
+	let left = dirty.ended()
+	let dirtyRemoved = not Directory.isDirectory(FilePath.init(dirty.path))
+	let stayed = run.finish()
+	process.ended()
+	if cleanLeft.count() != 0 then panic("an empty working directory was said to hold {cleanLeft.count()} entries")
+	if not cleanRemoved then panic("the empty working directory {clean.path} stayed")
+	if left.count() != 2 or left.get(0) != "{leftoverEntryPrefix}{runDirectoryLabel}{leftoverPathSeparator}a.txt" or left.get(1) != "{leftoverEntryPrefix}{runDirectoryLabel}{leftoverPathSeparator}b.txt" then panic("the entries left were {left.joined(separator: ", ")}, want a.txt and b.txt in name order")
+	if not dirtyRemoved then panic("the working directory {dirty.path} that held entries stayed")
+	if stayed != 0 then panic("the run's directory could not be removed after its working directories were")
+end 'a run directory is removed and names each entry that the program left in it'

@@ -268,14 +268,6 @@ end 'eventProcessOrphan'
 		if held then testHoldsChange(scheduler, clear: testTakenReadHeld, add: 0)
 	end 'takenReadDelivered'
 
-	// releaseDrainMarked marks testReleaseDraining once, where a test holds a delivering take, for a release that waits for a take.
-	function releaseDrainMarked(scheduler Count)
-		let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
-		if (holds and testHoldDeliveringRead) != 0 and (holds and testReleaseDraining) == 0 'marked'
-			testHoldsChange(scheduler, clear: 0, add: testReleaseDraining)
-		end 'marked'
-	end 'releaseDrainMarked'
-
 	// What the take of an event of an entry finds of an orphan (takeOrphan): no orphan's entry; one whose process another party
 	// claimed, which that party gives back; one whose process the take reaped, which it gives back once it is counted out.
 	let notOrphaned = 0 as Count
@@ -377,7 +369,7 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 	_ = __Raw.atomicExchange(g, offset: greenEventOffset, value: __Raw.wrappingAdd(entry, right: mode))
 	if deadline != eventNoDeadline then _ = greenTimerArm(context, g: g, due: deadline, checkCancel: false)
 	if __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: g) == eventNobody 'wait'
-		if (__Raw.loadWord(scheduler, offset: schedTestHoldsOffset) and testHoldPublishedWaiter) != 0 'held'
+		if testHeld(scheduler, bits: testHoldPublishedWaiter) 'held'
 			heldUntilDelivered(entry, mode: mode)
 			context = __Raw.threadContext()
 		end 'held'
@@ -431,7 +423,7 @@ function heldUntilDelivered(entry Count, mode Count)
 	testStateChanged(scheduler)
 	while true 'held'
 		lock(scheduler, offset: schedHoldLockOffset)
-		let ended = (__Raw.loadWord(scheduler, offset: schedTestHoldsOffset) and testHoldPublishedWaiter) == 0
+		let ended = not testHeld(scheduler, bits: testHoldPublishedWaiter)
 		if ended or __Raw.loadAcquire(entry, offset: mode) == eventQueued 'delivered'
 			unlock(scheduler, offset: schedHoldLockOffset)
 			break 'held'
@@ -751,7 +743,7 @@ function entryGive(scheduler Count, entry Count)
 			break 'delivering'
 		end 'none'
 		#if os(Linux) or os(macOS)
-			releaseDrainMarked(scheduler)
+			testMarkOnce(scheduler, hold: testHoldDeliveringRead, mark: testReleaseDraining)
 		#endif
 		semasleep(block)
 	end 'delivering'

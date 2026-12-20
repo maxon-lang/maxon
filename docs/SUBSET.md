@@ -3022,22 +3022,37 @@ maxon's surface, on the records of the service table, behaviours and green threa
   message, a timer or ticker, a socket armed for an event or a green thread still live is cut off where it is, so `main` ends
   its owners and waits for them (`x.handle.shutdown()` then `x.wait()`, or `serving.wait()` for a server) and awaits its
   promises before it returns; a shutdown alone lets the process end before the queued messages run, and a one-shot
-  (`_ = spawn W.f()`) that has not run when `main` returns never does. The `finish` of a service still live does not run and
-  nothing it holds is dropped; the system closes its files and sockets. Every write has reached standard output and error
+  (`_ = spawn W.f()`) that has not run when `main` returns never does. The `finish` of a service still live does not run, and
+  nothing that it, a queued message or a green thread holds is dropped or ended, a value with a destructor included; the system
+  closes the files and sockets. Every write has reached standard output and error
   already, since they are unbuffered (a program's own buffer that a service holds is lost with it). The exit code is `main`'s,
   or the one `Process.setExitCode` set last before `main` returned. A panic of another thread before the exit still ends the
   process with 1. On Linux and macOS a write to standard output or error whose reader has gone ends the process by SIGPIPE
   (status 141 in a shell), whatever action of SIGPIPE it inherited, as a Go program and maxon's end; the runtime ignores SIGPIPE
   from the start, so a write to any other pipe or socket whose reader has gone fails with an error, and a child gets the default
-  action back (`runtime/output.maxon`, `endOnBrokenStandardStream`). An executable that counts its allocations (every test's) starts nothing after `main` returns but the posted
-  messages to services that have ended, which their start only drops, and lets a green thread that has started go on until it
-  finishes or waits, then exits with 99 when `main` left a behaviour or green thread live, as a leak does;
-  the interpreter reports it as a violation. maxon drains its services' queues after `main` instead. The end of that drain is
+  action back (`runtime/output.maxon`, `endOnBrokenStandardStream`). In an executable that counts its allocations (every test's)
+  `main`'s return changes only what may start, until the end of the program is decided: no message starts, and everything else
+  belongs to something that has started, and goes on. A message is a service's factory, a sent message or a posted one (a timer's, a
+  socket's, a watch's); one that has not started as `main` returns never starts, whether it is queued on an idle service, queued
+  behind a running message or sent later, and neither do the messages behind it. These are no messages, and go on: the coroutines, green
+  threads and parallel-loop parts that started code makes; the release of a message that has run, kept back by backpressure; a
+  message that is only dropped, its handler never run, since its timer or watch was cancelled, its socket closed, a policy shed it, or its
+  service was stopped at once or has ended; and the end of a service's state, its `finish` included, once no
+  unstarted message is ahead of it. A green thread is readied as before, by an event, a timer, a reply, a message or a lock given up, and
+  goes on until it finishes or parks. The end is decided when no green thread runs, is queued, is held by a debugger or is in a blocking call, and one
+  last take of the events that have come readies none; the program then exits with 99 when `main` left a message or green
+  thread live, as a leak does. A park never holds the end off (an `await`, a `sleep`, a mailbox, a socket, a child's or a process's
+  end): a sleep not yet due or an event not yet come is cut off at that moment. A blocking call (the read of standard input, a
+  file's read, write or lock, the start of a child) holds it off: the program waits for the call to return, and its green thread
+  goes on from it. While one lasts, the sleeps that come due and the events that come still wake the others, so a wait for a
+  file's lock ends once the green thread that sleeps with the lock has given it up. A call that never returns keeps such a program
+  from ending, as an endless loop does, and so does a call that waits for a message that has not started as `main` returns, since
+  it never starts. The interpreter reports what is left live as a violation, and a wait for a file's lock that nothing ends as a
+  deadlock. maxon drains its services' queues after `main` instead. The end is
   decided once, under the scheduler's lock, and is final (`letHandGo`, `runtime/sched.maxon`): once `main` has returned and every
-  processor is idle, events that have already come are taken once more, until one readies a green thread or none is left, and a
-  green thread they ready goes on (a program whose last events had come is not cut off); with none readied,
-  nothing queued, no thread holding events it has not queued (the event queue's claim, the hands of the takes that do not wait)
-  and no green thread held by a debugger the decision is stored, and from then on no thread is given a processor, so a later
+  processor is idle, events that have already come are taken once more, until one readies a green thread or none is left; with none readied,
+  nothing queued, no thread holding events it has not queued (the event queue's claim, the hands of the takes that do not wait),
+  no green thread in a blocking call whose processor the monitor took (`schedSyscallNoProcOffset`) and none held by a debugger the decision is stored, and from then on no thread is given a processor, so a later
   event never runs anything and the live count that is read, once, is the one reported.
 - **A handle is an index and a generation** (`runtime/servicetable.maxon`): every service's record (its count, mailbox tail, ending and state, its gate and
   the words of its backpressure, 168 bytes) comes from the service table, whose segments are carved from the page heap
@@ -3072,9 +3087,11 @@ maxon's surface, on the records of the service table, behaviours and green threa
   kind with a parameter whose type cannot be dropped, one with a destructor or that holds one (a `File`, a `FileWriter`, a `TcpClient`,
   an `HttpExchange`, a `Timer`), and the service is the only owner that may end it. A message is lost by any of these: a policy that
   drops it while its service is behind; a send to a service that has stopped; `stopNow()`, which drops the queued messages; and a posted
-  message that is cancelled or fires after its service has ended. An ordinary end (`shutdown()`, `self.stop()`, a one-shot's) and the
-  return of `main` run every message queued, and a factory is always run, so none of those loses one. A linear kind therefore has these
-  rules, which Droppable parameters do not share, and each is refused at its declaration:
+  message that is cancelled or fires after its service has ended. An ordinary end (`shutdown()`, `self.stop()`, a one-shot's) runs
+  every message queued before it, so it loses none. The return of `main` ends the process and is no such end: a message or a factory that
+  has not started then never starts, and a value it holds is not ended, as one that a parked green thread or a live service's state holds
+  is not ("The process exits when `main` returns", above). So `main` ends the service and waits for it. A linear kind has these rules,
+  which Droppable parameters do not share, so that no message is lost while the program goes on, and each is refused at its declaration:
   - every parameter that cannot be dropped is `consumes`, a message's and a factory's (`E3966`, with the fix that writes it);
   - it names no policy but `@policy Keep` (`E3967`, at the annotation, naming the parameter and its type; `Refuse`, `DropNewest`,
     `DropOldest`, `Latest`, `PerClientFair` and a program's own all may drop a message), and its service does not implement `StopsNow`

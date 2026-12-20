@@ -20,6 +20,17 @@ function awaitPromise(mutates b Fn, promise ir.Reg)
 	_ = b.runtime(ir.Rt.rtAsyncAwait, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
 end 'awaitPromise'
 
+// childAwaiter is the body so far of a coroutine that starts the child as a coroutine and awaits it, sleeping for some milliseconds before
+// the start and between the two, where they are not 0.
+function childAwaiter(mutates p ast.Project, name String, child ast.FuncID, before ir.Word, between ir.Word) returns Fn
+	var b = Fn.new(p, name: name, convs: ir.convs0())
+	if before != 0 then b.sleep(before)
+	let promise = startAsync(b, target: child, args: ir.RegList.create(0))
+	if between != 0 then b.sleep(between)
+	awaitPromise(b, promise: promise)
+	return b
+end 'childAwaiter'
+
 function twoFunctions(a ir.IrFunction, b ir.IrFunction) returns ir.IrFunctionList
 	var out = ir.IrFunctionList.create(0)
 	out.push(a.clone())
@@ -200,10 +211,7 @@ test 'a cancel reaches the coroutine its coroutine awaits'
 		var p = ir.irProject()
 		let inner = sleeper(p, name: "inner", convs: ir.convs0(), before: "", ms: 4000000000000, after: "inner;")
 		let dog = sleeper(p, name: "dog", convs: ir.convs0(), before: "", ms: 100, after: "dog;")
-		var outer = Fn.new(p, name: "outer", convs: ir.convs0())
-		let child = startAsync(outer, target: inner.decl, args: ir.RegList.create(0))
-		if sleepsFirst then outer.sleep(4000000000000)
-		awaitPromise(outer, promise: child)
+		var outer = childAwaiter(p, name: "outer", child: inner.decl, before: 0, between: 4000000000000 if sleepsFirst else 0)
 		outer.write("outer;")
 		let outerFn = outer.idle()
 		var others = twoFunctions(inner, b: dog)

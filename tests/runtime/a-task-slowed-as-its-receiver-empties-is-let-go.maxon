@@ -4,13 +4,18 @@
 // place parked, and not from its entry on the ring: a look that misses it leaves the task parked with no start to come, and every
 // thread idle. The slowed-join hold (testHoldSlowedJoin) puts each party at its point:
 // - main awaits a reply of the receiver first, so its factory, a behaviour that takes no place in the gate, has run;
-// - every processor but main's then runs a spinner until the receiver's look, so the receiver's first message starts only once
-//   main's sends are made and main is held: turnBehaviours messages are queued ahead of main's, the receiver runs them in one turn,
-//   which leaves it not behind, and only the length of its queue slows main;
-// - main's slowed send is held after its decision, with the receiver's lock, until the release that empties the receiver's queue
-//   has looked (testCatchUpLooked); the handler of the first message waits for that decision (testJoinDecided).
-// One processor cannot hold the case: the receiver, waiting at the lock main holds, holds it.
+// - every processor but main's and one left for the receiver then runs a spinner until the receiver's look;
+// - the handler of the receiver's first message waits for main's decision (testJoinDecided) in a blocking call, and main sends the
+//   rest only once it has started, which takes it off the queued count: the last of turnBehaviours + 1 then finds a turn's worth
+//   queued, so only the length of its queue slows main, whenever the receiver's thread runs;
+// - main's slowed send is held after its decision, with the receiver's lock and its own processor, since a thread that holds a lock
+//   of the runtime's enters no blocking call, until the release that empties the receiver's queue, on the processor left for it,
+//   has looked (testCatchUpLooked).
+// One processor cannot hold the case: main keeps it while it is held.
 //> a task slowed as its receiver emptied its queue was let go
+
+// Main and the receiver hold a processor each; a spinner holds every other.
+let mainAndReceiver = 2 as Count
 
 service SlowedJoinReceiver
 	static function create() returns Self
@@ -21,8 +26,8 @@ service SlowedJoinReceiver
 		return true
 	end 'ready'
 
-	export function step(first bool)
-		if first then waitForJoin()
+	export function step(first bool, entered Count)
+		if first then waitForJoin(entered)
 	end 'step'
 end 'SlowedJoinReceiver'
 
@@ -33,7 +38,7 @@ function main() returns ExitCode
 		let receiver = spawn SlowedJoinReceiver.create()
 		let r = receiver.handle
 		if not (try await r.ready() otherwise false) then panic("the receiver did not start")
-		let others = __Raw.wrappingSub(procCount(scheduler), right: 1)
+		let others = __Raw.wrappingSub(procCount(scheduler), right: mainAndReceiver)
 		let started = alloc(wordBytes)
 		__Raw.storeWord(started, offset: 0, value: 0)
 		let spinners = alloc(spinnerOffset(others))
@@ -43,18 +48,26 @@ function main() returns ExitCode
 			greenReady(spinner)
 			__Raw.storeWord(spinners, offset: spinnerOffset(i), value: spinner)
 		end 'spawn'
-		// main keeps its processor while the spinners are stolen from it, so that they take every other one.
+		// main keeps its processor while the spinners are stolen from it, so that they take every other one but the receiver's.
 		while __Raw.loadAcquire(started, offset: 0) != others 'starting'
 			__Raw.spinPause()
 		end 'starting'
+		let entered = alloc(wordBytes)
+		__Raw.storeWord(entered, offset: 0, value: 0)
+		try r.step(true, entered: entered) otherwise panic("an open mailbox takes the send")
+		while __Raw.loadAcquire(entered, offset: 0) == 0 'entering'
+			__Raw.spinPause()
+		end 'entering'
 		for i in 0 to turnBehaviours 'send'
-			try r.step(i == 0) otherwise panic("an open mailbox takes the send")
+			try r.step(false, entered: entered) otherwise panic("an open mailbox takes the send")
 		end 'send'
+		if not testHeld(scheduler, bits: testJoinDecided) then panic("main's sends behind the first message were not slowed")
 		for i in 0 upto others 'await'
 			_ = greenAwait(__Raw.loadWord(spinners, offset: spinnerOffset(i)))
 		end 'await'
 		free(spinners)
 		free(started)
+		free(entered)
 		receiver.handle.shutdown()
 		receiver.wait()
 		testHoldsChange(scheduler, clear: everyHold, add: 0)
@@ -64,9 +77,10 @@ function main() returns ExitCode
 end 'main'
 
 // waitForJoin holds the receiver's first message until main's slowed send has decided to join the receiver's ring, in a blocking
-// call, so that its processor runs the other parties.
-function waitForJoin()
+// call, which leaves its processor free for the receiver's next turn.
+function waitForJoin(entered Count)
 	let scheduler = schedulerOf(__Raw.threadContext())
+	__Raw.storeRelease(entered, offset: 0, value: 1)
 	enterBlocking()
 	holdUntil(scheduler, hold: testHoldSlowedJoin, bits: testJoinDecided, value: testJoinDecided)
 	exitBlocking()
@@ -76,7 +90,7 @@ end 'waitForJoin'
 function spin(g Count) returns Count
 	let scheduler = schedulerOf(__Raw.threadContext())
 	_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: 0, value: 1)
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testCatchUpLooked) == 0 'held'
+	while not testHeld(scheduler, bits: testCatchUpLooked) 'held'
 		__Raw.spinPause()
 	end 'held'
 	return 0

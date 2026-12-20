@@ -373,8 +373,8 @@ function serviceUnderLoad() returns bool
 end 'serviceUnderLoad'
 
 // Shedding (docs/SUBSET.md, "Overload policies"). Every behaviour of a service whose type has kinds of a SheddingPolicy holds a mark
-// word as its first capture (markOffset): which of the type's shedding policies its kind names, times markPolicyUnit, plus
-// markShed once a policy sheds it; its second is its monotonic enqueue time in nanoseconds (enqueuedAtOffset), 0 for a kind
+// word as its first capture (markOffset): which of the type's shedding policies its kind names, times markPolicyUnit
+// (a policy that sheds it sets requestShed in its request slot); its second is its monotonic enqueue time in nanoseconds (enqueuedAtOffset), 0 for a kind
 // no shedding policy names; its third is its case of the type's message union, so that from it on its captures are a
 // value of the union, which a view lends where it lies (messageOffset). Such a service
 // has one word after its pending words, its horizon: the newest message the last views were given, or 0. A message's start
@@ -388,8 +388,6 @@ let shedRun = 0 as Count
 let shedDropped = 1 as Count
 
 let shedDue = 2 as Count
-
-let markShed = 1 as Count
 
 let markPolicyUnit = 0x100000000 as Count
 
@@ -415,8 +413,7 @@ function runningRecord() returns Count
 end 'runningRecord'
 
 function markedShed(record Count) returns Count
-	if (__Raw.loadWord(record, offset: markOffset()) and markShed) != 0 then return shedDropped
-	return shedRun
+	return shedDropped if ownerHas(record, bit: requestShed) else shedRun
 end 'markedShed'
 
 // serviceShedStart is serviceStart of a message of a type with shedding kinds, and says what becomes of it: it runs, it was
@@ -425,7 +422,7 @@ end 'markedShed'
 function serviceShedStart(state Count, slot Count) returns Count
 	serviceStart(state)
 	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
-	if bitsSet(handle, offset: serviceGateOffset, bits: serviceStoppedNow) 'stopped'
+	if stoppedAtOnce(handle) 'stopped'
 		// A service stopped at once never sheds again, so its horizon is never read.
 		return shedStopped
 	end 'stopped'
@@ -462,7 +459,7 @@ function serviceViewOpen(state Count, slot Count, policy Count) returns Count
 	let first = runningRecord()
 	var last = __Raw.loadWord(pendingBox(handle), offset: pendingOffset(slot))
 	if last == noHorizon 'tail'
-		last = __Raw.loadWord(__Raw.loadAcquire(handle, offset: serviceTailOffset), offset: requestOwnerOffset)
+		last = slotRecord(__Raw.loadAcquire(handle, offset: serviceTailOffset))
 		__Raw.storeWord(pendingBox(handle), offset: pendingOffset(slot), value: last)
 	end 'tail'
 	var n = 0 as Count
@@ -493,7 +490,7 @@ end 'policyOfMark'
 
 // recordAfter is the record of the behaviour queued after one on a service, which is queued already.
 function recordAfter(record Count) returns Count
-	return __Raw.loadWord(linkedSlot(requestSlot(record)), offset: requestOwnerOffset)
+	return slotRecord(linkedSlot(requestSlot(record)))
 end 'recordAfter'
 
 function serviceViewCount(view Count) returns Count
@@ -520,13 +517,12 @@ end 'viewRecord'
 
 function serviceViewMark(view Count, index Count, shed bool)
 	let record = viewRecord(view, index: index)
-	let mark = __Raw.loadWord(record, offset: markOffset())
-	let kept = __Raw.wrappingSub(mark, right: mark and markShed)
-	__Raw.storeWord(record, offset: markOffset(), value: __Raw.wrappingAdd(kept, right: markShed) if shed else kept)
+	if ownerHas(record, bit: requestShed) == shed then return
+	_ = addWord(requestSlot(record), offset: requestOwnerOffset, change: requestShed if shed else __Raw.wrappingSub(0, right: requestShed))
 end 'serviceViewMark'
 
 function serviceViewMarked(view Count, index Count) returns bool
-	return (__Raw.loadWord(viewRecord(view, index: index), offset: markOffset()) and markShed) != 0
+	return ownerHas(viewRecord(view, index: index), bit: requestShed)
 end 'serviceViewMarked'
 
 function serviceNow() returns Count
@@ -648,6 +644,11 @@ function stopNowRecord(handle Count) returns bool
 	end 'gate'
 	return false
 end 'stopNowRecord'
+
+// stoppedAtOnce is whether a service was stopped at once, after which none of its messages is handled.
+function stoppedAtOnce(svc Count) returns bool
+	return bitsSet(svc, offset: serviceGateOffset, bits: serviceStoppedNow)
+end 'stoppedAtOnce'
 
 // letSendersGo lets go the senders a service that was stopped at once slows: it is no longer behind, and those listed on it
 // are unmuted, as at a catching up. slowsSenders is false of it from then on, so none is listed again.
@@ -872,7 +873,7 @@ function postedEnqueue(record Count) returns bool
 	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
 	// Counted before it is linked, as a send's place is, so a mark read meanwhile counts it (slowedMark).
 	_ = __Raw.atomicAdd(target, offset: servicePostedOffset, value: 1)
-	let prev = queueOn(record, svc: target)
+	let prev = queueOn(record, svc: target, kind: requestPosted)
 	if prev == notQueued then return true
 	_ = __Raw.atomicAdd(target, offset: serviceCountOffset, value: stepDown)
 	linkBehind(prev, record: record)
@@ -901,7 +902,6 @@ function servicePostedStart(state Count, horizon Count) returns Count
 	startOnGreen(handle)
 	let context = __Raw.threadContext()
 	let record = runningRecord()
-	var closed = false
 	if (postedMark(record) and postedOnTimer) != 0 'timer'
 		// Off the list first: the end of the service reads the timer through a record only while it is listed.
 		armedListRemove(handle, record: record)
@@ -913,7 +913,7 @@ function servicePostedStart(state Count, horizon Count) returns Count
 		armedListRemove(handle, record: record)
 		interruptRecordStarts(record)
 	end 'interrupt' else 'other'
-		closed = postedSocketStarts(record)
+		postedSocketStarts(record)
 		armedListRemove(handle, record: record)
 	end 'other'
 	if (postedMark(record) and postedExcessLive) != 0 then stepLive(context, change: stepDown)
@@ -921,11 +921,29 @@ function servicePostedStart(state Count, horizon Count) returns Count
 	if horizon != 0 and handle != endedServiceRecord() and __Raw.loadWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1))) == record 'horizon'
 		__Raw.storeWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1)), value: noHorizon)
 	end 'horizon'
-	if closed or (postedMark(record) and postedCancelled) != 0 or bitsSet(handle, offset: serviceGateOffset, bits: serviceStoppedNow) or bitsSet(handle, offset: serviceArmedOffset, bits: armedEnded) or not serviceStateHeld(state) 'dropped'
-		return postedDropped
-	end 'dropped'
-	return postedRun
+	return postedDropped if postedOnlyDropped(record, svc: handle) else postedRun
 end 'servicePostedStart'
+
+// postedOnlyDropped is whether the start of a posted message to the service svc drops what it holds and runs no handler. The start marks
+// one whose socket has closed cancelled before it asks (postedSocketStarts).
+function postedOnlyDropped(record Count, svc Count) returns bool
+	if (postedMark(record) and postedCancelled) != 0 or stoppedAtOnce(svc) then return true
+	return bitsSet(svc, offset: serviceArmedOffset, bits: armedEnded) or not serviceStateHeld(__Raw.wrappingAdd(svc, right: serviceStateOffset))
+end 'postedOnlyDropped'
+
+// onlyDropped is whether the start of a queued message, the first of its service's queue, runs no handler, by what that start itself asks:
+// servicePostedStart of a posted message, and serviceStopStart or serviceShedStart of a sent one. Each reason holds for good once it does,
+// so a message let through by it once main has returned (goesOnAfterMain) never runs. A service's factory, which runs whatever stopped
+// the service, is told from a message by the state, which the service does not hold before its factory has returned.
+function onlyDropped(record Count) returns bool
+	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
+	if ownerHas(record, bit: requestPosted) 'posted'
+		let dropped = postedOnlyDropped(record, svc: svc) or postedSocketClosed(record)
+		testMarkOnce(schedulerOfThread(), hold: testHoldDisarm, mark: testDisarmLooked)
+		return dropped
+	end 'posted'
+	return markedShed(record) == shedDropped or (stoppedAtOnce(svc) and serviceStateHeld(__Raw.wrappingAdd(svc, right: serviceStateOffset)))
+end 'onlyDropped'
 
 // serviceNotifyStopped registers a posted record to be queued once a service has ended, as serviceStopped registers a watch's
 // cell: the entry's cell is the record tagged. A watch is not live, as nothing but main keeps the process alive.
@@ -953,14 +971,6 @@ end 'serviceNotifyStopped'
 // has run. armedEnded is added for good by the end (disarmArmed), under the lock, so an arm made after it is never listed:
 // armedListAdd marks it cancelled, and its caller queues it at once, so it drops what it holds.
 let armedEnded = 2 as Count
-
-// endedServiceMessage is whether a behaviour's record is a posted message to a service that has ended, which its start only
-// drops: an event that came as the service ended queued it (servicePostedStart). It is no work main left, so it runs where
-// nothing else starts after main (startedAfterMain).
-function endedServiceMessage(record Count) returns bool
-	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
-	return target == endedServiceRecord() or bitsSet(target, offset: serviceArmedOffset, bits: armedEnded)
-end 'endedServiceMessage'
 
 function postedPrevOffset() returns Count
 	return recordWordOffset(2)
@@ -1041,13 +1051,16 @@ end 'armedListRemove'
 // disarmArmed takes back each arm of a service that has ended: a record still armed, on an event entry or on a timer
 // (timerDisarm), is queued cancelled, so its thunk drops what it holds and gives the service's hold back; one its event or its
 // timer queued already runs, as a message queued before a shutdown does. Each record is taken off under the lock, which its
-// start takes too, and armedEnded is left in the word, so no arm is listed after. An end that comes again (a posted record
-// queued on the ended service ends it once more as it goes) finds none.
+// start takes too, and armedEnded is left in the word, so no arm is listed after. It is added before the first record is queued, since
+// another processor may take that record at once and drops it only of a service that has ended (postedOnlyDropped); the list stays in
+// the word beside it until it has been walked, so an end that comes again (a posted record queued on the ended service ends it once more
+// as it goes) waits for the lock where one is under way, and finds none.
 function disarmArmed(svc Count)
 	if __Raw.loadAcquire(svc, offset: serviceArmedOffset) == armedEnded then return
 	lock(svc, offset: serviceArmedLockOffset)
 	let word = __Raw.loadWord(svc, offset: serviceArmedOffset)
 	var record = word if (word and armedEnded) == 0 else __Raw.wrappingSub(word, right: armedEnded)
+	__Raw.storeRelease(svc, offset: serviceArmedOffset, value: __Raw.wrappingAdd(record, right: armedEnded))
 	while record != 0 'records'
 		let next = __Raw.loadWord(record, offset: postedNextOffset())
 		clearPostedMark(record, bit: postedListed)
@@ -1070,6 +1083,7 @@ function disarmArmed(svc Count)
 		end 'disarmed'
 		record = next
 	end 'records'
+	_ = holdAt(schedulerOfThread(), hold: testHoldDisarm, mark: 0, bits: testDisarmLooked, value: testDisarmLooked, blocking: false)
 	__Raw.storeRelease(svc, offset: serviceArmedOffset, value: armedEnded)
 	unlock(svc, offset: serviceArmedLockOffset)
 end 'disarmArmed'
@@ -1095,7 +1109,7 @@ end 'clearPostedMark'
 function armedDelivered(record Count, list Count) returns Count
 	_ = __Raw.atomicAdd(schedulerOf(__Raw.threadContext()), offset: schedEventWaitersOffset, value: stepDown)
 	let target = __Raw.loadWord(record, offset: recordWordOffset(0))
-	let prev = queueOn(record, svc: target)
+	let prev = queueOn(record, svc: target, kind: requestPosted)
 	if prev == notQueued 'idle'
 		let entry = behaviourEntry(record)
 		setEntryLink(entry, next: list)
@@ -1189,7 +1203,7 @@ end 'isWatch'
 // was stopped at once.
 function serviceStopStart(state Count) returns Count
 	serviceStart(state)
-	if bitsSet(__Raw.wrappingSub(state, right: serviceStateOffset), offset: serviceGateOffset, bits: serviceStoppedNow) then return stopStopped
+	if stoppedAtOnce(__Raw.wrappingSub(state, right: serviceStateOffset)) then return stopStopped
 	return stopRun
 end 'serviceStopStart'
 
@@ -1326,8 +1340,7 @@ end 'unparkPlaces'
 // (slowedMark), or catches up, or is muted. A mark that counts nothing ahead is passed by the receiver's next start, or
 // its queue empties; the task parks all the same, since a task that went on at once while the receiver drains on, listed
 // on another, would hand it one more message each time it reached its last, and the drain would never end. The unmute that
-// readies it may hand it the rest of the list, which it unmutes in turn. The test's hold can move the task to another thread
-// (slowedJoinHold), so its context is read at the park.
+// readies it may hand it the rest of the list, which it unmutes in turn.
 function parkSender(receiver Count, g Count)
 	__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
 	lock(receiver, offset: serviceMutedLockOffset)
@@ -1351,11 +1364,11 @@ function parkSender(receiver Count, g Count)
 end 'parkSender'
 
 // slowedJoinHold marks testJoinDecided and sleeps until testCatchUpLooked is set or the test ends the hold, where a test holds it
-// (testHoldSlowedJoin); one load of the word otherwise. The task sleeps in a blocking call, as endHold's green thread does, so that
-// its processor runs the receiver, and holds the receiver's lock meanwhile.
+// (testHoldSlowedJoin); one load of the word otherwise. The task holds the receiver's lock meanwhile, so it sleeps with its
+// processor, in no blocking call (enterBlocking's check), and the test leaves the receiver another.
 function slowedJoinHold()
 	let scheduler = schedulerOfThread()
-	_ = holdAt(scheduler, hold: testHoldSlowedJoin, mark: testJoinDecided, bits: testCatchUpLooked, value: testCatchUpLooked, blocking: true)
+	_ = holdAt(scheduler, hold: testHoldSlowedJoin, mark: testJoinDecided, bits: testCatchUpLooked, value: testCatchUpLooked, blocking: false)
 end 'slowedJoinHold'
 
 // catchUpLookedHold marks testCatchUpLooked at the look of a release that empties a queue once a task held by the slowed-join
@@ -1363,8 +1376,7 @@ end 'slowedJoinHold'
 function catchUpLookedHold()
 	let scheduler = schedulerOfThread()
 	if scheduler == noScheduler then return
-	let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
-	if (holds and (testJoinDecided or testCatchUpLooked)) == testJoinDecided then testHoldsChange(scheduler, clear: 0, add: testCatchUpLooked)
+	testMarkOnce(scheduler, hold: testJoinDecided, mark: testCatchUpLooked)
 end 'catchUpLookedHold'
 
 // slowsSenders is whether a service is behind or muted, read under the lock of its list, which its catching up and its
@@ -1435,9 +1447,11 @@ end 'drainsBehind'
 
 // keepsRelease mutes a listed service as its message's handler ends, and says whether it did: not when the service it
 // waits on caught up first. The muted behaviour stays counted among the live ones until its finish has run. The muted flag
-// is set before the record is offered, so the unmute that takes the record clears it after.
+// is set before the record is offered, so the unmute that takes the record clears it after, and the record says before then that it
+// goes on (requestGoesOn), since the unmute queues it: its message has run.
 function keepsRelease(context Count, record Count, svc Count, finish Count) returns bool
 	__Raw.storeWord(record, offset: behaviourRunOffset, value: finish)
+	__Raw.storeWord(requestSlot(record), offset: requestOwnerOffset, value: __Raw.wrappingAdd(record, right: requestGoesOn))
 	stepLive(context, change: 1)
 	muteService(svc)
 	if __Raw.compareExchange(svc, offset: serviceWaitOffset, expected: waitListed, desired: record) == waitListed 'kept'

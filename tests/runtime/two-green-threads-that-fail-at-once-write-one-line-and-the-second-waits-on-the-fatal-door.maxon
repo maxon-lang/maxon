@@ -2,11 +2,11 @@
 // waits on the claim for good, as Go's second panicking M sleeps, so its line is never written and the process exits with 2 once
 // the first has written its own and the listing. The door's hold (testHoldDoorClaimed) keeps the first, once it has the claim, from
 // writing until main has seen the second sleep on the claim; both fail with the same words, since either may take it first. The
-// first sleeps out the hold in a blocking call, whose processor the monitor retakes once main, the second and a spinner on each
-// other processor hold every one, so the first comes back from the call to no processor and goes to the global run queue (Go's
-// exitsyscall), from which another thread runs the rest of its door: the claim is the green thread's, which its next take finds
-// its own there. Nothing is preempted meanwhile (testHoldNoPreempt), so the spinners keep their processors until main lets them go.
-// At one processor the second would keep the only one as it waits, so there one panic runs unheld.
+// second sleeps on the claim in a blocking call, with no processor that the first would wait for. The first sleeps out the hold
+// in a blocking call, whose processor the monitor retakes once main and a spinner on each other processor hold every one, so the
+// first comes back from the call to no processor and goes to the global run queue (Go's exitsyscall), from which another thread
+// runs the rest of its door: the claim is the green thread's, which its next take finds its own there. Nothing is preempted
+// meanwhile (testHoldNoPreempt), so the spinners keep their processors until main lets them go.
 // with: runtime/members
 // with: runtime/looks
 // expect-exit: 2
@@ -25,14 +25,13 @@ let spinWordsBytes = 16 as Count
 // claimSleepNanos bounds main's look for the second asleep on the claim, within the runner's 10 seconds.
 let claimSleepNanos = 8000 * nanosPerMilli
 
-// Main and the second failing green thread hold a processor each; a spinner holds every other.
-let heldByMainAndSecond = 2 as Count
+// Main holds a processor; a spinner holds every other.
+let heldByMain = 1 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
 	write(standardOutputStream, text: "two green threads fail at once\n")
 	let procs = procCount(scheduler)
-	if procs == 1 then panic("one of two at once")
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldDoorClaimed + testHoldNoPreempt)
 	let first = greenSpawn(__Raw.codeAddress("failing"))
 	greenReady(first)
@@ -50,7 +49,7 @@ function main() returns ExitCode
 	let words = allocUncounted(spinWordsBytes)
 	__Raw.storeWord(words, offset: spinStartedOffset, value: 0)
 	__Raw.storeWord(words, offset: spinReleasedOffset, value: 0)
-	let spinners = try procs - heldByMainAndSecond otherwise panic("two processors at least run the hold")
+	let spinners = try procs - heldByMain otherwise panic("a program has a processor at least")
 	for _ in 0 upto spinners 'spawn'
 		let spinner = greenSpawn(__Raw.codeAddress("spinning"))
 		greenSetArgument(spinner, index: 0, value: words)

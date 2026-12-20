@@ -48,6 +48,32 @@ type Scratch
 	end 'finish'
 end 'Scratch'
 
+// RunDirectory is the working directory of one run of a program of the corpus: a directory of its own below the run's Scratch,
+// empty when the run starts, so that whatever the program writes by a relative path, and whatever it leaves when it is ended
+// before it removes it, is in the run's temporary directory and never in the checkout.
+type RunDirectory
+	var path as String
+	var scratches as scratch.Registry.handle
+
+	// make is the empty directory called name below run's directory, which run's registry holds until ended removes it.
+	static function make(run Scratch, name String) returns RunDirectory
+		var made as String
+		let problem = scratch.freshRegistered(run.scratches, directory: FilePath.init(FilePath.joinedSpelling(run.directory, name: name)), made: made)
+		if problem.isSome() then panic("{commandline.corpusCommandName}: the working directory of a run of {name} cannot be made: {problem.unwrap()}")
+		return RunDirectory{path: made, scratches: run.scratches.clone()}
+	end 'make'
+
+	// ended removes the directory and is what the program left in it, a line each (leftoversIn).
+	function ended() returns ast.StringList
+		var left = ast.StringList.create(0)
+		_ = discardScratchDirectory(scratches, directory: FilePath.init(path), label: runDirectoryLabel, command: commandline.corpusCommandName, left: left)
+		return left
+	end 'ended'
+end 'RunDirectory'
+
+// runDirectoryLabel is the name a report gives the working directory of a run of a program, the same for every run.
+let runDirectoryLabel = "working-directory"
+
 // discarded deletes the executable at exe if the system lets it, and is the path when it does not.
 function discarded(exe String) returns Option with String
 	if project.deleteFile(exe) then return Option.none

@@ -1,0 +1,43 @@
+// A sleep that comes due while a blocking call outlasts main ends as it does before main returns, and its green thread goes on and ends the
+// call. The sleep is an hour long until the drain's end has been asked over the call (testHoldDrainAsk), and is moved then to a moment
+// still to come, so a thread must wait for it.
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/outlasting
+// with: runtime/threads
+//> the sleep ended
+//> the blocking call ended
+
+let hourNanos = 3600000000000 as Count
+
+let soonNanos = 20000000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldDrainAsk)
+	let note = newWord()
+	_ = startParty(__Raw.codeAddress("callUntilWoken"), argument: note)
+	let sleeper = startParty(__Raw.codeAddress("sleeps"), argument: note)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("shortens"), argument: sleeper)
+	// The caller, the test's thread and the one that waits in the event queue.
+	awaitPlaced(scheduler, watching: 3)
+	return 0
+end 'main'
+
+function sleeps(g Count) returns Count
+	greenSleep(hourNanos)
+	write(standardOutputStream, text: "the sleep ended\n")
+	endCall(greenArgument(g, index: 0))
+	return 0
+end 'sleeps'
+
+function shortens(context Count) returns Count
+	let sleeper = afterAsk(context)
+	let due = __Raw.wrappingAdd(nanotime(context), right: soonNanos)
+	lockEntry(sleeper)
+	let lowered = modifyEntry(sleeper, due: due)
+	unlockEntry(sleeper)
+	if lowered then wakeEventQueue(schedulerOf(context), at: due)
+	endTestThread(context)
+	return 0
+end 'shortens'

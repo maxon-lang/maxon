@@ -1,0 +1,104 @@
+// A message that a connection queued waits behind a running one while its listener is armed again and then closed. The second arm lets
+// the first message go, which keeps the listener's record until it starts: the program fills each box it frees, so that a start that read
+// a freed record would find the fill and run the message. Both messages are only dropped.
+// maxon: --count-allocations --poison-freed execute main.maxon
+//> closed
+//> worked
+
+typealias Told = int(0 to 2)
+
+service Teller
+	var told as Told
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	export function connected(mutates self)
+		self.told = try self.told + 1 otherwise 2
+		print("told {self.told}\n")
+	end 'connected'
+
+	// works goes on until the listener has closed.
+	export function works(port NetworkPort)
+		spinUntilClosed(port)
+		print("worked\n")
+	end 'works'
+end 'Teller'
+
+// The service of a listener with a connection to accept, and of the line that keeps the teller at work.
+service Closer implements Ends
+	var listener as TcpListener
+	var client as TcpClient
+	var line as TcpClient
+
+	static function create(consumes line TcpClient) returns Self
+		let listener = lineListener()
+		let client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("no loopback")
+		return Self{listener: listener, client: client, line: line}
+	end 'create'
+
+	export function arms(mutates self, teller Teller.handle) returns bool
+		self.listener.notifyAcceptable(teller.post(Teller.Message.connected))
+		sleep(20)
+		self.listener.notifyAcceptable(teller.post(Teller.Message.connected))
+		return true
+	end 'arms'
+
+	function finish(consumes self)
+		spin(20)
+		try self.client.close() otherwise ignore
+		try self.listener.close() otherwise ignore
+		print("closed\n")
+		try self.line.close() otherwise ignore
+	end 'finish'
+end 'Closer'
+
+function main() returns ExitCode
+	let listener = lineListener()
+	let teller = spawn Teller.create()
+	try teller.works(listener.port()) otherwise panic("open")
+	let closer = spawn Closer.create(lineTaken(listener))
+	let armed = try closer.arms(teller.handle) otherwise panic("open")
+	_ = await armed
+	teller.shutdown()
+	closer.shutdown()
+	return 0
+end 'main'
+
+typealias SpinMs = int(0 to 1000)
+
+function spin(ms SpinMs)
+	let from = Clock.nowMs()
+	while Clock.elapsedMs(from) < ms as DurationMs 'turns'
+		turn()
+	end 'turns'
+end 'spin'
+
+function turn()
+end 'turn'
+
+function lineListener() returns TcpListener
+	return try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("no loopback")
+end 'lineListener'
+
+// lineTaken is the other party's end of the connection that a handler makes as it starts to spin (spinUntilClosed).
+function lineTaken(consumes listener TcpListener) returns TcpClient
+	var listening = listener
+	let line = try listening.accept() otherwise panic("the listener waits with no deadline")
+	try listening.close() otherwise ignore
+	return line
+end 'lineTaken'
+
+// spinUntilClosed connects to the port of a lineListener and spins until the other end is closed.
+function spinUntilClosed(port NetworkPort)
+	var line = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("no loopback")
+	while true 'turns'
+		match try line.readAvailable(1) otherwise ReadAttempt.ended 'read'
+			ended then break 'turns'
+			wouldBlock then turn()
+			bytes(_) then panic("nothing is written")
+		end 'read'
+	end 'turns'
+	try line.close() otherwise ignore
+end 'spinUntilClosed'

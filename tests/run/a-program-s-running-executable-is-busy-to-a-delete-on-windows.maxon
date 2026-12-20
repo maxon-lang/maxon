@@ -3,7 +3,8 @@
 // its own image, the one the runner wrote for it: a program that copies its own image and runs the copy is what Defender
 // quarantines as a dropper. On Windows the delete names the image's only name, since Windows deletes a name of a mapped image
 // while another name stays; on Linux and macOS it names a second name that `ln` gives the image, where a delete never asks
-// whether a file is mapped, so the runner's name stays for its other runs of the executable (`--repeat`). Once the program has
+// whether a file is mapped, so the runner's name stays for its other runs of the executable (`--repeat`), which may run at once:
+// each gives its second name in a directory of its own that `mktemp` makes beside the image, and deletes the directory. Once the program has
 // ended, the runner removes its executable with a removal that waits for busy files and fails the run on any entry that stays
 // (Scratch.finish), so on Windows, where the image stays, that removal is held too.
 // native-only: foreignProgram on linux, macos
@@ -22,7 +23,7 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 	let runningImageKept = false
 
-	let secondNameSuffix = ".second-name"
+	let secondName = "second-name"
 #endif
 
 // deleteOutcome is what a delete of the file answers.
@@ -43,7 +44,9 @@ function deletedName(own FilePath) returns FilePath
 	#if os(Windows)
 		return own.clone()
 	#else
-		let second = try FilePath.from("{own.path}{secondNameSuffix}") otherwise panic("a second name of {own.path} is no path")
+		let made = try Subprocess.run(Executable.name("mktemp"), arguments: ["-d", "{own.path}.XXXXXX"], deadline: childRunDeadlineMs) otherwise panic("mktemp cannot run")
+		if made.exitCode() != 0 then panic("mktemp could not make a directory beside {own.path}: {made.stderr}")
+		let second = try FilePath.from("{made.stdout.trim()}/{secondName}") otherwise panic("a second name of {own.path} is no path")
 		let out = try Subprocess.run(Executable.name("ln"), arguments: [own.path.clone(), second.path.clone()], deadline: childRunDeadlineMs) otherwise panic("ln cannot run")
 		if out.exitCode() != 0 then panic("ln could not give {own.path} a second name: {out.stderr}")
 		return second
@@ -55,5 +58,9 @@ function main() returns ExitCode
 	let name = deletedName(own)
 	print("own executable refused as busy where the host maps images: {deleteOutcome(name) == runningImageDelete}\n")
 	print("own executable kept only where the host maps images: {File.exists(name) == runningImageKept}\n")
+	#if not os(Windows)
+		let made = try name.parent() otherwise panic("the second name {name.path} has no directory")
+		try Directory.delete(made) otherwise panic("cannot delete the directory of the second name {name.path}")
+	#endif
 	return 0
 end 'main'

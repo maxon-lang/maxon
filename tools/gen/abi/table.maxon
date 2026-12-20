@@ -27,7 +27,8 @@ enum RowKind
 	variableWord = tsv.Shape.of(6)
 	kind = tsv.Shape.of(5)
 	waitReason = tsv.Shape.of(5)
-	bit = tsv.Shape.of(5)
+	bitset = tsv.Shape.of(6)
+	bit = tsv.Shape.of(6)
 
 	// declaredColumn is the column of a row of the kind that holds the name its generated constant or case is made of, none for
 	// a kind whose names checkTable holds to its own rule.
@@ -36,6 +37,7 @@ enum RowKind
 			import or
 			signal gives Option.none
 			variableWord or
+			bitset or
 			bit gives Option.some(ownerNamedColumn)
 			const or
 			arm64 or
@@ -53,8 +55,11 @@ end 'RowKind'
 let firstNamedColumn = 1 as Count
 
 // ownerNamedColumn is the column of a row that holds its name after the column that names what it belongs to: the variables a
-// variableWord is a value of, the word a bit is of.
+// variableWord is a value of, the word a bit or a set of words is of.
 let ownerNamedColumn = 2 as Count
+
+// everyNamedColumn is the column of a bitset row that holds the name of the value of every bit of every word of the set.
+let everyNamedColumn = 3 as Count
 
 // Dests are the files a row is written to.
 type Dests
@@ -535,20 +540,45 @@ let waitReasonSuffix = "WaitReason"
 
 typealias WaitReasonRows = Array with WaitReasonRow
 
-// BitRow is a named bit of a word of the runtime's, the const row named word: its place, which no other bit of that word has.
+// BitRow is a named bit of a word of the runtime's, the const row named word: the word of the set it is in (slot), none where word is
+// no set, and its place, which no other bit of that word has.
 type BitRow
 	var line as Count
 	var word as String
 	var name as String
+	var slot as Option with Count
 	var place as Count
 	var doc as String
 
 	static function fromRow(row tsv.Row) returns BitRow throws tsv.CellError
-		return BitRow{line: row.line, word: row.column(1), name: row.column(ownerNamedColumn), place: try row.number(3), doc: row.column(4)}
+		return BitRow{line: row.line, word: row.column(1), name: row.column(ownerNamedColumn), slot: try optionalNumber(row, at: 3), place: try row.number(4), doc: row.column(5)}
 	end 'fromRow'
 end 'BitRow'
 
+// optionalNumber is the integer of a cell that is not negative, none where the cell is none.
+function optionalNumber(row tsv.Row, at Count) returns Option with Count throws tsv.CellError
+	if row.column(at) == tsv.noneCell then return Option.none
+	return Option.some(try row.number(at))
+end 'optionalNumber'
+
 typealias BitRows = Array with BitRow
+
+// BitsetRow is a set of words of the runtime's from the const row named word on, whose bits each carry the word they are of: the
+// names of its count of words (wordsName) and of the value of every bit of every word (everyName).
+type BitsetRow
+	var line as Count
+	var word as String
+	var wordsName as String
+	var everyName as String
+	var words as Count
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns BitsetRow throws tsv.CellError
+		return BitsetRow{line: row.line, word: row.column(1), wordsName: row.column(ownerNamedColumn), everyName: row.column(everyNamedColumn), words: try row.number(4), doc: row.column(5)}
+	end 'fromRow'
+end 'BitsetRow'
+
+typealias BitsetRows = Array with BitsetRow
 
 // Table is the whole table, each kind of row in its order.
 type Table
@@ -564,12 +594,13 @@ type Table
 	var variableWords as VariableWordRows
 	var kinds as KindRows
 	var waitReasons as WaitReasonRows
+	var bitsets as BitsetRows
 	var bits as BitRows
 	// wordBytes is the size of a word, which parseTable has found.
 	var wordBytes as Count
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), waitReasons: WaitReasonRows.create(0), bits: BitRows.create(0), wordBytes: 0}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), waitReasons: WaitReasonRows.create(0), bitsets: BitsetRows.create(0), bits: BitRows.create(0), wordBytes: 0}
 	end 'empty'
 
 	// add reads a row of a kind the table has into the rows of its kind.
@@ -587,6 +618,7 @@ type Table
 			variableWord then variableWords.push(try VariableWordRow.fromRow(row))
 			kind then self.kinds.push(KindRow.fromRow(row))
 			waitReason then waitReasons.push(try WaitReasonRow.fromRow(row))
+			bitset then bitsets.push(try BitsetRow.fromRow(row))
 			bit then bits.push(try BitRow.fromRow(row))
 		end 'kind'
 	end 'add'
@@ -610,8 +642,8 @@ export union TableError implements Error
 end 'TableError'
 
 // parseTable reads the table's text. A name is declared once among the const, arm64, entry, violation, access, detail, variable,
-// variableWord, kind, waitReason and bit rows, whose names the generated files' constants and cases are made of (RowKind.declaredColumn),
-// and once among the import rows. A signal's name may have two rows, one for each
+// variableWord, kind, waitReason, bitset and bit rows, whose names the generated files' constants and cases are made of
+// (RowKind.declaredColumn, and a bitset row's second name), and once among the import rows. A signal's name may have two rows, one for each
 // system whose flags differ, which checkTable holds to one number of a system each.
 function parseTable(src String) returns Table throws TableError
 	var table = Table.empty()
@@ -623,6 +655,7 @@ function parseTable(src String) returns Table throws TableError
 		end 'shape'
 		let declared = kind.declaredColumn()
 		if declared.isSome() then try declare(names, name: row.column(declared.unwrap()), line: row.line)
+		if kind == RowKind.bitset then try declare(names, name: row.column(everyNamedColumn), line: row.line)
 		try table.add(row, kind: kind) otherwise (error) 'cell'
 			throw TableError.cell(error)
 		end 'cell'

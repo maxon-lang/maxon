@@ -1,0 +1,66 @@
+// The parties that keep every processor busy as main returns, none of which parks or is preempted (testHoldNoPreempt): a green thread that
+// never yields on each processor but main's, and one that shares main's and has started by then, so that it goes on after main.
+// with: runtime/watches
+// with: runtime/drains
+
+// The record of the keepers: whether they are let go, how many share main's processor and have started, and how many keep another.
+let keepersGoOffset = 0 as Count
+
+let keepersSharesOffset = 8 as Count
+
+let keepersKeptOffset = 16 as Count
+
+let keepersBytes = 24 as Count
+
+// newKeepers is the record, which lasts as long as the process: the keepers read it until each has ended.
+export function newKeepers() returns Count
+	let keepers = keep(keepersBytes)
+	__Raw.storeWord(keepers, offset: keepersGoOffset, value: unset)
+	__Raw.storeWord(keepers, offset: keepersSharesOffset, value: 0)
+	__Raw.storeWord(keepers, offset: keepersKeptOffset, value: 0)
+	return keepers
+end 'newKeepers'
+
+// keepProcessors keeps every processor but main's, and has the code at an address run on main's as a green thread, given the argument and
+// the keepers, until it has come to outlastsMain.
+export function keepProcessors(keepers Count, code Count, argument Count)
+	let others = __Raw.wrappingSub(procCount(schedulerOfThread()), right: 1)
+	for _ in 0 upto others 'others'
+		_ = startParty(__Raw.codeAddress("keeps"), argument: keepers)
+	end 'others'
+	awaitCount(keepers, offset: keepersKeptOffset, count: others)
+	_ = startParty(code, argument: argument, second: keepers)
+	awaitCount(keepers, offset: keepersSharesOffset, count: 1)
+end 'keepProcessors'
+
+function keeps(g Count) returns Count
+	let keepers = greenArgument(g, index: 0)
+	countTold(keepers, offset: keepersKeptOffset)
+	watchOnThread(__Raw.codeAddress("letGo"), argument: keepers)
+	return 0
+end 'keeps'
+
+// outlastsMain has the green thread that shares main's processor yield to main until main has returned.
+export function outlastsMain(keepers Count)
+	countTold(keepers, offset: keepersSharesOffset)
+	while __Raw.loadAcquire(schedulerOfThread(), offset: schedMainEndedOffset) == unset 'main'
+		greenYield()
+	end 'main'
+end 'outlastsMain'
+
+// letKeepersGo ends every keeper.
+export function letKeepersGo(keepers Count)
+	__Raw.storeRelease(keepers, offset: keepersGoOffset, value: set)
+	testStateChanged(schedulerOfThread())
+end 'letKeepersGo'
+
+// yieldUntilLetGo has the green thread that shares main's processor yield until the keepers are let go.
+export function yieldUntilLetGo(keepers Count)
+	while letGo(keepers) == unset 'kept'
+		greenYield()
+	end 'kept'
+end 'yieldUntilLetGo'
+
+function letGo(keepers Count) returns Count
+	return __Raw.loadAcquire(keepers, offset: keepersGoOffset)
+end 'letGo'

@@ -221,7 +221,8 @@ on Linux and macOS what Go does on Windows:
   reads a directory (open, stat, readlink, getcwd, rename, unlink, mkdir, getdents and their libSystem and `W` twins). The
   bracket's exit may move the green thread to another thread, so a function that brackets a call holds nothing of the running
   thread (its context, its heap's record, its errno or last error, read inside the bracket) across it, and allocates nothing
-  inside it. A panic writes with `writeText`, which brackets nothing, since it may come from code that holds the scheduler's
+  inside it. A bracket is for a call, never for a wait that a park can make: in an executable that counts its allocations the
+  program's end waits for a green thread in one, where it cuts a parked one off. A panic writes with `writeText`, which brackets nothing, since it may come from code that holds the scheduler's
   lock; `close` and a child's calls between fork and exec are not bracketed either, the one on paths that run inside another
   bracket or in the event queue, the other in a child that shares the parent's memory, except the close and the sync of an open
   file (`closeFileHandle`, `syncFileHandle`), each a call of its own that a file system may hold (below). A thread in an unbracketed call holds its
@@ -340,7 +341,7 @@ goroutine's is. Where it differs from Go, and why:
   no processor parks on its block's note, one wake per stop (Go's mPark); a wait on a published word (a request's slot, a
   service's pending box) spins as a lock does, then sleeps among the word's waiters until its publisher wakes them; the end of the
   process waits for the drain of every thread and for the starts in flight on notes (Go's stopTheWorldWithSema stopnote); and a
-  thread a test's hold holds (`holdAt`) sleeps among the hold's sleepers, which every change of the holds word wakes, until its
+  thread a test's hold holds (`holdAt`) sleeps among the hold's sleepers, which every change of the hold set wakes, until its
   release or the test's end of the hold, whichever comes first (`holdsChangeLocked`), as does a test's green thread that waits for a
   state of the runtime (`watchUntil`), which the runtime tells of as it comes (`testStateChanged`). The sema is made
   with the block, as Go's semacreate is lazily: every thread of the scheduler has one before it can wait.
@@ -354,7 +355,7 @@ goroutine's is. Where it differs from Go, and why:
 - **`main` is a green thread, as Go's is a goroutine, in a program that uses the scheduler.** The stub calls `mainRun` with
   the code that calls `main`, which runs it on a green thread and the scheduler on the main thread; the thread that runs `main`'s
   green thread ends the process when it returns, as Go's does (`mainRunCounted`, in an executable that counts its allocations,
-  comes back to the entry instead once nothing new starts, to report what is still live or count the boxes).
+  comes back to the entry instead once the end of the program is decided, to report what is still live or count the boxes).
   As Go's newproc wakes no thread before main has started, `main`'s green thread is queued on the main thread's processor
   with no thread woken for it (`queueReady`), so a program starts one thread of its own, the monitor's, until it makes work
   for more. A program whose code reaches no green thread is linked without any of this (docs/COMPILER.md, "Main with or without

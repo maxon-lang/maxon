@@ -253,11 +253,24 @@ function parkText(table Table) returns String
 	return "{headerLine()}{kind}"
 end 'parkText'
 
-// bitTexts is the runtime's value of each bit row, the bit at its place.
+// bitTexts is the runtime's value of each bitset row, its count of words and the value of every bit of every word, and of each bit
+// row: the bit at its place, and for a bit of a set the tag of its word, a bit at the top of the word, the first word's lowest of the
+// set's.
 function bitTexts(table Table) returns String
 	var b = ""
+	for s in table.bitsets 'sets'
+		b = "{b}\n// {s.wordsName} is how many words the set from {s.word} holds: {s.doc}\nlet {s.wordsName} = {s.words} as Count\n"
+		b = "{b}\n// {s.everyName} is every bit of every word of the set from {s.word}, which only a clear of all of them may name.\nlet {s.everyName} = 0xFFFFFFFFFFFFFFFF as Count\n"
+	end 'sets'
 	for r in table.bits 'bits'
-		let value = try (1 as Count) shl r.place otherwise panic("abi: the bit {r.name} past a word")
+		let place = try (1 as Count) shl r.place otherwise panic("abi: the bit {r.name} past a word")
+		var value = place
+		if r.slot.isSome() 'slotted'
+			let set = bitsetOf(table, word: r.word)
+			if not set.isSome() then panic("abi: the slotted bit {r.name} of {r.word}, which no bitset row names")
+			let tagged = try (wordBits - set.unwrap()) + r.slot.clone().unwrap() otherwise panic("abi: the slot of {r.name} past a word")
+			value = place or (try (1 as Count) shl tagged otherwise panic("abi: the tag of {r.name} past a word"))
+		end 'slotted'
 		b = "{b}\n// {r.name} is a bit of {r.word}: {r.doc}\nlet {r.name} = {value} as Count\n"
 	end 'bits'
 	return b

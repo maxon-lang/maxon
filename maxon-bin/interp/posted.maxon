@@ -431,39 +431,38 @@ function entryServicePostedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) thr
 		horizon = 0
 	end 'ended'
 	let at = try vm.h.oData.get(svc) otherwise panic("interp: a service past the heap")
-	let ends = postedStarts(vm.h.sharedAt(at), horizon: horizon, b: b)
+	clearHorizon(vm.h.sharedAt(at), horizon: horizon, b: b)
+	// Asked while the record still names its socket.
+	let dropped = postedOnlyDropped(vm, b: b)
 	vm.posted.clear(b, bit: postedListedBit)
 	if vm.posted.has(b, bit: postedOnTimerBit) 'timer'
 		let t = vm.posted.timer(b)
 		if vm.timers.inFlight(t) == b then vm.timers.setInFlight(t, record: 0)
 	end 'timer'
-	var socketClosed = false
-	if vm.posted.has(b, bit: postedOnSocketBit) 'socket'
-		vm.posted.clear(b, bit: postedOnSocketBit)
-		socketClosed = socketRecordStarts(vm, record: b)
-	end 'socket'
+	vm.posted.clear(b, bit: postedOnSocketBit)
 	if vm.posted.has(b, bit: postedOnWatchBit) 'watch'
 		vm.posted.clear(b, bit: postedOnWatchBit)
 		watchRecordStarts(vm, record: b)
 	end 'watch'
-	let held = vm.h.refOf(vm.address(ir.callRuntimeArg(f, x: x, i: 0))) != 0
-	if ends or not held or socketClosed or vm.posted.has(b, bit: postedCancelledBit) 'dropped'
-		giveNum(vm, x: x, n: postedDroppedWord)
-		return
-	end 'dropped'
-	giveNum(vm, x: x, n: postedRunWord)
+	giveNum(vm, x: x, n: postedDroppedWord if dropped else postedRunWord)
 end 'entryServicePostedStart'
 
-// postedStarts clears a shedding horizon that is posted record b, and says whether the service it starts on drops it: one
-// that was stopped at once, or whose end has taken its arms back.
-function postedStarts(mutates d SharedData, horizon Count, b Count) returns bool
-	if horizon != 0 'horizon'
-		let slot = horizon - 1
-		let held = try d.pending.get(slot) otherwise panic("interp: a horizon past the pending words")
-		if held == b then try d.pending.set(slot, value: 0) otherwise panic("interp: a horizon past the pending words")
-	end 'horizon'
-	return d.stoppedNow or d.armedEnded
-end 'postedStarts'
+// postedOnlyDropped is whether the start of posted record b, queued on its service, drops what it holds and runs no handler: it was
+// cancelled, its socket was closed, its service was stopped at once or its end has taken its arms back, or the state is gone.
+function postedOnlyDropped(vm Vm, b Count) returns bool
+	let svc = vm.posted.svc(b)
+	let at = vm.h.oDataAt(svc)
+	if vm.h.sharedAt(at).stoppedNow or armsEnded(vm.h.sharedAt(at)) or vm.posted.has(b, bit: postedCancelledBit) then return true
+	return not holdsState(vm, svc: svc) or (vm.posted.has(b, bit: postedOnSocketBit) and socketRecordClosed(vm, record: b))
+end 'postedOnlyDropped'
+
+// clearHorizon clears a shedding horizon, the horizon's word plus 1 or 0 for none, that is posted record b.
+function clearHorizon(mutates d SharedData, horizon Count, b Count)
+	if horizon == 0 then return
+	let slot = horizon - 1
+	let held = try d.pending.get(slot) otherwise panic("interp: a horizon past the pending words")
+	if held == b then try d.pending.set(slot, value: 0) otherwise panic("interp: a horizon past the pending words")
+end 'clearHorizon'
 
 // entryServiceNotifyStopped registers a posted record to be queued once a service has completed, as rt.service.stopped
 // registers a watch, and queues it at once where the handle is stale. The watch holds no count on the service it watches.

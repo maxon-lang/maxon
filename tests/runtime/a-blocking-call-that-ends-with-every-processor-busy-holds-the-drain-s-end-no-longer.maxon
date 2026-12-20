@@ -1,0 +1,80 @@
+// A green thread back from a blocking call that finds every processor busy is queued and counts among the calls no longer: it runs once a
+// processor is free, and the drain's end is decided after it. Main and a green thread on each other processor keep them all until it
+// is queued (testRequeueDone, under testHoldLostWake) and main has seen it there, which main tells by a mark that no hold here waits for
+// (testDropGo), and main returns then. A call still counted would keep the program from ending.
+// with: runtime/calls
+// with: runtime/drains
+//> the queued green thread ran to its end
+
+// The record of the parties: the scheduler, how many processors are kept, and the word that ends the call.
+let partiesSchedulerOffset = 0 as Count
+
+let partiesKeptOffset = 8 as Count
+
+let partiesGoesOffset = 16 as Count
+
+let partiesBytes = 24 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let parties = alloc(partiesBytes)
+	__Raw.storeWord(parties, offset: partiesSchedulerOffset, value: scheduler)
+	__Raw.storeWord(parties, offset: partiesKeptOffset, value: 1)
+	__Raw.storeWord(parties, offset: partiesGoesOffset, value: unset)
+	let called = newWord()
+	_ = startParty(__Raw.codeAddress("comesBack"), argument: called, second: parties)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	for _ in 1 upto procCount(scheduler) 'others'
+		_ = startParty(__Raw.codeAddress("keeps"), argument: noBox, second: parties)
+	end 'others'
+	watchOnThread(__Raw.codeAddress("allKept"), argument: parties)
+	// Only once no thread can spin: one held as it idles its processor counts as spinning, and no keeper would be woken. The green thread back
+	// from its call waits for no spinning thread, so that mark is set with the hold.
+	testHoldsChange(scheduler, clear: 0, add: testHoldLostWake or testNoProcSeen or testSpinnerIdled)
+	__Raw.storeRelease(parties, offset: partiesGoesOffset, value: set)
+	testStateChanged(scheduler)
+	watchOnThread(__Raw.codeAddress("callerQueued"), argument: scheduler)
+	if not globalQueued(scheduler) then panic("the green thread back from its call is not queued")
+	testHoldsChange(scheduler, clear: 0, add: testDropGo)
+	return 0
+end 'main'
+
+function keeps(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	_ = __Raw.atomicAdd(greenArgument(g, index: 1), offset: partiesKeptOffset, value: 1)
+	testStateChanged(scheduler)
+	watchOnThread(__Raw.codeAddress("mainHasLooked"), argument: scheduler)
+	return 0
+end 'keeps'
+
+function comesBack(g Count) returns Count
+	let called = greenArgument(g, index: 0)
+	let parties = greenArgument(g, index: 1)
+	enterBlocking()
+	__Raw.storeRelease(called, offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+	watchOnThread(__Raw.codeAddress("callEnds"), argument: parties)
+	exitBlocking()
+	free(called)
+	free(parties)
+	write(standardOutputStream, text: "the queued green thread ran to its end\n")
+	return 0
+end 'comesBack'
+
+function allKept(parties Count) returns Count
+	let scheduler = __Raw.loadWord(parties, offset: partiesSchedulerOffset)
+	return set if __Raw.loadAcquire(parties, offset: partiesKeptOffset) == procCount(scheduler) else unset
+end 'allKept'
+
+function callEnds(parties Count) returns Count
+	return __Raw.loadAcquire(parties, offset: partiesGoesOffset)
+end 'callEnds'
+
+function callerQueued(scheduler Count) returns Count
+	return set if testHeld(scheduler, bits: testRequeueDone) else unset
+end 'callerQueued'
+
+function mainHasLooked(scheduler Count) returns Count
+	return set if testHeld(scheduler, bits: testDropGo) else unset
+end 'mainHasLooked'

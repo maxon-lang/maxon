@@ -290,7 +290,7 @@ end 'startsQuiet'
 
 // membersOutlive is whether a test of the runtime has an end of the descendants send its members no kill (testMembersOutlive).
 function membersOutlive(tracking Count) returns bool
-	return tracking != trackOff and (__Raw.loadAcquire(schedulerOfThread(), offset: schedTestHoldsOffset) and testMembersOutlive) != 0
+	return tracking != trackOff and testHeld(schedulerOfThread(), bits: testMembersOutlive)
 end 'membersOutlive'
 
 let shortTreeEndMs = 100 as Count
@@ -301,7 +301,7 @@ let shortTreeEndMs = 100 as Count
 function treeEndDeadline() returns Count
 	let scheduler = schedulerOfThread()
 	// WSL's launcher ends its tree with no scheduler, where no test holds anything.
-	let short = scheduler != noScheduler and (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testShortTreeEnd) != 0
+	let short = scheduler != noScheduler and testHeld(scheduler, bits: testShortTreeEnd)
 	let boundMs = shortTreeEndMs if short else treeEndBoundMs
 	return __Raw.wrappingAdd(monotonicNanos(), right: boundMs * nanosPerMilli)
 end 'treeEndDeadline'
@@ -2717,34 +2717,33 @@ end 'writeFramedLines'
 	// its event queue's to wait for. It reaps nothing while another holds the list or a start is on its way, and the next look
 	// does. The wait goes by the id, which no other process can have: the process is an ended child of this one that only this
 	// function waits for, so its id is its own until the wait, and a wait that finds it already reaped takes nothing. The children
-	// are this process's walk's (walkChildren), and the list of started ones holds no child that has been waited for
-	// (descendantReaped), whose id an orphan may have taken.
+	// are this process's walk's (walkChildren), made before the list is held, since the walk enters blocking calls, which no holder
+	// of a runtime lock may (enterBlocking's check); a child the walk lists was made before it, so the list, read once it is held,
+	// names it where the process started it, and it holds no child that has been waited for (descendantReaped), whose id an orphan
+	// may have taken.
 	function reapAdoptedOrphans(greenThread bool)
 		let tracking = descendantTracking(schedulerOfThread())
 		if tracking == trackOff then return
-		if __Raw.compareExchange(tracking, offset: trackHostLockOffset, expected: unset, desired: set) != unset 'busy'
-			return
-		end 'busy'
-		if __Raw.loadWord(tracking, offset: trackHostStartingOffset) != 0 'starting'
-			unlock(tracking, offset: trackHostLockOffset)
-			return
-		end 'starting'
 		let own = osProcessId()
 		let walk = walkNew(own)
 		if walkRoundBegin(walk) 'listed'
 			var unlisted = 0 as Count
 			let children = walkChildren(walk, pid: own, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted))
-			for i in 0 upto idsCount(children) 'children'
-				let listed = idsAt(children, index: i, each: listedBytes)
-				let pid = __Raw.loadWord(listed, offset: listedPidOffset)
-				if __Raw.loadWord(listed, offset: listedEndedOffset) != 0 and not startedHere(tracking, entry: pid) 'orphan'
-					_ = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: 0, arg3: waitNoHang, arg4: noUsage)
-				end 'orphan'
-			end 'children'
+			if tryLock(tracking, offset: trackHostLockOffset) 'held'
+				if __Raw.loadWord(tracking, offset: trackHostStartingOffset) == 0 'idle'
+					for i in 0 upto idsCount(children) 'children'
+						let listed = idsAt(children, index: i, each: listedBytes)
+						let pid = __Raw.loadWord(listed, offset: listedPidOffset)
+						if __Raw.loadWord(listed, offset: listedEndedOffset) != 0 and not startedHere(tracking, entry: pid) 'orphan'
+							_ = __Raw.syscall4(linuxSysWait4, arg1: pid, arg2: 0, arg3: waitNoHang, arg4: noUsage)
+						end 'orphan'
+					end 'children'
+				end 'idle'
+				unlock(tracking, offset: trackHostLockOffset)
+			end 'held'
 			freeUncounted(children)
 		end 'listed'
 		walkRelease(walk)
-		unlock(tracking, offset: trackHostLockOffset)
 	end 'reapAdoptedOrphans'
 
 	// runReaperHeld puts the reaper of a run that has started in the tracking's list of the reapers, where it stays until it is waited
@@ -3421,7 +3420,9 @@ end 'writeFramedLines'
 		let block = allocUncounted(pollProbeBytes)
 		__Raw.storeWord32(block, offset: 0, value: host)
 		__Raw.storeWord16(block, offset: linuxPollFdEventsOffset, value: linuxPollIn)
+		enterBlocking()
 		let ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
+		exitBlocking()
 		let ended = not failed(ready) and ready > 0 and __Raw.loadWord16(block, offset: linuxPollFdReventsOffset) != 0
 		freeUncounted(block)
 		return ended
@@ -3937,7 +3938,10 @@ end 'writeFramedLines'
 	// nothing has waited for is a zombie, which the system answers for only when asked to include zombies, and else says is gone.
 	function stateIn(pid Count, info Count) returns Byte
 		var state = 0 as Byte
-		if intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: shortInfoFlavor, arg3: includeZombies, arg4: info, arg5: shortInfoBytes)) == shortInfoBytes 'read'
+		enterBlocking()
+		let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: shortInfoFlavor, arg3: includeZombies, arg4: info, arg5: shortInfoBytes))
+		exitBlocking()
+		if read == shortInfoBytes 'read'
 			state = try __Raw.loadWord32(info, offset: shortInfoStatusOffset) as Byte otherwise 0
 		end 'read'
 		return state
@@ -4093,7 +4097,9 @@ end 'writeFramedLines'
 	// uniqueIdOf reads the unique id of a process and its parent's into two words, and is whether it could.
 	function uniqueIdOf(pid Count, uniqueAddress Count, parentAddress Count) returns bool
 		let info = allocUncounted(uniqueInfoBytes)
+		enterBlocking()
 		let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: uniqueInfoFlavor, arg3: includeZombies, arg4: info, arg5: uniqueInfoBytes)) == uniqueInfoBytes
+		exitBlocking()
 		if read 'read'
 			__Raw.storeWord(uniqueAddress, offset: 0, value: __Raw.loadWord(info, offset: uniqueIdOffset))
 			__Raw.storeWord(parentAddress, offset: 0, value: __Raw.loadWord(info, offset: parentUniqueIdOffset))
@@ -4124,7 +4130,10 @@ end 'writeFramedLines'
 	// bsdInfoOf reads the struct proc_bsdinfo of a process, a zombie too, into a block of macosProcBsdInfoBytes, and says whether it
 	// could.
 	function bsdInfoOf(pid Count, info Count) returns bool
-		return intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidBsdInfo, arg3: includeZombies, arg4: info, arg5: macosProcBsdInfoBytes)) == macosProcBsdInfoBytes
+		enterBlocking()
+		let read = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidBsdInfo, arg3: includeZombies, arg4: info, arg5: macosProcBsdInfoBytes))
+		exitBlocking()
+		return read == macosProcBsdInfoBytes
 	end 'bsdInfoOf'
 
 	// bsdStart stores the start time of a struct proc_bsdinfo as microseconds since 1970, and says whether it fits.
@@ -4400,19 +4409,23 @@ end 'writeFramedLines'
 	let holderEntryBytes = 16 as Count
 
 	// entriesHeld is a list of heldGroupsOf with an entry added for the group of each holder's entry in the list of an owner's record,
-	// the list and its count at the offsets, read under the owner's lock at lockOffset, while its holder holds it (holderHolds), alive
-	// or a zombie: every one where every, and else the one of the group of an id; each a run's tree where run.
+	// the list and its count at the offsets, while its holder holds it (holderHolds), alive or a zombie: every one where every, and else
+	// the one of the group of an id; each a run's tree where run. The list is copied under the owner's lock at lockOffset and its holders
+	// are asked after it is given back, since a look at a process is a blocking call, which no thread makes while it holds a lock.
 	function entriesHeld(held Count, owner Count, lockOffset Count, listOffset Count, countOffset Count, run bool, every bool, group Count) returns Count
-		var grown = held
 		lock(owner, offset: lockOffset)
-		let entries = __Raw.loadWord(owner, offset: listOffset)
-		for i in 0 upto __Raw.loadWord(owner, offset: countOffset) 'entries'
-			let entry = __Raw.wrappingAdd(entries, right: entriesBytes(i, each: holderEntryBytes))
+		let count = __Raw.loadWord(owner, offset: countOffset)
+		let copied = allocUncounted(entriesBytes(__Raw.wrappingAdd(count, right: 1), each: holderEntryBytes))
+		copyBytes(__Raw.loadWord(owner, offset: listOffset), target: copied, count: entriesBytes(count, each: holderEntryBytes))
+		unlock(owner, offset: lockOffset)
+		var grown = held
+		for i in 0 upto count 'entries'
+			let entry = __Raw.wrappingAdd(copied, right: entriesBytes(i, each: holderEntryBytes))
 			let leads = __Raw.loadWord(entry, offset: holderGroupOffset)
 			let unique = __Raw.loadWord(entry, offset: holderUniqueOffset)
 			if leads != 0 and (every or leads == group) and holderHolds(leads, unique: unique) then grown = heldPushed(grown, group: leads, holder: leads, unique: unique, run: run)
 		end 'entries'
-		unlock(owner, offset: lockOffset)
+		freeUncounted(copied)
 		return grown
 	end 'entriesHeld'
 
@@ -5746,7 +5759,10 @@ end 'writeFramedLines'
 	// hostEnded is whether the process has ended, which its handle says by being signalled: it holds the process object, so it
 	// says so for any process, whoever started it.
 	function hostEnded(record Count) returns bool
-		return dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(record, offset: openHostOffset), arg2: noWait)) == waitObjectSignalled
+		enterBlocking()
+		let answer = dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(record, offset: openHostOffset), arg2: noWait))
+		exitBlocking()
+		return answer == waitObjectSignalled
 	end 'hostEnded'
 
 	// hostWatch gives the event entry of one wait for the end of the process, which is a wait completion packet tied to its handle

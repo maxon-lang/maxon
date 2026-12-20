@@ -1,0 +1,33 @@
+// A fatal error raised while the thread holds a lock of the runtime's ends the process with its own line: the door's claimant keeps
+// its processor through the blocking calls on its way out, where any other thread's entry under a lock is refused. The door's hold
+// (testHoldDoorClaimed), which sleeps in a blocking call, stops the claimant on its way, before the line is written, until main lets
+// it go. One processor cannot hold the case, since the claimant keeps it while it is held, so there the error comes with no hold.
+// with: runtime/calls
+// with: runtime/members
+// expect-exit: 2
+// expect-stderr: fatal error: a fatal error raised under a lock
+//> the fatal door held a claimant that holds a lock
+
+let mainAndClaimant = 2 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	write(standardOutputStream, text: "the fatal door held a claimant that holds a lock\n")
+	if procCount(scheduler) < mainAndClaimant 'alone'
+		let failing = greenSpawn(__Raw.codeAddress("failsLocked"))
+		greenReady(failing)
+		_ = greenAwait(failing)
+	end 'alone'
+	_ = startHeld(__Raw.codeAddress("failsLocked"), argument: 0, holds: testHoldDoorClaimed, step: "the fatal door")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	endProcess(scheduler, code: 0)
+	return 0
+end 'main'
+
+// failsLocked raises a fatal error under a lock, on a green thread of its own.
+function failsLocked(g Count) returns Count
+	let record = newWord()
+	lock(record, offset: 0)
+	runtimeFatal("a fatal error raised under a lock")
+	return 0
+end 'failsLocked'

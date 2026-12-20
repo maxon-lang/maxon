@@ -1,0 +1,60 @@
+// Every event that comes while a blocking call outlasts main readies its waiter, not only the first: the thread that waits in the event
+// queue as main returns takes one, and once it has found nothing more to run a thread waits there again. The second event is signalled
+// only once its waiter is parked and every processor is idle.
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/outlasting
+// with: runtime/threads
+// with: runtime/watches
+//> the first event's waiter ran
+//> the second event's waiter ran
+//> the blocking call ended
+
+// The two events, which the waiter waits for in turn.
+let eventsSecondOffset = 8 as Count
+
+let eventsBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldDrainAsk)
+	let note = newWord()
+	let events = keep(eventsBytes)
+	__Raw.storeWord(events, offset: 0, value: eventUserNew())
+	__Raw.storeWord(events, offset: eventsSecondOffset, value: eventUserNew())
+	_ = startParty(__Raw.codeAddress("callUntilWoken"), argument: note)
+	_ = startParty(__Raw.codeAddress("waitsTwice"), argument: events, second: note)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("signalsBoth"), argument: events)
+	// The caller, the test's thread and the one that waits in the event queue.
+	awaitPlaced(scheduler, watching: 3)
+	return 0
+end 'main'
+
+function waitsTwice(g Count) returns Count
+	let events = greenArgument(g, index: 0)
+	waitsFor(__Raw.loadWord(events, offset: 0))
+	write(standardOutputStream, text: "the first event's waiter ran\n")
+	waitsFor(__Raw.loadWord(events, offset: eventsSecondOffset))
+	write(standardOutputStream, text: "the second event's waiter ran\n")
+	endCall(greenArgument(g, index: 1))
+	return 0
+end 'waitsTwice'
+
+function waitsFor(entry Count)
+	if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait ended with no event")
+end 'waitsFor'
+
+function signalsBoth(context Count) returns Count
+	let events = afterAsk(context)
+	// The ask has ended testWatch with the holds.
+	testHoldsChange(schedulerOf(context), clear: 0, add: testWatch)
+	eventSignal(__Raw.loadWord(events, offset: 0))
+	watchOnThread(__Raw.codeAddress("secondAwaited"), argument: events)
+	eventSignal(__Raw.loadWord(events, offset: eventsSecondOffset))
+	endTestThread(context)
+	return 0
+end 'signalsBoth'
+
+function secondAwaited(events Count) returns Count
+	return set if allProcsIdle(schedulerOfThread()) and readWaits(__Raw.loadWord(events, offset: eventsSecondOffset)) else unset
+end 'secondAwaited'

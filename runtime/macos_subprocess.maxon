@@ -30,14 +30,17 @@
 	// waitMeasured is wait4 for a child of a run with the options, which keeps the child's wait status in the run's wait and, where
 	// it took the child, what the system measured of the child in the wait's usage: the one way a child that has a wait is waited
 	// for, so that every reap of it measures it. It gives the pid, 0 for a child that has not ended, or -errno. The child's reap
-	// releases no group's id: the group is its anchor's, which holds it.
+	// releases no group's id: the group is its anchor's, which holds it. The wait4 is in the blocking bracket whatever the options, a
+	// poll's or a wait's, so no caller brackets it again.
 	function waitMeasured(pid Count, wait Count, options Count) returns Count
 		let rusage = allocUncounted(macosRusageBytes)
 		var result as Count
+		enterBlocking()
 		while true 'wait4'
 			result = checkedInt(__Raw.callImport4("wait4", arg1: pid, arg2: fieldAt(wait, offset: waitStatusOffset), arg3: options, arg4: rusage))
 			if not interrupted(result) then break 'wait4'
 		end 'wait4'
+		exitBlocking()
 		if result == pid then noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
 		freeUncounted(rusage)
 		return result
@@ -60,10 +63,7 @@
 	function childExited(wait Count, child Count) returns bool
 		if isReaped(wait) or childWaited(wait, child: child, options: waitNoHang) then return true
 		if processArm(entryOfWord(wait, offset: waitProcessKeyOffset)) then return false
-		enterBlocking()
-		let waited = childWaited(wait, child: child, options: noWaitOptions)
-		exitBlocking()
-		return waited
+		return childWaited(wait, child: child, options: noWaitOptions)
 	end 'childExited'
 
 	// childExitSeen is childExited that leaves the child unreaped: the event queue watches a child that runs (processArm), and refuses
@@ -102,14 +102,19 @@
 		return 0
 	end 'launchChild'
 
-	// holdForkAlone takes the fork lock (forkLockMade) for a run's start, a runtime lock, since on macOS nothing holds it shared:
-	// macOS executes a file that a process holds open for writing, so a write has no spawn to keep out.
+	// holdForkAlone takes the fork lock (forkLockMade) for a run's start, which holds it across blocking calls (the anchor's start,
+	// posix_spawn) until closeChildStreams gives it back, maybe on another thread. It is Go's syscall.ForkLock, a sync.RWMutex, held
+	// alone: a mutex of green threads (mutexLock, Go's sync.Mutex), since on macOS nothing holds it shared: macOS executes a file
+	// that a process holds open for writing, so a write has no spawn to keep out. Never a runtime lock (lock2, Go's runtime.mutex),
+	// which its thread counts (Go's m.locks) and no blocking call may be entered under. A take parks, which needs a green thread:
+	// every start is a program's, and the park here makes every program that reaches it run main on one. Linux's lock is a futex
+	// word instead, since its shared holders, the files open for writing, run in a program without the scheduler too.
 	function holdForkAlone(forkLock Count)
-		lock(forkLock, offset: 0)
+		mutexLock(forkLock, offset: 0)
 	end 'holdForkAlone'
 
 	function releaseForkAlone(forkLock Count)
-		unlock(forkLock, offset: 0)
+		mutexUnlock(forkLock, offset: 0)
 	end 'releaseForkAlone'
 
 	// firstFailure is the failure of the first call of a setup that failed: the failure so far, or else the error that the next call
@@ -372,11 +377,7 @@
 	function endAndReap(run Count, pid Count) returns bool
 		let wait = waitOf(run)
 		let ended = runTreeEnded(wait, names: false)
-		if not isReaped(wait) 'unreaped'
-			enterBlocking()
-			_ = childWaited(wait, child: pid, options: noWaitOptions)
-			exitBlocking()
-		end 'unreaped'
+		if not isReaped(wait) then _ = childWaited(wait, child: pid, options: noWaitOptions)
 		return ended
 	end 'endAndReap'
 

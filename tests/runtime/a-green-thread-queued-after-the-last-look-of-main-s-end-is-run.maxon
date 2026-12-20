@@ -5,7 +5,7 @@
 // - the panic is held in a blocking call once it has the exit claim (testHoldDoorClaimed);
 // - main returns, and its thread, with the processor, is held past its last look (testHoldDrop);
 // - the director, in a blocking call of its own, lets the panic go, and lets main's thread go once the panic's thread has stopped, its
-//   green thread queued and its wake decided. It never leaves its call, whose end would take the processor and look at the queue.
+//   green thread queued. It never leaves its call, whose end would take the processor and look at the queue.
 // A lost wake leaves the panic on the queue past the runner's deadline. Only at one processor is no other thread there to run it.
 // with: runtime/members
 // expect-exit: 2
@@ -32,8 +32,17 @@ function main() returns ExitCode
 	greenReady(director)
 	watchUntil(__Raw.codeAddress("wordSet"), argument: inCall)
 	testHoldsChange(scheduler, clear: 0, add: testHoldDrop)
+	forgetAsk(scheduler)
 	return 0
 end 'main'
+
+// forgetAsk takes back the ask for a spinning thread that the starts of the parties made with no processor idle: main's thread would answer
+// it in its last hold of the lock, and look at the queue again for that reason alone.
+function forgetAsk(scheduler Count)
+	lock(scheduler, offset: schedLockOffset)
+	__Raw.storeWord(scheduler, offset: schedNeedSpinningOffset, value: unset)
+	unlock(scheduler, offset: schedLockOffset)
+end 'forgetAsk'
 
 // failing panics, on a green thread of its own.
 function failing(g Count) returns Count
@@ -59,7 +68,7 @@ function wordSet(word Count) returns Count
 end 'wordSet'
 
 function dropHeld(scheduler Count) returns Count
-	return set if bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testDropHeld) else unset
+	return set if testHeld(scheduler, bits: testDropHeld) else unset
 end 'dropHeld'
 
 // panicQueued is whether the panic waits on the global run queue and the thread that put it there has stopped.

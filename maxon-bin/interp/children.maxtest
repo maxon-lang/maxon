@@ -867,6 +867,93 @@ test 'a child that waits for a lock that a handle of its own holds is a deadlock
 	expectChildDeadlock("lock", out: tree.outcome(0, stdin: ""))
 end 'a child that waits for a lock that a handle of its own holds is a deadlock'
 
+// acceptWaiter is a coroutine that waits at an accept of its own listener, which only another process could connect to.
+function acceptWaiter(mutates p ast.Project) returns ir.IrFunction
+	var net = Net.over(Fn.new(p, name: "acceptor", convs: ir.ConvList.create(0)))
+	let site = net.listening()
+	_ = net.accept(site.listener)
+	net.endListening(site)
+	return net.b.idle()
+end 'acceptWaiter'
+
+// While a thread waits for a lock the run goes on past main's return, and what another process would do to the socket is not known.
+test 'a child whose main returns over a wait for a lock of its own and one for another process halts the run, naming the row'
+	var p = ir.irProject()
+	let locks = lockUser(p, use: LockUse.waits)
+	let accepts = acceptWaiter(p)
+	var tree = Tree.begin(p)
+	tree.collects(Spawning.collecting(), ms: 0)
+	tree.child()
+	_ = lockedOpen(tree.parts.net, exclusive: true, wait: false)
+	_ = startAsync(tree.parts.net.b, target: accepts.decl, args: ir.RegList.create(0))
+	_ = startAsync(tree.parts.net.b, target: locks.decl, args: ir.RegList.create(0))
+	tree.sleeps(1)
+	var others = others1(accepts)
+	others.push(locks.clone())
+	let main = tree.parts.endChild(0)
+	let out = runWith(tree.project, main: main, others: others, seed: 0, wantFrees: false)
+	expectUnmodelled(out, why: HaltReason.crossProcessWait, fragment: "rt.socket.accept {HaltReason.crossProcessWait.text()}")
+end 'a child whose main returns over a wait for a lock of its own and one for another process halts the run, naming the row'
+
+// lockedAcceptor is a coroutine that holds the locked file's lock while it waits at an accept of its own listener.
+function lockedAcceptor(mutates p ast.Project) returns ir.IrFunction
+	var net = Net.over(Fn.new(p, name: "lockedAcceptor", convs: ir.ConvList.create(0)))
+	let site = net.listening()
+	let handle = lockedOpen(net, exclusive: true, wait: false)
+	_ = net.accept(site.listener)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: handle)
+	net.endListening(site)
+	return net.b.idle()
+end 'lockedAcceptor'
+
+// startsAcceptorAndWaiter starts a coroutine that takes the lock and waits at an accept, and one that waits for the lock, each parked as
+// it goes on.
+function startsAcceptorAndWaiter(mutates b Fn, acceptor ir.IrFunction, waiter ir.IrFunction)
+	_ = startAsync(b, target: acceptor.decl, args: ir.RegList.create(0))
+	b.sleep(1)
+	_ = startAsync(b, target: waiter.decl, args: ir.RegList.create(0))
+	b.sleep(1)
+end 'startsAcceptorAndWaiter'
+
+// No other process can connect to the root's listener, so the lock is never given up; one might to a child's.
+test 'a lock held by a thread at an accept as main returns is a deadlock of the root and halts the run of a child'
+	var p = ir.irProject()
+	let acceptor = lockedAcceptor(p)
+	let waiter = lockUser(p, use: LockUse.waits)
+	var b = Fn.main(p)
+	startsAcceptorAndWaiter(b, acceptor: acceptor, waiter: waiter)
+	let root = runWith(p, main: b.idle(), others: twoFunctions(acceptor, b: waiter), seed: 0, wantFrees: false)
+	if not root.deadlocked or root.unmodelled.isSome() then panic("root: deadlocked {root.deadlocked}, stdout {root.stdout}, stderr {root.stderr}")
+	var childProject = ir.irProject()
+	let childAcceptor = lockedAcceptor(childProject)
+	let childWaiter = lockUser(childProject, use: LockUse.waits)
+	var tree = Tree.begin(childProject)
+	tree.collects(Spawning.collecting(), ms: 0)
+	tree.child()
+	startsAcceptorAndWaiter(tree.parts.net.b, acceptor: childAcceptor, waiter: childWaiter)
+	let main = tree.parts.endChild(0)
+	let out = runWith(tree.project, main: main, others: twoFunctions(childAcceptor, b: childWaiter), seed: 0, wantFrees: false)
+	expectUnmodelled(out, why: HaltReason.crossProcessWait, fragment: "rt.socket.accept {HaltReason.crossProcessWait.text()}")
+end 'a lock held by a thread at an accept as main returns is a deadlock of the root and halts the run of a child'
+
+test 'a child that outlives its collect s deadline after its main has returned is cut'
+	var p = ir.irProject()
+	let sleeper = lockUser(p, use: LockUse.sleeps)
+	let waiter = lockUser(p, use: LockUse.waits)
+	var tree = Tree.begin(p)
+	tree.collects(Spawning.collecting(), ms: 10)
+	tree.child()
+	_ = startAsync(tree.parts.net.b, target: sleeper.decl, args: ir.RegList.create(0))
+	tree.sleeps(1)
+	_ = startAsync(tree.parts.net.b, target: waiter.decl, args: ir.RegList.create(0))
+	tree.sleeps(1)
+	tree.says("returns ")
+	let main = tree.parts.endChild(0)
+	let out = runWith(tree.project, main: main, others: twoFunctions(sleeper, b: waiter), seed: 0, wantFrees: false)
+	expectBegins("cut after main", out: out, text: "2 1 |")
+	if not out.stdout.contains("returns ") or out.stdout.contains("slept") or out.stdout.contains("taken") then panic("cut after main: stdout {out.stdout}")
+end 'a child that outlives its collect s deadline after its main has returned is cut'
+
 test 'a lock of the program keeps out the lock of its child, which gets 0 where it does not wait'
 	var tree = lockedByRoot()
 	_ = lockedOpen(tree.parts.net, exclusive: false, wait: false)

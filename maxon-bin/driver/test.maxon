@@ -676,11 +676,10 @@ type CorpusOptions
 	var workerCounts as project.CountList
 	// pins are the hash seed and tier drawn once for the run, which every program it starts is given.
 	var pins as HashPins
-	// workingDirectory is where the spec tests' programs run (madeRunDirectory); the corpus's run in the runner's own
-	// (inheritedDirectory).
+	// workingDirectory is where the spec tests' programs run (madeRunDirectory), one for the run. A program of the corpus runs in
+	// a directory of its own for each run of it (RunDirectory), and reads none of the two.
 	var workingDirectory as String
-	// sanitizedDirectory is where the sanitized builds of the spec tests run (specSanitizedPrefix), and the corpus's programs' in
-	// the runner's own (inheritedDirectory).
+	// sanitizedDirectory is where the sanitized builds of the spec tests run (specSanitizedPrefix).
 	var sanitizedDirectory as String
 	// honours is what the run can honour of what its cases ask for: the cases that reach a real external
 	// host (commandline.networkFlag), which a run leaves out by default, and the capabilities of the host that the run found.
@@ -1310,16 +1309,18 @@ end 'checkTest'
 
 // runNativeRuns runs the executable runs times, and each run must give what the program expects; a failure says which run
 // it was and under what worker count, since a program that schedules behaviours runs under another schedule each time. A
-// pass says how long the runs took and how many they were. The first run that fails ends the runs.
-function runNativeRuns(exe String, expect Expectation, runs Count, options CorpusOptions, serial Count) returns TestResult
+// pass says how long the runs took and how many they were. The first run that fails ends the runs. Each run is in a working
+// directory of its own below runScratch's (RunDirectory), which a run that leaves anything in fails for.
+function runNativeRuns(exe String, expect Expectation, runs Count, options CorpusOptions, serial Count, runScratch Scratch) returns TestResult
 	var counts = options.workerCounts.clone()
 	if counts.count() == 0 then counts.push(0)
 	let started = Clock.nowNanos() as Count
 	for at in 0 upto counts.count() 'counts'
 		let workers = counts.get(at)
-		for run in 0 upto runs 'runs'
-			let result = runNative(exe, expect: expect, runner: options.runner, workers: workers, pins: options.pins, serial: serial)
-			if result.outcome == TestOutcome.testFailed then return failedRun(result, number: run + 1, runs: runs, workers: workers)
+		for number in 0 upto runs 'runs'
+			let directory = RunDirectory.make(runScratch, name: "{serial}-{workers}-{number}")
+			let result = heldToItsDirectory(runNative(exe, expect: expect, runner: options.runner, workers: workers, pins: options.pins, serial: serial, directory: directory.path), directory: directory, run: FailedRun.native)
+			if result.outcome == TestOutcome.testFailed then return failedRun(result, number: number + 1, runs: runs, workers: workers)
 		end 'runs'
 	end 'counts'
 	var passed = TestResult.of(TestOutcome.testPassed)
@@ -1455,17 +1456,31 @@ function compileFile(shared SharedRuntime, file String, dir String, name String,
 end 'compileFile'
 
 // runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
-// of the directive is not enforced.
-function runNative(exe String, expect Expectation, runner TargetRunner, workers Count, pins HashPins, serial Count) returns TestResult
+// of the directive is not enforced. The program runs in directory.
+function runNative(exe String, expect Expectation, runner TargetRunner, workers Count, pins HashPins, serial Count, directory String) returns TestResult
 	var environment = StringArray.create(0)
 	if workers > 0 then environment.push("{ir.maxProcsVariable}={workers}")
-	match consumes runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: pins, serial: serial, runEnd: Option.none) 'run'
+	match consumes runExecutable(exe, runner: runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: pins, serial: serial, runEnd: Option.none) 'run'
 		ran(out) then return checkProgramRun(out, running: ast.StringList.create(0), exe: exe, expect: expect)
 		leftRunning(out, running) then return checkProgramRun(out, running: running, exe: exe, expect: expect)
 		cannotStart(reason) then return TestResult.failed("cannot run {exe}: {reason}")
 		timedOut(report) then return TestResult.failed(report)
 	end 'run'
 end 'runNative'
+
+// heldToItsDirectory is result, failed when the program left entries in its working directory, which ended removes: the failure
+// names them (left <label>/<name>), after the failure of the run itself where it has one. run is the run it is of.
+function heldToItsDirectory(consumes result TestResult, directory RunDirectory, run FailedRun) returns TestResult
+	let left = directory.ended()
+	if left.count() == 0 then return result
+	let report = scratchLeftoverReport("the program left entries in its working directory, which is removed", leftovers: left)
+	if result.outcome == TestOutcome.testFailed 'failed'
+		var failed = result
+		failed.detail = "{failed.detail}\n{report}"
+		return failed
+	end 'failed'
+	return TestResult.failedIn(run, detail: report)
+end 'heldToItsDirectory'
 
 // sanitizerReportStart opens the report of a failed check of a build with --sanitize (runtime/sanitize.maxon), as
 // docs/CLI_REFERENCE.md gives it.
@@ -1564,16 +1579,17 @@ function sanitizedUnbuilt(errs diag.ErrorList) returns TestResult
 end 'sanitizedUnbuilt'
 
 // sanitizedProgramRun compiles the program of file again on sanitized, the runtime prepared with the sanitizer, to exe, and runs
-// it once as runNative runs the plain build, under the run's own worker count.
-function sanitizedProgramRun(sanitized SharedRuntime, file String, exe String, expect Expectation, options CorpusOptions, serial Count) returns TestResult
+// it once as runNative runs the plain build, under the run's own worker count, in a working directory of its own below runScratch's.
+function sanitizedProgramRun(sanitized SharedRuntime, file String, exe String, expect Expectation, options CorpusOptions, serial Count, runScratch Scratch) returns TestResult
 	var errs = diag.ErrorList.create(0)
 	_ = compileProjectWith(sanitized, path: file, output: exe, options: testOptions(sanitized.blankOptions()), errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	var environment = StringArray.create(0)
 	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
-	let run = runExecutable(exe, runner: options.runner, directory: options.sanitizedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
+	let directory = RunDirectory.make(runScratch, name: "{serial}-sanitized")
+	let run = runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
 	_ = project.deleteFile(exe)
-	return sanitizedRun(run, hold: SanitizedHold.of(expect))
+	return heldToItsDirectory(sanitizedRun(run, hold: SanitizedHold.of(expect)), directory: directory, run: FailedRun.sanitized)
 end 'sanitizedProgramRun'
 
 function checkProgramRun(out ProgramOutput, running ast.StringList, exe String, expect Expectation) returns TestResult

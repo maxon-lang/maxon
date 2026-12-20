@@ -1,0 +1,49 @@
+// A service that is stopped at once before its factory has run drops its messages and runs its factory all the same, so the factory, which
+// main's return keeps from starting, is not let through with them (goesOnAfterMain). Each record is queued on a service of its own, in the
+// states the scheduler would find it in, among them a posted message that an event queued as its service ended: the end has taken the arms
+// back, and the state lives on while the message holds the service.
+// with: runtime/handservices
+//> a factory of a service that runs: refused
+//> a factory of a stopped service: refused
+//> a message to a service that runs: refused
+//> a message to a stopped service: goes on
+//> a message that was shed: goes on
+//> a posted message to a service that runs: refused
+//> a cancelled posted message: goes on
+//> a posted message to a stopped service: goes on
+//> a posted message to a service with no state: goes on
+//> a posted message to a service that has ended: goes on
+
+let noState = 0 as Count
+
+function main() returns ExitCode
+	asked("a factory of a service that runs", state: noState, stopped: false, kind: 0, mark: 0)
+	asked("a factory of a stopped service", state: noState, stopped: true, kind: 0, mark: 0)
+	asked("a message to a service that runs", state: set, stopped: false, kind: 0, mark: 0)
+	asked("a message to a stopped service", state: set, stopped: true, kind: 0, mark: 0)
+	asked("a message that was shed", state: set, stopped: false, kind: requestShed, mark: 0)
+	asked("a posted message to a service that runs", state: set, stopped: false, kind: requestPosted, mark: 0)
+	asked("a cancelled posted message", state: set, stopped: false, kind: requestPosted, mark: postedCancelled)
+	asked("a posted message to a stopped service", state: set, stopped: true, kind: requestPosted, mark: 0)
+	asked("a posted message to a service with no state", state: noState, stopped: false, kind: requestPosted, mark: 0)
+	asked("a posted message to a service that has ended", state: set, stopped: false, kind: requestPosted, mark: 0, armed: armedEnded)
+	return 0
+end 'main'
+
+function asked(what String, state Count, stopped bool, kind Count, mark Count, armed Count = 0)
+	let svc = newHandService()
+	__Raw.storeWord(svc, offset: serviceStateOffset, value: state)
+	__Raw.storeWord(svc, offset: serviceArmedOffset, value: armed)
+	if stopped then _ = stopNowRecord(svc)
+	let record = handRecord(svc, code: __Raw.codeAddress("neverRun"))
+	__Raw.storeWord(record, offset: markOffset(), value: mark)
+	__Raw.storeWord(record, offset: postedSocketOffset(), value: 0)
+	_ = queueOn(record, svc: svc, kind: kind)
+	write(standardOutputStream, text: what)
+	write(standardOutputStream, text: ": goes on\n" if goesOnAfterMain(behaviourEntry(record)) else ": refused\n")
+	freeUncounted(record)
+end 'asked'
+
+function neverRun(record Count) returns Count
+	panic("a record that is only asked about ran")
+end 'neverRun'

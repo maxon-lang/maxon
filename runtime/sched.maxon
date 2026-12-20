@@ -35,7 +35,7 @@ let unset = 0 as Count
 let set = 1 as Count
 
 // What schedMainEndedOffset holds: unset while main runs; set once main has returned in an executable that counts its
-// allocations, from when nothing new starts; drainDecided once the drain's end has been decided (letHandGo), which is final: from
+// allocations, from when no message starts (goesOnAfterMain); drainDecided once the drain's end has been decided (letHandGo), which is final: from
 // then on no thread is given a processor (idleProcGet), so nothing runs and no count changes.
 let drainDecided = 2 as Count
 
@@ -287,6 +287,8 @@ function scheduleLoop(context Count)
 		end 'noProc'
 		let g = findRunnable(context)
 		if g == noGreen then return
+		// The one door off the run queues: an entry that may not run is dropped here, from whichever queue it came, and stays counted as live.
+		if __Raw.loadAcquire(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedMainEndedOffset) != unset and not goesOnAfterMain(g) then continue 'schedule'
 		if __Raw.loadWord(context, offset: contextSpinningOffset) == set then resetSpinning(context)
 		if not isBehaviourEntry(g) and anyPinned(scheduler) and __Raw.loadWord(g, offset: greenLockedOffset) != noThread 'elsewhere'
 			startPinned(context, g: g)
@@ -341,8 +343,9 @@ end 'startPinned'
 // that are due (stealTimers, before any queue), its run queue, the global run queue, the event queue and the other
 // processors' queues, or else the processor goes idle and the thread waits, in the event queue
 // when something is pending there and no other thread waits in it (one that does is woken when it waits past the earliest
-// timer), until it is handed a processor. Once main has returned in an executable that counts its
-// allocations it takes nothing (idleAfterMain). It gives noGreen only on the main thread's drain, once that has ended.
+// timer), until it is handed a processor. The search is the same once main has returned, until the drain's end is
+// decided, since the program is alive while what has started runs or is in a blocking call; the caller drops what may not start then
+// (goesOnAfterMain). It gives noGreen only on the main thread's drain, once that has ended.
 // procInheritOffset of the processor it gave it for says whether it came from runnext (runqGet).
 function findRunnable(context Count) returns Count
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
@@ -353,13 +356,7 @@ function findRunnable(context Count) returns Count
 		// The processor runs no green thread here: a scheduling point, which the service table's grace period counts.
 		stepProgress(proc)
 		__Raw.storeWord(proc, offset: procInheritOffset, value: unset)
-		if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset 'mainEnded'
-			let started = startedAfterMain(scheduler, proc: proc)
-			if started != noGreen then return started
-			if idleAfterMain(context, scheduler: scheduler) then continue 'top'
-			return noGreen
-		end 'mainEnded'
-		if __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSchedTickOffset), right: 1) mod fairnessTicks == 0 and globalQueued(scheduler) 'fair'
+		if globalsTurn(proc) and globalQueued(scheduler) 'fair'
 			lock(scheduler, offset: schedLockOffset)
 			let fair = globalGet(scheduler, proc: proc, most: 1)
 			unlock(scheduler, offset: schedLockOffset)
@@ -378,7 +375,7 @@ function findRunnable(context Count) returns Count
 			unlock(scheduler, offset: schedLockOffset)
 			if global != noGreen then return global
 		end 'global'
-		if __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'take'
+		if eventsToTake(scheduler) 'take'
 			let taken = eventsReadied(scheduler, proc: proc, list: takeEventsAtOnce(context, scheduler: scheduler))
 			if taken != noGreen then return taken
 		end 'take'
@@ -387,8 +384,9 @@ function findRunnable(context Count) returns Count
 			if stolen != noGreen then return stolen
 		end 'steal'
 		sweepForQuiet(scheduler)
-		if idleProc(context, scheduler: scheduler) then continue 'top'
-		if eventsPending(scheduler) 'pending'
+		let idled = idleProc(context, scheduler: scheduler)
+		if idled == Idled.lookAgain then continue 'top'
+		if idled == Idled.mayWait and eventsPending(scheduler) and lateMayClaim(context, scheduler: scheduler) 'pending'
 			if __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
 				if waitInEventQueue(context, scheduler: scheduler) then continue 'top'
 			end 'wait' else 'claimed'
@@ -405,45 +403,49 @@ function findRunnable(context Count) returns Count
 	panic("the scheduler's search for work ended")
 end 'findRunnable'
 
-// startedAfterMain is the search for work once main has returned in an executable that counts its allocations: a green thread
-// that has started (it holds a stack), from the processor's queue or the global one, goes on until it finishes or parks, so
-// that a service's end that main waited for finishes before the count even where it was preempted or readied on its way;
-// a posted message to a service that has ended runs too, since its start only drops it (endedServiceMessage); any other entry
-// that has not started, a behaviour or a new green thread, is taken off the queues and never runs, and it stays counted as live. It gives noGreen once the queues hold no started green thread.
-function startedAfterMain(scheduler Count, proc Count) returns Count
-	while true 'take'
-		var entry = runqGet(proc)
-		if entry == noGreen and globalQueued(scheduler) 'global'
-			lock(scheduler, offset: schedLockOffset)
-			entry = globalGet(scheduler, proc: proc, most: 1)
-			unlock(scheduler, offset: schedLockOffset)
-		end 'global'
-		if entry == noGreen then return noGreen
-		if isBehaviourEntry(entry) 'behaviour'
-			if endedServiceMessage(__Raw.wrappingSub(entry, right: behaviourEntryTag)) then return entry
-		end 'behaviour' else if __Raw.loadWord(entry, offset: greenStackOffset) != noStack 'started'
-			return entry
-		end 'started'
-	end 'take'
-	panic("the search for started green threads ended")
-end 'startedAfterMain'
+// globalsTurn is whether a processor's slice to come is one that the global run queue is looked at first for, so that green threads that
+// ready one another on the processor's own queue keep none of the global one waiting for good.
+function globalsTurn(proc Count) returns bool
+	return __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSchedTickOffset), right: 1) mod fairnessTicks == 0
+end 'globalsTurn'
 
-// idleAfterMain is the search for work once main has returned in an executable that counts its allocations and no started
-// green thread is queued, where the process ends as an executable that does not count would, with what runs cut off: nothing
-// starts, and no timer or event is waited for. It says whether the thread holds a processor and is to look again, and false on the
-// main thread once every processor is idle (drainEnded).
-function idleAfterMain(context Count, scheduler Count) returns bool
-	if idleProc(context, scheduler: scheduler) then return true
-	return stopThread(context)
-end 'idleAfterMain'
+// eventsToTake is whether a search for work takes the events that have come: something waits for one, and no thread has the event queue.
+function eventsToTake(scheduler Count) returns bool
+	return __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0
+end 'eventsToTake'
+
+// goesOnAfterMain is whether an entry that a processor has taken, off a run queue or handed on in a turn (runTurn), runs once main has
+// returned in an executable that counts its allocations, which is where it belongs to something that has started. Both callers test
+// schedMainEndedOffset themselves, since every message and every slice passes there and a call would cost each of them. No
+// message starts then, whether a service's factory, a sent message or a posted one, and the messages queued behind it never do either.
+// What goes on is a green thread, started or new, since only started code makes one; a parallel loop's part, which the loop waits for;
+// the end of a service's state, which its stop has queued, and the release of a message that has run, kept by a mute (requestGoesOn); and
+// a message, sent or posted, whose start would only drop it (onlyDropped). The part is told apart first: it has no request slot and no
+// service, so no other word of it is read as a record's.
+function goesOnAfterMain(entry Count) returns bool
+	if not isBehaviourEntry(entry) then return true
+	let record = __Raw.wrappingSub(entry, right: behaviourEntryTag)
+	if __Raw.loadWord(record, offset: behaviourRunOffset) == __Raw.codeAddress("parallelHelper") then return true
+	return ownerHas(record, bit: requestGoesOn) or onlyDropped(record)
+end 'goesOnAfterMain'
+
+// What a thread does once it has idled its processor (idleProc): it holds one again and looks again, or it may wait in the event queue,
+// or its idling found the drain due and asked its end (unlockForDrain), and it stops. That one never waits in the event queue: the ask
+// left the end to a party that asks again, the claimant whose wait it broke, another hand or the thread started for queued work
+// (letHandGo), and a claim of its own, made while that party holds a processor for a moment, would have that party break it and claim in
+// its turn, the two taking the claim from each other for good.
+enum Idled
+	lookAgain
+	mayWait
+	askedDrain
+end 'Idled'
 
 // idleProc is the one door by which a thread idles its own processor, whose queue it has found empty, with the two looks that Go's
-// findRunnable makes round its releasep, so that no search for work idles one past a green thread queued since its last look. It says
-// whether the thread holds a processor and is to look again. The first look is in the hold of the lock that idles the processor: a put
-// on the global run queue before that hold is seen by it, and the wake of one after it finds the processor idle or a thread spinning.
-// The second, for a thread that was spinning, comes once it no longer is (takeProcForQueued). Where Go's takes the green thread in
-// that hold, here the caller does as it looks again, since once main has returned not every entry is run (startedAfterMain).
-function idleProc(context Count, scheduler Count) returns bool
+// findRunnable makes round its releasep, so that no search for work idles one past a green thread queued since its last look. The
+// first look is in the hold of the lock that idles the processor: a put on the global run queue before that hold is seen by it, and the
+// wake of one after it finds the processor idle or a thread spinning. The second, for a thread that was spinning, comes once it no
+// longer is (takeProcForQueued). Where Go's takes the green thread in that hold, here the caller does as it looks again.
+function idleProc(context Count, scheduler Count) returns Idled
 	lostWakeHold(scheduler, mark: 0, waitFor: testNoProcSeen)
 	dropHold(context, scheduler: scheduler)
 	lockToIdle(scheduler, proc: __Raw.loadWord(context, offset: contextProcOffset))
@@ -454,14 +456,14 @@ function idleProc(context Count, scheduler Count) returns bool
 	if asked or globalQueued(scheduler) 'again'
 		if asked then markSpinning(context, scheduler: scheduler)
 		unlock(scheduler, offset: schedLockOffset)
-		return true
+		return Idled.lookAgain
 	end 'again'
 	idleProcPut(scheduler, proc: releaseProc(context))
-	unlockForDrain(scheduler)
-	if not spinning then return false
+	let idled = Idled.askedDrain if unlockForDrain(scheduler) else Idled.mayWait
+	if not spinning then return idled
 	lostWakeHold(scheduler, mark: testSpinnerIdled, waitFor: testRequeueDone)
 	stopSpinning(context, scheduler: scheduler)
-	return takeProcForQueued(context, scheduler: scheduler)
+	return Idled.lookAgain if takeProcForQueued(context, scheduler: scheduler) else idled
 end 'idleProc'
 
 // lostWakeHold marks a point of the lost-wake hold reached (mark, or 0 for none) and sleeps until the point waitFor names is
@@ -490,56 +492,114 @@ end 'parkHold'
 // the hold: the mark under the lock never lands after the end, and the end lets every thread it holds go, where a wait for a
 // release that the end cleared would strand that thread and the processor it holds.
 function holdAt(scheduler Count, hold Count, mark Count, bits Count, value Count, blocking bool) returns bool
-	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return false
+	let holdWord = holdsWord(hold)
+	let markWord = holdsWordOr(mark, none: holdWord)
+	let bitsWord = holdsAwaited(bits, value: value, none: holdWord)
+	if (__Raw.loadAcquire(scheduler, offset: holdWord) and hold) == 0 then return false
 	lock(scheduler, offset: schedHoldLockOffset)
-	let holds = __Raw.loadWord(scheduler, offset: schedTestHoldsOffset)
-	if (holds and hold) == 0 'ended'
+	if (__Raw.loadWord(scheduler, offset: holdWord) and hold) == 0 'ended'
 		unlock(scheduler, offset: schedHoldLockOffset)
 		return false
 	end 'ended'
-	if (holds and mark) != mark 'mark'
+	if (__Raw.loadWord(scheduler, offset: markWord) and mark) != holdsPlaces(mark) 'mark'
 		holdsChangeLocked(scheduler, clear: 0, add: mark)
 	end 'mark' else 'marked'
 		unlock(scheduler, offset: schedHoldLockOffset)
 	end 'marked'
 	if blocking then enterBlocking()
-	holdUntil(scheduler, hold: hold, bits: bits, value: value)
+	holdWait(scheduler, holdWord: holdWord, hold: hold, bitsWord: bitsWord, bits: bits, value: value)
 	if blocking then exitBlocking()
 	return true
 end 'holdAt'
 
-// holdUntil sleeps until the bits of schedTestHoldsOffset that bits names hold value, or the test ends the hold that hold names
+// holdUntil sleeps until the bits of the hold set that bits names hold value, or the test ends the hold that hold names
 // (holdSleep).
 function holdUntil(scheduler Count, hold Count, bits Count, value Count)
+	let holdWord = holdsWord(hold)
+	holdWait(scheduler, holdWord: holdWord, hold: hold, bitsWord: holdsAwaited(bits, value: value, none: holdWord), bits: bits, value: value)
+end 'holdUntil'
+
+// holdWait is holdUntil once the words of hold and bits are known.
+function holdWait(scheduler Count, holdWord Count, hold Count, bitsWord Count, bits Count, value Count)
 	while true 'held'
 		lock(scheduler, offset: schedHoldLockOffset)
-		let holds = __Raw.loadWord(scheduler, offset: schedTestHoldsOffset)
-		if (holds and hold) == 0 or (holds and bits) == value 'reached'
+		let ended = (__Raw.loadWord(scheduler, offset: holdWord) and hold) == 0
+		if ended or (__Raw.loadWord(scheduler, offset: bitsWord) and bits) == holdsPlaces(value) 'reached'
 			unlock(scheduler, offset: schedHoldLockOffset)
 			return
 		end 'reached'
 		holdSleep(scheduler)
 	end 'held'
-end 'holdUntil'
+end 'holdWait'
 
-// everyHold clears every bit of schedTestHoldsOffset, as a test's store of the word does (testHoldsChange).
-let everyHold = 0xFFFFFFFFFFFFFFFF as Count
+// holdsTagShift is where a value of the hold set has its tag: the top testHoldWords bits, the one set naming the word of the set that
+// the places below it are in.
+let holdsTagShift = wordBits - testHoldWords
 
-// testHoldsChange is the door of schedTestHoldsOffset for a test of the runtime and the holds it sets: it clears the bits of clear
-// and sets those of add (holdsChangeLocked).
+let holdsPlaceBits = (1 shl holdsTagShift) - 1
+
+// holdsWord is the offset of the word of the hold set that value's tag names. A value that names two words, or none, is a panic in
+// every door, whether a test holds it or not, so that the wrong value fails in every run: a load or a store of the set is one word's.
+function holdsWord(value Count) returns Count
+	let tag = value shr holdsTagShift
+	if tag == 0 then panic("a value of the test hold set names no word of it: build it from the bits of layout_gen")
+	if (tag and __Raw.wrappingSub(tag, right: 1)) != 0 then panic("a value of the test hold set names bits of two of its words: change them in two calls, or put the bits in one word")
+	return __Raw.wrappingAdd(schedTestHoldsOffset, right: shiftedUp(__Builtins.trailingZeros(tag), bits: wordBytesShift))
+end 'holdsWord'
+
+// holdsPlaces is value without its tag: the bits of its word that it names.
+function holdsPlaces(value Count) returns Count
+	return value and holdsPlaceBits
+end 'holdsPlaces'
+
+// holdsWordOr is holdsWord of a mark or of the bits that a hold waits for, of which 0 is none: no mark, or no wait, which none, a
+// word the door reads anyway, stands in for.
+function holdsWordOr(value Count, none Count) returns Count
+	return holdsWord(value) if value != 0 else none
+end 'holdsWordOr'
+
+// holdsAwaited is the word of the bits that a hold waits for (holdsWordOr), which value, 0 or a value of the same word, is to be.
+function holdsAwaited(bits Count, value Count, none Count) returns Count
+	let word = holdsWordOr(bits, none: none)
+	if value != 0 and (bits == 0 or holdsWord(value) != word) then panic("a test hold waits for a value of another word of the hold set than its bits: give it a value of their word")
+	return word
+end 'holdsAwaited'
+
+// testHeld is the one look at the hold set outside a change of it: whether any of the bits of one of its words that bits names is set.
+function testHeld(scheduler Count, bits Count) returns bool
+	return (__Raw.loadAcquire(scheduler, offset: holdsWord(bits)) and bits) != 0
+end 'testHeld'
+
+// testHoldsChange is the door of the hold set for a test of the runtime and the holds it sets: it clears the bits of clear and sets
+// those of add (holdsChangeLocked).
 function testHoldsChange(scheduler Count, clear Count, add Count)
 	lock(scheduler, offset: schedHoldLockOffset)
 	holdsChangeLocked(scheduler, clear: clear, add: add)
 end 'testHoldsChange'
 
-// holdsChangeLocked changes schedTestHoldsOffset under schedHoldLockOffset, which every change of the word holds, so that a hold's
-// look at the word and its mark are one step that a test's end of the hold is wholly before or after (holdAt), then lets the lock
-// go and wakes every thread that sleeps on a hold to look at the word again (holdWakeLocked).
+// holdsChangeLocked changes the hold set under schedHoldLockOffset, which every change of it holds, so that a hold's look at it and
+// its mark are one step that a test's end of the hold is wholly before or after (holdAt), then lets the lock go and wakes every
+// thread that sleeps on a hold to look again (holdWakeLocked). clear and add are each 0 or the bits of one word, and clear may be
+// everyHold, which clears every word.
 function holdsChangeLocked(scheduler Count, clear Count, add Count)
-	let v = __Raw.loadWord(scheduler, offset: schedTestHoldsOffset)
-	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(v, right: v and clear) or add)
+	if clear == everyHold 'every'
+		var word = 0 as Count
+		while word < testHoldWords 'words'
+			__Raw.storeRelease(scheduler, offset: __Raw.wrappingAdd(schedTestHoldsOffset, right: shiftedUp(word, bits: wordBytesShift)), value: 0)
+			word = word + 1
+		end 'words'
+	end 'every' else 'some'
+		if clear != 0 then holdsWordChange(scheduler, word: holdsWord(clear), clear: holdsPlaces(clear), add: 0)
+	end 'some'
+	if add != 0 then holdsWordChange(scheduler, word: holdsWord(add), clear: 0, add: holdsPlaces(add))
 	holdWakeLocked(scheduler)
 end 'holdsChangeLocked'
+
+// holdsWordChange clears and sets places of one word of the hold set, under schedHoldLockOffset.
+function holdsWordChange(scheduler Count, word Count, clear Count, add Count)
+	let v = __Raw.loadWord(scheduler, offset: word)
+	__Raw.storeRelease(scheduler, offset: word, value: __Raw.wrappingSub(v, right: v and clear) or add)
+end 'holdsWordChange'
 
 // holdSleep is Go's lock_sema.go notesleep for a thread held by a test, which has found its hold's predicate false under
 // schedHoldLockOffset: it pushes itself on the hold's sleepers, lets the lock go and sleeps until a change of the holds, or of
@@ -586,7 +646,7 @@ end 'testStateChanged'
 
 // stateAwaited is testStateChanged's load of the word, which a park makes in line and calls nothing for where no test waits.
 function stateAwaited(scheduler Count) returns bool
-	return bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testWatch or testHoldPublishedWaiter)
+	return testHeld(scheduler, bits: testWatch or testHoldPublishedWaiter)
 end 'stateAwaited'
 
 // watchUntil has a test's green thread sleep, in a blocking call, until a condition holds: the code at an address, called with
@@ -607,7 +667,7 @@ function watchOnThread(condition Count, argument Count)
 	while true 'watch'
 		lock(scheduler, offset: schedHoldLockOffset)
 		let reached = __Raw.callCode1(condition, arg1: argument) != unset
-		if reached or not bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testWatch) 'ended'
+		if reached or not testHeld(scheduler, bits: testWatch) 'ended'
 			unlock(scheduler, offset: schedHoldLockOffset)
 			if not reached then panic("a test waits for a state of the runtime with testWatch clear")
 			return
@@ -616,15 +676,61 @@ function watchOnThread(condition Count, argument Count)
 	end 'watch'
 end 'watchOnThread'
 
+// lateClaimsForgotten clears testLateClaimed under the scheduler's lock before a decider looks at the claim: a claim made before then is
+// still held at the look, since it is given back under the lock (claimGivenBack), so the decider sees it and does not decide.
+function lateClaimsForgotten(scheduler Count)
+	if testHeld(scheduler, bits: testHoldLateClaim) then testHoldsChange(scheduler, clear: testLateClaimed, add: 0)
+end 'lateClaimsForgotten'
+
+// lateDecisionHold holds the decider of the drain's end for testHoldLateClaim, under the scheduler's lock, which no party it waits for
+// takes before it has marked testLateClaimed.
+function lateDecisionHold(scheduler Count)
+	if not testHeld(scheduler, bits: testHoldLateClaim) or testHeld(scheduler, bits: testLateAfterEnd) then return
+	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	holdUntil(scheduler, hold: testHoldLateClaim, bits: testLateClaimed, value: testLateClaimed)
+end 'lateDecisionHold'
+
+// lateClaimant is whether testHoldLateClaim acts on a thread's claim: once main has returned.
+function lateClaimant(scheduler Count) returns bool
+	if not testHeld(scheduler, bits: testHoldLateClaim) then return false
+	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset
+end 'lateClaimant'
+
+// lateMayClaim is whether a thread that finds events pending claims the event queue: under testHoldLateClaim, once main has returned,
+// only the claimant does, held before its claim.
+function lateMayClaim(context Count, scheduler Count) returns bool
+	if not lateClaimant(scheduler) then return true
+	if __Raw.loadAcquire(scheduler, offset: schedLateClaimantOffset) != context then return false
+	if testHeld(scheduler, bits: testLateAfterEnd) 'after'
+		_ = holdAt(scheduler, hold: testHoldLateClaim, mark: testEndHeld, bits: testLateDecided, value: testLateDecided, blocking: false)
+	end 'after' else 'between'
+		_ = holdAt(scheduler, hold: testHoldLateClaim, mark: testEndHeld, bits: testEndHeld, value: 0, blocking: false)
+	end 'between'
+	return true
+end 'lateMayClaim'
+
+// lateClaimHold is testHoldLateClaim between a claim's two looks: the claimant marks testLateClaimed and waits for the decision, and a
+// claim of another thread, made before main returned, marks it.
+function lateClaimHold(context Count, scheduler Count)
+	if not lateClaimant(scheduler) then return
+	if __Raw.loadAcquire(scheduler, offset: schedLateClaimantOffset) == context 'claimant'
+		_ = holdAt(scheduler, hold: testHoldLateClaim, mark: testLateClaimed, bits: testLateDecided, value: testLateDecided, blocking: false)
+	end 'claimant' else 'other'
+		testHoldsChange(scheduler, clear: 0, add: testLateClaimed)
+	end 'other'
+end 'lateClaimHold'
+
 // testMarkOnce tells a test that sets hold of a state that a thread comes to again and again: it sets the mark the first time.
 function testMarkOnce(scheduler Count, hold Count, mark Count)
-	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and (hold or mark)) == hold then testHoldsChange(scheduler, clear: 0, add: mark)
+	let markWord = holdsWord(mark)
+	if not testHeld(scheduler, bits: hold) then return
+	if (__Raw.loadAcquire(scheduler, offset: markWord) and mark) == 0 then testHoldsChange(scheduler, clear: 0, add: mark)
 end 'testMarkOnce'
 
 // inHandHold is endHold of testHoldInHand for the first take that comes to it: a later one passes while the mark stands, so that a
 // test holds one take beside another.
 function inHandHold(scheduler Count)
-	if bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testEndHeld) then return
+	if testHeld(scheduler, bits: testEndHeld) then return
 	endHold(false, hold: testHoldInHand)
 end 'inHandHold'
 
@@ -633,7 +739,7 @@ end 'inHandHold'
 // steal at once.
 function mayStartSpinning(context Count, scheduler Count) returns bool
 	if __Raw.loadWord(context, offset: contextSpinningOffset) == set then return true
-	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldDrop) != 0 then return false
+	if testHeld(scheduler, bits: testHoldDrop) then return false
 	let busy = __Raw.wrappingSub(procCount(scheduler), right: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset))
 	let spinning = __Raw.loadAcquire(scheduler, offset: schedSpinningOffset)
 	if __Raw.wrappingAdd(spinning, right: spinning) >= busy then return false
@@ -664,14 +770,13 @@ end 'stopSpinning'
 // readied while it spun, whose readier saw a spinning thread and woke none, would otherwise wait. When some queue holds
 // work the thread takes an idle processor and spins again. The global queue is read in the hold that takes the processor,
 // which must come after stopSpinning's atomic step: a readier whose put follows the read then sees this thread's spinning
-// ended, and wakes a thread itself unless another spins, which checks in its turn. Once main has returned no thread steals, so a
-// ring's work is its own processor's and only the global queue is looked at.
+// ended, and wakes a thread itself unless another spins, which checks in its turn.
 function takeProcForQueued(context Count, scheduler Count) returns bool
 	lock(scheduler, offset: schedLockOffset)
 	var proc = noProc
 	if globalQueued(scheduler) then proc = idleProcGetSpinning(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
-	if proc == noProc and __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == unset and ringsQueued(scheduler) 'rings'
+	if proc == noProc and ringsQueued(scheduler) 'rings'
 		lock(scheduler, offset: schedLockOffset)
 		proc = idleProcGetSpinning(scheduler)
 		unlock(scheduler, offset: schedLockOffset)
@@ -732,14 +837,16 @@ end 'nextRandom'
 // the earliest timer, or a completion, or a break. Then it gives the claim back (claimGivenBack) and says whether it got a processor.
 function waitInEventQueue(context Count, scheduler Count) returns bool
 	endHold(false, hold: testHoldEventWait)
-	// A claim made after the drain's end was decided, or that finds nothing pending, is given back with no wait: nothing runs any more
-	// and nobody would break it, or what was pending went before the claim and its taker saw no claim to break (breakIdlePoller).
-	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided or not eventsPending(scheduler) 'nothing'
-		endHold(false, hold: testHoldEmptyClaim)
-		return claimGivenBack(context, scheduler: scheduler, list: noGreen)
-	end 'nothing'
+	// A claim that finds nothing pending, or that was made after the drain's end was decided, is given back with no wait: what was pending
+	// went before the claim and its taker saw no claim to break (breakIdlePoller), or nothing runs any more and nobody would break it. The
+	// decision is looked for last: a claim it did not see finds the drain due until it is made (eventsPending), and the decision after.
+	let idle = not eventsPending(scheduler)
+	lateClaimHold(context, scheduler: scheduler)
+	let nothing = idle or __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided
+	endHold(false, hold: testHoldClaimLooked)
+	if nothing then return claimGivenBack(context, scheduler: scheduler, list: noGreen)
 	// Read before the timers, so that a wait the adjust hold is told of read them inside its span.
-	let pastScan = (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testAdjustScanning) != 0
+	let pastScan = testHeld(scheduler, bits: testAdjustScanning)
 	let next = timersNext(scheduler)
 	var delay = takeEventsForever
 	if next != noTimer 'timer'
@@ -776,17 +883,27 @@ function claimGivenBack(context Count, scheduler Count, list Count) returns bool
 	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: took)
 	unlock(scheduler, offset: schedLockOffset)
 	acquireProc(context, proc: proc)
-	let first = eventsReadied(scheduler, proc: proc, list: list)
-	if first != noGreen then runqPut(proc, g: first, next: false)
+	_ = readiedQueued(scheduler, proc: proc, list: list)
 	return true
 end 'claimGivenBack'
+
+// readiedQueued queues what a take readied where the thread that holds proc finds it as it looks again, and says whether there was any.
+function readiedQueued(scheduler Count, proc Count, list Count) returns bool
+	let first = eventsReadied(scheduler, proc: proc, list: list)
+	if first == noGreen then return false
+	runqPut(proc, g: first, next: false)
+	return true
+end 'readiedQueued'
 
 // eventsPending is whether a thread should wait in the event queue rather than stop: a timer is armed or a green thread waits
 // on an event entry. Once nothing is left (nothingLeft, exact with every processor idle) every entry left on a heap is
 // dead, since an armed timer and a sleeping green thread are live, and none is waited for: the threads that quiesceForCount
-// waits to park stop instead of waiting until a dead entry's when.
+// waits to park stop instead of waiting until a dead entry's when. Nor is any waited for where the drain may be over (drainDue), which is
+// what keeps a park from holding the end: a thread that claimed the event queue there would keep the asker of the end from deciding it,
+// and, its wait broken, ask in its turn while another claims. A read of drainDue without the lock may find it due as the monitor takes a
+// processor from a blocking call; the monitor then finds that processor the last busy one and starts a thread for the event queue.
 function eventsPending(scheduler Count) returns bool
-	if nothingLeft(scheduler) then return false
+	if nothingLeft(scheduler) or drainDue(scheduler) then return false
 	return timersNext(scheduler) != noTimer or __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0
 end 'eventsPending'
 
@@ -898,14 +1015,17 @@ function drainEnded(context Count, scheduler Count) returns bool
 end 'drainEnded'
 
 // drainDue is whether the drain may be over, under the lock: main has returned in an executable that counts its allocations,
-// every processor is idle, no exit is under way (exitUnderWay) and no green thread is held by a debugger, whose release queues it and
-// so has the question asked again (releaseHeldGreens), as a held one is no deadlock either (heldBack). The thread that idles the last
+// every processor is idle, no exit is under way (exitUnderWay), no green thread is in a blocking call without a processor, which goes on
+// with one as the call returns and whose idling of it has the question asked again, and none is held by a debugger, whose release queues it
+// and so has the question asked again (releaseHeldGreens), as a held one is no deadlock either (heldBack). Until then the program is alive
+// and its timers and events are waited for (eventsPending). The thread that idles the last
 // processor asks it (unlockForDrain), and the one that lets a hand go, which decides (letHandGo). A green thread takes the exit claim
 // while it holds a processor, so the hold of the lock that idles that processor, by its thread or by the monitor's retake of it, comes
 // after the claim and reads it.
 function drainDue(scheduler Count) returns bool
 	if __Raw.loadWord(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), offset: contextDrainsOffset) != set then return false
-	if exitUnderWay(scheduler) or __Raw.loadWord(scheduler, offset: schedHeldGreensOffset) != noGreen then return false
+	if exitUnderWay(scheduler) or __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) != noGreen then return false
+	if __Raw.loadAcquire(scheduler, offset: schedSyscallNoProcOffset) != 0 then return false
 	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == set and allProcsIdle(scheduler)
 end 'drainDue'
 
@@ -996,7 +1116,8 @@ end 'takeInHand'
 // no event that had come by then is missed.
 //
 // The decision (drainDecided) is final: no thread is given a processor after it (idleProcGet), so what a later take readies is queued
-// and never run, and no count changes. The main thread is woken, taken off the idle list, to read the counts.
+// and never run, and no count changes. The main thread is woken, taken off the idle list, to read the counts. A thread that claims the
+// event queue once the claim was read here, which may be the main thread, does not wait there (waitInEventQueue).
 function letHandGo(scheduler Count, list Count)
 	let hands = __Raw.atomicAdd(scheduler, offset: schedHandsOffset, value: stepDown)
 	if hands == 0 then panic("the count of hands that hold events went below 0")
@@ -1004,18 +1125,17 @@ function letHandGo(scheduler Count, list Count)
 		injectGreenList(scheduler, proc: noProc, list: list)
 		return
 	end 'undue'
+	lateClaimsForgotten(scheduler)
 	let claimed = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0
 	let runnable = list != noGreen or globalQueued(scheduler)
 	if hands == 1 and not claimed and not runnable 'decided'
 		let main = __Raw.loadWord(scheduler, offset: schedMainThreadOffset)
-		_ = __Raw.atomicExchange(scheduler, offset: schedMainEndedOffset, value: drainDecided)
+		lateDecisionHold(scheduler)
+		__Raw.storeRelease(scheduler, offset: schedMainEndedOffset, value: drainDecided)
+		testMarkOnce(scheduler, hold: testHoldLateClaim, mark: testLateDecided)
 		let woken = __Raw.loadWord(main, offset: contextStoppedOffset) == set and takeIdleThread(scheduler, context: main)
 		unlock(scheduler, offset: schedLockOffset)
 		if woken then wakeThread(main)
-		// A thread that claimed the event queue after the claim was read above waits there for good unless it is broken, and may be
-		// the main thread: the decision is stored with an exchange so that either that thread sees it (waitInEventQueue looks as it
-		// has claimed) or this read sees its claim.
-		if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
 		return
 	end 'decided'
 	injectGreenList(scheduler, proc: noProc, list: list)
@@ -1145,7 +1265,7 @@ function handOffProc(scheduler Count, proc Count)
 	end 'eventQueue'
 	let when = timersWake(proc)
 	idleProcPut(scheduler, proc: proc)
-	unlockForDrain(scheduler)
+	_ = unlockForDrain(scheduler)
 	if when != noTimer then wakeEventQueue(scheduler, at: when)
 end 'handOffProc'
 
@@ -1188,22 +1308,34 @@ end 'idleProcPut'
 
 // unlockForDrain lets the scheduler's lock go after a change that may end the main thread's drain: whether it may is read
 // under the lock (drainDue), and endDrain, which takes the lock itself, asks only after it is let go. The hand of its take is raised
-// in this hold: raised later, another party could decide between the two on a take made before this processor went idle.
-function unlockForDrain(scheduler Count)
+// in this hold: raised later, another party could decide between the two on a take made before this processor went idle. It says
+// whether it asked.
+function unlockForDrain(scheduler Count) returns bool
 	let due = drainDue(scheduler)
 	if due then _ = __Raw.atomicAdd(scheduler, offset: schedHandsOffset, value: 1)
 	let asked = drainAskHeld(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
 	if due then endDrain(scheduler)
-	if asked then testHoldsChange(scheduler, clear: everyHold, add: 0)
+	if asked then endAskHold(scheduler)
+	return due
 end 'unlockForDrain'
 
 // drainAskHeld is whether the drain's ask hold is to end, under the lock: a test holds it, main has returned and every processor is
 // idle. One load of the word otherwise.
 function drainAskHeld(scheduler Count) returns bool
-	if not bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testHoldDrainAsk) then return false
+	if not testHeld(scheduler, bits: testHoldDrainAsk) then return false
 	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset and allProcsIdle(scheduler)
 end 'drainAskHeld'
+
+// endAskHold ends every hold for an ask, unless another ask has: the test may have set holds of its own since then.
+function endAskHold(scheduler Count)
+	lock(scheduler, offset: schedHoldLockOffset)
+	if testHeld(scheduler, bits: testHoldDrainAsk) 'first'
+		holdsChangeLocked(scheduler, clear: everyHold, add: 0)
+		return
+	end 'first'
+	unlock(scheduler, offset: schedHoldLockOffset)
+end 'endAskHold'
 
 // idleProcGet is Go's pidleget, under the lock: an idle processor, or noProc, and noProc for good once the end of the drain is
 // decided: every way a thread comes to hold a processor goes through here (a thread's start, a take of events, a return from a
@@ -1539,8 +1671,10 @@ let mutexPassiveSpinCount = 1 as Count
 // mutexTailWakePeriod is how seldom an unlock wakes the oldest sleeper rather than the newest, so that none starves.
 let mutexTailWakePeriod = 16 as Count
 
-// lock is Go's lock, the door of lock2: one compare-exchange that sets mutexLocked where it is clear.
+// lock is Go's lock, the door of lock2: one compare-exchange that sets mutexLocked where it is clear. The thread counts the lock
+// as held (Go's m.locks), which a blocking call's entry requires to be none.
 function lock(record Count, offset Count)
+	locksHeldStep(1)
 	let v = __Raw.loadWord(record, offset: offset)
 	if (v and mutexLocked) == 0 and __Raw.compareExchange(record, offset: offset, expected: v, desired: v or mutexLocked) == v then return
 	lock2(record, offset: offset)
@@ -1548,15 +1682,32 @@ end 'lock'
 
 // unlock is Go's unlock, the door of unlock2: one compare-exchange from a word with no sleeper and no spinner.
 function unlock(record Count, offset Count)
+	locksHeldStep(stepDown)
 	if __Raw.compareExchange(record, offset: offset, expected: mutexLocked, desired: 0) == mutexLocked then return
 	unlock2(record, offset: offset)
 end 'unlock'
 
+// tryLock is lock's door alone: it takes the lock where it is free, says whether it did, and never waits.
+function tryLock(record Count, offset Count) returns bool
+	if __Raw.compareExchange(record, offset: offset, expected: 0, desired: mutexLocked) != 0 then return false
+	locksHeldStep(1)
+	return true
+end 'tryLock'
+
+// locksHeldStep changes the count of the runtime's locks that the running thread holds (contextLocksOffset). A thread with no
+// context, which the system started, counts none.
+function locksHeldStep(change Count)
+	let context = __Raw.threadContext()
+	if context == 0 then return
+	__Raw.storeWord(context, offset: contextLocksOffset, value: __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextLocksOffset), right: change))
+end 'locksHeldStep'
+
 // lock2 is Go's lock2: four rounds of pauses where the machine has more than one processor and one yield, then the waiter pushes
-// itself on the lock's sleepers and sleeps on its thread's sema until an unlock wakes it. It differs from Go in two ways: it has
-// no count of the locks a thread holds, since the monitor never stops runtime code, and no profile of the contention, which the
-// runtime does not keep. A thread with no block has no sema: one waits only before the scheduler is made, when no other thread
-// runs, so a wait there is a fatal error.
+// itself on the lock's sleepers and sleeps on its thread's sema until an unlock wakes it. It sleeps and keeps its processor,
+// which is sound because the holder runs the runtime's code, which the monitor never stops, and never enters a blocking call
+// while it holds a lock (enterBlocking's check): a holder whose call's end found no processor would wait for the one the sleeper
+// keeps. It differs from Go in having no profile of the contention, which the runtime does not keep. A thread with no block has no
+// sema: one waits only before the scheduler is made, when no other thread runs, so a wait there is a fatal error.
 function lock2(record Count, offset Count)
 	let v8 = xchg8(record, offset: offset, value: mutexLocked)
 	if (v8 and mutexLocked) == 0 'free'
@@ -1876,7 +2027,7 @@ end 'waitMillis'
 let shortWaitNanos = 1000000 as Count
 
 function shortWaitsHeld(scheduler Count) returns bool
-	return scheduler != noScheduler and (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldShortWaits) != 0
+	return scheduler != noScheduler and testHeld(scheduler, bits: testHoldShortWaits)
 end 'shortWaitsHeld'
 
 #if os(Windows) or os(macOS)
@@ -2064,6 +2215,7 @@ function makeScheduler(mainContext Count) returns Count
 	__Raw.storeWord(scheduler, offset: schedMainThreadOffset, value: mainContext)
 	__Raw.storeWord(scheduler, offset: schedFatalCodeOffset, value: __Raw.codeAddress("fatalTraceback"))
 	__Raw.storeWord(scheduler, offset: schedFatalHoldCodeOffset, value: __Raw.codeAddress("fatalHold"))
+	__Raw.storeWord(scheduler, offset: schedClaimWaitCodeOffset, value: __Raw.codeAddress("exitClaimWait"))
 	__Raw.storeWord(scheduler, offset: schedNextGreenIdOffset, value: __Raw.wrappingAdd(noGreenId, right: 1))
 	__Raw.storeWord(scheduler, offset: schedIdleProcCountOffset, value: __Raw.wrappingSub(procs, right: 1))
 	__Raw.storeWord(scheduler, offset: schedPreemptOffOffset, value: set if preemptSwitchedOff() else unset)
@@ -2464,8 +2616,8 @@ end 'requestedWorkers'
 // on it, through the shared page heap, so its heap stays noHeap), and with nothing left it readies, wakes and starts nothing.
 //
 // The wait ends because every other thread reaches the idle list once the drain has ended with every processor idle and
-// mainRun has found no behaviour or green thread live (nothingLeft), and since main has ended no thread takes work again
-// (idleAfterMain). No live timer is left, since a sleep's timer is taken
+// mainRun has found no behaviour or green thread live (nothingLeft), and since the drain's end is decided no thread is given a processor
+// again (idleProcGet). No live timer is left, since a sleep's timer is taken
 // off when it is due and a deadline's is made dead by its green thread before it goes on (eventWaitOnce), and the dead ones
 // left on the heaps, and the timers that only their slots hold, are swept first (sweepTimers), since the main thread holds a
 // processor again (regainProc), so nothingLeft is false for the others and eventsPending would keep one waiting in the

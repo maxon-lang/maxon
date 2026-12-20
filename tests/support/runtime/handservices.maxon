@@ -1,0 +1,70 @@
+// A service and its messages made by hand, as the compiled code makes them, for a test of the runtime that arms a timer with a message:
+// the compiled post is of the library, which the runtime's tests do not have. A message's code takes its record, does what it does between
+// handStarts and handEnds, and gives 0.
+
+let handState = 1 as Count
+
+// handRecordBytes is the room of a record: more than the header, the slot, the service and the words of a posted one.
+let handRecordBytes = 256 as Count
+
+export let HourMs = 3600000 as Count
+
+export function newHandService() returns Count
+	return newServiceRecord(handState, pending: 0, name: 0)
+end 'newHandService'
+
+// handSend queues a message on a service, which runs the code at an address.
+export function handSend(svc Count, code Count)
+	_ = serviceReserve(handleOf(svc))
+	serviceAcquire(handRecord(svc, code: code), goesOn: unset)
+end 'handSend'
+
+// handTimer is a timer armed for an hour with a message to a service.
+export function handTimer(svc Count, code Count) returns Count
+	let record = servicePostedHold(handRecord(svc, code: code), given: handleOf(svc))
+	return timerNew(HourMs, period: 0, record: record)
+end 'handTimer'
+
+export function handRecord(svc Count, code Count) returns Count
+	let record = allocUncounted(handRecordBytes)
+	__Raw.storeWord(record, offset: behaviourRunOffset, value: code)
+	__Raw.storeWord(record, offset: recordWordOffset(0), value: svc)
+	return record
+end 'handRecord'
+
+// handStarts is the start of a sent message.
+export function handStarts(record Count)
+	serviceStart(stateOf(record))
+end 'handStarts'
+
+// handTimerStarts is the start of a timer's message, and says whether it runs or is dropped.
+export function handTimerStarts(record Count) returns bool
+	return servicePostedStart(stateOf(record), horizon: 0) == postedRun
+end 'handTimerStarts'
+
+function stateOf(record Count) returns Count
+	return __Raw.wrappingAdd(__Raw.loadWord(record, offset: recordWordOffset(0)), right: serviceStateOffset)
+end 'stateOf'
+
+// handClose closes a service with no behaviour to end its state, from its running message, whose release then ends it.
+export function handClose(svc Count)
+	_ = __Raw.atomicAdd(svc, offset: serviceGateOffset, value: serviceClosed)
+end 'handClose'
+
+// handEnds is the end of a message: its release, the drop of its hold, and its record's.
+export function handEnds(record Count)
+	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
+	if behaviourRelease(record, finish: 0) == releaseHeld then panic("a message of the test was muted")
+	if __Raw.atomicAdd(svc, offset: serviceCountOffset, value: stepDown) == behaviourHold then serviceFreed(svc)
+	freeUncounted(record)
+end 'handEnds'
+
+// fireTimersOfTheHour fires every timer due within two hours, on every processor's heap, from the running green thread.
+export function fireTimersOfTheHour()
+	let hoursNanos = 7200000000000 as Count
+	let scheduler = schedulerOfThread()
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		let context = __Raw.threadContext()
+		runTimersAt(context, proc: procAt(scheduler, index: i), now: __Raw.wrappingAdd(nanotime(context), right: hoursNanos), own: false)
+	end 'procs'
+end 'fireTimersOfTheHour'

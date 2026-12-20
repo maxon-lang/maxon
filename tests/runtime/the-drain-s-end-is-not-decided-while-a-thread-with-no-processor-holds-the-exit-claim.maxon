@@ -1,0 +1,43 @@
+// The drain's end is not decided while an exit is under way, also where the thread that holds the exit claim has no processor and is in no
+// blocking call that the scheduler counts: that thread ends the process, and what main left behind is not reported beside it. The
+// director, a thread of the test's own, takes the claim before main returns over a green thread that waits in a park, and ends the
+// process once every other thread has stopped.
+// with: runtime/drains
+// with: runtime/threads
+// with: runtime/watches
+//> main returns while a thread of the test's holds the exit claim
+//> the drain's end was not decided
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	_ = parkedParty(0)
+	awaitPlaced(scheduler, watching: 0)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("director"), argument: 0)
+	watchOnThread(__Raw.codeAddress("exitClaimed"), argument: scheduler)
+	write(standardOutputStream, text: "main returns while a thread of the test's holds the exit claim\n")
+	return 0
+end 'main'
+
+function director(context Count) returns Count
+	setThreadIdentity(context)
+	let scheduler = schedulerOf(context)
+	takeExitClaim(context)
+	testStateChanged(scheduler)
+	watchOnThread(__Raw.codeAddress("decidedOrStopped"), argument: scheduler)
+	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided then panic("the drain's end was decided over the exit claim")
+	write(standardOutputStream, text: "the drain's end was not decided\n")
+	endProcess(scheduler, code: 0)
+	return 0
+end 'director'
+
+function exitClaimed(scheduler Count) returns Count
+	return set if exitUnderWay(scheduler) else unset
+end 'exitClaimed'
+
+// decidedOrStopped is whether the drain's end is decided, or main has returned and no thread but the director's runs.
+function decidedOrStopped(scheduler Count) returns Count
+	let ended = __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset)
+	let stopped = ended != unset and allProcsIdle(scheduler) and threadsRunning(scheduler) == 1
+	return set if stopped or ended == drainDecided else unset
+end 'decidedOrStopped'

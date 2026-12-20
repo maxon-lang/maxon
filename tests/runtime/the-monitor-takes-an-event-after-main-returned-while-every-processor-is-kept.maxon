@@ -1,0 +1,43 @@
+// An event that comes after main has returned, while green threads that started keep every processor and come to no search for work, is
+// taken by the monitor, as before main returned: its waiter is queued and runs once a processor is free. The green thread that shares main's
+// processor signals the event after main's return and yields only once the waiter is queued.
+// with: runtime/drains
+// with: runtime/keepers
+// with: runtime/watches
+//> the green thread that waited for the event ran
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	// Until main returns no thread waits in the event queue, and then its last take is now.
+	claimQueue(scheduler)
+	let keepers = newKeepers()
+	let entry = eventUserNew()
+	let waiter = startParty(__Raw.codeAddress("waits"), argument: entry, second: keepers)
+	awaitParked(waiter)
+	keepProcessors(keepers, code: __Raw.codeAddress("signals"), argument: entry)
+	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: nanotime(__Raw.threadContext()))
+	return 0
+end 'main'
+
+function signals(g Count) returns Count
+	let keepers = greenArgument(g, index: 1)
+	outlastsMain(keepers)
+	eventSignal(greenArgument(g, index: 0))
+	watchOnThread(__Raw.codeAddress("waiterQueued"), argument: schedulerOfThread())
+	yieldUntilLetGo(keepers)
+	return 0
+end 'signals'
+
+function waiterQueued(scheduler Count) returns Count
+	return set if globalQueued(scheduler) else unset
+end 'waiterQueued'
+
+function waits(g Count) returns Count
+	let entry = greenArgument(g, index: 0)
+	if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait ended with no event")
+	eventUserFree(entry)
+	write(standardOutputStream, text: "the green thread that waited for the event ran\n")
+	letKeepersGo(greenArgument(g, index: 1))
+	return 0
+end 'waits'

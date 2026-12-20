@@ -1,0 +1,46 @@
+// A service with an armed timer that ends once main has returned takes the arm back, and the cancelled message it queues is dropped, not left
+// as work of main's, though another processor takes it before the service's end is done (testHoldDisarm).
+// with: runtime/calls
+// with: runtime/handservices
+//> the service ends
+//> the timer's message was dropped
+
+let calledOffset = 0 as Count
+
+let timerOffset = 8 as Count
+
+let wordsBytes = 16 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldDrainAsk)
+	let words = alloc(wordsBytes)
+	let svc = newHandService()
+	__Raw.storeWord(words, offset: calledOffset, value: unset)
+	__Raw.storeWord(words, offset: timerOffset, value: handTimer(svc, code: __Raw.codeAddress("hears")))
+	__Raw.storeWord(svc, offset: serviceStateOffset, value: words)
+	handSend(svc, code: __Raw.codeAddress("ends"))
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: words)
+	return 0
+end 'main'
+
+function ends(record Count) returns Count
+	handStarts(record)
+	let svc = runningService()
+	inCallUntilAsked(__Raw.loadWord(svc, offset: serviceStateOffset))
+	write(standardOutputStream, text: "the service ends\n")
+	// One processor has no other to take the message before the end is done.
+	if procCount(schedulerOfThread()) >= 2 then testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldDisarm)
+	handClose(svc)
+	handEnds(record)
+	return 0
+end 'ends'
+
+function hears(record Count) returns Count
+	let words = __Raw.loadWord(__Raw.loadWord(record, offset: recordWordOffset(0)), offset: serviceStateOffset)
+	let runs = handTimerStarts(record)
+	write(standardOutputStream, text: "the timer's message started\n" if runs else "the timer's message was dropped\n")
+	handEnds(record)
+	timerCancel(__Raw.loadWord(words, offset: timerOffset))
+	free(words)
+	return 0
+end 'hears'

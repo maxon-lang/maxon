@@ -1,0 +1,125 @@
+// The holder of a file's lock that calls the library once main has returned, where the library starts coroutines of its own (a dial that
+// races a name's addresses, a child's run and its pump) or runs a parallel loop, goes on to the release, and the green thread that waits for the lock, whose
+// blocking call keeps the program alive meanwhile, takes it. Each is a one-shot's factory, so its service ends once it is done. Main returns
+// once both have started, and the holder sleeps first, so that it calls the library after that however the host schedules them.
+//> the holder dialled: true
+//> the holder's child wrote: from the child
+//> the holder's loop summed: 285
+//> the waiter took the lock
+
+typealias ArrivalReplies = Array with Reply with bool
+
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+// HeldMs is how long the holder sleeps with the lock before it calls the library.
+let HeldMs = 300
+
+let ChildDeadlineMs = 60000
+
+// A Gate answers who waits at it (next) once the next party has come (arrive).
+service Gate
+	var waiting as ArrivalReplies
+
+	static function create() returns Self
+		return Self{waiting: ArrivalReplies.create(0)}
+	end 'create'
+
+	export function next(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		return
+	end 'next'
+
+	export function arrive(mutates self)
+		while self.waiting.count() > 0 'each'
+			let pending = self.waiting.pop()
+			pending.answer(true)
+		end 'each'
+	end 'arrive'
+end 'Gate'
+
+function lockPath() returns FilePath
+	let directory = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	return try FilePath.from("{directory.path}/maxon_lock_over_library_{Process.id()}") otherwise panic("not a path")
+end 'lockPath'
+
+service Holder
+	static function holds(consumes gate Gate.handle) returns Self
+		let lock = try FileLock.acquire(lockPath(), kind: FileLockKind.exclusive) otherwise panic("the lock is free")
+		try gate.arrive() otherwise panic("the gate is open")
+		sleep(HeldMs)
+		print("the holder dialled: {dials()}\n")
+		print("the holder's child wrote: {childText()}\n")
+		print("the holder's loop summed: {squares()}\n")
+		try lock.release() otherwise panic("the lock is released")
+		return Self{}
+	end 'holds'
+end 'Holder'
+
+// dials is whether a dial by name reaches a listener of this program.
+function dials() returns bool
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("no loopback")
+	var client = try TcpClient.connect("localhost", port: listener.port(), deadlineMs: ChildDeadlineMs) otherwise 'failed'
+		try listener.close() otherwise ignore
+		return false
+	end 'failed'
+	try client.close() otherwise ignore
+	try listener.close() otherwise ignore
+	return true
+end 'dials'
+
+function childText() returns String
+	let executable = Executable.path(try Process.executablePath() otherwise panic("no path of this program"))
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	let out = try MxSubprocess.run(executable, arguments: arguments, deadline: ChildDeadlineMs) otherwise (e) 'failed'
+		panic("the run failed: {e.displayReason()}")
+	end 'failed'
+	return out.stdout
+end 'childText'
+
+// squares is the sum of the squares below ten, which the parts of a parallel loop make.
+function squares() returns Num
+	var out = Nums.create(0)
+	for i in 0 upto 10 'room'
+		out.push(0)
+	end 'room'
+	parallel (i, sq) in out.enumerated() 'each'
+		sq = try (i as Num) * (i as Num) otherwise 0
+	end 'each'
+	var sum = 0 as Num
+	for sq in out 'sum'
+		sum = try sum + sq otherwise 0
+	end 'sum'
+	return sum
+end 'squares'
+
+service Waiter
+	static function waits(consumes gate Gate.handle) returns Self
+		try gate.arrive() otherwise panic("the gate is open")
+		let lock = try FileLock.acquire(lockPath(), kind: FileLockKind.exclusive) otherwise panic("the lock is given")
+		print("the waiter took the lock\n")
+		try lock.release() otherwise panic("the lock is released")
+		try File.delete(lockPath()) otherwise panic("the file is deleted")
+		return Self{}
+	end 'waits'
+end 'Waiter'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		print("from the child")
+		return 0
+	end 'child'
+	let gate = spawn Gate.create()
+	let held = try gate.next() otherwise panic("the gate is open")
+	_ = spawn Holder.holds(gate.handle.clone())
+	_ = try await held otherwise panic("the holder comes")
+	let waits = try gate.next() otherwise panic("the gate is open")
+	_ = spawn Waiter.waits(gate.handle.clone())
+	_ = try await waits otherwise panic("the waiter comes")
+	gate.handle.shutdown()
+	gate.wait()
+	return 0
+end 'main'

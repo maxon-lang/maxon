@@ -8,6 +8,7 @@
 //   finds nothing to run and stops.
 // A thread waits in the event queue for a sleep an hour away meanwhile, which a wait sees it come to, so the monitor takes no stale
 // events and nothing but the change wakes the watch. A lost wake leaves the watch asleep past the runner's deadline.
+// with: runtime/drains
 //> a thread waits in the event queue: true
 //> the store in the span was seen: true
 //> the park after the look was seen: true
@@ -54,13 +55,13 @@ function main() returns ExitCode
 	watchUntil(__Raw.codeAddress("sleepWaitedFor"), argument: sleep)
 	print("a thread waits in the event queue: {sleepWaitedFor(sleep) == set}\n")
 	let stored = spanNew()
-	let storer = startParty(__Raw.codeAddress("storer"), span: stored)
+	let storer = startParty(__Raw.codeAddress("storer"), argument: stored)
 	watchUntil(__Raw.codeAddress("wordStored"), argument: stored)
 	print("the store in the span was seen: {__Raw.loadAcquire(stored, offset: spanWatchedOffset) == set}\n")
 	_ = greenAwait(storer)
 	free(stored)
 	let parks = spanNew()
-	let parker = startParty(__Raw.codeAddress("parker"), span: parks)
+	let parker = startParty(__Raw.codeAddress("parker"), argument: parks)
 	enterBlocking()
 	watchOnThread(__Raw.codeAddress("onlyPartyRuns"), argument: parks)
 	// The mark is set with the hold, so that the thread it holds changes no word and tells of nothing.
@@ -73,7 +74,7 @@ function main() returns ExitCode
 	_ = greenAwait(parker)
 	free(parks)
 	let leaves = spanNew()
-	let leaver = startParty(__Raw.codeAddress("leaver"), span: leaves)
+	let leaver = startParty(__Raw.codeAddress("leaver"), argument: leaves)
 	enterBlocking()
 	watchOnThread(__Raw.codeAddress("onlyPartyRuns"), argument: leaves)
 	watchOnThread(__Raw.codeAddress("leaverStopped"), argument: leaves)
@@ -102,14 +103,6 @@ function spanNew() returns Count
 	noteclear(span, offset: spanStoredNoteOffset)
 	return span
 end 'spanNew'
-
-// startParty starts a green thread at a code address with the record it shares with its watch, and gives it.
-function startParty(entry Count, span Count) returns Count
-	let party = greenSpawn(entry)
-	greenSetArgument(party, index: 0, value: span)
-	greenReady(party)
-	return party
-end 'startParty'
 
 function doNothing(g Count) returns Count
 	return 0

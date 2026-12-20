@@ -1,0 +1,33 @@
+// A sleep that comes due after main has returned, while green threads that started keep every processor, ends at the next search for work,
+// as before main returned: the green thread that shares main's processor makes the sleep due after main's return and yields until the
+// sleeper has run.
+// with: runtime/drains
+// with: runtime/keepers
+// with: runtime/watches
+//> the sleep ended
+
+let hourNanos = 3600000000000 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let keepers = newKeepers()
+	let sleeper = startParty(__Raw.codeAddress("sleeps"), argument: keepers)
+	awaitParked(sleeper)
+	keepProcessors(keepers, code: __Raw.codeAddress("makesDue"), argument: sleeper)
+	return 0
+end 'main'
+
+function makesDue(g Count) returns Count
+	let keepers = greenArgument(g, index: 1)
+	outlastsMain(keepers)
+	expireSleep(__Raw.threadContext(), g: greenArgument(g, index: 0))
+	yieldUntilLetGo(keepers)
+	return 0
+end 'makesDue'
+
+function sleeps(g Count) returns Count
+	greenSleep(hourNanos)
+	write(standardOutputStream, text: "the sleep ended\n")
+	letKeepersGo(greenArgument(g, index: 0))
+	return 0
+end 'sleeps'

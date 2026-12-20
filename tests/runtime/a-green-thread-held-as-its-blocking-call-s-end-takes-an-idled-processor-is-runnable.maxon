@@ -1,0 +1,49 @@
+// A green thread that a debugger holds as its blocking call ends, and that is given a processor before it is queued, is listed among the
+// held ones as runnable, as one held on its way off a run queue is: no thread runs it, and a record that said so would have a dump
+// look for its stack on a thread. Main, at one processor, keeps it until the green thread has found none and is held there
+// (testHoldLostWake), holds it as a debugger does, and gives its processor up in a blocking call; once that one is idle main lets the
+// green thread look again (testSpinnerIdled).
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/watches
+//> a held green thread back from its call was runnable, and its release ran it
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) == 1 then heldAtItsCallsEnd(scheduler)
+	write(standardOutputStream, text: "a held green thread back from its call was runnable, and its release ran it\n")
+	return 0
+end 'main'
+
+function heldAtItsCallsEnd(scheduler Count)
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let called = newWord()
+	let goes = newWord()
+	let caller = startParty(__Raw.codeAddress("comesBack"), argument: called, second: goes)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	testHoldsChange(scheduler, clear: 0, add: testHoldLostWake)
+	__Raw.storeRelease(goes, offset: 0, value: set)
+	testStateChanged(scheduler)
+	watchOnThread(__Raw.codeAddress("foundNoProcessor"), argument: scheduler)
+	holdGreen(scheduler, g: caller, held: true)
+	enterBlocking()
+	watchOnThread(__Raw.codeAddress("noneRuns"), argument: scheduler)
+	testHoldsChange(scheduler, clear: 0, add: testSpinnerIdled)
+	watchOnThread(__Raw.codeAddress("heldListed"), argument: caller)
+	let status = __Raw.loadAcquire(caller, offset: greenStatusOffset)
+	holdGreen(scheduler, g: caller, held: false)
+	exitBlocking()
+	if status != greenRunnable then panic("the held green thread's status is {status}, not {greenRunnable}")
+	if greenAwait(caller) != set then panic("the released green thread gave another result")
+	free(called)
+	free(goes)
+end 'heldAtItsCallsEnd'
+
+function comesBack(g Count) returns Count
+	inCallUntilSet(greenArgument(g, index: 0), goes: greenArgument(g, index: 1))
+	return set
+end 'comesBack'
+
+function noneRuns(scheduler Count) returns Count
+	return set if allProcsIdle(scheduler) else unset
+end 'noneRuns'

@@ -180,8 +180,11 @@ let requestServiceOffset = 0 as Count
 // requestNextOffset is where a request slot holds the address of the slot queued on the same service after it, or 0.
 let requestNextOffset = 8 as Count
 
-// requestOwnerOffset is where a request slot holds the address of the record of its behaviour.
+// requestOwnerOffset is where a request slot holds the address of the record of its behaviour, plus the bits that say what it is (requestGoesOn, requestPosted, requestShed).
 let requestOwnerOffset = 16 as Count
+
+// requestGoesOn is added in a request slot's owner, written before the record is queued, where the behaviour is no message still to start but the end of a service's state or the kept release of a message that has run, which goes on once main has returned.
+let requestGoesOn = 1 as Count
 
 // requestSlotBytes is the size of a request slot.
 let requestSlotBytes = 24 as Count
@@ -327,8 +330,11 @@ let contextInterruptHandlerOffset = 168 as Count
 // contextDumpHandlerOffset is where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the main context of a program built by a compiler that emits no such handler (the seed, for C1) holds 0 there and needs no word past its layout.
 let contextDumpHandlerOffset = 160 as Count
 
+// contextLocksOffset is where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0.
+let contextLocksOffset = 216 as Count
+
 // contextBytes is the size of a thread's context.
-let contextBytes = 216 as Count
+let contextBytes = 224 as Count
 
 // slotHandleOffset is where a slot holds its handle, the word the fault stub loads as the handle of standard error.
 let slotHandleOffset = 0 as Count
@@ -759,9 +765,6 @@ let schedSlowedSendsOffset = 136 as Count
 // schedPreemptCountsOffset is where the scheduler's record holds 0, or when MAXON_COUNT_PREEMPTS is on the address of the record of the counts of preemption (preemptCount*), resolved before main runs.
 let schedPreemptCountsOffset = 144 as Count
 
-// schedMainEndedOffset is where the scheduler's record holds 1 once main has returned in an executable that counts its allocations: no green thread or behaviour starts after it, and the main thread's run of the scheduler ends once every processor is idle.
-let schedMainEndedOffset = 152 as Count
-
 // schedEventQueueOffset is where the scheduler's record holds the event queue: the completion port on Windows, the epoll fd on Linux.
 let schedEventQueueOffset = 160 as Count
 
@@ -809,9 +812,6 @@ let schedPinnedOffset = 272 as Count
 
 // schedPreemptAsksOffset is where the scheduler's record holds how many times the monitor has asked a green thread to stop (preemptOne), once a slice and not again for an ask it repeats on the slice's schedtick, to whichever green thread then runs, which only the monitor writes and the tests of its pace read.
 let schedPreemptAsksOffset = 280 as Count
-
-// schedForkLockOffset is where the scheduler's record holds the fork lock (Go's syscall.ForkLock), which a run's start holds alone from the creation of its pipes to the close of its child's ends: on Linux a futex word, how many writes of a file and opens and closes of one open for writing hold it shared, with forkHeldBit set while a start holds it or waits to; on macOS a runtime lock.
-let schedForkLockOffset = 288 as Count
 
 // schedPreemptStopsOffset is where the scheduler's record holds how many times the monitor has signalled or suspended a thread to stop its green thread, an ask or an ask again, which only the monitor writes and the tests of its pace read.
 let schedPreemptStopsOffset = 296 as Count
@@ -951,8 +951,8 @@ let schedMainGreenOffset = 2680 as Count
 // schedWaitCreateOffset is where the scheduler's record holds, on Windows, the address of ntdll's NtCreateWaitCompletionPacket, found by name with its two siblings when the event queue is made, 0 where ntdll lacks any of the three (Wine): the wait timer then has no packet, and a child's exit cannot be watched.
 let schedWaitCreateOffset = 2688 as Count
 
-// schedTestHoldsOffset is where the scheduler's record holds the bits that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this word, 0 in every other program, read with one load where each bit is acted on.
-let schedTestHoldsOffset = 2696 as Count
+// schedTestHoldsOffset is where the scheduler's record holds the first of the words of bits (testHoldWords of them, the bitset row) that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise, to be told of the states it waits for (testWatch), to keep every green thread unpreempted (testHoldNoPreempt), or to have it take a path that its host cannot be made to, and the marks the held parties set: each a bit row of this set, whose value carries the word it is in, 0 in every other program. Only sched.maxon's doors read and write the words (testHeld, holdAt, holdUntil, testHoldsChange), under schedHoldLockOffset for a change.
+let schedTestHoldsOffset = 2768 as Count
 
 // schedDescendantWalkOffset is where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
 let schedDescendantWalkOffset = 2704 as Count
@@ -979,10 +979,10 @@ let schedNextGreenIdOffset = 2752 as Count
 let schedStackGuardBytesOffset = 2760 as Count
 
 // schedExitingOffset is where the scheduler's record holds the claimant that took the exit claim for good (takeExitClaim, exitClaimant): the green thread that took it, or the thread's context off one, 0 before: exit re-enters with the same claimant, which finds the claim its own on whatever thread runs it.
-let schedExitingOffset = 2816 as Count
+let schedExitingOffset = 2976 as Count
 
 // schedHoldSleepersOffset is where the scheduler's record holds the newest thread that sleeps on a test's hold (holdSleep), linked through its block's wait link, under schedHoldLockOffset, 0 for none.
-let schedHoldSleepersOffset = 2824 as Count
+let schedHoldSleepersOffset = 2984 as Count
 
 // schedHoldLockOffset is where the scheduler's record holds the lock of its sleepers on a test's hold (schedHoldSleepersOffset), a runtime lock (lock2).
 let schedHoldLockOffset = 2832 as Count
@@ -1032,14 +1032,29 @@ let schedHandsOffset = 2952 as Count
 // schedOwedOffset is where the scheduler's record holds, on Windows, how many cancelled operations have a completion to come that a green thread's wait may need: a socket's poll (pollSettle) and a handle's operation that a wait gave up (cancelPending), raised before the cancel and lowered by the party that acts on the completion; a party that would decide the drain's end waits while it is not 0 (takeInHand).
 let schedOwedOffset = 2960 as Count
 
+// schedSyscallNoProcOffset is where the scheduler's record holds how many green threads are in a blocking call that the monitor has taken the processor of (Go's nGsyscallNoP), stepped atomically: raised by the monitor once it has taken one (retake) and lowered in the hold of the scheduler's lock that gives the green thread another processor or queues it (callEnded); the drain's end is not decided while it is not 0.
+let schedSyscallNoProcOffset = 2968 as Count
+
 // schedRunLogOnOffset is where the scheduler's record holds 1 while the run log records the segments green threads run on processors (Go's traceEnabled), 2 while a stop flushes the processors' buffers and 0 otherwise: each write of the log reads it inside its processor's write flag, and only the turn on (runLogStart) and the stop (runLogStop) write it, under the lock.
 let schedRunLogOnOffset = 3008 as Count
 
 // schedRunLogFullOffset is where the scheduler's record holds the newest buffer of run records that is full or that a stop flushed from a processor (Go's trace.full), linked through runBufferNextOffset, under the lock, 0 for none.
 let schedRunLogFullOffset = 3016 as Count
 
+// schedLateClaimantOffset is where the scheduler's record holds the context of the thread that a test of the runtime names as the one that claims the event queue once main has returned (testHoldLateClaim), 0 in every other program.
+let schedLateClaimantOffset = 3032 as Count
+
+// schedClaimWaitCodeOffset is where the scheduler's record holds the address of the wait for the exit claim in a blocking call (exitClaimWait), which takeExitClaim calls through it, stored as the scheduler is made: the call's end reaches the fatal door, which takes the claim again, a cycle the link refuses a stack depth through.
+let schedClaimWaitCodeOffset = 3040 as Count
+
+// schedMainEndedOffset is where the scheduler's record holds 1 once main has returned in an executable that counts its allocations: no message starts after it, and what has started goes on; and drainDecided once the end of the main thread's run of the scheduler is decided, which comes with every processor idle and no green thread in a blocking call, and after which nothing runs.
+let schedMainEndedOffset = 3024 as Count
+
+// schedForkLockOffset is where the scheduler's record holds the fork lock (Go's syscall.ForkLock), which a run's start holds alone from the creation of its pipes to the close of its child's ends: on Linux a futex word, how many writes of a file and opens and closes of one open for writing hold it shared, with forkHeldBit set while a start holds it or waits to; on macOS a mutex of green threads, of mutexWords words.
+let schedForkLockOffset = 3072 as Count
+
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
-let schedProcessorsOffset = 3072 as Count
+let schedProcessorsOffset = 3136 as Count
 
 // procIdOffset is where a processor holds its index among the processors.
 let procIdOffset = 0 as Count
@@ -4304,6 +4319,12 @@ function waitReasonText(reason Count) returns String
 	end 'reason'
 end 'waitReasonText'
 
+// testHoldWords is how many words the set from schedTestHoldsOffset holds: the modes that hot paths read and the shared mark testEndHeld are in the first word; a hold and its private marks are in one word, and no change names bits of two words in one value.
+let testHoldWords = 8 as Count
+
+// everyHold is every bit of every word of the set from schedTestHoldsOffset, which only a clear of all of them may name.
+let everyHold = 0xFFFFFFFFFFFFFFFF as Count
+
 // processKnownStart is a bit of processRecordKnownOffset: the start time is the system's.
 let processKnownStart = 1 as Count
 
@@ -4347,187 +4368,208 @@ let processDetailOwnerId = 128 as Count
 let processDetailOwnerText = 256 as Count
 
 // testHoldPublishedWaiter is a bit of schedTestHoldsOffset: a waiter that has published itself in a state word is held there, before it parks, until another thread has delivered an event to it.
-let testHoldPublishedWaiter = 2 as Count
+let testHoldPublishedWaiter = 72057594037927938 as Count
 
 // testHoldEndRound is a bit of schedTestHoldsOffset: holds an end of the descendants or of a tree after each of its rounds until the test has started what the next round is to find (endHold).
-let testHoldEndRound = 4 as Count
+let testHoldEndRound = 72057594037927940 as Count
 
 // testEndHeld is a bit of schedTestHoldsOffset: set by a point that endHold holds while it waits, and cleared by the test to let it go.
-let testEndHeld = 8 as Count
+let testEndHeld = 72057594037927944 as Count
 
 // testHoldLostWake is a bit of schedTestHoldsOffset: the lost-wake hold: holds a green thread's requeue, by a thread back from a blocking call, between the last spinning thread's idling of its processor and the end of its spinning, which no timing reaches otherwise (lostWakeHold). Each of its other bits is set once by its one party and waited for by another.
-let testHoldLostWake = 16 as Count
+let testHoldLostWake = 72057594037927952 as Count
 
 // testNoProcSeen is a bit of schedTestHoldsOffset: set by the thread back from a blocking call that found no idle processor (exitBlocking); the spinning thread waits for it before its last look at the global run queue (idleProc).
-let testNoProcSeen = 32 as Count
+let testNoProcSeen = 72057594037927968 as Count
 
 // testSpinnerIdled is a bit of schedTestHoldsOffset: set by the spinning thread once it has idled its processor, still spinning (idleProc); the thread back from the blocking call waits for it before its green thread goes to the global run queue.
-let testSpinnerIdled = 64 as Count
+let testSpinnerIdled = 72057594037928000 as Count
 
 // testRequeueDone is a bit of schedTestHoldsOffset: set by the thread back from the blocking call once its green thread is on the global run queue and its wake decided (execute); the spinning thread waits for it before it stops spinning.
-let testRequeueDone = 128 as Count
+let testRequeueDone = 72057594037928064 as Count
 
 // testHoldListedOpen is a bit of schedTestHoldsOffset: holds an end before each open of a process that its listing named (endHold).
-let testHoldListedOpen = 256 as Count
+let testHoldListedOpen = 72057594037928192 as Count
 
 // testHoldMemberStopped is a bit of schedTestHoldsOffset: holds an end after the stop of each member it adopts until the test has ended it (endHold): the rounds of an end race every process that forks or exits, which a test cannot time otherwise.
-let testHoldMemberStopped = 512 as Count
+let testHoldMemberStopped = 72057594037928448 as Count
 
 // testHoldChildrenOpened is a bit of schedTestHoldsOffset: holds an end on Linux between the open of a process's directory of threads and its read, as a walk lists its children, until the test has waited for it (endHold).
-let testHoldChildrenOpened = 1024 as Count
+let testHoldChildrenOpened = 72057594037928960 as Count
 
 // testRefuseWatch is a bit of schedTestHoldsOffset: makes macOS's processWatch refuse every watch, as kevent refuses one it has no room for, which a test cannot cause otherwise.
-let testRefuseWatch = 2048 as Count
+let testRefuseWatch = 72057594037929984 as Count
 
 // testShortTreeEnd is a bit of schedTestHoldsOffset: gives an end of a tree shortTreeEndMs in place of treeEndBoundMs, so that a test which holds the end past its bound waits less than a gate test may.
-let testShortTreeEnd = 4096 as Count
+let testShortTreeEnd = 72057594037932032 as Count
 
 // testHoldStartOnWay is a bit of schedTestHoldsOffset: holds a start once it is on its way (endHold).
-let testHoldStartOnWay = 8192 as Count
+let testHoldStartOnWay = 72057594037936128 as Count
 
 // testMembersOutlive is a bit of schedTestHoldsOffset: has an end of the descendants send its members no kill and give them testOutliveBoundMs, so that each outlives it as a descendant that does not end does.
-let testMembersOutlive = 16384 as Count
+let testMembersOutlive = 72057594037944320 as Count
 
 // testHoldEndKilled is a bit of schedTestHoldsOffset: holds an end of the descendants or of a tree after each of its kills and its wait for them (endHold).
-let testHoldEndKilled = 32768 as Count
+let testHoldEndKilled = 72057594037960704 as Count
 
 // testHoldStartCreated is a bit of schedTestHoldsOffset: holds a start whose child is created, until the test clears testEndHeld (endHold): the process's end then comes before the start has finished, which no timing reaches otherwise.
-let testHoldStartCreated = 65536 as Count
+let testHoldStartCreated = 72057594037993472 as Count
 
 // testHoldTakenRead is a bit of schedTestHoldsOffset: holds a take on Linux and macOS that has a read event of an entry in hand before it checks the event's sequence, until the test clears it; testTakenReadHeld marks the hold until the event is delivered.
-let testHoldTakenRead = 131072 as Count
+let testHoldTakenRead = 72057594038059008 as Count
 
 // testTakenReadHeld is a bit of schedTestHoldsOffset: set by a take held by testHoldTakenRead or testHoldDeliveringRead, from the hold until it has delivered its event.
-let testTakenReadHeld = 262144 as Count
+let testTakenReadHeld = 72057594038190080 as Count
 
 // testHoldDeliveringRead is a bit of schedTestHoldsOffset: holds a take on Linux and macOS once it is counted in to deliver a read event, until the entry's release waits for it (testReleaseDraining) or the test clears this bit.
-let testHoldDeliveringRead = 524288 as Count
+let testHoldDeliveringRead = 72057594038452224 as Count
 
 // testReleaseDraining is a bit of schedTestHoldsOffset: set by an entry's release (entryGive) once it waits for the takes counted in to deliver its events.
-let testReleaseDraining = 1048576 as Count
+let testReleaseDraining = 72057594038976512 as Count
 
 // testHoldKeyed is a bit of schedTestHoldsOffset: holds an act through a key (eventKeyed) once it has its key and before it counts itself in, until the test clears testEndHeld, which the hold sets (endHold).
-let testHoldKeyed = 2097152 as Count
+let testHoldKeyed = 72057594040025088 as Count
 
 // testHoldEventWait is a bit of schedTestHoldsOffset: holds the thread that has claimed the event queue before its take (endHold), so that what the test signals meanwhile is readied by that one take.
-let testHoldEventWait = 4194304 as Count
+let testHoldEventWait = 72057594042122240 as Count
 
 // testHoldPark is a bit of schedTestHoldsOffset: the park hold: holds a thread that has joined the idle ones before its park (stopThread), so that the waker that takes it off the list wakes its park note before it sleeps on it. The mark comes after the join has let the lock go, so a thread that is marked is still on the list only where nothing but the test wakes a stopped thread: a spinning thread that takes the test's green thread from the global run queue wakes one (resetSpinning, Go's wakep), so the test keeps that green thread on its thread, never yielding (holdUntil) and never preempted (testHoldNoPreempt).
-let testHoldPark = 8388608 as Count
+let testHoldPark = 72057594046316544 as Count
 
 // testParkHeld is a bit of schedTestHoldsOffset: set by the thread held before its park (parkHold), and cleared by the test to let it park.
-let testParkHeld = 16777216 as Count
+let testParkHeld = 72057594054705152 as Count
 
 // testHoldRunRead is a bit of schedTestHoldsOffset: holds each reader of a run's stream before it claims it (readerClaim), so that a test of the runtime puts the child's write and the run's end between the reader and its read.
-let testHoldRunRead = 33554432 as Count
+let testHoldRunRead = 72057594071482368 as Count
 
 // testHoldNoPreempt is a bit of schedTestHoldsOffset: keeps every green thread from being preempted, as Go's debug.asyncpreemptoff keeps preemptone from signalling. The stopped thread reads it (stopFinding), so a green thread that set it and has not left its thread since is never stopped after.
-let testHoldNoPreempt = 67108864 as Count
+let testHoldNoPreempt = 72057594105036800 as Count
 
 // testHoldAdjust is a bit of schedTestHoldsOffset: the adjust hold: holds a forced timersAdjust at both ends of the span in which a lowering of the heap's modified when made between the lock-in of its wake and the clear is in neither word, so that timersWake gives the heap's wake late until the scan has put the moved entries in their places, which no timing reaches otherwise. A forced adjust alone has the span: an unforced one locks in a wake that is due already.
-let testHoldAdjust = 134217728 as Count
+let testHoldAdjust = 72057594172145664 as Count
 
 // testAdjustHeld is a bit of schedTestHoldsOffset: set by the adjusting thread once it has locked the heap's wake in, and cleared by the test, which lowers the modified when meanwhile.
-let testAdjustHeld = 268435456 as Count
+let testAdjustHeld = 72057594306363392 as Count
 
 // testAdjustScanning is a bit of schedTestHoldsOffset: set by the adjusting thread once it has cleared the modified when. It goes on once a thread waits in the event queue past the wake it read in the span (testWaitPastScan) and every other thread has stopped, and the hold ends.
-let testAdjustScanning = 536870912 as Count
+let testAdjustScanning = 72057594574798848 as Count
 
 // testWaitPastScan is a bit of schedTestHoldsOffset: set by the thread that waits in the event queue once it has stored the until it read while testAdjustScanning was set (waitInEventQueue).
-let testWaitPastScan = 1073741824 as Count
+let testWaitPastScan = 72057595111669760 as Count
 
 // testHoldProcessUse is a bit of schedTestHoldsOffset: holds a call that uses an open process's record once it holds it (endHold).
-let testHoldProcessUse = 2147483648 as Count
+let testHoldProcessUse = 72057596185411584 as Count
 
 // testHoldDoorClaimed is a bit of schedTestHoldsOffset: holds the fatal door once it has the exit claim, before it writes (endHold): a second failure, or main's end, then certainly comes while the first holds the door.
-let testHoldDoorClaimed = 4294967296 as Count
+let testHoldDoorClaimed = 72057598332895232 as Count
 
-// testHoldEmptyClaim is a bit of schedTestHoldsOffset: holds the thread that has claimed the event queue and found nothing pending, before it gives the claim back (endHold), so that a timer armed meanwhile breaks a wait that is never made.
-let testHoldEmptyClaim = 8589934592 as Count
+// testHoldClaimLooked is a bit of schedTestHoldsOffset: holds the thread that has claimed the event queue and looked at what is pending, before it waits or, with nothing pending, gives the claim back (endHold), so that the wait is broken before it is made, or the break is of one that is never made.
+let testHoldClaimLooked = 72057602627862528 as Count
 
 // testHoldSlowedJoin is a bit of schedTestHoldsOffset: the slowed-join hold: holds a task that a receiver slows between its decision under the receiver's lock and its entry on the receiver's ring until the release that empties the receiver's queue has looked, without the lock, for the senders that wait on it (caughtUpIfSlowing), which no timing reaches otherwise. Each of its other bits is set once by its one party and waited for by another.
-let testHoldSlowedJoin = 17179869184 as Count
+let testHoldSlowedJoin = 72057611217797120 as Count
 
 // testJoinDecided is a bit of schedTestHoldsOffset: set by the task once it has decided to join the ring (slowedJoinHold); the test's receiver waits for it.
-let testJoinDecided = 34359738368 as Count
+let testJoinDecided = 72057628397666304 as Count
 
 // testCatchUpLooked is a bit of schedTestHoldsOffset: set by the release that empties the queue after its look, once testJoinDecided is set (catchUpLookedHold); the task waits for it before it joins the ring.
-let testCatchUpLooked = 68719476736 as Count
+let testCatchUpLooked = 72057662757404672 as Count
 
 // testHoldShortWaits is a bit of schedTestHoldsOffset: has the system end every timed wait early (timeLeft), and on Windows has the event queue wait with no wait timer (eventTimerQueue), as where the system has none.
-let testHoldShortWaits = 137438953472 as Count
+let testHoldShortWaits = 72057731476881408 as Count
 
 // testHoldDrop is a bit of schedTestHoldsOffset: the drop hold: holds a thread that is not spinning, with its processor, after its last look at the run queues and before the hold of the lock that idles the processor, so that what the test readies meanwhile finds no processor idle, which no timing reaches otherwise. Under it a thread that is not spinning is refused a start of spinning (mayStartSpinning), as it is where enough others spin, so it comes there with no look at the other processors' queues.
-let testHoldDrop = 274877906944 as Count
+let testHoldDrop = 72057868915834880 as Count
 
 // testDropHeld is a bit of schedTestHoldsOffset: set by the thread held before the drop (dropHold); the test waits for it before it readies.
-let testDropHeld = 549755813888 as Count
+let testDropHeld = 72058143793741824 as Count
 
 // testDropGo is a bit of schedTestHoldsOffset: set by the test to let the held thread go on to the drop.
-let testDropGo = 1099511627776 as Count
+let testDropGo = 72058693549555712 as Count
 
 // testHoldChildListed is a bit of schedTestHoldsOffset: holds an end on Linux before the stat of each child that a children file named (endHold).
-let testHoldChildListed = 2199023255552 as Count
+let testHoldChildListed = 72059793061183488 as Count
 
 // testHoldMemberLooked is a bit of schedTestHoldsOffset: holds an end that names the members of a job between its read of a member's path and its look at the member's exit (memberNamed), as endHold holds it: a member whose exit begins between them, a console host whose last client has gone, races the end, which a test cannot time otherwise.
-let testHoldMemberLooked = 4398046511104 as Count
+let testHoldMemberLooked = 72061992084439040 as Count
 
 // testHoldDrainAsk is a bit of schedTestHoldsOffset: the drain's ask hold: set with another hold, keeps a thread at that hold until the last processor has gone idle after main returned and the drain's end has been asked (unlockForDrain), which then ends every hold: a green thread held in a blocking call (the fatal door's, endHold) comes back from it only after that ask, which no timing reaches otherwise.
-let testHoldDrainAsk = 8796093022208 as Count
+let testHoldDrainAsk = 72066390130950144 as Count
 
 // testHoldMemberNamed is a bit of schedTestHoldsOffset: holds an end between the read of the name of each member whose stop it confirmed and the read of its arguments (endHold).
-let testHoldMemberNamed = 17592186044416 as Count
+let testHoldMemberNamed = 72075186223972352 as Count
 
 // testHoldTreeAwaited is a bit of schedTestHoldsOffset: holds a run's wait for the tree of its transport before it looks at the tree at all (treeAwaited), as endHold holds it: a member that starts and begins its exit before the wait looks is in no list of the job's, which a test cannot time otherwise.
-let testHoldTreeAwaited = 35184372088832 as Count
+let testHoldTreeAwaited = 72092778410016768 as Count
 
 // testWatch is a bit of schedTestHoldsOffset: has the runtime tell a test of the changes it waits for (watchUntil). It is set before the party it watches starts: one that read the word before then tells nobody of its change. The scheduler's own threads run before any test: each lets a lock go or makes a locked step between its change and the read, so that the read sees the bit or the watch's look the change, and the one that stores the event queue's until has read the timer that the test armed after.
-let testWatch = 70368744177664 as Count
+let testWatch = 72127962782105600 as Count
 
 // testHoldInHand is a bit of schedTestHoldsOffset: holds the first take that does not wait by a party with no processor, the monitor's or the drain's end's, once it is made and before the lock that queues it (inHandHold).
-let testHoldInHand = 140737488355328 as Count
+let testHoldInHand = 72198331526283264 as Count
 
 // testHoldDrainTake is a bit of schedTestHoldsOffset: holds a thread that has idled the last processor after main returned and not yet taken the events (endDrain), until the test clears testDrainTakeHeld, its mark.
-let testHoldDrainTake = 281474976710656 as Count
+let testHoldDrainTake = 72339069014638592 as Count
 
 // testDrainTakeHeld is a bit of schedTestHoldsOffset: set by the thread testHoldDrainTake holds, and cleared by the test to let it take the events.
-let testDrainTakeHeld = 562949953421312 as Count
+let testDrainTakeHeld = 72620543991349248 as Count
 
 // testHoldPollStart is a bit of schedTestHoldsOffset: holds a thread on Windows that has claimed the start of a socket's poll and not yet made it (pollStarted), until the test ends the hold, its mark testPollStartHeld.
-let testHoldPollStart = 1125899906842624 as Count
+let testHoldPollStart = 144115188075855873 as Count
 
 // testPollStartHeld is a bit of schedTestHoldsOffset: set by the thread testHoldPollStart holds.
-let testPollStartHeld = 2251799813685248 as Count
+let testPollStartHeld = 144115188075855874 as Count
 
 // testHoldPollCancel is a bit of schedTestHoldsOffset: has the cancel of a socket's poll on Windows (pollSettle) left to the test, so that the completion comes when the test says.
-let testHoldPollCancel = 4503599627370496 as Count
+let testHoldPollCancel = 144115188075855876 as Count
 
 // testOwedAwaited is a bit of schedTestHoldsOffset: set once a party waits for the completion of a poll whose cancel testHoldPollCancel leaves to the test (takeInHand).
-let testOwedAwaited = 9007199254740992 as Count
+let testOwedAwaited = 144115188075855880 as Count
 
 // testHoldPollCancelCall is a bit of schedTestHoldsOffset: holds a thread on Windows that is about to cancel a socket's poll (pollSettle), until the test ends the hold, its mark testPollCancelHeld.
-let testHoldPollCancelCall = 18014398509481984 as Count
+let testHoldPollCancelCall = 144115188075855888 as Count
 
 // testPollCancelHeld is a bit of schedTestHoldsOffset: set by the thread testHoldPollCancelCall holds.
-let testPollCancelHeld = 36028797018963968 as Count
+let testPollCancelHeld = 144115188075855904 as Count
 
 // testPollTakeWaits is a bit of schedTestHoldsOffset: set once the take of the completion of a poll whose cancel testHoldPollCancelCall holds waits for the thread (pollNext).
-let testPollTakeWaits = 72057594037927936 as Count
+let testPollTakeWaits = 144115188075855936 as Count
 
 // testHoldClaimBack is a bit of schedTestHoldsOffset: holds a thread in exitBlocking after it claimed its processor back from another thread's call and before it stores itself as the processor's thread, where the monitor reads the processor as another thread's (blockingCallHold); its mark is testClaimBackHeld.
-let testHoldClaimBack = 144115188075855872 as Count
+let testHoldClaimBack = 144115188075856000 as Count
 
 // testClaimBackHeld is a bit of schedTestHoldsOffset: set by the thread testHoldClaimBack holds, and cleared by the test to let it go on.
-let testClaimBackHeld = 288230376151711744 as Count
+let testClaimBackHeld = 144115188075856128 as Count
 
 // testHoldEnterBlocking is a bit of schedTestHoldsOffset: holds a thread in enterBlocking just before its status store, where the monitor reads the processor as running (blockingCallHold); its mark is testEnterBlockingHeld.
-let testHoldEnterBlocking = 576460752303423488 as Count
+let testHoldEnterBlocking = 144115188075856384 as Count
 
 // testEnterBlockingHeld is a bit of schedTestHoldsOffset: set by the thread testHoldEnterBlocking holds, and cleared by the test to let it go on.
-let testEnterBlockingHeld = 1152921504606846976 as Count
+let testEnterBlockingHeld = 144115188075856896 as Count
 
 // testHoldRetake is a bit of schedTestHoldsOffset: holds the monitor once it has decided to take a processor from a blocking call, before it tries to (retake), until the test clears testRetakeHeld, its mark: the call can end and claim its processor back meanwhile, and a test that needs a processor to stay in a call keeps it there, which no timing reaches otherwise.
-let testHoldRetake = 2305843009213693952 as Count
+let testHoldRetake = 144115188075857920 as Count
 
 // testRetakeHeld is a bit of schedTestHoldsOffset: set by the monitor that testHoldRetake holds, and cleared by the test to let it try its take.
-let testRetakeHeld = 4611686018427387904 as Count
+let testRetakeHeld = 144115188075859968 as Count
+
+// testHoldDisarm is a bit of schedTestHoldsOffset: holds the end of a service once it has queued the records of its arms, before its hold of the armed list's lock ends (disarmArmed), until another processor has looked whether such a record goes on once main has returned (testDisarmLooked).
+let testHoldDisarm = 144115188075864064 as Count
+
+// testDisarmLooked is a bit of schedTestHoldsOffset: set by the processor that has looked whether a record of an ended service's arms goes on once main has returned; the end held by testHoldDisarm waits for it.
+let testDisarmLooked = 144115188075872256 as Count
+
+// testHoldLateClaim is a bit of schedTestHoldsOffset: has one thread, the claimant, claim the event queue between the decider's look at the claim and the decision of the drain's end, with testLateAfterEnd after the decision. The test names the claimant (schedLateClaimantOffset): the thread that main's green thread is pinned to, which runs on once main returns and goes on to the claim. Once main has returned no other thread claims it (lateMayClaim), so none breaks the claimant's wait. The claimant is held before its claim, its mark testEndHeld, until a decider that saw no claim clears that mark, or with testLateAfterEnd until the decision. The decider forgets every claim before its look (lateClaimsForgotten) and waits for the next to have looked at what is pending, testLateClaimed, which a claim made before main returned marks too, so that it never waits for a claim that will not come; and the claimant waits there until the end is decided, the decider's mark testLateDecided (lateClaimHold).
+let testHoldLateClaim = 144115188075888640 as Count
+
+// testLateClaimed is a bit of schedTestHoldsOffset: set by a claim of the event queue that has looked at what is pending, under testHoldLateClaim; the decider waits for it.
+let testLateClaimed = 144115188075921408 as Count
+
+// testLateDecided is a bit of schedTestHoldsOffset: set by the decider of the drain's end once it has decided, under testHoldLateClaim; the claimant waits for it.
+let testLateDecided = 144115188075986944 as Count
+
+// testLateAfterEnd is a bit of schedTestHoldsOffset: has testHoldLateClaim hold the claimant until the drain's end is decided, so that its claim comes after the decision.
+let testLateAfterEnd = 144115188076118016 as Count
+
+// testHoldMonitor is a bit of schedTestHoldsOffset: stops the monitor between its rounds, where it holds no lock, so that no retake falls in what the test does meanwhile; the monitor marks testEndHeld when it stops.
+let testHoldMonitor = 144115188076380160 as Count

@@ -40,9 +40,11 @@ function lastEventWaiter(g Count) returns Count
 	return 0
 end 'lastEventWaiter'
 
-export function startParty(code Count, argument Count) returns Count
+// startParty starts a green thread that runs the code at an address with one argument or two.
+export function startParty(code Count, argument Count, second Count = 0) returns Count
 	let party = greenSpawn(code)
 	greenSetArgument(party, index: 0, value: argument)
+	greenSetArgument(party, index: 1, value: second)
 	greenReady(party)
 	return party
 end 'startParty'
@@ -63,8 +65,25 @@ end 'onlyPartiesRun'
 
 // takeIsHeld is whether a take that does not wait is held with what it took in hand (testHoldInHand), a watch's condition.
 export function takeIsHeld(scheduler Count) returns Count
-	return set if bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testEndHeld) else unset
+	return set if testHeld(scheduler, bits: testEndHeld) else unset
 end 'takeIsHeld'
+
+// drainTakeHeld is whether a thread that has idled the last processor after main returned is held before its take (testHoldDrainTake), a
+// watch's condition. No search for work finds an event that comes then, since no thread has a processor.
+export function drainTakeHeld(scheduler Count) returns Count
+	return set if testHeld(scheduler, bits: testDrainTakeHeld) else unset
+end 'drainTakeHeld'
+
+// parkedParty starts a green thread that waits in a park for a test's thread to ready it and then finishes. Its argument is for that
+// thread to read while the green thread is parked (greenArgument).
+export function parkedParty(argument Count) returns Count
+	return startParty(__Raw.codeAddress("parksAndFinishes"), argument: argument)
+end 'parkedParty'
+
+function parksAndFinishes(g Count) returns Count
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+	return 0
+end 'parksAndFinishes'
 
 // onlyTwoRunPastMain is whether main has returned, every processor is idle and two threads run, one that is held and the watch's own:
 // every other has asked for the drain's end and stopped. A watch's condition.
@@ -78,3 +97,8 @@ export function giveClaimBack(scheduler Count)
 	let hourNanos = 3600000000000 as Count
 	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: hourNanos))
 end 'giveClaimBack'
+
+// staleClaimBack gives main's claim of the event queue back with a time so old that the monitor's next round takes the events itself.
+export function staleClaimBack(scheduler Count)
+	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: __Raw.wrappingSub(nanotime(__Raw.threadContext()), right: eventsStaleNanos))
+end 'staleClaimBack'

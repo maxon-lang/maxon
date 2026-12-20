@@ -62,6 +62,14 @@ release's version as its heading when the release is cut.
   that holds an `Array with T`, is not dropped when the service stops (`E3956`), where 0.6.0 compiled it and dropped the
   owners it held unended.
   Fix: declare the service `implements Ends` and end each owner in its `finish`.
+- A program built with `--count-allocations`, as `maxon test` builds every program, waits for the blocking calls that its green threads
+  are in as `main` returns (a read of standard input, a file operation, a wait for a file's lock): each green thread goes on from its call
+  until it finishes or parks, where the program exited with 99 and cut it off. A call that never returns keeps the program from ending.
+  While such a call lasts, events and timers still wake the other green threads, and what they start goes on (a coroutine, a parallel
+  loop, the end of a service's state). A message still queued as `main` returns never starts, also one queued behind a running message,
+  which could still run, and the program exits with 99. A program built without `--count-allocations` exits as `main` returns, as before.
+  Fix: before `main` returns, end what the call waits for (close the child's input, release the lock) and await the green thread, and
+  call `wait()` on a service whose messages are to run.
 - A send to a generic service of a message that takes a value that cannot be dropped gives the arguments back when it fails,
   as a send to a service with no type parameters does, where it failed with `SendError` and dropped them unended: its error
   is the message's own, whose case `serviceStopped` holds them, and a `try` that drops it (`otherwise ignore`, a value) or a

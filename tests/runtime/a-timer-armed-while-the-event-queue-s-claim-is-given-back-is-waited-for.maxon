@@ -6,7 +6,7 @@
 // - a thread started for a green thread of its own idles while main's heap holds a sleep an hour away, claims the event queue and
 //   is held before it looks at what is pending (testHoldEventWait);
 // - main moves that sleep to now and awaits its sleeper, which its own search for work runs, so that nothing is pending, and lets the
-//   claimant find that and be held before it gives the claim back (testHoldEmptyClaim);
+//   claimant find that and be held before it gives the claim back (testHoldClaimLooked);
 // - main awaits the hop, a green thread on a thread of its own that finishes once main's thread has stopped and is held before its
 //   park (testHoldPark), so main goes on on another thread;
 // - main arms a second sleep an hour away, lets its first thread park, enters a blocking call until the monitor has taken its
@@ -28,18 +28,20 @@ let hopThreadOffset = 8 as Count
 
 let hopRecordBytes = 16 as Count
 
-// The record of the last wait: the scheduler, and when the second sleep is due.
+// The record of the last wait: the scheduler, when the second sleep is due, and whether the claimant was seen to wait until then.
 let settleSchedulerOffset = 0 as Count
 
 let settleDueOffset = 8 as Count
 
-let settleRecordBytes = 16 as Count
+let settleWaitsOffset = 16 as Count
+
+let settleRecordBytes = 24 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
 	var waited = true
 	if procCount(scheduler) >= 2 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldEventWait or testHoldEmptyClaim or testHoldNoPreempt)
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldEventWait or testHoldClaimLooked or testHoldNoPreempt)
 		let first = sleeperUntil(__Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: hourNanos))
 		// The thread started for the nudge then idles.
 		let nudge = greenSpawn(__Raw.codeAddress("doNothing"))
@@ -50,7 +52,7 @@ function main() returns ExitCode
 		unlockEntry(first)
 		_ = greenAwait(first)
 		testHoldsChange(scheduler, clear: testHoldEventWait or testEndHeld, add: 0)
-		holdUntil(scheduler, hold: testHoldEmptyClaim, bits: testEndHeld, value: testEndHeld)
+		holdUntil(scheduler, hold: testHoldClaimLooked, bits: testEndHeld, value: testEndHeld)
 		let record = alloc(hopRecordBytes)
 		__Raw.storeWord(record, offset: hopStartedOffset, value: unset)
 		__Raw.storeWord(record, offset: hopThreadOffset, value: noThread)
@@ -79,12 +81,13 @@ function main() returns ExitCode
 		// The monitor counts as a running thread from its take of main's processor until after it has put it idle (retake), so the
 		// count is read once only main's thread and the claimant run: read inside that span, it falls when the monitor's span ends.
 		watchOnThread(__Raw.codeAddress("onlyHeldRun"), argument: scheduler)
-		testHoldsChange(scheduler, clear: testHoldEmptyClaim or testEndHeld, add: 0)
+		testHoldsChange(scheduler, clear: testHoldClaimLooked or testEndHeld, add: 0)
 		// The claimant either stops, one thread fewer running, or waits in the event queue until the second sleep. The monitor counts
 		// as a running thread while it holds a stale take (takeEventsIfStale), which a claimant slower than eventsStaleNanos to claim
 		// again meets, so only a count below heldRunning is the claimant's stop.
 		watchOnThread(__Raw.codeAddress("claimantSettled"), argument: settle)
-		waited = __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset) == due
+		// What the condition saw: the break of the second sleep's arming is still to be taken, and ends the first wait as it is made.
+		waited = __Raw.loadWord(settle, offset: settleWaitsOffset) == set
 		let now = nanotime(__Raw.threadContext())
 		lockEntry(second)
 		_ = modifyEntry(second, due: now)
@@ -143,6 +146,7 @@ end 'onlyHeldRun'
 function claimantSettled(settle Count) returns Count
 	let scheduler = __Raw.loadWord(settle, offset: settleSchedulerOffset)
 	let waits = __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset) == __Raw.loadWord(settle, offset: settleDueOffset)
+	__Raw.storeWord(settle, offset: settleWaitsOffset, value: set if waits else unset)
 	return set if waits or threadsRunning(scheduler) < heldRunning else unset
 end 'claimantSettled'
 

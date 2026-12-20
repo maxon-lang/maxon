@@ -1,39 +1,60 @@
 // A green thread that goes to the global run queue after main has returned, while the last spinning thread is between the idling of its
 // processor and the end of its spinning, is run: its wake finds a thread spinning and starts none, so the spinner looks at the queue
-// once more when it stops spinning, as it does while main runs. The green thread holds the fatal door, so no drain's end is decided,
-// whose own look would find it. The panic is held in a blocking call (testHoldDoorClaimed) until main, which keeps the one processor,
-// is about to return, and the lost-wake hold (testHoldLostWake) then puts its requeue inside the span. Main's wake, which finds no
-// processor idle, is what has its thread spin after its return. Main makes it once every other thread has stopped: one still spinning
-// would have the wake ask for nothing, and none starts again while main sleeps on its thread with the processor. A lost wake leaves
-// the panic on the queue past the runner's deadline.
-// with: runtime/members
-// expect-exit: 2
-// expect-stderr: panic at
-// expect-stderr: : the panic wins
-//> main returns while a panic is in a blocking call
+// once more when it stops spinning, as it does while main runs. A thread of the test's own queues it there, as a yield does. A second
+// green thread stays in a blocking call until the first has run, so no drain's end is decided, whose own look would find it. Main's
+// wake, which finds no processor idle, is what has its thread spin after its return. Main makes it once every other thread has
+// stopped: one still spinning would have the wake ask for nothing, and none starts again while main sleeps on its thread with the
+// processor. A lost wake leaves the green thread on the queue past the runner's deadline. Only at one processor is no other thread there
+// to run it.
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/lastspinner
+// with: runtime/threads
+// with: runtime/watches
+//> a green thread queued while the last spinner of main's end idled ran
 
-// The threads that run once every other has stopped: main's and the panic's, in its call.
-let partiesRunning = 2 as Count
+// The threads that run once every other has stopped: main's, the test's own and that of the green thread in its call.
+let partiesRunning = 3 as Count
 
 function main() returns ExitCode
-	write(standardOutputStream, text: "main returns while a panic is in a blocking call\n")
 	let scheduler = schedulerOfThread()
-	_ = startHeld(__Raw.codeAddress("failing"), argument: 0, holds: testHoldDoorClaimed, step: "the panic")
 	if procCount(scheduler) != 1 'others'
-		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		write(standardOutputStream, text: "a green thread queued while the last spinner of main's end idled ran\n")
 		return 0
 	end 'others'
-	testHoldsChange(scheduler, clear: 0, add: testWatch or testHoldNoPreempt)
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let ran = newWord()
+	let called = newWord()
+	let queued = startParty(__Raw.codeAddress("parksOnce"), argument: ran)
+	awaitParked(queued)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("queuesAtLastSpinner"), argument: queued)
+	_ = startParty(__Raw.codeAddress("callsUntilRan"), argument: called, second: ran)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	free(called)
 	watchOnThread(__Raw.codeAddress("othersStopped"), argument: scheduler)
-	testHoldsChange(scheduler, clear: testEndHeld, add: testHoldLostWake)
+	holdLastSpinner(scheduler)
 	wakeProc(scheduler)
 	return 0
 end 'main'
 
-// failing panics, on a green thread of its own.
-function failing(g Count) returns Count
-	panic("the panic wins")
-end 'failing'
+function parksOnce(g Count) returns Count
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+	write(standardOutputStream, text: "a green thread queued while the last spinner of main's end idled ran\n")
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+	return 0
+end 'parksOnce'
+
+function callsUntilRan(g Count) returns Count
+	let ran = greenArgument(g, index: 1)
+	enterBlocking()
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: ran)
+	exitBlocking()
+	free(ran)
+	return 0
+end 'callsUntilRan'
 
 function othersStopped(scheduler Count) returns Count
 	return set if threadsRunning(scheduler) == partiesRunning else unset

@@ -154,7 +154,7 @@ drops what it holds without running the handler.
 When `main` returns the process ends on the thread that ran it, as Go's does: every other green thread, behaviour and timer is
 cut off where it is and no service's finish runs. An owner is never dropped (`E3919`), so `main` ends each service it
 started with `shutdown()` and `wait()`, `stopNow()` or `wait()` before it returns. In a build given `--count-allocations`
-the return of `main` stops the start of anything new instead, and the entry goes on once every processor is idle: a behaviour
+the return of `main` stops the start of any message instead, and the entry goes on once the end of the program is decided: a behaviour
 or green thread still live then (queued, parked or sleeping) is reported with how many and the exit is 99, and otherwise the
 leak check counts the boxes left (docs/COMPILER.md, "Counting allocations").
 

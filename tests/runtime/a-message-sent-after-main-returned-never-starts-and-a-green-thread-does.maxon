@@ -1,0 +1,54 @@
+// A behaviour that an event readies after main has returned, while a blocking call lasts, goes on to its end, and so does a green thread that
+// it starts; a message that it sends to a live service never starts, and is counted as live at the end.
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/outlasting
+// with: runtime/threads
+// expect-exit: 99
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 1
+//> the behaviour that waited for the event ran
+//> the green thread started
+//> the blocking call ended
+
+service Listener
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function hears()
+		write(standardOutputStream, text: "the message started\n")
+	end 'hears'
+end 'Listener'
+
+service Waiter
+	static function waits(entry Count, note Count) returns Self
+		let listener = spawn Listener.create()
+		if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait ended with no event")
+		write(standardOutputStream, text: "the behaviour that waited for the event ran\n")
+		_ = greenAwait(startParty(__Raw.codeAddress("starts"), argument: 0))
+		try listener.hears() otherwise panic("a live service takes the send")
+		endCall(note)
+		listener.shutdown()
+		return Self{}
+	end 'waits'
+end 'Waiter'
+
+function starts(g Count) returns Count
+	write(standardOutputStream, text: "the green thread started\n")
+	return 0
+end 'starts'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldDrainAsk)
+	claimQueue(scheduler)
+	let note = newWord()
+	let entry = eventUserNew()
+	_ = spawn Waiter.waits(entry, note: note)
+	_ = startParty(__Raw.codeAddress("callUntilWoken"), argument: note)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("signalsAfterAsk"), argument: entry)
+	// No thread waits in the event queue as main returns.
+	awaitPlaced(scheduler, watching: 2)
+	giveClaimBack(scheduler)
+	return 0
+end 'main'

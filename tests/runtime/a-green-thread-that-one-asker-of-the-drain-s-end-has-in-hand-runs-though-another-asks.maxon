@@ -1,39 +1,36 @@
 // A green thread readied by the take of a thread that asks for the drain's end is run where another thread asks before the first has
-// queued it: the second does not decide while the first has events in hand. Main signals the event and returns; its thread idles the
-// last processor, takes the event and is held with the green thread in hand (testHoldInHand). A thread of the test's
-// own then readies the second asker, which finishes and idles the last processor again; its ask, once made, ends the hold
-// (testHoldDrainAsk).
+// queued it: the second does not decide while the first has events in hand. The event comes once main's thread has idled the last
+// processor and not yet taken (testHoldDrainTake), so that no search for work finds it; that thread's take is then held with the green
+// thread in hand (testHoldInHand). A thread of the test's own readies the second asker, and ends the holds once every thread but the held
+// one has asked and stopped.
 // with: runtime/drains
 // with: runtime/threads
 // with: runtime/watches
-//> main returns with an event signalled
+//> main returns with an event to come
 //> the green thread that main's last event readied ran
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
-	let entry = claimedWaiter(scheduler)
-	let asker = startParty(__Raw.codeAddress("secondAsker"), argument: 0)
-	awaitParked(asker)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("starter"), argument: asker)
+	let asker = parkedParty(claimedWaiter(scheduler))
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("director"), argument: asker)
 	awaitPlaced(scheduler, watching: 1)
-	testHoldsChange(scheduler, clear: 0, add: testHoldInHand or testHoldDrainAsk)
-	write(standardOutputStream, text: "main returns with an event signalled\n")
-	eventSignal(entry)
+	testHoldsChange(scheduler, clear: 0, add: testHoldDrainTake or testHoldInHand)
+	write(standardOutputStream, text: "main returns with an event to come\n")
 	giveClaimBack(scheduler)
 	return 0
 end 'main'
 
-function secondAsker(g Count) returns Count
-	greenPark(awaitsWaitReason, subject: noParkSubject)
-	return 0
-end 'secondAsker'
-
-function starter(context Count) returns Count
+function director(context Count) returns Count
 	setThreadIdentity(context)
 	let asker = testThreadArgument(context)
 	let scheduler = schedulerOf(context)
+	watchOnThread(__Raw.codeAddress("drainTakeHeld"), argument: scheduler)
+	eventSignal(greenArgument(asker, index: 0))
+	testHoldsChange(scheduler, clear: testHoldDrainTake or testDrainTakeHeld, add: 0)
 	watchOnThread(__Raw.codeAddress("takeIsHeld"), argument: scheduler)
 	readyFromTestThread(scheduler, g: asker)
+	watchOnThread(__Raw.codeAddress("onlyTwoRunPastMain"), argument: scheduler)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	endTestThread(context)
 	return 0
-end 'starter'
+end 'director'

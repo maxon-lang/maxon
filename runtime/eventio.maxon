@@ -96,6 +96,15 @@ end 'eventTransfer'
 		panic("transferThrough's loop left without a return")
 	end 'transferThrough'
 
+	// transferCall is one read or write of an fd, which never waits: its count or -errno. It is in the blocking bracket, as a socket's
+	// are (socketSystemCall), since a program may read or write a ready pipe again and again without parking.
+	function transferCall(fd Count, mode Count, buffer Count, length Count) returns Count
+		enterBlocking()
+		let result = transferSystemCall(fd, mode: mode, buffer: buffer, length: length)
+		exitBlocking()
+		return result
+	end 'transferCall'
+
 	// closeSystemHandle closes a handle of the system's, an fd or a HANDLE: an end of a pipe, a file or the null device, after
 	// eventForget of its entry where the event queue watches it.
 	function closeSystemHandle(handle Count)
@@ -104,11 +113,11 @@ end 'eventTransfer'
 #endif
 
 #if os(Linux)
-	// transferCall is one read or write of an fd, its count or -errno.
-	function transferCall(fd Count, mode Count, buffer Count, length Count) returns Count
+	// transferSystemCall is one read or write of an fd, its count or -errno.
+	function transferSystemCall(fd Count, mode Count, buffer Count, length Count) returns Count
 		if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
 		return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: length)
-	end 'transferCall'
+	end 'transferSystemCall'
 
 	// pipeProbe looks at the read end of a pipe without waiting: the count of the bytes it holds that no read has taken (FIONREAD), or
 	// where it holds none, pipeEnded once no process holds its write end (POLLHUP) and pipeHeld while one does. The poll comes before
@@ -160,11 +169,11 @@ end 'eventTransfer'
 #endif
 
 #if os(macOS)
-	// transferCall is one read or write of an fd, its count or -errno.
-	function transferCall(fd Count, mode Count, buffer Count, length Count) returns Count
+	// transferSystemCall is one read or write of an fd, its count or -errno.
+	function transferSystemCall(fd Count, mode Count, buffer Count, length Count) returns Count
 		if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
 		return sysRead(fd, buffer: buffer, length: length)
-	end 'transferCall'
+	end 'transferSystemCall'
 
 	// pipeProbe looks at the read end of a pipe without waiting, as Linux's does: poll(2) says whether a process holds its write end,
 	// which XNU answers with POLLHUP for a pipe that has no writer, held bytes or none; then the count is the size fstat gives a
@@ -270,14 +279,8 @@ end 'eventTransfer'
 	function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
 		let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
 		let overlapped = eventOverlapped(entry, mode: mode)
-		var done = 0 as Count
-		if mode == eventWrite 'write'
-			done = __Raw.callImport5("WriteFile", arg1: handle, arg2: buffer, arg3: dword(callBytes(length)), arg4: 0, arg5: overlapped)
-		end 'write' else 'read'
-			done = __Raw.callImport5("ReadFile", arg1: handle, arg2: buffer, arg3: dword(callBytes(length)), arg4: 0, arg5: overlapped)
-		end 'read'
-		if dword(done) == 0 'notDone'
-			let error = dword(win32Error())
+		let error = transferStartError(handle, mode: mode, buffer: buffer, length: length, overlapped: overlapped)
+		if error != errorSuccess 'notDone'
 			if error != errorIoPending 'refused'
 				if mode == eventRead and (error == errorBrokenPipe or error == errorHandleEof) then return 0
 				return transferFailed
@@ -291,6 +294,25 @@ end 'eventTransfer'
 		if mode == eventRead and (result == statusEndOfFile or result == statusPipeBroken) then return 0
 		return transferFailed
 	end 'transferThrough'
+
+	let errorSuccess = 0 as Count
+
+	// transferStartError starts a read of up to length bytes of a handle into buffer, or a write of them from it, for a mode, through an
+	// OVERLAPPED, and gives the Win32 error it left: errorSuccess where it completed at once, errorIoPending where it goes on. It is in
+	// the blocking bracket, as a socket's calls are (socketSystemCall), since a program may read or write a ready pipe again and again
+	// without parking; the error is read in the bracket, whose exit may move the green thread to a thread whose last error is another's.
+	function transferStartError(handle Count, mode Count, buffer Count, length Count, overlapped Count) returns Count
+		enterBlocking()
+		var done = 0 as Count
+		if mode == eventWrite 'write'
+			done = __Raw.callImport5("WriteFile", arg1: handle, arg2: buffer, arg3: dword(callBytes(length)), arg4: 0, arg5: overlapped)
+		end 'write' else 'read'
+			done = __Raw.callImport5("ReadFile", arg1: handle, arg2: buffer, arg3: dword(callBytes(length)), arg4: 0, arg5: overlapped)
+		end 'read'
+		let error = dword(win32ErrorUnless(done))
+		exitBlocking()
+		return error
+	end 'transferStartError'
 
 	// pipeProbe looks at the read end of a pipe without waiting, as Linux's does, by PeekNamedPipe's total: the bytes it holds that no
 	// read has taken, none with the pipe held while a process holds its write end, and a broken pipe once every writer has closed it

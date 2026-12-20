@@ -1,0 +1,48 @@
+// A service's ordinary end runs every message queued before it, so main that shuts the service down and waits for it loses no value that
+// cannot be dropped: the message behind a running one starts and ends its token before the wait returns.
+//> the first message ended
+//> the message with the token started
+//> token 1 ended
+//> the service has ended
+
+type Token
+	let id as Count
+
+	static function make(id Count) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+service Sink
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function first()
+		sleep(20)
+		print("the first message ended\n")
+	end 'first'
+
+	export function take(consumes token Token)
+		print("the message with the token started\n")
+		token.end()
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	try sink.first() otherwise panic("a live service takes the send")
+	try sink.take(Token.make(1)) otherwise (e) 'stopped'
+		match consumes e 'why'
+			serviceStopped(token) then token.end()
+		end 'why'
+	end 'stopped'
+	sink.handle.shutdown()
+	sink.wait()
+	print("the service has ended\n")
+	return 0
+end 'main'

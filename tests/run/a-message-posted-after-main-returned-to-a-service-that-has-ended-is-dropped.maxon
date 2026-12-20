@@ -1,0 +1,43 @@
+// A service arms a timer toward one that has ended, after main returned: the message is only dropped.
+// with: spins
+//> finished
+
+service Ended
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function due()
+		print("due\n")
+	end 'due'
+end 'Ended'
+
+service Holder implements Ends
+	var ended as Ended.handle
+
+	static function create(ended Ended.handle) returns Self
+		return Self{ended: ended.clone()}
+	end 'create'
+
+	export function ready() returns bool
+		return true
+	end 'ready'
+
+	function finish(consumes self)
+		let timer = Timer.notifyAfter(1, message: self.ended.post(Ended.Message.due))
+		spin(20)
+		timer.cancel()
+		print("finished\n")
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let ended = spawn Ended.create()
+	let h = spawn Holder.create(ended.handle)
+	let r = try h.ready() otherwise panic("open")
+	_ = await r
+	ended.handle.shutdown()
+	ended.wait()
+	h.shutdown()
+	return 0
+end 'main'

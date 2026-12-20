@@ -1,10 +1,10 @@
-// An event that had come when the last processor went idle after main's return is taken before the drain's end is decided, also where
-// another thread asks for that end with a take made before the event came: the thread that idles the processor raises its hand in the
-// hold of the lock that idles it. Each party is put at its point:
+// An event that has come by the take of the thread that idled the last processor after main's return is taken before the drain's end is
+// decided, also where another thread asks for that end with a take made before the event came: the thread that idles the processor
+// raises its hand in the hold of the lock that idles it. Each party is put at its point:
 // - main returns, and its thread idles the last processor, takes no event and is held with its hand up (testHoldInHand);
-// - the releaser, a thread of the test's own, readies the signaller, which signals the event and finishes, and its thread idles the last
-//   processor and is held before its take (testHoldDrainTake);
-// - the releaser lets main's thread go, and once that has stopped the signaller's.
+// - the director, a thread of the test's own, readies the asker, whose thread idles the last processor and is held before its take
+//   (testHoldDrainTake);
+// - the director signals the event, which no search for work finds now, and lets main's thread go, and once that has stopped the asker's.
 // with: runtime/drains
 // with: runtime/threads
 // with: runtime/watches
@@ -13,10 +13,8 @@
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
-	let entry = claimedWaiter(scheduler)
-	let signaller = startParty(__Raw.codeAddress("signaller"), argument: entry)
-	awaitParked(signaller)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("releaser"), argument: signaller)
+	let asker = parkedParty(claimedWaiter(scheduler))
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("director"), argument: asker)
 	awaitPlaced(scheduler, watching: 1)
 	testHoldsChange(scheduler, clear: 0, add: testHoldInHand)
 	write(standardOutputStream, text: "main returns with no event signalled\n")
@@ -24,27 +22,19 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-function signaller(g Count) returns Count
-	greenPark(awaitsWaitReason, subject: noParkSubject)
-	eventSignal(greenArgument(g, index: 0))
-	return 0
-end 'signaller'
-
-function releaser(context Count) returns Count
+function director(context Count) returns Count
 	setThreadIdentity(context)
-	let signaller = testThreadArgument(context)
+	let asker = testThreadArgument(context)
+	let entry = greenArgument(asker, index: 0)
 	let scheduler = schedulerOf(context)
 	watchOnThread(__Raw.codeAddress("takeIsHeld"), argument: scheduler)
 	testHoldsChange(scheduler, clear: 0, add: testHoldDrainTake)
-	readyFromTestThread(scheduler, g: signaller)
+	readyFromTestThread(scheduler, g: asker)
 	watchOnThread(__Raw.codeAddress("drainTakeHeld"), argument: scheduler)
+	eventSignal(entry)
 	testHoldsChange(scheduler, clear: testHoldInHand or testEndHeld, add: 0)
 	watchOnThread(__Raw.codeAddress("onlyTwoRunPastMain"), argument: scheduler)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	endTestThread(context)
 	return 0
-end 'releaser'
-
-function drainTakeHeld(scheduler Count) returns Count
-	return set if bitsSet(scheduler, offset: schedTestHoldsOffset, bits: testDrainTakeHeld) else unset
-end 'drainTakeHeld'
+end 'director'

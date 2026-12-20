@@ -896,7 +896,9 @@
   scheduler"), with `MAXON_MAX_PROCS`. Stacks never move, since a borrow is an
   address in a frame: a green thread's stack is a fixed reserve with a guard page, where maxon's grow by moving up to 1
   GiB. Preemption is asynchronous only, with no check in the compiled code, where maxon's prologues test a guard word:
-  the monitor asks again a thread that did not take its ask, and the clocks a program reads are bracketed calls.
+  the monitor asks again a thread that did not take its ask, and the calls a program may make again and again without parking (the
+  clocks it reads, a socket's or a pipe's read or write that never waits, an accept, a look at whether a process has ended) are
+  bracketed calls.
   The interpreter schedules behaviours too, and fails a program that leaks a value. A native program that is not built with `--count-allocations` cannot
   tell that it leaked, and a program that panics or traps does not free what it holds.
 - Errors (see "Errors of the program" in SUBSET.md): a `try` block's handler names

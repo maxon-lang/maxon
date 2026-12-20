@@ -1,0 +1,59 @@
+// The drain's end waits for a blocking call whatever thread makes it: the main thread itself, whose own scheduler is what reads that
+// end, and the thread that a green thread is pinned to, which runs no other. Main starts the first caller and waits for its event, so at
+// one processor the main thread runs it. Both calls end only after the drain's end has been asked with every processor idle
+// (testHoldDrainAsk).
+// with: runtime/calls
+// with: runtime/drains
+//> both green threads in their calls went on to their ends
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt or testHoldDrainAsk)
+	let called = newWord()
+	let ended = newWord()
+	let entry = eventUserNew()
+	let first = greenSpawn(__Raw.codeAddress("callsOnMainThread"))
+	greenSetArgument(first, index: 0, value: called)
+	greenSetArgument(first, index: 1, value: ended)
+	greenSetArgument(first, index: 2, value: entry)
+	greenReady(first)
+	if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait ended with no event")
+	eventUserFree(entry)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	let pinnedCalled = newWord()
+	_ = startParty(__Raw.codeAddress("callsPinned"), argument: pinnedCalled, second: ended)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: pinnedCalled)
+	return 0
+end 'main'
+
+function callsOnMainThread(g Count) returns Count
+	let context = __Raw.threadContext()
+	if procCount(schedulerOfThread()) == 1 and __Raw.loadWord(context, offset: contextDrainsOffset) != set then panic("another thread than main's runs the caller")
+	let called = greenArgument(g, index: 0)
+	let ended = greenArgument(g, index: 1)
+	eventSignal(greenArgument(g, index: 2))
+	inCallUntilAsked(called)
+	free(called)
+	callerEnded(ended)
+	return 0
+end 'callsOnMainThread'
+
+function callsPinned(g Count) returns Count
+	let called = greenArgument(g, index: 0)
+	let ended = greenArgument(g, index: 1)
+	if not schedPin() then panic("the green thread was not pinned")
+	let context = __Raw.threadContext()
+	inCallUntilAsked(called)
+	if __Raw.threadContext() != context then panic("a pinned green thread left its thread")
+	schedUnpin()
+	free(called)
+	callerEnded(ended)
+	return 0
+end 'callsPinned'
+
+// callerEnded counts a caller that has come back, and the second writes the line.
+function callerEnded(ended Count)
+	if __Raw.atomicAdd(ended, offset: 0, value: 1) == 0 then return
+	free(ended)
+	write(standardOutputStream, text: "both green threads in their calls went on to their ends\n")
+end 'callerEnded'

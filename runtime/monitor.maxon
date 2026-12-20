@@ -82,6 +82,7 @@ function monitorMain(context Count)
 	let pages = heapPages(__Raw.loadWord(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), offset: contextHeapOffset))
 	pagesMonitored(pages)
 	while true 'rounds'
+		_ = holdAt(scheduler, hold: testHoldMonitor, mark: testEndHeld, bits: testEndHeld, value: 0, blocking: false)
 		if idle == 0 'busy'
 			delay = monitorFirstMicros
 		end 'busy' else if idle > monitorIdleRounds 'idle'
@@ -176,13 +177,13 @@ function monitorRest(context Count, scheduler Count, pages Count) returns bool
 end 'monitorRest'
 
 // takeEventsIfStale is Go's sysmon poll: when no thread has taken events for eventsStaleNanos, the monitor takes them without waiting and
-// queues what that readied with no processor (injectGreenList), as Go's sysmon calls injectglist. Not once main has returned in
-// an executable that counts its allocations: the events that have come are the drain's to take, once, at its end (endDrain).
+// queues what that readied with no processor (injectGreenList), as Go's sysmon calls injectglist. It does so until the drain's end is
+// decided: a started green thread that outlasts main and keeps the only processor would otherwise keep every event from its waiter.
 //
 // The take is in a hand (takeInHand), raised before the system is asked: main may return meanwhile, and the drain's end is not decided
 // past a hand. The monitor holds no processor, so where it is the last to let go it decides that end itself (letHandGo).
 function takeEventsIfStale(context Count, scheduler Count, now Count)
-	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset then return
+	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided then return
 	let last = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
 	if last == 0 or __Raw.wrappingAdd(last, right: eventsStaleNanos) > now then return
 	// Raised before the exchange, so that a party that claims the event queue after it sees the hand.
@@ -244,6 +245,10 @@ function retake(scheduler Count, now Count, mutates nap Count) returns bool
 				// From the word as it is now: the thread may have entered other calls since the read above, and the tick never goes back, so
 				// that a call's end knows by it whether the processor was taken (exitBlocking).
 				_ = addWord(proc, offset: procSyscallTickOffset, change: 1)
+				// Raised before the hand-off, whose idling of the processor may ask for the drain's end. The call may have ended since the
+				// exchange and its green thread lowered the count first: the word is then one below 0 until this raise, which is no fault. The
+				// processor is in this thread's hand meanwhile, so not every one is idle and nobody decides on it.
+				_ = __Raw.atomicAdd(scheduler, offset: schedSyscallNoProcOffset, value: 1)
 				stepCount(scheduler, offset: schedRetakesOffset)
 				// Go's retake traces the stop of the processor it takes from a blocking call, which its next holder starts again.
 				schedTrace(traceProcStop, subject: proc)
@@ -343,15 +348,36 @@ end 'askHolder'
 // claimant (exitClaimant), so the code that has it may end the process again (checkLeaks after mainRunCounted).
 
 // takeExitClaim is Go's lock of suspendLock before ExitProcess, which is never let go: it takes the claim for good for the
-// running claimant, sleeping out a suspension the monitor has under way.
+// running claimant, sleeping out a suspension the monitor has under way. The claimant's hooks enter blocking calls, and a
+// second claimant sleeps on the claim for good, so a green thread waits for it in a blocking call, with no processor that the
+// claimant's return from a call would wait for, and the claim held for good is no lock of the count (contextLocksOffset). A
+// thread that holds another lock may enter no call, and waits with its processor.
 function takeExitClaim(context Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return
 	let claimant = exitClaimant(context)
 	if __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == claimant then return
-	lock(scheduler, offset: schedExitClaimOffset)
+	if __Raw.loadWord(context, offset: contextLocksOffset) == 0 'blocks'
+		_ = __Raw.callCode1(__Raw.loadWord(scheduler, offset: schedClaimWaitCodeOffset), arg1: scheduler)
+	end 'blocks' else 'locked'
+		exitClaimLock(scheduler)
+	end 'locked'
 	__Raw.storeRelease(scheduler, offset: schedExitingOffset, value: claimant)
 end 'takeExitClaim'
+
+// exitClaimWait is the wait for the exit claim in a blocking call, which takeExitClaim calls through its address
+// (schedClaimWaitCodeOffset): the call's end reaches the fatal door, which takes the claim again.
+function exitClaimWait(scheduler Count) returns Count
+	enterBlocking()
+	exitClaimLock(scheduler)
+	exitBlocking()
+	return 0
+end 'exitClaimWait'
+
+function exitClaimLock(scheduler Count)
+	lock(scheduler, offset: schedExitClaimOffset)
+	locksHeldStep(stepDown)
+end 'exitClaimLock'
 
 // exitUnderWay is whether a claimant holds the exit claim for good, Go's panicking > 0 in checkdead: a panic, a fatal error or main's
 // end ends the process, so the scheduler decides nothing about the program's end meanwhile, neither a deadlock (checkDead) nor the
@@ -392,10 +418,11 @@ end 'exitClaimant'
 		// and its hooks still need the monitor, which a blocking lock would put to sleep for good. The thread that holds the claim
 		// for good, the fatal door's as it freezes the world, suspends under it, since it alone ends the process.
 		let claimed = __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == exitClaimant(__Raw.threadContext())
-		if not claimed and __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: 0, desired: mutexLocked) != 0 then return
+		if not claimed and not tryLock(scheduler, offset: schedExitClaimOffset) then return
 		let counted = preemptCounts(scheduler) != 0
 		var start = 0 as Count
 		if counted then start = nanotime(monitor)
+		var registersRefused = false
 		if dword(__Raw.callImport1("SuspendThread", arg1: handle)) != suspendFailed 'suspended'
 			stepCount(scheduler, offset: schedPreemptStopsOffset)
 			countPreempt(scheduler, offset: preemptCountSignalsOffset, value: 1)
@@ -413,9 +440,7 @@ end 'exitClaimant'
 				if finding == preemptCountStoppedOffset and not writableByOthers(__Raw.wrappingAdd(registers, right: windowsContextBytes), address: resumeSlot(rsp)) then finding = preemptCountGuardedOffset
 				if finding == preemptCountStoppedOffset 'stop'
 					resumeAt(__Raw.wrappingAdd(registers, right: windowsContextRipOffset), sp: __Raw.wrappingAdd(registers, right: windowsContextRspOffset))
-					if dword(__Raw.callImport2("SetThreadContext", arg1: handle, arg2: registers)) == 0 'set'
-						panic("cannot set the registers of a thread the monitor stops")
-					end 'set'
+					registersRefused = dword(__Raw.callImport2("SetThreadContext", arg1: handle, arg2: registers)) == 0
 				end 'stop'
 			end 'read'
 			__Raw.storeWord(context, offset: contextSignalPendingOffset, value: threadCycles(handle))
@@ -423,6 +448,9 @@ end 'exitClaimant'
 			if counted then countStop(scheduler, finding: finding, start: start, now: nanotime(monitor))
 		end 'suspended'
 		if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
+		// After the resume and the claim's release: the panic's exit takes the claim, and ExitProcess may need a lock that the suspended
+		// thread holds.
+		if registersRefused then panic("cannot set the registers of a thread the monitor stops")
 	end 'preemptThread'
 
 	// redirectable is whether a thread suspended with the context flags GetThreadContext reported may be sent elsewhere, Go's

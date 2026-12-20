@@ -5673,7 +5673,9 @@ of a service that has ended fails with `serviceStopped`. `h.stopped()` gives a p
 has ended, and `h.notifyStopped(message)` posts a message to another service then.
 
 **The process exits when `main` returns**, as a Go program does. A service still running, a queued message, a timer or
-a green thread is cut off where it is, and its `finish` does not run. So `main` ends its services and waits for them,
+a green thread is cut off where it is, and its `finish` does not run. A value that cannot be dropped, such as an open
+file, is not ended when one of them holds it, a queued message included: the system closes files and sockets, but no
+destructor runs, so a commit or a flush that one would have done is not done. So `main` ends its services and waits for them,
 `x.handle.shutdown()` then `x.wait()`, and awaits its promises before it returns. A service's own end waits for the
 services it ended as their owner.
 
@@ -6025,7 +6027,10 @@ Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, the
 | 123 | a second green thread waits in `Scheduler.quiesce()` while one already does |
 
 A program built with `--count-allocations` exits with 99 when `main` left a service's message or a green thread live,
-as it does for a leak. Exit code 2 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
+as it does for a leak. A green thread that runs as `main` returns goes on until it finishes or parks first, and one in a blocking
+call (a read of standard input, a file operation, a wait for a file's lock) goes on from it, so such a program ends only once the
+call has returned. While such a call lasts, events and timers still wake the other green threads. A message still queued as
+`main` returns never starts, and the program exits with 99, so a call that waits for such a message keeps the program from ending. Exit code 2 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
 compiler or its runtime, worth reporting with the program that produced it. Exit code 2 with
 `fatal error: cannot open standard fds` is the start-up check described under [Entry Point](#entry-point). Exit code 2 with
 `fatal error: runtime: out of memory` is the system refusing the runtime the address space or the memory it asked for, as Go's runtime
@@ -6832,7 +6837,9 @@ maxon's slab and census figures (`slab()`, `census(mode)`) have no counterpart.
 A value has one owner and is dropped with it, so ordinary code does not leak. A program built with
 `--count-allocations` (for development; `maxon test` and the corpus use it) checks when `main` returns that no heap box
 is still live; if one is, it writes `leaked allocations: N` to standard error, then a line for each heap with the figures its count is made of,
-and exits with **99** in place of `main`'s exit code. Such a program also exits with 99 when `main` returns leaving a green thread or a service's work live. A
+and exits with **99** in place of `main`'s exit code. Such a program also exits with 99 when `main` returns leaving a green thread or a service's work live, once each green thread
+that runs or is in a blocking call has finished or parked; while a blocking call lasts, events and timers still wake the others. A
+message still queued as `main` returns never starts, and the program exits with 99. A
 panic or a trap exits at once and skips the check.
 
 ## Code Generation

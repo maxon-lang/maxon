@@ -1,8 +1,8 @@
 // unsupported-targets: wasm32-wasi
 // native-only: streams
 // The sampler's loop: the program runs itself as a child that writes more than a pipe holds to its standard output and then
-// reads its input to the end, opens the child to sample it, drains its output with `async`, and samples it on a SampleTimer
-// until it ends. A wait parks the green thread, so the drain, a coroutine of its strand, runs between the samples and the child
+// reads its input to the end, opens the child to sample it, drains its output with `async`, and waits on a SampleTimer until it
+// ends, sampling it at the first waits. A wait parks the green thread, so the drain, a coroutine of its strand, runs between the samples and the child
 // gets past its writes; a wait that kept the thread would leave the child on a full pipe until the deadline. On Linux the open
 // pins the sampling green thread to its machine, whose ptrace calls only that thread may make: its waits park and resume there,
 // so the samples after them still read the child's registers.
@@ -18,6 +18,10 @@ let lineBytes = 1024 as Count
 
 // The samples taken before the child's input is closed, so that some are taken while it lives.
 let samplesBeforeClose = 3 as Count
+
+// The samples taken at most. A hold lasts until a loaded machine runs the sampler again, so a child held at every wait would get no time
+// to end in.
+let samplesAtMost = 16 as Count
 
 let sampleIntervalNanos = 1000000 as SampleIntervalNanos
 
@@ -95,7 +99,7 @@ function main() returns ExitCode
 			ended = true
 			break 'samples'
 		end 'ended'
-		if threads.count() > 0 and heldOnce(sampled, thread: threads.get(0)) then samples = try samples + 1 otherwise samples
+		if samples < samplesAtMost and threads.count() > 0 and heldOnce(sampled, thread: threads.get(0)) then samples = samples + 1
 		if samples == samplesBeforeClose then streaming.closeStdin()
 	end 'samples'
 	let kept = Scheduler.pinDepth() == 0 or Scheduler.currentMachine() == machine

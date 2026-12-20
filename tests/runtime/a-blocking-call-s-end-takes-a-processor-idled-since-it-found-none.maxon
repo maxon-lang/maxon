@@ -1,0 +1,37 @@
+// A green thread back from a blocking call that finds no processor idle takes one that goes idle before it is queued, on the thread that
+// made the call: the hold of the lock that would queue it looks again, as Go's exitsyscallNoP does. Main, at one processor, keeps it
+// until the green thread has found none and is held there (testHoldLostWake), and returns: its thread idles the processor and asks for
+// the drain's end, which ends the hold (testHoldDrainAsk). Queued beside the idle processor, the green thread would go on on another
+// thread, or not at all where the end is decided over it.
+// with: runtime/calls
+// with: runtime/drains
+//> the green thread went on on the thread of its call
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) != 1 'others'
+		write(standardOutputStream, text: "the green thread went on on the thread of its call\n")
+		return 0
+	end 'others'
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt or testHoldLostWake or testHoldDrainAsk)
+	let called = newWord()
+	let goes = newWord()
+	_ = startParty(__Raw.codeAddress("comesBack"), argument: called, second: goes)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	__Raw.storeRelease(goes, offset: 0, value: set)
+	testStateChanged(scheduler)
+	watchOnThread(__Raw.codeAddress("foundNoProcessor"), argument: scheduler)
+	return 0
+end 'main'
+
+function comesBack(g Count) returns Count
+	let called = greenArgument(g, index: 0)
+	let goes = greenArgument(g, index: 1)
+	let caller = __Raw.threadContext()
+	inCallUntilSet(called, goes: goes)
+	if __Raw.threadContext() != caller then panic("the green thread went on on another thread than its call's")
+	free(called)
+	free(goes)
+	write(standardOutputStream, text: "the green thread went on on the thread of its call\n")
+	return 0
+end 'comesBack'

@@ -1,0 +1,33 @@
+// While a started green thread is in a blocking call after main has returned the program is alive, so a thread waits in the event queue
+// for the events of the others: one that comes after the drain's end has been asked (testHoldDrainAsk) readies its waiter, which ends the
+// call. No thread waits in the event queue as main returns: main holds its claim until then, and gives it back so that the monitor makes
+// no take.
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/outlasting
+// with: runtime/threads
+//> the green thread that waited for the event ran
+//> the blocking call ended
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldDrainAsk)
+	claimQueue(scheduler)
+	let note = newWord()
+	let entry = eventUserNew()
+	_ = startParty(__Raw.codeAddress("callUntilWoken"), argument: note)
+	_ = startParty(__Raw.codeAddress("waits"), argument: entry, second: note)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("signalsAfterAsk"), argument: entry)
+	awaitPlaced(scheduler, watching: 2)
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+function waits(g Count) returns Count
+	let entry = greenArgument(g, index: 0)
+	if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait ended with no event")
+	eventUserFree(entry)
+	write(standardOutputStream, text: "the green thread that waited for the event ran\n")
+	endCall(greenArgument(g, index: 1))
+	return 0
+end 'waits'

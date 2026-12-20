@@ -23,9 +23,11 @@ let behaviourHold = 1 as Count
 // count. Until then the service is kept by the behaviour at the head of its queue, which holds it until its release has
 // taken the hold of the one after it, and while this runs by its life hold, which its own end cannot drop while the send's
 // place in its gate is taken (servicetable.maxon).
-function serviceAcquire(record Count)
+//
+// goesOn is requestGoesOn for the behaviour that ends a service's state, which the compiled code knows, and 0 for a message.
+function serviceAcquire(record Count, goesOn Count)
 	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
-	let prev = queueOn(record, svc: svc)
+	let prev = queueOn(record, svc: svc, kind: goesOn)
 	if prev == notQueued 'idle'
 		sanitizeHold(svc)
 		_ = __Raw.atomicAdd(svc, offset: serviceCountOffset, value: behaviourHold)
@@ -35,13 +37,13 @@ function serviceAcquire(record Count)
 	linkBehind(prev, record: record)
 end 'serviceAcquire'
 
-// queueOn fills in a record's request slot for its service svc and exchanges it into the service's tail, giving the slot it
-// found there, or notQueued when the service was idle. The exchange is a full fence on every target, which publishes the
+// queueOn fills in a record's request slot for its service svc, with kind in its owner: requestGoesOn, requestPosted or 0, and exchanges it
+// into the service's tail, giving the slot it found there, or notQueued when the service was idle. The exchange is a full fence on every target, which publishes the
 // slot's words before a successor's exchange of the same tail reads them.
-function queueOn(record Count, svc Count) returns Count
+function queueOn(record Count, svc Count, kind Count) returns Count
 	let slot = requestSlot(record)
 	__Raw.storeWord(slot, offset: requestServiceOffset, value: svc)
-	__Raw.storeWord(slot, offset: requestOwnerOffset, value: record)
+	__Raw.storeWord(slot, offset: requestOwnerOffset, value: __Raw.wrappingAdd(record, right: kind))
 	__Raw.storeWord(slot, offset: requestNextOffset, value: notQueued)
 	return __Raw.atomicExchange(svc, offset: serviceTailOffset, value: slot)
 end 'queueOn'
@@ -82,7 +84,7 @@ function releaseService(record Count, svc Count)
 	let held = __Raw.loadWord(slot, offset: requestServiceOffset)
 	sanitizeHold(held)
 	_ = __Raw.atomicAdd(held, offset: serviceCountOffset, value: behaviourHold)
-	handOn(__Raw.loadWord(next, offset: requestOwnerOffset))
+	handOn(slotRecord(next))
 end 'releaseService'
 
 // linkedSlot is the slot of the behaviour queued after the one of a slot, which is queued: the acquirer that exchanged the
@@ -104,6 +106,25 @@ function handOn(record Count)
 	end 'turn'
 	schedPush(record)
 end 'handOn'
+
+// slotRecord is the record of the behaviour of a request slot, its owner without the bits beside it.
+function slotRecord(slot Count) returns Count
+	return __Raw.loadWord(slot, offset: requestOwnerOffset) and requestOwnerMask
+end 'slotRecord'
+
+// The bits of a request slot's owner beside the record's address, whose low bits are clear: requestGoesOn; requestPosted, of a posted
+// message; and requestShed, of a sent one that a shedding policy marked. A sent message's captures are the program's own words, so what the
+// runtime asks of any queued record lies here.
+let requestPosted = 2 as Count
+
+let requestShed = 4 as Count
+
+let requestOwnerMask = 0xFFFFFFFFFFFFFFF8 as Count
+
+// ownerHas is whether a queued record's request slot has a bit beside the record in its owner.
+function ownerHas(record Count, bit Count) returns bool
+	return (__Raw.loadWord(requestSlot(record), offset: requestOwnerOffset) and bit) != 0
+end 'ownerHas'
 
 // requestSlot is the address of a behaviour's request slot.
 function requestSlot(record Count) returns Count

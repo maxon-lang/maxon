@@ -1,0 +1,64 @@
+// The message that a connection queued waits behind a running one of its service, and the finish of another service closes the listener,
+// after main returned: the message, which its event took before the close could cancel it, is only dropped.
+// with: spins
+//> closed
+//> worked
+
+typealias Told = int(0 to 2)
+
+service Teller
+	var told as Told
+
+	static function create() returns Self
+		return Self{told: 0}
+	end 'create'
+
+	export function connected(mutates self)
+		self.told = try self.told + 1 otherwise 2
+		print("told {self.told}\n")
+	end 'connected'
+
+	// works goes on until the listener has closed.
+	export function works(port NetworkPort)
+		spinUntilClosed(port)
+		print("worked\n")
+	end 'works'
+end 'Teller'
+
+// The service of a listener with a connection to accept, and of the line that keeps the teller at work.
+service Closer implements Ends
+	var listener as TcpListener
+	var client as TcpClient
+	var line as TcpClient
+
+	static function create(consumes line TcpClient) returns Self
+		let listener = lineListener()
+		let client = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("no loopback")
+		return Self{listener: listener, client: client, line: line}
+	end 'create'
+
+	export function arms(mutates self, teller Teller.handle) returns bool
+		self.listener.notifyAcceptable(teller.post(Teller.Message.connected))
+		return true
+	end 'arms'
+
+	function finish(consumes self)
+		spin(20)
+		try self.client.close() otherwise ignore
+		try self.listener.close() otherwise ignore
+		print("closed\n")
+		try self.line.close() otherwise ignore
+	end 'finish'
+end 'Closer'
+
+function main() returns ExitCode
+	let listener = lineListener()
+	let teller = spawn Teller.create()
+	try teller.works(listener.port()) otherwise panic("open")
+	let closer = spawn Closer.create(lineTaken(listener))
+	let armed = try closer.arms(teller.handle) otherwise panic("open")
+	_ = await armed
+	teller.shutdown()
+	closer.shutdown()
+	return 0
+end 'main'

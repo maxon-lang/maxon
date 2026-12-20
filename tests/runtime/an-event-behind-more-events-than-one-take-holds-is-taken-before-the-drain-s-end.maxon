@@ -1,21 +1,35 @@
-// An event that had come as main returned is taken before the drain's end is decided, also where more events came ahead of it than a
-// take has slots for (eventSlots) and none of those readies a green thread: a take that filled its slots and readied nothing is
-// followed by another. The events ahead are of user events that nobody waits for.
+// An event that has come by the take of the drain's end is taken before that end is decided, also where more events came ahead of it
+// than a take has slots for (eventSlots) and none of those readies a green thread: a take that filled its slots and readied nothing is
+// followed by another. The events ahead are of user events that nobody waits for. All of them come once main's thread has idled the last
+// processor and not yet taken (testHoldDrainTake), so that the end's own take is the one that finds them and no search for work does.
 // with: runtime/drains
-//> main returns with the event behind others
+// with: runtime/threads
+// with: runtime/watches
+//> main returns with events to come
 //> the green thread that main's last event readied ran
 
 let eventsAhead = (2 * eventSlots) as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
-	let entry = claimedWaiter(scheduler)
-	awaitPlaced(scheduler, watching: 0)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("director"), argument: claimedWaiter(scheduler))
+	awaitPlaced(scheduler, watching: 1)
+	testHoldsChange(scheduler, clear: 0, add: testHoldDrainTake)
+	write(standardOutputStream, text: "main returns with events to come\n")
+	giveClaimBack(scheduler)
+	return 0
+end 'main'
+
+function director(context Count) returns Count
+	setThreadIdentity(context)
+	let entry = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	watchOnThread(__Raw.codeAddress("drainTakeHeld"), argument: scheduler)
 	for _ in 0 upto eventsAhead 'ahead'
 		eventSignal(eventUserNew())
 	end 'ahead'
 	eventSignal(entry)
-	write(standardOutputStream, text: "main returns with the event behind others\n")
-	giveClaimBack(scheduler)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	endTestThread(context)
 	return 0
-end 'main'
+end 'director'

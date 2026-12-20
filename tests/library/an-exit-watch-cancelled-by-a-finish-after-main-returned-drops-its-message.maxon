@@ -1,0 +1,36 @@
+// The finish of a service cancels its watch of a process that runs on, after main returned: the message that the watch held, which a green
+// thread of the runtime queues, is only dropped. The process is this program.
+// native-only: hostProcesses
+//> dropped: true
+
+service Holder implements Ends
+	var own as ProcessHandle
+	var watch as ExitWatch
+
+	static function create() returns Self
+		let own = try Process.open(Process.id()) otherwise panic("the program opens itself")
+		let watch = try own.notifyExit(self.handle.post(Holder.Message.due)) otherwise panic("a program watches itself")
+		return Self{own: own, watch: watch}
+	end 'create'
+
+	export function due(mutates self)
+		print("due\n")
+	end 'due'
+
+	export function ready() returns bool
+		return true
+	end 'ready'
+
+	function finish(consumes self)
+		print("dropped: {self.watch.cancel()}\n")
+		self.own.close()
+	end 'finish'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let r = try h.ready() otherwise panic("open")
+	_ = await r
+	h.shutdown()
+	return 0
+end 'main'

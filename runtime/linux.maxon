@@ -913,7 +913,9 @@
 	// clone returns only then, so the close of the writer, which waits for the lock, ends the file's last fd. The lock is the
 	// scheduler's word (schedForkLockOffset): a process with no scheduler has one thread, which has nothing to order, and an
 	// open for writing through an open file makes the scheduler, whose list a later clone reads. Both sides wait in a futex on
-	// the word, inside a blocking call's bracket, which the caller makes.
+	// the word, inside a blocking call's bracket: a shared hold's caller makes it round the system calls the hold covers, and
+	// holdForkAlone round its own wait. A futex word and not a parking lock (macOS's holdForkAlone), since a file open for writing
+	// holds it shared in a program without the scheduler too, where no green thread runs to park.
 	let forkHeldBit = 0x40000000 as Count
 
 	// noForkLock is the lock of a process that has no scheduler.
@@ -957,6 +959,7 @@
 	// the shared holds there are to end.
 	function holdForkAlone(forkLock Count)
 		if forkLock == noForkLock then return
+		enterBlocking()
 		while true 'take'
 			let state = __Raw.loadAcquire(forkLock, offset: 0)
 			if (state and forkHeldBit) != 0 'cloning'
@@ -965,11 +968,12 @@
 				break 'take'
 			end 'taken'
 		end 'take'
-		while true 'drain'
-			let state = __Raw.loadAcquire(forkLock, offset: 0)
-			if state == forkHeldBit then return
+		var state = __Raw.loadAcquire(forkLock, offset: 0)
+		while state != forkHeldBit 'drain'
 			futexWait(forkLock, value: state)
+			state = __Raw.loadAcquire(forkLock, offset: 0)
 		end 'drain'
+		exitBlocking()
 	end 'holdForkAlone'
 
 	// releaseForkAlone gives back a start's hold, and wakes the shared holds and the clones that wait for it.

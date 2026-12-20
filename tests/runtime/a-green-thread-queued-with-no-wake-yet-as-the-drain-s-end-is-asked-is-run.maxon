@@ -1,0 +1,47 @@
+// A green thread on the global run queue that no thread has been started for yet holds off the drain's end, and the party that would
+// decide that end starts a thread for it. So stands one that another party has queued in its hold of the scheduler's lock and starts a
+// thread for after it. Each party is put at its point:
+// - main gives its claim of the event queue back with a stale time, and the monitor, whose take it then is, is held with nothing in hand
+//   (testHoldInHand);
+// - main returns, and its thread idles the last processor, leaves the decision to the monitor's hand and stops;
+// - the director, a thread of the test's own, queues the green thread, starts no thread, and lets the monitor go, which runs no green
+//   thread itself.
+// with: runtime/drains
+// with: runtime/threads
+// with: runtime/watches
+//> main returns while the monitor holds a take of nothing
+//> the green thread queued with no wake ran
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	claimQueue(scheduler)
+	let queued = startParty(__Raw.codeAddress("saysItRan"), argument: 0)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("director"), argument: queued)
+	awaitPlaced(scheduler, watching: 1)
+	testHoldsChange(scheduler, clear: 0, add: testHoldInHand)
+	staleClaimBack(scheduler)
+	watchOnThread(__Raw.codeAddress("takeIsHeld"), argument: scheduler)
+	write(standardOutputStream, text: "main returns while the monitor holds a take of nothing\n")
+	return 0
+end 'main'
+
+function saysItRan(g Count) returns Count
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+	write(standardOutputStream, text: "the green thread queued with no wake ran\n")
+	return 0
+end 'saysItRan'
+
+function director(context Count) returns Count
+	setThreadIdentity(context)
+	let queued = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	watchOnThread(__Raw.codeAddress("onlyTwoRunPastMain"), argument: scheduler)
+	if not markReady(queued) then panic("the green thread was readied already")
+	lock(scheduler, offset: schedLockOffset)
+	globalPut(scheduler, g: queued)
+	unlock(scheduler, offset: schedLockOffset)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	endTestThread(context)
+	return 0
+end 'director'

@@ -1,0 +1,97 @@
+// A muted service whose receiver catches up once main has returned finishes the release that its mute kept, and its state ends: its message
+// has run already. The receiver catches up with no message started after main, by the end of one in a blocking call as main returns:
+// - the sink holds its first message, with a turn's worth queued behind it, so the receiver's send to it lists the receiver;
+// - the receiver's message waits in a call meanwhile, so the sender's send to it, behind a turn's worth, lists and mutes the sender;
+// - the receiver, listed, drains on and lets no sender go at a start, until it is in the last message, the sender's;
+// - the sink is let run, which lets the receiver go, and main returns: the end of that last message empties the receiver's queue.
+// with: runtime/calls
+// with: runtime/drains
+//> the receiver's last message ended
+
+service Sink
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function holds(called Count, goes Count)
+		inCallUntilSet(called, goes: goes)
+	end 'holds'
+	export function passes()
+	end 'passes'
+end 'Sink'
+
+service Receiver
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function tells(sink Sink.handle, called Count, goes Count)
+		try sink.passes() otherwise panic("a live service takes the send")
+		inCallUntilSet(called, goes: goes)
+	end 'tells'
+	export function passes()
+	end 'passes'
+
+	export function lasts(called Count)
+		inCallUntilAsked(called)
+		free(called)
+		write(standardOutputStream, text: "the receiver's last message ended\n")
+	end 'lasts'
+end 'Receiver'
+
+service Sender
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sends(receiver Receiver.handle, called Count, names Count)
+		__Raw.storeWord(names, offset: 0, value: runningService())
+		try receiver.lasts(called) otherwise panic("a live service takes the send")
+	end 'sends'
+end 'Sender'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldDrainAsk)
+	let sinkHeld = newWord()
+	let sinkGoes = newWord()
+	let sink = spawn Sink.create()
+	try sink.holds(sinkHeld, goes: sinkGoes) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: sinkHeld)
+	for _ in 0 upto turnBehaviours 'sink'
+		try sink.passes() otherwise panic("a live service takes the send")
+	end 'sink'
+	let receiverHeld = newWord()
+	let receiverGoes = newWord()
+	let receiver = spawn Receiver.create()
+	try receiver.tells(sink.handle, called: receiverHeld, goes: receiverGoes) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: receiverHeld)
+	for _ in 0 upto turnBehaviours 'receiver'
+		try receiver.passes() otherwise panic("a live service takes the send")
+	end 'receiver'
+	let lastHeld = newWord()
+	let senderWord = newWord()
+	let sender = spawn Sender.create()
+	try sender.sends(receiver.handle, called: lastHeld, names: senderWord) otherwise panic("a live service takes the send")
+	sender.shutdown()
+	// The sink's message and the receiver's are in their calls; the sender is muted.
+	awaitPlaced(scheduler, watching: 2)
+	setWord(receiverGoes)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: lastHeld)
+	setWord(sinkGoes)
+	sink.handle.shutdown()
+	sink.wait()
+	free(sinkHeld)
+	free(sinkGoes)
+	free(receiverHeld)
+	free(receiverGoes)
+	receiver.shutdown()
+	if __Raw.loadAcquire(__Raw.loadWord(senderWord, offset: 0), offset: serviceWaitOffset) <= waitListed then panic("the sender is not muted as main returns")
+	free(senderWord)
+	return 0
+end 'main'
+
+function setWord(word Count)
+	__Raw.storeRelease(word, offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+end 'setWord'

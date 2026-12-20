@@ -1,0 +1,47 @@
+// A started green thread that waits on the ring of a processor which another keeps is stolen by an idle one once main has returned, as
+// before: what has started goes on, whichever processor has the time. The keeper is readied last, so it is the processor's next and the
+// other is behind it on the ring; it holds its processor, never yielding nor preempted (testHoldNoPreempt), until the other has run. One
+// processor has no thief, so there the keeper waits in a blocking call, whose processor runs the other.
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/keepers
+// with: runtime/watches
+//> the green thread on the ring ran
+//> the keeper went on
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let keepers = newKeepers()
+	_ = startParty(__Raw.codeAddress("readiesBoth"), argument: keepers, second: newWord())
+	awaitCount(keepers, offset: keepersSharesOffset, count: 1)
+	return 0
+end 'main'
+
+function readiesBoth(g Count) returns Count
+	let ran = greenArgument(g, index: 1)
+	outlastsMain(greenArgument(g, index: 0))
+	_ = startParty(__Raw.codeAddress("runsOnRing"), argument: ran)
+	_ = startParty(__Raw.codeAddress("keepsUntilRun"), argument: ran)
+	return 0
+end 'readiesBoth'
+
+function runsOnRing(g Count) returns Count
+	write(standardOutputStream, text: "the green thread on the ring ran\n")
+	notewakeup(greenArgument(g, index: 0), offset: 0)
+	testStateChanged(schedulerOfThread())
+	return 0
+end 'runsOnRing'
+
+function keepsUntilRun(g Count) returns Count
+	let ran = greenArgument(g, index: 0)
+	if procCount(schedulerOfThread()) >= 2 'stolen'
+		watchOnThread(__Raw.codeAddress("wordIsSet"), argument: ran)
+	end 'stolen' else 'alone'
+		enterBlocking()
+		notesleep(ran, offset: 0)
+		exitBlocking()
+	end 'alone'
+	free(ran)
+	write(standardOutputStream, text: "the keeper went on\n")
+	return 0
+end 'keepsUntilRun'

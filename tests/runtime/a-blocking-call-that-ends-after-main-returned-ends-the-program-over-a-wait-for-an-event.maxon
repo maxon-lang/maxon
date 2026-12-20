@@ -1,0 +1,30 @@
+// A wait for an event that never comes holds off the drain's end only while a blocking call lasts: as the call that outlasted main ends and
+// its green thread finishes, the end is asked again, the wait of the thread in the event queue is broken, and the program ends at once.
+// with: runtime/calls
+// with: runtime/drains
+// expect-exit: 99
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 1
+//> the blocking call ended
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldDrainAsk)
+	_ = startParty(__Raw.codeAddress("calls"), argument: newWord())
+	_ = startParty(__Raw.codeAddress("waitsForGood"), argument: eventUserNew())
+	// The caller and the thread that waits in the event queue.
+	awaitPlaced(scheduler, watching: 2)
+	return 0
+end 'main'
+
+function calls(g Count) returns Count
+	let called = greenArgument(g, index: 0)
+	inCallUntilAsked(called)
+	free(called)
+	write(standardOutputStream, text: "the blocking call ended\n")
+	return 0
+end 'calls'
+
+function waitsForGood(g Count) returns Count
+	_ = eventWait(greenArgument(g, index: 0), mode: eventRead, deadline: eventNoDeadline)
+	panic("the wait ended with no event")
+end 'waitsForGood'

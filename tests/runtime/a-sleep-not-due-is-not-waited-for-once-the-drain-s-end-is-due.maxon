@@ -1,0 +1,36 @@
+// Once the drain's end is due nothing is pending for a thread to wait for, though a sleep, an hour long, is armed: a thread that claimed the
+// event queue for it would keep the end from being decided. Main holds the event queue's claim past its return, so that the end is asked
+// and not decided, and the test's thread looks then, gives the claim back and asks again.
+// with: runtime/drains
+// with: runtime/outlasting
+// with: runtime/threads
+// expect-exit: 99
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 1
+//> nothing is pending
+
+let hourNanos = 3600000000000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldDrainAsk)
+	claimQueue(scheduler)
+	_ = startParty(__Raw.codeAddress("sleeps"), argument: 0)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("looksAfterAsk"), argument: scheduler)
+	awaitPlaced(scheduler, watching: 1)
+	return 0
+end 'main'
+
+function sleeps(g Count) returns Count
+	greenSleep(hourNanos)
+	panic("the sleep ended")
+end 'sleeps'
+
+function looksAfterAsk(context Count) returns Count
+	let scheduler = afterAsk(context)
+	write(standardOutputStream, text: "a wait is pending\n" if eventsPending(scheduler) else "nothing is pending\n")
+	giveClaimBack(scheduler)
+	_ = __Raw.atomicAdd(scheduler, offset: schedHandsOffset, value: 1)
+	takeInHand(context, scheduler: scheduler)
+	endTestThread(context)
+	return 0
+end 'looksAfterAsk'

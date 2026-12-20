@@ -1,0 +1,74 @@
+// The return of main ends the process and is no service's end: a message that still waits behind one whose handler is parked never
+// starts, and the value it holds that cannot be dropped is not ended, its destructor never run. The handler that is parked calls for the
+// message first, so it is behind it; a service sends it, since a send of main's may wait for the one that is parked.
+// expect-exit: 99
+//> the first message runs
+
+type Token
+	let id as Count
+
+	static function make(id Count) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+service Starts
+	var waiting as Array with Reply with bool
+
+	static function create() returns Self
+		return Self{waiting: Array.create(0)}
+	end 'create'
+
+	export function next(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		return
+	end 'next'
+
+	export function started(mutates self, sink Sink.handle)
+		try sink.take(Token.make(1)) otherwise (e) 'stopped'
+			match consumes e 'why'
+				serviceStopped(token) then token.end()
+			end 'why'
+		end 'stopped'
+		while self.waiting.count() > 0 'each'
+			let pending = self.waiting.pop()
+			pending.answer(true)
+		end 'each'
+	end 'started'
+end 'Starts'
+
+service Sink
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function parks(starts Starts.handle)
+		print("the first message runs\n")
+		try starts.started(self.handle) otherwise panic("a live service takes the send")
+		var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("no loopback")
+		var client = try listener.accept() otherwise panic("the listener waits with no deadline")
+		try client.close() otherwise ignore
+		try listener.close() otherwise ignore
+	end 'parks'
+
+	export function take(consumes token Token)
+		print("the message with the token started\n")
+		token.end()
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let starts = spawn Starts.create()
+	let runs = try starts.next() otherwise panic("a live service takes the send")
+	let sink = spawn Sink.create()
+	try sink.parks(starts.handle) otherwise panic("a live service takes the send")
+	_ = try await runs otherwise panic("the first message runs")
+	starts.shutdown()
+	sink.shutdown()
+	return 0
+end 'main'

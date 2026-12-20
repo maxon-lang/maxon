@@ -1,0 +1,33 @@
+// A message queued behind one that is in a blocking call as main returns never starts: the running one goes on to its end, and the
+// service's next message is work that main left.
+// with: runtime/calls
+// expect-exit: 99
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 1
+//> the running message ended
+
+service Worker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function first(called Count)
+		inCallUntilAsked(called)
+		free(called)
+		write(standardOutputStream, text: "the running message ended\n")
+	end 'first'
+
+	export function second()
+		write(standardOutputStream, text: "the queued message started\n")
+	end 'second'
+end 'Worker'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldDrainAsk)
+	let called = newWord()
+	let worker = spawn Worker.create()
+	try worker.first(called) otherwise panic("a live service takes the send")
+	try worker.second() otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	worker.shutdown()
+	return 0
+end 'main'

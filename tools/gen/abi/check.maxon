@@ -42,8 +42,14 @@ export union CheckError implements Error
 	waitReasonNone(line Count, name String)
 	waitReasonTwice(line Count, name String, other String, word Count)
 	bitWord(line Count, name String, word String)
-	bitPast(line Count, name String, place Count)
+	bitPast(line Count, name String, place Count, places Count)
 	bitTwice(line Count, name String, other String, otherLine Count, word String, place Count)
+	bitSlotPast(line Count, name String, slot Count, word String, words Count)
+	bitNoSlot(line Count, name String, word String, words Count)
+	bitSlotNoSet(line Count, name String, word String)
+	bitsetWords(line Count, word String, words Count)
+	bitsetWord(line Count, word String)
+	bitsetOverlap(line Count, word String, words Count, other String, offset Count)
 
 	export function text() returns String
 		return match self 'error'
@@ -73,8 +79,14 @@ export union CheckError implements Error
 			waitReasonNone(line, name) gives "{at(line)}the wait reason {name} has the word of {noWaitReasonName}, which is no reason: give it another"
 			waitReasonTwice(line, name, other, word) gives "{at(line)}the wait reasons {name} and {other} have the word {word}: each reason has a word of its own"
 			bitWord(line, name, word) gives "{at(line)}the bit {name} is of {word}, which no const row of the runtime declares"
-			bitPast(line, name, place) gives "{at(line)}the bit {name} has the place {place}, past a word's {wordBits} bits"
-			bitTwice(line, name, other, otherLine, word, place) gives "{at(line)}the bits {name} and {other} (line {otherLine}) of {word} are both at place {place}: give each bit of a word a place of its own"
+			bitPast(line, name, place, places) gives "{at(line)}the bit {name} has the place {place}, past the {places} places of its word: give it a place below {places}"
+			bitTwice(line, name, other, otherLine, word, place) gives "{at(line)}the bits {name} and {other} (line {otherLine}) of {word} are both at place {place} of one word: give each bit of a word a place of its own"
+			bitSlotPast(line, name, slot, word, words) gives "{at(line)}the bit {name} is in slot {slot} of {word}, a set of {words} words: give it a slot below {words}, or the set more words"
+			bitNoSlot(line, name, word, words) gives "{at(line)}the bit {name} has no slot, and {word} is a set of {words} words: give it the slot of the word it is in"
+			bitSlotNoSet(line, name, word) gives "{at(line)}the bit {name} has a slot, and {word} is no set of words: write - for it, or declare the set with a bitset row"
+			bitsetWords(line, word, words) gives "{at(line)}the set of words from {word} has {words} words: give it at least one, and fewer than a word's {wordBits} bits, which tag them"
+			bitsetWord(line, word) gives "{at(line)}the set of words is from {word}, which no const row of the runtime counted in words declares: name the offset of its first word"
+			bitsetOverlap(line, word, words, other, offset) gives "{at(line)}{other} is at word {offset}, among the {words} words of the set from {word}: move it past the set"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -101,6 +113,7 @@ function checkTable(table Table, systems target.OsReaches) throws CheckError
 	try checkVariables(table)
 	try checkKinds(table)
 	try checkWaitReasons(table)
+	try checkBitsets(table)
 	try checkBits(table)
 end 'checkTable'
 
@@ -132,19 +145,86 @@ function noWaitReasonWord(table Table) returns Option with Count
 	return Option.none
 end 'noWaitReasonWord'
 
-// checkBits refuses a bit of a word that no const row of the runtime declares, a place past a word's bits, and two bits of a word at
-// one place.
+// checkBits refuses a bit of a word that no const row of the runtime declares, a slot of a word that is no set or past its set's
+// words, none of a word that is a set, a place past the bits that a word of its kind leaves to places, and two bits of a word at one
+// slot and place.
 function checkBits(table Table) throws CheckError
 	for i in 0 upto table.bits.count() 'bits'
 		let b = table.bits.get(i)
 		if not runtimeConstNamed(table, name: b.word) then throw CheckError.bitWord(b.line, name: b.name.clone(), word: b.word.clone())
-		if b.place >= wordBits then throw CheckError.bitPast(b.line, name: b.name.clone(), place: b.place)
+		let places = try bitPlaces(table, b: b)
+		if b.place >= places then throw CheckError.bitPast(b.line, name: b.name.clone(), place: b.place, places: places)
 		for j in 0 upto i 'above'
 			let above = table.bits.get(j)
-			if above.word == b.word and above.place == b.place then throw CheckError.bitTwice(b.line, name: b.name.clone(), other: above.name.clone(), otherLine: above.line, word: b.word.clone(), place: b.place)
+			if above.word == b.word and sameSlot(above.slot, b: b.slot) and above.place == b.place then throw CheckError.bitTwice(b.line, name: b.name.clone(), other: above.name.clone(), otherLine: above.line, word: b.word.clone(), place: b.place)
 		end 'above'
 	end 'bits'
 end 'checkBits'
+
+// bitPlaces is how many places a bit's word leaves to bits: a word's bits, less the tags of its set where it is one, whose word the bit
+// names by its slot, and a slot of none but such a word.
+function bitPlaces(table Table, b BitRow) returns Count throws CheckError
+	let set = bitsetOf(table, word: b.word)
+	if not set.isSome() 'plain'
+		if b.slot.isSome() then throw CheckError.bitSlotNoSet(b.line, name: b.name.clone(), word: b.word.clone())
+		return wordBits
+	end 'plain'
+	let words = set.unwrap()
+	if not b.slot.isSome() then throw CheckError.bitNoSlot(b.line, name: b.name.clone(), word: b.word.clone(), words: words)
+	if b.slot.clone().unwrap() >= words then throw CheckError.bitSlotPast(b.line, name: b.name.clone(), slot: b.slot.clone().unwrap(), word: b.word.clone(), words: words)
+	return try wordBits - words otherwise panic("abi: a set of more words than a word has bits")
+end 'bitPlaces'
+
+// checkBitsets refuses a set of words from a word that is no offset of the runtime counted in words, a set of no words or of more than
+// a word's bits can tag, and a const row of the same record whose offset falls among the set's words.
+function checkBitsets(table Table) throws CheckError
+	for s in table.bitsets 'sets'
+		if s.words == 0 or s.words >= wordBits then throw CheckError.bitsetWords(s.line, word: s.word.clone(), words: s.words)
+		let first = runtimeWordOffset(table, name: s.word)
+		if not first.isSome() then throw CheckError.bitsetWord(s.line, word: s.word.clone())
+		let start = first.unwrap()
+		let record = recordOf(s.word)
+		for c in table.consts 'consts'
+			if c.plain or not c.to.runtime or c.name == s.word or recordOf(c.name) != record then continue 'consts'
+			if c.value > start and c.value < (try start + s.words otherwise panic("abi: a set of words past memory")) then throw CheckError.bitsetOverlap(s.line, word: s.word.clone(), words: s.words, other: c.name.clone(), offset: c.value)
+		end 'consts'
+	end 'sets'
+end 'checkBitsets'
+
+// bitsetOf is the count of words of the set that starts at a word, none where no bitset row names the word.
+function bitsetOf(table Table, word String) returns Option with Count
+	for s in table.bitsets 'sets'
+		if s.word == word then return Option.some(s.words)
+	end 'sets'
+	return Option.none
+end 'bitsetOf'
+
+// runtimeWordOffset is the value of the const row of the runtime counted in words that a name names, none where there is none.
+function runtimeWordOffset(table Table, name String) returns Option with Count
+	for c in table.consts 'consts'
+		if c.name == name and c.to.runtime and not c.plain then return Option.some(c.value)
+	end 'consts'
+	return Option.none
+end 'runtimeWordOffset'
+
+function sameSlot(a Option with Count, b Option with Count) returns bool
+	if a.isSome() != b.isSome() then return false
+	return not a.isSome() or a.clone().unwrap() == b.clone().unwrap()
+end 'sameSlot'
+
+// recordOf is the record whose offsets a row's name begins with: its leading lower-case letters (sched of schedLockOffset).
+function recordOf(name String) returns String
+	var letters = 0 as Count
+	for b in name.bytes() 'letters'
+		if b < lowerA or b > lowerZ then break 'letters'
+		letters = try letters + 1 otherwise panic("abi: a name past memory")
+	end 'letters'
+	return name.sliceBytes(0, endPos: letters).clone()
+end 'recordOf'
+
+let lowerA = 97 as Byte
+
+let lowerZ = 122 as Byte
 
 // checkVariables refuses a variable whose name does not end in variableSuffix, which its refusal prefix is named from, a variable
 // or a word that goes to a file but the runtime's and the IR's, and a word of a variable no row declares.

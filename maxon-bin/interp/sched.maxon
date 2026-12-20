@@ -215,14 +215,19 @@ end 'queueOn'
 // then what was captured. The thread's frame is made when it first has the turn.
 function beginBehaviour(mutates vm Vm, b Count) returns Count
 	try vm.behaviours.started.set(b, value: true) otherwise panic("Behaviours.started: an index past the end")
-	let i = frontPlace(vm, b: b)
-	if i == vm.fronts.count() or (try vm.fronts.get(i) otherwise panic("interp: a front past the list")) != b then panic("interp: behaviour {b} started and was not first in its queue")
-	try vm.fronts.remove(i) otherwise panic("interp: a front past the list")
+	takeFront(vm, b: b)
 	vm.pending = try vm.pending - 1 otherwise panic("interp: a behaviour started that was not pending")
 	let t = vm.addThread(Thread.new(vm.behaviours.bodyAt(b), behaviour: b))
 	vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))).running = b
 	return t
 end 'beginBehaviour'
+
+// takeFront takes behaviour b, which no behaviour is queued before on its service, off Vm.fronts.
+function takeFront(mutates vm Vm, b Count)
+	let i = frontPlace(vm, b: b)
+	if i == vm.fronts.count() or (try vm.fronts.get(i) otherwise panic("interp: a front past the list")) != b then panic("interp: behaviour {b} was taken and was not first in its queue")
+	try vm.fronts.remove(i) otherwise panic("interp: a front past the list")
+end 'takeFront'
 
 // frontPlace is where behaviour b is or goes in Vm.fronts: the first place whose behaviour was queued no earlier than b.
 function frontPlace(vm Vm, b Count) returns Count
@@ -445,8 +450,9 @@ function resumeThread(mutates job Interp, p ast.Project, modules backend.Functio
 end 'resumeThread'
 
 // runScheduler executes the program: main first, with the behaviours and threads it starts, until main has returned. Then, as
-// the native count of allocations does, nothing starts and nothing that waits is woken, and the threads that run go on until
-// they finish or wait, so that a service's end that main waited for finishes. A signal that ends the program (a trap, a
+// in a native executable that counts its allocations, no message starts, and what has started goes on, and what it starts in its turn but a message, woken as before, by a timer too,
+// until none can run. A park does not hold the end off, but a wait for the lock of a file is a blocking call there, which the program's end waits for: while
+// one lasts the clock goes on, and where nothing ends it the run is stuck as it is before main has returned. A signal that ends the program (a trap, a
 // violation, a timeout) ends it at once and is left in the Vm.
 function runScheduler(mutates job Interp, p ast.Project, modules backend.FunctionLists, paths CountLists)
 	_ = job.m.vm.addThread(Thread.new(job.m.vm.prog.mainFn, behaviour: 0))
@@ -458,42 +464,36 @@ function runScheduler(mutates job Interp, p ast.Project, modules backend.Functio
 			job.m.vm.fatal = fatalCut
 			break 'turns'
 		end 'stop'
-		if timersSet(job.m.vm) and not ended then wakeDue(job.m.vm)
-		if not ended then hubTurn(job.m.vm)
+		if timersSet(job.m.vm) then wakeDue(job.m.vm)
+		hubTurn(job.m.vm)
 		// The threads that can take the next step: every one that has not finished and waits for nothing and holds its strand,
-		// and every behaviour that has not started and holds the front of the queue of its service; after main, only the
-		// threads that have begun and the posted messages to services that have ended.
+		// and every behaviour that has not started and holds the front of the queue of its service.
 		var threadIds = project.CountList.create(0)
 		job.m.vm.turns = table.successor(job.m.vm.turns)
 		var at = job.m.vm.live.nextAt(0)
 		while at != 0 'threads'
 			job.m.vm.visits = table.successor(job.m.vm.visits)
 			let ready = not job.m.vm.threadAt(at).parked and holdsTurn(job.m.vm, t: at)
-			if ready and (not ended or job.m.vm.threadAt(at).begun) then threadIds.push(at)
+			if ready then threadIds.push(at)
 			at = job.m.vm.live.nextAt(at)
 		end 'threads'
-		var startable = project.CountList.create(0)
-		for b in job.m.vm.fronts 'fronts'
-			job.m.vm.visits = table.successor(job.m.vm.visits)
-			if not ended or endedServiceMessage(job.m.vm, b: b) then startable.push(b)
-		end 'fronts'
-		let total = threadIds.count() + startable.count()
+		let startable = job.m.vm.fronts.count()
+		job.m.vm.visits = try job.m.vm.visits + startable otherwise panic("interp: a count past a word")
+		let total = threadIds.count() + startable
 		if total == 0 'none'
-			if ended then break 'turns'
 			if deliverHub(job.m.vm) then continue 'turns'
+			let calling = fileLockAwaited(job.m.vm)
+			if ended and not calling then break 'turns'
 			if timersSet(job.m.vm) 'sleeping'
 				advanceClock(job.m.vm)
 				continue 'turns'
 			end 'sleeping'
-			if job.m.vm.quiescer != 0 'quiet'
+			// A thread in a blocking call is no idle one, so the quiesce beside it is not answered.
+			if job.m.vm.quiescer != 0 and not calling 'quiet'
 				answerQuiescer(job.m.vm)
 				continue 'turns'
 			end 'quiet'
-			if waitsOn(job.m.vm) 'stuck'
-				if haltAtOtherProcessWait(job.m.vm) then break 'turns'
-				checkStalled(job.m.vm)
-				endDeadlocked(job.m.vm)
-			end 'stuck'
+			if waitsOn(job.m.vm) then endStuck(job.m.vm)
 			break 'turns'
 		end 'none'
 		let choice = job.m.vm.rng.intN(total)
@@ -501,11 +501,24 @@ function runScheduler(mutates job Interp, p ast.Project, modules backend.Functio
 		if choice < threadIds.count() 'thread'
 			t = threadIds.get(choice)
 		end 'thread' else 'behaviour'
-			t = beginBehaviour(job.m.vm, b: try startable.get(choice - threadIds.count()) otherwise panic("startable: index out of range"))
+			let b = try job.m.vm.fronts.get(choice - threadIds.count()) otherwise panic("interp: a front past the list")
+			if ended and not goesOnAfterMain(job.m.vm, b: b) 'refused'
+				// As on the runtime's, a message that a processor takes once main has returned is asked about once, and never starts.
+				takeFront(job.m.vm, b: b)
+				continue 'turns'
+			end 'refused'
+			t = beginBehaviour(job.m.vm, b: b)
 		end 'behaviour'
 		resumeThread(job, p: p, modules: modules, paths: paths, t: t)
 	end 'turns'
 end 'runScheduler'
+
+// endStuck ends a run in which nothing can go on while something waits.
+function endStuck(mutates vm Vm)
+	if haltAtOtherProcessWait(vm) then return
+	checkStalled(vm)
+	endDeadlocked(vm)
+end 'endStuck'
 
 // mainThread is main's thread, the first after the placeholder at 0.
 let mainThread = 1 as Count
@@ -515,13 +528,28 @@ function mainEnded(vm Vm) returns bool
 	return vm.threads.count() > mainThread and vm.threads.get(mainThread).done
 end 'mainEnded'
 
-// endedServiceMessage is whether behaviour b is a posted message to a service that has ended, which its start only drops, as
-// the runtime's of that name: no work main left, so it starts after main too.
-function endedServiceMessage(vm Vm, b Count) returns bool
-	if not vm.posted.isPosted(b) then return false
-	let at = try vm.h.oData.get(vm.posted.svc(b)) otherwise panic("interp: a service past the heap")
-	return armsEnded(vm.h.sharedAt(at))
-end 'endedServiceMessage'
+// goesOnAfterMain is whether behaviour b, at the front of its service's queue, starts once main has returned, as the runtime's of that
+// name: the end of a service's state, which is no message, and a message that its start only drops.
+function goesOnAfterMain(vm Vm, b Count) returns bool
+	let endsState = try vm.prog.fnEndsState.get(vm.behaviours.bodyAt(b)) otherwise panic("Program.fnEndsState: an index past the end")
+	return endsState or onlyDropped(vm, b: b)
+end 'goesOnAfterMain'
+
+// onlyDropped is whether the start of behaviour b, a message at the front of its service's queue, runs no handler, as the runtime's
+// of that name, by what its start itself asks: entryServicePostedStart of a posted message, and entryServiceStopStart or
+// entryServiceShedStart of a sent one. A service's factory is told from a message by the state, which it has not made yet.
+function onlyDropped(vm Vm, b Count) returns bool
+	if vm.posted.isPosted(b) then return postedOnlyDropped(vm, b: b)
+	let svc = vm.behaviours.serviceAt(b)
+	let at = vm.h.oDataAt(svc)
+	if vm.h.sharedAt(at).sheds and markedShed(vm, b: b) then return true
+	return vm.h.sharedAt(at).stoppedNow and holdsState(vm, svc: svc)
+end 'onlyDropped'
+
+// holdsState is whether a service holds its state.
+function holdsState(vm Vm, svc Count) returns bool
+	return vm.h.refOf(vm.h.field(svc, i: 0)) != 0
+end 'holdsState'
 
 // waitsOn is whether something of the program has not run to its end: a thread that has not finished, a behaviour queued,
 // or one that backpressure keeps muted.

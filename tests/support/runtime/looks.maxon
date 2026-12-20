@@ -27,12 +27,18 @@ export union UnsignalledState
 	unlistedByJob(job Count, pid Count)
 end 'UnsignalledState'
 
-// lookUntil looks until the state has come, for at most withinNanos, and is whether it has.
+// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. A look whose thread holds a lock of the
+// runtime's may neither park nor block (switchToScheduler, enterBlocking), so it yields its thread between looks instead of sleeping.
 export function lookUntil(state UnsignalledState, withinNanos Count) returns bool
 	let deadline = eventDeadline(withinNanos)
+	let holdsLock = __Raw.loadWord(__Raw.threadContext(), offset: contextLocksOffset) != 0
 	while not hasCome(state) 'looks'
 		if monotonicNanos() >= deadline then return false
-		greenSleep(lookPauseNanos)
+		if holdsLock 'yields'
+			osyield()
+		end 'yields' else 'sleeps'
+			greenSleep(lookPauseNanos)
+		end 'sleeps'
 	end 'looks'
 	return true
 end 'lookUntil'

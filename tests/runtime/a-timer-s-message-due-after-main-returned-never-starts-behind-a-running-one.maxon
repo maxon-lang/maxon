@@ -1,0 +1,36 @@
+// A timer's message that is due once main has returned never starts, queued behind a running message of its service: it is a message like
+// a sent one.
+// with: runtime/calls
+// with: runtime/handservices
+// expect-exit: 99
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 1
+//> the timer fired
+
+// The word that the running message sets in its call.
+let calledOffset = 0 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldDrainAsk)
+	let called = newWord()
+	let svc = newHandService()
+	_ = handTimer(svc, code: __Raw.codeAddress("hears"))
+	__Raw.storeWord(svc, offset: serviceStateOffset, value: called)
+	handSend(svc, code: __Raw.codeAddress("fires"))
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	return 0
+end 'main'
+
+function fires(record Count) returns Count
+	handStarts(record)
+	inCallUntilAsked(__Raw.loadWord(runningService(), offset: serviceStateOffset))
+	fireTimersOfTheHour()
+	write(standardOutputStream, text: "the timer fired\n")
+	handEnds(record)
+	return 0
+end 'fires'
+
+function hears(record Count) returns Count
+	if handTimerStarts(record) then write(standardOutputStream, text: "the timer's message started\n")
+	handEnds(record)
+	return 0
+end 'hears'

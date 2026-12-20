@@ -1,0 +1,40 @@
+// A behaviour whose first run ends in a blocking call, which finds no processor idle and is then given one before it is queued, goes on
+// from the call on its green thread: the run queue's entry that started it is spent, and run again it would start the behaviour anew.
+// Main, at one processor, keeps it until the behaviour has found none and is held there (testHoldLostWake), and then waits for the
+// service's end: its thread idles the processor, which the behaviour takes.
+// with: runtime/calls
+//> the behaviour went on from its call
+
+service Caller
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function call(called Count, goes Count)
+		inCallUntilSet(called, goes: goes)
+		free(called)
+		free(goes)
+		write(standardOutputStream, text: "the behaviour went on from its call\n")
+	end 'call'
+end 'Caller'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) != 1 'others'
+		write(standardOutputStream, text: "the behaviour went on from its call\n")
+		return 0
+	end 'others'
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let called = newWord()
+	let goes = newWord()
+	let caller = spawn Caller.create()
+	try caller.call(called, goes: goes) otherwise panic("an open mailbox takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	testHoldsChange(scheduler, clear: 0, add: testHoldLostWake)
+	__Raw.storeRelease(goes, offset: 0, value: set)
+	testStateChanged(scheduler)
+	watchOnThread(__Raw.codeAddress("foundNoProcessor"), argument: scheduler)
+	caller.handle.shutdown()
+	caller.wait()
+	return 0
+end 'main'
