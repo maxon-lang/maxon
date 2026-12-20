@@ -1,144 +1,50 @@
 // A process that an end of the descendants stopped is killed or continued by every way the end leaves it: one it gives back
 // without adding it to the processes it kills is continued, never left stopped for good, holding what it holds. The way met is a
-// member whose name the end cannot read once it has stopped it: this program's descriptors run out (its open-file limit is set to
-// none), so the read of the member's stat fails while its pidfd still says it runs. This program starts a detached shell that
-// becomes a sleeper. The test holds the end after the stop of each member it adopts (testHoldMemberStopped); at the first, the
-// sleeper's stop, it takes the limit away, then lets the end go, which fails at its next listing; the limit is given back once the
-// end has returned. The sleeper is not stopped then, and a second end ends it. The end runs on a green thread of its own while
-// main answers the holds.
+// process whose name the end cannot read once it has stopped it: this program's descriptors run out (its open-file limit is set to
+// none), so the read of the process's stat fails while its pidfd still says it runs. This program starts a detached member, which is
+// held. The test holds the end after the stop of each process it adopts (testHoldMemberStopped); at the first, the member's stop, it
+// takes the limit away, then lets the end go, which fails at its next listing; the limit is given back once the end has returned. The
+// member is not stopped then, and a second end ends it.
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/looks
 // unsupported-targets: x64-windows, arm64-macos
-//> the end was held at the sleeper's stop: true
+//> the end was held at the member's stop: true
 //> the end without descriptors failed: true
-//> the sleeper was left stopped: false
-//> a second end answered the sleeper alone: true
+//> the member was left stopped: false
+//> a second end answered the member alone: true
 
-let shellScript = "exec sleep 60"
-
-// The sleeper's name as /proc/<id>/comm gives it, which is how the end's report names it too, a line each.
-let sleeperComm = "sleep\n"
-
-// The state of a stopped process in its stat.
-let stoppedState = 0x54 as Byte
-
-let holdLookNanos = 200000 as Count
-
-let settleNanos = 1000000 as Count
-
-let settleWaitNanos = 5000 * nanosPerMilli
-
-let readRoom = 4096 as Count
-
-// The record that the end's green thread shares with main: what the end answered, whether it has returned, and its report.
-let endAnswerOffset = 0 as Count
-
-let endDoneOffset = 8 as Count
-
-let endReportOffset = 16 as Count
-
-let endRecordBytes = 24 as Count
+let memberLine = "held"
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
-	let sleeper = spawnDetached(shellScript)
-	awaitSleeper(sleeper)
-	let report = bytesNew()
-	bytesFill(report, count: readRoom, value: 0)
-	let record = alloc(endRecordBytes)
-	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
-	__Raw.storeWord(record, offset: endReportOffset, value: report)
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	_ = spawnMember(memberLine, rendezvous: rendezvous)
+	let member = heldMember(rendezvous, line: memberLine, step: "the detached member")
 	let kept = alloc(fileLimitBytes)
 	if failed(readFileLimit(kept)) then panic("the open-file limit could not be read")
 	let none = alloc(fileLimitBytes)
 	__Raw.storeWord(none, offset: 0, value: 0)
 	__Raw.storeWord(none, offset: fileLimitHardOffset, value: __Raw.loadWord(kept, offset: fileLimitHardOffset))
-	testHoldsChange(scheduler, clear: everyHold, add: testHoldMemberStopped)
-	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
-	greenSetArgument(ender, index: 0, value: record)
-	greenReady(ender)
+	let ending = endBegun(testHoldMemberStopped)
 	var starved = false
-	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
-			greenSleep(holdLookNanos)
-			continue 'holds'
-		end 'running'
-		if not starved 'sleeperStopped'
+	while awaitHeld(testHoldMemberStopped) 'holds'
+		if not starved 'memberStopped'
 			if failed(writeFileLimit(none)) then panic("the open-file limit could not be taken away")
 			starved = true
-		end 'sleeperStopped'
-		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+		end 'memberStopped'
+		letHeldGo()
 	end 'holds'
-	_ = greenAwait(ender)
+	endReturned(ending)
 	if starved and failed(writeFileLimit(kept)) then panic("the open-file limit could not be given back")
-	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	let needed = __Raw.loadWord(record, offset: endAnswerOffset)
-	print("the end was held at the sleeper's stop: {starved}\n")
-	print("the end without descriptors failed: {not descendantsEndComplete(needed)}\n")
-	print("the sleeper was left stopped: {stateOf(sleeper) == stoppedState}\n")
-	let again = osEndDescendants(report, capacity: readRoom)
-	let answered = bytesToStringSpan(report, at: 0, count: again) if descendantsEndComplete(again) and again <= readRoom else ""
-	print("a second end answered the sleeper alone: {answered == "{sleeper} {sleeperComm}"}\n")
+	print("the end was held at the member's stop: {starved}\n")
+	print("the end without descriptors failed: {not endIsComplete(ending)}\n")
+	print("the member was left stopped: {isStopped(memberPid(member))}\n")
+	print("a second end answered the member alone: {streq(descendantsEnded(), right: "{memberPid(member)} {ownName()}\n")}\n")
+	endDropped(ending)
 	free(none)
 	free(kept)
-	dropBytes(report)
-	free(record)
+	memberLetGo(member)
+	rendezvousClose(rendezvous)
 	return 0
 end 'main'
-
-// endRunner ends the descendants of this program on its own green thread and says in the record what the end answered.
-function endRunner(g Count) returns Count
-	let record = greenArgument(g, index: 0)
-	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendants(__Raw.loadWord(record, offset: endReportOffset), capacity: readRoom))
-	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
-	return 0
-end 'endRunner'
-
-function dropBytes(array Count)
-	let data = __Raw.loadWord(array, offset: arrayDataOffset)
-	if data != 0 then free(data)
-	free(array)
-end 'dropBytes'
-
-// spawnDetached starts /bin/sh with a script as a detached child, its streams discarded, which no run holds, and gives its id.
-function spawnDetached(script String) returns Count
-	let argv = bytesNew()
-	token(argv, text: "sh")
-	token(argv, text: "-c")
-	token(argv, text: script)
-	let env = bytesNew()
-	let word = subprocessSpawn(argv, argc: 3, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
-	dropBytes(env)
-	dropBytes(argv)
-	if word == noHandle then panic("the shell did not start")
-	let pid = osProcessIdentityPid(word)
-	osProcessClose(word)
-	return pid
-end 'spawnDetached'
-
-function token(argv Count, text String)
-	bytesAppendStr(argv, text: text)
-	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
-end 'token'
-
-// awaitSleeper waits until the shell of an id has become its sleeper, whose name the end answers it by.
-function awaitSleeper(pid Count)
-	let buffer = alloc(readRoom)
-	let deadline = eventDeadline(settleWaitNanos)
-	while true 'looks'
-		let length = readSmallFile("/proc/{pid}/comm", buffer: buffer, room: readRoom)
-		if not failed(length) and stringOfBytes(buffer, length: length) == sleeperComm 'became'
-			free(buffer)
-			return
-		end 'became'
-		if monotonicNanos() >= deadline then break 'looks'
-		greenSleep(settleNanos)
-	end 'looks'
-	panic("the shell {pid} did not become its sleeper")
-end 'awaitSleeper'
-
-// stateOf is the state of the process of an id as its stat gives it.
-function stateOf(pid Count) returns Byte
-	let scratch = alloc(statScratchBytes)
-	let state = statState(fieldAt(scratch, offset: detailsStatBytes), read: statRead(pid, scratch: scratch))
-	free(scratch)
-	return state
-end 'stateOf'

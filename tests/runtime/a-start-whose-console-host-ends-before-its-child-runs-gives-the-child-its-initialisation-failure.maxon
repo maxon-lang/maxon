@@ -11,8 +11,14 @@
 // own, which the host's end does not reach, and the child starts.
 // The host that a run ends is the one its own pseudo console made: a console's host outlives its last program and its close by a
 // moment, so the host of the run before may still be a child of this program.
-// A runner writes what it does into a section it shares with the harness, which says it where a run gave another code than its own.
-// The bounds nest: a runner's waits end before the harness's wait for the runner, and that before the run's deadline.
+// A runner writes what it does into a section it shares with the harness, and its errors into a file, since a console that has lost its
+// host shows none: the harness says both where a run gave another code than its own.
+// The bounds nest: a runner's waits for its console and for its child end before the harness's wait for the runner, and that before
+// the run's deadline. A runner's wait for its start to reach the hold has no bound of its own: the harness ends a runner that has not
+// said `ready` in time (readyWaitNanos).
+// with: runtime/members
+// with: runtime/looks
+// with: runtime/runs
 // deadline-ms: 60000
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 //> a child whose start is held while its console host ends fails to initialise: true
@@ -51,50 +57,37 @@ let initFailedExit = 3221225794 as Count
 // What a run gives where its runner did not end by itself: above any exit code, which has 32 bits.
 let runnerOutlived = 0x100000000 as Count
 
-// The exit codes of a runner that fell short, none of which a child gives: a host that did not end, a start that gave no child,
-// and a hold that the start never reached.
+// The exit codes of a runner that fell short, none of which a child gives: a host that did not end, and a hold that the start never
+// reached.
 let hostNotEndedCode = 4 as Count
 
-let startFailedCode = 5 as Count
-
-let holdNotReachedCode = 6 as Count
+let holdNotReachedCode = 5 as Count
 
 // How long the harness waits for a console's host to end, once it has ended it or closed its console.
 let hostEndWaitMs = 4000 as Count
 
-// How long a runner waits for its start to reach the hold, for its console to be gone, which takes the harness's end of the host,
-// and for its child; and how long it sleeps between two looks.
-let holdWaitMs = 5000 as Count
-
+// How long a runner waits for its console to be gone, which takes the harness's end of the host, and for its child.
 let hostWaitMs = hostEndWaitMs + 2000
 
 let childWaitMs = 4000 as Count
 
-let lookMs = 1 as Count
-
-// How long the harness waits for the runner's `ready` line, which comes after the hold, and for the runner to end after it: its
-// waits for the host and for the child, and the end of a child that outlived the second.
-let readyWaitNanos = (holdWaitMs + 3000) * nanosPerMilli
+// How long the harness waits for the runner's `ready` line, which comes once the start is at its hold, and for the runner to end after
+// it: its waits for the host and for the child, and the end of a child that outlived the second.
+let readyWaitNanos = 8000 * nanosPerMilli
 
 let endWaitMs = hostWaitMs + childWaitMs + treeEndBoundMs + 2000
 
-// The record that a runner shares with the harness: the step it is at and when it came to it, how many times it has asked for its
-// console and been answered, the last answer, and the step of its child's start and the child's code.
+// The record that a runner shares with the harness: the step it is at and when it came to it, and the step of its child's start and the
+// child's code.
 let stateStepOffset = 0 as Count
 
 let stateSinceOffset = 8 as Count
 
-let stateAskedOffset = 16 as Count
+let stateChildOffset = 16 as Count
 
-let stateAnsweredOffset = 24 as Count
+let stateCodeOffset = 24 as Count
 
-let stateConsoleOffset = 32 as Count
-
-let stateChildOffset = 40 as Count
-
-let stateCodeOffset = 48 as Count
-
-let stateBytes = 56 as Count
+let stateBytes = 32 as Count
 
 // The section of a process that shares none.
 let noState = 0 as Count
@@ -146,60 +139,9 @@ let mostChildren = 64 as Count
 
 let roomBytes = 4096 as Count
 
-function say(text String)
-	write(standardOutputStream, text: text)
-end 'say'
-
-// argumentOf is an argument that this program was started with, or empty for none.
-function argumentOf(args Count, index Count) returns String
-	if collectionLength(args) <= index then return ""
-	let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
-	let length = __Raw.stringLengthAt(data, offset: offset)
-	let room = __Raw.stringRoom(length)
-	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
-	return stringOfRoom(room, length: length)
-end 'argumentOf'
-
-// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
-function dropArguments(args Count)
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
-	for index in 0 upto collectionLength(args) 'each'
-		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
-			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
-		end 'room'
-	end 'each'
-	free(data)
-	free(args)
-end 'dropArguments'
-
-// appendToken adds a text and its NUL to a blob of tokens.
-function appendToken(blob Count, text String)
-	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(at, offset: 0, value: 0)
-end 'appendToken'
-
-// spawnSelf starts this program as a child of a mode with the flags of the spawn, its output discarded, and gives its handle.
-function spawnSelf(mode String, flags Count) returns Count
-	var unset = 0 as Count
-	let executable = osExecutablePath(__Raw.addressOf(unset))
-	if unset != 0 then panic("the program's own path is unknown")
-	let blob = bytesNew()
-	appendToken(blob, text: executable)
-	appendToken(blob, text: mode)
-	let handle = subprocessSpawn(blob, argc: 2, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: flags, stdinLength: 0)
-	free(collectionData(blob))
-	free(blob)
-	return handle
-end 'spawnSelf'
-
 function main() returns ExitCode
-	let own = osArgs()
-	let mode = argumentOf(own, index: 1)
-	let section = argumentOf(own, index: 2)
-	dropArguments(own)
+	let mode = ownArgument(1)
+	let section = ownArgument(2)
 	var role = harnessRole
 	if streq(mode, right: windowMode) then role = windowRole
 	if streq(mode, right: keptMode) then role = keptRole
@@ -222,10 +164,33 @@ function coordinator(g Count) returns Count
 	let role = greenArgument(g, index: 0)
 	if role == childRole then return 0
 	if role == harnessRole then return harness()
+	errorsToFile()
 	let code = runner(role, state: greenArgument(g, index: 1))
 	comeTo(greenArgument(g, index: 1), step: stepDone)
 	return code
 end 'coordinator'
+
+// errorsPath is the file of the errors of the runner that a section is shared with.
+function errorsPath(section String) returns String
+	var refused = 0 as Count
+	return "{osTemporaryPath(__Raw.addressOf(refused))}\\{section}.txt"
+end 'errorsPath'
+
+// errorsToFile makes a runner's standard error its file (errorsPath), which the harness can read while the runner runs.
+function errorsToFile()
+	let path = wideOf(errorsPath(ownArgument(2)))
+	let file = __Raw.callImport7("CreateFileW", arg1: path, arg2: genericWrite, arg3: fileShareAll, arg4: noSecurity, arg5: createAlways, arg6: fileAttributeNormal, arg7: noTemplate)
+	if file == invalidHandle then panic("the file of a runner's errors was not made: {win32Error()}")
+	freeUncounted(path)
+	initSlot(standardError(), handle: file)
+end 'errorsToFile'
+
+// errorsOf is what a runner has written to its errors, empty where it has not come to make their file.
+function errorsOf(section String) returns String
+	var refused = 0 as Count
+	let text = osReadText(errorsPath(section), errorAddress: __Raw.addressOf(refused))
+	return text if refused == 0 else ""
+end 'errorsOf'
 
 // sectionOpened is the handle that shmCreate or shmAdopt gave, and ends the test where it gave none.
 function sectionOpened(handle Count) returns Count
@@ -239,17 +204,21 @@ function comeTo(state Count, step Count)
 	__Raw.storeRelease(state, offset: stateStepOffset, value: step)
 end 'comeTo'
 
-// startChild is the green thread of a runner that starts the child with the flags it is given and gives its exit code.
+// startChild is the green thread of a runner that starts the child with the flags it is given and gives its exit code. It ends the
+// holds, of which none is to come.
 function startChild(g Count) returns Count
 	let state = greenArgument(g, index: 1)
 	__Raw.storeRelease(state, offset: stateChildOffset, value: childStarting)
-	let handle = spawnSelf(childMode, flags: greenArgument(g, index: 0))
-	if handle == noHandle then return startFailedCode
+	let argv = bytesNew()
+	token(argv, text: ownPath())
+	token(argv, text: childMode)
+	let run = runStarted(argv, argc: 2, output: spawnOutputDiscard, flags: greenArgument(g, index: 0))
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	__Raw.storeRelease(state, offset: stateChildOffset, value: childAwaited)
-	let result = subprocessWaitCollect(handle, ms: childWaitMs)
+	let result = subprocessWaitCollect(run, ms: childWaitMs)
 	let code = subprocessResultStatusCode(result)
 	subprocessResultRelease(result)
-	subprocessReleaseHandle(handle)
+	subprocessReleaseHandle(run)
 	__Raw.storeRelease(state, offset: stateCodeOffset, value: code)
 	__Raw.storeRelease(state, offset: stateChildOffset, value: childEnded)
 	return code
@@ -269,47 +238,30 @@ end 'childStarted'
 // the runner of the kept console lets it go at once; the runner of the after waits for the host to end and starts the child then;
 // the runner of the hidden does what the window's does and sets the hide-window flag on the start.
 function runner(role Count, state Count) returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
 	var flags = 0 as Count
 	if role == hiddenRole then flags = spawnFlagHideWindow
 	if role == afterRole 'after'
 		comeTo(state, step: stepSaying)
-		say("{readyWord}\n")
-		if not waitForNoConsole(state) then return hostNotEndedCode
+		print("{readyWord}\n")
+		comeTo(state, step: stepConsole)
+		if not lookUntil(UnsignalledState.consoleGone, withinNanos: hostWaitMs * nanosPerMilli) then return hostNotEndedCode
 		comeTo(state, step: stepChild)
 		return greenAwait(childStarted(flags, state: state))
 	end 'after'
 	comeTo(state, step: stepHolding)
-	testHoldsChange(scheduler, clear: everyHold, add: testHoldStartCreated)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldStartCreated)
 	let starter = childStarted(flags, state: state)
-	let deadline = eventDeadline(holdWaitMs * nanosPerMilli)
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'unheld'
-		if monotonicNanos() >= deadline then return holdNotReachedCode
-		sleepMs(lookMs)
-	end 'unheld'
+	if not awaitHeld(testHoldStartCreated) then return holdNotReachedCode
 	comeTo(state, step: stepSaying)
-	say("{readyWord}\n")
-	if (role == windowRole or role == hiddenRole) and not waitForNoConsole(state) then return hostNotEndedCode
+	print("{readyWord}\n")
+	if role == windowRole or role == hiddenRole 'hostEnds'
+		comeTo(state, step: stepConsole)
+		if not lookUntil(UnsignalledState.consoleGone, withinNanos: hostWaitMs * nanosPerMilli) then return hostNotEndedCode
+	end 'hostEnds'
 	comeTo(state, step: stepChild)
-	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	return greenAwait(starter)
 end 'runner'
-
-// waitForNoConsole waits until the program has no console, which a start reads to give its child none (createChild), and says
-// whether that came before hostWaitMs.
-function waitForNoConsole(state Count) returns bool
-	comeTo(state, step: stepConsole)
-	let deadline = eventDeadline(hostWaitMs * nanosPerMilli)
-	while true 'looks'
-		_ = __Raw.atomicAdd(state, offset: stateAskedOffset, value: 1)
-		let console = dword(__Raw.callImport0("GetConsoleCP"))
-		__Raw.storeRelease(state, offset: stateConsoleOffset, value: console)
-		_ = __Raw.atomicAdd(state, offset: stateAnsweredOffset, value: 1)
-		if console == 0 then return true
-		if monotonicNanos() >= deadline then return false
-		sleepMs(lookMs)
-	end 'looks'
-end 'waitForNoConsole'
 
 // harness runs each runner on a pseudo console of its own and says what the child of each gave.
 function harness() returns Count
@@ -323,10 +275,10 @@ function harness() returns Count
 	runOnPseudoConsole(hiddenMode, endsHost: true, expected: 0, result: result)
 	let hidden = __Raw.loadWord(result, offset: 0)
 	free(result)
-	say("a child whose start is held while its console host ends fails to initialise: {window == initFailedExit}\n")
-	say("the same hold with the console host left running starts the child: {kept == 0}\n")
-	say("a child started after its console host ended starts: {after == 0}\n")
-	say("the same hold with the console host ended and the hide-window flag set starts the child: {hidden == 0}\n")
+	print("a child whose start is held while its console host ends fails to initialise: {window == initFailedExit}\n")
+	print("the same hold with the console host left running starts the child: {kept == 0}\n")
+	print("a child started after its console host ended starts: {after == 0}\n")
+	print("the same hold with the console host ended and the hide-window flag set starts the child: {hidden == 0}\n")
 	return 0
 end 'harness'
 
@@ -350,13 +302,12 @@ function childText(step Count) returns String
 	panic("a child's step {step} has no text")
 end 'childText'
 
-// sayState says what a runner that gave another code than its own was doing.
-function sayState(mode String, state Count, code Count)
+// sayState says what a runner that gave another code than its own was doing, and what it wrote to its errors.
+function sayState(mode String, section String, state Count, code Count)
 	let waitedMs = __Raw.wrappingSub(monotonicNanos(), right: __Raw.loadAcquire(state, offset: stateSinceOffset)) / nanosPerMilli
 	let gave = "outlived its {endWaitMs} ms" if code == runnerOutlived else "gave {code}"
-	say("the runner of mode {mode} {gave}: {stepText(__Raw.loadAcquire(state, offset: stateStepOffset))} since {waitedMs} ms")
-	say(", console asked {__Raw.loadAcquire(state, offset: stateAskedOffset)} times and answered {__Raw.loadAcquire(state, offset: stateAnsweredOffset)}, last {__Raw.loadAcquire(state, offset: stateConsoleOffset)}")
-	say(", child {childText(__Raw.loadAcquire(state, offset: stateChildOffset))} with {__Raw.loadAcquire(state, offset: stateCodeOffset)}\n")
+	print("the runner of mode {mode} {gave}: {stepText(__Raw.loadAcquire(state, offset: stateStepOffset))} since {waitedMs} ms")
+	print(", child {childText(__Raw.loadAcquire(state, offset: stateChildOffset))} with {__Raw.loadAcquire(state, offset: stateCodeOffset)}, errors: {errorsOf(section)}\n")
 end 'sayState'
 
 // listChildren stores the ids of this program's children at an address with room for mostChildren words, and gives how many.
@@ -460,7 +411,7 @@ function runOnPseudoConsole(mode String, endsHost bool, expected Count, result C
 	closeHandle(thread)
 	let ready = waitForReady(entry)
 	if not ready 'unready'
-		sayState(mode, state: state, code: runnerOutlived)
+		sayState(mode, section: section, state: state, code: runnerOutlived)
 		_ = __Raw.callImport2("TerminateProcess", arg1: runner, arg2: 1)
 		panic("the runner of mode {mode} did not say {readyWord} on its pseudo console")
 	end 'unready'
@@ -477,7 +428,7 @@ function runOnPseudoConsole(mode String, endsHost bool, expected Count, result C
 		_ = __Raw.callImport2("GetExitCodeProcess", arg1: runner, arg2: __Raw.addressOf(exitCode))
 		code = dword(exitCode)
 	end 'ended'
-	if code != expected then sayState(mode, state: state, code: code)
+	if code != expected then sayState(mode, section: section, state: state, code: code)
 	if waited != waitSignalled then _ = __Raw.callImport2("TerminateProcess", arg1: runner, arg2: 1)
 	_ = __Raw.callImport1("ClosePseudoConsole", arg1: console)
 	__Raw.storeWord(result, offset: 0, value: code)
@@ -489,16 +440,15 @@ function runOnPseudoConsole(mode String, endsHost bool, expected Count, result C
 	closeHandle(host)
 	shmUnmap(state, bytes: stateBytes)
 	shmCloseHandle(sectionHandle)
+	var refused = 0 as Count
+	osDelete(errorsPath(section), errorAddress: __Raw.addressOf(refused))
 end 'runOnPseudoConsole'
 
 // startOnConsole starts this program with a text of arguments on a pseudo console, into the process information that the
 // record at process is, and ends the test where it cannot. No handle is inherited, and the standard handles are given as none, so
 // that the runner takes the console for its own and none of this program's pipes.
 function startOnConsole(arguments String, console Count, process Count)
-	var unset = 0 as Count
-	let executable = osExecutablePath(__Raw.addressOf(unset))
-	if unset != 0 then panic("the program's own path is unknown")
-	let command = wideOf("\"{executable}\" {arguments}")
+	let command = wideOf("\"{ownPath()}\" {arguments}")
 	var listBytes = 0 as Count
 	// The call that asks for the size fails by design.
 	_ = __Raw.callImport4("InitializeProcThreadAttributeList", arg1: noAttributeList, arg2: attributeCount, arg3: noAttributeFlags, arg4: __Raw.addressOf(listBytes))

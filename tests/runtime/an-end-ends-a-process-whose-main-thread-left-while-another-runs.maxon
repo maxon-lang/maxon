@@ -5,6 +5,7 @@
 // kills it. The handle opened at its start says it has not ended, the end answers it, and the handle says it has ended after the end.
 // with: runtime/members
 // with: runtime/looks
+// with: runtime/ends
 // unsupported-targets: x64-windows, arm64-macos
 //> the child's main thread left while another of its threads runs: true
 //> the child is alive: true
@@ -17,23 +18,14 @@ let leavesWithinNanos = 5000 * nanosPerMilli
 
 let endedBoundMs = 5000 as Count
 
-let readRoom = 4096 as Count
-
 function main() returns ExitCode
 	if streq(ownArgument(1), right: leaverMode) then leave()
 	let child = spawnSelf(leaverMode)
-	let open = osProcessOpen(child, start: 0, check: 0)
-	if failed(open) then panic("the child {child} did not open")
+	let open = opened(child)
 	let left = lookUntil(UnsignalledState.leaderThreadLeft(child), withinNanos: leavesWithinNanos)
 	print("the child's main thread left while another of its threads runs: {left}\n")
 	print("the child is alive: {not openHasEnded(open)}\n")
-	let name = commOf(child)
-	let report = bytesNew()
-	bytesFill(report, count: readRoom, value: 0)
-	let needed = osEndDescendants(report, capacity: readRoom)
-	let answered = bytesToStringSpan(report, at: 0, count: needed) if descendantsEndComplete(needed) and needed <= readRoom else ""
-	print("the end answered the child: {answered == "{child} {name}"}\n")
-	dropBytes(report)
+	print("the end answered the child: {descendantsEnded() == "{child} {ownName()}\n"}\n")
 	let ended = osProcessWait(open, ms: endedBoundMs) == processWaitEnded
 	print("the child has ended after the end: {ended}\n")
 	if not ended then _ = signalProcess(child, signal: linuxSigkill)
@@ -48,25 +40,3 @@ function leave()
 	_ = __Raw.syscall1(linuxSysExit, arg1: 0)
 	panic("the main thread outlived its exit")
 end 'leave'
-
-// openHasEnded is whether the open process of a word has ended, as its details say now.
-function openHasEnded(open Count) returns bool
-	let record = bytesNew()
-	bytesFill(record, count: readRoom, value: 0)
-	let needed = osProcessDetails(open, buffer: record, capacity: readRoom)
-	if needed == processDetailsNoProcess or needed > readRoom then panic("the details of the open child did not fit")
-	let ended = wordAt(collectionData(record), offset: processDetailsEndedOffset) != 0
-	dropBytes(record)
-	return ended
-end 'openHasEnded'
-
-// commOf is the name of the process of an id as /proc/<id>/comm gives it, with its line's end, which is how the end's report names
-// it too.
-function commOf(pid Count) returns String
-	let buffer = alloc(readRoom)
-	let length = readSmallFile("/proc/{pid}/comm", buffer: buffer, room: readRoom)
-	if failed(length) then panic("the child {pid} has no name to read")
-	let name = stringOfBytes(buffer, length: length)
-	free(buffer)
-	return name
-end 'commOf'

@@ -1,10 +1,12 @@
 // A message of a job names a member's id long before the end opens it, and the process that holds the id by then may refuse the open
 // (a system process does): that process is not the member, and the end of the job's members must not wait out its bound for it. A
-// member that refuses its open still runs only while the job lists it. The program's child gives itself an empty DACL, so that its
-// id is one that this program cannot open, and is no process of the job; the trial makes the job's tree by hand, holds that id as a
-// member (it is withheld, since the open is refused), and ends the tree's members within a bound that a member that ran on would
-// take whole. An empty DACL refuses every opener but one whose token has SeDebugPrivilege enabled, as an elevated CI runner's
-// programs can inherit it, so the trial first removes that privilege from its own token.
+// member that refuses its open still runs only while the job lists it. The program's child gives itself an empty DACL before it comes
+// to the test, so that its id is one that this program cannot open, and is no process of the job; the trial makes the job's tree by
+// hand, holds that id as a member (it is withheld, since the open is refused), and ends the tree's members within a bound that a
+// member that ran on would take whole. An empty DACL refuses every opener but one whose token has SeDebugPrivilege enabled, as an
+// elevated CI runner's programs can inherit it, so the trial first removes that privilege from its own token.
+// with: runtime/members
+// with: runtime/runs
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 //> the child refuses its open: true
 //> the id was held as a member that the open refused: true
@@ -14,13 +16,9 @@
 
 let deniedMode = "denied"
 
-let childDeadlineMs = 60000 as Count
+let deniedLine = "denied"
 
-let childSaysWithinMs = 30000 as Count
-
-let childIdleMs = 30000 as Count
-
-let childPollMs = 20 as Count
+let childDeadlineMs = 8000 as Count
 
 let endBoundMs = 3000 as Count
 
@@ -62,89 +60,7 @@ let privilegeAttributesOffset = 12 as Count
 
 let tokenPrivilegesBytes = 16 as Count
 
-function say(text String)
-	write(standardOutputStream, text: text)
-end 'say'
-
-// appendToken adds a text and its NUL to a blob of tokens.
-function appendToken(blob Count, text String)
-	appendBytesOf(blob, address: __Raw.stringBytes(text), length: __Raw.stringLength(text))
-	let at = collectionExtend(blob, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(at, offset: 0, value: 0)
-end 'appendToken'
-
-// ownArgument is the text of an argument that this program was started with, or empty where it has no such argument.
-function ownArgument(args Count, index Count) returns String
-	if collectionLength(args) <= index then return ""
-	let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
-	let length = __Raw.stringLengthAt(data, offset: offset)
-	let room = __Raw.stringRoom(length)
-	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
-	return stringOfRoom(room, length: length)
-end 'ownArgument'
-
-// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
-function dropArguments(args Count)
-	let data = __Raw.loadWord(args, offset: arrayDataOffset)
-	for index in 0 upto collectionLength(args) 'each'
-		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
-		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
-			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
-		end 'room'
-	end 'each'
-	free(data)
-	free(args)
-end 'dropArguments'
-
 #if os(Windows)
-	// spawnTokens starts a program of argc tokens, its output discarded, and gives its handle.
-	function spawnTokens(blob Count, argc Count) returns Count
-		let handle = subprocessSpawn(blob, argc: argc, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
-		free(collectionData(blob))
-		free(blob)
-		if handle == noHandle then panic("a program of the test did not start")
-		return handle
-	end 'spawnTokens'
-
-	// ownPath is this program's own path.
-	function ownPath() returns String
-		var unset = 0 as Count
-		let executable = osExecutablePath(__Raw.addressOf(unset))
-		if unset != 0 then panic("the program's own path is unknown")
-		return executable
-	end 'ownPath'
-
-	// idFile is the file that the child says its id in; the trial writes the file beside it (goFile) to let the child end.
-	function idFile() returns String
-		var unset = 0 as Count
-		return "{osTemporaryPath(__Raw.addressOf(unset))}\\maxon-a-member-the-job-does-not-list-{itoa(osProcessId(), unsigned: true)}.txt"
-	end 'idFile'
-
-	function goFile(path String) returns String
-		return "{path}.go"
-	end 'goFile'
-
-	// said is the id that the child has said in the file at a path, which is 0 until it has written all of it.
-	function said(path String) returns Count
-		if not osExists(path) then return 0
-		var failed = 0 as Count
-		let text = osReadText(path, errorAddress: __Raw.addressOf(failed))
-		if failed != 0 or __Raw.stringLength(text) == 0 then return 0
-		return parsePid(text)
-	end 'said'
-
-	// parsePid is the process id that the decimal digits of a text give.
-	function parsePid(text String) returns Count
-		var pid = 0 as Count
-		for at in 0 upto __Raw.stringLength(text) 'digits'
-			let digit = __Raw.wrappingSub(__Raw.loadByte(__Raw.stringBytes(text), offset: at) as Count, right: 0x30)
-			if digit > 9 then panic("a process id that is not decimal")
-			pid = __Raw.wrappingAdd(try pid * 10 otherwise panic("a process id past a word"), right: digit)
-		end 'digits'
-		return pid
-	end 'parsePid'
-
 	// refusesOpen is whether the id is one that this program cannot open, with the access that a tree asks of a member.
 	function refusesOpen(pid Count) returns bool
 		let process = processOpened(pid, ends: false)
@@ -160,8 +76,8 @@ end 'dropArguments'
 		let openToken = libraryFunction(module, name: "OpenProcessToken")
 		let adjust = libraryFunction(module, name: "AdjustTokenPrivileges")
 		if openToken == 0 or adjust == 0 then panic("the functions of a token are missing")
-		var token = 0 as Count
-		if dword(__Raw.callHost3(openToken, arg1: thisProcessHandle, arg2: tokenAdjustPrivileges, arg3: __Raw.addressOf(token))) == 0 'unopened'
+		var opened = 0 as Count
+		if dword(__Raw.callHost3(openToken, arg1: thisProcessHandle, arg2: tokenAdjustPrivileges, arg3: __Raw.addressOf(opened))) == 0 'unopened'
 			let refused = win32Error()
 			panic("this program's token was not opened: error {refused}")
 		end 'unopened'
@@ -170,61 +86,50 @@ end 'dropArguments'
 		__Raw.storeWord32(privileges, offset: privilegeLuidLowOffset, value: debugPrivilegeLuid)
 		__Raw.storeWord32(privileges, offset: privilegeLuidHighOffset, value: 0)
 		__Raw.storeWord32(privileges, offset: privilegeAttributesOffset, value: privilegeRemoved)
-		let adjusted = dword(__Raw.callHost6(adjust, arg1: token, arg2: 0, arg3: privileges, arg4: 0, arg5: 0, arg6: 0))
+		let adjusted = dword(__Raw.callHost6(adjust, arg1: opened, arg2: 0, arg3: privileges, arg4: 0, arg5: 0, arg6: 0))
 		let error = win32Error()
 		freeUncounted(privileges)
-		closeHandle(token)
+		closeHandle(opened)
 		if adjusted == 0 then panic("SeDebugPrivilege was not removed from this program's token: error {error}")
 	end 'debugPrivilegeRemoved'
 
-	// trial starts the child, waits until it has said its id, which it refuses to be opened by, and ends the members of a job's tree
-	// that holds the id and that the job does not list.
+	// trial starts the child, which comes once it refuses to be opened, and ends the members of a job's tree that holds the child's id
+	// and that the job does not list.
 	function trial() returns ExitCode
 		debugPrivilegeRemoved()
-		let path = idFile()
-		let blob = bytesNew()
-		appendToken(blob, text: ownPath())
-		appendToken(blob, text: deniedMode)
-		appendToken(blob, text: path)
-		let handle = spawnTokens(blob, argc: 3)
-		let deadline = eventDeadline(childSaysWithinMs * nanosPerMilli)
-		while said(path) == 0 'says'
-			if monotonicNanos() >= deadline then panic("the child did not say its id in {path}")
-			sleepMs(childPollMs)
-		end 'says'
-		let pid = said(path)
-		say("the child refuses its open: {refusesOpen(pid)}\n")
+		let rendezvous = rendezvousOpen()
+		let argv = bytesNew()
+		token(argv, text: ownPath())
+		token(argv, text: deniedMode)
+		token(argv, text: portOfRendezvous(rendezvous))
+		let run = runStarted(argv, argc: 3, output: spawnOutputCollect, flags: 0)
+		let child = heldMember(rendezvous, line: deniedLine, step: "the child that refuses its open")
+		let pid = memberPid(child)
+		print("the child refuses its open: {refusesOpen(pid)}\n")
 		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
 		if job == 0 then panic("the job was not made")
 		let tree = treeMade(job, holdsSelf: false)
 		if tree == 0 then panic("the tree of the job was not made")
 		treeMemberHeld(tree, pid: pid)
 		let withheld = treeMemberCount(tree) == 1 and __Raw.loadWord(treeMember(tree, index: 0), offset: heldHandleOffset) == noMemberHandle
-		say("the id was held as a member that the open refused: {withheld}\n")
+		print("the id was held as a member that the open refused: {withheld}\n")
 		var cause = leftEnded
 		var unended = 0 as Count
 		let started = monotonicNanos()
 		let survived = jobMembersEnded(tree, tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, deadline: __Raw.wrappingAdd(started, right: endBoundMs * nanosPerMilli), greenThread: false, causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended))
 		let took = __Raw.wrappingSub(monotonicNanos(), right: started)
-		say("the end found no member that ran on: {survived == 0 and cause == leftEnded}\n")
-		say("the end gave the id up before its bound: {took < endBoundMs * nanosPerMilli}\n")
-		say("the end left no member held: {treeMemberCount(tree) == 0}\n")
+		print("the end found no member that ran on: {survived == 0 and cause == leftEnded}\n")
+		print("the end gave the id up before its bound: {took < endBoundMs * nanosPerMilli}\n")
+		print("the end left no member held: {treeMemberCount(tree) == 0}\n")
 		treeClosed(tree)
-		var failed = 0 as Count
-		osWriteTextMode(goFile(path), content: "go", executable: false, errorAddress: __Raw.addressOf(failed))
-		if failed != 0 then panic("the go file could not be written")
-		let result = subprocessWaitCollect(handle, ms: childDeadlineMs)
-		if result == noHandle then panic("the child gave no result")
-		subprocessResultRelease(result)
-		subprocessReleaseHandle(handle)
-		osDelete(path, errorAddress: __Raw.addressOf(failed))
-		osDelete(goFile(path), errorAddress: __Raw.addressOf(failed))
+		memberLetGo(child)
+		_ = runOutput(run, ms: childDeadlineMs)
+		rendezvousClose(rendezvous)
 		return 0
 	end 'trial'
 
-	// deniedChild gives this process an empty DACL, which no other process can open it past, says its id in the file at a path and
-	// idles until the trial has written the file beside it.
-	function deniedChild(path String) returns ExitCode
+	// deniedChild gives this process an empty DACL, which no other process can open it past, and comes to the trial, which holds it.
+	function deniedChild(port String) returns ExitCode
 		let descriptor = allocUncounted(descriptorBytes)
 		for at in 0 upto descriptorBytes / wordBytes 'zero'
 			__Raw.storeWord(descriptor, offset: entriesBytes(at, each: wordBytes), value: 0)
@@ -233,33 +138,22 @@ end 'dropArguments'
 		__Raw.storeWord(descriptor, offset: descriptorDaclOffset, value: __Raw.wrappingAdd(descriptor, right: aclOffset))
 		__Raw.storeWord(descriptor, offset: aclOffset, value: aclWord)
 		let status = dword(__Raw.callHost3(ntdllFunction(ntSetSecurityObject), arg1: thisProcessHandle, arg2: daclSecurityInformation, arg3: descriptor))
+		freeUncounted(descriptor)
 		if status != 0 then panic("the child's DACL was not set: status {status}")
-		var failed = 0 as Count
-		osWriteTextMode(path, content: itoa(osProcessId(), unsigned: true), executable: false, errorAddress: __Raw.addressOf(failed))
-		if failed != 0 then panic("the child did not say its id in {path}")
-		var idled = 0 as Count
-		while not osExists(goFile(path)) 'idle'
-			if idled >= childIdleMs then panic("the trial wrote no go file")
-			sleepMs(childPollMs)
-			idled = __Raw.wrappingAdd(idled, right: childPollMs)
-		end 'idle'
+		heldByTest(port, line: deniedLine)
 		return 0
 	end 'deniedChild'
 
-	function modeRun(mode String, argument String) returns ExitCode
-		if streq(mode, right: deniedMode) then return deniedChild(argument)
+	function modeRun() returns ExitCode
+		if streq(ownArgument(1), right: deniedMode) then return deniedChild(ownArgument(2))
 		return trial()
 	end 'modeRun'
 #else
-	function modeRun(mode String, argument String) returns ExitCode
+	function modeRun() returns ExitCode
 		panic("the job of a tree is Windows's alone")
 	end 'modeRun'
 #endif
 
 function main() returns ExitCode
-	let own = osArgs()
-	let mode = ownArgument(own, index: 1)
-	let argument = ownArgument(own, index: 2)
-	dropArguments(own)
-	return modeRun(mode, argument: argument)
+	return modeRun()
 end 'main'

@@ -3,8 +3,11 @@
 // the watch (testRefuseWatch), shortens the end's bound (testShortTreeEnd) and holds the end after each round's listing
 // (testHoldEndRound): at the first hold it starts a sleeper into the child's group, its anchor's, which that listing could not see,
 // and keeps the end held past its deadline, so the end finds the newcomer too late to be complete; the kill of the anchor with its
-// group ends it. The start runs on a green thread of its own while main answers the holds. It does so for a start of a run (startRequest), whose failure is then a tree not ended, and for
-// __Builtins.runProcess (osRunCommandLine), whose error is then RunProcessError.treeNotEnded.
+// group ends it. The start runs on a green thread of its own while main answers the holds, and ends them as it returns. It does so for
+// a start of a run (startRequest), whose failure is then a tree not ended, and for __Builtins.runProcess (osRunCommandLine), whose
+// error is then RunProcessError.treeNotEnded.
+// with: runtime/members
+// with: runtime/ends
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 //> start: the newcomer entered the child's group: true
 //> start: the start failed as a tree not ended: true
@@ -15,27 +18,20 @@
 
 let startLine = "exec /bin/sleep 60"
 
-let sleeperPath = "/bin/sleep"
-
-let sleeperSeconds = 60 as Count
-
 let killNumber = 9 as Count
-
-let holdLookNanos = 200000 as Count
 
 // How long the first hold keeps the end: past the deadline of a run's end.
 let pastDeadlineNanos = (shortTreeEndMs + 300) * nanosPerMilli
 
 // How long the end's kill of the child's group, sent before the start returns, is given to land on the newcomer.
-let killLandsNanos = 2000 * nanosPerMilli
+let killLandsMs = 2000 as Count
 
-// The record that the start's green thread shares with main: whether the start failed as a tree not ended, and whether it has
-// returned.
+// The record that the start's green thread shares with main: whether the start failed as a tree not ended.
 let startTreeOffset = 0 as Count
 
-let startDoneOffset = 8 as Count
+let startRecordBytes = 8 as Count
 
-let startRecordBytes = 16 as Count
+let noNewcomer = processOpenNotFound
 
 function main() returns ExitCode
 	trial("start", runner: __Raw.codeAddress("startRunner"))
@@ -43,42 +39,40 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-// trial starts the line's child by the runner, the code of a function, on a green thread of its own and answers the end's holds: at the first it starts the
-// newcomer into the child's group and holds the end past its deadline.
+// trial starts the line's child by the runner, the code of a function, on a green thread of its own and answers the end's holds: at the
+// first it starts the newcomer into the child's group and holds the end past its deadline.
 function trial(label String, runner Count)
-	let scheduler = schedulerOf(__Raw.threadContext())
-	testHoldsChange(scheduler, clear: everyHold, add: testRefuseWatch or testShortTreeEnd or testHoldEndRound)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testRefuseWatch or testShortTreeEnd or testHoldEndRound)
 	let record = alloc(startRecordBytes)
 	__Raw.storeWord(record, offset: startTreeOffset, value: unset)
-	__Raw.storeWord(record, offset: startDoneOffset, value: unset)
 	let starter = greenSpawn(runner)
 	greenSetArgument(starter, index: 0, value: record)
 	greenReady(starter)
 	var newcomer = 0 as Count
+	var newcomerOpen = noNewcomer
 	var entered = false
-	while __Raw.loadAcquire(record, offset: startDoneOffset) == unset 'holds'
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
-			greenSleep(holdLookNanos)
-			continue 'holds'
-		end 'running'
+	while awaitHeld(testHoldEndRound) 'holds'
 		if newcomer == 0 'first'
 			let group = startedGroup()
 			newcomer = sleeperSpawn(group)
-			entered = not failed(newcomer) and groupOfPid(newcomer) == group
+			if failed(newcomer) then panic("{label}: the newcomer did not start")
+			newcomerOpen = opened(newcomer)
+			entered = groupOfPid(newcomer) == group
 			greenSleep(pastDeadlineNanos)
 		end 'first'
-		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+		letHeldGo()
 	end 'holds'
 	_ = greenAwait(starter)
-	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	let ended = entered and endedWithin(newcomer, nanos: killLandsNanos)
-	if newcomer != 0 and not failed(newcomer) 'reap'
+	var ended = false
+	if newcomer != 0 'reap'
+		ended = osProcessWait(newcomerOpen, ms: killLandsMs) == processWaitEnded
 		if not ended then _ = signalProcess(newcomer, signal: killNumber)
 		reaped(newcomer)
+		osProcessClose(newcomerOpen)
 	end 'reap'
 	print("{label}: the newcomer entered the child's group: {entered}\n")
 	print("{label}: the start failed as a tree not ended: {__Raw.loadWord(record, offset: startTreeOffset) == set}\n")
-	print("{label}: the end ended the newcomer: {ended}\n")
+	print("{label}: the end ended the newcomer: {entered and ended}\n")
 	free(record)
 end 'trial'
 
@@ -112,7 +106,7 @@ function startRunner(g Count) returns Count
 	freeUncounted(blob)
 	freeUncounted(run)
 	__Raw.storeWord(record, offset: startTreeOffset, value: set if failure != 0 and failureClassOf(failure) == failureClassTreeNotEnded else unset)
-	__Raw.storeRelease(record, offset: startDoneOffset, value: set)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	return 0
 end 'startRunner'
 
@@ -123,45 +117,6 @@ function runProcessRunner(g Count) returns Count
 	var error = 0 as Count
 	_ = osRunCommandLine(startLine, errorAddress: __Raw.addressOf(error))
 	__Raw.storeWord(record, offset: startTreeOffset, value: set if error == __Raw.wrappingAdd(runProcessTreeNotEnded, right: 1) else unset)
-	__Raw.storeRelease(record, offset: startDoneOffset, value: set)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	return 0
 end 'runProcessRunner'
-
-// sleeperSpawn starts a sleeper into a group, which nothing but this program waits for, and gives its id or -errno.
-function sleeperSpawn(group Count) returns Count
-	var at = 0 as Count
-	let words = 3 as Count
-	let vector = imageBlock(words, textBytes: __Raw.wrappingAdd(__Raw.stringLength(sleeperPath), right: 24), image: sleeperPath, atAddress: __Raw.addressOf(at))
-	__Raw.storeWord(vector, offset: wordsBytes(1), value: at)
-	_ = storedDecimal(at, value: sleeperSeconds)
-	__Raw.storeWord(vector, offset: wordsBytes(2), value: 0)
-	let input = openNullDevice()
-	if failed(input) then panic("the null device did not open")
-	let pid = groupSpawn(vector, input: input, start: input, group: group)
-	closeFd(input)
-	freeUncounted(vector)
-	return pid
-end 'sleeperSpawn'
-
-// endedWithin is whether the process of an id, a child of this program, has ended within a bound.
-function endedWithin(pid Count, nanos Count) returns bool
-	let bound = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
-	while stateOf(pid) != stateZombie 'landing'
-		if monotonicNanos() > bound then return false
-		greenSleep(holdLookNanos)
-	end 'landing'
-	return true
-end 'endedWithin'
-
-// groupOfPid is the group of the process of an id.
-function groupOfPid(pid Count) returns Count
-	var group = 0 as Count
-	if not groupOf(pid, groupAddress: __Raw.addressOf(group)) then panic("the group of {pid} did not read")
-	return group
-end 'groupOfPid'
-
-// reaped waits for a child of this program that has ended or is ending.
-function reaped(pid Count)
-	var status = 0 as Count
-	_ = waitChild(pid, status: __Raw.addressOf(status), options: 0)
-end 'reaped'

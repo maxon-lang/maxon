@@ -1,0 +1,191 @@
+// An end of this program's descendants that runs on a green thread of its own while the test answers the hold it is stopped at
+// (runtime/members, awaitHeld):
+//
+//	let ending = endBegun(testHoldMemberStopped)
+//	while awaitHeld(testHoldMemberStopped) 'holds' ... letHeldGo() ... end 'holds'
+//	endReturned(ending)
+//
+// The green thread clears every hold as the end returns, after which awaitHeld finds none. A test that names this file names
+// runtime/members too.
+// with: runtime/members
+
+let reportRoom = 4096 as Count
+
+let detailsRoomBytes = 4096 as Count
+
+// The record that the end's green thread shares with the test: the green thread, what the end answered, and the byte array of its
+// report.
+let endGreenOffset = 0 as Count
+
+let endAnswerOffset = 8 as Count
+
+let endReportOffset = 16 as Count
+
+let endBytes = 24 as Count
+
+// endBegun sets a hold alone and starts an end of the descendants, and gives its record, which endDropped gives back.
+export function endBegun(hold Count) returns Count
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: hold)
+	let report = reportNew()
+	let ending = alloc(endBytes)
+	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
+	__Raw.storeWord(ending, offset: endGreenOffset, value: ender)
+	__Raw.storeWord(ending, offset: endReportOffset, value: report)
+	greenSetArgument(ender, index: 0, value: ending)
+	greenReady(ender)
+	return ending
+end 'endBegun'
+
+function reportNew() returns Count
+	let report = bytesNew()
+	bytesFill(report, count: reportRoom, value: 0)
+	return report
+end 'reportNew'
+
+function endRunner(g Count) returns Count
+	let ending = greenArgument(g, index: 0)
+	__Raw.storeWord(ending, offset: endAnswerOffset, value: osEndDescendants(__Raw.loadWord(ending, offset: endReportOffset), capacity: reportRoom))
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'endRunner'
+
+// endReturned waits until the end has returned, which the reads below come after.
+export function endReturned(ending Count)
+	_ = greenAwait(__Raw.loadWord(ending, offset: endGreenOffset))
+end 'endReturned'
+
+export function endIsComplete(ending Count) returns bool
+	return descendantsEndComplete(__Raw.loadWord(ending, offset: endAnswerOffset))
+end 'endIsComplete'
+
+// endReport is the report of an end that is complete, a line of an id and a name for each process it ended, and no line of any other.
+export function endReport(ending Count) returns String
+	return reportOf(__Raw.loadWord(ending, offset: endReportOffset), needed: __Raw.loadWord(ending, offset: endAnswerOffset))
+end 'endReport'
+
+// reportOf is what an end that answered needed wrote into the byte array of its report, empty for one that is not complete.
+function reportOf(report Count, needed Count) returns String
+	if not descendantsEndComplete(needed) then return ""
+	if needed > reportRoom then panic("the end's report of {needed} bytes is past its room")
+	return bytesToStringSpan(report, at: 0, count: needed)
+end 'reportOf'
+
+// descendantsEnded ends the descendants on the caller's own thread, where no hold is set, and gives the report (endReport).
+export function descendantsEnded() returns String
+	let report = reportNew()
+	let needed = osEndDescendants(report, capacity: reportRoom)
+	let text = reportOf(report, needed: needed)
+	dropBytes(report)
+	return text
+end 'descendantsEnded'
+
+// endNames is whether an end that is complete has a line for the process of an id.
+export function endNames(ending Count, pid Count) returns bool
+	let needed = __Raw.loadWord(ending, offset: endAnswerOffset)
+	if not descendantsEndComplete(needed) then return false
+	let report = __Raw.loadWord(ending, offset: endReportOffset)
+	let id = "{pid} "
+	var at = 0 as Count
+	while at < needed 'lines'
+		if __Raw.wrappingAdd(at, right: __Raw.stringLength(id)) <= needed and streq(bytesToStringSpan(report, at: at, count: __Raw.stringLength(id)), right: id) then return true
+		at = __Raw.wrappingAdd(bytesStop(collectionData(report), from: at, limit: needed, sought: lineFeedByte), right: 1)
+	end 'lines'
+	return false
+end 'endNames'
+
+export function endDropped(ending Count)
+	dropBytes(__Raw.loadWord(ending, offset: endReportOffset))
+	free(ending)
+end 'endDropped'
+
+// opened is the word of the open process of an id, which stays the process's own while it is open. A test opens one before it ends it.
+export function opened(pid Count) returns Count
+	let open = osProcessOpen(pid, start: 0, check: 0)
+	if open == processOpenNotFound or open == processOpenNotPermitted or open == processOpenFailed then panic("the process {pid} did not open")
+	return open
+end 'opened'
+
+// openHasEnded is whether the open process of a word has ended, as its details say now.
+export function openHasEnded(open Count) returns bool
+	let record = bytesNew()
+	bytesFill(record, count: detailsRoomBytes, value: 0)
+	let needed = osProcessDetails(open, buffer: record, capacity: detailsRoomBytes)
+	if needed == processDetailsNoProcess or needed > detailsRoomBytes then panic("the details of the open process did not fit")
+	let ended = wordAt(collectionData(record), offset: processDetailsEndedOffset) != 0
+	dropBytes(record)
+	return ended
+end 'openHasEnded'
+
+#if os(Linux)
+	let nameRoom = 64 as Count
+
+	// ownName is the name of this program's process as /proc gives it, which is its members' too, and the name an end's report has.
+	export function ownName() returns String
+		let buffer = alloc(nameRoom)
+		let length = readSmallFile("/proc/self/comm", buffer: buffer, room: nameRoom)
+		if failed(length) then panic("this program has no name to read")
+		let name = stringOfBytes(buffer, length: __Raw.wrappingSub(length, right: 1))
+		free(buffer)
+		return name
+	end 'ownName'
+
+	// parentOf is the id of the parent of the process of an id, as its stat gives it.
+	export function parentOf(pid Count) returns Count
+		let scratch = alloc(statScratchBytes)
+		let read = statRead(pid, scratch: scratch)
+		if not statHas(read, wanted: statBitParent) then panic("the stat of {pid} gave no parent")
+		let parent = __Raw.loadWord(fieldAt(scratch, offset: detailsStatBytes), offset: statParentOffset)
+		free(scratch)
+		return parent
+	end 'parentOf'
+#endif
+
+#if os(macOS)
+	let sleeperPath = "/bin/sleep"
+
+	let sleeperSeconds = 60 as Count
+
+	// The room of a sleeper's seconds and of the terminators of its texts.
+	let sleeperTextsBytes = 24 as Count
+
+	// sleeperSpawn starts a sleeper into a group, which nothing but this program waits for (reaped), and gives its id or -errno.
+	export function sleeperSpawn(group Count) returns Count
+		var at = 0 as Count
+		let words = 3 as Count
+		let vector = imageBlock(words, textBytes: __Raw.wrappingAdd(__Raw.stringLength(sleeperPath), right: sleeperTextsBytes), image: sleeperPath, atAddress: __Raw.addressOf(at))
+		__Raw.storeWord(vector, offset: wordsBytes(1), value: at)
+		_ = storedDecimal(at, value: sleeperSeconds)
+		__Raw.storeWord(vector, offset: wordsBytes(2), value: 0)
+		let input = openNullDevice()
+		if failed(input) then panic("the null device did not open")
+		let pid = groupSpawn(vector, input: input, start: input, group: group)
+		closeFd(input)
+		freeUncounted(vector)
+		return pid
+	end 'sleeperSpawn'
+
+	// groupOfPid is the group of the process of an id.
+	export function groupOfPid(pid Count) returns Count
+		var group = 0 as Count
+		if not groupOf(pid, groupAddress: __Raw.addressOf(group)) then panic("the group of {pid} did not read")
+		return group
+	end 'groupOfPid'
+
+	// reaped waits for a child of this program that has ended or is ending.
+	export function reaped(pid Count)
+		var status = 0 as Count
+		_ = waitChild(pid, status: __Raw.addressOf(status), options: 0)
+	end 'reaped'
+
+	// killedWhole kills the process of an id and is whether its exit was over within a bound, so that it is a zombie or gone. The wait is
+	// the runtime's own for a member of an end (memberEnded): the system tells that an exit has begun, and of its end nothing.
+	export function killedWhole(pid Count, ms Count) returns bool
+		var refused = 0 as Count
+		let member = memberOpen(pid, answerAddress: __Raw.addressOf(refused))
+		if member == noMember then panic("the process {pid} to kill did not open: {refused}")
+		_ = signalProcess(pid, signal: macosSigkill)
+		let over = memberEnded(member, deadline: runDeadline(ms), greenThread: true)
+		memberRelease(member)
+		return over
+	end 'killedWhole'
+#endif

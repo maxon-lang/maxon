@@ -3,8 +3,12 @@
 // (osEndDescendantsForExit) ends the stopped child as any other. One that is killed leaves the child's group orphaned, which the
 // kernel sends SIGHUP and then SIGCONT: the traced child takes SIGHUP's default action even from a starter that ignores SIGHUP, so
 // that is its end, never its resume. The test starts this program as the starter, which starts its traced child, this program in
-// its idle mode, and holds there, never resuming it, until its input ends. The test finds the stopped child, then ends the
-// starter's input or kills the starter, and looks for the child.
+// its idle mode, says its id and holds there, never resuming it, until its input ends. The test sees the child stopped and opens it,
+// then ends the starter's input or kills the starter, and waits for the child's end.
+// with: runtime/members
+// with: runtime/looks
+// with: runtime/ends
+// with: runtime/runs
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
 //> exit: the traced child was stopped: true
 //> exit: no child is left: true
@@ -26,59 +30,63 @@ let idleNanos = 60000 * nanosPerMilli
 
 let killNumber = 9 as Count
 
-let lookNanos = 200000 as Count
+// How long the test looks for the child to be stopped, which it is from its creation, and how long the child is given to be gone once
+// the starter has ended: both, three times over, within the runner's deadline, so that a child that is not stopped is said.
+let stoppedNanos = 2000 * nanosPerMilli
 
-// How long the test looks for the stopped child, and how long the child is given to be gone once the starter has ended.
-let findNanos = 10000 * nanosPerMilli
+let goneMs = 2000 as Count
 
-let goneNanos = 2000 * nanosPerMilli
-
-let reportRoom = 4096 as Count
+let exitReportRoom = 4096 as Count
 
 let inputRoom = 64 as Count
 
 function main() returns ExitCode
-	let argument = osCommandLineArg(1)
-	let mode = stringOfBytes(collectionData(argument), length: collectionLength(argument))
-	dropBytes(argument)
+	let mode = ownArgument(1)
 	if mode == idleMode 'idle'
 		greenSleep(idleNanos)
 		return 0
 	end 'idle'
 	if mode == exitMode or mode == killMode or mode == ignoringMode then return starter(mode)
-	trial("exit", mode: exitMode)
-	trial("kill", mode: killMode)
-	trial("kill, SIGHUP ignored", mode: ignoringMode)
+	let rendezvous = rendezvousOpen()
+	trial("exit", mode: exitMode, rendezvous: rendezvous)
+	trial("kill", mode: killMode, rendezvous: rendezvous)
+	trial("kill, SIGHUP ignored", mode: ignoringMode, rendezvous: rendezvous)
+	rendezvousClose(rendezvous)
 	return 0
 end 'main'
 
-// trial starts the starter of a mode with a pipe for its input, finds its traced child, ends the starter by the mode and says whether
-// the child was stopped and whether it is gone.
-function trial(label String, mode String)
+// trial starts the starter of a mode with a pipe for its input, opens the traced child that it says, ends the starter by the mode and
+// says whether the child was stopped and whether it is gone.
+function trial(label String, mode String, rendezvous Count)
 	var pair = 0 as Count
 	if failed(checkedInt(__Raw.callImport1("pipe", arg1: __Raw.addressOf(pair)))) then panic("the starter's input did not open")
 	let reader = pair and lowHalfMask
 	let writer = pair shr 32
-	let starterPid = starterSpawn(mode, input: reader)
+	let starterPid = starterSpawn(mode, port: portOfRendezvous(rendezvous), input: reader)
 	closeFd(reader)
 	if failed(starterPid) then panic("the starter did not start")
-	let child = stoppedChildOf(starterPid)
-	let stopped = stateOf(child) == stateStopped
+	let started = memberMet(rendezvous, step: "{label}: the starter, which says its traced child")
+	let child = decimalOf(memberSaid(started))
+	memberLetGo(started)
+	let stopped = lookUntil(UnsignalledState.stoppedNotOurs(child), withinNanos: stoppedNanos)
+	let open = opened(child)
 	if mode != exitMode then _ = signalProcess(starterPid, signal: killNumber)
 	closeFd(writer)
 	var status = 0 as Count
 	_ = waitChild(starterPid, status: __Raw.addressOf(status), options: 0)
-	let gone = goneWithin(child, nanos: goneNanos)
+	let gone = osProcessWait(open, ms: goneMs) == processWaitEnded
 	if not gone then _ = signalProcess(child, signal: killNumber)
+	osProcessClose(open)
 	print("{label}: the traced child was stopped: {stopped}\n")
 	print("{label}: no child is left: {gone}\n")
 end 'trial'
 
-// starter starts this program in its idle mode as a traced child, which stays stopped, and waits for the end of its input; in the
-// exit mode it then ends its descendants as a process about to exit does. The ignoring mode ignores SIGHUP first.
+// starter starts this program in its idle mode as a traced child, which stays stopped, says the child's id to the test and waits for the
+// end of its input; in the exit mode it then ends its descendants as a process about to exit does. The ignoring mode ignores SIGHUP
+// first.
 function starter(mode String) returns ExitCode
 	if mode == ignoringMode and not setAction(macosSighup, handler: signalIgnore, flags: noFlags) then panic("SIGHUP's action was not set")
-	_ = spawnTraced()
+	tellTest(ownArgument(2), line: "{subprocessGetPid(spawnTraced())}")
 	let room = allocUncounted(inputRoom)
 	var read = readStandardInput(room, count: inputRoom)
 	while read != 0 'input'
@@ -87,8 +95,8 @@ function starter(mode String) returns ExitCode
 	freeUncounted(room)
 	if mode == exitMode 'exit'
 		let report = bytesNew()
-		bytesFill(report, count: reportRoom, value: 0)
-		if not descendantsEndComplete(osEndDescendantsForExit(report, capacity: reportRoom)) then panic("the exit's end did not finish")
+		bytesFill(report, count: exitReportRoom, value: 0)
+		if not descendantsEndComplete(osEndDescendantsForExit(report, capacity: exitReportRoom)) then panic("the exit's end did not finish")
 		dropBytes(report)
 	end 'exit'
 	return 0
@@ -96,83 +104,26 @@ end 'starter'
 
 // spawnTraced starts this program in its idle mode as a traced child, its streams discarded, and gives its handle.
 function spawnTraced() returns Count
-	let argv = osExecutablePathBytes()
-	if collectionLength(argv) == 0 then panic("this program's path is unknown")
-	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
-	__Raw.storeByte(nul, offset: 0, value: 0)
-	let tail = "{idleMode}\0"
-	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
-	let env = bytesNew()
-	let handle = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagTraced, stdinLength: 0)
-	dropBytes(env)
-	dropBytes(argv)
-	if handle == noHandle then panic("the traced child did not start")
-	return handle
+	let argv = bytesNew()
+	token(argv, text: ownPath())
+	token(argv, text: idleMode)
+	return runStarted(argv, argc: 2, output: spawnOutputDiscard, flags: spawnFlagTraced)
 end 'spawnTraced'
 
-// starterSpawn starts this program in a mode, in a group of its own, with a descriptor for its input, and gives its id or -errno.
-function starterSpawn(mode String, input Count) returns Count
-	var failure = 0 as Count
-	let path = osExecutablePath(__Raw.addressOf(failure))
-	if failure != 0 then panic("this program's path is unknown")
+// starterSpawn starts this program in a mode, in a group of its own, with the test's port and a descriptor for its input, and gives its
+// id or -errno.
+function starterSpawn(mode String, port String, input Count) returns Count
+	let path = ownPath()
 	var at = 0 as Count
-	let words = 3 as Count
-	let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.stringLength(path), right: __Raw.stringLength(mode)), right: 2)
+	let words = 4 as Count
+	let textBytes = __Raw.wrappingAdd(__Raw.stringLength("{path}{mode}{port}"), right: words)
 	let vector = imageBlock(words, textBytes: textBytes, image: path, atAddress: __Raw.addressOf(at))
 	__Raw.storeWord(vector, offset: wordsBytes(1), value: at)
-	_ = storedText(at, bytes: __Raw.stringBytes(mode), length: __Raw.stringLength(mode))
-	__Raw.storeWord(vector, offset: wordsBytes(2), value: 0)
+	at = storedText(at, bytes: __Raw.stringBytes(mode), length: __Raw.stringLength(mode))
+	__Raw.storeWord(vector, offset: wordsBytes(2), value: at)
+	_ = storedText(at, bytes: __Raw.stringBytes(port), length: __Raw.stringLength(port))
+	__Raw.storeWord(vector, offset: wordsBytes(3), value: 0)
 	let pid = groupSpawn(vector, input: input, start: input, group: 0)
 	freeUncounted(vector)
 	return pid
 end 'starterSpawn'
-
-// stoppedChildOf is the id of the child of a process, once it is listed and stopped, or of the child last listed when the look
-// runs out.
-function stoppedChildOf(parent Count) returns Count
-	let bound = __Raw.wrappingAdd(monotonicNanos(), right: findNanos)
-	var found = 0 as Count
-	while monotonicNanos() < bound 'looks'
-		found = childOf(parent)
-		if found != 0 and stateOf(found) == stateStopped then return found
-		greenSleep(lookNanos)
-	end 'looks'
-	if found == 0 then panic("the traced child was not listed")
-	return found
-end 'stoppedChildOf'
-
-// childOf is the id of a child of a process, a stopped one where one is listed, since the starter's run's anchor is a child of the
-// starter too, or 0 where none is listed.
-function childOf(parent Count) returns Count
-	var count = 0 as Count
-	let block = kinfoListing(kernProcAll, argument: 0, countAddress: __Raw.addressOf(count))
-	if block == 0 then panic("the processes did not list")
-	var found = 0 as Count
-	for i in 0 upto count 'processes'
-		let info = kinfoAt(block, index: i)
-		let pid = kinfoPid(info)
-		let stopped = __Raw.loadByte(info, offset: kinfoStateOffset) == stateStopped
-		if __Raw.loadWord32(info, offset: kinfoParentOffset) == parent and (found == 0 or stopped) then found = pid
-	end 'processes'
-	freeUncounted(block)
-	return found
-end 'childOf'
-
-// goneWithin is whether the process of an id, which is no child of this program's, has ended within a bound: no process has the id,
-// or it is a zombie that its parent has not waited for yet.
-function goneWithin(pid Count, nanos Count) returns bool
-	let bound = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
-	var state = stateOf(pid)
-	while state != 0 and state != stateZombie 'looks'
-		if monotonicNanos() > bound then return false
-		greenSleep(lookNanos)
-		state = stateOf(pid)
-	end 'looks'
-	return true
-end 'goneWithin'
-
-function dropBytes(array Count)
-	let data = __Raw.loadWord(array, offset: arrayDataOffset)
-	if data != 0 then free(data)
-	free(array)
-end 'dropBytes'

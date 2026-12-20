@@ -1,0 +1,92 @@
+// The runs that a test of the runtime starts and waits for by their handle, where runtime/members has the processes that no run holds. A
+// test that names this file names runtime/members too.
+// with: runtime/members
+
+// runStarted is tokensSpawned (runtime/members) of a program that is to start, and gives its handle.
+export function runStarted(argv Count, argc Count, output Count, flags Count) returns Count
+	let run = tokensSpawned(argv, argc: argc, output: output, flags: flags)
+	if run == noHandle then panic("a run of the test did not start")
+	return run
+end 'runStarted'
+
+// runOutput waits for a run that is to exit with 0 within ms, and gives what it wrote to its output. A run that ends in any other way
+// fails the test with what it wrote to its errors, so the panic of a step in a program of the test is not lost.
+export function runOutput(run Count, ms Count) returns String
+	let result = subprocessWaitCollect(run, ms: ms)
+	if result == noHandle then panic("a run of the test gave no result")
+	let kind = subprocessResultStatusKind(result)
+	let code = subprocessResultStatusCode(result)
+	if kind == resultTimedOut then panic("a run of the test ran past its {ms} ms, and wrote: {takenText(subprocessResultStderr(result))}")
+	if kind != resultExited or code != 0 then panic("a run of the test ended with the status kind {kind} and the code {code}, and wrote: {takenText(subprocessResultStderr(result))}")
+	let text = takenText(subprocessResultStdout(result))
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+	return text
+end 'runOutput'
+
+// takenText is the text of a byte array, which it drops.
+function takenText(bytes Count) returns String
+	let text = bytesToStringSpan(bytes, at: 0, count: bytesLength(bytes))
+	dropBytes(bytes)
+	return text
+end 'takenText'
+
+// memberRun starts this program as a run of its own that says a line to the test that listens on port and is held there
+// (runtime/members), its output discarded, and gives its handle.
+export function memberRun(line String, port String) returns Count
+	let argv = fourTokens(ownPath(), second: awaitVerb, third: port, fourth: line)
+	return runStarted(argv, argc: 4, output: spawnOutputDiscard, flags: 0)
+end 'memberRun'
+
+#if not os(Windows)
+	// scriptRun starts /bin/sh with a script as a run of its own, which finds this program at "$0" and the port of the test at "$1"
+	// (runtime/members), and gives its handle.
+	export function scriptRun(script String, port String, output Count) returns Count
+		let argv = fourTokens("sh", second: "-c", third: script, fourth: ownPath())
+		token(argv, text: port)
+		return runStarted(argv, argc: 5, output: output, flags: 0)
+	end 'scriptRun'
+#endif
+
+// fourTokens is a new blob of the tokens of a command line of four.
+function fourTokens(first String, second String, third String, fourth String) returns Count
+	let argv = bytesNew()
+	token(argv, text: first)
+	token(argv, text: second)
+	token(argv, text: third)
+	token(argv, text: fourth)
+	return argv
+end 'fourTokens'
+
+#if os(Windows)
+	// middleOutput is runOutput of this program run again in a mode, its first argument, with a console of its own that has no window.
+	export function middleOutput(mode String, ms Count) returns String
+		let argv = bytesNew()
+		token(argv, text: ownPath())
+		token(argv, text: mode)
+		return runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: spawnFlagHideWindow), ms: ms)
+	end 'middleOutput'
+
+	let shellName = "cmd.exe"
+
+	// shellRun starts the system's shell as a run on a script, which shellRunScriptDropped deletes once the run has ended: a command
+	// with quotes of its own does not pass through the quoting of an argument.
+	export function shellRun(script String, flags Count) returns Count
+		var refused = 0 as Count
+		let path = shellRunScript()
+		osWriteTextMode(path, content: script, executable: false, errorAddress: __Raw.addressOf(refused))
+		if refused != 0 then panic("the script of the shell could not be written to {path}")
+		let argv = fourTokens(shellName, second: "/d", third: "/c", fourth: path)
+		return runStarted(argv, argc: 4, output: spawnOutputDiscard, flags: flags)
+	end 'shellRun'
+
+	export function shellRunScriptDropped()
+		var refused = 0 as Count
+		osDelete(shellRunScript(), errorAddress: __Raw.addressOf(refused))
+	end 'shellRunScriptDropped'
+
+	function shellRunScript() returns String
+		var refused = 0 as Count
+		return "{osTemporaryPath(__Raw.addressOf(refused))}\\maxon-shell-run-{osProcessId()}.cmd"
+	end 'shellRunScript'
+#endif

@@ -14,7 +14,7 @@
 
 let sayVerb = "say"
 
-let awaitVerb = "await"
+export let awaitVerb = "await"
 
 // The arguments of a member after the program: the verb, the port and the line.
 let verbArgument = 1 as Count
@@ -24,7 +24,7 @@ let portArgument = 2 as Count
 let lineArgument = 3 as Count
 
 // A member comes to the test within this, a bound inside the runner's deadline.
-let memberWithinMs = 8000 as Count
+export let memberWithinMs = 8000 as Count
 
 let lineMost = 4096 as Count
 
@@ -90,6 +90,13 @@ export function heldMember(rendezvous Count, line String, step String) returns C
 	if not streq(said, right: line) then panic("{step}: the member that came said \"{said}\" and not \"{line}\"")
 	return member
 end 'heldMember'
+
+// memberThatSaid is the one of two members, which came in an order that nothing decides, that said a line.
+export function memberThatSaid(line String, one Count, other Count) returns Count
+	if streq(memberSaid(one), right: line) then return one
+	if streq(memberSaid(other), right: line) then return other
+	panic("the members said \"{memberSaid(one)}\" and \"{memberSaid(other)}\", and neither \"{line}\"")
+end 'memberThatSaid'
 
 // memberPid is the id of a member, which is its own while the member is held.
 export function memberPid(member Count) returns Count
@@ -157,7 +164,8 @@ function connected(port String, line String) returns Count
 	return connection
 end 'connected'
 
-function decimalOf(text String) returns Count
+// decimalOf is the number that the digits of a text give, which may be an id that a member said.
+export function decimalOf(text String) returns Count
 	var number = 0 as Count
 	for at in 0 upto __Raw.stringLength(text) 'digits'
 		let digit = __Raw.loadByte(__Raw.stringBytes(text), offset: at)
@@ -237,26 +245,32 @@ export function spawnSelf(mode String) returns Count
 	return detached(argv, argc: 2)
 end 'spawnSelf'
 
-function portOfRendezvous(rendezvous Count) returns String
+// portOfRendezvous and ownPath are the "$1" and the "$0" of a script that a test starts by a run of its own.
+export function portOfRendezvous(rendezvous Count) returns String
 	var refused = 0 as Count
 	let port = socketBoundPort(rendezvous, errorAddress: __Raw.addressOf(refused))
 	if port == 0 then panic("the rendezvous has no port")
 	return "{port}"
 end 'portOfRendezvous'
 
-function ownPath() returns String
+export function ownPath() returns String
 	var refused = 0 as Count
 	let path = osExecutablePath(__Raw.addressOf(refused))
 	if refused != 0 then panic("this program's own path is unknown")
 	return path
 end 'ownPath'
 
+// tokensSpawned starts a program of argc tokens, whose blob it drops, with this program's environment and no input, its output and its
+// errors both collected or both discarded, and gives what the spawn answered.
+export function tokensSpawned(argv Count, argc Count, output Count, flags Count) returns Count
+	let answer = subprocessSpawn(argv, argc: argc, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: output, stdoutData: "", stdoutLimit: 0, stderrKind: output, stderrData: "", stderrLimit: 0, flags: flags, stdinLength: 0)
+	dropBytes(argv)
+	return answer
+end 'tokensSpawned'
+
 // detached starts a program of argc tokens, whose blob it drops, as a detached child, and gives its id.
 function detached(argv Count, argc Count) returns Count
-	let env = bytesNew()
-	let word = subprocessSpawn(argv, argc: argc, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
-	dropBytes(env)
-	dropBytes(argv)
+	let word = tokensSpawned(argv, argc: argc, output: spawnOutputDiscard, flags: spawnFlagDetach)
 	if word == noHandle then panic("the detached child did not start")
 	let pid = osProcessIdentityPid(word)
 	osProcessClose(word)

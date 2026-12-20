@@ -1,169 +1,57 @@
 // An end of the descendants answers only the processes it ended: a member that ends by itself after the end has sent it the stop
 // is given back once the stop is confirmed, and not answered as a process the program left running, nor read for its arguments,
 // which are gone. A run's reaper of another program is the case met: it exits once it sees its program end, and an end that stops
-// it inside its exit found no arguments to know it by and answered it. This program starts a detached shell that starts a sleeper
-// and then becomes a sleeper itself, which never reaps its child. The test holds the end after the stop of each member it adopts
-// (testHoldMemberStopped); at the second, the stop of the shell's child, it kills that child and waits until it is a zombie, then
-// lets the end go. The end answers the shell, which it ended, and nothing else. The end runs on a green thread of its own while main
-// answers the holds.
+// it inside its exit found no arguments to know it by and answered it. This program starts a detached shell that starts a child
+// and then executes this program, which never reaps that child; both are members that are held. The test holds the end after the stop
+// of each process it adopts (testHoldMemberStopped); at the second, the stop of the shell's child, it kills that child and waits for
+// its end, after which it is a zombie, then lets the end go. The end answers the shell, which it ended, and nothing else.
+// with: runtime/members
+// with: runtime/ends
 // unsupported-targets: x64-windows, arm64-macos
 //> the child was a zombie after its stop: true
 //> the end is complete: true
 //> the end answered the parent alone: true
 
-let shellScript = "sleep 60 & exec sleep 60"
+let childLine = "child"
 
-// The sleeper's name as /proc/<id>/comm gives it, which is how the end's report names it too, a line each.
-let sleeperComm = "sleep\n"
+let parentLine = "parent"
+
+let shellScript = "\"$0\" await \"$1\" child & exec \"$0\" await \"$1\" parent"
 
 // The hold after the stop of the shell's child: the first is the shell's own.
 let childStoppedHold = 2 as Count
 
-let zombieState = 0x5A as Byte
-
-let holdLookNanos = 200000 as Count
-
-let settleNanos = 1000000 as Count
-
-let settleWaitNanos = 5000 * nanosPerMilli
-
-let readRoom = 4096 as Count
-
-// The record that the end's green thread shares with main: what the end answered, whether it has returned, and its report.
-let endAnswerOffset = 0 as Count
-
-let endDoneOffset = 8 as Count
-
-let endReportOffset = 16 as Count
-
-let endRecordBytes = 24 as Count
+let endedWithinMs = 5000 as Count
 
 function main() returns ExitCode
-	let scheduler = schedulerOf(__Raw.threadContext())
-	let shell = spawnDetached(shellScript)
-	let child = firstChild(shell)
-	awaitSleeper(shell)
-	testHoldsChange(scheduler, clear: everyHold, add: testHoldMemberStopped)
-	let record = alloc(endRecordBytes)
-	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
-	let report = bytesNew()
-	bytesFill(report, count: readRoom, value: 0)
-	__Raw.storeWord(record, offset: endReportOffset, value: report)
-	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
-	greenSetArgument(ender, index: 0, value: record)
-	greenReady(ender)
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	let shell = spawnDetached(shellScript, rendezvous: rendezvous)
+	let one = memberMet(rendezvous, step: "the shell or its child")
+	let other = memberMet(rendezvous, step: "the other of the shell and its child")
+	let child = memberThatSaid(childLine, one: one, other: other)
+	let parent = memberThatSaid(parentLine, one: one, other: other)
+	if memberPid(parent) != shell then panic("the parent that came is {memberPid(parent)} and not the shell {shell}")
+	let open = opened(memberPid(child))
+	let ending = endBegun(testHoldMemberStopped)
 	var holds = 0 as Count
 	var zombie = false
-	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
-			greenSleep(holdLookNanos)
-			continue 'holds'
-		end 'running'
+	while awaitHeld(testHoldMemberStopped) 'holds'
 		holds = __Raw.wrappingAdd(holds, right: 1)
 		if holds == childStoppedHold 'childStopped'
-			_ = signalProcess(child, signal: linuxSigkill)
-			zombie = awaitZombie(child)
+			_ = signalProcess(memberPid(child), signal: linuxSigkill)
+			zombie = osProcessWait(open, ms: endedWithinMs) == processWaitEnded and parentOf(memberPid(child)) == shell
 		end 'childStopped'
-		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+		letHeldGo()
 	end 'holds'
-	_ = greenAwait(ender)
-	testHoldsChange(scheduler, clear: everyHold, add: 0)
-	let needed = __Raw.loadWord(record, offset: endAnswerOffset)
+	endReturned(ending)
 	print("the child was a zombie after its stop: {zombie}\n")
-	print("the end is complete: {descendantsEndComplete(needed)}\n")
-	let answered = bytesToStringSpan(report, at: 0, count: needed) if descendantsEndComplete(needed) and needed <= readRoom else ""
-	print("the end answered the parent alone: {answered == "{shell} {sleeperComm}"}\n")
-	dropBytes(report)
-	free(record)
+	print("the end is complete: {endIsComplete(ending)}\n")
+	print("the end answered the parent alone: {streq(endReport(ending), right: "{shell} {ownName()}\n")}\n")
+	endDropped(ending)
+	osProcessClose(open)
+	memberLetGo(child)
+	memberLetGo(parent)
+	rendezvousClose(rendezvous)
 	return 0
 end 'main'
-
-// endRunner ends the descendants of this program on its own green thread and says in the record what the end answered.
-function endRunner(g Count) returns Count
-	let record = greenArgument(g, index: 0)
-	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendants(__Raw.loadWord(record, offset: endReportOffset), capacity: readRoom))
-	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
-	return 0
-end 'endRunner'
-
-function dropBytes(array Count)
-	let data = __Raw.loadWord(array, offset: arrayDataOffset)
-	if data != 0 then free(data)
-	free(array)
-end 'dropBytes'
-
-// spawnDetached starts /bin/sh with a script as a detached child, its streams discarded, which no run holds, and gives its id.
-function spawnDetached(script String) returns Count
-	let argv = bytesNew()
-	token(argv, text: "sh")
-	token(argv, text: "-c")
-	token(argv, text: script)
-	let env = bytesNew()
-	let word = subprocessSpawn(argv, argc: 3, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
-	dropBytes(env)
-	dropBytes(argv)
-	if word == noHandle then panic("the shell did not start")
-	let pid = osProcessIdentityPid(word)
-	osProcessClose(word)
-	return pid
-end 'spawnDetached'
-
-function token(argv Count, text String)
-	bytesAppendStr(argv, text: text)
-	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
-end 'token'
-
-// firstChild waits until the process of an id has started a child, which its children file names, and gives the child's id.
-function firstChild(pid Count) returns Count
-	let buffer = alloc(readRoom)
-	let deadline = eventDeadline(settleWaitNanos)
-	while true 'looks'
-		let length = readSmallFile("/proc/{pid}/task/{pid}/children", buffer: buffer, room: readRoom)
-		var child = 0 as Count
-		if not failed(length) 'read'
-			var at = 0 as Count
-			while at < length and isDigit(__Raw.loadByte(buffer, offset: at)) 'digits'
-				child = decimalStep(child, digit: __Raw.loadByte(buffer, offset: at))
-				at = at + 1
-			end 'digits'
-		end 'read'
-		if child != 0 'started'
-			free(buffer)
-			return child
-		end 'started'
-		if monotonicNanos() >= deadline then break 'looks'
-		greenSleep(settleNanos)
-	end 'looks'
-	panic("the shell {pid} did not start its sleeper")
-end 'firstChild'
-
-// awaitSleeper waits until the shell of an id has become its sleeper, whose name the end answers it by.
-function awaitSleeper(pid Count)
-	let buffer = alloc(readRoom)
-	let deadline = eventDeadline(settleWaitNanos)
-	while true 'looks'
-		let length = readSmallFile("/proc/{pid}/comm", buffer: buffer, room: readRoom)
-		if not failed(length) and stringOfBytes(buffer, length: length) == sleeperComm 'became'
-			free(buffer)
-			return
-		end 'became'
-		if monotonicNanos() >= deadline then break 'looks'
-		greenSleep(settleNanos)
-	end 'looks'
-	panic("the shell {pid} did not become its sleeper")
-end 'awaitSleeper'
-
-// awaitZombie waits until the process of an id reads as a zombie in its stat, and says whether it came to.
-function awaitZombie(pid Count) returns bool
-	let scratch = alloc(statScratchBytes)
-	var zombie = false
-	let deadline = eventDeadline(settleWaitNanos)
-	while true 'looks'
-		zombie = statState(fieldAt(scratch, offset: detailsStatBytes), read: statRead(pid, scratch: scratch)) == zombieState
-		if zombie then break 'looks'
-		if monotonicNanos() >= deadline then break 'looks'
-		greenSleep(settleNanos)
-	end 'looks'
-	free(scratch)
-	return zombie
-end 'awaitZombie'

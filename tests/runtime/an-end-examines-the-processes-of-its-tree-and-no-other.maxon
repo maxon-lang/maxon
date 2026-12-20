@@ -1,13 +1,16 @@
 // An end of a tree reads the processes of its tree and no other, whatever else runs: the count of the distinct processes it examined
-// (schedDescendantExaminedOffset) is its tree's size, both where the walk reads the files of each process's children and where it reads
-// the listing of every process by its index (schedDescendantWalkOffset set to walkByListing, as on a kernel without those files). The
-// tree is a shell with three sleepers in the background; the end of the descendants counts this program, the reaper of the run that
-// holds the shell (which it walks through) and the four, and the end of the shell's own tree counts the four while a sibling runs
-// beside it. The end of a run, which walks from the run's reaper, counts the four and the reaper, while another run runs beside it,
-// whose reaper and tree it never reads. A run's reaper is the child of this program that the tracking's list of the children it started
-// holds: a run let go has its reaper exit once its tree has, and the event queue waits for it, which takes it off the list
-// (descendantReaped), since an orphan may take its id next. Until then the end of the descendants lists it too, so each waits until the
-// list holds the reaper of its own run alone, and the list is empty once every run has been let go and its reaper waited for.
+// (schedDescendantExaminedOffset) is its tree's size, both where the walk reads the files of each process's children and where it
+// reads the listing of every process by its index (schedDescendantWalkOffset set to walkByListing, as on a kernel without those
+// files). The tree is a shell with three members in the background, which are held; the end of the descendants counts this program,
+// the reaper of the run that holds the shell (which it walks through) and the four, and the end of the shell's own tree counts the
+// four while a sibling runs beside it. The end of a run, which walks from the run's reaper, counts the four and the reaper, while
+// another run runs beside it, whose reaper and tree it never reads. A run's reaper is the child of this program that the tracking's
+// list of the children it started holds: a run let go has its reaper exit once its tree has, and the event queue waits for it, which
+// takes it off the list (descendantReaped), since an orphan may take its id next. Until then the end of the descendants lists it too,
+// so each waits until the list holds the reaper of its own run alone, and the list is empty once every run has been let go and its
+// reaper waited for.
+// with: runtime/members
+// with: runtime/runs
 // unsupported-targets: x64-windows, arm64-macos
 //> children: the end of the descendants ended its tree: true, examined 6 of 6
 //> children: the end of a tree ended it: true, examined 4 of 4
@@ -17,56 +20,59 @@
 //> listing: the end of a run ended its tree: true, examined 5 of 5
 //> started children still listed: 0
 
-let treeScript = "sleep 60 & sleep 60 & sleep 60 & wait"
+let treeScript = "\"$0\" await \"$1\" held & \"$0\" await \"$1\" held & \"$0\" await \"$1\" held & wait"
+
+let memberLine = "held"
 
 let siblingScript = "sleep 60; true"
 
-let sleepersOfTree = 3 as Count
+let membersOfTree = 3 as Count
 
 let exitWaitMs = 10000 as Count
 
-let settleMicros = 1000 as Count
-
-let settleNanos = settleMicros * 1000
-
-let settleWaitNanos = 5000 * nanosPerMilli
-
-let childrenRoom = 4096 as Count
-
 function main() returns ExitCode
-	endBoth("children")
-	__Raw.storeRelease(schedulerOf(__Raw.threadContext()), offset: schedDescendantWalkOffset, value: walkByListing)
-	endBoth("listing")
-	let tracking = descendantTracking(schedulerOf(__Raw.threadContext()))
+	if servedAsMember() then return 0
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let rendezvous = rendezvousOpen()
+	endBoth("children", rendezvous: rendezvous)
+	__Raw.storeRelease(scheduler, offset: schedDescendantWalkOffset, value: walkByListing)
+	endBoth("listing", rendezvous: rendezvous)
+	rendezvousClose(rendezvous)
+	let tracking = descendantTracking(scheduler)
 	awaitStarted(0)
 	print("started children still listed: {__Raw.loadWord(tracking, offset: trackHostCountOffset)}\n")
 	return 0
 end 'main'
 
 // endBoth ends a tree as the descendants of this program, and then another as the tree of an open process, and says what each examined.
-function endBoth(way String)
-	let tree = spawnShell(treeScript)
-	settle(subprocessGetPid(tree))
+function endBoth(way String, rendezvous Count)
+	let port = portOfRendezvous(rendezvous)
+	let tree = scriptRun(treeScript, port: port, output: spawnOutputDiscard)
+	let treeMembers = membersMet(rendezvous)
 	awaitStarted(1)
 	let answer = endDescendants()
 	print("{way}: the end of the descendants ended its tree: {descendantsEndComplete(answer)}, examined {examined()} of 6\n")
+	membersLetGo(treeMembers)
 	finish(tree)
-	let other = spawnShell(treeScript)
-	let sibling = spawnShell(siblingScript)
-	settle(subprocessGetPid(other))
+	let other = scriptRun(treeScript, port: port, output: spawnOutputDiscard)
+	let sibling = scriptRun(siblingScript, port: port, output: spawnOutputDiscard)
+	let otherMembers = membersMet(rendezvous)
 	let open = osProcessOpen(subprocessGetPid(other), start: 0, check: 0)
 	let ended = osProcessEndTree(open)
 	print("{way}: the end of a tree ended it: {ended == 0}, examined {examined()} of 4\n")
+	membersLetGo(otherMembers)
 	osProcessClose(open)
 	finish(other)
 	_ = endDescendants()
 	finish(sibling)
-	let run = spawnShell(treeScript)
-	let alongside = spawnShell(siblingScript)
-	settle(subprocessGetPid(run))
+	let run = scriptRun(treeScript, port: port, output: spawnOutputDiscard)
+	let alongside = scriptRun(siblingScript, port: port, output: spawnOutputDiscard)
+	let runMembers = membersMet(rendezvous)
 	__Raw.storeRelease(schedulerOf(__Raw.threadContext()), offset: schedDescendantExaminedOffset, value: 0)
 	let runEnd = subprocessEndTree(run)
 	print("{way}: the end of a run ended its tree: {runEnd == 0}, examined {examined()} of 5\n")
+	membersLetGo(runMembers)
 	finish(run)
 	_ = endDescendants()
 	finish(alongside)
@@ -81,68 +87,36 @@ function endDescendants() returns Count
 	return answer
 end 'endDescendants'
 
-function dropBytes(array Count)
-	let data = __Raw.loadWord(array, offset: arrayDataOffset)
-	if data != 0 then free(data)
-	free(array)
-end 'dropBytes'
-
 function examined() returns Count
 	return __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedDescendantExaminedOffset)
 end 'examined'
 
-// spawnShell starts /bin/sh with a script, its streams discarded, and gives the run's handle.
-function spawnShell(script String) returns Count
-	let argv = bytesNew()
-	token(argv, text: "sh")
-	token(argv, text: "-c")
-	token(argv, text: script)
-	let env = bytesNew()
-	let handle = subprocessSpawn(argv, argc: 3, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
-	dropBytes(env)
-	dropBytes(argv)
-	if handle == noHandle then panic("the shell did not start")
-	return handle
-end 'spawnShell'
+// membersMet waits until the members of one tree have come, each of which the tree's shell has started by then, and gives their list.
+function membersMet(rendezvous Count) returns Count
+	var members = idsNew(wordBytes)
+	for _ in 0 upto membersOfTree 'members'
+		members = idsWithWord(members, value: heldMember(rendezvous, line: memberLine, step: "a member of the tree"))
+	end 'members'
+	return members
+end 'membersMet'
 
-function token(argv Count, text String)
-	bytesAppendStr(argv, text: text)
-	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
-end 'token'
+// membersLetGo gives back the members of a tree that has been ended.
+function membersLetGo(members Count)
+	for i in 0 upto idsCount(members) 'members'
+		memberLetGo(__Raw.loadWord(idsAt(members, index: i, each: wordBytes), offset: 0))
+	end 'members'
+	freeUncounted(members)
+end 'membersLetGo'
 
-// settle waits until the shell of an id has started its sleepers, which its children file names.
-function settle(pid Count)
-	let buffer = alloc(childrenRoom)
-	let deadline = eventDeadline(settleWaitNanos)
-	while true 'looks'
-		let length = readSmallFile("/proc/{pid}/task/{pid}/children", buffer: buffer, room: childrenRoom)
-		var ids = 0 as Count
-		if not failed(length) 'read'
-			for at in 0 upto length 'bytes'
-				if __Raw.loadByte(buffer, offset: at) == childrenSeparator then ids = ids + 1
-			end 'bytes'
-		end 'read'
-		if ids == sleepersOfTree 'settled'
-			free(buffer)
-			return
-		end 'settled'
-		if monotonicNanos() >= deadline then break 'looks'
-		sleepMicros(__Raw.threadContext(), micros: settleMicros)
-	end 'looks'
-	panic("the shell {pid} did not start its sleepers")
-end 'settle'
-
-// awaitStarted waits until the tracking's list of the children this program started holds a number of them.
+// awaitStarted waits until the tracking's list of the children this program started holds no more than a number of them: every start has
+// put its own in the list by the time it returns, so the list only shrinks, by the runtime's waits (descendantReaped).
 function awaitStarted(count Count)
-	let tracking = descendantTracking(schedulerOf(__Raw.threadContext()))
-	let deadline = eventDeadline(settleWaitNanos)
-	while true 'looks'
-		if __Raw.loadAcquire(tracking, offset: trackHostCountOffset) == count then return
-		if monotonicNanos() >= deadline then break 'looks'
-		greenSleep(settleNanos)
-	end 'looks'
-	panic("the reapers of the runs let go were not waited for")
+	watchUntil(__Raw.codeAddress("startedAreFew"), argument: count)
 end 'awaitStarted'
+
+function startedAreFew(count Count) returns Count
+	return set if __Raw.loadAcquire(descendantTracking(schedulerOfThread()), offset: trackHostCountOffset) <= count else unset
+end 'startedAreFew'
 
 // finish waits for the run of a handle, which an end has ended, and gives the handle back.
 function finish(handle Count)
