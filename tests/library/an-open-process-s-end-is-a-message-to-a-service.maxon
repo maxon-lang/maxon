@@ -69,6 +69,9 @@ let armerNoChild = 1 as ExitCode
 
 let armerNotArmed = 2 as ExitCode
 
+// What an executable that counts its boxes, as the corpus builds one, exits with where main left one live.
+let leakReportExit = 99 as ExitCode
+
 service Watcher
 	var told as Amount
 
@@ -430,8 +433,8 @@ function quiet() returns bool
 end 'quiet'
 
 // notKeptAlive starts a program that returns from main with a notify armed on its own child and waits for its end, and says whether it
-// armed the notify and ended, or else what went wrong: an armed notify keeps nothing alive, as a timer does not. The exit code is the
-// leak report's where the corpus counts its boxes, since the program never cancels its notify.
+// armed the notify and ended, or else what went wrong: an armed notify keeps nothing alive, as a timer does not. The exit code is 0, or
+// the leak report's where the corpus counts its boxes, since the program never cancels its notify.
 function notKeptAlive() returns String
 	let handle = spawnWith(armerArguments)
 	if handle == -1 then return "false, it did not start: {String.init(__Builtins.subprocessLastErrorMessage())}"
@@ -440,8 +443,8 @@ function notKeptAlive() returns String
 	let took = try Clock.nowMs() - started otherwise 0
 	__Builtins.subprocessReleaseHandle(handle)
 	if code < 0 then return "false, the wait for it answered {code} after {took} ms: {String.init(__Builtins.subprocessLastErrorMessage())}"
-	if code == armerNoChild as FullRangeInt or code == armerNotArmed as FullRangeInt then return "false, it exited with {code} after {took} ms, its notify not armed"
-	return "true"
+	if code == 0 or code == leakReportExit as FullRangeInt then return "true"
+	return "false, it exited with {code} after {took} ms ({armerNoChild}: its child did not start, {armerNotArmed}: its notify was not armed)"
 end 'notKeptAlive'
 
 function main() returns ExitCode

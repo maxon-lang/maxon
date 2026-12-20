@@ -1433,7 +1433,9 @@
   reaper whose program has ended (`adoptChild`). One that still runs at the deadline is killed with the tree it was to end
   (`awaitedEnded`), and the end is not complete. It waits in the same way for a member whose exit is under way when it meets it
   (`roleExiting`), which it does not report. On every host the end waits for a member only once it finds no other that has no kill
-  yet (`endWalked`, `endRounds` on Windows), so that one that the system keeps from ending keeps no other alive, and only a member
+  yet (`endWalked`, `endRounds` on Windows), so that one that the system keeps from ending keeps no other alive but the tree of a run
+  of its own whose reaper (on macOS its anchor) the end awaits: that one ends its tree only once its program has ended, so behind a
+  program that is held in its exit the tree lives until the deadline, when `awaitedEnded` kills it. Only a member
   that had its kill and was not seen to end is a
   survivor. A live descendant that the host refuses to open is not left unreported: the listing is incomplete
   and the gate's fatal says so: that is a process whose identity cannot be read, never a setuid child (`/usr/bin/top`, `sudo`), whose
