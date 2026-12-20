@@ -10,19 +10,24 @@ typealias Tally = int(0 to 1000)
 
 let ModeArgument = 1
 
+let PortArgument = 2
+
+let LoopbackHost = "127.0.0.1"
+
 let HolderMode = "hold"
 
 let LingerMode = "linger"
 
 let HolderTitle = "heldpipe holder"
 
+// The line the holder says at the loopback port its argument names, to tell the program that started it that it runs.
+let HolderLine = "heldpipe: the holder runs"
+
 let OwnOutputLine = "heldpipe: the program's own output"
 
 let HolderLinePrefix = "heldpipe: holder "
 
 let TickPrefix = "heldpipe: tick "
-
-let UpFileName = "heldpipe.up"
 
 let TickCount = 8
 
@@ -31,8 +36,6 @@ let TickMs = 400
 let ShellRunDeadlineMs = 60000 as WaitDeadlineMs
 
 let HolderLifeMs = 25000
-
-let HolderPollMs = 100
 
 // How long the program waits for its holder to say it runs, which only a holder that cannot start does not.
 let HolderUpWithinMs = 20000
@@ -44,7 +47,7 @@ let LingerMs = 60000
 
 let ProgramExitStatus = 7
 
-function startHolder(me FilePath, ownSession bool)
+function startHolder(me FilePath, port NetworkPort, ownSession bool)
 	var config = Configuration.create(Executable.name(HolderShell), deadline: ShellRunDeadlineMs)
 	var arguments = StringArray.create(0)
 	#if os(Windows)
@@ -57,11 +60,13 @@ function startHolder(me FilePath, ownSession bool)
 		arguments.push("/b")
 		arguments.push(me.path.clone())
 		arguments.push(HolderMode)
+		arguments.push("{port}")
 	#else
 		arguments.push("-c")
 		let launcher = SessionLauncher if ownSession else ""
-		arguments.push("{launcher}\"$0\" {HolderMode} &")
+		arguments.push("{launcher}\"$0\" {HolderMode} \"$1\" &")
 		arguments.push(me.path.clone())
+		arguments.push("{port}")
 	#endif
 	config.arguments = arguments.clone()
 	config.standardOutput = OutputDestination.inherit
@@ -69,11 +74,11 @@ function startHolder(me FilePath, ownSession bool)
 	_ = try config.run() otherwise panic("the holder could not be started")
 end 'startHolder'
 
-function runHolder(me FilePath) returns ExitCode
+function runHolder() returns ExitCode
 	let own = try Process.open(Process.id()) otherwise return 3
 	print("{HolderLinePrefix}{own.identity()}\n")
 	own.close()
-	try File.writeText((try me.parent() otherwise return 2).join(UpFileName), content: "") otherwise return 4
+	if not cameTo((try CommandLine.args().get(PortArgument) otherwise "").clone(), said: HolderLine, held: false) then return 4
 	var tick = 1 as Tally
 	while tick <= TickCount 'ticking'
 		print("{TickPrefix}{tick}\n")
@@ -84,30 +89,20 @@ function runHolder(me FilePath) returns ExitCode
 	return 0
 end 'runHolder'
 
-// holderRuns is whether the holder said it runs, waited for up to HolderUpWithinMs.
-function holderRuns(me FilePath) returns bool
-	let up = (try me.parent() otherwise return false).join(UpFileName)
-	let waiting = Clock.nowMs()
-	while Clock.elapsedMs(waiting) < HolderUpWithinMs and not File.exists(up) 'holderUp'
-		sleep(HolderPollMs)
-	end 'holderUp'
-	return File.exists(up)
-end 'holderRuns'
-
 function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let mode = (try CommandLine.args().get(ModeArgument) otherwise "").clone()
 	if mode == HolderMode 'asTheHolder'
-		return runHolder(me)
+		return runHolder()
 	end 'asTheHolder'
-	if mode == LingerMode 'lingering'
-		startHolder(me, ownSession: true)
-		if not holderRuns(me) then return 5
+	let listener = try TcpListener.bind(LoopbackHost, port: 0) otherwise return 6
+	let own = mode == LingerMode
+	startHolder(me, port: listener.port(), ownSession: own)
+	if not cameFrom(listener, boundMs: HolderUpWithinMs) then return 5
+	if own 'lingering'
 		sleep(LingerMs)
 		return 0
 	end 'lingering'
-	startHolder(me, ownSession: false)
-	if not holderRuns(me) then return 5
 	print("{OwnOutputLine}\n")
 	sleep(SettleMs)
 	return ProgramExitStatus

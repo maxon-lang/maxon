@@ -1,19 +1,19 @@
 let WalkingCaseLabel = "a-step-while-a-step-walks-answers-failure"
 
-// The call the first step walks over waits on a gate file that the case opens only after the second step is answered, so the
+// The call the first step walks over waits at a gate that the case lifts only after the second step is answered, so the
 // second step always arrives while the first one walks.
 type WalkingSession implements DapSession
 	let launchArguments as String
 	let source as FilePath
-	let gate as FilePath
+	var gate as CallGate
 	let anchored as SourceLine
 	var firstAnswered as bool
 	var secondAnswered as bool
 	var refusal as String
 	var landedReason as String
 
-	static function create(consumes launchArguments String, consumes source FilePath, consumes gate FilePath, anchored SourceLine) returns WalkingSession
-		return Self{launchArguments: launchArguments, source: source, gate: gate, anchored: anchored, firstAnswered: false, secondAnswered: true, refusal: "", landedReason: ""}
+	static function create(call GatedCall) returns WalkingSession
+		return Self{launchArguments: call.launch.clone(), source: call.program.clone(), gate: call.gate.clone(), anchored: call.callLine, firstAnswered: false, secondAnswered: true, refusal: "", landedReason: ""}
 	end 'create'
 
 	function drive(mutates self, mutates client DapClient) throws DapClientError
@@ -28,7 +28,7 @@ type WalkingSession implements DapSession
 		let second = try client.request(NextCommand, argumentsJson: dapThreadArguments(threadId))
 		self.secondAnswered = dapSuccess(second)
 		if not self.secondAnswered then self.refusal = dapRefusal(second)
-		harness.writeStagedFile(self.gate, content: GateOpenText)
+		self.gate.lift()
 		self.landedReason = dapBodyString(try client.awaitEvent(StoppedEvent), key: StopReasonKey)
 		_ = try client.request(DisconnectCommand)
 	end 'drive'
@@ -36,13 +36,10 @@ end 'WalkingSession'
 
 test 'a next sent while a next still walks answers failure, and the first next still lands'
 	if not (try harness.sessionsRun()) then return
-	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: WalkingCaseLabel, fixture: GatedCallFixtureName)
-	let program = staged.join(harness.StagedProgramFileName)
-	let executable = harness.buildStagedSource(program, staged: staged)
-	let gate = staged.join(GateFileName)
-	var session = WalkingSession.create(dapGatedLaunchArguments(executable, gate: gate, stopTimeoutSeconds: GatedWalkBudgetSeconds), source: program.clone(), gate: gate.clone(), anchored: anchorLine(program, anchor: LongCallAnchor))
-	try dapRunSession(session, completing: "refuse the second next and land the first")
-	harness.discardStagedDir(staged)
+	let (keeper, call) = gatedCallBuilt(WalkingCaseLabel, stopTimeoutSeconds: GatedWalkBudgetSeconds)
+	var session = WalkingSession.create(call)
+	try dapRunGatedSession(session, keeper: keeper, completing: "refuse the second next and land the first")
+	harness.discardStagedDir(call.staged)
 	try Expect.isTrue(session.firstAnswered, message: "the first `{NextCommand}` starts a walk over a long call and must answer success at once")
 	try Expect.isFalse(session.secondAnswered, message: "a `{NextCommand}` while the first one's walk is still running must answer `success: false`: it cannot be started, and a success leaves the client waiting on a stop of its own")
 	try Expect.isFalse(session.refusal.isEmpty(), message: "the refused `{NextCommand}` must say why in its `message`")

@@ -1,8 +1,6 @@
 let childWaitMs = 10000 as Count
 
-let childPollMs = 5 as Milliseconds
-
-// ChildEnd is how a program child ended: its exit code and the lines of its output taken from the first poll to its exit.
+// ChildEnd is how a program child ended: its exit code and the lines of its output.
 type ChildEnd
 	var code as Count
 	var lines as Count
@@ -12,22 +10,19 @@ type ChildEnd
 	end 'make'
 end 'ChildEnd'
 
-// polledToExit takes a program child's output and polls for its exit until it comes, and panics, as the test named by label,
-// where none comes in childWaitMs.
-function polledToExit(mutates child ProgramChild, label String) returns ChildEnd
-	var lines = 0 as Count
-	var exit as Option with Count
-	exit = Option.none
+// endedWithin waits for a program child's exit, which the child's own wait gives and ends its tree past childWaitMs, and panics,
+// as the test named by label, where the program was still running then, or where the wait itself lasted past it: a child that
+// finishes at its exit drains a pipe that a process left holding it, which the wait's own bound does not reach.
+function endedWithin(mutates child ProgramChild, label String) returns ChildEnd
 	let started = Clock.nowMs()
-	while not exit.isSome() 'running'
-		lines = try lines + child.takeOutput().count() otherwise panic("{label}: the lines of the output passed a count")
-		exit = child.exitPolled()
-		if Clock.remainingMs(started, deadlineMs: childWaitMs as DurationMs) == 0 then panic("{label}: the program did not end in {childWaitMs} ms")
-		sleep(childPollMs)
-	end 'running'
-	lines = try lines + child.takeOutput().count() otherwise panic("{label}: the lines of the output passed a count")
-	return ChildEnd.make(exit.unwrap(), lines: lines)
-end 'polledToExit'
+	let code = match child.awaitOwnEnd(childWaitMs) 'exit'
+		some(exit) gives exit
+		none gives panic("{label}: the program did not end in {childWaitMs} ms")
+	end 'exit'
+	if Clock.remainingMs(started, deadlineMs: childWaitMs as DurationMs) == 0 then panic("{label}: the program's end took {childWaitMs} ms or more to be waited for")
+	let lines = child.takeOutput().count()
+	return ChildEnd.make(code, lines: lines)
+end 'endedWithin'
 
 let foreignTarget = "no-such-target"
 
@@ -82,7 +77,7 @@ test 'a profile starts a program untraced and takes its output and its exit'
 		launched(started) then profiled = started
 		refused(why) then panic("profile launch test: the program is refused: {why}")
 	end 'launch'
-	let ended = polledToExit(profiled.child, label: "profile launch test")
+	let ended = endedWithin(profiled.child, label: "profile launch test")
 	if ended.code != 0 then panic("profile launch test: the program ended with {ended.code}")
 	if ended.lines == 0 then panic("profile launch test: the program's line of output was not taken")
 	deleteHeldCopy(profiled.copy, scratches: profiled.scratches)

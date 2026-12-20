@@ -17,21 +17,59 @@ let LoopbackHost = "127.0.0.1"
 public union RendezvousError implements Error
 	nobodyCame(withinMs SocketDeadlineMs)
 	brokeOff(detail String)
+	processEnded(pid Pid)
 
 	public function explained() returns String
 		return match self 'error'
 			nobodyCame(withinMs) gives "no program came to the rendezvous within {withinMs} ms"
 			brokeOff(detail) gives "a program came to the rendezvous and broke off: {detail}"
+			processEnded(pid) gives "the process {pid} that its program should have come from ended first"
 		end 'error'
 	end 'explained'
 end 'RendezvousError'
 
+// The line that a watch of a process says at the rendezvous when the process has ended: no program says it.
+let ProcessEndedLine = "the watched process ended"
+
+// endTold waits for process pid to end, and says so at the rendezvous on port. A wait that is cancelled says nothing, and a
+// rendezvous that is closed or has nobody to listen takes no word of it.
+function endTold(pid Pid, port NetworkPort) returns bool
+	var process = try Process.open(pid) otherwise return false
+	_ = try process.waitExit() otherwise 'unwaited'
+		process.close()
+		return false
+	end 'unwaited'
+	process.close()
+	var line = try TcpClient.connect(LoopbackHost, port: port, deadlineMs: ProgramConnectMs as SocketDeadlineMs) otherwise return false
+	_ = try line.send("{ProcessEndedLine}{LineFeed}") otherwise 0
+	try line.close() otherwise return false
+	return true
+end 'endTold'
+
 // cameToSource is the function of a program the test writes that says a line to the test listening on port, and where held waits
-// until the test lets it go. It is whether the test was there: a program that comes once the rendezvous is closed goes on.
+// until the test lets it go. It is whether the test was there, and let it go before the hold's bound ran out: a program that comes
+// once the rendezvous is closed goes on.
 public function cameToSource() returns String
-	let lines = ["function cameTo(port String, said String, held bool) returns bool", "\tlet number = try int.fromString(port.trim()) otherwise return false", "\tlet place = try number as NetworkPort otherwise return false", "\tvar line = try TcpClient.connect(\"{LoopbackHost}\", port: place, deadlineMs: {ProgramConnectMs}) otherwise return false", "\tlet sent = try line.send(\"\{said\}\\n\") otherwise 0", "\tif held 'untilLetGo'", "\t\ttry line.setReadDeadline({ProgramHeldMs}) otherwise panic(\"the wait to be let go has no bound\")", "\t\t_ = try line.readSome(1) otherwise ByteArray.create(0)", "\tend 'untilLetGo'", "\ttry line.close() otherwise return false", "\treturn sent > 0", "end 'cameTo'", ""]
+	let lines = ["function cameTo(port String, said String, held bool) returns bool", "\tlet number = try int.fromString(port.trim()) otherwise return false", "\tlet place = try number as NetworkPort otherwise return false", "\tvar line = try TcpClient.connect(\"{LoopbackHost}\", port: place, deadlineMs: {ProgramConnectMs}) otherwise return false", "\tlet sent = try line.send(\"\{said\}\\n\") otherwise 0", "\tif held 'untilLetGo'", "\t\ttry line.setReadDeadline({ProgramHeldMs}) otherwise panic(\"the wait to be let go has no bound\")", "\t\t_ = try line.readSome(1) otherwise (e) 'unheld'", "\t\t\tlet letGo = match e 'why'", "\t\t\t\ttimedOut gives false", "\t\t\t\tclosed gives true", "\t\t\t\tfailed(reason) gives true", "\t\t\t\tsecure(error) gives true", "\t\t\t\toutputHeld(reason) gives true", "\t\t\tend 'why'", "\t\t\ttry line.close() otherwise ignore", "\t\t\treturn letGo", "\t\tend 'unheld'", "\tend 'untilLetGo'", "\ttry line.close() otherwise return false", "\treturn sent > 0", "end 'cameTo'", ""]
 	return lines.joined(separator: LineFeed)
 end 'cameToSource'
+
+// cameFromSource is the function of a program the test writes that listens, and is whether a program came to the listener it is
+// given within boundMs, which it ends and ends the program's connection of.
+public function cameFromSource() returns String
+	let lines = ["function cameFrom(consumes listener TcpListener, boundMs SocketDeadlineMs) returns bool", "\tvar listening = listener", "\ttry listening.setAcceptDeadline(boundMs) otherwise 'unbounded'", "\t\ttry listening.close() otherwise ignore", "\t\treturn false", "\tend 'unbounded'", "\tlet program = try listening.accept() otherwise 'unheard'", "\t\ttry listening.close() otherwise ignore", "\t\treturn false", "\tend 'unheard'", "\ttry program.close() otherwise ignore", "\ttry listening.close() otherwise ignore", "\treturn true", "end 'cameFrom'", ""]
+	return lines.joined(separator: LineFeed)
+end 'cameFromSource'
+
+// builtFixtureCalling stages the fixture of fixturesDir for the case, adds cameToSource() and cameFromSource() to it, builds it and is its staged
+// directory: the fixture calls `cameTo` and `cameFrom`.
+public function builtFixtureCalling(fixturesDir String, caseLabel String, fixture String) returns FilePath
+	let staged = stagedFixtureTree(fixturesDir, caseLabel: caseLabel, fixture: fixture)
+	let program = staged.join(StagedProgramFileName)
+	writeStagedFile(program, content: "{fileText(program)}{LineFeed}{cameToSource()}{LineFeed}{cameFromSource()}")
+	_ = buildStagedSource(program, staged: staged, what: fixture)
+	return staged
+end 'builtFixtureCalling'
 
 typealias MetPrograms = Array with TcpClient
 
@@ -66,6 +104,21 @@ public type Rendezvous
 		self.met.push(program)
 		return try lineFrom(self.met.get(place), boundMs: boundMs)
 	end 'heard'
+
+	// heardUnlessEnded waits as heard does, and ends the wait at once where process pid, which the program comes from, has ended first.
+	public function heardUnlessEnded(mutates self, pid Pid, boundMs SocketDeadlineMs) returns String throws RendezvousError
+		let watching = async endTold(pid, port: self.port())
+		let said = try self.heard(boundMs) otherwise (e) 'unheard'
+			watching.cancel()
+			throw e
+		end 'unheard'
+		if said == ProcessEndedLine 'ended'
+			_ = await watching
+			throw RendezvousError.processEnded(pid)
+		end 'ended'
+		watching.cancel()
+		return said
+	end 'heardUnlessEnded'
 
 	// letGo ends the hold of the program met first of those still held, where one is.
 	public function letGo(mutates self)

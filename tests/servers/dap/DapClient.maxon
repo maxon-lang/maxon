@@ -71,6 +71,18 @@ public function dapRunSession(mutates session S, completing String, file String 
 	end 'adapter'
 end 'dapRunSession'
 
+// dapRunGatedSession runs session as dapRunSession does, and ends keeper, the keeper of the gate the session holds, whether the
+// session completed or not.
+public function dapRunGatedSession(mutates session S, consumes keeper GateKeeper.owner, completing String, file String = __file__, line SourceLineNumber = __line__) uses S throws TestFailure where S implements DapSession
+	try dapRunSession(session, completing: completing, file: file, line: line) otherwise (failure) 'failed'
+		keeper.handle.shutdown()
+		keeper.wait()
+		throw failure
+	end 'failed'
+	keeper.handle.shutdown()
+	keeper.wait()
+end 'dapRunGatedSession'
+
 // DapClient drives one `maxon dap` over its stdio under Content-Length framing. A message read while the client waits for
 // another is kept, in arrival order, for a later wait: an event can arrive ahead of the response it follows
 // (`configurationDone` answers before its `stopped` event), so nothing read is dropped.
@@ -542,9 +554,9 @@ public function dapLaunchArgumentsWithEnv(program FilePath, envJson String) retu
 	return "\{\"program\":{Json.quote("{program.path}")},\"env\":{envJson}\}"
 end 'dapLaunchArgumentsWithEnv'
 
-// dapGatedLaunchArguments launches a program that waits for the file gate, named as its one argument, before its long call.
-public function dapGatedLaunchArguments(program FilePath, gate FilePath, stopTimeoutSeconds DapNumber) returns String
-	return "\{\"program\":{Json.quote("{program.path}")},\"args\":[{Json.quote("{gate.path}")}],\"stopTimeoutSeconds\":{stopTimeoutSeconds}\}"
+// dapGatedLaunchArguments launches a program that comes to the gate of its long call, the port its one argument names.
+public function dapGatedLaunchArguments(program FilePath, gate CallGate, stopTimeoutSeconds DapNumber) returns String
+	return "\{\"program\":{Json.quote("{program.path}")},\"args\":[{Json.quote("{gate.port}")}],\"stopTimeoutSeconds\":{stopTimeoutSeconds}\}"
 end 'dapGatedLaunchArguments'
 
 public function dapSetBreakpointsArguments(source FilePath, line SourceLine) returns String
@@ -687,12 +699,87 @@ public let LabelLocalText = "parcel"
 
 public let SingleProcessorEnv = "\{\"MAXON_MAX_PROCS\":\"1\"\}"
 
-public let GateFileName = "gate"
-
-public let GateOpenText = "open\n"
-
 // A walk over the gated call waits on the case, not on the clock: this bounds only a walk the case never releases.
 public let GatedWalkBudgetSeconds = 60
+
+// GateKeeper holds the rendezvous of a gate in a service, which ends it with the service: a session that holds a gate may be dropped
+// by a failure, and a rendezvous cannot be.
+public service GateKeeper implements Ends
+	var meeting as Option with harness.Rendezvous
+
+	static function open() returns Self
+		return Self{meeting: Option.some(harness.Rendezvous.open())}
+	end 'open'
+
+	export function port() returns NetworkPort
+		return match self.meeting 'meeting'
+			some(held) gives held.port()
+			none gives panic("the gate was lifted before its port was asked")
+		end 'meeting'
+	end 'port'
+
+	export function lift(mutates self)
+		match consumes exchange(self.meeting, value: Option.none as Option with harness.Rendezvous) 'meeting'
+			some(held) then held.close()
+			none then return
+		end 'meeting'
+	end 'lift'
+
+	function finish(consumes self)
+		match consumes self.meeting 'meeting'
+			some(held) then held.close()
+			none then return
+		end 'meeting'
+	end 'finish'
+end 'GateKeeper'
+
+// CallGate is the gate of the long call of the gated fixture: the program is held in its call at the rendezvous until the case
+// lifts the gate, and a program that comes to it once it is lifted goes on.
+public type CallGate
+	public let port as NetworkPort
+	let keeper as GateKeeper.handle
+
+	// over is the gate that keeper holds.
+	public static function over(keeper GateKeeper.handle) returns CallGate
+		let port = await (try keeper.port() otherwise panic("the gate's keeper ended before it was used"))
+		return Self{port: port, keeper: keeper.clone()}
+	end 'over'
+
+	// lift lets the program go, whether it has come to the gate or not yet.
+	public function lift()
+		try self.keeper.lift() otherwise panic("the gate's keeper ended before the gate was lifted")
+	end 'lift'
+end 'CallGate'
+
+// GatedCall is the gated fixture staged and built for a case, with the gate its long call comes to and the launch that names it:
+// the program's `cameTo` is staged with it, and its staged directory is the case's to discard. The lines are those of the call and
+// of the statement after it.
+public type GatedCall
+	public let staged as FilePath
+	public let program as FilePath
+	public let launch as String
+	public let gate as CallGate
+	public let callLine as SourceLine
+	public let afterLine as SourceLine
+
+	static function over(keeper GateKeeper.handle, caseLabel String, stopTimeoutSeconds DapNumber) returns GatedCall
+		let staged = harness.builtFixtureCalling(FixturesDirName, caseLabel: caseLabel, fixture: GatedCallFixtureName)
+		let program = staged.join(harness.StagedProgramFileName)
+		let gate = CallGate.over(keeper)
+		let launch = dapGatedLaunchArguments(harness.builtExecutable(staged), gate: gate, stopTimeoutSeconds: stopTimeoutSeconds)
+		let callLine = anchorLine(program, anchor: LongCallAnchor)
+		let afterLine = anchorLine(program, anchor: AfterAnchor)
+		return Self{staged: staged, program: program, launch: launch, gate: gate, callLine: callLine, afterLine: afterLine}
+	end 'over'
+end 'GatedCall'
+
+// gatedCallBuilt is the keeper of a gate and the gated fixture built for a case with it: the case ends the keeper by running its
+// session with dapRunGatedSession.
+public function gatedCallBuilt(caseLabel String, stopTimeoutSeconds DapNumber) returns (GateKeeper.owner, GatedCall)
+	let keeper = spawn GateKeeper.open()
+	let call = GatedCall.over(keeper.handle, caseLabel: caseLabel, stopTimeoutSeconds: stopTimeoutSeconds)
+	return (keeper, call)
+end 'gatedCallBuilt'
 
 function stagedLines(program FilePath) returns StringArray
 	let text = try File.readText(program) otherwise panic("the gate could not run — could not read {program.path}")

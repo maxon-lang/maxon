@@ -4,6 +4,8 @@ let HeldSpecName = "held"
 
 let HeldPidFile = "holder.pid"
 
+let LoopbackAddress = "127.0.0.1"
+
 let HeldCaseName = "held.holds-its-output"
 
 // How long the process the case leaves would run if nothing ended it, past the case's deadline (the runner's 10 seconds), at which
@@ -12,22 +14,41 @@ let HolderLifeSeconds = 30
 
 let HolderEndsWithinMs = 30000
 
+// How long the case waits for the process that left the group to say so: under the case's deadline, so that a process that never
+// comes ends the case with its own status and not with the deadline.
+let LeftWithinMs = 8000
+
 // heldCaseStatements are the statements of a case that runs the system's shell as a child that shares the case's output and error,
 // and that starts a process in the background, which leaves its group (perl's setpgrp, which is setpgid(0, 0)) and holds those
 // pipes, and writes its id beside the specs directory, and then ends: the case returns and the process holds the pipes the runner
-// reads, outside the tree the runner ends at the case's exit. The shell waits until the process has left the group, since the end
-// at the case's exit reaches a member of the run's group that has not left it yet, which a process is until perl has started.
+// reads, outside the tree the runner ends at the case's exit. The case waits until the process has left the group, which perl
+// says by running the case's own program again (`say`) to tell the case so over a loopback connection, since the end at the
+// case's exit reaches a member of the run's group that has not left it yet, which a process is until perl has started.
 function heldCaseStatements() returns StringArray
-	var statements = ["var command = Configuration.create(Executable.name(\"sh\"), deadline: {harness.ChildRunDeadlineMs})"]
+	var statements = ["if CommandLine.args().count() > 1 then return say()", "let me = try Process.executablePath() otherwise return 2", "let listener = try TcpListener.bind(\"{LoopbackAddress}\", port: 0) otherwise return 3"]
+	statements.push("var command = Configuration.create(Executable.name(\"sh\"), deadline: {harness.ChildRunDeadlineMs})")
 	statements.push("command.arguments.push(\"-c\")")
-	statements.push("command.arguments.push(\"/usr/bin/perl -e 'setpgrp(0, 0); exec @ARGV' sleep {HolderLifeSeconds} </dev/null & holder=$!; echo $holder > ../{HeldPidFile}; while [ x$(ps -o pgid= -p $holder | tr -d ' ') != x$holder ]; do sleep 0.01; done\")")
+	statements.push("command.arguments.push(\"/usr/bin/perl -e 'setpgrp(0, 0); system($ARGV[0], q(say), $ARGV[1]); exec q(sleep), $ARGV[2]' \\\"$0\\\" \\\"$1\\\" {HolderLifeSeconds} </dev/null & echo $! > ../{HeldPidFile}\")")
+	statements.push("command.arguments.push(me.path.clone())")
+	statements.push("command.arguments.push(\"\{listener.port()\}\")")
 	statements.push("command.standardOutput = OutputDestination.inherit")
 	statements.push("command.standardError = OutputDestination.inherit")
-	statements.push("_ = try command.run() otherwise return 3")
+	statements.push("_ = try command.run() otherwise 'unrun'")
+	statements.push("\ttry listener.close() otherwise ignore")
+	statements.push("\treturn 3")
+	statements.push("end 'unrun'")
+	statements.push("if not cameFrom(listener, boundMs: {LeftWithinMs}) then return 3")
 	statements.push("print(\"started\\n\")")
 	statements.push("return 0")
 	return statements
 end 'heldCaseStatements'
+
+// heldCaseSource is the program of the case: its `say` mode tells the case over the connection, from the process that leaves the
+// group, that it has left it.
+function heldCaseSource() returns String
+	let say = harness.functionSource("say", statements: ["_ = cameTo(try CommandLine.args().get(2) otherwise panic(\"the process was given no port\"), said: \"left\", held: false)", "return 0"])
+	return harness.sourceText([harness.cameToSource(), harness.cameFromSource(), say, "", harness.functionSource("main", statements: heldCaseStatements())])
+end 'heldCaseSource'
 
 // endHolder ends the process the case left, which the runner's tree does not reach on macOS, and waits for it.
 function endHolder(staged harness.StagedSpecs, ran MxCollectedOutput)
@@ -53,7 +74,7 @@ end 'endHolder'
 // the tree there.
 test 'a case that leaves a process outside its tree holding its output fails, naming it, where the tree is groups, and the process is ended'
 	#if os(macOS)
-		let holding = harness.specCase(HeldCaseName, directives: StringArray.create(0), source: harness.functionSource("main", statements: heldCaseStatements()), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("started")])
+		let holding = harness.specCase(HeldCaseName, directives: StringArray.create(0), source: heldCaseSource(), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("started")])
 		let staged = harness.StagedSpecs.stage(HeldCaseDirName, files: [harness.specFile(HeldSpecName, cases: [holding])])
 		let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
 		endHolder(staged, ran: ran)

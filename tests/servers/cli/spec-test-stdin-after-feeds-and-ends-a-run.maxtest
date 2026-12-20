@@ -10,8 +10,6 @@ let FeedSurvivorPidFile = "survivor.pid"
 
 let FeedNoiseArgument = "noise"
 
-let FeedNoiseGateFile = "noise.go"
-
 // How long the noisy survivor writes, and the deadline of a case's program.
 let FeedNoiseMs = 90000
 
@@ -76,17 +74,16 @@ test 'a fed case that leaves a process holding its pipes ends the run at its exi
 	try feedSurvivorEndsWithCase(staged, ran: ran)
 end 'a fed case that leaves a process holding its pipes ends the run at its exit with its output, naming nothing, and the process ends with the case'
 
-// The survivor of the noise case waits for the file the case writes once its last line is printed and then writes nothing but line
-// ends, which the runner's comparison trims: the case's output is the same however the survivor's writes fall before the case
-// exits and the system ends the survivor, and the pipe the runner reads never goes quiet.
+// The survivor of the noise case reads its input until the case lets go of it, once its last line is printed, and then writes
+// nothing but line ends, which the runner's comparison trims: the case's output is the same however the survivor's writes fall
+// before the case exits and the system ends the survivor, and the pipe the runner reads never goes quiet.
 test 'a fed case that leaves a process that writes without pause ends the run at its exit, naming nothing, and the process ends with the case'
-	let noise = harness.functionSource("writeNoise", statements: ["let gate = try FilePath.from(\"../{FeedNoiseGateFile}\") otherwise return 3", "while not File.exists(gate) 'gated'", "\tsleep(1)", "end 'gated'", "let begun = Clock.nowMs()", "while Clock.elapsedMs(begun) < {FeedNoiseMs} 'noise'", "\tprint(\"\\n\")", "end 'noise'", "return 0"])
-	let own = ["if CommandLine.args().count() > 1 then return writeNoise()", "let me = try Process.executablePath() otherwise return 2", "var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: [\"{FeedNoiseArgument}\"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1", "let sleeper = try child.openProcess() otherwise return 2"]
+	let noise = harness.functionSource("writeNoise", statements: ["var input = Console.stdin()", "_ = try input.readLine() otherwise LineOrEnd.ended", "let begun = Clock.nowMs()", "while Clock.elapsedMs(begun) < {FeedNoiseMs} 'noise'", "\tprint(\"\\n\")", "end 'noise'", "return 0"])
+	let own = ["if CommandLine.args().count() > 1 then return writeNoise()", "let me = try Process.executablePath() otherwise return 2", "var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: [\"{FeedNoiseArgument}\"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.pipe, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1", "let sleeper = try child.openProcess() otherwise return 2"]
 	var statements = own.clone()
 	statements.append(harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper"))
-	statements.push("child.release()")
 	statements.append(feedReadingStatements())
-	statements.push("try File.writeText(try FilePath.from(\"../{FeedNoiseGateFile}\") otherwise return 3, content: \"go\") otherwise return 2")
+	statements.push("child.release()")
 	statements.push("return 0")
 	let source = harness.sourceText([noise, "", harness.functionSource("main", statements: statements)])
 	let chatty = harness.specCase("fed.survivor-writes-without-pause", directives: [FeedAnchorDirective], source: source, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{FeedAnchor}\ndone")])

@@ -2,36 +2,19 @@ let ReplacedImageCaseDirName = "cli-test-children-run-the-runs-copy-of-the-compi
 
 let ReplacedImageProjectDirName = "project"
 
-// ReplacedImageMarksVariable names the directory where the inner test says it is held, and where the outer one lets it go.
-let ReplacedImageMarksVariable = "MAXON_REPLACED_IMAGE_MARKS"
-
-let HeldMarkName = "held"
-
-let GoMarkName = "go"
-
 let ReplacedImageText = "not a compiler"
 
-let MarkBoundMs = 120000 as DurationMs
-
-let MarkPollPauseMs = 10
+let HeldBoundMs = 60000 as SocketDeadlineMs
 
 let ReplacedRunExitBoundMs = 120000 as WaitDeadlineMs
 
-// The inner test holds until the image that runs its `maxon test` has been moved aside and something that is no compiler written
-// in its place, as a build of the compiler does to its slot, and then runs the compiler its run names to it.
-let HeldTestSource = "test 'the compiler of the run runs after the image it was copied from is replaced'\n\tlet marks = try FilePath.from(try Process.environmentVariable(\"MAXON_REPLACED_IMAGE_MARKS\") otherwise panic(\"no marks directory is named\")) otherwise panic(\"the marks directory is no path\")\n\ttry File.writeText(marks.join(\"held\"), content: \"\") otherwise panic(\"could not write the held mark\")\n\tlet started = Clock.nowMs()\n\twhile not File.exists(marks.join(\"go\")) 'waiting'\n\t\tif Clock.elapsedMs(started) > 120000 then panic(\"no go mark in 120 s\")\n\t\tsleep(10)\n\tend 'waiting'\n\tlet compiler = try TestCompiler.path() otherwise panic(\"the run names no compiler\")\n\tlet ran = try Subprocess.run(Executable.path(compiler.clone()), arguments: [\"version\"], deadline: 60000) otherwise panic(\"the compiler of the run \{compiler.path\} did not start\")\n\tif ran.exitCode() != 0 then panic(\"the compiler of the run \{compiler.path\} exited \{ran.exitCode()\}\")\nend 'the compiler of the run runs after the image it was copied from is replaced'\n"
-
-// markAppeared is whether the mark is there before the bound passes, or before run ends without it.
-function markAppeared(mark FilePath, run StreamingSubprocess) returns bool
-	let started = Clock.nowMs()
-	while Clock.elapsedMs(started) < MarkBoundMs 'waiting'
-		if File.exists(mark) then return true
-		let ended = try run.hasEnded() otherwise true
-		if ended then return File.exists(mark)
-		sleep(MarkPollPauseMs)
-	end 'waiting'
-	return false
-end 'markAppeared'
+// heldTestSource is a file of one test that holds until the image that runs its `maxon test` has been moved aside and something that
+// is no compiler written in its place, as a build of the compiler does to its slot, and then runs the compiler its run names to it.
+// The test says it is held at the rendezvous on port, and goes on once the rendezvous lets it go. The file holds harness.cameToSource().
+function heldTestSource(port NetworkPort) returns String
+	let test = "test 'the compiler of the run runs after the image it was copied from is replaced'\n\tif not cameTo(\"{port}\", said: \"held\", held: true) then panic(\"nobody came for the held program\")\n\tlet compiler = try TestCompiler.path() otherwise panic(\"the run names no compiler\")\n\tlet ran = try Subprocess.run(Executable.path(compiler.clone()), arguments: [\"version\"], deadline: 60000) otherwise panic(\"the compiler of the run \{compiler.path\} did not start\")\n\tif ran.exitCode() != 0 then panic(\"the compiler of the run \{compiler.path\} exited \{ran.exitCode()\}\")\nend 'the compiler of the run runs after the image it was copied from is replaced'\n"
+	return "{test}\n{harness.cameToSource()}"
+end 'heldTestSource'
 
 // A build of the compiler while a run of tests goes on writes the compiler's slot again, or moves the running image aside: every
 // child of the run runs the run's own copy, which neither touches.
@@ -39,21 +22,26 @@ test 'a test of a run whose compiler image is replaced under it still runs the c
 	let caseDir = harness.freshOutsideCheckoutDir(ReplacedImageCaseDirName)
 	let slot = harness.stagedScriptlibInstall(caseDir, packages: harness.TreeFileArray.create(0))
 	let project = harness.stagingDir("{caseDir.join(ReplacedImageProjectDirName).path}")
-	harness.writeStagedFile(project.join("held.maxtest"), content: HeldTestSource)
+	var meeting = harness.Rendezvous.open()
+	harness.writeStagedFile(project.join("held.maxtest"), content: heldTestSource(meeting.port()))
 	let what = "`maxon test` of {project.path} by the copy of the compiler at {slot.path}"
-	var run = try StreamingSubprocess.spawnWithEnvironment(Executable.path(slot.clone()), arguments: [TestCommandName, "{project.path}"], workingDirectory: WorkingDirectory.at(caseDir.clone()), environment: Environment.inheritUpdating([ReplacedImageMarksVariable: "{caseDir.path}"])) otherwise (e) 'unspawned'
+	var run = try StreamingSubprocess.spawnWithEnvironment(Executable.path(slot.clone()), arguments: [TestCommandName, "{project.path}"], workingDirectory: WorkingDirectory.at(caseDir.clone()), environment: Environment.inherit) otherwise (e) 'unspawned'
 		panic("{harness.spawnFailureMessage(what, failure: e)}")
 	end 'unspawned'
 	let stdout = harness.serverOutput(run, what: what)
 	var stderr = try run.takeStderr() otherwise panic("the gate could not run — the standard error of {what} could not be taken.")
-	if not markAppeared(caseDir.join(HeldMarkName), run: run) 'neverHeld'
+	let pid = try run.processId() otherwise panic("{what} has no process id")
+	_ = try meeting.heardUnlessEnded(pid, boundMs: HeldBoundMs) otherwise (e) 'neverHeld'
 		_ = run.endTree()
+		var out = stdout
+		let outBytes = try out.readToEnd() otherwise panic("the gate could not run — could not read the standard output of {what}.")
+		let errBytes = try stderr.readToEnd() otherwise panic("the gate could not run — could not read the standard error of {what}.")
 		run.release()
-		panic("the test that {what} runs never said it was held, in {MarkBoundMs} ms")
+		panic("the test that {what} runs never said it was held: {e.explained()}. It wrote to stdout: {String.from(outBytes)} and to stderr: {String.from(errBytes)}")
 	end 'neverHeld'
 	try File.rename(slot, to: caseDir.join("{slot.filename()}.aside")) otherwise panic("the gate could not run — could not move the image {slot.path} aside.")
 	harness.writeStagedFile(slot, content: ReplacedImageText)
-	harness.writeStagedFile(caseDir.join(GoMarkName), content: "")
+	meeting.close()
 	let code = try run.wait(WaitDeadline.within(ReplacedRunExitBoundMs)) otherwise (failure) 'notExited'
 		_ = run.endTree()
 		run.release()

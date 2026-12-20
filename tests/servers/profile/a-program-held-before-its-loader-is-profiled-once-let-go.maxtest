@@ -1,6 +1,6 @@
 // A program's loader runs when the host gives it a processor, so on a loaded host, or while the program is held, it lists the
 // program's modules late. MAXON_PROFILE_LOADER_HOLD leaves the program suspended before its loader runs and says its process id;
-// the case keeps it so for LoaderHoldMs, resumes its task, and lets it end once the profile says the loader listed its modules.
+// the case keeps it so for LoaderHoldMs, resumes its task, and lets it go once the profile says the loader listed its modules.
 
 #if os(macOS)
 	let LoaderHoldFixtureName = "loaderhold"
@@ -17,17 +17,15 @@
 	// loader takes gives up inside it.
 	let LoaderHoldMs = 1000
 
-	let EndFileName = "end-now"
-
 	test 'a program held before its loader is profiled once it is let go, its loader waited for however long it was held'
-		let staged = builtFixture("profile-a-program-held-before-its-loader", fixture: LoaderHoldFixtureName)
-		let endFile = staged.join(EndFileName)
+		let staged = harness.builtFixtureCalling(FixturesDirName, caseLabel: "profile-a-program-held-before-its-loader", fixture: LoaderHoldFixtureName)
+		let meeting = harness.Rendezvous.open()
 		let what = "`{ProfileRunLabel}` of a program held before its loader"
-		let arguments = profileArguments(harness.builtExecutable(staged), options: ["{MinPercentFlagPrefix}{NoFloorShare}"], programArguments: [endFile.path.clone()])
+		let arguments = profileArguments(harness.builtExecutable(staged), options: ["{MinPercentFlagPrefix}{NoFloorShare}"], programArguments: ["{meeting.port()}"])
 		var (profile, stdout, kept, heard) = harness.spawnedUntil(arguments, environment: Environment.inheritUpdating([LoaderHoldVariable: LoaderHoldOn]), what: what, needle: LoaderHeldLinePrefix)
 		let resumed = resumedAfterHold(heard)
 		let (listening, listed) = harness.heardAgain(kept, needle: LoaderListedLine)
-		harness.writeStagedFile(endFile, content: "")
+		meeting.close()
 		let run = try harness.finishedAfterRelease(profile, stdout: stdout, kept: listening, heard: "{heard}{listed}", what: what, hold: "its program stood suspended before its loader")
 		try Expect.equal(run.exitCode, expected: 0, message: "{what} did not complete once the program was let go: it gave up on a loader held for {LoaderHoldMs} ms. It wrote to stderr: {run.stderr}")
 		try Expect.isTrue(resumed, message: "{what} did not say a process it left suspended before its loader, or the case could not resume its task. It wrote to stderr: {run.stderr}")

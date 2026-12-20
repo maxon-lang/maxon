@@ -37,9 +37,43 @@ test 'a native run starts the executable with its own arguments alone'
 	if launch.deadlineMs != 10000 then panic("runners: a native run has a deadline of {launch.deadlineMs} ms when it should be its own")
 end 'a native run starts the executable with its own arguments alone'
 
-// A held run's program writes a marker file when it reaches its point, and the test ends the run then (RunEnd), as its deadline
-// would: table.toolDeadlineMs only bounds a program that never reaches it. The test looks for the marker every markerPollMs.
+let loopbackHost = "127.0.0.1"
+
+// How long a program waits for the test it connects to.
+let connectMs = 10000
+
+// How long a held run's program may take to reach its point, as the test waits for it.
+let reachedWaitMs = 60000
+
+// A held run's program says it has reached its point, and the test ends the run then (RunEnd), as its deadline would:
+// table.toolDeadlineMs only bounds a program that never reaches it. A program that runs on this host connects to a listener of the
+// test, which waits for the connection, and the run's own end tells the listener too (runTelling), so that a program that ends
+// before it reaches its point ends the wait. A Linux program that WSL runs does not reach this host's loopback from the
+// distribution's network, so it writes a marker file the drive's mount shows here, and nothing tells this host of that file but a
+// look, every markerPollMs, until the run ends.
 let markerPollMs = 5
+
+// The lines that come to a held run's listener: the program's, when its point is reached, and the run's, when it has ended.
+let reachedLine = "reached"
+
+let endedLine = "ended"
+
+// The most bytes of a line that comes to such a listener.
+let lineMost = 16
+
+// HeldSignal is how a held run's program says it has reached its point.
+union HeldSignal
+	connection(listener TcpListener)
+	marker(path String)
+end 'HeldSignal'
+
+// heldSignalFor is the signal of a held run through runner, whose directory root holds the marker where the program writes one.
+function heldSignalFor(runner TargetRunner, root FilePath) returns HeldSignal
+	return match runner 'runner'
+		native gives HeldSignal.connection(try TcpListener.bind(loopbackHost, port: 0) otherwise panic("runners: the test cannot listen on the loopback"))
+		wsl gives HeldSignal.marker(markerIn(root))
+	end 'runner'
+end 'heldSignalFor'
 
 // markerIn is the path of the marker file of a held run in its directory, written with forward slashes so that a program's source
 // holds it as a string literal on every host.
@@ -52,19 +86,90 @@ function markerWrite(marker String) returns String
 	return "try File.writeText(try FilePath.from(\"{marker}\") otherwise panic(\"no marker path\"), content: \"\") otherwise panic(\"no marker\")"
 end 'markerWrite'
 
-// stallSource prints to each stream, writes the marker as its last act, and then sleeps far past table.toolDeadlineMs.
-function stallSource(marker String) returns String
-	return "function main() returns ExitCode\n\tprint(\"before the stall\\n\")\n\tprintError(\"on the error stream\\n\")\n\t{markerWrite(marker)}\n\tsleep(60000)\n\tprint(\"after the stall\\n\")\n\treturn 0\nend 'main'\n"
+// reachedToken stands in the source of a held run's program where it says its point is reached, one tab deep: heldRun puts the
+// statements that its signal calls for there (reachedStatements).
+let reachedToken = "@reached@"
+
+// reachedStatements are the statements that say the program's point is reached to a test that holds signal, in a program that
+// runner runs.
+function reachedStatements(signal HeldSignal, runner TargetRunner) returns String
+	return match signal 'signal'
+		connection(listener) gives "var told = try TcpClient.connect(\"{loopbackHost}\", port: {listener.port()}, deadlineMs: {connectMs}) otherwise panic(\"no test is listening\")\n\t_ = try told.send(\"{reachedLine}\\n\") otherwise panic(\"cannot tell the test\")\n\ttry told.close() otherwise panic(\"cannot end the connection\")"
+		marker(path) gives markerWrite(programPath(path, runner: runner))
+	end 'signal'
+end 'reachedStatements'
+
+// stallSource prints to each stream, says its point is reached as its last act, and then sleeps far past table.toolDeadlineMs.
+function stallSource() returns String
+	return "function main() returns ExitCode\n\tprint(\"before the stall\\n\")\n\tprintError(\"on the error stream\\n\")\n\t{reachedToken}\n\tsleep(60000)\n\tprint(\"after the stall\\n\")\n\treturn 0\nend 'main'\n"
 end 'stallSource'
 
-// endAtMarker ends the run that holds runEnd once its program has written the marker; the test cancels it where the run ends first.
-function endAtMarker(runEnd RunEnd.handle, marker String)
-	let path = try FilePath.from(marker) otherwise panic("runners: the marker {marker} is not a path")
-	while not File.exists(path) 'marker'
+// endedPort is where the end of a run that holds signal is told, if the signal is a listener.
+function endedPort(signal HeldSignal) returns Option with NetworkPort
+	return match signal 'signal'
+		connection(listener) gives Option.some(listener.port())
+		marker(path) gives Option.none
+	end 'signal'
+end 'endedPort'
+
+// tellEnded tells the listener at port that the run has ended. A listener that is gone has heard what it was to hear.
+function tellEnded(port NetworkPort)
+	var told = try TcpClient.connect(loopbackHost, port: port, deadlineMs: connectMs as SocketDeadlineMs) otherwise 'gone'
+		return
+	end 'gone'
+	_ = try told.send("{endedLine}\n") otherwise 0
+	try told.close() otherwise ignore
+end 'tellEnded'
+
+// runTelling is runExecutable, and then tells the listener at endedTo, where it has one, that the run has ended.
+function runTelling(exe String, runner TargetRunner, directory String, environment StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, serial Count, runEnd Option with RunEnd.handle, endedTo Option with NetworkPort) returns ExecutableRun
+	let run = runExecutable(exe, runner: runner, directory: directory, environment: environment, arguments: arguments, input: input, deadlineMs: deadlineMs, pins: pins, serial: serial, runEnd: runEnd)
+	if endedTo.isSome() then tellEnded(endedTo.clone().unwrap())
+	return run
+end 'runTelling'
+
+// endWhenReached ends the run that holds runEnd once its program has said its point is reached to signal. A run that ends first
+// is left to its own result.
+function endWhenReached(runEnd RunEnd.handle, consumes signal HeldSignal, running Promise with ExecutableRun) returns HeldSignal
+	let (reached, kept) = match consumes signal 'signal'
+		connection(listener) gives connectionCame(listener)
+		marker(path) gives (markerCame(path, running: running), HeldSignal.marker(path.clone()))
+	end 'signal'
+	if reached then _ = try await runEnd.end() otherwise false
+	return kept
+end 'endWhenReached'
+
+// connectionCame is whether the first to come to listener, within reachedWaitMs, is the program saying its point is reached and not
+// the run saying it has ended, and the listener. The listener stays open: the run tells it that it has ended whenever it does, so
+// the caller closes it once the run has been awaited, and no other test's listener on the port it frees hears that.
+function connectionCame(consumes listener TcpListener) returns (bool, HeldSignal)
+	var listening = listener
+	try listening.setAcceptDeadline(reachedWaitMs as SocketDeadlineMs) otherwise panic("runners: the listener takes no deadline")
+	var program = try listening.accept() otherwise 'unreached'
+		return (false, HeldSignal.connection(listening))
+	end 'unreached'
+	let said = try program.readSome(lineMost) otherwise panic("runners: the program of the held run said nothing")
+	try program.close() otherwise ignore
+	return (String.from(said).trim() == reachedLine, HeldSignal.connection(listening))
+end 'connectionCame'
+
+// signalEnded closes what signal holds, once the run that told it has been awaited.
+function signalEnded(consumes signal HeldSignal)
+	match consumes signal 'signal'
+		connection(listener) then try listener.close() otherwise ignore
+		marker(path) then return
+	end 'signal'
+end 'signalEnded'
+
+// markerCame is whether the program's marker file at path is there before the run ends, which nothing but a look tells this host of.
+function markerCame(path String, running Promise with ExecutableRun) returns bool
+	let file = try FilePath.from(path) otherwise panic("runners: the marker {path} is not a path")
+	while not File.exists(file) 'marker'
+		if running.isComplete() then return false
 		sleep(markerPollMs)
 	end 'marker'
-	_ = try await runEnd.end() otherwise false
-end 'endAtMarker'
+	return true
+end 'markerCame'
 
 // A program's own spelling of a path of this host: through WSL the mount of the drive in the distribution.
 function programPath(hostPath String, runner TargetRunner) returns String
@@ -108,16 +213,20 @@ function wslHost() returns Option with LinuxHost
 end 'wslHost'
 
 // heldRun compiles source as name in made, a temporary directory of its own, for target, runs it through runner with environment
-// and input until its program has written the marker, a path of this host, and the run is ended then, and removes the directory.
-function heldRun(name String, source String, consumes made TestDirectory, marker String, environment StringArray, input StandardInput, what String, target ast.Target, runner TargetRunner) returns ExecutableRun
+// and input until its program has said at its reachedToken that its point is reached, and the run is ended then, and removes the
+// directory.
+function heldRun(name String, source String, consumes made TestDirectory, environment StringArray, input StandardInput, what String, target ast.Target, runner TargetRunner) returns ExecutableRun
 	var held = made
 	let shared = prepareSharedRuntime(target, given: held.process.options(project.findHome()))
-	let exe = compileSource(shared, dir: held.path, name: name, source: source, target: target, what: what)
+	let signal = heldSignalFor(runner, root: held.root)
+	let reached = reachedStatements(signal, runner: runner)
+	let exe = compileSource(shared, dir: held.path, name: name, source: source.replace(reachedToken, with: reached), target: target, what: what)
 	let runEnd = spawn RunEnd.create()
 	let asking = runEnd.handle
-	let ending = async endAtMarker(asking, marker: marker)
-	let run = runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.some(runEnd.handle))
-	ending.cancel()
+	let running = async runTelling(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.some(runEnd.handle), endedTo: endedPort(signal))
+	let listening = endWhenReached(asking, signal: signal, running: running)
+	let run = await running
+	signalEnded(listening)
 	runEnd.handle.shutdown()
 	runEnd.wait()
 	held.ended()
@@ -148,19 +257,18 @@ end 'timedOutOf'
 
 test 'a program that outlives its deadline is reported with what it wrote until it was ended'
 	let made = TestDirectory.make(runnerUse, of: "stall")
-	let marker = markerIn(made.root)
-	let report = timedOutOf(heldRun("stall", source: stallSource(marker), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the stalling program", target: hostTarget(), runner: TargetRunner.native), what: "the stalling program")
+	let report = timedOutOf(heldRun("stall", source: stallSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the stalling program", target: hostTarget(), runner: TargetRunner.native), what: "the stalling program")
 	for wanted in ["timed out: ", "stderr: on the error stream", "\nmaxon: SIGQUIT: runtime state\n", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state", "stdout:\nbefore the stall"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a stalled program holds no `{wanted}`: {report}")
 	end 'wanted'
 	if findText(report, needle: "after the stall").isSome() then panic("runners: the report of a stalled program holds what it never wrote: {report}")
 end 'a program that outlives its deadline is reported with what it wrote until it was ended'
 
-// acceptSource parks on the event entry of a listener that nothing connects to, and writes the marker once it is parked there: a
-// coroutine writes it, which runs only when main, the other member of its strand, waits, and main's first wait after it starts
-// the coroutine is that park, which nothing ends. So a dump asked for once the marker is there finds main parked on the entry.
-function acceptSource(marker String) returns String
-	return "function markParked()\n\t{markerWrite(marker)}\nend 'markParked'\n\nfunction main() returns ExitCode\n\tvar listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise return 1\n\tprint(\"listening\\n\")\n\tlet marking = async markParked()\n\tvar server = try listener.accept() otherwise (e) 'unaccepted'\n\t\tawait marking\n\t\ttry listener.close() otherwise ignore\n\t\treturn 2\n\tend 'unaccepted'\n\tawait marking\n\ttry server.close() otherwise ignore\n\ttry listener.close() otherwise ignore\n\treturn 0\nend 'main'\n"
+// acceptSource parks on the event entry of a listener that nothing connects to, and says its point is reached once it is parked there: a
+// coroutine says it, which runs only when main, the other member of its strand, waits, and main's first wait after it starts
+// the coroutine is that park, which nothing ends. So a dump asked for once it is said finds main parked on the entry.
+function acceptSource() returns String
+	return "function markParked()\n\t{reachedToken}\nend 'markParked'\n\nfunction main() returns ExitCode\n\tvar listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise return 1\n\tprint(\"listening\\n\")\n\tlet marking = async markParked()\n\tvar server = try listener.accept() otherwise (e) 'unaccepted'\n\t\tawait marking\n\t\ttry listener.close() otherwise ignore\n\t\treturn 2\n\tend 'unaccepted'\n\tawait marking\n\ttry server.close() otherwise ignore\n\ttry listener.close() otherwise ignore\n\treturn 0\nend 'main'\n"
 end 'acceptSource'
 
 // requireDump holds the report of a program that the deadline ended while it was parked on an event entry to the dump of its
@@ -174,17 +282,15 @@ end 'requireDump'
 
 test 'a program parked at its deadline is reported with the dump of its runtime state'
 	let made = TestDirectory.make(runnerUse, of: "parked")
-	let marker = markerIn(made.root)
-	let report = timedOutOf(heldRun("parked", source: acceptSource(marker), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked program", target: hostTarget(), runner: TargetRunner.native), what: "the parked program")
+	let report = timedOutOf(heldRun("parked", source: acceptSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked program", target: hostTarget(), runner: TargetRunner.native), what: "the parked program")
 	requireDump(report, route: "by the runner")
 end 'a program parked at its deadline is reported with the dump of its runtime state'
 
 test 'a fed program parked at its deadline is reported with the dump of its runtime state'
 	let made = TestDirectory.make(runnerUse, of: "fed-parked")
-	let marker = markerIn(made.root)
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
-	let run = heldRun("parked", source: acceptSource(marker), made: made, marker: marker, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked program", target: hostTarget(), runner: TargetRunner.native)
+	let run = heldRun("parked", source: acceptSource(), made: made, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked program", target: hostTarget(), runner: TargetRunner.native)
 	let report = timedOutOf(run, what: "the fed parked program")
 	requireDump(report, route: "with a fed standard input")
 	if not findText(report, needle: "{ir.maxProcsVariable}=2").isSome() then panic("runners: the report of a fed program names no worker count of its environment: {report}")
@@ -197,8 +303,7 @@ test 'a Linux program parked at its deadline is reported through WSL with the du
 	if not host.isSome() then return
 	let linux = host.unwrap()
 	let made = TestDirectory.make(runnerUse, of: "wsl-parked")
-	let marker = markerIn(made.root)
-	let report = timedOutOf(heldRun("wsl-parked", source: acceptSource(programPath(marker, runner: linux.runner)), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked Linux program", target: linux.target, runner: linux.runner), what: "the parked Linux program")
+	let report = timedOutOf(heldRun("wsl-parked", source: acceptSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked Linux program", target: linux.target, runner: linux.runner), what: "the parked Linux program")
 	requireDump(report, route: "through WSL")
 end 'a Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 
@@ -207,10 +312,9 @@ test 'a fed Linux program parked at its deadline is reported through WSL with th
 	if not host.isSome() then return
 	let linux = host.unwrap()
 	let made = TestDirectory.make(runnerUse, of: "wsl-fed-parked")
-	let marker = markerIn(made.root)
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
-	let run = heldRun("wsl-fed-parked", source: acceptSource(programPath(marker, runner: linux.runner)), made: made, marker: marker, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked Linux program", target: linux.target, runner: linux.runner)
+	let run = heldRun("wsl-fed-parked", source: acceptSource(), made: made, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked Linux program", target: linux.target, runner: linux.runner)
 	let report = timedOutOf(run, what: "the fed parked Linux program")
 	requireDump(report, route: "through WSL with a fed standard input")
 end 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
@@ -302,11 +406,39 @@ function leaverSource(ending String) returns String
 	return "let childRunDeadlineMs = 60000 as WaitDeadlineMs\n\nfunction main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper, deadline: childRunDeadlineMs)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tprint(\"\{sleeperHandle.identity()\}\\n\")\n\tsleeperHandle.close()\n\t{ending}\nend 'main'\n"
 end 'leaverSource'
 
-// holderSource is a program in two modes. The holder says its own identity, writes the marker and sleeps: it holds the run's pipes
-// open past the program's exit. The child waits for the marker and panics, with the holder running.
-function holderSource(marker String) returns String
-	return "function main() returns ExitCode\n\tlet mode = (try CommandLine.args().get(1) otherwise \"\").clone()\n\tif mode == \"{holderMode}\" 'holder'\n\t\tlet own = try Process.open(Process.id()) otherwise return 1\n\t\tprint(\"\{own.identity()\}\\n\")\n\t\town.close()\n\t\t{markerWrite(marker)}\n\t\tsleep(60000)\n\t\treturn 0\n\tend 'holder'\n\twhile not File.exists(try FilePath.from(\"{marker}\") otherwise panic(\"no marker path\")) 'up'\n\t\tsleep({markerPollMs})\n\tend 'up'\n\tpanic(\"the holder's parent panics with the holder holding its output\")\nend 'main'\n"
+// How long the child of the holder's program waits to be let go: past the run's own bound.
+let childHeldMs = 60000
+
+// holderSource is a program in two modes, given the port of the test's listener. The holder says its own identity, tells the test
+// it runs and sleeps: it holds the run's pipes open past the program's exit. The child tells the test it is there and waits to be
+// let go, which the test does once the holder runs, and panics, with the holder running.
+function holderSource() returns String
+	let tells = "function tells(port String, said String, held bool)\n\tlet place = try (try int.fromString(port) otherwise panic(\"no port\")) as NetworkPort otherwise panic(\"no port\")\n\tvar line = try TcpClient.connect(\"{loopbackHost}\", port: place, deadlineMs: {connectMs}) otherwise panic(\"no test is listening\")\n\t_ = try line.send(\"\{said\}\\n\") otherwise panic(\"cannot tell the test\")\n\tif held 'untilLetGo'\n\t\ttry line.setReadDeadline({childHeldMs}) otherwise panic(\"the hold has no bound\")\n\t\t_ = try line.readSome(1) otherwise ByteArray.create(0)\n\tend 'untilLetGo'\n\ttry line.close() otherwise panic(\"cannot end the connection\")\nend 'tells'\n\n"
+	return "{tells}function main() returns ExitCode\n\tlet mode = (try CommandLine.args().get(1) otherwise \"\").clone()\n\tlet port = (try CommandLine.args().get(2) otherwise \"\").clone()\n\tif mode == \"{holderMode}\" 'holder'\n\t\tlet own = try Process.open(Process.id()) otherwise return 1\n\t\tprint(\"\{own.identity()\}\\n\")\n\t\town.close()\n\t\ttells(port, said: \"{holderMode}\", held: false)\n\t\tsleep(60000)\n\t\treturn 0\n\tend 'holder'\n\ttells(port, said: \"{childMode}\", held: true)\n\tpanic(\"the holder's parent panics with the holder holding its output\")\nend 'main'\n"
 end 'holderSource'
+
+// programSaid takes the next connection to listening and the line its program says on it.
+function programSaid(mutates listening TcpListener) returns (String, TcpClient)
+	var program = try listening.accept() otherwise panic("runners: a program of the holder's did not come")
+	let said = try program.readSome(lineMost) otherwise panic("runners: a program of the holder's said nothing")
+	return (String.from(said).trim().clone(), program)
+end 'programSaid'
+
+// letChildGoWhenHolderRuns is the test's side of the holder's program: it hears the holder and the child come to listener, in
+// whichever order, and lets the child go, by ending its connection, once both have said so: the holder runs by then. A run that
+// says it has ended first is left to its own result. The listener stays open for the run's own word that it has ended.
+function letChildGoWhenHolderRuns(mutates listener TcpListener)
+	try listener.setAcceptDeadline(reachedWaitMs as SocketDeadlineMs) otherwise panic("runners: the listener takes no deadline")
+	var (firstSaid, first) = programSaid(listener)
+	if firstSaid == endedLine 'endedFirst'
+		try first.close() otherwise ignore
+		return
+	end 'endedFirst'
+	var (secondSaid, second) = programSaid(listener)
+	if secondSaid != endedLine and not (firstSaid == holderMode and secondSaid == childMode or firstSaid == childMode and secondSaid == holderMode) then panic("runners: the holder's programs said {firstSaid} and {secondSaid}")
+	try first.close() otherwise ignore
+	try second.close() otherwise ignore
+end 'letChildGoWhenHolderRuns'
 
 let holderMode = "holder"
 
@@ -316,11 +448,11 @@ let childMode = "child"
 // program in the holder mode in the background, where it holds the pipes of the run and is a member of the run's tree, and then the
 // program in the child mode in the foreground. A program that a Maxon program starts is not left behind when it ends, so the shell
 // is what leaves it. On Windows the shell reads a script staged in the directory, since cmd takes a command line as it stands.
-function holderShell(exe String, marker String, directory String) returns (String, StringArray)
+function holderShell(exe String, port String, directory String) returns (String, StringArray)
 	var arguments = StringArray.create(0)
 	if table.onWindows() 'windows'
 		let script = FilePath.joinedSpelling(directory, name: "holder.cmd")
-		try File.writeText(try FilePath.from(script) otherwise panic("runners: {script} is not a path"), content: "@echo off\r\nstart \"\" /b \"{exe}\" {holderMode} \"{marker}\"\r\n\"{exe}\" {childMode} \"{marker}\"\r\n") otherwise panic("runners: cannot write {script}")
+		try File.writeText(try FilePath.from(script) otherwise panic("runners: {script} is not a path"), content: "@echo off\r\nstart \"\" /b \"{exe}\" {holderMode} \"{port}\"\r\n\"{exe}\" {childMode} \"{port}\"\r\n") otherwise panic("runners: cannot write {script}")
 		arguments.push("/d")
 		arguments.push("/c")
 		arguments.push(script.clone())
@@ -329,7 +461,7 @@ function holderShell(exe String, marker String, directory String) returns (Strin
 	arguments.push("-c")
 	arguments.push("\"$0\" {holderMode} \"$1\" & exec \"$0\" {childMode} \"$1\"")
 	arguments.push(exe.clone())
-	arguments.push(marker.clone())
+	arguments.push(port.clone())
 	return ("/bin/sh", arguments)
 end 'holderShell'
 
@@ -338,10 +470,14 @@ function holderRun() returns ExecutableRun
 	var made = TestDirectory.make(runnerUse, of: "holder")
 	let target = hostTarget()
 	let shared = prepareSharedRuntime(target, given: made.process.options(project.findHome()))
-	let marker = markerIn(made.root)
-	let exe = compileSource(shared, dir: made.path, name: "holder", source: holderSource(marker), target: target, what: holderWhat)
-	let (shell, arguments) = holderShell(exe, marker: marker, directory: made.path)
-	let run = runExecutable(shell, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: leaverDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
+	let exe = compileSource(shared, dir: made.path, name: "holder", source: holderSource(), target: target, what: holderWhat)
+	var listener = try TcpListener.bind(loopbackHost, port: 0) otherwise panic("runners: the test cannot listen on the loopback")
+	let port = listener.port()
+	let (shell, arguments) = holderShell(exe, port: "{port}", directory: made.path)
+	let running = async runTelling(shell, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: leaverDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none, endedTo: Option.some(port))
+	letChildGoWhenHolderRuns(listener)
+	let run = await running
+	try listener.close() otherwise ignore
 	made.ended()
 	return run
 end 'holderRun'
@@ -467,10 +603,10 @@ test 'a run through WSL that its backstop ended is reported as a transport that 
 	if ended != "outlived" then panic("runners: a run through WSL that its RunEnd ended is reported as {ended}")
 end 'a run through WSL that its backstop ended is reported as a transport that did not end'
 
-// groupSleeperSource starts a sleeper detached, which leads a group of its own, writes its id to the file at pidFile and then the
-// marker, and sleeps far past table.toolDeadlineMs.
-function groupSleeperSource(pidFile String, marker String) returns String
-	return "let childRunDeadlineMs = 60000 as WaitDeadlineMs\n\nfunction main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper, deadline: childRunDeadlineMs)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tlet sleeperId = sleeperHandle.identity()\n\tsleeperHandle.close()\n\ttry File.writeText(try FilePath.from(\"{pidFile}\") otherwise panic(\"no pid path\"), content: \"\{sleeperId\}\") otherwise panic(\"no pid file\")\n\t{markerWrite(marker)}\n\tsleep(60000)\n\treturn 0\nend 'main'\n"
+// groupSleeperSource starts a sleeper detached, which leads a group of its own, writes its id to the file at pidFile and then says its
+// point is reached, and sleeps far past table.toolDeadlineMs.
+function groupSleeperSource(pidFile String) returns String
+	return "let childRunDeadlineMs = 60000 as WaitDeadlineMs\n\nfunction main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper, deadline: childRunDeadlineMs)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperHandle = try config.runDetached() otherwise return 1\n\tlet sleeperId = sleeperHandle.identity()\n\tsleeperHandle.close()\n\ttry File.writeText(try FilePath.from(\"{pidFile}\") otherwise panic(\"no pid path\"), content: \"\{sleeperId\}\") otherwise panic(\"no pid file\")\n\t{reachedToken}\n\tsleep(60000)\n\treturn 0\nend 'main'\n"
 end 'groupSleeperSource'
 
 // groupProbeScript is a shell of the distribution that says it is ready, waits for a line and then says whether the process whose identity
@@ -510,7 +646,6 @@ test 'a Linux program that times out leaving a sleeper in its own group leaves n
 	if not host.isSome() then return
 	let linux = host.unwrap()
 	let made = TestDirectory.make(runnerUse, of: "wsl-group")
-	let marker = markerIn(made.root)
 	var pids = TestDirectory.make(runnerUse, of: "wsl-group-pid")
 	let pidFile = FilePath.joinedSpelling(pids.path, name: "sleeper-pid").replace("\\", with: "/")
 	var control = try StreamingSubprocess.spawn(Wsl.executable(), arguments: distributionShell(groupControlScript, words: StringArray.create(0))) otherwise panic("runners: the control did not start")
@@ -522,8 +657,8 @@ test 'a Linux program that times out leaving a sleeper in its own group leaves n
 	var probe = try StreamingSubprocess.spawn(Wsl.executable(), arguments: distributionShell(groupProbeScript, words: probeWords)) otherwise panic("runners: the probe did not start")
 	var answers = try probe.takeStdout() otherwise panic("runners: the probe's output cannot be taken")
 	if lineOf(answers, what: "probe") != "ready" then panic("runners: the probe did not say it is ready")
-	let source = groupSleeperSource(programPath(pidFile, runner: linux.runner), marker: programPath(marker, runner: linux.runner))
-	_ = timedOutOf(heldRun("wsl-group", source: source, made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program that leaves a sleeper in its own group", target: linux.target, runner: linux.runner), what: "the Linux program that leaves a sleeper in its own group")
+	let source = groupSleeperSource(programPath(pidFile, runner: linux.runner))
+	_ = timedOutOf(heldRun("wsl-group", source: source, made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program that leaves a sleeper in its own group", target: linux.target, runner: linux.runner), what: "the Linux program that leaves a sleeper in its own group")
 	try probe.writeStdinLine("look") otherwise panic("runners: the probe cannot be told to look")
 	let sleeperAnswer = lineOf(answers, what: "probe's answer for the sleeper")
 	let controlAnswer = lineOf(answers, what: "probe's answer for the control")
@@ -582,9 +717,9 @@ end 'a line that a difference shows keeps its beginning and its end'
 // lateAnswerMs is how long the late program takes to answer the ask for its dump, as one that a loaded machine gives no processor does.
 let lateAnswerMs = 1500
 
-// lateSource watches SIGQUIT, writes the marker, and answers the ask lateAnswerMs after it comes, in place of the runtime's dump.
-function lateSource(marker String) returns String
-	return "function main() returns ExitCode\n\tvar watch = try InterruptWatch.watch([Signal.quit]) otherwise return 3\n\t{markerWrite(marker)}\n\t_ = watch.next()\n\tsleep({lateAnswerMs})\n\tprintError(\"answered late\\n\")\n\twatch.cancel()\n\treturn 2\nend 'main'\n"
+// lateSource watches SIGQUIT, says its point is reached, and answers the ask lateAnswerMs after it comes, in place of the runtime's dump.
+function lateSource() returns String
+	return "function main() returns ExitCode\n\tvar watch = try InterruptWatch.watch([Signal.quit]) otherwise return 3\n\t{reachedToken}\n\t_ = watch.next()\n\tsleep({lateAnswerMs})\n\tprintError(\"answered late\\n\")\n\twatch.cancel()\n\treturn 2\nend 'main'\n"
 end 'lateSource'
 
 // The runtime's own dump is as late on a machine whose processors are taken, which no test can arrange; Windows has no signal that a
@@ -594,8 +729,7 @@ test 'a program that answers the ask for its dump late is reported with its answ
 	if not host.isSome() then return
 	let linux = host.unwrap()
 	let made = TestDirectory.make(runnerUse, of: "late")
-	let marker = markerIn(made.root)
-	let run = heldRun("late", source: lateSource(programPath(marker, runner: linux.runner)), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the late program", target: linux.target, runner: linux.runner)
+	let run = heldRun("late", source: lateSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the late program", target: linux.target, runner: linux.runner)
 	let report = timedOutOf(run, what: "the late program")
 	if not findText(report, needle: "stderr: answered late").isSome() then panic("runners: the report of a program that answered late holds no answer: {report}")
 end 'a program that answers the ask for its dump late is reported with its answer'

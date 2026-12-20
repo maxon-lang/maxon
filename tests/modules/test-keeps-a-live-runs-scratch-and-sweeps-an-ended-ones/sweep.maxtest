@@ -2,7 +2,7 @@
 // process id, maxon-test-<space>-<pid> in the system's temporary area and scratch-<space>-<pid> in the project's .maxon/test: it
 // removes those of its own space whose run has ended as it starts, never a live run's, and its own as it ends, so two runs of
 // one directory at once never empty each other's staged tree. The held run is a second `maxon test` whose test holds it until a
-// marker this test writes, so the overlap is the markers', never a sleep's. The compiler spells the id in a name in ten digits,
+// connection this test keeps, so the overlap is the connection's, never a sleep's. The compiler spells the id in a name in ten digits,
 // zero-filled, and judges only a name that spells it so, so this test finds a run's directory by the number its digits read as
 // and plants the ended run's under the id spelled so. The space is spelled as the compiler tags it: this host's system and
 // Process.namespace, digested.
@@ -21,18 +21,23 @@ let ProductsPath = ".maxon/test"
 
 let StagedName = "staged"
 
-let ReadyName = "ready"
-
-let ReleaseName = "release"
-
 let LeftDirName = "1"
 
 let LeftFileName = "left.txt"
 
-// MarkerWaitMs bounds each wait for a marker, past which the wait fails naming it; MarkerPollMs is how often it looks.
-let MarkerWaitMs = 60000
+let LoopbackHost = "127.0.0.1"
 
-let MarkerPollMs = 10
+// HeldWaitMs bounds the wait of the held test for this test to take its connection, and of this test for the held test to come,
+// and HeldLifeMs how long the held test stays held for this test to let it go, past which it fails.
+let HeldWaitMs = 60000 as SocketDeadlineMs
+
+let HeldLifeMs = 120000
+
+let HeldLine = "held"
+
+let EndedLine = "ended"
+
+let LineMost = 16
 
 let RunDeadlineMs = 120000 as WaitDeadlineMs
 
@@ -40,12 +45,25 @@ function compiler() returns Executable
 	return Executable.path(try TestCompiler.path() otherwise panic("the case runs under no maxon test"))
 end 'compiler'
 
-// heldTestSource is a test that writes the ready marker and then holds its run until the release marker is there.
-function heldTestSource(ready FilePath, release FilePath) returns String
-	let readyPath = Json.quote(ready.path)
-	let releasePath = Json.quote(release.path)
-	return "test 'a test held until it is released'\n\ttry File.writeText(FilePath.init({readyPath}), content: \"ready\\n\") otherwise panic(\"cannot write the ready marker\")\n\tvar waited = 0 as Count\n\twhile not File.exists(FilePath.init({releasePath})) 'held'\n\t\tif waited >= {MarkerWaitMs} then panic(\"the release marker never came\")\n\t\tsleep({MarkerPollMs})\n\t\twaited = waited + {MarkerPollMs}\n\tend 'held'\nend 'a test held until it is released'\n"
+// heldTestSource is a test that connects to the listener on port, says it is held, and then holds its run until the connection ends.
+function heldTestSource(port NetworkPort) returns String
+	return "test 'a test held until it is released'\n\tvar line = try TcpClient.connect(\"{LoopbackHost}\", port: {port}, deadlineMs: {HeldWaitMs}) otherwise panic(\"cannot come to the test that holds this one\")\n\t_ = try line.send(\"{HeldLine}\\n\") otherwise panic(\"cannot tell the test that holds this one\")\n\ttry line.setReadDeadline({HeldLifeMs}) otherwise panic(\"the hold has no bound\")\n\t_ = try line.readSome(1) otherwise panic(\"the hold ended by its bound, not by being let go\")\n\ttry line.close() otherwise panic(\"cannot close the connection\")\nend 'a test held until it is released'\n"
 end 'heldTestSource'
+
+// endTold waits for the process pid to end and says so on the connection it makes to port. A wait that is cancelled says nothing,
+// and a listener that is closed takes no word of it.
+function endTold(pid Pid, port NetworkPort) returns bool
+	var process = try Process.open(pid) otherwise return false
+	_ = try process.waitExit() otherwise 'unwaited'
+		process.close()
+		return false
+	end 'unwaited'
+	process.close()
+	var line = try TcpClient.connect(LoopbackHost, port: port, deadlineMs: HeldWaitMs) otherwise return false
+	_ = try line.send("{EndedLine}\n") otherwise 0
+	try line.close() otherwise return false
+	return true
+end 'endTold'
 
 let PlainTestSource = "test 'a test that passes'\n\tif 1 + 1 != 2 then panic(\"arithmetic\")\nend 'a test that passes'\n"
 
@@ -93,16 +111,38 @@ function endedProcessId() returns Pid
 	return pid
 end 'endedProcessId'
 
-// markerCame waits for marker and answers whether it came within MarkerWaitMs.
-function markerCame(marker FilePath) returns bool
-	var waited = 0 as Count
-	while not File.exists(marker) 'awaited'
-		if waited >= MarkerWaitMs then return false
-		sleep(MarkerPollMs)
-		waited = waited + MarkerPollMs
-	end 'awaited'
-	return true
-end 'markerCame'
+// heldCame waits for the held test to come to listener, and is its connection, which holds the test until it is closed; none where
+// the run of the held test ended first, which its pid says, or where it did not come within HeldWaitMs.
+function heldCame(mutates listener TcpListener, heldPid Pid) returns Option with TcpClient
+	let watching = async endTold(heldPid, port: listener.port())
+	try listener.setAcceptDeadline(HeldWaitMs) otherwise panic("cannot bound the wait for the held test")
+	var held = try listener.accept() otherwise 'unheld'
+		watching.cancel()
+		return Option.none
+	end 'unheld'
+	let said = try held.readSome(LineMost) otherwise panic("the held test said nothing")
+	if String.from(said).trim() == EndedLine 'ended'
+		try held.close() otherwise ignore
+		_ = await watching
+		return Option.none
+	end 'ended'
+	watching.cancel()
+	return Option.some(held)
+end 'heldCame'
+
+// released lets the held test go, and records a problem where its connection cannot be closed.
+function released(consumes held Option with TcpClient, mutates problems StringArray)
+	match consumes held 'held'
+		some(connection) then closed(connection, problems: problems)
+		none then return
+	end 'held'
+end 'released'
+
+function closed(consumes connection TcpClient, mutates problems StringArray)
+	try connection.close() otherwise 'unclosed'
+		problems.push("cannot let the held test go")
+	end 'unclosed'
+end 'closed'
 
 // ownSpaceTag is the tag of this process's pid space as the compiler makes it: the leading digits of the SHA-256 of the host's
 // system, as `#if os(...)` names it, and Process.namespace, a line apart. The processes this test starts share the space.
@@ -210,16 +250,16 @@ test 'two runs of one directory at once keep their own scratch apart and sweep a
 	let area = try ownRun.parent() otherwise panic("the run's scratch {ownRun.path} has no parent")
 	let endedPid = endedProcessId()
 	let endedRun = plantedScratch(area, prefix: RunScratchPrefix, ended: endedPid)
-	let ready = mine.join(ReadyName)
-	let release = mine.join(ReleaseName)
-	let shared = sharedProject(mine.join("shared"), held: heldTestSource(ready, release: release))
+	var listener = try TcpListener.bind(LoopbackHost, port: 0) otherwise panic("cannot listen on the loopback")
+	let shared = sharedProject(mine.join("shared"), held: heldTestSource(listener.port()))
 	let products = shared.join(ProductsPath)
 	var problems = StringArray.create(0)
 	let held = try startedTestRun(shared, filter: "held") otherwise panic("cannot start maxon test on {shared.path}")
 	let heldPid = pidOf(held)
 	var besidePid = Option.none as Option with Pid
-	let readied = markerCame(ready)
-	if not readied then problems.push("the ready marker {ready.path} never came")
+	let holding = heldCame(listener, heldPid: heldPid)
+	let readied = holding.isSome()
+	if not readied then problems.push("the held test never came to the loopback: its run ended or {HeldWaitMs} ms passed")
 	if readied 'held'
 		let endedProject = plantedScratch(products, prefix: ProjectScratchPrefix, ended: endedPid)
 		requireScratch(area, prefix: RunScratchPrefix, owner: heldPid, present: true, why: "a held run's scratch is there while its test runs", problems: problems)
@@ -231,9 +271,10 @@ test 'two runs of one directory at once keep their own scratch apart and sweep a
 		requireStaged(products, owner: heldPid, why: "a run of the same directory never empties a live run's staged tree", problems: problems)
 		requireDirectory(ownRun, present: true, why: "a run never removes the scratch of the live run that started it", problems: problems)
 	end 'held'
-	try File.writeText(release, content: "release\n") otherwise 'unwritten'
-		problems.push("cannot write the release marker {release.path}")
-	end 'unwritten'
+	released(holding, problems: problems)
+	try listener.close() otherwise 'unclosed'
+		problems.push("cannot close the listener the held test came to")
+	end 'unclosed'
 	ended(held, what: "the held run", problems: problems)
 	match besidePid 'beside'
 		some(pid) then requireRemoved(area, products: products, owner: pid, who: "a run", problems: problems)
@@ -242,6 +283,4 @@ test 'two runs of one directory at once keep their own scratch apart and sweep a
 	requireRemoved(area, products: products, owner: heldPid, who: "the held run", problems: problems)
 	if problems.count() > 0 then panic("the checks that did not hold:{reported(problems)}")
 	if Directory.removeTree(shared).count() > 0 then panic("{shared.path} could not be removed")
-	try File.delete(ready) otherwise panic("cannot delete {ready.path}")
-	try File.delete(release) otherwise panic("cannot delete {release.path}")
 end 'two runs of one directory at once keep their own scratch apart and sweep an ended run'
