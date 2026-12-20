@@ -188,7 +188,7 @@ end 'Shortfall'
 // declaration of owner (ast.TypeEntry.refused), which may be the method, the shortfall is a consequence of that error.
 function failIncomplete(c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, owner ast.TypeID, typeName String, lacks Shortfall, mutates errs diag.ErrorList)
 	if lacks.missing.count() == 0 and lacks.wrong.count() == 0 then return
-	if ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).refused 'refused'
+	if refusedReaching(c, p: p, ms: ms, t: owner) 'refused'
 		diag.pushConsequence(errs, code: diag.errConformance, message: diag.missingMethods(typeName, count: "{lacks.missing.count() + lacks.wrong.count()}"), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: site))
 		return
 	end 'refused'
@@ -216,18 +216,12 @@ end 'bulletLines'
 function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, nt ast.TypeID, iface ast.TypeID, conditions ast.ParamBoundList, mutates lacks Shortfall, mutates errs diag.ErrorList)
 	let own = ast.selfType(ms.types, reads: p.types, declTy: nt)
 	let orig = ast.originOf(ms.types, reads: p.types, t: nt)
-	let ifaceOrig = ast.originOf(ms.types, reads: p.types, t: iface)
-	if ast.typeEntry(ms.types, reads: p.types, t: ifaceOrig).typeParams.count() > 0 and ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() == 0 'unbound'
-		let associated = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: ifaceOrig).typeParamAt(0)).name.clone()
-		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: diag.unboundAssociatedType(ast.typeEntry(ms.types, reads: p.types, t: orig).name, associated: associated, interfaceName: ast.typeEntry(ms.types, reads: p.types, t: ifaceOrig).name), errs: errs)
-		return
-	end 'unbound'
 	if not conditionsGiveCapabilities(p, ms: ms, nt: nt, iface: iface, conditions: conditions) and not requireCapabilities(c, p: p, ms: ms, site: site, nt: nt, iface: iface, errs: errs) 'capability'
 		return
 	end 'capability'
 	// The 'where' of the interface and of each interface it extends bounds the types a conformance binds to its associated
 	// types, which the verify stage checks here, at the conformance, rather than at each use of it. An interface that an
-	// 'extends' leaves bare binds none of its parent's, which that parent's 'where' then says nothing of.
+	// 'extends' clause refused (E2056) binds none of its parent's, which that parent's 'where' then says nothing of.
 	for link in ast.interfaceLinks(ms.types, reads: p.types, iface: iface, bindings: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs)) 'links'
 		if link.bindings.count() != ast.typeEntry(ms.types, reads: p.types, t: link.origin).typeParams.count() then continue 'links'
 		var args = oneType(own)
@@ -237,22 +231,9 @@ function checkInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	let declaredOnly = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: iface, want: ast.LibraryInterface.anyInterface)
 	for req in reqs 'sigs'
-		let bound = boundByConformance(c, p: p, ms: ms, own: own, req: req)
-		if not requireImplements(c, p: p, ms: ms, site: site, nt: orig, own: own, req: bound, inherited: req.iface != iface, conditions: conditions, declaredOnly: declaredOnly, lacks: lacks, errs: errs) then return
+		if not requireImplements(c, p: p, ms: ms, site: site, nt: orig, own: own, req: req, inherited: req.iface != iface, conditions: conditions, declaredOnly: declaredOnly, lacks: lacks, errs: errs) then return
 	end 'sigs'
 end 'checkInterface'
-
-// boundByConformance is the requirement req, inherited from an interface whose associated types the interface it was found
-// in does not bind, at what the type own's conformance to that interface binds them to, as maxon searches the clause:
-// `implements Cursor with Pos, BiCursor` meets `BiCursor`'s inherited `current() returns Element` with a `Pos`. Where own
-// has no such conformance, or req is bound already, it is req as found, and a name that nothing binds denotes itself.
-function boundByConformance(c Checker, p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, req ast.Requirement) returns ast.Requirement
-	let declaring = ast.originOf(ms.types, reads: p.types, t: req.iface)
-	if req.bindings.count() > 0 or ast.typeEntry(ms.types, reads: p.types, t: declaring).typeParams.count() == 0 then return req.clone()
-	let conformance = conformanceTo(p, ms: ms, from: c.modID, t: own, iface: declaring)
-	if conformance == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: conformance).typeArgs.count() == 0 then return req.clone()
-	return ast.Requirement.make(req.iface, sig: req.sig, bindings: ast.typeEntry(ms.types, reads: p.types, t: conformance).typeArgs.clone())
-end 'boundByConformance'
 
 // conditionsGiveCapabilities is whether the conditions of a conditional conformance of nt to iface bound each type parameter
 // of nt by an interface that extends what iface extends of Copyable and Droppable, so that every instance the conformance
@@ -407,8 +388,8 @@ function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m 
 		var args as ast.TypeIDList
 		match consumes ast.seenExtensionArgs(p, ms: ms, from: c.modID, recv: own, fid: m) 'bound'
 			some(a) then args = a
-			// A conformance that binds none of the interface's associated types is refused (E3016): the method is taken to
-			// meet the requirement, so that only that refusal is reported.
+			// A conformance whose clause was refused (E2056) binds none of the interface's associated types: the method is
+			// taken to meet the requirement, so that only that refusal is reported.
 			none then return true
 		end 'bound'
 		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: args)
@@ -796,8 +777,8 @@ end 'conditionText'
 // conditionsImply is whether each bound of the 'where' of the extension that adds method, which meets a requirement of a
 // conformance of own under conditions, is one that the conditions or the declaration of the type parameter of own it bounds
 // give or extend: of an interface's extension, the parameter that the conformance binds the associated type to, where a
-// concrete type the module sees meeting it meets it too. A conformance that binds none of the interface's associated types
-// is refused (E3016) where its methods are matched.
+// concrete type the module sees meeting it meets it too. A conformance whose clause was refused (E2056) binds none of the
+// interface's associated types, and the refusal is the one reported.
 function conditionsImply(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, own ast.TypeID, conditions ast.ParamBoundList, method ast.FuncID, mutates errs diag.ErrorList) returns bool
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
 	var args = generics.clone()
@@ -875,7 +856,7 @@ function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'interfaceValue'
 	if typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'parameter'
 		if not boundsExtend(p, ms: ms, bounds: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: arg), iface: iface) 'unbounded'
-			checkFailFixed(c.modID, off: off, code: diag.errBoundNotMet, msg: "the type parameter '{argName}' is not known to be {ifaceName}, which the type argument for '{paramName}' must be: add the bound, '{argName} implements {ifaceName}'", fix: paramBoundFix(p, ms: ms, fn: inFn, param: arg, bound: ifaceName), errs: errs)
+			failUnlessRefused(c, p: p, ms: ms, t: arg, off: off, code: diag.errBoundNotMet, msg: "the type parameter '{argName}' is not known to be {ifaceName}, which the type argument for '{paramName}' must be: add the bound, '{argName} implements {ifaceName}'", fix: paramBoundFix(p, ms: ms, fn: inFn, param: arg, bound: ifaceName), errs: errs)
 		end 'unbounded'
 		return
 	end 'parameter'
@@ -906,6 +887,10 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'source'
 		return
 	end 'seen'
+	if refusedReaching(c, p: p, ms: ms, t: arg) 'refused'
+		diag.pushConsequence(errs, code: diag.errBoundNotMet, message: unseenConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), module: c.modID, offset: off)
+		return
+	end 'refused'
 	let argName = nameOfType(p, ms: ms, t: arg)
 	let paramName = nameOfType(p, ms: ms, t: param)
 	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()

@@ -295,7 +295,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: specs/generic-types/error.wrong-arity.maxon:9:17: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.wrong-arity.maxon:9:17: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
 <!-- test: error.an-instance-with-more-than-sixty-four-type-arguments-is-refused -->
@@ -2939,8 +2939,8 @@ error E3018: specs/generic-types/error.field-access-on-builtin-array-base.maxon:
 <!-- test: error.field-access-on-undeclared-generic-base -->
 The other way a generic base has no `StructLayout`: nothing declares it. A parameter
 typed by such an alias reaches the same field-access door, and must say what is
-actually wrong — the `with` — rather than crash. (`checkGenericInstance` records E2055
-against that `with`, and the field access that follows from it is not reported.)
+actually wrong — the unknown name — rather than crash. (The unknown name is reported, as it is without
+a `with` after it, and the field access that follows from it is not reported.)
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -2955,12 +2955,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: specs/generic-types/error.field-access-on-undeclared-generic-base.maxon:4:22: Type 'Nonexistent' has no associated types
+error E3011: specs/generic-types/error.field-access-on-undeclared-generic-base.maxon:4:22: Unknown type 'Nonexistent'
 ```
 
 <!-- test: error.field-reads-of-an-undeclared-generic-base-report-only-the-with -->
 Two reads of a value whose type is the refused alias, in two functions, and a `sizeof` of it: each is a consequence of
-the one E2055 recorded at the `with`, so the `with` is reported once and nothing else is.
+the one unknown name recorded at the base, so the name is reported once and nothing else is.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
@@ -2979,12 +2979,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: specs/generic-types/error.field-reads-of-an-undeclared-generic-base-report-only-the-with.maxon:4:22: Type 'Nonexistent' has no associated types
+error E3011: specs/generic-types/error.field-reads-of-an-undeclared-generic-base-report-only-the-with.maxon:4:22: Unknown type 'Nonexistent'
 ```
 
 <!-- test: error.field-read-of-a-qualified-undeclared-generic-base-reports-only-the-with -->
 A base written through a directory is judged under that spelling, and the field read that follows is a consequence of
-the one E2055 recorded at the `with`.
+the one undeclared name recorded at the base.
 ```maxon
 // --- file: alpha/helper.maxon
 export function helper() returns ExitCode
@@ -3005,7 +3005,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: specs/generic-types/error.field-read-of-a-qualified-undeclared-generic-base-reports-only-the-with.maxon:10:19: Type 'alpha.Nonexistent' has no associated types
+error E2073: specs/generic-types/error.field-read-of-a-qualified-undeclared-generic-base-reports-only-the-with.maxon:10:19: module alpha declares no 'Nonexistent'
 ```
 
 <!-- test: a-directory-qualified-generic-base-names-that-directorys-type -->
@@ -3159,7 +3159,7 @@ error E3008: specs/generic-types/error.a-directory-qualified-generic-base-the-di
 An instance is interned for whatever base a `with` names, declared or not, so the
 whole-program instance walks (`noteDestructorUsage`'s managed-opaque-element rooting
 among them) meet an undeclared base with no fields to read. They must answer "no
-fields" and let the E2055 already recorded at the `with` be the verdict, rather than
+fields" and let the unknown name already recorded at the base be the verdict, rather than
 die inside `ProgramSignatures.baseLayoutOf` before any diagnostic is printed. ⚠ This case
 and its `sizeof` sibling below spell the undeclared base `Nonexistent`, not the name of a
 real generic: a base that is undeclared only until someone builds it dates the test to the
@@ -3175,7 +3175,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: specs/generic-types/error.undeclared-generic-base-reaches-no-layout-query.maxon:4:20: Type 'Nonexistent' has no associated types
+error E3011: specs/generic-types/error.undeclared-generic-base-reaches-no-layout-query.maxon:4:20: Unknown type 'Nonexistent'
 ```
 
 <!-- test: error.field-write-on-builtin-base-a-declaration-also-claims -->
@@ -3252,7 +3252,7 @@ error E2015: <fragment>:12:9: Unsupported: a field access on 'v': `FixedArray` i
 The other query that assumes an instance's base exists, and it is NOT the field walks'
 gate: `genericInstanceBoxSize` answers for a BUILTIN (the fixed 48-byte record) as happily
 as for a declared base, and has nothing to say only when the base is neither. `sizeof`
-folds at PARSE time, while the E2055 `checkGenericInstance` recorded against this `with` is
+folds at PARSE time, while the unknown name recorded at this base is
 drained whole-program afterwards — so `sizeof` must refuse the unknown base itself, or it dies
 inside `ProgramSignatures.baseLayoutOf`'s sibling with a stack trace and the real diagnostic never
 printed. `sizeof(Array with Int)` folds to 48; only an unknown base is refused. (`Nonexistent`
@@ -3267,7 +3267,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2055: specs/generic-types/error.sizeof-of-undeclared-generic-base.maxon:4:20: Type 'Nonexistent' has no associated types
+error E3011: specs/generic-types/error.sizeof-of-undeclared-generic-base.maxon:4:20: Unknown type 'Nonexistent'
 ```
 
 <!-- test: error.bare-int-type-arg -->
@@ -5901,7 +5901,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: specs/generic-types/error.a-wrong-arity-instance-inside-a-field-reports-the-arity-error.maxon:12:20: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.a-wrong-arity-instance-inside-a-field-reports-the-arity-error.maxon:12:20: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
 <!-- test: error.a-wrong-arity-alias-in-a-type-reports-the-arity-error-instead-of-panicking -->
@@ -5928,7 +5928,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: <fragment>:8:18: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.a-wrong-arity-alias-in-a-type-reports-the-arity-error-instead-of-panicking.maxon:8:18: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
 <!-- test: error.a-wrong-arity-alias-field-read-reports-only-the-arity-error -->
@@ -5954,7 +5954,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: <fragment>:8:18: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.a-wrong-arity-alias-field-read-reports-only-the-arity-error.maxon:8:18: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
 <!-- test: error.a-wrong-arity-alias-field-read-in-a-generic-body-still-reports-the-arity-error -->
@@ -5981,7 +5981,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: <fragment>:7:17: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.a-wrong-arity-alias-field-read-in-a-generic-body-still-reports-the-arity-error.maxon:7:17: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
 <!-- test: error.a-wrong-arity-extension-alias-every-conformer-overrides-still-reports-the-arity-error -->
@@ -6022,7 +6022,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: <fragment>:14:27: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.a-wrong-arity-extension-alias-every-conformer-overrides-still-reports-the-arity-error.maxon:14:27: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
 <!-- test: error.a-wrong-arity-alias-in-a-conditional-extension-no-conformer-meets-reports-the-arity-error -->
@@ -6070,7 +6070,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: <fragment>:14:27: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.a-wrong-arity-alias-in-a-conditional-extension-no-conformer-meets-reports-the-arity-error.maxon:14:27: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
 <!-- test: error.a-wrong-arity-alias-in-an-extension-of-an-interface-nothing-implements-reports-the-arity-error -->
@@ -6094,7 +6094,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: <fragment>:12:27: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.a-wrong-arity-alias-in-an-extension-of-an-interface-nothing-implements-reports-the-arity-error.maxon:12:27: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
 <!-- test: error.a-wrong-arity-top-level-alias-used-by-a-function-reports-the-arity-error-instead-of-panicking -->
@@ -6118,7 +6118,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2056: <fragment>:7:17: generic type 'Pair' expects 2 type argument(s), but 1 were supplied
+error E2056: specs/generic-types/error.a-wrong-arity-top-level-alias-used-by-a-function-reports-the-arity-error-instead-of-panicking.maxon:7:17: 'Pair' declares 2 type parameter(s) and is given 1: write 'Pair with (A, B)'
 ```
 
 <!-- test: a-nested-datatype-through-a-function-typed-field-compiles -->

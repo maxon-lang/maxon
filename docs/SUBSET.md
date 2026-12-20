@@ -1134,18 +1134,17 @@ end 'wrap'
   reach `Base`'s methods. An interface that requires again a method of one it extends has two requirements of the name: a call of it through a
   bound or a value of the interface means the one that takes as many arguments as it passes, as maxon picks it, and is
   `E3114` where both take that many. A chain that comes back to the interface is `E3091`. An associated type of `Base`
-  is not `Derived`'s, as in maxon: `Derived`'s are its own `uses` alone, which a conformance or an instance of it binds and
-  counts (`E2056`, `E2066` for a parenthesized list), so `interface BiCursor extends Cursor` has none and `implements
-  BiCursor with Pos` is `E2055`, as is any `with` on an interface that declares no `uses`, wherever it is written. An
-  interface that means to take its parent's argument declares the parameter and passes it on, `interface BiCursor uses
-  Element extends Cursor with Element`, as the library's `BidirectionalIterator` does: `implements BiCursor with Pos` then
-  implies `Cursor with Pos`. An inherited requirement reads `Base`'s at what `Derived` binds them to: the
-  `with` of its `extends` clause, `interface IntWalker extends Walker with Ints` or `extends Walker with Extra` over its
-  own `Extra` (one written with its own inside another type is `E2015`), else its own of the same name
-  (`interface Sink extends Source uses Item`), as maxon binds them (`ast.inheritedBindings`); one that it binds to neither
-  is read at what the type's conformance to `Base` binds, `implements Cursor with Pos, BiCursor`, as maxon searches the
-  clause, and else stays `Base`'s own. So `type K implements IntWalker` needs no `with`, and a bound of `T implements
-  BiCursor` beside `T implements Cursor with E` types `Cursor`'s methods by `E`. The parents are declared after the
+  is not `Derived`'s: `Derived`'s are its own `uses` alone, which a conformance or an instance of it binds and counts
+  (`E2056`), and any `with` on an interface that declares no `uses` is `E2055`, wherever it is written. A generic `Base` is
+  named with its arguments after `extends` and after `implements`: a bare one (`interface BiCursor extends Cursor`, `type
+  K implements Cursor`) is `E2056` at the type reference, `'Cursor' declares 1 type parameter(s) and is given 0: write
+  'Cursor with Element'`. An interface that means to take its parent's argument declares the parameter and passes it on,
+  `interface BiCursor uses Element extends Cursor with Element`, as the library's `BidirectionalIterator` does: `implements
+  BiCursor with Pos` then implies `Cursor with Pos`, and a type names the conformance to `BiCursor` alone. An inherited
+  requirement reads `Base`'s at what `Derived` binds them to by the `with` of its `extends` clause, `interface IntWalker
+  extends Walker with Ints` or `extends Walker with Extra` over its own `Extra` (one written with its own inside another
+  type is `E2015`); `ast.inheritedBindings` answers them. So `type K implements IntWalker` needs no `with`, and a bound of
+  `T implements BiCursor with E` types `Cursor`'s methods by `E`. The parents are declared after the
   interface's associated types (`check.declareParentInterfaces`). A bound or a conformance of `Derived` meets one of
   `Base` at the types it binds there, and a call infers through it. An interface, a type's conformances and a type
   parameter's bounds reach each interface at one binding: two reaches that can differ (`extends Base with W, Right with V`, or
@@ -1159,9 +1158,9 @@ end 'wrap'
 - **Associated types.** An interface declares associated types with `uses` after its name (`interface Cursor uses
   Element`), which its signatures name. A type binds them where it implements it, one type bare and several in
   parentheses, as any type arguments: `type IntCur implements Cursor with Integer`, `type Both implements Duo with
-  (Score, Weight)`, `type Holder uses E implements Cursor with E`. A conformance that binds none is `E3016` (`Type
-  'Broken' does not define required associated type 'Element' ...`), any other count `E2056` (any `with` at all on an
-  interface that declares none is `E2055`), and each method is
+  (Score, Weight)`, `type Holder uses E implements Cursor with E`. Any other count, none included, is `E2056`
+  (`type Broken implements Cursor`: `'Cursor' declares 1 type parameter(s) and is given 0: write 'Cursor with Element'`; any
+  `with` at all on an interface that declares none is `E2055`), and each method is
   checked against the requirement with the bound types in place of the associated ones. A bare `int` or `float` bound
   there (`implements Taker with float`) is the unnamed full range of its kind, which a method's parameter or result written
   with any alias of that kind meets (`take(e Real)`, `give() returns Real`), as maxon lets a named value decay into an
@@ -1362,7 +1361,7 @@ end 'main'
 - **Which interfaces.** One whose requirement names `Self`, or is static, is a bound and nothing else (`E3905`, in the
   verify stage, when every interface has its requirements); one with associated types is a value type with them bound
   (`Seq with Integer`), or bare (`Seq`), a value of any type that implements it whatever that type binds them to, through
-  which only a requirement whose signature names none of them is called (`E3120`, see "Where it differs from Maxon" in DIFFERENCES.md).
+  which only a requirement whose signature names none of them is called, and no method an extension of it adds (`E3120`, see "Where it differs from Maxon" in DIFFERENCES.md).
 - **Associated types held at an interface.** A value goes in an interface value whose associated type is held at an
   interface it binds otherwise: an `UpBag`, which `implements Bag with (Integer, UpCursor)`, is put in a `Bag with
   (Integer, Cursor with Integer)` where `UpCursor` implements `Cursor with Integer`, as maxon's

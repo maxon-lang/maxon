@@ -249,7 +249,7 @@ function requireBoxConforms(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.typeParam) 'parameter'
 		if not boundsExtend(p, ms: ms, bounds: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: src), iface: box.iface) 'unbounded'
 			let name = nameOfType(p, ms: ms, t: src)
-			checkFail(c.modID, off: box.off, code: box.code.clone(), msg: "{box.refusal}: the type parameter '{name}' is not known to implement it; add the bound '{name} implements {ifaceName}'", errs: errs)
+			failUnlessRefused(c, p: p, ms: ms, t: src, off: box.off, code: box.code.clone(), msg: "{box.refusal}: the type parameter '{name}' is not known to implement it; add the bound '{name} implements {ifaceName}'", fix: diag.Fix.none(), errs: errs)
 		end 'unbounded'
 		return
 	end 'parameter'
@@ -273,6 +273,10 @@ end 'requireWidened'
 // refuseWidening refuses a value that is not widened to the interface instance it is put in: where its type's conformance
 // binds an associated type that the instance holds at an interface, the refusal says why that binding is not widened.
 function refuseWidening(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates errs diag.ErrorList)
+	if refusedReaching(c, p: p, ms: ms, t: box.src) or refusedReaching(c, p: p, ms: ms, t: box.iface) 'refused'
+		diag.pushConsequence(errs, code: box.code.clone(), message: box.refusal.clone(), module: c.modID, offset: box.off)
+		return
+	end 'refused'
 	let typeName = nameOfType(p, ms: ms, t: box.src)
 	let ifaceName = nameOfType(p, ms: ms, t: box.iface)
 	let declName = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: box.iface))
@@ -327,7 +331,7 @@ function witnessCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if named.count() == 0 'notRequired'
 		let added = interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: iface, have: oneType(iface), name: name, errs: errs)
 		if added.isSome() then return added.unwrap()
-		failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: "'{ifaceName}' has no method '{name}': a value of an interface has the methods the interface requires and those that the extensions of it that are seen here add, and no others", errs: errs)
+		failUnlessRefused(c, p: p, ms: ms, t: iface, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errUnknownFunction, msg: "'{ifaceName}' has no method '{name}': a value of an interface has the methods the interface requires and those that the extensions of it that are seen here add, and no others", fix: diag.Fix.none(), errs: errs)
 		return ast.noType
 	end 'notRequired'
 	var sig as ast.FuncID
@@ -363,12 +367,19 @@ function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState
 		some(u) then unclaimed = u
 		none then return true
 	end 'unclaimed'
-	let reach = "a handle of the bare '{ifaceName}' reaches a service of any type" if handle else "a value of the bare '{ifaceName}' holds a value of any type"
 	let act = "send" if handle else "call"
-	let fix = "declare the handle at '{ifaceName}.handle with <binding>'" if handle else "declare the value at '{ifaceName} with <binding>'"
-	failAt(c, p: p, ms: ms, node: call, code: diag.errUnclaimedAssociatedType, msg: "'{ifaceName}.{name}' names the associated type '{unclaimed}', and {reach} that implements it, whatever that type binds '{unclaimed}' to, so nothing here says what the {act} takes or gives: {fix}, which says it", errs: errs)
+	failUnclaimed(c, p: p, ms: ms, node: call, cause: "'{ifaceName}.{name}' names the associated type '{unclaimed}'", iface: ifaceName, unclaimed: unclaimed, says: "the {act} takes or gives", handle: handle, errs: errs)
 	return false
 end 'requirementReached'
+
+// failUnclaimed refuses (E3120) a use at node through a value, or a handle where handle, of the bare interface iface, which
+// holds a value of any type that implements it: cause says what in the use depends on the associated type unclaimed, and says
+// what the use cannot know without it.
+function failUnclaimed(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes cause String, iface String, unclaimed String, says String, handle bool, mutates errs diag.ErrorList)
+	let reach = "a handle of the bare '{iface}' reaches a service of any type" if handle else "a value of the bare '{iface}' holds a value of any type"
+	let fix = "declare the handle at '{iface}.handle with <binding>'" if handle else "declare the value at '{iface} with <binding>'"
+	failAt(c, p: p, ms: ms, node: node, code: diag.errUnclaimedAssociatedType, msg: "{cause}, and {reach} that implements it, whatever that type binds '{unclaimed}' to, so nothing here says what {says}: {fix}, which says it", errs: errs)
+end 'failUnclaimed'
 
 // requiredTwice says that two interfaces that one extends require name, as first and second, and that through, a call, a send
 // or a name of a send's error, reaches one of them.

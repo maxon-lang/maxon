@@ -1098,11 +1098,9 @@ function refuseStaticThroughValue(c Checker, p ast.Project, ms ast.ModuleState, 
 end 'refuseStaticThroughValue'
 
 // lacksForRefusal is whether the type t, which lacks the function a call of written names, is one an error refused a member of
-// (ast.TypeEntry.refused): the call is then a consequence of that error, which halts the body.
+// or of an interface it implements (refusedReaching): the call is then a consequence of that error, which halts the body.
 function lacksForRefusal(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, written String, mutates errs diag.ErrorList) returns bool
-	if not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).refused 'sound'
-		return false
-	end 'sound'
+	if not refusedReaching(c, p: p, ms: ms, t: t) then return false
 	diag.pushConsequence(errs, code: diag.errUnknownFunction, message: undefinedFunctionText(written), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
 	return true
 end 'lacksForRefusal'
@@ -1125,10 +1123,24 @@ function callInterfaceExtension(mutates c Checker, p ast.Project, mutates ms ast
 		some(args) then return callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
 		none then break
 	end 'bound'
-	// The conformance binds none of the interface's associated types, which the conformance check refuses (E3016).
+	if refusesBareExtensionCall(c, p: p, ms: ms, call: call, iface: content, method: method, errs: errs) then return ast.noType
+	// A conformance or a bound whose clause was refused (E2056) binds none of the interface's associated types.
 	diag.pushConsequence(errs, code: diag.errConformance, message: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name}' is added by an extension of an interface whose associated types the conformance of '{nameOfType(p, ms: ms, t: content)}' does not bind", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
 	return ast.noType
 end 'callInterfaceExtension'
+
+// refusesBareExtensionCall refuses (E3120) the call of the method that an extension of an interface adds, through a value of the
+// bare interface iface: the instance of the method is made at what a type binds the interface's associated types to, which
+// the value does not say. It is false where iface is no bare interface.
+function refusesBareExtensionCall(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, iface ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList) returns bool
+	let origin = ast.originOf(ms.types, reads: p.types, t: iface)
+	if origin != iface or ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.isEmpty() or not typeHasKind(p, ms: ms, t: iface, kind: ast.TypeKind.interfaceTy) then return false
+	let ifaceName = nameOfType(p, ms: ms, t: iface)
+	let extended = nameOfType(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
+	let unclaimed = nameOfType(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: origin).typeParamAt(0))
+	failUnclaimed(c, p: p, ms: ms, node: call, cause: "'{ifaceName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name}' is added by an extension of '{extended}', whose instance is made at what a type binds the associated type '{unclaimed}' to", iface: ifaceName, unclaimed: unclaimed, says: "the call runs", handle: false, errs: errs)
+	return true
+end 'refusesBareExtensionCall'
 
 // interfaceExtensionCall types the call of the method name on a value of the type content that implements the interfaces have,
 // where an extension of one of them adds it. It is none where none does, and some of noType where the lookup or the call was
@@ -1549,7 +1561,7 @@ end 'boundCall'
 function unrequiredBoundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, param ast.TypeID, receiver ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	let added = interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: param, have: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param), name: name, errs: errs)
 	if added.isSome() then return added.unwrap()
-	failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.noBoundRequirement(name, param: nameOfType(p, ms: ms, t: param)), errs: errs)
+	failUnlessRefused(c, p: p, ms: ms, t: param, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errUnsupportedFeature, msg: diag.noBoundRequirement(name, param: nameOfType(p, ms: ms, t: param)), fix: diag.Fix.none(), errs: errs)
 	return ast.noType
 end 'unrequiredBoundCall'
 

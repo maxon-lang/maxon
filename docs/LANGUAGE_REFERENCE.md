@@ -1924,13 +1924,14 @@ type Scores implements Container with Score
 end 'Scores'
 ```
 
-Several associated types bind positionally: `implements Iterable with (Entry, MapIterator)`. A missing
-binding or a method whose types disagree with the binding is **E3016**. A `with` that gives an interface another
-number of arguments than its `uses` declares is **E2056**, and any at all where it declares none is **E2055**: an
+Several associated types bind positionally: `implements Iterable with (Entry, MapIterator)`. A method
+whose types disagree with the binding is **E3016**. A `with` that gives an interface another number of arguments than
+its `uses` declares, none included, is **E2056**, and any at all where it declares none is **E2055**: an
 interface with no `uses` takes no `with`. An interface that
 takes the argument of the generic one it extends declares the parameter and passes it on, `interface
 BidirectionalIterator uses Element extends Iterator with Element`, and a type that implements it implements the parent
-at the same argument.
+at the same argument. A generic interface named bare after `extends` or `implements` is **E2056**, whatever the
+interface that names it declares: `'Iterator' declares 1 type parameter(s) and is given 0: write 'Iterator with Element'`.
 
 ### Parameterized Existentials
 

@@ -168,7 +168,8 @@ let result = p.sum() // Call sum() method on instance p
 
 ### Error: Missing Type Binding
 
-If a type doesn't bind required associated types:
+A type that implements an interface with `uses` writes one `with` argument for each name. Leaving the `with` off
+is refused at the interface it names, and the message gives the spelling that fits:
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
@@ -190,7 +191,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/associated-types/docs-example-3.maxon:8:6: Type 'Broken' does not define required associated type 'Element' from interface 'HasElement'
+error E2056: specs/associated-types/docs-example-3.maxon:8:24: 'HasElement' declares 1 type parameter(s) and is given 0: write 'HasElement with Element'
 ```
 
 ### Error: Partial Implementation
@@ -454,7 +455,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/associated-types/missing-type-binding-error.maxon:9:6: Type 'Missing' does not define required associated type 'Element' from interface 'NeedsElement'
+error E2056: specs/associated-types/missing-type-binding-error.maxon:9:25: 'NeedsElement' declares 1 type parameter(s) and is given 0: write 'NeedsElement with Element'
 ```
 
 
@@ -1176,9 +1177,9 @@ end 'main'
 **Parentheses make the list explicit, so its LENGTH is something the author asserted and can be wrong
 about.** Without them the length is decided by the interface's `uses` arity and a trailing comma
 legitimately belongs to the outer `implements` list — which is why the parser consumes exactly `arity` items
-there. No argument is ever dropped: an interface with no `uses` takes no `with` at all (`E2055`), a
-parenthesized list longer than the two or more names of an interface's `uses` is `E2066`, and any other
-count that is not the interface's own is `E2056`.
+there. No argument is ever dropped: an interface with no `uses` takes no `with` at all (`E2055`), and any
+other count that is not the interface's own, a parenthesized list longer than its `uses` names included,
+is `E2056`.
 
 Without the refusal, `implements One with (Integer, Float)` against `interface One uses A` would bind
 `A := Integer`, drop `Float` and compile: a typo nothing reported.
@@ -1195,7 +1196,7 @@ rather than two separate type arguments, collapsed into one `__TupleN`.
 `with (T)` holds none and stays one ordinary binding (the case further down pins it), and `with ((A, B))`
 holds its comma one level DOWN and stays one binding whose single item is the tuple (pinned too). Only
 `with (A, B)` moves, and only at arity one. A list longer than the names of an
-interface with two or more is `E2066`, and any list against an interface with none is `E2055`.
+interface with two or more is `E2056`, and any list against an interface with none is `E2055`.
 
 ⚠ **AND THE SURPLUS TYPO IS STILL CAUGHT AT ARITY ONE**, by the check that has the last word about it:
 `A` is the tuple, so a `get()` that returns `Integer` disagrees with the requirement — and the sentence
@@ -1297,8 +1298,8 @@ end 'main'
 error E2055: <fragment>:9:21: Type 'NoUses' has no associated types
 ```
 
-A parenthesized list longer than the two or more `uses` names of an interface is refused at its parenthesis, as
-`E2066`:
+A parenthesized list longer than the two or more `uses` names of an interface is refused at the interface
+named in `implements`, as `E2056`, whose text names the spelling that fits:
 
 <!-- test: error.surplus-parenthesized-argument-against-two-uses -->
 ```maxon
@@ -1326,7 +1327,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2066: <fragment>:9:31: interface 'Duo' declares 2 associated type(s), but this parenthesized 'with' clause binds 3
+error E2056: specs/associated-types/error.surplus-parenthesized-argument-against-two-uses.maxon:9:22: 'Duo' declares 2 type parameter(s) and is given 3: write 'Duo with (P, Q)'
 ```
 
 
@@ -1525,7 +1526,7 @@ end 'main'
 
 The outer parentheses open the LIST; a `(…)` INSIDE one of its items is an ordinary tuple TYPE
 reference, so `with ((Integer, Float))` binds ONE argument and is accepted where `with (Integer, Float)`
-is refused. That distinction is the entire reason E2066 removes no capability: an author who genuinely
+is refused. That distinction is the entire reason the surplus refusal removes no capability: an author who genuinely
 means "bind this one associated type to a pair" has a spelling, and the refused program is the one that
 meant two bindings and had one to give.
 
@@ -1570,9 +1571,9 @@ end 'main'
 
 ### ⚖ An `extends`-INHERITED `uses` name does NOT count toward the arity, and the verdict is the same either way
 
-The arity of `interface Sub extends Base` is its OWN `uses` names, none here, and not the names `Base` declares:
-the compiler does not inherit associated-type BINDINGS through an `extends` that passes no argument on, so
-widening the count without also inheriting the binding would accept an argument nothing then substitutes.
+The arity of `interface Sub extends Base with Integer` is its OWN `uses` names, none here, and not the names
+`Base` declares: `Sub` fixes `Base`'s `Element` at `Integer` in its `extends` and binds nothing of its own, so
+widening the count to `Base`'s names would accept an argument nothing then substitutes.
 
 ⚠ **`Sub` takes no `with`, so `implements Sub with (Integer)` is `E2055` at the `with`, and so is the same
 program without the parentheses (the case below).** An `extends` that means to take the argument declares the
@@ -1587,7 +1588,7 @@ interface Base uses Element
 	function get() returns Element
 end 'Base'
 
-interface Sub extends Base
+interface Sub extends Base with Integer
 	function extra() returns Integer
 end 'Sub'
 
@@ -1631,7 +1632,7 @@ interface Base uses Element
 	function get() returns Element
 end 'Base'
 
-interface Sub extends Base
+interface Sub extends Base with Integer
 	function extra() returns Integer
 end 'Sub'
 
@@ -1705,6 +1706,35 @@ end 'main'
 ```
 ```exitcode
 42
+```
+
+
+### A bare `extends` of a generic interface is refused at its type reference
+
+An `extends` names its parent with the arguments it passes on: an interface that declares `uses` is named with
+one argument for each of them, and nothing is inherited by a child that writes the parent bare, neither by the
+parent's name nor through a conformer that lists both. `interface Sub extends Base` against `Base uses Element`
+is `E2056` at `Base`, and the message names the spelling that fits.
+
+<!-- test: error.a-bare-extends-of-a-generic-interface-is-refused-at-its-type-reference -->
+```maxon
+
+typealias Integer = int(i64.min to i64.max)
+
+interface Base uses Element
+	function get() returns Element
+end 'Base'
+
+interface Sub extends Base
+	function extra() returns Integer
+end 'Sub'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2056: specs/associated-types/error.a-bare-extends-of-a-generic-interface-is-refused-at-its-type-reference.maxon:9:23: 'Base' declares 1 type parameter(s) and is given 0: write 'Base with Element'
 ```
 
 <!-- test: associated-types.uses-name-shadowing-a-builtin -->
@@ -2463,11 +2493,11 @@ end 'main'
 <!-- test: error.extends-projected-associated-type-disagreement -->
 <!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
 ⭐⭐ **E3119 MUST NOT BE ESCAPABLE THROUGH `extends`, AND THE ESCAPE IS A SILENT WRONG ANSWER.** `Base` declares
-`take(e Element)`; `Derived extends Base` redeclares `uses Element`; two conformers of `Derived` bind it
-to `Integer` and to `float`; the dispatch goes through a `Derived` existential.
+`take(e Element)`; `Derived` declares `uses Element` and passes it to `Base`; two conformers of `Derived`
+bind it to `Integer` and to `float`; the dispatch goes through a `Derived` existential.
 A check that scans only `Derived`'s OWN requirements (which write nothing), with a lowering that resolves
-the formal against the DECLARING interface `Base` — which no conformance names (`implements Base with X`
-is unconstructible, E3016), so it answers "nothing conforms" and falls back to the machine word for every
+the formal against the DECLARING interface `Base` — which no conformance names (the conformers implement
+`Derived`, not `Base`), so it answers "nothing conforms" and falls back to the machine word for every
 inherited requirement — **compiles clean and answers `31` on x64-windows where the program computes `51`,
 while wasm traps.**
 ⇒ Both use the TRANSITIVE list a witness table actually holds (`interfaceWitnessSlots`) and key on
@@ -2479,7 +2509,7 @@ interface Base uses Element
 	function take(e Element) returns Integer
 end 'Base'
 
-interface Derived extends Base uses Element
+interface Derived uses Element extends Base with Element
 	function extra() returns Integer
 end 'Derived'
 
@@ -2545,7 +2575,7 @@ interface Base uses Element
 	function take(e Element) returns Integer
 end 'Base'
 
-interface Derived extends Base uses Element
+interface Derived uses Element extends Base with Element
 	function extra() returns Integer
 end 'Derived'
 
@@ -2589,7 +2619,7 @@ interface Source uses Item
 	function take(item Item) returns Item
 end 'Source'
 
-interface Sink extends Source uses Item
+interface Sink uses Item extends Source with Item
 	function extra() returns Integer
 end 'Sink'
 
@@ -2636,7 +2666,7 @@ interface Source uses Item
 	function take(item Item) returns Item
 end 'Source'
 
-interface Sink extends Source uses Item
+interface Sink uses Item extends Source with Item
 	function extra() returns Integer
 end 'Sink'
 
@@ -2678,7 +2708,7 @@ end 'main'
 
 <!-- test: a-base-interfaces-associated-type-through-a-derived-interface-that-does-not-redeclare-it -->
 <!-- skip: language difference: a call through a value of a bare interface of a requirement that names one of its associated types is refused (E3120), since an agreed binding would be a search over conformers, whose answer would change when a module is added (docs/DIFFERENCES.md: Associated types held at an interface) -->
-A derived interface that declares no `uses` of its own still returns the binding of its base's associated type, beside a file-scope alias of the same name.
+A derived interface that declares no `uses` of its own and fixes its base's associated type in its `extends` still returns that binding, beside a file-scope alias of the same name.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2688,11 +2718,11 @@ interface Source uses Item
 	function take(item Item) returns Item
 end 'Source'
 
-interface Sink extends Source
+interface Sink extends Source with Integer
 	function extra() returns Integer
 end 'Sink'
 
-type Keeper implements Source with Integer, Sink
+type Keeper implements Sink
 	let base as Integer
 
 	function take(item Integer) returns Integer
@@ -4186,28 +4216,29 @@ error E3125: <fragment>:30:34: this use of 'Seq' binds its associated type 'Elem
 ```
 
 
-### An INHERITED requirement is substituted by the conformance to the interface that DECLARED it
+### An INHERITED requirement is substituted by the binding passed on to the interface that DECLARED it
 
 ⭐⭐ **CONFORMING TO A DESCENDANT MUST NOT DESTROY THE ANCESTOR'S BINDING.** `Element` is *Cursor's*
-`uses` name, so a requirement that mentions it means whatever this type's conformance to **Cursor**
-bound it to — including when the requirement arrives in `BiCursor`'s slot list through `extends`.
-`BiCursor` declares no `uses` of its own, so a `collectInterfaceMethods` that substituted every slot under
-the ROOT entry's bindings would compare the inherited `current() returns Element` raw — `E3016 …
+`uses` name, so a requirement that mentions it means whatever the conformance binds `Cursor`'s `Element` to —
+including when the requirement arrives in `BiCursor`'s slot list through `extends`. `BiCursor` declares its
+own `uses Element` and passes it on (`extends Cursor with Element`), so `implements BiCursor with Pos` binds
+`Cursor`'s `Element` to `Pos`, and a `collectInterfaceMethods` that substituted every slot under the ROOT
+entry's bindings alone would compare the inherited `current() returns Element` raw — `E3016 …
 current() returns Pos (expected current() returns Element)` against a program that must compile and run.
 
-<!-- test: associated-types.extends.inherited-requirement-substituted-by-a-sibling-conformance -->
+<!-- test: associated-types.extends.inherited-requirement-substituted-by-the-binding-passed-on -->
 ```maxon
 interface Cursor uses Element
 	function current() returns Element
 end 'Cursor'
 
-interface BiCursor extends Cursor
+interface BiCursor uses Element extends Cursor with Element
 	function retreat(mutates self)
 end 'BiCursor'
 
 typealias Pos = int(0 to 100)
 
-type Walker implements Cursor with Pos, BiCursor
+type Walker implements BiCursor with Pos
 	var pos as Pos
 
 	static function create(p Pos) returns Self
@@ -4240,7 +4271,8 @@ end 'main'
 
 ### …and the clause may be written in either order
 
-The lookup is a SEARCH of the whole `implements` clause and not a look-behind, because an author may
+A clause may conform to the descendant and to the ancestor both. The two routes to `Cursor`'s `Element` agree,
+and the answer is a SEARCH of the whole `implements` clause and not a look-behind, because an author may
 write the descendant first, so an order-dependent answer here would be a defect.
 
 <!-- test: associated-types.extends.the-sibling-conformance-may-be-written-after-the-descendant -->
@@ -4249,13 +4281,13 @@ interface Cursor uses Element
 	function current() returns Element
 end 'Cursor'
 
-interface BiCursor extends Cursor
+interface BiCursor uses Element extends Cursor with Element
 	function retreat(mutates self)
 end 'BiCursor'
 
 typealias Pos = int(0 to 100)
 
-type Walker implements BiCursor, Cursor with Pos
+type Walker implements BiCursor with Pos, Cursor with Pos
 	var pos as Pos
 
 	static function create(p Pos) returns Self
@@ -4288,8 +4320,8 @@ end 'main'
 
 ### …and the NEGATIVE CONTROL: the ancestor conformance alone
 
-The case above with `, BiCursor` struck — the `BiCursor` interface still declared and `retreat()` still
-present, so the only thing removed is a CONFORMANCE. It does not depend on the inherited-requirement
+The case above conforming to `Cursor` alone — the `BiCursor` interface still declared and `retreat()` still
+present, so the only thing removed is the CONFORMANCE to `BiCursor`. It does not depend on the inherited-requirement
 substitution, which is what attributes a future regression to the `extends` half rather than to conformance
 generally.
 
@@ -4299,7 +4331,7 @@ public interface Cursor uses Element
 	function current() returns Element
 end 'Cursor'
 
-public interface BiCursor extends Cursor
+public interface BiCursor uses Element extends Cursor with Element
 	function retreat(mutates self)
 end 'BiCursor'
 
@@ -4336,14 +4368,14 @@ end 'main'
 ```
 
 
-### …and a name NO entry of the clause binds still denotes itself
+### …and a bare `extends` leaves the name unbound, so it is refused where it is written
 
-⚖ The binding comes from a conformance, never from an inheritance of ARITY: `implements BiCursor` writes
-no conformance to `Cursor` at all, so `Element` is bound by nothing and the requirement is compared as
-written. Writing the argument, `implements BiCursor with Pos`, is refused where the `with` stands, since
-`BiCursor` declares no `uses` of its own (`error.an-unparenthesized-argument-for-an-inherited-uses-name-is-refused`).
+⚖ The binding comes from an argument, never from an inheritance of ARITY: `interface BiCursor extends Cursor`
+passes `Cursor`'s `Element` nothing, and `implements BiCursor` writes no conformance to `Cursor`, so nothing
+would bind `Element` and the requirement could only be compared as written. The `extends` is refused where it
+is written, at `Cursor`, as `E2056`, and its message names the spelling that fits.
 
-<!-- test: error.extends.no-sibling-conformance-leaves-the-inherited-name-unbound -->
+<!-- test: error.extends.a-bare-extends-leaves-the-inherited-name-unbound -->
 ```maxon
 interface Cursor uses Element
 	function current() returns Element
@@ -4366,8 +4398,8 @@ type Walker implements BiCursor
 		return pos
 	end 'current'
 
-	function retreat()
-		pos = pos - 1
+	function retreat(mutates self)
+		pos = try pos - 1 otherwise panic("out of range")
 	end 'retreat'
 end 'Walker'
 
@@ -4379,9 +4411,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3016: specs/associated-types/error.extends.no-sibling-conformance-leaves-the-inherited-name-unbound.maxon:12:6: Partial interface implementation: type 'Walker' has 2 method(s) with wrong signature:
-  - retreat() does not declare 'mutates self' (expected retreat(mutates self), as BiCursor declares it)
-  - current() returns Pos (expected current() returns Element)
+error E2056: specs/associated-types/error.extends.a-bare-extends-leaves-the-inherited-name-unbound.maxon:6:28: 'Cursor' declares 1 type parameter(s) and is given 0: write 'Cursor with Element'
 ```
 
 
@@ -4406,13 +4436,13 @@ interface Cursor uses Element
 	function current() returns Element
 end 'Cursor'
 
-interface BiCursor extends Cursor
+interface BiCursor uses Element extends Cursor with Element
 	function retreat(mutates self)
 end 'BiCursor'
 
 typealias Pos = int(0 to 100)
 
-type Walker implements Cursor with Pos, BiCursor
+type Walker implements Cursor with Pos, BiCursor with Pos
 	var pos as Pos
 
 	static function create(p Pos) returns Self
@@ -4444,7 +4474,7 @@ error E3016: specs/associated-types/error.extends.wrong-signature-under-an-inher
 
 ### …and a clause that disagrees with itself about an inherited name is refused
 
-⚖ `Child` redeclares `Parent`'s `uses Element`, and the clause binds the name twice: `Child with Whole`
+⚖ `Child` declares `uses Element` and passes it to `Parent`, and the clause binds the name twice: `Child with Whole`
 and `Parent with Real`. A type implements an interface once, at one binding, and the two routes to `Parent`
 bind it at `Whole` and at `Real`, so the clause is refused where it adds the second (E3995).
 
@@ -4454,7 +4484,7 @@ interface Parent uses Element
 	function current() returns Element
 end 'Parent'
 
-interface Child extends Parent uses Element
+interface Child uses Element extends Parent with Element
 	function retreat(mutates self)
 end 'Child'
 

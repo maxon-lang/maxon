@@ -367,7 +367,7 @@ The compiler reports it as:
 
 ### E2055 — `genericBaseNotGeneric`
 
-A 'with' follows a name that has no type parameters: a type that is not generic, an interface that declares no 'uses', a type parameter, Self, or no type at all. Delete the 'with' and its arguments, or declare the type parameters (for an interface, the 'uses') that they bind.
+A 'with' follows a name that has no type parameters: a type that is not generic, an interface that declares no 'uses', a type parameter, or Self. A name that no declaration gives is an unknown type, whatever follows it. Delete the 'with' and its arguments, or declare the type parameters (for an interface, the 'uses') that they bind.
 
 The compiler reports it as:
 
@@ -375,11 +375,7 @@ The compiler reports it as:
 
 ### E2056 — `genericArityMismatch`
 
-A 'with' gives a generic type or an interface a number of type arguments other than it declares. Write one argument for each type parameter, or for an interface, one for each name of its 'uses'.
-
-The compiler reports it as:
-
-- `generic type '{typeName}' expects {expected} type argument(s), but {supplied} were supplied`
+A 'with' gives a generic type or an interface a number of type arguments other than it declares, or a generic interface is named in 'implements', 'extends' or a bound with no 'with' at all. Write one argument for each type parameter, or for an interface, one for each name of its 'uses': `Walker with Item`, `Iterable with (Element, Iter)`. An interface that extends a generic one declares its own 'uses' and passes them on: `interface Sub uses Element extends Base with Element`.
 
 ### E2058 — `parserTestOutsideTestFile`
 
@@ -446,14 +442,6 @@ The compiler reports it as:
 
 - `Malformed '#if' condition. Expected a predicate call -- 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', 'debugstream', or 'bootstrap' -- optionally combined with 'and', 'or', 'not' and parentheses`
 - `Unexpected text after the '#if' condition -- a condition ends at the end of its own line`
-
-### E2066 — `conformanceWithArgSurplus`
-
-A parenthesized 'with' list binds more associated types than the interface declares.
-
-The compiler reports it as:
-
-- `interface '{iface}' declares {declared} associated type(s), but this parenthesized 'with' clause binds {given}`
 
 ### E2067 — `builtinArgNamed`
 
@@ -703,7 +691,6 @@ The compiler reports it as:
 - `Partial interface implementation: type '{typeName}' is missing {count} method(s):`
 - `Partial interface implementation: type '{typeName}' has {count} method(s) with wrong signature:`
 - `Type '{typeName}' used in string interpolation must have a toString method`
-- `Type '{typeName}' does not define required associated type '{associated}' from interface '{interfaceName}'`
 
 ### E3017 — `semanticWhereConstraintViolation`
 
@@ -1022,7 +1009,7 @@ The compiler reports it as:
 
 ### E3120 — `associatedTypeReturnNotMachineWord`
 
-A call through a value of a bare interface, or a send through the handle of one, runs a requirement whose signature names an associated type that the value or the handle does not say the type of: declare it at the binding, `Sink with Amount` or `Sink.handle with Amount`.
+A call through a value of a bare interface, or a send through the handle of one, runs a requirement whose signature names an associated type that the value or the handle does not say the type of, or a method that an extension of the interface adds, whose instance is made at the associated types: declare it at the binding, `Sink with Amount` or `Sink.handle with Amount`.
 
 ### E3124 — `ifTryDiscardsResult`
 

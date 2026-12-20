@@ -12,7 +12,7 @@ The `Collection` interface provides indexed access and functional operations for
 
 **Interface:**
 ```text
-interface Collection uses Element extends Iterable
+interface Collection uses Element, Iter extends Iterable with (Element, Iter)
   function count() returns int
   function get(index int) returns Element throws ArrayError
   function set(index int, value Element) returns Self

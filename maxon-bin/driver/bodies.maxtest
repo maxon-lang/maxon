@@ -156,13 +156,24 @@ function expectChecked(path String)
 	end 'failed'
 end 'expectChecked'
 
-function expectCheckError(path String, code String, line Count, col Count)
+function checkedErrors(path String) returns diag.ErrorList
 	var errs = diag.ErrorList.create(0)
 	var p = loadProjectAt(path, errs: errs)
 	_ = checkedInTest(p, makesProgram: false, errs: errs)
 	ast.locateAllErrors(p, errs: errs)
-	expectFirstErrorAt(path, errs: errs, code: code, line: line, col: col)
+	return errs
+end 'checkedErrors'
+
+function expectCheckError(path String, code String, line Count, col Count)
+	expectFirstErrorAt(path, errs: checkedErrors(path), code: code, line: line, col: col)
 end 'expectCheckError'
+
+// expectOnlyCheckError is expectCheckError where the program has no other error: what the error refused is no error of its own.
+function expectOnlyCheckError(path String, code String, line Count, col Count)
+	let errs = checkedErrors(path)
+	if errs.count() != 1 then panic("{path}: expected the one error {code}, got {errs.count()}")
+	expectFirstErrorAt(path, errs: errs, code: code, line: line, col: col)
+end 'expectOnlyCheckError'
 
 function expectFirstErrorAt(path String, errs diag.ErrorList, code String, line Count, col Count)
 	let first = try errs.get(0) otherwise panic("{path}: expected {code}, got none")
@@ -183,6 +194,14 @@ test 'bodies'
 	expectCheckError("../../tests/errors/generic-bound-not-met-in-a-body.maxon", code: "E3017", line: 52, col: 9)
 	expectCheckError("../../tests/errors/generic-bound-is-not-an-interface.maxon", code: "E3907", line: 51, col: 59)
 end 'bodies'
+
+test 'what a refused clause would have given is no error of its own'
+	expectOnlyCheckError("../../tests/errors/a-use-of-what-a-refused-extends-would-give-is-a-consequence-of-its-refusal.maxon", code: "E2056", line: 9, col: 23)
+	expectOnlyCheckError("../../tests/errors/a-use-of-what-an-extends-with-an-argument-for-an-interface-without-associated-types-would-give-is-a-consequence-of-its-refusal.maxon", code: "E2055", line: 9, col: 23)
+	expectOnlyCheckError("../../tests/errors/a-widening-of-a-type-whose-implements-was-refused-is-a-consequence-of-its-refusal.maxon", code: "E2056", line: 8, col: 25)
+	expectOnlyCheckError("../../tests/errors/a-call-through-a-bare-interface-of-a-method-its-extension-adds-is-refused.maxon", code: "E3120", line: 27, col: 11)
+	expectOnlyCheckError("../../tests/errors/a-call-through-a-bare-interface-that-passes-its-parameter-on-of-a-method-its-extension-adds-is-refused.maxon", code: "E3120", line: 30, col: 11)
+end 'what a refused clause would have given is no error of its own'
 
 let emptyMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 

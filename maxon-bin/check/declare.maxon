@@ -158,7 +158,7 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				if failedSince(errs, mark: mark) then return false
 				continue 'bounds'
 			end 'region'
-			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, isBound: true, selfTy: ast.noType, errs: errs)
+			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, selfTy: ast.noType, errs: errs)
 			if failedSince(errs, mark: mark) then return false
 			let off = offsetOf(c, p: p, ms: ms, node: tr)
 			var arriving = BoundArrivals.create(0)
@@ -493,7 +493,7 @@ function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let mark = errs.count()
 	for i in 0 upto ms.tree().listLen(interfaces) 'each'
 		let tr = ms.tree().listAt(interfaces, index: i) as ast.NodeID
-		let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, isBound: false, selfTy: selfTy, errs: errs)
+		let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, selfTy: selfTy, errs: errs)
 		if failedSince(errs, mark: mark) then return named
 		if p.builtins.isCapability(iface) and not capabilities 'capability'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
@@ -789,12 +789,8 @@ end 'nominalOrNone'
 // requireInstance refuses a generic declaration where a type is needed and no call can infer its arguments.
 function requireInstance(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 'generic'
-		var names = ast.StringList.create(0)
-		for typeParam in ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams 'params'
-			names.push(ast.typeEntry(ms.types, reads: p.types, t: typeParam).name.clone())
-		end 'params'
 		let tName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
-		checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: "'{tName}' is generic: name an instance with a typealias, as 'typealias Name = {ast.instanceSpelling(tName, args: names)}'", cause: diag.rawSurfaceCause(tName), errs: errs)
+		checkFailCaused(c.modID, off: off, code: diag.errTypeArgumentCount, msg: "'{tName}' is generic: name an instance with a typealias, as 'typealias Name = {parameterSpelling(p, ms: ms, name: tName, params: ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams)}'", cause: diag.rawSurfaceCause(tName), errs: errs)
 	end 'generic'
 	return nt
 end 'requireInstance'
@@ -977,7 +973,7 @@ end 'finishDeclMembers'
 // declaration whether it was declared without an error. It runs before the module's typealiases and members: an instance of
 // a generic type that either names queues the check of its type arguments against the bounds, whichever of the two is
 // written first, and a module that names the type finds them declared. The parents of each interface come after the type
-// parameters, since an 'extends' clause may bind a parent's associated types to the interface's own (members.parentEntry).
+// parameters, since an 'extends' clause may bind a parent's associated types to the interface's own (members.declareParentInterfaces).
 function declareTypeParamBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, waiting ByteArray, mutates errs diag.ErrorList) returns ByteArray
 	let count = p.moduleAt(c.modIdx).decls.count()
 	var paramsOk = ByteArray.create(count)

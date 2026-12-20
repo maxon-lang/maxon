@@ -1988,7 +1988,7 @@ in `maxon-bin/diag/codes.tsv` says so (`diag.codeHalts`, the default for a code 
 state to go on from, as maxon abandons a body at a refusal it throws, and ends the check of the function body it is in
 (or, in a signature, of the declaration); a code that goes on refuses nothing the rest of the body reads, as maxon goes on
 past what it records. The use of what an earlier error refused (a call of a function whose signature was refused, a
-member of a type whose members were, a type whose declaration was) is a consequence of that error (`diag.pushConsequence`):
+member of a type whose members were, a type whose declaration was, an interface whose `extends` was refused and what implements it) is a consequence of that error (`diag.pushConsequence`):
 never shown, and it halts the body. A compile whose every error is a consequence reported no refusal they follow from, which is a bug
 of the compiler: `ast.locateAllErrors` keeps them then, the first begun with `fatal: a refusal was hidden`, so the compile fails with
 something to read, as it never makes code past an error of any kind. The verify checks only bodies the check found no error in, so what a body with an error

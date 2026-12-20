@@ -320,7 +320,7 @@ release's version as its heading when the release is cut.
   Fix: delete the `with` and its argument, or declare the `uses` it binds.
 - `BidirectionalIterator` and `CoalescingPolicy` pass their parameter on (`BidirectionalIterator uses Element extends Iterator
   with Element`, `CoalescingPolicy uses Message extends OverloadPolicy with Message`), and implementing either implies its
-  parent at the same argument. `implements Iterator with X, BidirectionalIterator` is `E3016`, and a bound `where T implements
+  parent at the same argument. `implements Iterator with X, BidirectionalIterator` is `E2056`, and a bound `where T implements
   BidirectionalIterator` is `E2056`.
   Fix: write `implements BidirectionalIterator with X` in place of both conformances, `where T implements
   BidirectionalIterator with E` in a bound, and `CoalescingPolicy with M` in place of `OverloadPolicy with M, CoalescingPolicy`.
@@ -732,6 +732,18 @@ release's version as its heading when the release is cut.
   `implements`, where it was refused at each use.
   Fix: bind the interface alike on both paths, or reach it by one of them: extend or implement only one of the two, or drop one of
   the bounds; bind the associated types a conformance gives as the parent's `where` says.
+- A generic interface named bare after `extends` or `implements` is `E2056` (`'Walker' declares 1 type parameter(s) and is
+  given 0: write 'Walker with Item'`). An interface no longer takes its parent's arguments from its own `uses` of the same
+  name, nor from a conformance to the parent written beside it: `interface Sub uses Item extends Walker` and `implements
+  Walker with X, Sub` compiled.
+  Fix: declare `uses Item` on the extending interface and pass it on, `interface Sub uses Item extends Walker with Item`; a
+  type that wrote `implements Walker with X, Sub` writes `implements Sub with X`.
+- The library's `SheddingPolicy` passes its parameter on, as `CoalescingPolicy` does: `interface SheddingPolicy uses Message
+  extends OverloadPolicy with Message requires service`. A type that wrote `implements OverloadPolicy with X, SheddingPolicy`
+  is `E2056`.
+  Fix: write `implements SheddingPolicy with X`.
+- `E2066` is retired: a parenthesized `with` list longer than the interface's associated types is `E2056`.
+  Fix: write one argument for each name of the interface's `uses`.
 
 ### Fixed
 

@@ -691,10 +691,12 @@
   copied cannot be.
 - An `extends` clause may bind the associated types of the interface it names, `interface IntWalker extends Walker with
   Ints` (see "Generics" in SUBSET.md), which maxon's parser does not read: there an interface that extends one with associated types
-  can only redeclare them by name or leave them to a conformance to the parent beside it. maxon bound each associated-type name
-  once, by name, so a second binding of one interface was caught by `E3016` at the method that named it, and passed where no
-  requirement did; here an interface's `extends`, a type's conformances that a module sees and a type parameter's bounds reach each
-  interface at one binding, and two reaches that can differ are `E3995` at the declaration.
+  can only redeclare them by name or leave them to a conformance to the parent beside it. Here that implicit binding is
+  refused: a bare `extends Walker`, or `implements Walker` beside a conformance to the child, is `E2056`, and the child
+  declares the parameter and passes it on, `interface Sub uses Item extends Walker with Item`. maxon bound each
+  associated-type name once, by name, so a second binding of one interface was caught by `E3016` at the method that named it,
+  and passed where no requirement did; here an interface's `extends`, a type's conformances that a module sees and a type
+  parameter's bounds reach each interface at one binding, and two reaches that can differ are `E3995` at the declaration.
 - `returns borrowed T` (see "Ownership" in SUBSET.md) is minimaxon's: maxon has no function that gives a place instead of a value,
   so a lookup through a function there gives a copy. It is Hylo's `subscript` with only a `let` accessor, written as a
   function and restricted so that it needs no coroutine: the place is returned, never yielded, so no code of the callee
@@ -784,7 +786,7 @@
   skipped with that reason). A bare interface may be held at (`Bag with Cursor` where `Cursor` has associated types of
   its own), and maxon's `E2015` for a holding whose conformers its share walk would follow through ever deeper instances
   is not raised, since no share walk is made (the spec test that expects it is skipped with that reason). A call through a
-  value of a bare interface of a requirement whose signature names one of its associated types, a `for`'s among them, is `E3120`: the value's
+  value of a bare interface of a requirement whose signature names one of its associated types, a `for`'s among them, or of a method that an extension of the interface adds (its instance is made at the associated types, so it names them whatever its signature says), is `E3120`: the value's
   type must say the binding (`Bag with (Integer, Cursor)`). maxon types such a dispatch by the binding every conformer of
   the program agrees on, refused only where they disagree (`E3119`) or the binding is not a plain word; an agreed binding
   is a search over the conformers, whose answer would change when a module is added, so here the receiver says it, and
@@ -1836,13 +1838,17 @@
   not (`implements Plain with Score`), where maxon ignores a bare argument of an `implements` clause beyond the interface's
   own associated types. No argument is dropped: an interface that extends a generic one declares the parameter and
   passes it on, `BidirectionalIterator uses Element extends Iterator with Element`, and `implements BidirectionalIterator
-  with X` implies `Iterator with X`. A parenthesized list longer than the names of an interface with two or more is
-  `E2066`, at its parenthesis, and any other count of arguments is `E2056`. A bare `int` or `float` as a binding is the full range of its kind (`FullRangeInt`,
+  with X` implies `Iterator with X`. Any other count of arguments, a parenthesized list longer than
+  the names of an interface with two or more included, is `E2056`, and a bare generic interface after `implements` or
+  `extends` is one (`'Walker' declares 1 type parameter(s) and is given 0: write 'Walker with Item'`). A bare `int` or `float` as a binding is the full range of its kind (`FullRangeInt`,
   `FullRangeFloat`), where any other type argument that names no range is `E2061` or `E2062`. A bound binds every
   associated type (`where S implements Cursor with E`): maxon also takes a bare bound and types a call through it for
   each instance, but a generic body here is checked once, so its calls need the types. The converter parenthesizes the
   lists of an interface that any file of the converted program declares, and for a library file the lists of the
   interfaces that file declares.
+- A name that nothing declares is the unknown name it is without a `with` after it, whatever follows it: `E3011` in a type
+  written anywhere, `E3015` in an `implements`, and `E2073` through a module that declares no such name. Maxon reports a
+  `with` after an undeclared base as `E2055`, which here is only a `with` after a name that is declared and takes none.
 - Generics are written as in Maxon (`uses`, `with`, `where`), with four differences: an instance is written wherever a
   type is (`returns Option with (Box with T)`), not only through a typealias; a bound is `where T implements Shape`,
   the word a type declares conformance with, rather than `where T is Shape`; a union can be generic; and a call whose

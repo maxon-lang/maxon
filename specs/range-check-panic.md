@@ -526,7 +526,7 @@ interface Source uses Item
 	function take(item Item) returns Item
 end 'Source'
 
-interface Sink extends Source uses Item
+interface Sink uses Item extends Source with Item
 	function extra() returns Integer
 end 'Sink'
 

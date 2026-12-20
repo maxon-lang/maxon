@@ -282,7 +282,7 @@ bound
 // name a type.
 /** a type */
 typeRef
-    : ( {atTypeName}? (qualifier+=(Name | 'export') '.')* name=(Name | 'Self' | 'int') ('with' count=typeCount? (isList='(' typeArgs+=typeRef (',' typeArgs+=typeRef)* ')' | typeArgs+=typeRef))?
+    : ( {atTypeName}? (qualifier+=(Name | 'export') '.')* name=(Name | 'Self' | 'int') ('with' count=typeCount? ('(' typeArgs+=typeRef (',' typeArgs+=typeRef)* ')' | typeArgs+=typeRef))?
       | isTuple='(' elems+=typeRef (',' elems+=typeRef)+ ')'
       )
     ;

@@ -317,7 +317,7 @@ end 'outranked'
 // interfaceExtensionArgs are the type arguments of the method fid that an extension of an interface adds, called on a
 // value of the type recv, which implements the interfaces have: recv, then the associated types that the one of them that
 // is the extended interface binds, at recv's type arguments. They are none where no conformance of recv binds each of them:
-// one that binds no associated type, which the conformance check refuses (E3016), so that a use of it is a consequence.
+// a bare interface (refused at the call, E3120) or a conformance whose clause was refused (E2056), whose use is a consequence.
 export function interfaceExtensionArgs(p Project, mutates ms ModuleState, recv TypeID, have TypeIDList, fid FuncID) returns Option with TypeIDList
 	var args = TypeIDList.create(0)
 	args.push(recv)
@@ -1129,6 +1129,20 @@ export function interfaceOrigins(tt TypeSlot, reads TypeTable, iface TypeID) ret
 	return out
 end 'interfaceOrigins'
 
+// refusedReach is whether an error refused what t is seen to be: its own declaration, or an interface that is on the chain of
+// one of have, the interfaces t implements (an interface's own chain, for a value of one; a type parameter's bounds), whose
+// requirements and extensions t has none of where an extends or implements clause was refused, so a use of what they would
+// give is a consequence of that error.
+export function refusedReach(tt TypeSlot, reads TypeTable, t TypeID, have TypeIDList) returns bool
+	if typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).refused then return true
+	for iface in have 'have'
+		for origin in interfaceOrigins(tt, reads: reads, iface: iface) 'chain'
+			if typeEntry(tt, reads: reads, t: origin).refused then return true
+		end 'chain'
+	end 'have'
+	return false
+end 'refusedReach'
+
 // requirementSelfParam is the type that 'Self' is in the requirement, the one of the interface that declares it.
 export function requirementSelfParam(tt TypeSlot, reads TypeTable, req Requirement) returns TypeID
 	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: req.iface)).selfParam
@@ -1179,8 +1193,8 @@ type BindingClash
 end 'BindingClash'
 
 // bindsOtherwise is whether two reaches of the interface declaration origin bind its associated types to types that can
-// differ: each binds every one of them, and not alike. A reach that binds fewer (a bare generic, or an interface that does
-// not pass its own on) claims nothing of the rest. An associated type of the interface that reaches it is that type alone:
+// differ: each binds every one of them, and not alike. A reach that binds fewer (a clause that was refused, E2056) claims
+// nothing of the rest. An associated type of the interface that reaches it is that type alone:
 // W and V differ, and so do W and Integer.
 function bindsOtherwise(tt TypeSlot, reads TypeTable, origin TypeID, first TypeIDList, second TypeIDList) returns bool
 	let count = typeEntry(tt, reads: reads, t: origin).typeParams.count()
@@ -1243,9 +1257,8 @@ end 'rootOfLink'
 
 // inheritedBindings are what the associated types of an interface that the interface child extends stand for where child's
 // own stand for bindings. parent is how child holds it (its conforms): at the types its 'extends' clause binds, each of
-// which is one of child's own associated types, which bindings gives, or a type that names none of them; or bare where child
-// binds none of them, as an interface that extends one with associated types does not inherit them (docs/SUBSET.md, "Generics").
-// They are none where parent is bare, or names one of child's own and child is unbound.
+// which is one of child's own associated types, which bindings gives, or a type that names none of them. They are none where
+// parent binds nothing, or names one of child's own and child is unbound, as a bare interface used as the type of a value.
 function inheritedBindings(tt TypeSlot, reads TypeTable, child TypeID, bindings TypeIDList, parent TypeID) returns TypeIDList
 	var out = TypeIDList.create(0)
 	let written = typeEntry(tt, reads: reads, t: parent).typeArgs.clone()

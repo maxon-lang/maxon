@@ -210,7 +210,7 @@ function declareUnionMembers(mutates c Checker, p ast.Project, mutates ms ast.Mo
 end 'declareUnionMembers'
 
 // declareParentInterfaces records the interfaces that each interface of the module extends in its conforms, at the types
-// it binds their associated types to (parentEntry), before anything is declared over them. A parent that the module
+// its 'extends' clause binds their associated types to, before anything is declared over them. A parent that the module
 // declares is declared first, and one that extends the interface again is a cycle.
 function declareParentInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, waiting ByteArray, after bool, mutates errs diag.ErrorList)
 	let count = p.moduleAt(c.modIdx).decls.count()
@@ -252,6 +252,13 @@ function declareParentsOf(mutates c Checker, p ast.Project, mutates ms ast.Modul
 end 'declareParentsOf'
 
 function declareParentsOfInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ifd ast.InterfaceDecl, tid ast.TypeID, mutates state ByteArray, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	extendParents(c, p: p, ms: ms, ifd: ifd, tid: tid, state: state, errs: errs)
+	if failedSince(errs, mark: mark) then ms.types.openEntry(tid).refused = true
+end 'declareParentsOfInterface'
+
+// extendParents records the interfaces that the interface tid extends, up to the first it refuses.
+function extendParents(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ifd ast.InterfaceDecl, tid ast.TypeID, mutates state ByteArray, mutates errs diag.ErrorList)
 	let off = offsetOf(c, p: p, ms: ms, node: ifd.id)
 	let parents = conformedInterfaces(c, p: p, ms: ms, interfaces: ifd.parents, capabilities: true, selfTy: ast.noType, errs: errs)
 	for i in 0 upto parents.count() 'each'
@@ -268,34 +275,11 @@ function declareParentsOfInterface(mutates c Checker, p ast.Project, mutates ms 
 			return
 		end 'cycle'
 		if refusesWrittenOverOwn(c, p: p, ms: ms, off: off, child: tid, written: parents.get(i), errs: errs) then return
-		let entry = parentEntry(p, ms: ms, child: tid, written: parents.get(i), parent: parent)
 		let tr = ms.tree().listAt(ifd.parents, index: i) as ast.NodeID
-		if refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.interfaceExtends, subject: ifd.name, have: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tid).conforms), givenBy: ast.TypeIDList.create(0), adding: entry, addingGivenBy: ast.noType, off: offsetOf(c, p: p, ms: ms, node: tr), errs: errs) then return
-		ms.types.openEntry(tid).conforms.push(entry)
+		if refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.interfaceExtends, subject: ifd.name, have: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tid).conforms), givenBy: ast.TypeIDList.create(0), adding: parents.get(i), addingGivenBy: ast.noType, off: offsetOf(c, p: p, ms: ms, node: tr), errs: errs) then return
+		ms.types.openEntry(tid).conforms.push(parents.get(i))
 	end 'each'
-end 'declareParentsOfInterface'
-
-// parentEntry is how the interface child holds parent, an interface it extends that its 'extends' clause writes as written:
-// at the types the clause binds parent's associated types to (`extends Walker with Ints`), else at child's own associated
-// types of the same names, as maxon binds them, and bare where child binds none. An associated type of parent's is not
-// child's: a conformance to child binds child's own alone, and one of parent's that neither binds stays parent's own, which a
-// conformance to parent beside it binds (docs/SUBSET.md, "Generics").
-function parentEntry(p ast.Project, mutates ms ast.ModuleState, child ast.TypeID, written ast.TypeID, parent ast.TypeID) returns ast.TypeID
-	if written != parent then return written
-	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: parent).typeParams)
-	var args = ast.TypeIDList.create(0)
-	var binds = false
-	for i in 0 upto params.count() 'each'
-		let own = match consumes paramNamed(p, ms: ms, owner: child, name: ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).name.clone()) 'own'
-			some(t) gives t
-			none gives params.get(i)
-		end 'own'
-		if own != params.get(i) then binds = true
-		args.push(own)
-	end 'each'
-	if not binds then return parent
-	return ast.instantiateType(ms.types, reads: p.types, origin: parent, args: args)
-end 'parentEntry'
+end 'extendParents'
 
 // refusesWrittenOverOwn refuses a type that an 'extends' clause binds a parent's associated type to which is written with
 // one of the interface's own without being one (`extends Walker with (Array with Extra)`): an inherited requirement is read

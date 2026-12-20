@@ -416,9 +416,9 @@ function declaredOffset(p ast.Project, ref ast.DeclRef, offs ast.U32List, place 
 	return nameOffset(offs, place: place, headOff: headOff)
 end 'declaredOffset'
 
-function qualifiedLookup(mutates r Resolver, p ast.Project, head String, headOff diag.U32, rest ast.StringList, offs ast.U32List, applied bool, mutates errs diag.ErrorList) returns Count
+function qualifiedLookup(mutates r Resolver, p ast.Project, head String, headOff diag.U32, rest ast.StringList, offs ast.U32List, mutates errs diag.ErrorList) returns Count
 	match ast.qualifiedStart(p, module: r.modID, head: head, rest: rest) 'start'
-		module(first) then return qualifiedLookupFrom(r, p: p, first: first, head: head, headOff: headOff, rest: rest, offs: offs, applied: applied, errs: errs)
+		module(first) then return qualifiedLookupFrom(r, p: p, first: first, head: head, headOff: headOff, rest: rest, offs: offs, errs: errs)
 		absent then return 0 as Count
 		ambiguous then return refuseAmbiguousLeaf(r, p: p, leaf: head, off: headOff, errs: errs)
 	end 'start'
@@ -434,11 +434,11 @@ end 'refuseAmbiguousLeaf'
 
 // qualifiedLookupFrom is qualifiedLookup of the names rest, whose first name head starts in the module first: it gives how many
 // of the names it took, or 0 after an error.
-function qualifiedLookupFrom(mutates r Resolver, p ast.Project, first diag.ModuleID, head String, headOff diag.U32, rest ast.StringList, offs ast.U32List, applied bool, mutates errs diag.ErrorList) returns Count
+function qualifiedLookupFrom(mutates r Resolver, p ast.Project, first diag.ModuleID, head String, headOff diag.U32, rest ast.StringList, offs ast.U32List, mutates errs diag.ErrorList) returns Count
 	match ast.walkQualified(p, start: first, rest: rest) 'end'
 		modules then return refuseModuleAsValue(r, head: head, headOff: headOff, rest: rest, errs: errs)
 		declares(ref, passed) then return finishQualified(r, p: p, ref: ref.clone(), off: declaredOffset(p, ref: ref, offs: offs, place: passed, headOff: headOff), used: try passed + 1 otherwise 0 as Count, errs: errs)
-		undeclared(module, name, passed) then return refuseUndeclared(r, p: p, module: module, name: name, off: nameOffset(offs, place: passed, headOff: headOff), written: written(head, rest: rest), applied: applied, errs: errs)
+		undeclared(module, name, passed) then return refuseUndeclared(r, p: p, module: module, name: name, off: nameOffset(offs, place: passed, headOff: headOff), errs: errs)
 	end 'end'
 end 'qualifiedLookupFrom'
 
@@ -458,12 +458,7 @@ function refuseModuleAsValue(mutates r Resolver, head String, headOff diag.U32, 
 end 'refuseModuleAsValue'
 
 // refuseUndeclared reports, at off, that the module which the qualified name written led to declares no name.
-function refuseUndeclared(mutates r Resolver, p ast.Project, module diag.ModuleID, name String, off diag.U32, written String, applied bool, mutates errs diag.ErrorList) returns Count
-	if applied 'base'
-		// The base of a 'with' that names no type is one that is not generic, as maxon words it.
-		pushErr(errs, modID: r.modID, off: off, code: diag.errBaseNotGeneric, msg: diag.baseNotGeneric(written))
-		return 0 as Count
-	end 'base'
+function refuseUndeclared(mutates r Resolver, p ast.Project, module diag.ModuleID, name String, off diag.U32, mutates errs diag.ErrorList) returns Count
 	let msg = "module {modDisplayFor(p, modID: module)} declares no '{name}'"
 	if module == diag.stdlibID 'library'
 		// The library's modules that the program does not reach are not parsed: the diagnostics look the name up among what
@@ -582,7 +577,7 @@ function resolveQualifiedTypeRef(mutates r Resolver, p ast.Project, tr ast.NodeI
 	end 'qp'
 	path.push(tName.clone())
 	offs.push(off)
-	let used = qualifiedLookup(r, p: p, head: firstQual, headOff: off, rest: path, offs: offs, applied: r.tree.listLen(ast.typeRefTypeArgsRef(r.tree, id: tr)) > 0, errs: errs)
+	let used = qualifiedLookup(r, p: p, head: firstQual, headOff: off, rest: path, offs: offs, errs: errs)
 	if used == 0 then return
 	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: firstQual, rest: path) 'hit'
 		some(decl) then checkAndBindTypeDecl(r, p: p, tr: tr, decl: decl, used: used, path: path, tName: tName, off: off, errs: errs)
@@ -1035,7 +1030,7 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 		offs.push(r.tree.memberNameStart(segs.get(i).node))
 	end 'cp'
 	let headOff = r.tree.startOf(cur)
-	let used = qualifiedLookup(r, p: p, head: headName, headOff: headOff, rest: names, offs: offs, applied: false, errs: errs)
+	let used = qualifiedLookup(r, p: p, head: headName, headOff: headOff, rest: names, offs: offs, errs: errs)
 	if used == 0 then return
 	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: headName, rest: names) 'hit'
 		some(target) then rewriteMemberToName(r, targetNode: (try segs.get(used - 1) otherwise panic("segs: index out of range")).node, headNode: cur, targetDecl: target)
