@@ -45,12 +45,15 @@ public enum X509SignatureAlgorithm
 	unknown
 end 'X509SignatureAlgorithm'
 
-/// The algorithm of a certificate's public key.
+/// The algorithm of a certificate's public key. `unknown`, any key this library does not verify by (an elliptic curve
+/// other than P-256 and P-384, DSA, RSASSA-PSS keys, ...), parses, so a certificate is not refused for its key until
+/// the key is used, which refuses it (`X509VerifyError.unsupportedAlgorithm`).
 public enum X509KeyAlgorithm
 	rsa
 	ecP256
 	ecP384
 	ed25519
+	unknown
 end 'X509KeyAlgorithm'
 
 /// A keyUsage bit, in bit order.
@@ -442,7 +445,8 @@ public type X509PublicKey
 		return storedDer.clone()
 	end 'der'
 
-	/// The subjectPublicKey: an uncompressed point, 32 Ed25519 bytes or an `RSAPublicKey` DER.
+	/// The subjectPublicKey: an uncompressed point, 32 Ed25519 bytes or an `RSAPublicKey` DER; for an `unknown` algorithm,
+	/// its whole octets.
 	public function keyBytes() returns ByteArray
 		return storedKeyBytes.clone()
 	end 'keyBytes'
@@ -1379,18 +1383,29 @@ function x509PublicKey(element ByteArray) returns X509PublicKey throws X509Error
 	var x509Reader2 = X509Reader.over(key)
 	let bits = try x509Reader2.readBitString()
 	let algorithm = try x509KeyAlgorithm(oid, parameters: parameters)
-	if bits.unusedBits != 0 then throw X509Error.invalidEncoding
+	if bits.unusedBits != 0 and algorithm != X509KeyAlgorithm.unknown then throw X509Error.invalidEncoding
 	try x509CheckKeyBytes(bits.bytes(), algorithm: algorithm)
 	return X509PublicKey.create(algorithm, der: element, keyBytes: bits.bytes())
 end 'x509PublicKey'
 
+// x509KeyAlgorithm is the algorithm a SubjectPublicKeyInfo names, `unknown` for one it does not name, whatever its parameters, as
+// x509PlainSignatureAlgorithm is for a signature. The parameters stay strict for the keys it knows: rsaEncryption takes NULL
+// (RFC 3279), Ed25519 none (RFC 8410) and id-ecPublicKey a namedCurve, an OBJECT IDENTIFIER (RFC 5480), whichever curve.
 function x509KeyAlgorithm(oid ByteArray, parameters ByteArrays) returns X509KeyAlgorithm throws X509Error
-	if oid == rsa.rsaEncryptionOid and x509IsNullParameters(parameters) then return X509KeyAlgorithm.rsa
-	if oid == x509OidEd25519 and parameters.isEmpty() then return X509KeyAlgorithm.ed25519
+	if oid == rsa.rsaEncryptionOid 'rsa'
+		if not x509IsNullParameters(parameters) then throw X509Error.unsupportedAlgorithm
+		return X509KeyAlgorithm.rsa
+	end 'rsa'
+	if oid == x509OidEd25519 'ed25519'
+		if not parameters.isEmpty() then throw X509Error.unsupportedAlgorithm
+		return X509KeyAlgorithm.ed25519
+	end 'ed25519'
+	if oid != x509OidEcPublicKey then return X509KeyAlgorithm.unknown
 	let curve = try parameters.get(0) otherwise throw X509Error.unsupportedAlgorithm
-	if oid == x509OidEcPublicKey and curve == x509ParametersP256 then return X509KeyAlgorithm.ecP256
-	if oid == x509OidEcPublicKey and curve == x509ParametersP384 then return X509KeyAlgorithm.ecP384
-	throw X509Error.unsupportedAlgorithm
+	if x509Tag(curve) != x509TagObjectIdentifier then throw X509Error.unsupportedAlgorithm
+	if curve == x509ParametersP256 then return X509KeyAlgorithm.ecP256
+	if curve == x509ParametersP384 then return X509KeyAlgorithm.ecP384
+	return X509KeyAlgorithm.unknown
 end 'x509KeyAlgorithm'
 
 function x509CheckKeyBytes(key ByteArray, algorithm X509KeyAlgorithm) throws X509Error
@@ -1399,6 +1414,7 @@ function x509CheckKeyBytes(key ByteArray, algorithm X509KeyAlgorithm) throws X50
 		ecP256 gives x509IsUncompressedPoint(key, length: x509P256PointBytes)
 		ecP384 gives x509IsUncompressedPoint(key, length: x509P384PointBytes)
 		ed25519 gives key.count() == x509Ed25519KeyBytes
+		unknown gives true
 	end 'form'
 	if not isWellFormed then throw X509Error.invalidEncoding
 end 'x509CheckKeyBytes'
@@ -1749,6 +1765,7 @@ end 'x509CheckIssuer'
 
 function x509CheckSignature(child Certificate, issuer Certificate) throws x509error.X509VerifyError
 	let key = issuer.publicKey()
+	if key.algorithm == X509KeyAlgorithm.unknown then throw x509error.X509VerifyError.unsupportedAlgorithm
 	let message = child.tbsCertificate.clone()
 	let signature = child.signature.clone()
 	let isValid = match child.signatureAlgorithm 'verify'

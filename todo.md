@@ -22,7 +22,6 @@
 - use code generation for generics to remove monomorphization/witness
 - look into making optimizations into compile error (ie hoisting a static value out of a loop)
 - emit-asm (for compiler explorer)
-- investigate changing Hasher from FNV-1 to SipHash-1-3
 - remove @category from stdlib
 - ensure static/const unions/enums exist in rdata not the heap (like strings)
 - tokenkind should be a type

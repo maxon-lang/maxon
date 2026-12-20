@@ -1002,8 +1002,8 @@ typealias FoundEntry = Option with CachedEntry
 // contents hold that summary, its unit's bytes, its lint facts' (its effect facts and its references: opt.ModuleEffects,
 // check.ModuleReferences, none but in a compile that checks the lint tier, whose keys are its own) and what the stages of its
 // module read whose answer another target may give otherwise (ast.TargetReads), each between its start and its end in the
-// file's text. checked is whether the contents were held to their digest as the file was read; where they were not, the summary
-// was taken unchecked, and the first use of the unit, the facts or the reads checks them (ContentsCheck.onUse).
+// file's text. checked is whether the contents were held to their digest as the file was read, or since (verify); where they were
+// not, the summary was taken unchecked, and the first use of the unit, the facts or the reads checks them (ContentsCheck.onUse).
 type CachedEntry
 	var summary as table.Digest
 	var file as SealedFile
@@ -1029,6 +1029,12 @@ type CachedEntry
 	function holds() returns bool
 		return checked or file.holds()
 	end 'holds'
+
+	// verify holds the contents to their digest unless that was done, and remembers that they held, so that the unit, the reads and
+	// the facts of one entry are read after one hash of its bytes and not one each.
+	function verify(mutates self)
+		if not checked and file.holds() then checked = true
+	end 'verify'
 
 	// textOf is the bytes of one of the entry's runs.
 	function textOf(run EntryRun) returns String
@@ -1095,6 +1101,17 @@ function writeEntry(setup CacheSetup, name CacheName, summary table.Digest, unit
 	contents.run(held.finish())
 	setup.put(SealedKind.entry, key: name.key, contents: contents.bytes)
 end 'writeEntry'
+
+// verifyFound holds the entry found for the module of work to its digest (CachedEntry.verify); a module that found none is left as it is.
+function verifyFound(mutates work ModuleWork)
+	var held as CachedEntry
+	match consumes exchange(work.found, value: FoundEntry.none) 'found'
+		some(entry) then held = entry
+		none then return
+	end 'found'
+	held.verify()
+	work.found = Option.some(held)
+end 'verifyFound'
 
 // loadedReads are what the stages of the module of work read whose answer another target may give otherwise, as the entry found
 // for it holds them, since a module the compile does not lower (Reach.loaded) runs none of its stages after its constants; or

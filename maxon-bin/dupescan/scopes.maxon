@@ -173,16 +173,16 @@ typealias BlockDrafts = Array with BlockDraft
 
 // fileSyntax is the syntax table of a file, by the places of its tokens. A syntax error abandons only the declaration it
 // is in, and a file that does not parse holds no callable.
-function fileSyntax(path String, text String, toks syntax.Tokens) returns SyntaxTable
+function fileSyntax(path String, text String, toks syntax.Tokens, seed HashSeed) returns SyntaxTable
 	let parsed = syntax.parseFile(scannedModule, path: path, text: text.clone(), everyBranch: true)
 	match consumes parsed 'parsed'
-		ok(m) then return tableOf(m, toks: toks)
-		recovered(m, _) then return tableOf(m, toks: toks)
+		ok(m) then return tableOf(m, toks: toks, seed: seed)
+		recovered(m, _) then return tableOf(m, toks: toks, seed: seed)
 		err(_, _) then return SyntaxTable.unparsed(toks.count())
 	end 'parsed'
 end 'fileSyntax'
 
-function tableOf(m ast.ParsedModule, toks syntax.Tokens) returns SyntaxTable
+function tableOf(m ast.ParsedModule, toks syntax.Tokens, seed HashSeed) returns SyntaxTable
 	let drafts = syntax.callablesOf(m, toks: toks)
 	let blocks = blocksOf(m.tree, drafts: drafts)
 	var built = SyntaxTable.new()
@@ -194,7 +194,7 @@ function tableOf(m ast.ParsedModule, toks syntax.Tokens) returns SyntaxTable
 		end 'before'
 		let firstStretch = built.stretches.count()
 		while next < blocks.count() and blockStart(blocks, at: next) < d.until 'blocks'
-			addBlock(m.tree, toks: toks, stmts: blocks.get(next).stmts, into: built)
+			addBlock(m.tree, toks: toks, stmts: blocks.get(next).stmts, seed: seed, into: built)
 			next = next + 1
 		end 'blocks'
 		let n = m.tree.listLen(d.body)
@@ -473,12 +473,12 @@ function lineLimit(toks syntax.Tokens, at Count) returns Count
 end 'lineLimit'
 
 // addBlock adds the block's statements, in order, and the stretches among them.
-function addBlock(tree ast.Tree, toks syntax.Tokens, stmts NodeIDs, mutates into SyntaxTable)
+function addBlock(tree ast.Tree, toks syntax.Tokens, stmts NodeIDs, seed HashSeed, mutates into SyntaxTable)
 	let first = into.statements.count()
 	for id in stmts 'statements'
 		let start = syntax.firstTokenFrom(toks, offset: tree.startOf(id) as Count)
 		let limit = statementLimit(toks, start: start)
-		into.statements.push(Statement.make(start, limit: limit, block: into.blocks, shape: shapeOf(toks, text: tree.text, named: into.named, start: start, limit: limit)))
+		into.statements.push(Statement.make(start, limit: limit, block: into.blocks, shape: shapeOf(seed, toks: toks, text: tree.text, named: into.named, start: start, limit: limit)))
 	end 'statements'
 	into.blocks = table.successor(into.blocks)
 	addStretches(into, first: first)
@@ -507,41 +507,33 @@ function statementLimit(toks syntax.Tokens, start Count) returns Count
 	panic("dupescan: a statement with no end of line")
 end 'statementLimit'
 
-let fnvOffset = 0xCBF29CE484222325 as Word64
-
-let fnvPrime = 0x100000001B3 as Word64
-
-// shapeOf is the hash of the keys of the statement's tokens that are not layout.
-function shapeOf(toks syntax.Tokens, text String, named Flags, start Count, limit Count) returns Word64
-	var h = fnvOffset
+// shapeOf is the hash of the keys of the statement's tokens that are not layout, under the seed of the scan. It is kept
+// whole, 64 bits, since two statements of one shape are taken for alike where the shapes are all that is compared.
+function shapeOf(seed HashSeed, toks syntax.Tokens, text String, named Flags, start Count, limit Count) returns Word64
+	var h = table.WideHash.start(seed)
 	for t in start upto limit 'tokens'
 		let tok = try toks.get(t) otherwise panic("dupescan: a statement past its tokens")
 		let kind = try tok.kind.ordinal as Byte otherwise panic("dupescan: a token kind past a byte")
 		if isLayoutKind(kind) then continue 'tokens'
-		h = mixKey(h, kind: kind, named: table.itemAt(named, at: t), text: text, start: tok.start as Count, length: tok.length as Count)
+		mixKey(h, kind: kind, named: table.itemAt(named, at: t), text: text, start: tok.start as Count, length: tok.length as Count)
 	end 'tokens'
-	return h
+	return h.finish()
 end 'shapeOf'
 
-// mixKey is the hash with a token's key mixed in: its kind, and its text when it is a name (Naming). Two
-// statements whose tokens' keys are equal one for one are alike token for token (Corpus.alike).
-function mixKey(h Word64, kind Byte, named bool, text String, start Count, length Count) returns Word64
-	let mixed = (h xor (kind as Word64)) * fnvPrime
-	if not named then return mixed
-	return mixBytes((mixed xor namedBasis) * fnvPrime, text: text, start: start, length: length)
+// mixKey mixes a token's key into the hash: its kind, and its text when it is a name (Naming). Two statements whose
+// tokens' keys are equal one for one are alike token for token (Corpus.alike).
+function mixKey(mutates h table.WideHash, kind Byte, named bool, text String, start Count, length Count)
+	if not named 'unnamed'
+		h.add(kind as Word64)
+		return
+	end 'unnamed'
+	h.add((kind as Word64) or namedMark)
+	h.addText(text, start: start, length: length)
 end 'mixKey'
 
-// namedBasis marks a key that holds a text, so that it never meets the key of a token of the same kind that holds none.
-let namedBasis = 0xA5 as Word64
-
-// mixBytes is the hash with the bytes of a text from start mixed in, and their count.
-function mixBytes(h Word64, text String, start Count, length Count) returns Word64
-	var mixed = h
-	for i in 0 upto length 'bytes'
-		mixed = (mixed xor (text.byteAt(forward(start, by: i)) as Word64)) * fnvPrime
-	end 'bytes'
-	return (mixed xor (length as Word64)) * fnvPrime
-end 'mixBytes'
+// namedMark is set in the word of a key that holds a text, so that it never meets the key of a token of the same kind
+// that holds none.
+let namedMark = 0x100 as Word64
 
 // Naming is how a node of the parse names a token: as the name a call expression calls, bare or after `.`; as a label, an
 // argument's of a call or a field's of a record literal; as the case a pattern that binds the case's payload destructures,

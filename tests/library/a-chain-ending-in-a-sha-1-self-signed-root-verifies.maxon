@@ -11,23 +11,6 @@ let rootHex = "30820308308201f0a003020102020101300d06092a864886f70d0101050500301
 
 let leafHex = "3082026c30820154a003020102020102300d06092a864886f70d01010b050030153113301106035504030c0a5348412d3120526f6f74301e170d3236313133303131353335365a170d3237313133303131353335365a30173115301306035504030c0c6578616d706c652e746573743059301306072a8648ce3d020106082a8648ce3d03010703420004668ee7f1e6a4244f2218c96531332f06d9dc10836b3560cbb09826aae9f5d52bf513759ec801b1441dcc8946f4432b9197639eb30e9b0ef49bd4f5e6b687a625a3818f30818c300c0603551d130101ff04023000300e0603551d0f0101ff04040302078030130603551d25040c300a06082b0601050507030130170603551d110410300e820c6578616d706c652e74657374301d0603551d0e041604141162de2604ffe0c4a9f3f0291ce40a09addb1991301f0603551d23041830168014da17ba17cf8b7fb6bc46a3c5a8c7cbd89fadc352300d06092a864886f70d01010b05000382010100b5e7d31d2d4d6be9b8672f983f249b19e7d95caf18de6d246b6c5890c13ada94a902844b295d4ee74085c815bbe56d657cf09ca8125db27f109c943cb447e5e86ef1690078409086ad838c5e78d5d59b52757fd4432c11c48c99d5b7eb2e00ca448e3cdd792f0407aa536534aeb5dd3acea502eab643ee0ce3210f53d424138e2a4f1b8ab1e5a3d8f7543860df130143b30a1d24e97a0cd509f7a5f16ed80c78341762c0602e8886b28f21a681e6d0f1392c3d51e32b51a100a33e73a492c31318334836301376a484ed90d269f84456f5675ff909c7744270e30f263aacce956b72824c2582634372b302fcdd6c819291a4d18f47e5c574b8f646aecd6f0dd9"
 
-function fromHex(hex String) returns ByteArray
-	var bytes = ByteArray.create(0)
-	var high = 0 as Byte
-	var isHigh = true
-	for symbol in hex.bytes() 'eachSymbol'
-		var digit = try (symbol - 0x30) as Byte otherwise panic("out of range")
-		if symbol >= 0x61 then digit = symbol - 0x57
-		if isHigh 'first'
-			high = digit
-		end 'first' else 'second'
-			bytes.push(try high * 16 + digit otherwise panic("out of range"))
-		end 'second'
-		isHigh = not isHigh
-	end 'eachSymbol'
-	return bytes
-end 'fromHex'
-
 function outcome(leaf ByteArray, intermediates ByteArrays, roots ByteArrays) returns String
 	let chain = try X509.verify(leaf, intermediates: intermediates, roots: roots, host: X509VerifyHost.named("example.test"), now: 1798761600) otherwise (error) 'refused'
 		return "refused: {error == X509VerifyError.unsupportedAlgorithm}"
@@ -36,8 +19,10 @@ function outcome(leaf ByteArray, intermediates ByteArrays, roots ByteArrays) ret
 end 'outcome'
 
 function main() returns ExitCode
-	let root = try X509.parse(fromHex(rootHex)) otherwise return 1
+	let rootDer = try Hex.decode(rootHex) otherwise return 1
+	let leafDer = try Hex.decode(leafHex) otherwise return 1
+	let root = try X509.parse(rootDer) otherwise return 1
 	print("root: sha1WithRsaEncryption {root.signatureAlgorithm == X509SignatureAlgorithm.sha1WithRsaEncryption}\n")
-	print("{outcome(fromHex(leafHex), intermediates: ByteArrays.create(0), roots: ByteArrays from [fromHex(rootHex)])}\n")
+	print("{outcome(leafDer, intermediates: ByteArrays.create(0), roots: ByteArrays from [rootDer])}\n")
 	return 0
 end 'main'

@@ -15,6 +15,11 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- `X509.parse` accepts a certificate whose public key it does not verify by, as it accepts one whose signature algorithm it does not
+  verify by: `X509KeyAlgorithm` gains `unknown`, for an elliptic curve other than P-256 and P-384 (P-521, which some of the system's
+  roots hold), DSA and any other key algorithm, where such a certificate failed with `X509Error.unsupportedAlgorithm`. Checking a
+  signature by such a key refuses with `X509VerifyError.unsupportedAlgorithm`.
+  Fix: a `match` over `X509KeyAlgorithm` names the new case.
 - A send to a generic service of a message that takes a value that cannot be dropped gives the arguments back when it fails,
   as a send to a service with no type parameters does, where it failed with `SendError` and dropped them unended: its error
   is the message's own, whose case `serviceStopped` holds them, and a `try` that drops it (`otherwise ignore`, a value) or a

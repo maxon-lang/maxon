@@ -120,9 +120,12 @@ export type Corpus
 	var runEnds as RunEnds
 	// skipped is a file that does not lex, which the scan leaves out.
 	export var skipped as diag.ErrorList
+	// hashSeed is what every hash of the scan folds under, drawn once when the corpus starts: the hashes only place and compare
+	// entries of this scan and are never stored.
+	var hashSeed as HashSeed
 
 	export static function new() returns Corpus
-		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), named: Flags.create(0), owners: Links.create(0), ownerCount: 0, significantBefore: Words.create(0), texts: Words.create(0), alikeKeys: Words.create(0), textual: Flags.create(0), scopes: SyntaxTable.new(), byStart: Links.create(0), blockLimits: Links.create(0), blockParents: Links.create(0), heldBlocks: Flags.create(0), runEnds: RunEnds.new(), skipped: diag.ErrorList.create(0)}
+		return Corpus{files: ScannedFiles.create(0), added: AddedFiles.create(0), laid: false, kinds: Kinds.create(0), starts: Words.create(0), lengths: Words.create(0), lines: Words.create(0), columns: Words.create(0), fileOf: Words.create(0), named: Flags.create(0), owners: Links.create(0), ownerCount: 0, significantBefore: Words.create(0), texts: Words.create(0), alikeKeys: Words.create(0), textual: Flags.create(0), scopes: SyntaxTable.new(), byStart: Links.create(0), blockLimits: Links.create(0), blockParents: Links.create(0), heldBlocks: Flags.create(0), runEnds: RunEnds.new(), skipped: diag.ErrorList.create(0), hashSeed: HashSeed.random()}
 	end 'new'
 
 	export function count() returns Count
@@ -142,7 +145,7 @@ export type Corpus
 			skipped.push(try errs.pop() otherwise panic("dupescan: the lexer failed with no error"))
 			return
 		end 'refused'
-		let fileTable = fileSyntax(slashed, text: text, toks: toks)
+		let fileTable = fileSyntax(slashed, text: text, toks: toks, seed: hashSeed)
 		added.push(AddedFile.make(slashed, text: text.clone(), toks: toks, scopes: fileTable))
 	end 'add'
 
@@ -460,7 +463,9 @@ export type Corpus
 
 	// numberText is the number of the token's text in the table, which gains it when no token before was written alike.
 	function numberText(mutates slots HashSlots, mutates firsts Links, at Count) returns Count
-		let hash = self.mixText(at, into: textTableBasis)
+		var folded = table.WideHash.start(hashSeed)
+		self.mixText(at, into: folded)
+		let hash = folded.finish()
 		var slot = slots.slotOf(hash)
 		while slots.isFilled(slot) 'probe'
 			let number = slots.numberAt(slot)
@@ -484,10 +489,10 @@ export type Corpus
 		return true
 	end 'sameBytes'
 
-	// mixText is the hash with the bytes of the token's text mixed in, and their count.
-	function mixText(at Count, into Word64) returns Word64
+	// mixText mixes the bytes of the token's text into the hash, and their count.
+	function mixText(at Count, mutates into table.WideHash)
 		let file = self.fileOfToken(at)
-		return mixBytes(into, text: file.text, start: table.itemAt(starts, at: at) as Count, length: table.itemAt(lengths, at: at) as Count)
+		into.addText(file.text, start: table.itemAt(starts, at: at) as Count, length: table.itemAt(lengths, at: at) as Count)
 	end 'mixText'
 
 	function byteOf(file Count, offset Count) returns Byte
@@ -648,5 +653,3 @@ typealias Hashes = Array with Word64
 
 // firstTableSlots is the text table's first size, a power of two as every size after it is, which slotOf's mask needs.
 let firstTableSlots = 65536 as Count
-
-let textTableBasis = 0xCBF29CE484222325 as Word64

@@ -9,9 +9,9 @@
 // address (schedSystemRootsOffset), set once by a compare-and-swap; a load that loses the race gives its own block back.
 //
 // The block: its status, the count of its certificates and its bytes, a word each; then an entry of five words a
-// certificate, sorted by the hash of the raw subject (the hash, where the certificate's DER starts and its length, where its
-// subject starts and its length, the starts counted from the block); then the DER of every certificate. A certificate given
-// twice (a bundle's file and a directory's link to it) is kept once.
+// certificate, sorted by the process-seeded hash of the raw subject (the hash, where the certificate's DER starts and its
+// length, where its subject starts and its length, the starts counted from the block); then the DER of every certificate. A
+// certificate given twice (a bundle's file and a directory's link to it) is kept once.
 
 // The statuses of the roots: loaded (some certificate), not loaded yet, a load that found no certificate, one whose files
 // could not be read, and one the library decided not to make (the platform verifies instead). The library keeps the same
@@ -52,11 +52,6 @@ let rootsInteger = 0x02 as Count
 let rootsExplicitVersion = 0xA0 as Count
 
 typealias RootsHash = bits(64)
-
-// FNV-1a's offset basis and prime, the hash of a raw subject.
-let rootsHashBasis = 0xCBF29CE484222325 as RootsHash
-
-let rootsHashPrime = 0x100000001B3 as RootsHash
 
 // systemRootsStatus is __Builtins.systemRootsStatus: the kept load's status, rootsUnloaded until a load.
 function systemRootsStatus() returns Count
@@ -270,13 +265,9 @@ function derRead(at Count, limit Count, mutates content Count, mutates after Cou
 	return tag
 end 'derRead'
 
-// rootsHashOf is FNV-1a of the length bytes at bytes.
+// rootsHashOf is the process's seeded span fold of the length bytes at bytes, which places a raw subject in the block, as
+// Go's x509 CertPool.byName is a map that Go seeds per process: it depends on the process's hash seed (MAXON_HASH_SEED pins it)
+// and on nothing else. The roots of one subject share a hash and the sort is stable, so they keep the bundle's order.
 function rootsHashOf(bytes Count, length Count) returns RootsHash
-	var hash = rootsHashBasis
-	var index = 0 as Count
-	while index < length 'bytes'
-		hash = (hash xor (__Raw.loadByte(bytes, offset: index) as RootsHash)) * rootsHashPrime
-		index = __Raw.wrappingAdd(index, right: 1)
-	end 'bytes'
-	return hash
+	return hashSpanByTier(bytes, count: length, seed: hashSeed(), aes: hashTierIsAes()) as RootsHash
 end 'rootsHashOf'

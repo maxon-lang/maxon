@@ -38,7 +38,7 @@ Instructions (`ir.Instr`) and terminators (`ir.Term`) are flat fixed-field `type
 
 Per-register and per-block optimizer and backend facts (`Fold`, `Ssa`, `Licm`, `Liveness`, `Spiller`,
 `Colourer`) are stored in dense `Array`s indexed by `Reg` or `BlockID` and compressed sparse graphs (`table.Csr`). `Cse` (`maxon-bin/opt/cse.maxon`)
-uses a function-stamped open-addressed FNV table for expression lookup, and `ir.CallUses`
+uses a function-stamped open-addressed table for expression lookup, hashed through the process-seeded `table.WordHash`, and `ir.CallUses`
 (`maxon-bin/ir/uses.maxon`) uses `table.IntMap`.
 
 ## Value and union layouts

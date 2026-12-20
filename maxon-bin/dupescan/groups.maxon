@@ -211,9 +211,11 @@ typealias Verifieds = Array with Verified
 type PairIndex
 	var index as HashSlots
 	var pairs as RegionPairs
+	// seed is the scan's seed (Corpus.hashSeed), which the pairs' hashes fold under.
+	var seed as HashSeed
 
-	static function new() returns PairIndex
-		return PairIndex{index: HashSlots.of(firstPairSlots), pairs: RegionPairs.create(0)}
+	static function new(seed HashSeed) returns PairIndex
+		return PairIndex{index: HashSlots.of(firstPairSlots), pairs: RegionPairs.create(0), seed: seed.clone()}
 	end 'new'
 
 	// slotOf is the slot that holds the pair, or the empty slot that would.
@@ -229,14 +231,14 @@ type PairIndex
 	end 'slotOf'
 
 	function find(a Region, b Region) returns Option with Count
-		let slot = self.slotOf(a, b: b, hash: pairHash(a, b: b))
+		let slot = self.slotOf(a, b: b, hash: pairHash(seed, a: a, b: b))
 		if not index.isFilled(slot) then return Option.none
 		return Option.some(index.numberAt(slot))
 	end 'find'
 
 	// add numbers the pair, which the index does not hold yet.
 	function add(mutates self, a Region, b Region) returns Count
-		let hash = pairHash(a, b: b)
+		let hash = pairHash(seed, a: a, b: b)
 		let slot = self.slotOf(a, b: b, hash: hash)
 		if index.isFilled(slot) then panic("dupescan: a pair numbered twice")
 		pairs.push(RegionPair.make(a.clone(), b: b.clone()))
@@ -253,8 +255,8 @@ type Verdicts
 	var numbers as PairIndex
 	var outcomes as Flags
 
-	static function new() returns Verdicts
-		return Verdicts{numbers: PairIndex.new(), outcomes: Flags.create(0)}
+	static function new(seed HashSeed) returns Verdicts
+		return Verdicts{numbers: PairIndex.new(seed), outcomes: Flags.create(0)}
 	end 'new'
 
 	function known(a Region, b Region) returns Option with bool
@@ -270,12 +272,13 @@ type Verdicts
 	end 'record'
 end 'Verdicts'
 
-function pairHash(a Region, b Region) returns Word64
-	var h = fnvOffset
-	h = (h xor (a.start as Word64)) * fnvPrime
-	h = (h xor (b.start as Word64)) * fnvPrime
-	h = (h xor (a.limit as Word64)) * fnvPrime
-	return (h xor (b.limit as Word64)) * fnvPrime
+function pairHash(seed HashSeed, a Region, b Region) returns Word64
+	var h = table.WideHash.start(seed)
+	h.add(a.start as Word64)
+	h.add(b.start as Word64)
+	h.add(a.limit as Word64)
+	h.add(b.limit as Word64)
+	return h.finish()
 end 'pairHash'
 
 typealias LastKept = table.IntMap with Count
@@ -291,8 +294,8 @@ type Verifying
 	var lastKept as LastKept
 	var earlier as Links
 
-	static function new() returns Verifying
-		return Verifying{kept: Verifieds.create(0), pairs: Verdicts.new(), cuts: Verdicts.new(), scratch: Scratch.new(), lastKept: LastKept.new(), earlier: Links.create(0)}
+	static function new(seed HashSeed) returns Verifying
+		return Verifying{kept: Verifieds.create(0), pairs: Verdicts.new(seed), cuts: Verdicts.new(seed), scratch: Scratch.new(), lastKept: LastKept.new(), earlier: Links.create(0)}
 	end 'new'
 
 	function keep(mutates self, c Corpus, consumes copy Verified)
@@ -373,7 +376,7 @@ typealias Queued = table.IntMap with bool
 // chain is verified: a chain that several failing chains hold is queued once. Each seed's chain is then verified, or a
 // chain holding it verified every cut.
 function verifiedChunk(c Corpus, seeds Seeds, candidates Candidates, periodic Periodic, options Options, pieces Links) returns Verifieds
-	var v = Verifying.new()
+	var v = Verifying.new(c.hashSeed)
 	var queued = Queued.new()
 	var pending = Candidates.create(0)
 	let cuts = periodic.cuts.count()

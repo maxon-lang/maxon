@@ -1,0 +1,58 @@
+let SeededScanCaseDirName = "cli-dupescan-reports-the-same-under-two-hash-seeds"
+
+let SeededScanGroups = "2 groups of duplicated code in 4 files, 0 skipped because they do not lex\n"
+
+// seededScanSum is a function of two parameters whose body the corpus copies exactly into another file and, written with other
+// names and numbers, into a second function of the first: a family of three copies.
+function seededScanSum(name String, values String, limit String, big String) returns String
+	return harness.sourceText(["function {name}({values} Array with Count, {limit} Count) returns Count", "\tvar total = 0 as Count", "\tfor item in {values} 'each'", "\t\tif item > {limit} 'big'", "\t\t\tprint(\"skipping \{item\}\\n\")", "\t\t\tcontinue 'each'", "\t\tend 'big'", "\t\ttotal = try total + item otherwise panic(\"{name} overflows\")", "\t\tprint(\"added \{item\}\\n\")", "\tend 'each'", "\tif total > {big} 'large'", "\t\tprint(\"large total\\n\")", "\tend 'large'", "\treturn total", "end '{name}'", ""])
+end 'seededScanSum'
+
+// seededScanRows is a function of twelve statements of one shape that the corpus writes out in two files, a stretch.
+function seededScanRows(name String) returns String
+	var lines = StringArray.create(0)
+	lines.push("function {name}(mutates t Table)")
+	for i in 0 upto 12 'rows'
+		lines.push("\tt.push(Entry.make(\"a{i}\", value: {i}))")
+	end 'rows'
+	lines.push("end '{name}'")
+	lines.push("")
+	return harness.sourceText(lines)
+end 'seededScanRows'
+
+function seededScanTree() returns harness.TreeFileArray
+	let both = "{seededScanSum("sumPositive", values: "values", limit: "limit", big: "1000")}\n{seededScanSum("addSmall", values: "items", limit: "cap", big: "500")}"
+	return [harness.TreeFile.make("a.maxon", content: both), harness.TreeFile.make("b.maxon", content: seededScanSum("sumPositive", values: "values", limit: "limit", big: "1000")), harness.TreeFile.make("c.maxon", content: seededScanRows("registerA")), harness.TreeFile.make("d.maxon", content: seededScanRows("registerB"))]
+end 'seededScanTree'
+
+// seededScanRun is the report of `maxon dupescan` over the staged corpus with the flags, under the seed, held to exit 0 and to
+// two groups.
+function seededScanRun(staged harness.CommandCase, flags StringArray, seed String) returns String throws TestFailure
+	var arguments = ["dupescan"]
+	for flag in flags 'flags'
+		arguments.push(flag.clone())
+	end 'flags'
+	arguments.push(".")
+	let what = "`maxon {harness.joined(arguments, separator: harness.Space)}` under {harness.HashSeedVariable}={seed}"
+	let ran = staged.runWithEnvironment(arguments, overrides: pinnedHash(seed))
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{what} exited {ran.exitCode()}: {ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stderr), expected: "", message: "{what} wrote to standard error")
+	return harness.withoutCarriageReturns(ran.stdout)
+end 'seededScanRun'
+
+// The hashes of a scan place and compare its entries and are never printed, so the report is the same under every seed, which
+// the scan draws once and every hash of it folds under.
+test 'dupescan reports the same groups, text and JSON, under two hash seeds of the compiler'
+	let staged = harness.CommandCase.stagedIn(SeededScanCaseDirName, files: seededScanTree())
+	let first = try seededScanRun(staged, flags: StringArray.create(0), seed: SeedB)
+	let second = try seededScanRun(staged, flags: StringArray.create(0), seed: SeedC)
+	try Expect.contains(first, needle: SeededScanGroups, message: "the scan of the corpus under {SeedB} did not find a copy, a family and a stretch as two groups: {first}")
+	try Expect.contains(first, needle: "registerA", message: "the scan under {SeedB} did not find the stretch: {first}")
+	try Expect.contains(first, needle: "addSmall", message: "the scan under {SeedB} did not find the family: {first}")
+	try Expect.equal(second, expected: first, message: "the text report under {SeedC} is not the one under {SeedB}")
+	let firstJson = try seededScanRun(staged, flags: ["--json"], seed: SeedB)
+	let secondJson = try seededScanRun(staged, flags: ["--json"], seed: SeedC)
+	try Expect.isTrue(firstJson.count() > 0, message: "the JSON report under {SeedB} is empty")
+	try Expect.equal(secondJson, expected: firstJson, message: "the JSON report under {SeedC} is not the one under {SeedB}")
+	staged.discard()
+end 'dupescan reports the same groups, text and JSON, under two hash seeds of the compiler'

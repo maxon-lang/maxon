@@ -58,10 +58,6 @@ let cseLow32Mask = 4294967295 as Count
 
 let cseHalfShift = 32 as Count
 
-let cseFnvOffset = 2166136261 as Count
-
-let cseFnvPrime = 16777619 as Count
-
 // cseConstantTag sets the key of a constant operand apart from that of the register of the same number.
 let cseConstantTag = 2863311530 as Count
 
@@ -209,7 +205,7 @@ export type Cse
 			let bits = ir.bitsOfWord(try constantValue.get(ir.regIndex(r)) otherwise panic("constantValue: index out of range"))
 			return (bits xor (bits shr cseHalfShift) xor cseConstantTag) and cseLow32Mask
 		end 'constant'
-		if self.isFolded(r) then return self.computationHash(f, x: f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(r))))) and cseLow32Mask
+		if self.isFolded(r) then return self.computationHash(f, x: f.instrAt(table.predecessor(table.itemAt(foldedAt, at: ir.regIndex(r)))))
 		return regPart(r)
 	end 'operandPart'
 
@@ -261,32 +257,38 @@ export type Cse
 		return true
 	end 'sameComputation'
 
-	// hashOf is the slot a keyed instruction that sees memory at version v starts its probe at, before the mask: 32-bit
-	// FNV-1a over its parts, each cut to 32 bits so that no product overflows.
+	// hashOf is the slot a keyed instruction that sees memory at version v starts its probe at, before the mask: the
+	// process-seeded fold of what it computes and v.
 	function hashOf(f ir.IrFunction, x ir.Instr, v Count) returns Count
-		return mixHash(self.computationHash(f, x: x), part: v and cseLow32Mask)
+		var h = table.WordHash.start()
+		self.foldComputation(f, x: x, h: h)
+		h.add(v)
+		return h.finish()
 	end 'hashOf'
 
 	// computationHash is the hash of what the instruction x of f computes: its operation, its operands and its immediates.
 	function computationHash(f ir.IrFunction, x ir.Instr) returns Count
-		let bits = ir.bitsOfWord(x.imm)
-		var h = cseFnvOffset
-		h = mixHash(h, part: x.op.ordinal)
-		h = mixHash(h, part: x.sub as Count)
-		h = mixHash(h, part: x.flags as Count)
+		var h = table.WordHash.start()
+		self.foldComputation(f, x: x, h: h)
+		return h.finish()
+	end 'computationHash'
+
+	function foldComputation(f ir.IrFunction, x ir.Instr, mutates h table.WordHash)
+		h.add(x.op.ordinal)
+		h.add(x.sub as Count)
+		h.add(x.flags as Count)
 		var start as Count
 		var count as Count
 		if ir.instrPool(x, start: start, count: count) 'pooled'
 			for i in 0 upto count 'args'
-				h = mixHash(h, part: self.operandPart(f, r: f.argAt(sum(start, b: i))))
+				h.add(self.operandPart(f, r: f.argAt(sum(start, b: i))))
 			end 'args'
 		end 'pooled' else 'fields'
-			h = mixHash(h, part: self.operandPart(f, r: x.a))
-			h = mixHash(h, part: self.operandPart(f, r: x.b))
+			h.add(self.operandPart(f, r: x.a))
+			h.add(self.operandPart(f, r: x.b))
 		end 'fields'
-		h = mixHash(h, part: bits and cseLow32Mask)
-		return mixHash(h, part: bits shr cseHalfShift)
-	end 'computationHash'
+		h.add(ir.bitsOfWord(x.imm))
+	end 'foldComputation'
 
 	// version gives each segment the version of memory it starts and ends with, and of the memory outside the elements of
 	// arrays, which only the writes that are not stores of elements change.
@@ -960,10 +962,6 @@ end 'edgeArg'
 function regPart(r ir.Reg) returns Count
 	return ir.bitsOfWord(r as ir.Word) and cseLow32Mask
 end 'regPart'
-
-function mixHash(h Count, part Count) returns Count
-	return (try (h xor (part and cseLow32Mask)) * cseFnvPrime otherwise panic("opt: a 32-bit hash past a word")) and cseLow32Mask
-end 'mixHash'
 
 // loopIndex is the loop that an index of ir.GraphLoops names, which is not ir.noLoop.
 function loopIndex(l ir.Index) returns Count

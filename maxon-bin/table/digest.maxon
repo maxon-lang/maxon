@@ -9,6 +9,11 @@ let lowByte = 255 as Word64
 // hands over without gathering. A whole number of the SHA-256's blocks, so that a full buffer leaves no tail to carry.
 let hasherBufferBytes = 4096 as Count
 
+// hasherChunkBytes is how many bytes of a long range of a text a Hasher copies at a time to hand them to its SHA-256: the copy stays
+// in the processor's cache for the blocks that follow it, where a copy of the whole range is a fresh allocation that its pages
+// make slower than the hash. A whole number of blocks.
+let hasherChunkBytes = 16384 as Count
+
 // Digest is 128 bits that stand for some bytes: the first sixteen bytes of their SHA-256, the same on every host and in every
 // process. For inputs that nobody made to collide, the chance that two of n differ under one digest is about n * n / 2^129,
 // which is no chance at all for a cache's entries, so a digest is taken as the bytes it stands for.
@@ -99,7 +104,13 @@ export type Hasher
 		self.addCount(length)
 		if length > hasherBufferBytes 'long'
 			self.flush()
-			sha.update(text.sliceBytes(begin, endPos: finish).toByteArray())
+			var at = begin
+			while at < finish 'chunks'
+				let next = try at + hasherChunkBytes otherwise finish
+				let stop = next if next < finish else finish
+				sha.update(text.sliceBytes(at, endPos: stop).toByteArray())
+				at = stop
+			end 'chunks'
 			return
 		end 'long'
 		var i = begin

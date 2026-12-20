@@ -1021,7 +1021,9 @@ end 'X509SignatureAlgorithm'
 ### X509KeyAlgorithm
 
 The algorithm of a certificate's public key: `rsa`, `ecP256` and `ecP384` (an uncompressed point) and `ed25519`. Key
-sizes and whether a point is on its curve are not checked by `parse`.
+sizes and whether a point is on its curve are not checked by `parse`. `unknown`, any other key (an elliptic curve other than
+P-256 and P-384, DSA, an RSASSA-PSS key, ...), parses, so a certificate is not refused for its key until the key is used,
+which refuses it (`X509VerifyError.unsupportedAlgorithm`).
 
 ```maxon
 enum X509KeyAlgorithm
@@ -1029,6 +1031,7 @@ enum X509KeyAlgorithm
 	ecP256
 	ecP384
 	ed25519
+	unknown
 end 'X509KeyAlgorithm'
 ```
 
@@ -1087,7 +1090,7 @@ A certificate's SubjectPublicKeyInfo.
 |--------|---------|-------------|
 | `algorithm` | field, `X509KeyAlgorithm` | The key's algorithm. |
 | `der()` | `ByteArray` | The whole SubjectPublicKeyInfo DER, the form `Rsa` takes. |
-| `keyBytes()` | `ByteArray` | The subjectPublicKey: an uncompressed point, 32 Ed25519 bytes or an `RSAPublicKey` DER. |
+| `keyBytes()` | `ByteArray` | The subjectPublicKey: an uncompressed point, 32 Ed25519 bytes or an `RSAPublicKey` DER; for an `unknown` algorithm, its whole octets. |
 
 ### X509BasicConstraints
 

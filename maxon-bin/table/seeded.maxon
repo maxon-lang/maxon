@@ -1,0 +1,77 @@
+// The one door for what an index that lives in one process hashes with. Such a hash places and finds entries and is never
+// stored, named or sent to another process, so it is the process-seeded fold of the library (String.hash, Hasher), or a
+// fold under a seed that the index's owner draws (WideHash); no function of the compiler's own hashes for an index. A hash
+// that is stored or named is a digest (digest.maxon).
+
+// byteBits is how far a byte shifts up in the word that WideHash.addText packs, for each byte before it.
+let byteBits = 8 as Count
+
+// wordBits is the bits of a word of WideHash.addText.
+let wordBits = 64 as Count
+
+// textHash is the hash of the bytes of s under the process's seed, 32 bits.
+function textHash(s String) returns Count
+	return s.hash() as Count
+end 'textHash'
+
+// WordHash is a 32-bit fold of words under the process's seed, which the words' order changes.
+export type WordHash
+	var fold as stdlib.Hasher
+
+	export static function start() returns WordHash
+		return WordHash{fold: stdlib.Hasher.create()}
+	end 'start'
+
+	export function add(mutates self, word Count)
+		fold.combine(word as HashDigest)
+	end 'add'
+
+	export function finish() returns Count
+		return fold.finalize() as Count
+	end 'finish'
+end 'WordHash'
+
+// wordHash is the hash of one word under the process's seed, 32 bits.
+function wordHash(k Count) returns Count
+	var h = WordHash.start()
+	h.add(k)
+	return h.finish()
+end 'wordHash'
+
+// WideHash is a 64-bit fold of words and texts under a seed that its caller holds, drawn once for the scan or the pass
+// that folds (HashSeed.random()): two folds under one seed agree, and under two they do not. It keeps all 64 bits, for a
+// caller that takes equal hashes for equal inputs where it cannot compare the inputs.
+export type WideHash
+	var state as HashDigest
+
+	export static function start(seed HashSeed) returns WideHash
+		return WideHash{state: KeyedHasher.empty(seed)}
+	end 'start'
+
+	export function add(mutates self, word Word64)
+		state = KeyedHasher.combined(state, value: word as HashDigest)
+	end 'add'
+
+	// addText folds the length bytes of text from start as words of eight bytes, the first of each in its low bits and the
+	// last word padded with zeros, and then the length, so that texts that differ in trailing zero bytes differ.
+	export function addText(mutates self, text String, start Count, length Count)
+		var word = 0 as Word64
+		var shift = 0 as Count
+		for i in 0 upto length 'bytes'
+			let byte = text.byteAt(try start + i otherwise panic("table: a text span past a count")) as Word64
+			word = word or (byte shl shift)
+			shift = try shift + byteBits otherwise panic("table: a shift past a count")
+			if shift == wordBits 'full'
+				self.add(word)
+				word = 0
+				shift = 0
+			end 'full'
+		end 'bytes'
+		if shift > 0 then self.add(word)
+		self.add(length as Word64)
+	end 'addText'
+
+	export function finish() returns Word64
+		return state as Word64
+	end 'finish'
+end 'WideHash'

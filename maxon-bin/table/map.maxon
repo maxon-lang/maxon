@@ -1,7 +1,6 @@
 enum SlotState
 	empty = 0
 	occupied = 1
-	deleted = 2
 end 'SlotState'
 
 // MapMiss is the failure of a map's get of a key it holds no value for.
@@ -15,80 +14,150 @@ typealias Strings = Array with String
 
 typealias Counts = Array with Count
 
-// The hashes work on 32 bits, as maxon's stdlib does (PrimitiveExtensions.maxon, String.maxon): a 32-bit value times a
-// 32-bit multiplier fits a Count, so no product overflows. A product that overflowed would fail its `try` and give every
-// key one hash, and each probe would then walk the whole table.
-let hashLow32Mask = 4294967295 as Count
-
-let hashHalfShift = 32 as Count
-
-let fnvOffset32 = 2166136261 as Count
-
-let fnvPrime32 = 16777619 as Count
-
-// fibonacciMultiplier is 2^32 divided by the golden ratio, which spreads consecutive keys, such as node handles, over
-// the low bits that a table's mask keeps.
-let fibonacciMultiplier = 2654435761 as Count
-
-let foldShift = 15 as Count
-
 // firstCapacity is the slots of a map's first table.
 let firstCapacity = 16 as Count
-
-// hashString is 32-bit FNV-1a.
-function hashString(s String) returns Count
-	var h = fnvOffset32
-	for i in 0 upto s.byteLength() 'each'
-		let b = s.byteAt(i) as Count
-		h = (try (h xor b) * fnvPrime32 otherwise 0 as Count) and hashLow32Mask
-	end 'each'
-	return h
-end 'hashString'
-
-function hashCount(k Count) returns Count
-	let folded = (k xor (k shr hashHalfShift)) and hashLow32Mask
-	let x = folded * fibonacciMultiplier
-	return (x xor (x shr foldShift)) and hashLow32Mask
-end 'hashCount'
 
 // A map holds its values in a slot array of slot states' length whose slots that hold no entry are empty, so that neither a
 // slot nor a lookup boxes an Option, and a reader is lent the value where it lies (find and valueAt) rather than given a
 // copy.
 
+// loadReached is whether a table of cap slots may not hold entries entries: insert grows it for the entry that would reach
+// the load, so a table's capacity follows its length alone.
+function loadReached(entries Count, cap Count) returns bool
+	return (try entries * 10 otherwise cap) >= (try cap * 7 otherwise cap)
+end 'loadReached'
+
 // sizedCapacity is the slots of a table that holds entries entries without growing: a power of two, from firstCapacity, whose
 // load insert accepts at the last of them.
 function sizedCapacity(entries Count) returns Count
 	var cap = firstCapacity
-	while (try entries * 10 otherwise cap) >= (try cap * 7 otherwise cap) 'size'
+	while loadReached(entries, cap: cap) 'size'
 		cap = try cap + cap otherwise panic("table: a map of more entries than memory")
 	end 'size'
 	return cap
 end 'sizedCapacity'
 
-// occupiedSlots are the slots of a table whose states are states that hold an entry, in slot order.
-function occupiedSlots(states States) returns Places
-	var slots = Places.create(0, zeroed: false)
+// probeDistance is the slots that a probe from slot from steps to reach slot to, in a table of mask + 1 slots.
+function probeDistance(from Count, to Count, mask Count) returns Count
+	return (try to + mask + 1 - from otherwise panic("table: a probe past its table")) and mask
+end 'probeDistance'
+
+// fillsHole is whether the entry at slot at, whose probe starts at slot home, is found by a probe that no longer passes slot
+// hole once it is empty: so it moves into the hole. Remove closes its hole this way, since a table with no tombstones is
+// searched to the first empty slot.
+function fillsHole(hole Count, home Count, at Count, mask Count) returns bool
+	return probeDistance(home, to: at, mask: mask) >= probeDistance(hole, to: at, mask: mask)
+end 'fillsHole'
+
+// occupiedSlots are the slots of a table whose states are states that hold an entry, entries of them, in slot order.
+function occupiedSlots(states States, entries Count) returns Places
+	var slots = Places.create(entries, zeroed: false)
 	for i in 0 upto states.count() 'slots'
 		if states.get(i) == SlotState.occupied then slots.push(i)
 	end 'slots'
 	return slots
 end 'occupiedSlots'
 
-// stringSlotsInOrder are the slots of a table whose states and keys are states and keys that hold an entry, by their keys'
-// bytes: the order of a String's compare.
-function stringSlotsInOrder(states States, keys Strings) returns Places
-	var slots = occupiedSlots(states)
-	slots.sortBy(function(a Count, b Count) gives (try keys.get(a) otherwise panic("keys: index out of range")).compare(try keys.get(b) otherwise panic("keys: index out of range")))
-	return slots
-end 'stringSlotsInOrder'
+// stringOrdered are slots of a table whose keys are keys, by their keys' bytes: the order of a String's compare.
+function stringOrdered(consumes slots Places, keys Strings) returns Places
+	var ordered = slots
+	ordered.sortBy(function(a Count, b Count) gives (try keys.get(a) otherwise panic("keys: index out of range")).compare(try keys.get(b) otherwise panic("keys: index out of range")))
+	return ordered
+end 'stringOrdered'
 
-// countSlotsInOrder are the slots of a table whose states and keys are states and keys that hold an entry, by their keys'
-// values.
-function countSlotsInOrder(states States, keys Counts) returns Places
-	var slots = occupiedSlots(states)
-	slots.sortBy(function(a Count, b Count) gives countOrder(try keys.get(a) otherwise panic("keys: index out of range"), b: try keys.get(b) otherwise panic("keys: index out of range")))
-	return slots
-end 'countSlotsInOrder'
+// A run of slots of at most insertionSortLimit is put in order by insertion, a longer one by a radix sort with a pass for each byte
+// of its keys that they do not all agree on: the keys are handles and counts, most of them within the low four bytes.
+let insertionSortLimit = 32 as Count
+
+let radixPasses = 8 as Count
+
+let radixDigitBits = 8 as Count
+
+let radixDigits = 256 as Count
+
+let radixDigitMask = 255 as Count
+
+let radixHistogramSize = 2048 as Count
+
+// countOrdered are slots of a table whose keys are keys, by their keys' values. The keys of a table are distinct, so the order is the
+// one every sort gives.
+function countOrdered(consumes slots Places, keys Counts) returns Places
+	var ordered = slots
+	let n = ordered.count()
+	if n < 2 then return ordered
+	var lows = Counts.create(n, zeroed: false)
+	var anyBits = 0 as Count
+	for i in 0 upto n 'gather'
+		let key = itemAt(keys, at: itemAt(ordered, at: i))
+		anyBits = anyBits or key
+		lows.push(key)
+	end 'gather'
+	if n <= insertionSortLimit 'few'
+		insertionSorted(lows, slots: ordered)
+		return ordered
+	end 'few'
+	var histogram = Counts.create(radixHistogramSize)
+	histogram.resize(radixHistogramSize)
+	for key in lows 'count'
+		for pass in 0 upto radixPasses 'digits'
+			if (anyBits shr (pass * radixDigitBits)) == 0 then break 'digits'
+			countUp(histogram, at: pass * radixDigits + ((key shr (pass * radixDigitBits)) and radixDigitMask))
+		end 'digits'
+	end 'count'
+	var movedLows = Counts.create(n)
+	movedLows.resize(n)
+	var movedSlots = Places.create(n)
+	movedSlots.resize(n)
+	var flipped = false
+	for pass in 0 upto radixPasses 'passes'
+		if (anyBits shr (pass * radixDigitBits)) == 0 then break 'passes'
+		let base = pass * radixDigits
+		if itemAt(histogram, at: base + ((itemAt(lows, at: 0) shr (pass * radixDigitBits)) and radixDigitMask)) == n then continue 'passes'
+		var offset = 0 as Count
+		for digit in 0 upto radixDigits 'offsets'
+			let held = itemAt(histogram, at: base + digit)
+			setItemAt(histogram, at: base + digit, value: offset)
+			offset = try offset + held otherwise panic("table: more keys than memory")
+		end 'offsets'
+		if flipped 'back'
+			scattered(movedLows, slots: movedSlots, shift: pass * radixDigitBits, base: base, offsets: histogram, into: lows, intoSlots: ordered)
+		end 'back' else 'forward'
+			scattered(lows, slots: ordered, shift: pass * radixDigitBits, base: base, offsets: histogram, into: movedLows, intoSlots: movedSlots)
+		end 'forward'
+		flipped = not flipped
+	end 'passes'
+	if flipped then return movedSlots
+	return ordered
+end 'countOrdered'
+
+// scattered moves each key and its slot to the next place of the run of its digit at shift in into and intoSlots, in order of
+// arrival, where offsets holds the pass's run starts from base on.
+function scattered(keys Counts, slots Places, shift Count, base Count, mutates offsets Counts, mutates into Counts, mutates intoSlots Places)
+	for i in 0 upto keys.count() 'each'
+		let key = itemAt(keys, at: i)
+		let bucket = try base + ((key shr shift) and radixDigitMask) otherwise panic("table: a radix digit past its histogram")
+		let to = itemAt(offsets, at: bucket)
+		setItemAt(offsets, at: bucket, value: successor(to))
+		setItemAt(into, at: to, value: key)
+		setItemAt(intoSlots, at: to, value: itemAt(slots, at: i))
+	end 'each'
+end 'scattered'
+
+// insertionSorted puts keys in order, with each of slots staying beside its key.
+function insertionSorted(mutates keys Counts, mutates slots Places)
+	for i in 1 upto keys.count() 'next'
+		let key = itemAt(keys, at: i)
+		let slot = itemAt(slots, at: i)
+		var at = i
+		while at > 0 and itemAt(keys, at: predecessor(at)) > key 'shift'
+			setItemAt(keys, at: at, value: itemAt(keys, at: predecessor(at)))
+			setItemAt(slots, at: at, value: itemAt(slots, at: predecessor(at)))
+			at = predecessor(at)
+		end 'shift'
+		setItemAt(keys, at: at, value: key)
+		setItemAt(slots, at: at, value: slot)
+	end 'next'
+end 'insertionSorted'
 
 // StringMap is an open-addressing hash map from String to V built on array.
 export type StringMap uses V
@@ -96,10 +165,9 @@ export type StringMap uses V
 	var keys as Strings
 	var vals as __SlotArray with V
 	var len as Count
-	var used as Count
 
 	export static function new() returns Self
-		return Self{states: States.create(0), keys: Strings.create(0), vals: __SlotArray.create(0), len: 0 as Count, used: 0 as Count}
+		return Self{states: States.create(0), keys: Strings.create(0), vals: __SlotArray.create(0), len: 0 as Count}
 	end 'new'
 
 	export function count() returns Count
@@ -131,14 +199,20 @@ export type StringMap uses V
 	// alone, whatever the table's hash and the history of its inserts and removes. A walk whose result depends on its order
 	// takes it.
 	export function inKeyOrder() returns Places
-		return stringSlotsInOrder(states, keys: keys)
+		return self.keyOrdered(self.inTableOrder())
 	end 'inKeyOrder'
+
+	// keyOrdered is slots, which hold entries and are some of inTableOrder's, by their keys' bytes: a walk that takes only some
+	// of the entries puts only those in order.
+	export function keyOrdered(consumes slots Places) returns Places
+		return stringOrdered(slots, keys: keys)
+	end 'keyOrdered'
 
 	// inTableOrder is the slots that hold an entry in the order the table holds them, which changes with its hash and its
 	// history. A walk takes it only where no result depends on the order: its body touches only the entry of its own key, or
 	// the walk folds the entries by a count, a least or a greatest.
 	export function inTableOrder() returns Places
-		return occupiedSlots(states)
+		return occupiedSlots(states, entries: len)
 	end 'inTableOrder'
 
 	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
@@ -147,7 +221,7 @@ export type StringMap uses V
 		slot = cap
 		if cap == 0 then return false
 		let mask = cap - 1
-		var idx = hashString(key) and mask
+		var idx = textHash(key) and mask
 		for _ in 0 upto cap 'probe'
 			let st = try states.get(idx) otherwise panic("states: index out of range")
 			if st == SlotState.empty then return false
@@ -198,7 +272,7 @@ export type StringMap uses V
 		for i in 0 upto oldCap 'rehash'
 			if states.get(i) == SlotState.occupied 'move'
 				let k = exchange(try keys.get(i) otherwise panic("keys: index out of range"), value: "")
-				var idx = hashString(k) and mask
+				var idx = textHash(k) and mask
 				while (try nextStates.get(idx) otherwise panic("nextStates: index out of range")) == SlotState.occupied 'probe'
 					idx = (try idx + 1 otherwise 0 as Count) and mask
 				end 'probe'
@@ -210,50 +284,71 @@ export type StringMap uses V
 		states = nextStates
 		keys = nextKeys
 		vals = nextVals
-		used = len
 	end 'grow'
 
 	export function insert(mutates self, consumes key String, consumes value V) where V implements Droppable
+		if states.count() == 0 then self.grow(firstCapacity)
 		let cap = states.count()
-		if cap == 0 'first'
-			self.grow(firstCapacity)
-		end 'first' else if (try (used + 1) * 10 otherwise cap) >= (try cap * 7 otherwise cap) 'needGrow'
-			self.grow(cap + cap)
-		end 'needGrow'
-		let curCap = states.count()
-		if curCap == 0 then return
-		let mask = curCap - 1
-		var idx = hashString(key) and mask
-		var firstDeleted = curCap
-		for _ in 0 upto curCap 'probe'
-			let st = try states.get(idx) otherwise panic("states: index out of range")
-			if st == SlotState.empty then break 'probe'
-			if st == SlotState.occupied and (try keys.get(idx) otherwise panic("keys: index out of range")) == key 'replace'
+		let mask = try cap - 1 otherwise panic("table: a map without slots")
+		let hash = textHash(key)
+		var idx = hash and mask
+		for _ in 0 upto cap 'probe'
+			if (try states.get(idx) otherwise panic("states: index out of range")) == SlotState.empty then break 'probe'
+			if (try keys.get(idx) otherwise panic("keys: index out of range")) == key 'replace'
 				try vals.clearSlot(idx) otherwise panic("table: an occupied slot of a map holds no value")
 				vals.fillSlot(idx, value: value)
 				return
 			end 'replace'
-			if st == SlotState.deleted and firstDeleted == curCap then firstDeleted = idx
 			idx = (try idx + 1 otherwise 0 as Count) and mask
 		end 'probe'
-		let target = firstDeleted if firstDeleted < curCap else idx
-		if (try states.get(target) otherwise panic("states: index out of range")) == SlotState.empty then used = try used + 1 otherwise used
-		try states.set(target, value: SlotState.occupied) otherwise panic("states: index out of range")
-		try keys.set(target, value: key.clone()) otherwise panic("keys: index out of range")
-		vals.fillSlot(target, value: value)
+		if loadReached(try len + 1 otherwise len, cap: cap) 'needGrow'
+			self.grow(cap + cap)
+			let grownMask = try cap + cap - 1 otherwise panic("table: a map of more entries than memory")
+			idx = hash and grownMask
+			while (try states.get(idx) otherwise panic("states: index out of range")) == SlotState.occupied 'again'
+				idx = (try idx + 1 otherwise 0 as Count) and grownMask
+			end 'again'
+		end 'needGrow'
+		if (try states.get(idx) otherwise panic("states: index out of range")) == SlotState.occupied then panic("table: a map with no empty slot")
+		try states.set(idx, value: SlotState.occupied) otherwise panic("states: index out of range")
+		try keys.set(idx, value: key.clone()) otherwise panic("keys: index out of range")
+		vals.fillSlot(idx, value: value)
 		len = try len + 1 otherwise len
 	end 'insert'
 
 	export function remove(mutates self, key String) returns Option with V where V implements Droppable
 		var slot as Count
 		if self.find(key, slot: slot) 'hit'
-			try states.set(slot, value: SlotState.deleted) otherwise panic("states: index out of range")
-			try keys.set(slot, value: "") otherwise panic("keys: index out of range")
+			let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
 			len = try len - 1 otherwise 0 as Count
-			return Option.some(try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value"))
+			self.closeHole(slot)
+			return Option.some(removed)
 		end 'hit'
 		return Option.none
 	end 'remove'
+
+	// closeHole empties slot, whose value is taken, after moving up every entry of the run of slots after it that a probe
+	// would no longer find: no slot is left deleted, so the table's occupied slots are its entries.
+	function closeHole(mutates self, start Count)
+		let mask = try states.count() - 1 otherwise panic("table: a map without slots")
+		var hole = start
+		var idx = start
+		for _ in 0 upto states.count() 'run'
+			idx = (try idx + 1 otherwise 0 as Count) and mask
+			if (try states.get(idx) otherwise panic("states: index out of range")) == SlotState.empty then break 'run'
+			let home = textHash(try keys.get(idx) otherwise panic("keys: index out of range")) and mask
+			if fillsHole(hole, home: home, at: idx, mask: mask) 'move'
+				let moved = exchange(try keys.get(idx) otherwise panic("keys: index out of range"), value: "")
+				try keys.set(hole, value: moved) otherwise panic("keys: index out of range")
+				try states.set(hole, value: SlotState.occupied) otherwise panic("states: index out of range")
+				let carried = try vals.takeSlot(idx) otherwise panic("table: an occupied slot of a map holds no value")
+				vals.fillSlot(hole, value: carried)
+				hole = idx
+			end 'move'
+		end 'run'
+		try states.set(hole, value: SlotState.empty) otherwise panic("states: index out of range")
+		try keys.set(hole, value: "") otherwise panic("keys: index out of range")
+	end 'closeHole'
 end 'StringMap'
 
 // IntMap is an open-addressing hash map from Count to V built on array.
@@ -262,10 +357,9 @@ export type IntMap uses V
 	var keys as Counts
 	var vals as __SlotArray with V
 	var len as Count
-	var used as Count
 
 	export static function new() returns Self
-		return Self{states: States.create(0), keys: Counts.create(0), vals: __SlotArray.create(0), len: 0 as Count, used: 0 as Count}
+		return Self{states: States.create(0), keys: Counts.create(0), vals: __SlotArray.create(0), len: 0 as Count}
 	end 'new'
 
 	export function count() returns Count
@@ -297,14 +391,20 @@ export type IntMap uses V
 	// alone, whatever the table's hash and the history of its inserts and removes. A walk whose result depends on its order
 	// takes it.
 	export function inKeyOrder() returns Places
-		return countSlotsInOrder(states, keys: keys)
+		return self.keyOrdered(self.inTableOrder())
 	end 'inKeyOrder'
+
+	// keyOrdered is slots, which hold entries and are some of inTableOrder's, by their keys' values: a walk that takes only some
+	// of the entries puts only those in order.
+	export function keyOrdered(consumes slots Places) returns Places
+		return countOrdered(slots, keys: keys)
+	end 'keyOrdered'
 
 	// inTableOrder is the slots that hold an entry in the order the table holds them, which changes with its hash and its
 	// history. A walk takes it only where no result depends on the order: its body touches only the entry of its own key, or
 	// the walk folds the entries by a count, a least or a greatest.
 	export function inTableOrder() returns Places
-		return occupiedSlots(states)
+		return occupiedSlots(states, entries: len)
 	end 'inTableOrder'
 
 	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
@@ -313,7 +413,7 @@ export type IntMap uses V
 		slot = cap
 		if cap == 0 then return false
 		let mask = cap - 1
-		var idx = hashCount(key) and mask
+		var idx = wordHash(key) and mask
 		for _ in 0 upto cap 'probe'
 			let st = try states.get(idx) otherwise panic("states: index out of range")
 			if st == SlotState.empty then return false
@@ -372,7 +472,7 @@ export type IntMap uses V
 		for i in 0 upto oldCap 'rehash'
 			if states.get(i) == SlotState.occupied 'move'
 				let k = try keys.get(i) otherwise panic("keys: index out of range")
-				var idx = hashCount(k) and mask
+				var idx = wordHash(k) and mask
 				while (try nextStates.get(idx) otherwise panic("nextStates: index out of range")) == SlotState.occupied 'probe'
 					idx = (try idx + 1 otherwise 0 as Count) and mask
 				end 'probe'
@@ -384,49 +484,69 @@ export type IntMap uses V
 		states = nextStates
 		keys = nextKeys
 		vals = nextVals
-		used = len
 	end 'grow'
 
 	export function insert(mutates self, key Count, consumes value V) where V implements Droppable
+		if states.count() == 0 then self.grow(firstCapacity)
 		let cap = states.count()
-		if cap == 0 'first'
-			self.grow(firstCapacity)
-		end 'first' else if (try (used + 1) * 10 otherwise cap) >= (try cap * 7 otherwise cap) 'needGrow'
-			self.grow(cap + cap)
-		end 'needGrow'
-		let curCap = states.count()
-		if curCap == 0 then return
-		let mask = curCap - 1
-		var idx = hashCount(key) and mask
-		var firstDeleted = curCap
-		for _ in 0 upto curCap 'probe'
-			let st = try states.get(idx) otherwise panic("states: index out of range")
-			if st == SlotState.empty then break 'probe'
-			if st == SlotState.occupied and (try keys.get(idx) otherwise panic("keys: index out of range")) == key 'replace'
+		let mask = try cap - 1 otherwise panic("table: a map without slots")
+		let hash = wordHash(key)
+		var idx = hash and mask
+		for _ in 0 upto cap 'probe'
+			if (try states.get(idx) otherwise panic("states: index out of range")) == SlotState.empty then break 'probe'
+			if (try keys.get(idx) otherwise panic("keys: index out of range")) == key 'replace'
 				try vals.clearSlot(idx) otherwise panic("table: an occupied slot of a map holds no value")
 				vals.fillSlot(idx, value: value)
 				return
 			end 'replace'
-			if st == SlotState.deleted and firstDeleted == curCap then firstDeleted = idx
 			idx = (try idx + 1 otherwise 0 as Count) and mask
 		end 'probe'
-		let target = firstDeleted if firstDeleted < curCap else idx
-		if (try states.get(target) otherwise panic("states: index out of range")) == SlotState.empty then used = try used + 1 otherwise used
-		try states.set(target, value: SlotState.occupied) otherwise panic("states: index out of range")
-		try keys.set(target, value: key) otherwise panic("keys: index out of range")
-		vals.fillSlot(target, value: value)
+		if loadReached(try len + 1 otherwise len, cap: cap) 'needGrow'
+			self.grow(cap + cap)
+			let grownMask = try cap + cap - 1 otherwise panic("table: a map of more entries than memory")
+			idx = hash and grownMask
+			while (try states.get(idx) otherwise panic("states: index out of range")) == SlotState.occupied 'again'
+				idx = (try idx + 1 otherwise 0 as Count) and grownMask
+			end 'again'
+		end 'needGrow'
+		if (try states.get(idx) otherwise panic("states: index out of range")) == SlotState.occupied then panic("table: a map with no empty slot")
+		try states.set(idx, value: SlotState.occupied) otherwise panic("states: index out of range")
+		try keys.set(idx, value: key) otherwise panic("keys: index out of range")
+		vals.fillSlot(idx, value: value)
 		len = try len + 1 otherwise len
 	end 'insert'
 
 	export function remove(mutates self, key Count) returns Option with V where V implements Droppable
 		var slot as Count
 		if self.find(key, slot: slot) 'hit'
-			try states.set(slot, value: SlotState.deleted) otherwise panic("states: index out of range")
+			let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
 			len = try len - 1 otherwise 0 as Count
-			return Option.some(try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value"))
+			self.closeHole(slot)
+			return Option.some(removed)
 		end 'hit'
 		return Option.none
 	end 'remove'
+
+	// closeHole empties slot, whose value is taken, after moving up every entry of the run of slots after it that a probe
+	// would no longer find: no slot is left deleted, so the table's occupied slots are its entries.
+	function closeHole(mutates self, start Count)
+		let mask = try states.count() - 1 otherwise panic("table: a map without slots")
+		var hole = start
+		var idx = start
+		for _ in 0 upto states.count() 'run'
+			idx = (try idx + 1 otherwise 0 as Count) and mask
+			if (try states.get(idx) otherwise panic("states: index out of range")) == SlotState.empty then break 'run'
+			let moved = try keys.get(idx) otherwise panic("keys: index out of range")
+			if fillsHole(hole, home: wordHash(moved) and mask, at: idx, mask: mask) 'move'
+				try keys.set(hole, value: moved) otherwise panic("keys: index out of range")
+				try states.set(hole, value: SlotState.occupied) otherwise panic("states: index out of range")
+				let carried = try vals.takeSlot(idx) otherwise panic("table: an occupied slot of a map holds no value")
+				vals.fillSlot(hole, value: carried)
+				hole = idx
+			end 'move'
+		end 'run'
+		try states.set(hole, value: SlotState.empty) otherwise panic("states: index out of range")
+	end 'closeHole'
 end 'IntMap'
 
 // Places are places among a list, in the order they were added.

@@ -44,36 +44,41 @@ function fitsParam(mutates b ir.Builder, block ir.BlockID, param Count) returns 
 	return r
 end 'fitsParam'
 
-// fitsStart starts b on a function named name of a length and an index, its two parameters, and gives its entry block, where
-// they are read.
-function fitsStart(mutates b ir.Builder, name String, sets length ir.Reg, sets index ir.Reg) returns ir.BlockID
-	b.start(0 as ast.FuncID, name: name.clone(), paramCount: 2)
-	let entry = b.newBlock()
-	length = fitsParam(b, block: entry, param: 0)
-	index = fitsParam(b, block: entry, param: 1)
-	return entry
-end 'fitsStart'
-
-test 'a fit test decides both tests of a read of a word'
-	var b = ir.Builder.new()
+// FitStart is a function of a length and an index, its two parameters, being built: b has started it on a block, entry,
+// where they are read, into length and index.
+type FitStart
+	var b as ir.Builder
+	var entry as ir.BlockID
 	var length as ir.Reg
 	var index as ir.Reg
-	let entry = fitsStart(b, name: "readWord", length: length, index: index)
-	let fits = b.newBlock()
-	let read = b.newBlock()
-	let missing = b.newBlock()
-	let width = fitsKonst(b, block: entry, value: 4)
-	fitsBranch(b, block: entry, op: ir.CmpOp.cmpGe, left: length, right: width, ifTrue: fits, ifFalse: missing)
-	let limit = fitsBin(b, block: fits, op: ir.BinOp.binSub, left: length, right: width)
-	fitsBranch(b, block: fits, op: ir.CmpOp.cmpLe, left: index, right: limit, ifTrue: read, ifFalse: missing)
-	let first = fitsCmp(b, block: read, op: ir.CmpOp.cmpLt, left: index, right: length)
-	let three = fitsKonst(b, block: read, value: 3)
-	let lastAt = fitsBin(b, block: read, op: ir.BinOp.binAdd, left: index, right: three)
-	let last = fitsCmp(b, block: read, op: ir.CmpOp.cmpLt, left: lastAt, right: length)
-	let both = fitsBin(b, block: read, op: ir.BinOp.binAnd, left: first, right: last)
-	b.terminate(read, t: ir.newRet(both))
-	b.terminate(missing, t: ir.newRet(width))
-	var f = b.finish()
+
+	static function start(name String) returns FitStart
+		var b = ir.Builder.new()
+		b.start(0 as ast.FuncID, name: name.clone(), paramCount: 2)
+		let entry = b.newBlock()
+		let length = fitsParam(b, block: entry, param: 0)
+		let index = fitsParam(b, block: entry, param: 1)
+		return FitStart{b: b, entry: entry, length: length, index: index}
+	end 'start'
+end 'FitStart'
+
+test 'a fit test decides both tests of a read of a word'
+	var s = FitStart.start("readWord")
+	let fits = s.b.newBlock()
+	let read = s.b.newBlock()
+	let missing = s.b.newBlock()
+	let width = fitsKonst(s.b, block: s.entry, value: 4)
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpGe, left: s.length, right: width, ifTrue: fits, ifFalse: missing)
+	let limit = fitsBin(s.b, block: fits, op: ir.BinOp.binSub, left: s.length, right: width)
+	fitsBranch(s.b, block: fits, op: ir.CmpOp.cmpLe, left: s.index, right: limit, ifTrue: read, ifFalse: missing)
+	let first = fitsCmp(s.b, block: read, op: ir.CmpOp.cmpLt, left: s.index, right: s.length)
+	let three = fitsKonst(s.b, block: read, value: 3)
+	let lastAt = fitsBin(s.b, block: read, op: ir.BinOp.binAdd, left: s.index, right: three)
+	let last = fitsCmp(s.b, block: read, op: ir.CmpOp.cmpLt, left: lastAt, right: s.length)
+	let both = fitsBin(s.b, block: read, op: ir.BinOp.binAnd, left: first, right: last)
+	s.b.terminate(read, t: ir.newRet(both))
+	s.b.terminate(missing, t: ir.newRet(width))
+	var f = s.b.finish()
 	let cse = eliminated(f)
 	if cse.decided != 2 then panic("the pass decided {cse.decided} of the read's two tests")
 end 'a fit test decides both tests of a read of a word'
@@ -145,23 +150,20 @@ end 'a sum that passed its check takes the check off a later sum of the same reg
 // sumsAtMost is a function of a length and an index that tests index + 3 against the length, the sum checked where checked
 // says so, and checks index, index + 2 and index + 3 below the length where the test says it is at most the length.
 function sumsAtMost(checked bool) returns ir.IrFunction
-	var b = ir.Builder.new()
-	var length as ir.Reg
-	var index as ir.Reg
-	let entry = fitsStart(b, name: "atMost", length: length, index: index)
-	let read = b.newBlock()
-	let missing = b.newBlock()
-	let three = fitsKonst(b, block: entry, value: 3)
-	let sum = sumsChecked(b, block: entry, left: index, right: three, unsigned: true, checked: checked)
-	fitsBranch(b, block: entry, op: ir.CmpOp.cmpGt, left: sum, right: length, ifTrue: missing, ifFalse: read)
-	sumsBounds(b, block: read, index: index, length: length)
-	let two = fitsKonst(b, block: read, value: 2)
-	let last = sumsChecked(b, block: read, left: index, right: two, unsigned: true, checked: true)
-	sumsBounds(b, block: read, index: last, length: length)
-	sumsBounds(b, block: read, index: sum, length: length)
-	b.terminate(read, t: ir.newRet(last))
-	b.terminate(missing, t: ir.newRet(three))
-	var f = b.finish()
+	var s = FitStart.start("atMost")
+	let read = s.b.newBlock()
+	let missing = s.b.newBlock()
+	let three = fitsKonst(s.b, block: s.entry, value: 3)
+	let sum = sumsChecked(s.b, block: s.entry, left: s.index, right: three, unsigned: true, checked: checked)
+	fitsBranch(s.b, block: s.entry, op: ir.CmpOp.cmpGt, left: sum, right: s.length, ifTrue: missing, ifFalse: read)
+	sumsBounds(s.b, block: read, index: s.index, length: s.length)
+	let two = fitsKonst(s.b, block: read, value: 2)
+	let last = sumsChecked(s.b, block: read, left: s.index, right: two, unsigned: true, checked: true)
+	sumsBounds(s.b, block: read, index: last, length: s.length)
+	sumsBounds(s.b, block: read, index: sum, length: s.length)
+	s.b.terminate(read, t: ir.newRet(last))
+	s.b.terminate(missing, t: ir.newRet(three))
+	var f = s.b.finish()
 	_ = eliminated(f)
 	return f
 end 'sumsAtMost'
@@ -172,3 +174,41 @@ test 'a branch that says a sum that passed its check is at most a length proves 
 	let open = sumsAtMost(false)
 	if countOps(open, op: ir.Opcode.opBounds) != 3 then panic("unchecked: {countOps(open, op: ir.Opcode.opBounds)} bounds checks, not 3: a sum that may wrap proves nothing")
 end 'a branch that says a sum that passed its check is at most a length proves the register below it by the constant'
+
+// partsFold is the seeded fold of what the keyed instruction x of f computes, as the pass hashes it: its operation, its
+// sub-operation and flags, the parts of its two operands, and its immediate.
+function partsFold(cse Cse, f ir.IrFunction, x ir.Instr) returns table.WordHash
+	var fold = table.WordHash.start()
+	fold.add(x.op.ordinal)
+	fold.add(x.sub as Count)
+	fold.add(x.flags as Count)
+	fold.add(cse.operandPart(f, r: x.a))
+	fold.add(cse.operandPart(f, r: x.b))
+	fold.add(ir.bitsOfWord(x.imm))
+	return fold
+end 'partsFold'
+
+test 'a keyed instruction hashes under the process seed, as the fold of what it computes and the version of memory it reads'
+	var s = FitStart.start("hashed")
+	let four = fitsKonst(s.b, block: s.entry, value: 4)
+	let plain = fitsBin(s.b, block: s.entry, op: ir.BinOp.binAdd, left: s.length, right: s.index)
+	let withConstant = fitsBin(s.b, block: s.entry, op: ir.BinOp.binSub, left: s.index, right: four)
+	let both = fitsBin(s.b, block: s.entry, op: ir.BinOp.binAnd, left: plain, right: withConstant)
+	s.b.terminate(s.entry, t: ir.newRet(both))
+	var f = s.b.finish()
+	let cse = eliminated(f)
+	var checked = 0 as Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.dst != plain and x.dst != withConstant then continue 'instrs'
+		var fold = partsFold(cse, f: f, x: x)
+		if cse.computationHash(f, x: x) != fold.finish() then panic("the hash of instruction {k} is not the seeded fold of its parts")
+		fold = partsFold(cse, f: f, x: x)
+		fold.add(5 as Count)
+		let slotHash = cse.hashOf(f, x: x, v: 5)
+		if slotHash != fold.finish() then panic("the slot hash of instruction {k} is not the seeded fold of its parts and its version")
+		if slotHash > 4294967295 then panic("the slot hash of instruction {k} does not fit 32 bits")
+		checked = try checked + 1 otherwise panic("a count past a word")
+	end 'instrs'
+	if checked != 2 then panic("{checked} of the two instructions were hashed")
+end 'a keyed instruction hashes under the process seed, as the fold of what it computes and the version of memory it reads'

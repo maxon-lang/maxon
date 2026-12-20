@@ -149,6 +149,42 @@ test 'an IntMap gives its keys by their value, whatever order its table holds th
 	if m.inTableOrder().count() != m.count() then panic("inTableOrder gave a different number of slots than the map holds entries")
 end 'an IntMap gives its keys by their value, whatever order its table holds them in'
 
+typealias KeyList = Array with Count
+
+test 'an IntMap gives any number of keys by their values, whichever of their bytes differ, and puts only the slots it is given in order'
+	for n in Array from [0 as Count, 1 as Count, 2 as Count, 32 as Count, 33 as Count, 500 as Count, 5000 as Count] 'sizes'
+		for step in Array from [1 as Count, 255 as Count, 65537 as Count, 1099511627791 as Count] 'steps'
+			var m = CountToCount.new()
+			var expected = KeyList.create(0)
+			for i in 0 upto n 'fill'
+				let key = spread(i, by: step)
+				m.insert(key, value: i as Count)
+				expected.push(key)
+			end 'fill'
+			m.insert(9223372036854775807 as Count, value: 0 as Count)
+			expected.push(9223372036854775807 as Count)
+			expected.sort()
+			var at = 0 as Count
+			for i in m.inKeyOrder() 'keys'
+				if m.keyAt(i) != (try expected.get(at) otherwise panic("inKeyOrder gave more slots than the map holds keys")) then panic("an IntMap of {n} keys at step {step} gave {m.keyAt(i)} at place {at}")
+				at = at + 1
+			end 'keys'
+			if at != expected.count() then panic("an IntMap of {n} keys at step {step} gave {at} slots")
+			var evens = table.Places.create(0)
+			for i in m.inTableOrder() 'table'
+				if (m.keyAt(i) and 1) == 0 then evens.push(i)
+			end 'table'
+			var previous = 0 as Count
+			var seen = 0 as Count
+			for i in m.keyOrdered(evens) 'evens'
+				if seen > 0 and m.keyAt(i) <= previous then panic("the even keys of an IntMap of {n} keys at step {step} are not ascending")
+				previous = m.keyAt(i)
+				seen = seen + 1
+			end 'evens'
+		end 'steps'
+	end 'sizes'
+end 'an IntMap gives any number of keys by their values, whichever of their bytes differ, and puts only the slots it is given in order'
+
 test 'a map stored and loaded holds what it held, and is stored again in the same bytes'
 	for n in Array from [0 as Count, 1 as Count, 11 as Count, 12 as Count, 13 as Count, 100 as Count] 'sizes'
 		var strings = StrToCount.new()
@@ -175,3 +211,177 @@ test 'a map stored and loaded holds what it held, and is stored again in the sam
 		if storedCounts(loadedC) != storedC then panic("a loaded IntMap of {n} entries is stored in other bytes")
 	end 'sizes'
 end 'a map stored and loaded holds what it held, and is stored again in the same bytes'
+
+test 'a StringMap\'s first probe for a key is the key\'s process-seeded hash'
+	for i in 0 upto 64 'keys'
+		let key = "probe_{i}"
+		var m = StrToCount.new()
+		m.insert(key.clone(), value: i as Count)
+		var slot as Count
+		if not m.find(key, slot: slot) then panic("a StringMap lost its only key {key}")
+		if slot != (textHash(key) and 15) then panic("the key {key} of a single-key StringMap is in slot {slot}, not that of its seeded hash {textHash(key) and 15}")
+	end 'keys'
+end 'a StringMap\'s first probe for a key is the key\'s process-seeded hash'
+
+test 'an IntMap\'s first probe for a key is the key\'s process-seeded hash'
+	for i in 0 upto 64 'keys'
+		let key = spread(i, by: 104729)
+		var m = CountToCount.new()
+		m.insert(key, value: i as Count)
+		var slot as Count
+		if not m.find(key, slot: slot) then panic("an IntMap lost its only key {key}")
+		if slot != (wordHash(key) and 15) then panic("the key {key} of a single-key IntMap is in slot {slot}, not that of its seeded hash {wordHash(key) and 15}")
+	end 'keys'
+end 'an IntMap\'s first probe for a key is the key\'s process-seeded hash'
+
+// The capacity of a table is the length of its slot states.
+
+// churnWidth is the most entries a churned table holds at once: the last count that firstCapacity holds.
+let churnWidth = 11 as Count
+
+let churnRounds = 3000 as Count
+
+function churnedStrings(salt Count) returns StrToCount
+	var m = StrToCount.new()
+	for i in 0 upto churnRounds 'churn'
+		if i >= churnWidth then _ = m.remove("key_{salt}_{i - churnWidth}")
+		m.insert("key_{salt}_{i}", value: i as Count)
+	end 'churn'
+	return m
+end 'churnedStrings'
+
+function churnedCounts(stride Count) returns CountToCount
+	var m = CountToCount.new()
+	for i in 0 upto churnRounds 'churn'
+		if i >= churnWidth then _ = m.remove(spread(i - churnWidth, by: stride))
+		m.insert(spread(i, by: stride), value: i as Count)
+	end 'churn'
+	return m
+end 'churnedCounts'
+
+test 'a table churned by inserts and removes of distinct keys keeps the capacity its length calls for'
+	for salt in Array from [1 as Count, 2 as Count, 3 as Count, 4 as Count] 'salts'
+		let strings = churnedStrings(salt)
+		if strings.count() != churnWidth or strings.states.count() != sizedCapacity(churnWidth) then panic("a StringMap churned at {churnWidth} entries holds {strings.count()} in {strings.states.count()} slots")
+		let counts = churnedCounts(spread(salt, by: 7919))
+		if counts.count() != churnWidth or counts.states.count() != sizedCapacity(churnWidth) then panic("an IntMap churned at {churnWidth} entries holds {counts.count()} in {counts.states.count()} slots")
+	end 'salts'
+end 'a table churned by inserts and removes of distinct keys keeps the capacity its length calls for'
+
+// A history is a run of inserts and removes by key number, whose lengths depend on no key: historyFilled numbers inserted,
+// all but the last historyKept removed, and then historyRounds new numbers each inserted as the oldest one is removed.
+let historyFilled = 100 as Count
+
+let historyKept = 10 as Count
+
+let historyRounds = 400 as Count
+
+function stringsByHistory(prefix String) returns StrToCount
+	var m = StrToCount.new()
+	for i in 0 upto historyFilled 'fill'
+		m.insert("{prefix}{i}", value: i as Count)
+	end 'fill'
+	for i in 0 upto (historyFilled - historyKept) 'drop'
+		_ = m.remove("{prefix}{i}")
+	end 'drop'
+	for i in historyFilled upto (historyFilled + historyRounds) 'rounds'
+		_ = m.remove("{prefix}{i - historyKept}")
+		m.insert("{prefix}{i}", value: i as Count)
+	end 'rounds'
+	return m
+end 'stringsByHistory'
+
+function countsByHistory(stride Count) returns CountToCount
+	var m = CountToCount.new()
+	for i in 0 upto historyFilled 'fill'
+		m.insert(spread(i, by: stride), value: i as Count)
+	end 'fill'
+	for i in 0 upto (historyFilled - historyKept) 'drop'
+		_ = m.remove(spread(i, by: stride))
+	end 'drop'
+	for i in historyFilled upto (historyFilled + historyRounds) 'rounds'
+		_ = m.remove(spread(i - historyKept, by: stride))
+		m.insert(spread(i, by: stride), value: i as Count)
+	end 'rounds'
+	return m
+end 'countsByHistory'
+
+test 'tables of different keys and one history of lengths reach one capacity'
+	for prefix in Array from ["a", "key_", "\u00E9", "𝄞𝄞", "zz9"] 'prefixes'
+		let m = stringsByHistory(prefix)
+		if m.count() != historyKept or m.states.count() != sizedCapacity(historyFilled) then panic("a StringMap of keys {prefix}N holds {m.count()} in {m.states.count()} slots, not {sizedCapacity(historyFilled)}")
+	end 'prefixes'
+	for stride in Array from [1 as Count, 255 as Count, 7919 as Count, 104729 as Count, 1099511627791 as Count] 'strides'
+		let m = countsByHistory(stride)
+		if m.count() != historyKept or m.states.count() != sizedCapacity(historyFilled) then panic("an IntMap of stride {stride} holds {m.count()} in {m.states.count()} slots, not {sizedCapacity(historyFilled)}")
+	end 'strides'
+end 'tables of different keys and one history of lengths reach one capacity'
+
+// fillStrings and fillCounts insert the entries 0 to n of a StringMap and of an IntMap, each value its number, under keys that
+// stride spreads.
+function fillStrings(mutates m StrToCount, n Count, stride Count)
+	for i in 0 upto n 'fill'
+		m.insert("k{spread(i, by: stride)}", value: i as Count)
+	end 'fill'
+end 'fillStrings'
+
+function fillCounts(mutates m CountToCount, n Count, stride Count)
+	for i in 0 upto n 'fill'
+		m.insert(spread(i, by: stride), value: i as Count)
+	end 'fill'
+end 'fillCounts'
+
+test 'inserting a key a table holds never grows it'
+	var strings = StrToCount.new()
+	var counts = CountToCount.new()
+	fillStrings(strings, n: churnWidth, stride: 31)
+	fillCounts(counts, n: churnWidth, stride: 7919)
+	fillStrings(strings, n: churnWidth, stride: 31)
+	fillCounts(counts, n: churnWidth, stride: 7919)
+	if strings.states.count() != firstCapacity or counts.states.count() != firstCapacity then panic("a table of {churnWidth} entries grew by inserting the keys it holds: {strings.states.count()}, {counts.states.count()}")
+	if strings.count() != churnWidth or counts.count() != churnWidth then panic("inserting the keys a table holds changed its length")
+end 'inserting a key a table holds never grows it'
+
+function multipleOf(i Count, every Count) returns bool
+	let whole = try i / every otherwise panic("a divisor of 0")
+	return (try whole * every otherwise panic("a multiple past a word")) == i
+end 'multipleOf'
+
+// heldAfterRemoves fills a StringMap and an IntMap with n entries, removes each entry whose number is a multiple of every, and
+// holds that every other entry is still found with its own value, that every removed key is gone, and that the entries are the
+// slots the table gives.
+function heldAfterRemoves(n Count, every Count, stride Count)
+	var strings = StrToCount.new()
+	var counts = CountToCount.new()
+	fillStrings(strings, n: n, stride: stride)
+	fillCounts(counts, n: n, stride: stride)
+	var kept = 0 as Count
+	for i in 0 upto n 'drop'
+		if multipleOf(i, every: every) 'removes'
+			if strings.remove("k{spread(i, by: stride)}").unwrap() != i as Count then panic("a StringMap removed another value than key {i} held")
+			if counts.remove(spread(i, by: stride)).unwrap() != i as Count then panic("an IntMap removed another value than key {i} held")
+		end 'removes' else 'keeps'
+			kept = kept + 1
+		end 'keeps'
+	end 'drop'
+	if strings.count() != kept or counts.count() != kept then panic("{n} entries less every {every}th hold {strings.count()} and {counts.count()}, not {kept}")
+	for i in 0 upto n 'each'
+		let held = not multipleOf(i, every: every)
+		if strings.has("k{spread(i, by: stride)}") != held or counts.has(spread(i, by: stride)) != held then panic("key {i} of {n} less every {every}th is not {held} in both tables")
+		if held 'value'
+			if (try strings.get("k{spread(i, by: stride)}") otherwise panic("a StringMap lost a kept key")) != i as Count then panic("a StringMap holds another value for key {i}")
+			if (try counts.get(spread(i, by: stride)) otherwise panic("an IntMap lost a kept key")) != i as Count then panic("an IntMap holds another value for key {i}")
+		end 'value'
+	end 'each'
+	if strings.inTableOrder().count() != kept or counts.inTableOrder().count() != kept then panic("a table holds a slot more than its entries")
+end 'heldAfterRemoves'
+
+test 'a table keeps every entry it still holds when others are removed from its runs of probes'
+	for n in Array from [11 as Count, 22 as Count, 44 as Count, 89 as Count, 500 as Count] 'sizes'
+		for every in Array from [2 as Count, 3 as Count, 5 as Count, 1 as Count] 'everies'
+			for stride in Array from [1 as Count, 7919 as Count, 104729 as Count] 'strides'
+				heldAfterRemoves(n, every: every, stride: stride)
+			end 'strides'
+		end 'everies'
+	end 'sizes'
+end 'a table keeps every entry it still holds when others are removed from its runs of probes'
