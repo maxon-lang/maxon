@@ -17,12 +17,14 @@ let LoopbackHost = "127.0.0.1"
 public union RendezvousError implements Error
 	nobodyCame(withinMs SocketDeadlineMs)
 	brokeOff(detail String)
+	endedUnsaid(said String)
 	processEnded(pid Pid)
 
 	public function explained() returns String
 		return match self 'error'
 			nobodyCame(withinMs) gives "no program came to the rendezvous within {withinMs} ms"
 			brokeOff(detail) gives "a program came to the rendezvous and broke off: {detail}"
+			endedUnsaid(said) gives "a program came to the rendezvous and ended its connection before it had said a whole line, having said '{said}'"
 			processEnded(pid) gives "the process {pid} that its program should have come from ended first"
 		end 'error'
 	end 'explained'
@@ -50,7 +52,7 @@ end 'endTold'
 // until the test lets it go. It is whether the test was there, and let it go before the hold's bound ran out: a program that comes
 // once the rendezvous is closed goes on.
 public function cameToSource() returns String
-	let lines = ["function cameTo(port String, said String, held bool) returns bool", "\tlet number = try int.fromString(port.trim()) otherwise return false", "\tlet place = try number as NetworkPort otherwise return false", "\tvar line = try TcpClient.connect(\"{LoopbackHost}\", port: place, deadlineMs: {ProgramConnectMs}) otherwise return false", "\tlet sent = try line.send(\"\{said\}\\n\") otherwise 0", "\tif held 'untilLetGo'", "\t\ttry line.setReadDeadline({ProgramHeldMs}) otherwise panic(\"the wait to be let go has no bound\")", "\t\t_ = try line.readSome(1) otherwise (e) 'unheld'", "\t\t\tlet letGo = match e 'why'", "\t\t\t\ttimedOut gives false", "\t\t\t\tclosed gives true", "\t\t\t\tfailed(reason) gives true", "\t\t\t\tsecure(error) gives true", "\t\t\t\toutputHeld(reason) gives true", "\t\t\tend 'why'", "\t\t\ttry line.close() otherwise ignore", "\t\t\treturn letGo", "\t\tend 'unheld'", "\tend 'untilLetGo'", "\ttry line.close() otherwise return false", "\treturn sent > 0", "end 'cameTo'", ""]
+	let lines = ["function cameTo(port String, said String, held bool) returns bool", "\tlet number = try int.fromString(port.trim()) otherwise return false", "\tlet place = try number as NetworkPort otherwise return false", "\tvar line = try TcpClient.connect(\"{LoopbackHost}\", port: place, deadlineMs: {ProgramConnectMs}) otherwise return false", "\t_ = try line.send(\"\{said\}\\n\") otherwise 'unsaid'", "\t\ttry line.close() otherwise ignore", "\t\treturn false", "\tend 'unsaid'", "\tif held 'untilLetGo'", "\t\ttry line.setReadDeadline({ProgramHeldMs}) otherwise panic(\"the wait to be let go has no bound\")", "\t\t_ = try line.readSome(1) otherwise (e) 'unheld'", "\t\t\tlet letGo = match e 'why'", "\t\t\t\ttimedOut gives false", "\t\t\t\tclosed gives true", "\t\t\t\tfailed(reason) gives true", "\t\t\t\tsecure(error) gives true", "\t\t\t\toutputHeld(reason) gives true", "\t\t\tend 'why'", "\t\t\ttry line.close() otherwise ignore", "\t\t\treturn letGo", "\t\tend 'unheld'", "\tend 'untilLetGo'", "\ttry line.close() otherwise return false", "\treturn true", "end 'cameTo'", ""]
 	return lines.joined(separator: LineFeed)
 end 'cameToSource'
 
@@ -148,7 +150,7 @@ public type Rendezvous
 	end 'close'
 end 'Rendezvous'
 
-// lineFrom is the line program says, without its line feed: what it said before it ended its sending, where it said no whole line.
+// lineFrom is the line program says, without its line feed. A connection that ends first is no line: a program that is killed ends its own.
 function lineFrom(mutates program TcpClient, boundMs SocketDeadlineMs) returns String throws RendezvousError
 	try program.setReadDeadline(boundMs) otherwise (e) 'unbounded'
 		throw RendezvousError.brokeOff("{e}")
@@ -158,7 +160,7 @@ function lineFrom(mutates program TcpClient, boundMs SocketDeadlineMs) returns S
 		let more = try program.readSome(RendezvousLineMost) otherwise (e) 'unread'
 			throw RendezvousError.brokeOff(e.displayReason())
 		end 'unread'
-		if more.isEmpty() then break 'untilTheLine'
+		if more.isEmpty() then throw RendezvousError.endedUnsaid(String.from(said))
 		said.append(more)
 	end 'untilTheLine'
 	return String.from(said).trim().clone()

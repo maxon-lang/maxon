@@ -1,0 +1,27 @@
+let UnsaidBoundMs = 10000 as SocketDeadlineMs
+
+// complaintOfOneThatSaid is what the rendezvous says of a program that came, said the text and ended its connection.
+function complaintOfOneThatSaid(text String) returns String throws TestFailure
+	var rendezvous = Rendezvous.open()
+	var program = try TcpClient.connect(LoopbackHost, port: rendezvous.port(), deadlineMs: UnsaidBoundMs) otherwise (e) 'unconnected'
+		panic("the test could not run: nobody is at the rendezvous ({e})")
+	end 'unconnected'
+	_ = try program.send(text) otherwise (e) 'unsent'
+		panic("the test could not run: the rendezvous took no text ({e})")
+	end 'unsent'
+	released(program)
+	let heard = try rendezvous.heard(UnsaidBoundMs) otherwise (e) 'complaint'
+		rendezvous.close()
+		return e.explained()
+	end 'complaint'
+	rendezvous.close()
+	try Expect.fail("the rendezvous heard '{heard}' of a program that ended before its line did")
+	panic("Expect.fail returned")
+end 'complaintOfOneThatSaid'
+
+test 'a program that ends its connection before it has said a whole line is an error that names what it said'
+	for text in ["", "hold"] 'eachText'
+		let complaint = try complaintOfOneThatSaid(text)
+		try Expect.equal(complaint, expected: RendezvousError.endedUnsaid(text.clone()).explained(), message: "of a program that said '{text}'")
+	end 'eachText'
+end 'a program that ends its connection before it has said a whole line is an error that names what it said'
