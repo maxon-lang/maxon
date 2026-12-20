@@ -50,10 +50,6 @@ let RelayWaitBoundMs = 30000
 // reported of them.
 let RelayRetriedStarts = 3 as Count
 
-let RelayTriesFirstPauseMs = 10
-
-let RelayTriesLongestPauseMs = 200
-
 let RelayHoverLine = 0
 
 let RelayHoverCharacter = 0
@@ -74,10 +70,6 @@ function relayFakeImage(caseDir FilePath) returns ByteArray
 	return harness.fileBytes(harness.builtExecutable(caseDir.join(RelayBuildDirName)))
 end 'relayFakeImage'
 
-function writeRelayImage(path FilePath, image ByteArray)
-	try File.writeBinary(path, content: image, mode: FilePermission.executable) otherwise panic("the gate could not run — could not write the compiler image {path.path}.")
-end 'writeRelayImage'
-
 function writeRelayGeneration(caseDir FilePath, generation RelayGeneration)
 	harness.writeStagedFile(relaySlotDirectory(caseDir).join(RelayGenerationFileName), content: "{generation}")
 end 'writeRelayGeneration'
@@ -95,26 +87,33 @@ end 'stagedRelayCase'
 
 function writtenRelayImageAside(caseDir FilePath) returns FilePath
 	let aside = relaySlotDirectory(caseDir).join(RelayStagedImageName)
-	writeRelayImage(aside, image: relayFakeImage(caseDir))
+	harness.writeStagedBytes(aside, content: relayFakeImage(caseDir), mode: FilePermission.executable)
 	return aside
 end 'writtenRelayImageAside'
 
-function movedIntoTheSlot(aside FilePath, caseDir FilePath)
-	try File.rename(aside, to: relaySlotPath(caseDir)) otherwise panic("the gate could not run — could not move the compiler image into the slot.")
-end 'movedIntoTheSlot'
+function movedImage(image FilePath, to FilePath)
+	try File.rename(image, to: to) otherwise (e) 'unmoved'
+		panic("the gate could not run — could not move the compiler image {image.path} to {to.path}: {e.name}.")
+	end 'unmoved'
+end 'movedImage'
 
 public function installRelaySlot(caseDir FilePath, generation RelayGeneration)
 	writeRelayGeneration(caseDir, generation: generation)
+	installRelayImage(caseDir)
+end 'installRelaySlot'
+
+// installRelayImage puts a compiler into the slot, which exits as it starts where no generation is written for it to serve.
+public function installRelayImage(caseDir FilePath)
 	let aside = writtenRelayImageAside(caseDir)
 	harness.backdatedToTheYear2000(aside)
-	movedIntoTheSlot(aside, caseDir: caseDir)
-end 'installRelaySlot'
+	movedImage(aside, to: relaySlotPath(caseDir))
+end 'installRelayImage'
 
 public function replaceRelaySlot(caseDir FilePath, generation RelayGeneration)
 	writeRelayGeneration(caseDir, generation: generation)
 	let aside = writtenRelayImageAside(caseDir)
-	try File.rename(relaySlotPath(caseDir), to: relaySlotDirectory(caseDir).join(RelayPreviousImageName)) otherwise panic("the gate could not run — could not move the slot compiler aside.")
-	movedIntoTheSlot(aside, caseDir: caseDir)
+	movedImage(relaySlotPath(caseDir), to: relaySlotDirectory(caseDir).join(RelayPreviousImageName))
+	movedImage(aside, to: relaySlotPath(caseDir))
 end 'replaceRelaySlot'
 
 public function relaySlotFileName(caseDir FilePath) returns String
@@ -165,22 +164,34 @@ public function installUnrunnableRelaySlot(caseDir FilePath)
 	relaySlotExecutionAllowed(caseDir, allowed: false)
 end 'installUnrunnableRelaySlot'
 
-public function installPartialRelaySlot(caseDir FilePath, generation RelayGeneration)
-	writeRelayGeneration(caseDir, generation: generation)
+// installPartialRelaySlot puts the first half of a compiler into the slot: Windows refuses to start it, and Linux starts it and it dies.
+public function installPartialRelaySlot(caseDir FilePath)
 	let image = relayFakeImage(caseDir)
 	let partial = try image.slice(0, endIndex: image.count() / 2).toArray() otherwise panic("the gate could not run — the fake slot compiler's image has no first half to write.")
-	writeRelayImage(relaySlotPath(caseDir), image: partial)
+	harness.writeStagedBytes(relaySlotPath(caseDir), content: partial, mode: FilePermission.executable)
 end 'installPartialRelaySlot'
 
 public function holdRelaySlotOpen(caseDir FilePath, generation RelayGeneration) returns FileWriter
 	writeRelayGeneration(caseDir, generation: generation)
-	var writer = try FileWriter.open(relaySlotPath(caseDir), mode: FilePermission.executable) otherwise panic("the gate could not run — could not open the slot compiler for writing.")
-	try writer.write(relayFakeImage(caseDir)) otherwise panic("the gate could not run — could not write the compiler image into the slot.")
+	var writer = try FileWriter.open(relaySlotPath(caseDir), mode: FilePermission.executable) otherwise (e) 'unopened'
+		panic("the gate could not run — could not open the slot compiler for writing: {e.name}.")
+	end 'unopened'
+	try writer.write(relayFakeImage(caseDir)) otherwise (e) 'unwritten'
+		panic("the gate could not run — could not write the compiler image into the slot: {e.name}.")
+	end 'unwritten'
 	return writer
 end 'holdRelaySlotOpen'
 
-public function completeRelaySlotInPlace(caseDir FilePath)
-	writeRelayImage(relaySlotPath(caseDir), image: relayFakeImage(caseDir))
+// completeRelaySlotInPlace writes the whole image, with the generation it serves, over one that cannot serve. The system refuses a write
+// to an image that it is starting or running, so gate refuses every start from now on, and the relay then answers a request: it starts
+// a compiler, and waits for the exit of one that died, between two requests, so by that answer no start made before is under way. No
+// further start is waited for, since the relay tries again only one that was refused, and none where the image started and died.
+function completeRelaySlotInPlace(mutates client LspClient, caseDir FilePath, gate WorkGate, uri String, generation RelayGeneration) throws LspClientError
+	gate.close()
+	_ = try relayHoverRefusal(client, uri: uri)
+	writeRelayGeneration(caseDir, generation: generation)
+	harness.writeStagedBytes(relaySlotPath(caseDir), content: relayFakeImage(caseDir), mode: FilePermission.executable)
+	gate.open()
 end 'completeRelaySlotInPlace'
 
 public function makeRelaySlotRunnable(caseDir FilePath)
@@ -293,15 +304,10 @@ public function relayHoverRefusal(mutates client LspClient, uri String) returns 
 	return AnsweredText
 end 'relayHoverRefusal'
 
-// relayStartsTried waits until the relay has made at least tried starts of its slot's compiler, and then has the relay answer one
-// request, so that whatever it reported of those starts has reached the client ahead of the answer.
+// relayStartsTried waits until the relay has made the count of starts tried of its slot's compiler from now on, and then has the relay
+// answer one request, so that whatever it reported of those starts has reached the client ahead of the answer.
 function relayStartsTried(mutates client LspClient, gate WorkGate, tried Count, uri String) throws LspClientError
-	let started = Clock.nowMs()
-	var pause = DoublingPause.from(RelayTriesFirstPauseMs, longestMs: RelayTriesLongestPauseMs)
-	while gate.attempts() < tried 'untilTried'
-		if Clock.elapsedMs(started) >= RelayWaitBoundMs then panic("the gate could not run — the relay did not try {tried} starts of the compiler within {RelayWaitBoundMs} ms.")
-		sleep(pause.take() as Milliseconds)
-	end 'untilTried'
+	try gate.awaitWork(tried, boundMs: RelayWaitBoundMs)
 	_ = try relayHoverRefusal(client, uri: uri)
 end 'relayStartsTried'
 

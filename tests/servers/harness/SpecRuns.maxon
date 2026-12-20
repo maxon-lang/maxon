@@ -475,8 +475,10 @@ public function recordedIdentity(staged StagedSpecs, fileName String, ran MxColl
 	let path = staged.dir.join(fileName)
 	if not File.exists(path) then panic("the gate could not run — the case wrote no {path.path}, so it did not run to there. The run said: {ran.stdout}{ran.stderr}")
 	let spelled = fileText(path).trim().clone()
-	try File.delete(path) otherwise panic("the gate could not run — could not remove {path.path}.")
-	return try ProcessIdentity.fromString(spelled) otherwise panic("the gate could not run — {path.path} holds '{spelled}', which is not a process identity.")
+	removeFile(path)
+	return try ProcessIdentity.fromString(spelled) otherwise (e) 'unread'
+		panic("the gate could not run — {path.path} holds '{spelled}', which is not a process identity: {e.name}.")
+	end 'unread'
 end 'recordedIdentity'
 
 // requireEnded holds a process to having ended by the time a run returned, and ends it before it says it had not, with what the run
@@ -491,13 +493,18 @@ public function requireEnded(identity ProcessIdentity, what String, ran MxCollec
 		if e == ProcessError.notFound then return
 		panic("{what}: the process {identity.pid} could not be opened to end it ({e}). The run said: {ran.stdout}{ran.stderr}")
 	end 'unopened'
-	try handle.kill() otherwise 'unended'
+	failEnding(handle, left: left, ran: ran)
+end 'requireEnded'
+
+// failEnding ends a process that a run left, and fails the test with how it was left and what the run said.
+function failEnding(consumes handle ProcessHandle, left String, ran MxCollectedOutput)
+	try handle.kill() otherwise (e) 'unended'
 		handle.close()
-		panic("{left}, and could not be ended. The run said: {ran.stdout}{ran.stderr}")
+		panic("{left}, and could not be ended ({e}). The run said: {ran.stdout}{ran.stderr}")
 	end 'unended'
 	handle.close()
 	panic("{left}. The run said: {ran.stdout}{ran.stderr}")
-end 'requireEnded'
+end 'failEnding'
 
 // How long a process that ends with the program that started it is waited for: the program's end closes its tree, which the
 // system acts on after the program's exit (and an anchor or a reaper ends a process on its own time), so a process is waited for,
@@ -525,12 +532,7 @@ public function requireEndsWithProgram(identity ProcessIdentity, what String, ra
 		return
 	end 'ended'
 	let left = "{what}: the process {identity.pid} outlived the program that started it by more than {EndsWithProgramWithinMs} ms"
-	try handle.kill() otherwise 'unended'
-		handle.close()
-		panic("{left}, and could not be ended. The run said: {ran.stdout}{ran.stderr}")
-	end 'unended'
-	handle.close()
-	panic("{left}. The run said: {ran.stdout}{ran.stderr}")
+	failEnding(handle, left: left, ran: ran)
 end 'requireEndsWithProgram'
 
 // leftRunningReason is why a case that left the processes running fails, each as `<pid> <image name>`.

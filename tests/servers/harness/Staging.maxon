@@ -9,8 +9,40 @@ public let WindowsPathSeparator = "\\"
 public let SupportFixturesDirName = "tests/support/fixtures"
 
 public function listing(dir FilePath) returns FilePathArray
-	return try Directory.list(dir) otherwise panic("the gate could not run — could not list {dir.path}")
+	return try Directory.list(dir) otherwise (e) 'unlisted'
+		panic("the gate could not run — could not list {dir.path}: {e.name}")
+	end 'unlisted'
 end 'listing'
+
+public function spelledPath(spelled String) returns FilePath
+	return try FilePath.from(spelled) otherwise (e) 'refused'
+		panic("the gate could not run — '{spelled}' is not a spellable path: {e.name}")
+	end 'refused'
+end 'spelledPath'
+
+public function makeDirectory(path FilePath)
+	try Directory.createAll(path) otherwise (e) 'unmade'
+		panic("the gate could not run — could not create the directory {path.path}: {e.name}")
+	end 'unmade'
+end 'makeDirectory'
+
+public function removeDirectory(path FilePath)
+	try Directory.delete(path) otherwise (e) 'unremoved'
+		panic("the gate could not run — could not remove the directory {path.path}: {e.name}")
+	end 'unremoved'
+end 'removeDirectory'
+
+public function removeFile(path FilePath)
+	try File.delete(path) otherwise (e) 'unremoved'
+		panic("the gate could not run — could not remove {path.path}: {e.name}")
+	end 'unremoved'
+end 'removeFile'
+
+public function setFileTimes(path FilePath, to Timestamp)
+	try File.setTimes(path, accessedTime: to.clone(), modifiedTime: to.clone()) otherwise (e) 'unset'
+		panic("the gate could not run — could not set the times of {path.path}: {e.name}")
+	end 'unset'
+end 'setFileTimes'
 
 public function fixtureDir(relative String) returns FilePath
 	let path = checkoutFile(relative)
@@ -19,11 +51,9 @@ public function fixtureDir(relative String) returns FilePath
 end 'fixtureDir'
 
 public function stagingDir(spelled String) returns FilePath
-	let path = try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path")
+	let path = spelledPath(spelled)
 	requireAbsoluteStaging(path)
-	try Directory.createAll(path) otherwise 'couldNotCreate'
-		panic("the gate could not run — could not create '{spelled}'. It is where a case's runnable copy is built; nothing can be staged without it.")
-	end 'couldNotCreate'
+	makeDirectory(path)
 	return path.normalize()
 end 'stagingDir'
 
@@ -378,26 +408,31 @@ public function stageStoredTree(stored FilePath, into FilePath)
 	for entry in listing(stored) 'eachEntry'
 		let target = into.join(storedNameUnwrapped(entry.filename()))
 		if Directory.isDirectory(entry) 'aDirectory'
-			try Directory.createAll(target) otherwise 'couldNotCreate'
-				panic("the gate could not run — could not create the staging directory {target.path}.")
-			end 'couldNotCreate'
+			makeDirectory(target)
 			stageStoredTree(entry, into: target)
 			continue
 		end 'aDirectory'
-		let body = try File.readText(entry) otherwise panic("the gate could not run — could not read the stored fixture file {entry.path}.")
-		try File.writeText(target, content: body) otherwise panic("the gate could not run — could not stage {target.path}.")
+		writeStagedFile(target, content: fileText(entry))
 	end 'eachEntry'
 end 'stageStoredTree'
 
 public function writeStagedFile(path FilePath, content String)
-	try File.writeText(path, content: content) otherwise panic("the gate could not run — could not write {path.path}")
+	try File.writeText(path, content: content) otherwise (e) 'unwritten'
+		panic("the gate could not run — could not write {path.path}: {e.name}")
+	end 'unwritten'
 end 'writeStagedFile'
+
+public function writeStagedBytes(path FilePath, content ByteArray, mode FilePermission = FilePermission.normal)
+	try File.writeBinary(path, content: content, mode: mode) otherwise (e) 'unwritten'
+		panic("the gate could not run — could not write {path.path}: {e.name}")
+	end 'unwritten'
+end 'writeStagedBytes'
 
 export function writeCorpusFile(directory FilePath, fileName String, content String)
 	let file = directory.join(fileName)
 	let parent = try file.parent() otherwise panic("definition corpus: the test could not run — {file.path} has no parent directory")
-	try Directory.createAll(parent) otherwise panic("definition corpus: the test could not run — could not create {parent.path}")
-	try File.writeText(file, content: content) otherwise panic("definition corpus: the test could not run — could not write {file.path}")
+	makeDirectory(parent)
+	writeStagedFile(file, content: content)
 end 'writeCorpusFile'
 
 public function filesUnder(dir FilePath) returns FilePathArray

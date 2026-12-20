@@ -5,11 +5,14 @@ let workGatesVariable = "MAXON_LSP_GATES"
 // the stop is still tested often.
 let gateStatsPerStep = 100 as Count
 
-// gateAttemptsSuffix ends the name of the file that counts the work that came to a spawn or a build gate, after the name of the
-// gate; the file holds gateAttemptMark once for each, so its size is their count.
-let gateAttemptsSuffix = ".attempts"
+// gatePortSuffix ends the name of the file that holds the port of the loopback where a test listens for the work that comes to a
+// spawn or a build gate, after the name of the gate.
+let gatePortSuffix = ".port"
 
-let gateAttemptMark = "."
+let gateLoopback = "127.0.0.1"
+
+// gateTellMs bounds the connection that tells a test of a piece of work, so that a test that no longer listens holds up nothing.
+let gateTellMs = 1000
 
 // WorkGate is a kind of work that a test of the language server holds, by the suffix that ends its gate file's name after a
 // place's last name: a project's check (its root's), a build (the built path's), the listings and file reads that a view of
@@ -62,29 +65,32 @@ export type WorkGates
 	end 'holds'
 
 	// refusesSpawnOf is whether a relay's start of the compiler in the slot named name is refused: its spawn gate holds it. Every
-	// start is first counted (counted).
+	// start is first told (told).
 	export function refusesSpawnOf(name String) returns bool
-		return self.counted(WorkGate.spawn, name: name) and self.holds(WorkGate.spawn, name: name)
+		return self.told(WorkGate.spawn, name: name) and self.holds(WorkGate.spawn, name: name)
 	end 'refusesSpawnOf'
 
-	// holdsBuildOf is whether a step of the build of the path whose last name is name is held, and counts each one that is
-	// (counted).
+	// holdsBuildOf is whether a step of the build of the path whose last name is name is held, and tells of each one that is
+	// (told).
 	export function holdsBuildOf(name String) returns bool
-		return self.holds(WorkGate.build, name: name) and self.counted(WorkGate.build, name: name)
+		return self.holds(WorkGate.build, name: name) and self.told(WorkGate.build, name: name)
 	end 'holdsBuildOf'
 
-	// counted appends a byte to the attempts file of the gate of the kind gate named for the place name, so that a test waits for the
-	// work it means to watch rather than for a time to pass, and is whether there are gates.
-	function counted(gate WorkGate, name String) returns bool
-		var attempts as FilePath
-		match self.fileNamed("{name}{gate.suffix()}{gateAttemptsSuffix}") 'attemptsFile'
-			some(path) then attempts = path.clone()
+	// told comes to the test that listens for the work of the gate of the kind gate named for the place name, where one does, so that
+	// the test waits for the work it means to watch and never for a time to pass. It is whether there are gates.
+	function told(gate WorkGate, name String) returns bool
+		var file as FilePath
+		match self.fileNamed("{name}{gate.suffix()}{gatePortSuffix}") 'portFile'
+			some(path) then file = path.clone()
 			none then return false
-		end 'attemptsFile'
-		let writer = try FileWriter.openAppend(attempts) otherwise panic("WorkGates.counted: the attempts file of a gate cannot be opened")
-		try writer.writeAllText(gateAttemptMark) otherwise panic("WorkGates.counted: the attempts file of a gate cannot be written")
+		end 'portFile'
+		let written = try File.readText(file) otherwise return true
+		let port = try (try int.fromString(written) otherwise return true) as NetworkPort otherwise return true
+		var test = try TcpClient.connect(gateLoopback, port: port, deadlineMs: gateTellMs) otherwise return true
+		_ = try test.send("{name}\n") otherwise 0
+		try test.close() otherwise ignore
 		return true
-	end 'counted'
+	end 'told'
 
 	function fileNamed(name String) returns Option with FilePath
 		var gates as String

@@ -45,7 +45,9 @@ end 'heardAgain'
 public function spawnedUntil(arguments StringArray, environment Environment, what String, needle String) returns (StreamingSubprocess, ChildOutputReader, KeptReader, String)
 	var run = spawnServer(testedCompilerPath(), arguments: arguments, environment: environment, what: what)
 	let stdout = serverOutput(run, what: what)
-	let stderr = try run.takeStderr() otherwise panic("the gate could not run — the standard error of {what} could not be taken.")
+	let stderr = try run.takeStderr() otherwise (e) 'untaken'
+		panic("the gate could not run — the standard error of {what} could not be taken ({e.displayReason()}).")
+	end 'untaken'
 	let (kept, heard) = waitedFor(stderr, needle: needle)
 	return (run, stdout, kept, heard)
 end 'spawnedUntil'
@@ -83,19 +85,27 @@ function finishedReading(mutates build StreamingSubprocess, consumes stdout Chil
 		try abandoned(build, reason: "{what} did not end within {ExitBoundMs} ms of the test letting go of it, held while {hold} ({failure.displayReason()}). It had said on standard error: {heard}")
 		panic("harness: an abandoned build throws")
 	end 'notExited'
-	var out = stdout
-	var err = stderr
-	let outBytes = try out.readToEnd() otherwise panic("the gate could not run — could not read the standard output of {what}.")
-	let errBytes = try err.readToEnd() otherwise panic("the gate could not run — could not read the standard error of {what}.")
+	let said = textToEnd(stdout, stream: "standard output of {what}")
+	let complained = textToEnd(stderr, stream: "standard error of {what}")
 	build.release()
-	return HeldRun.of(code, stdout: String.from(outBytes), stderr: "{heard}{String.from(errBytes)}")
+	return HeldRun.of(code, stdout: said, stderr: "{heard}{complained}")
 end 'finishedReading'
+
+function textToEnd(consumes reader ChildOutputReader, stream String) returns String
+	var held = reader
+	let bytes = try held.readToEnd() otherwise (e) 'unread'
+		panic("the gate could not run — could not read the {stream} ({e.displayReason()}).")
+	end 'unread'
+	return String.from(bytes)
+end 'textToEnd'
 
 // heldOutputLock is the lock of the builds of output (outputLockOf), taken by the test as another build would hold it.
 public function heldOutputLock(output FilePath) returns FileLock
 	let lockFile = outputLockOf(output)
-	try Directory.createAll(try lockFile.parent() otherwise panic("the gate could not run — the lock {lockFile.path} has no directory.")) otherwise panic("the gate could not run — could not make the directory of the lock {lockFile.path}.")
-	return try FileLock.acquire(lockFile, kind: FileLockKind.exclusive) otherwise panic("the gate could not run — could not take the lock {lockFile.path}.")
+	makeDirectory(try lockFile.parent() otherwise panic("the gate could not run — the lock {lockFile.path} has no directory."))
+	return try FileLock.acquire(lockFile, kind: FileLockKind.exclusive) otherwise (e) 'untaken'
+		panic("the gate could not run — could not take the lock {lockFile.path}: {e.name}.")
+	end 'untaken'
 end 'heldOutputLock'
 
 // buildUntilReleased starts a build of programDir to output while the test holds lock, the output's (heldOutputLock), waits until
@@ -105,6 +115,8 @@ public function buildUntilReleased(consumes lock FileLock, programDir FilePath, 
 	let what = "the build of {programDir.path} while its output was held"
 	var (build, stdout, kept, heard) = spawnedUntil(buildArguments(programDir, output: output, extraArguments: StringArray.create(0)), environment: environment, what: what, needle: needle)
 	var held = lock
-	try held.release() otherwise panic("the gate could not run — could not give up the lock of {output.path}.")
+	try held.release() otherwise (e) 'kept'
+		panic("the gate could not run — could not give up the lock of {output.path}: {e.name}.")
+	end 'kept'
 	return try finishedAfterRelease(build, stdout: stdout, kept: kept, heard: heard, what: what, hold: "another build held its output")
 end 'buildUntilReleased'

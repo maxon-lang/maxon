@@ -1,30 +1,73 @@
 let PartialWriteCaseDirName = "relay-partial-write"
 
+let PartialWriteGatesDirName = "relay-partial-write-gates"
+
 let PartialWriteDocumentText = "partial"
+
+let DyingImageCaseDirName = "relay-dying-image"
+
+let DyingImageGatesDirName = "relay-dying-image-gates"
 
 test 'relay: a compiler written in place is started when the write finishes'
 	let caseDir = stagedRelayCase(PartialWriteCaseDirName)
-	installPartialRelaySlot(caseDir, generation: 1)
-	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
-	if let observed = try startedAfterTheWriteFinishes(client, caseDir: caseDir) 'observed'
+	installPartialRelaySlot(caseDir)
+	let gate = WorkGate.openOnSpawnOf(relaySlotPath(caseDir), gatesDirName: PartialWriteGatesDirName)
+	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let observed = try startedAfterTheWriteFinishes(client, caseDir: caseDir, gate: gate) 'observed'
 		client.release()
+		gate.discard()
 		harness.discardStagedDir(caseDir)
 		try Expect.notEqual(observed.0, expected: RelayFakeServerName, message: "half a compiler answered initialize.")
 		try Expect.equal(observed.1, expected: "generation 1 saw: {PartialWriteDocumentText}", message: "the compiler whose write finished in place did not take over the open document.")
 	end 'observed' else (e) 'failed'
+		gate.discard()
 		abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'relay: a compiler written in place is started when the write finishes'
 
-function startedAfterTheWriteFinishes(mutates client LspClient, caseDir FilePath) returns (String, String) throws LspClientError
+test 'relay: a compiler written in place over one that started and died is started when the write finishes'
+	let caseDir = stagedRelayCase(DyingImageCaseDirName)
+	installRelayImage(caseDir)
+	let gate = WorkGate.openOnSpawnOf(relaySlotPath(caseDir), gatesDirName: DyingImageGatesDirName)
+	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let observed = try startedOverADeadCompiler(client, caseDir: caseDir, gate: gate) 'observed'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: 1, message: "the compiler that started and died was not reported ended, once, ahead of the first request after initialize.")
+		try Expect.equal(observed.1, expected: "generation 1 saw: {PartialWriteDocumentText}", message: "the compiler written over the one that had died did not take over the open document.")
+	end 'observed' else (e) 'failed'
+		gate.discard()
+		abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a compiler written in place over one that started and died is started when the write finishes'
+
+function startedAfterTheWriteFinishes(mutates client LspClient, caseDir FilePath, gate WorkGate) returns (String, String) throws LspClientError
+	let (uri, served) = try openedOnAnUnfinishedSlot(client, caseDir: caseDir)
+	return (served, try completedAndServed(client, caseDir: caseDir, gate: gate, uri: uri))
+end 'startedAfterTheWriteFinishes'
+
+function startedOverADeadCompiler(mutates client LspClient, caseDir FilePath, gate WorkGate) returns (ElementIndex, String) throws LspClientError
+	let (uri, _) = try openedOnAnUnfinishedSlot(client, caseDir: caseDir)
+	let died = (try client.takeLogMessages(CrashReportNeedle)).count()
+	return (died, try completedAndServed(client, caseDir: caseDir, gate: gate, uri: uri))
+end 'startedOverADeadCompiler'
+
+// openedOnAnUnfinishedSlot begins a session at a checkout whose slot holds a compiler that cannot serve, opens a document in it and has
+// the relay answer a request, and is the document's uri and the name of the server that answered initialize.
+function openedOnAnUnfinishedSlot(mutates client LspClient, caseDir FilePath) returns (String, String) throws LspClientError
 	let uri = fileUriOf(relayCheckout(caseDir).join(harness.OneFileName))
 	let advertised = try client.initializeAtRoot(relayCheckout(caseDir))
 	let served = try advertised.serverIdentity.serverName()
 	try client.initialized()
 	try client.openDocument(uri, content: PartialWriteDocumentText)
 	_ = try relayHoverRefusal(client, uri: uri)
-	completeRelaySlotInPlace(caseDir)
+	return (uri, served)
+end 'openedOnAnUnfinishedSlot'
+
+// completedAndServed writes the compiler whole over the one in the slot, and is the first message it publishes of the open document.
+function completedAndServed(mutates client LspClient, caseDir FilePath, gate WorkGate, uri String) returns String throws LspClientError
+	try completeRelaySlotInPlace(client, caseDir: caseDir, gate: gate, uri: uri, generation: 1)
 	try relaySlotChanged(client, caseDir: caseDir)
-	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: PartialWriteDocumentText))
-	return (served, published)
-end 'startedAfterTheWriteFinishes'
+	return relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: PartialWriteDocumentText))
+end 'completedAndServed'

@@ -3,8 +3,8 @@
 // named as the path's last element followed by WorkGateBuildSuffix, and the listings and file reads of the server's record of
 // the disk at or below a directory by one named as the directory's last element followed by WorkGateReadSuffix. The relay's
 // start of a checkout's slot compiler is refused, not held, while a file named as the slot's last element followed by
-// WorkGateSpawnSuffix exists; each start, refused or not, and each held step of a build adds a byte to the file of its gate's
-// name followed by WorkGateAttemptsSuffix.
+// WorkGateSpawnSuffix exists; each start, refused or not, and each held step of a build connects to the loopback port that the file
+// of its gate's name followed by WorkGatePortSuffix holds, while there is one.
 let WorkGatesVariable = "MAXON_LSP_GATES"
 
 let WorkGateBuildSuffix = ".build"
@@ -13,7 +13,7 @@ let WorkGateReadSuffix = ".read"
 
 let WorkGateSpawnSuffix = ".spawn"
 
-let WorkGateAttemptsSuffix = ".attempts"
+let WorkGatePortSuffix = ".port"
 
 let WorkGateFileContent = "held"
 
@@ -39,18 +39,32 @@ type WorkGate
 		return WorkGate.closedNamed("{slot.filename()}{WorkGateSpawnSuffix}", gatesDirName: gatesDirName)
 	end 'closedOnSpawnOf'
 
-	// openOnSpawnOf is the gate of the relay's starts of the compiler in the slot, open: they are counted, and none is refused until
+	// openOnSpawnOf is the gate of the relay's starts of the compiler in the slot, open: none is refused until
 	// the case closes it.
 	static function openOnSpawnOf(slot FilePath, gatesDirName String) returns WorkGate
 		return WorkGate.openNamed("{slot.filename()}{WorkGateSpawnSuffix}", gatesDirName: gatesDirName)
 	end 'openOnSpawnOf'
 
-	// attempts is how many starts of the slot's compiler the relay has made under this gate, refused or not, or how many steps of a
-	// build it has held.
-	function attempts() returns Count
-		let info = try File.info(gates.join("{file.filename()}{WorkGateAttemptsSuffix}")) otherwise return 0
-		return info.size as Count
-	end 'attempts'
+	// awaitWork waits until work has come to this gate the times given from now on: a start of the slot's compiler that the relay makes,
+	// refused or not, or a step of a build that the gate holds. The bound is of them all together.
+	function awaitWork(times Count, boundMs SocketDeadlineMs) throws LspClientError
+		var come = harness.Rendezvous.open()
+		let portFile = gates.join("{file.filename()}{WorkGatePortSuffix}")
+		harness.writeCorpusFile(gates, fileName: portFile.filename(), content: "{come.port()}")
+		let begun = Clock.nowMs()
+		var came = 0 as Count
+		while came < times 'untilCome'
+			let left = Clock.remainingMs(begun, deadlineMs: boundMs as DurationMs)
+			// A listener takes 0 for no deadline.
+			_ = try come.heard(1 if left == 0 else (try left as SocketDeadlineMs otherwise panic("more is left than the bound"))) otherwise (e) 'nobody'
+				come.close()
+				throw LspClientError.transportFailed("only {came} of {times} pieces of work came to the gate {file.filename()} in {boundMs} ms: {e.explained()}")
+			end 'nobody'
+			came = came + 1
+		end 'untilCome'
+		harness.removeFile(portFile)
+		come.close()
+	end 'awaitWork'
 
 	// openOnReadsOf is the gate of the reads at or below a directory whose last element is dirName, open: nothing holds them
 	// until the case closes it.
@@ -96,7 +110,7 @@ type WorkGate
 	// open lets the held work go on; a gate already open stays so.
 	function open()
 		if not File.exists(file.clone()) then return
-		try File.delete(file.clone()) otherwise panic("the test could not run: could not delete the gate {file.path}")
+		harness.removeFile(file)
 	end 'open'
 
 	// discard opens the gate and removes its directory.

@@ -38,7 +38,7 @@ end 'stagedRunning'
 // otherProjectBeside stages a project beside staged's, whose project file, called manifestFileName, is manifest.
 function otherProjectBeside(staged DeclaredInputsProject, manifestFileName String, manifest String) returns FilePath
 	let other = staged.root.join(RerunsOtherDirName)
-	createdDirectory(other)
+	harness.makeDirectory(other)
 	harness.writeCorpusFile(other, fileName: manifestFileName, content: manifest)
 	harness.writeCorpusFile(other, fileName: harness.StagedProgramFileName, content: DeclaredInputsMainSource)
 	harness.writeCorpusFile(other, fileName: SharedAnswerFileName, content: SharedAnswerSource)
@@ -220,17 +220,6 @@ test 'when a project file runs again: an input deleted while the build of its se
 	end 'failed'
 end 'when a project file runs again: an input deleted while the build of its second run is held makes a third follow, with no text'
 
-let BuildHeldPollPauseMs = 50
-
-// buildHeld waits until gate has held a step of a build, whose run has then taken its baseline.
-function buildHeld(gate WorkGate) throws LspClientError
-	let started = Clock.nowMs()
-	while gate.attempts() == 0 'untilHeld'
-		if Clock.elapsedMs(started) >= DeclaredInputsRunBoundMs then throw LspClientError.transportFailed("no build came to its gate within {DeclaredInputsRunBoundMs} ms")
-		sleep(BuildHeldPollPauseMs)
-	end 'untilHeld'
-end 'buildHeld'
-
 function runCountsAcrossADeletionBeforeTheSecondProgram(mutates client LspClient, staged DeclaredInputsProject, mutates held HeldRuns, gate WorkGate) returns String throws LspClientError
 	let uri = mainUriOf(staged.project)
 	let projects = [staged.project.clone()]
@@ -239,7 +228,7 @@ function runCountsAcrossADeletionBeforeTheSecondProgram(mutates client LspClient
 	gate.close()
 	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsBlankListing)
 	held.letAllGo()
-	try buildHeld(gate)
+	try gate.awaitWork(1, boundMs: DeclaredInputsRunBoundMs)
 	deleteCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName)
 	try planChangedIn(client, projects: projects)
 	_ = try client.documentSymbols(uri)
@@ -326,7 +315,7 @@ function runCountsAcrossAnEditBeforeTheOthersProgram(mutates client LspClient, s
 	held.letAllGo()
 	_ = try client.awaitPublishedDiagnostics(uri)
 	_ = try client.hover(uri, line: 0, character: 0)
-	try buildHeld(gate)
+	try gate.awaitWork(1, boundMs: DeclaredInputsRunBoundMs)
 	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsSharedListing)
 	try planChangedIn(client, projects: [staged.project.clone()])
 	_ = try client.documentSymbols(uri)
