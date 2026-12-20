@@ -33,3 +33,86 @@ test 'addRange and addBytes are addByte a byte at a time'
 		end 'lengths'
 	end 'leads'
 end 'addRange and addBytes are addByte a byte at a time'
+
+// A digest is the first sixteen bytes of the SHA-256 of what was added, a count as its eight bytes with the low first and a
+// text after its count.
+test 'a hasher is the SHA-256 of its framed bytes, truncated to sixteen bytes'
+	var h = Hasher.new()
+	h.addText("abc")
+	if h.digest().hex() != "ce91dc5eec0139adf091900d225971d6" then panic("addText(\"abc\") digests as {h.digest().hex()}")
+	var empty = Hasher.new()
+	if empty.digest().hex() != "e3b0c44298fc1c149afbf4c8996fb924" then panic("nothing added digests as {empty.digest().hex()}")
+end 'a hasher is the SHA-256 of its framed bytes, truncated to sixteen bytes'
+
+// digestOfBytes is the first sixteen bytes of the SHA-256 of the bytes themselves, unframed, which sha256sum of a file gives too.
+test 'digestOfBytes is the first sixteen bytes of the SHA-256 of the bytes'
+	if digestOfBytes("abc".toByteArray()).hex() != "ba7816bf8f01cfea414140de5dae2223" then panic("the digest of abc is {digestOfBytes("abc".toByteArray()).hex()}")
+	if digestOfBytes(ByteArray.create(0)).hex() != "e3b0c44298fc1c149afbf4c8996fb924" then panic("the digest of nothing is {digestOfBytes(ByteArray.create(0)).hex()}")
+end 'digestOfBytes is the first sixteen bytes of the SHA-256 of the bytes'
+
+// Whatever the pieces a stream is added in, a digest is that of its framed bytes, from every length that falls before, on and
+// after a block's end; and asking for a digest leaves the hasher to go on.
+test 'a hasher digests the framed bytes however they are added, and goes on after a digest'
+	let text = "the quick brown fox jumps over the lazy dog, 0123456789 the quick brown fox jumps over the lazy dog, 0123456789"
+	for length in 0 upto 100 'lengths'
+		var framed = ByteArray.create(0)
+		var h = Hasher.new()
+		h.addByte(7)
+		framed.push(7)
+		h.addCount(length)
+		framed.appendWord64(length as Word64)
+		h.addRange(text, begin: 5, finish: 5 + length)
+		framed.appendWord64(length as Word64)
+		for i in 5 upto 5 + length 'text'
+			framed.push(text.byteAt(i))
+		end 'text'
+		let early = h.digest()
+		if not early.equals(digestOfBytes(framed)) then panic("{length} bytes of a range digest as {early.hex()}, not {digestOfBytes(framed).hex()}")
+		if not h.digest().equals(early) then panic("a second digest of {length} bytes differs from the first")
+		let held = Digest.make(early.hi, lo: early.lo)
+		h.addDigest(held)
+		framed.appendWord64(held.hi)
+		framed.appendWord64(held.lo)
+		h.addBool(true)
+		framed.push(1)
+		h.addBytes(text.toByteArray())
+		framed.appendWord64(text.byteLength() as Word64)
+		framed.append(text.toByteArray())
+		if not h.digest().equals(digestOfBytes(framed)) then panic("{length} bytes, then a digest, a flag and a run, digest as {h.digest().hex()}, not {digestOfBytes(framed).hex()}")
+	end 'lengths'
+end 'a hasher digests the framed bytes however they are added, and goes on after a digest'
+
+// A run longer than the buffer goes to the SHA-256 as it is, a shorter one after the bytes gathered before it, which a full
+// buffer hands over: the digest is that of the framed bytes from every lead and length about the buffer's size.
+test 'a hasher digests the framed bytes of runs and leads about its buffer size'
+	var text = ""
+	for i in 0 upto 9010 'text'
+		text = "{text}{(i mod 10)}"
+	end 'text'
+	let run = text.toByteArray()
+	let leads = [0, 1, 3, 4088, 4095, 4096, 4097, 8200]
+	let lengths = [0, 1, 7, 8, 4087, 4088, 4089, 4095, 4096, 4097, 4104, 8192, 8193, 9000]
+	for lead in leads 'leads'
+		for length in lengths 'lengths'
+			var viaText = Hasher.new()
+			var viaBytes = Hasher.new()
+			var framed = ByteArray.create(0)
+			for k in 0 upto lead 'lead'
+				viaText.addByte((k mod 251) as Byte)
+				viaBytes.addByte((k mod 251) as Byte)
+				framed.push((k mod 251) as Byte)
+			end 'lead'
+			viaText.addRange(text, begin: 5, finish: 5 + length)
+			var held = ByteArray.create(0)
+			framed.appendWord64(length as Word64)
+			for i in 5 upto 5 + length 'held'
+				held.push(run.get(i))
+				framed.push(run.get(i))
+			end 'held'
+			viaBytes.addBytes(held)
+			let expected = digestOfBytes(framed)
+			if not viaText.digest().equals(expected) then panic("{length} bytes of text after {lead} bytes digest as {viaText.digest().hex()}, not {expected.hex()}")
+			if not viaBytes.digest().equals(expected) then panic("{length} bytes of a run after {lead} bytes digest as {viaBytes.digest().hex()}, not {expected.hex()}")
+		end 'lengths'
+	end 'leads'
+end 'a hasher digests the framed bytes of runs and leads about its buffer size'

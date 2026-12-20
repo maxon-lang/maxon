@@ -25,6 +25,19 @@ public let NamesIndexKind = "index"
 
 public let EntryKind = "entry"
 
+public let CheckedKind = "checked"
+
+// A generated store of a map of integer keys (mapBody of tools/gen/cache) is the count of its entries in a little-endian word and
+// then each entry, in the order of the keys: the key in a word, and the value. The store of a map of values of a fixed size
+// holds its entries at one stride.
+let MapStoreWordBytes = 8 as Count
+
+// MapStoreFewestEntries is the count of entries below which the order of a store is no evidence that its writer chose it.
+let MapStoreFewestEntries = 64 as Count
+
+// MapStoreMostValueBytes is the size of the largest value of a fixed size that a scan takes an entry of a store to hold.
+let MapStoreMostValueBytes = 32 as Count
+
 // CacheRecord is a line of `maxon cache records`: which compiler's store holds the record, its kind, its key and the digest of
 // its contents, and where those contents are.
 public type CacheRecord
@@ -40,10 +53,19 @@ public type CacheRecord
 		return Self{identity: fieldAt(fields, at: IdentityField), kind: fieldAt(fields, at: KindField), key: fieldAt(fields, at: KeyField), digest: fieldAt(fields, at: DigestField), offset: offset, length: length, segment: segment.clone()}
 	end 'of'
 
-	// what is the record as two caches are compared: not where its contents are, which the order of the writes decides.
+	// name is what holds a record's place when two caches are compared: not where its contents are, which the order of the
+	// writes decides.
+	public function name() returns String
+		return "{self.identity} {self.kind} {self.key}"
+	end 'name'
+
 	public function what() returns String
-		return "{self.identity} {self.kind} {self.key} {self.digest}"
+		return "{self.name()} {self.digest}"
 	end 'what'
+
+	public function contents() returns ByteArray
+		return try File.readRange(self.segment, offset: self.offset, length: self.length) otherwise panic("the gate could not run — could not read the record {self.name()} from {self.segment.path}")
+	end 'contents'
 end 'CacheRecord'
 
 public typealias CacheRecordArray = Array with CacheRecord
@@ -104,6 +126,72 @@ public function recordWhats(records CacheRecordArray) returns StringArray
 	whats.sort()
 	return whats
 end 'recordWhats'
+
+// expectSameContents holds the records of two caches to the same names and, under each name, to the same bytes of contents.
+public function expectSameContents(first CacheRecordArray, second CacheRecordArray, firstName String, secondName String) throws TestFailure
+	for record in first 'firsts'
+		try expectNamed(second, record: record, missingFrom: secondName, heldBy: firstName)
+		for other in second 'seconds'
+			if other.name() != record.name() then continue 'seconds'
+			try expectSameBytes(record.contents(), second: other.contents(), firstName: "that of {firstName}", secondName: "the record {record.name()} of {secondName}", why: "the contents of a record are a function of its key")
+		end 'seconds'
+	end 'firsts'
+	for record in second 'seconds'
+		try expectNamed(first, record: record, missingFrom: firstName, heldBy: secondName)
+	end 'seconds'
+end 'expectSameContents'
+
+function expectNamed(records CacheRecordArray, record CacheRecord, missingFrom String, heldBy String) throws TestFailure
+	for other in records 'records'
+		if other.name() == record.name() then return
+	end 'records'
+	try Expect.fail("the record {record.name()} of {heldBy} is not in {missingFrom}")
+end 'expectNamed'
+
+// anyHoldsMapStore is whether the contents of a record of records hold what a generated store of a map of integer keys and
+// values of a fixed size writes: a count of at least MapStoreFewestEntries entries, then that many entries at one stride whose
+// keys ascend. Bytes of that shape are also those of an array of records whose first field ascends, so the shape shows that a
+// build reaches a writer of a map only as far as no such array stands in its place; the compare of two caches covers either.
+public function anyHoldsMapStore(records CacheRecordArray) returns bool
+	for record in records 'records'
+		if holdsMapStore(record.contents()) then return true
+	end 'records'
+	return false
+end 'anyHoldsMapStore'
+
+function holdsMapStore(contents ByteArray) returns bool
+	for at in 0 upto contents.count() 'places'
+		if mapStoreAt(contents, at: at) then return true
+	end 'places'
+	return false
+end 'holdsMapStore'
+
+function mapStoreAt(contents ByteArray, at Count) returns bool
+	let entries = (try contents.readWord64(at) otherwise return false) as Count
+	if entries < MapStoreFewestEntries then return false
+	let first = try at + MapStoreWordBytes otherwise return false
+	for valueBytes in 0 upto MapStoreMostValueBytes + 1 'values'
+		let stride = MapStoreWordBytes + valueBytes
+		if keysAscend(contents, first: first, entries: entries, stride: stride) then return true
+	end 'values'
+	return false
+end 'mapStoreAt'
+
+// keysAscend is whether the words at first, then at each stride bytes on, entries of them in all, ascend.
+function keysAscend(contents ByteArray, first Count, entries Count, stride Count) returns bool
+	let lastKey = try first + (try (entries - 1) * stride otherwise return false) otherwise return false
+	let lastEnd = try lastKey + MapStoreWordBytes otherwise return false
+	if lastEnd > contents.count() then return false
+	var key = (try contents.readWord64(first) otherwise return false) as Count
+	var at = first
+	for _ in 1 upto entries 'keys'
+		at = try at + stride otherwise return false
+		let next = (try contents.readWord64(at) otherwise return false) as Count
+		if next <= key then return false
+		key = next
+	end 'keys'
+	return true
+end 'keysAscend'
 
 // changeRecordContents changes the last byte of record's contents in its segment, which the digest of its contents covers.
 public function changeRecordContents(record CacheRecord)

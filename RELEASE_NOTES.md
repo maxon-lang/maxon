@@ -710,6 +710,13 @@ release's version as its heading when the release is cut.
   errors and request cases) is its place among the cases, as a value read at run time already gave: `ArrayError.emptySlot.rawValue`
   written as a constant is `1`, where 0.6.0 folded every such case to `0`, and `fromRawValue` with a constant finds the case.
   Fix: where a program relied on the folded `0`, compare with the case itself, or with its `.ordinal`.
+- Every digest the compiler makes that outlives a process is the first 16 bytes of a SHA-256: the build cache's keys and the names of
+  its records, the checksums of its files, and the compiler's build ID, which is the first 16 bytes of the SHA-256 of the compiler's
+  executable with the digits of its build ID made zeros, so that `sha256sum` of it checks it. The names of a project's record of the
+  release that last built it and of an output's build record are such digests, so the first build after an upgrade finds neither:
+  it reports no breaking changes since the release the project was built with, and rebuilds an output whose build record it did not find
+  (the old records are left to the cache's trim).
+  Fix: `maxon breaking-changes --since=<the release you upgraded from>` lists what the first build did not report.
 
 ### Fixed
 

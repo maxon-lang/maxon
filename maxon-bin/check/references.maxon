@@ -362,22 +362,20 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 	end 'extensions'
 	enterSupport(decls, module: module)
 	let resolution = p.resolutionAt(m)
-	for i in 0 upto resolution.decls.capacity() 'resolved'
-		if table.mapSlotOccupied(resolution.decls.stateAt(i)) then walk.addDecl(p, site: walk.siteAt(keyStart(module.tree, key: resolution.decls.keyAt(i)), demands: true), ref: resolution.decls.valueAt(i))
+	for i in resolution.decls.inKeyOrder() 'resolved'
+		walk.addDecl(p, site: walk.siteAt(keyStart(module.tree, key: resolution.decls.keyAt(i)), demands: true), ref: resolution.decls.valueAt(i))
 	end 'resolved'
 	for member in resolution.memberRefs 'members'
 		walk.addDecl(p, site: walk.siteAt(module.tree.startOf(member.node), demands: true), ref: member.owner)
 	end 'members'
 	let typing = p.typingAt(m)
-	for i in 0 upto typing.names.capacity() 'names'
-		if not table.mapSlotOccupied(typing.names.stateAt(i)) then continue 'names'
+	for i in typing.names.inKeyOrder() 'names'
 		let site = walk.siteAt(keyStart(module.tree, key: typing.names.keyAt(i)), demands: true)
 		let info = typing.names.valueAt(i)
 		if info.hasDecl then walk.addDecl(p, site: site, ref: info.decl)
 		if info.kind == ast.NameKind.nameFunc then walk.addFunc(p, ms: ms, site: site, f: info.func)
 	end 'names'
-	for i in 0 upto typing.members.capacity() 'members'
-		if not table.mapSlotOccupied(typing.members.stateAt(i)) then continue 'members'
+	for i in typing.members.inKeyOrder() 'members'
 		let site = walk.siteAt(keyStart(module.tree, key: typing.members.keyAt(i)), demands: true)
 		let info = typing.members.valueAt(i)
 		if info.hasMethod then walk.addFunc(p, ms: ms, site: site, f: info.method)
@@ -388,15 +386,14 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 	end 'members'
 	addCalls(walk, p: p, ms: ms, t: module.tree, calls: typing.calls)
 	addCalls(walk, p: p, ms: ms, t: module.tree, calls: typing.hooks)
-	for i in 0 upto typing.iterations.capacity() 'iterations'
-		if not table.mapSlotOccupied(typing.iterations.stateAt(i)) then continue 'iterations'
+	for i in typing.iterations.inKeyOrder() 'iterations'
 		let site = walk.siteAt(keyStart(module.tree, key: typing.iterations.keyAt(i)), demands: true)
 		for call in typing.iterations.valueAt(i).calls() 'calls'
 			walk.addCall(p, ms: ms, site: site, call: call)
 		end 'calls'
 	end 'iterations'
-	for i in 0 upto typing.structLits.capacity() 'literals'
-		if table.mapSlotOccupied(typing.structLits.stateAt(i)) then walk.addType(p, ms: ms, site: walk.siteAt(keyStart(module.tree, key: typing.structLits.keyAt(i)), demands: true), t: typing.structLits.valueAt(i).ty)
+	for i in typing.structLits.inKeyOrder() 'literals'
+		walk.addType(p, ms: ms, site: walk.siteAt(keyStart(module.tree, key: typing.structLits.keyAt(i)), demands: true), t: typing.structLits.valueAt(i).ty)
 	end 'literals'
 	let refs = exchange(walk.refs, value: TopRefList.create(0))
 	return ModuleReferences.make(ms.module, path: module.path.clone(), decls: decls, refs: refs, unread: unreadLocals(p, ms: ms, t: module.tree, typing: typing))
@@ -415,11 +412,11 @@ end 'enterSupport'
 // readLocals are the locals of typing that a name or a closure's capture reads, by local.
 function readLocals(typing ast.Typing) returns table.IntMap with bool
 	var read = table.IntMap.new() as table.IntMap with bool
-	for i in 0 upto typing.names.capacity() 'names'
-		if table.mapSlotOccupied(typing.names.stateAt(i)) and typing.names.valueAt(i).kind == ast.NameKind.nameLocal then read.insert(typing.names.valueAt(i).local as Count, value: true)
+	// Each local is marked read under its own key alone, so the table's order serves.
+	for i in typing.names.inTableOrder() 'names'
+		if typing.names.valueAt(i).kind == ast.NameKind.nameLocal then read.insert(typing.names.valueAt(i).local as Count, value: true)
 	end 'names'
-	for i in 0 upto typing.closures.capacity() 'closures'
-		if not table.mapSlotOccupied(typing.closures.stateAt(i)) then continue 'closures'
+	for i in typing.closures.inTableOrder() 'closures'
 		for capture in typing.closures.valueAt(i).captures 'captures'
 			read.insert(capture.outerLocal as Count, value: true)
 		end 'captures'
@@ -487,8 +484,8 @@ function keyStart(t ast.Tree, key Count) returns diag.U32
 end 'keyStart'
 
 function addCalls(mutates walk ReferenceWalk, p ast.Project, ms ast.ModuleState, t ast.Tree, calls ast.NodeCallMap)
-	for i in 0 upto calls.capacity() 'calls'
-		if table.mapSlotOccupied(calls.stateAt(i)) then walk.addCall(p, ms: ms, site: walk.siteAt(keyStart(t, key: calls.keyAt(i)), demands: true), call: calls.valueAt(i))
+	for i in calls.inKeyOrder() 'calls'
+		walk.addCall(p, ms: ms, site: walk.siteAt(keyStart(t, key: calls.keyAt(i)), demands: true), call: calls.valueAt(i))
 	end 'calls'
 end 'addCalls'
 

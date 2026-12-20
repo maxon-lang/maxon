@@ -11,7 +11,8 @@ end 'cachedRun'
 
 // expectSameCaches builds the program under the first seed and count of workers and under the second, each time into an empty
 // cache at the same path, which it then moves aside, and holds the two caches to the same records (harness.recordWhats), which
-// leave out the stamp of the library's names index, and the first to one names index.
+// leave out the stamp of the library's names index, to the same bytes under each record's name, and the first to one names index
+// and to a checked state that holds a generated map store.
 function expectSameCaches(caseDirName String, firstSeed String, firstCount String, secondSeed String, secondCount String) throws TestFailure
 	let staged = harness.TreeCase.staged(caseDirName, files: modulesProgramFiles())
 	let first = cachedRun(staged, seed: firstSeed, count: firstCount)
@@ -32,9 +33,12 @@ function expectSameCaches(caseDirName String, firstSeed String, firstCount Strin
 	let secondCache = try caches.get(1) otherwise panic("two caches were kept")
 	let firstRecords = try harness.cacheRecords(firstCache, what: "the '{first.label}' build's cache")
 	let firstWhats = harness.recordWhats(firstRecords)
-	let secondWhats = harness.recordWhats(try harness.cacheRecords(secondCache, what: "the '{second.label}' build's cache"))
+	let secondRecords = try harness.cacheRecords(secondCache, what: "the '{second.label}' build's cache")
+	let secondWhats = harness.recordWhats(secondRecords)
 	try Expect.isTrue(firstWhats.count() > 0, message: "the '{first.label}' build wrote nothing to its cache, so there is nothing to compare")
 	try Expect.equal(harness.terminatedLines(secondWhats), expected: harness.terminatedLines(firstWhats), message: "the '{second.label}' build and the '{first.label}' build wrote different cache records")
+	try Expect.isTrue(harness.anyHoldsMapStore(harness.recordsOfKind(firstRecords, kind: harness.CheckedKind)), message: "the gate could not run — no checked state the '{first.label}' build wrote to its cache holds a generated map store, so the build reaches no writer of a map for the caches to be compared on")
+	try harness.expectSameContents(firstRecords, second: secondRecords, firstName: "the '{first.label}' build's cache", secondName: "the '{second.label}' build's cache")
 	let indexes = harness.recordWhats(harness.recordsOfKind(firstRecords, kind: harness.NamesIndexKind)).count()
 	try Expect.equal(indexes, expected: 1, message: "the '{first.label}' build wrote {indexes} names indexes of the library to its cache, where a build into an empty cache writes one")
 	try builds.expectSame()

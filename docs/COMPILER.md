@@ -1532,7 +1532,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | Module | Holds | Imports |
 |---|---|---|
 | `host` | the system and the architecture the compiler was built for (`host.maxon`: `System`, `Arch`, `system()`, `arch()`), the one module of `maxon-bin/` that tells them apart with `#if os(...)` and `#if arch(...)` (but for the spelling kept for the seed under `#if bootstrap(true)`), so that a check for another target remakes it alone; every other site asks it as an ordinary `if` (`ast.Target.host()` for the target the compiler runs on, `table.onWindows()` in a test) | — |
-| `table` | `StringMap` and `IntMap` (open addressing, their values in a `__SlotArray`) (the compiler's `Option` is the library's core one); `arrange` (`arrange.maxon`), which puts a list in a new order by swaps; the checked item reads and writes, `reverse` and the steps of a count, `successor` and `predecessor` (`items.maxon`), which every module's flat lists go through; `Digest`, `Hasher`, `ByteWriter` and `ByteReader` (`digest.maxon`), which the build cache names its entries by and stores them with, and `CacheWriter` and `CacheReader` (`cache.maxon`), which the generated functions store a module's checked state with | `host` |
+| `table` | `StringMap` and `IntMap` (open addressing, their values in a `__SlotArray`) (the compiler's `Option` is the library's core one); `arrange` (`arrange.maxon`), which puts a list in a new order by swaps; the checked item reads and writes, `reverse` and the steps of a count, `successor` and `predecessor` (`items.maxon`), which every module's flat lists go through; `Digest`, `Hasher` and `digestOfBytes` (the first 16 bytes of a SHA-256), `ByteWriter` and `ByteReader` (`digest.maxon`), which the build cache names its entries by and stores them with, and `CacheWriter` and `CacheReader` (`cache.maxon`), which the generated functions store a module's checked state with | `host` |
 | `diag` | `CompileError` (a code, a message and a place: a `Site`, a module handle and an offset, until the error is located, then file, line and column), `ErrorList`, `sortErrors`, the error codes (generated from `codes.tsv`) and the message functions (from `messages.tsv`) | `table` |
 | `mxdbg` | the `.mxdbg` sidecar's format, maxon's (`format.maxon`), its writer (`MxdbgWriter`), its reader (`MxdbgReader`), the one pair that names a file of the program or of a tier of the library and reads it back, over the one directory a root's names are from (`names.maxon`: `MxdbgSourcePlaces`, `rootDirectory`), the `.mxcov` counts of a coverage build (`mxcov.maxon`) and the `.mxheap` file of a heap profile, read by the layout its build's sidecar carries (`mxheap.maxon`), and the figures of the runtime's records that a debugger reads (`contract_gen.maxon`, generated from `maxon-bin/backend/abi.tsv`), which the backend writes and the `debug` command reads (see "Debug info") | `table` |
 | `ast` | the program model: `Tree`, a module's nodes as flat `Record`s, the generated node kinds, accessors and declaration structs, `Module` and `Project`, the project's `TypeTable` and `FuncTable` of per-module slots and the accessors every read of an entry goes through (`typeEntry`, `funcEntry`), the `ModuleState` a module's task writes, which holds its module's slots (`state.maxon`), the built-in types and functions (generated), `Resolution` and `Typing`, the per-module tables the phases fill in (see "The AST"), link names, locating an error, `I128`, the forms of values that the layout table builds on and the argument words of an async call (`holding.maxon`, see "The layout table"), what a type's kind and declaration say of `Copyable` and `Droppable`, which the checker and the lowering both read (`capabilities.maxon`), the ABI table's rows those need (`layout_gen.maxon`), and the door that places a build's executable and the files beside it (`delivery.maxon`, `Delivery`, `deliver`) with the whole-file writes it shares (`outputs.maxon`) | `diag`, `host`, `mxdbg`, `table`; the library's `crypto/sha2` |
@@ -2689,11 +2689,15 @@ the indexes of each compiler's directory name that reads whole (`recordLines`), 
 or changes a record without naming the store's layout. None of the four makes a directory
 (`foundCacheRoot`): a directory that is not there holds nothing.
 
-- **Digests.** `table.Hasher` makes a 128-bit `table.Digest`: two lanes of 64 bits read the same words, each with xxHash64's
-  round under its own constants and rotation, and each is finished by MurmurHash3's fmix64 with the length. For inputs nobody
+- **Digests.** `table.Hasher` makes a 128-bit `table.Digest`: the first 16 bytes of the SHA-256 of what is added to it, in
+  order, a count as its eight bytes (the low first) and a text or a run of bytes as its count and then its bytes, so that two
+  sequences of texts that join into the same bytes differ. `table.digestOfBytes` is the first 16 bytes of the SHA-256 of bytes
+  with no count before them, which `sha256sum` of a file of them gives. Every stable digest of the compiler is one of the two: the
+  cache's keys, the names of its records and files, the checksums of its segments and records, and the build ID. So a digest is
+  the same on every host, in every process, under every hash seed and tier, and the cache stores no digest seed. For inputs nobody
   made to collide, two of n entries share a digest with a chance of about n² / 2^129, so a digest is taken for what it stands for.
-  It is the compiler's own because no hasher of the library is both stable across processes and as fast: the library's map
-  hash is seeded per process, and its SHA-256 made a cached rebuild of `maxon-bin/` 4 to 5% slower.
+  A `Hasher` gathers what is added to it and hands it to a streaming SHA-256 in runs of 4096 bytes, takes a longer run of bytes or a text
+  as it is, and answers `digest()` for what has been added so far without ending, so it can be added to again.
 - **A module's digests** (`ModuleDigests`) are, made by its parse, its *source* (`project.sourceDigest`, which the module keeps as
   `Module.sourceDigest`, so that a program's compile holds the runtime's source in its base after the runtime's body was
   taken), its path and each file's name and bytes; and its
@@ -2829,9 +2833,10 @@ or changes a record without naming the store's layout. None of the four makes a 
   executable and the sidecar of every cached build to the uncached build's.
 - **The compiler's identity** (`compilerIdentity`) is its build ID, Go's: the link writes into every image that holds the
   build ID's field (the text `maxon build id ` and 32 zeros, which only the compiler's source declares) the digest of the image
-  as it is with the zeros, before Mach-O signs it (`backend.stampBuildId`), so the compiler reads its identity from a constant
-  instead of hashing its executable, a tenth of a warm build. It is the same for the same image on every machine, so C2 == C3
-  holds. A compiler whose link wrote none, as the seeds', hashes its executable whole.
+  as it is with the zeros, before Mach-O signs it (`backend.stampBuildId`): the first 16 bytes of its SHA-256, so `sha256sum` of
+  the image with its 32 digits made zeros gives the build ID. The compiler reads its identity from a constant instead of hashing
+  its executable, a tenth of a warm build. It is the same for the same image on every machine, so C2 == C3 holds. A compiler whose
+  link wrote none, as the seeds', takes the digest of its executable, hashed whole (`table.digestOfBytes`).
 - **An entry** (a record of kind `entry`) holds the module's summary, its unit (`backend.writeUnit`: its code, fixups, data, pieces,
   pointers, symbols and sections, and its rows, their origins and inline sites, its frames, its locals and their types, each
   array written straight), its lint facts and what its stages read whose answer another target may give otherwise
@@ -2883,6 +2888,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   cache is the `compilers` directory of the root does; the periods are named constants of `cache.maxon`), which takes the
   records no compile uses any more: a deleted project, options no longer built, a moved or removed module. A segment is
   deleted whole with its index, by the segment's time (`trimmedFiles`).
+  A lineage, a project's record or an output's build record that no compile names any more is an orphan, as one of a deleted
+  project or of a compiler whose digests were made by another function is: the trim deletes it with the other files unused for five
+  days, and the records' bound (`boundRecords`) the least recently written project records.
   **The store is bounded** at 10 GiB (`storeLimitBytes`) of segments and indexes, over every compiler's directory (`compilers/<identity>`). The end of every compile that wrote to the store sends the writer a
   message, after its appends and so
   before the settle that ends the process, that checks it (`SegmentStore.checkBound`, `boundWhenWritten`, which only a compile

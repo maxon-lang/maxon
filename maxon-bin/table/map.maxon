@@ -51,30 +51,44 @@ function hashCount(k Count) returns Count
 	return (x xor (x shr foldShift)) and hashLow32Mask
 end 'hashCount'
 
-// mapSlotOccupied is whether a slot of a map whose state is state (stateAt) holds an entry, which is all the build cache keeps
-// of a slot besides its state.
-export function mapSlotOccupied(state Count) returns bool
-	return state == SlotState.occupied.ordinal
-end 'mapSlotOccupied'
-
 // A map holds its values in a slot array of slot states' length whose slots that hold no entry are empty, so that neither a
 // slot nor a lookup boxes an Option, and a reader is lent the value where it lies (find and valueAt) rather than given a
 // copy.
 
-// restoredSlots is the values of a map's slots from those of its occupied slots in slot order, as the build cache stores them.
-function restoredSlots(states ByteArray, consumes filled Array with V) uses V returns __SlotArray with V where V implements Droppable
-	var rest = filled
-	var slots as __SlotArray with V
-	slots = __SlotArray.create(states.count())
-	var i = states.count()
-	while i > 0 'slots'
-		i = i - 1
-		if mapSlotOccupied((try states.get(i) otherwise panic("states: index out of range")) as Count) 'filled'
-			slots.fillSlot(i, value: try rest.pop() otherwise panic("table: a stored map has fewer values than occupied slots"))
-		end 'filled'
+// sizedCapacity is the slots of a table that holds entries entries without growing: a power of two, from firstCapacity, whose
+// load insert accepts at the last of them.
+function sizedCapacity(entries Count) returns Count
+	var cap = firstCapacity
+	while (try entries * 10 otherwise cap) >= (try cap * 7 otherwise cap) 'size'
+		cap = try cap + cap otherwise panic("table: a map of more entries than memory")
+	end 'size'
+	return cap
+end 'sizedCapacity'
+
+// occupiedSlots are the slots of a table whose states are states that hold an entry, in slot order.
+function occupiedSlots(states States) returns Places
+	var slots = Places.create(0, zeroed: false)
+	for i in 0 upto states.count() 'slots'
+		if states.get(i) == SlotState.occupied then slots.push(i)
 	end 'slots'
 	return slots
-end 'restoredSlots'
+end 'occupiedSlots'
+
+// stringSlotsInOrder are the slots of a table whose states and keys are states and keys that hold an entry, by their keys'
+// bytes: the order of a String's compare.
+function stringSlotsInOrder(states States, keys Strings) returns Places
+	var slots = occupiedSlots(states)
+	slots.sortBy(function(a Count, b Count) gives (try keys.get(a) otherwise panic("keys: index out of range")).compare(try keys.get(b) otherwise panic("keys: index out of range")))
+	return slots
+end 'stringSlotsInOrder'
+
+// countSlotsInOrder are the slots of a table whose states and keys are states and keys that hold an entry, by their keys'
+// values.
+function countSlotsInOrder(states States, keys Counts) returns Places
+	var slots = occupiedSlots(states)
+	slots.sortBy(function(a Count, b Count) gives countOrder(try keys.get(a) otherwise panic("keys: index out of range"), b: try keys.get(b) otherwise panic("keys: index out of range")))
+	return slots
+end 'countSlotsInOrder'
 
 // StringMap is an open-addressing hash map from String to V built on array.
 export type StringMap uses V
@@ -96,37 +110,36 @@ export type StringMap uses V
 		return len == 0
 	end 'isEmpty'
 
-	// capacity, stateAt, keyAt, valueAt, usedSlots and restored lay the map out as its arrays hold it, which the build cache
-	// stores and loads back as it is, so that a map it loads probes and iterates as the one it stored did.
-	export function capacity() returns Count
-		return states.count()
-	end 'capacity'
-
-	export function stateAt(index Count) returns Count
-		return (try states.get(index) otherwise panic("states: index out of range")).ordinal
-	end 'stateAt'
-
 	export function keyAt(index Count) returns borrowed String
 		return try keys.get(index) otherwise panic("keys: index out of range")
 	end 'keyAt'
 
-	// valueAt is the value of an occupied slot: one that find gave, or whose stateAt is occupied.
+	// valueAt is the value of an occupied slot: one that find, inKeyOrder or inTableOrder gave.
 	export function valueAt(index Count) returns borrowed V
 		return vals.lendSlot(index)
 	end 'valueAt'
 
-	export function usedSlots() returns Count
-		return used
-	end 'usedSlots'
+	// sized is an empty map with room for entries entries, which the build cache loads a stored map into: inserts of that many
+	// entries grow it no more.
+	export static function sized(entries Count) returns Self where V implements Droppable
+		var m = Self.new()
+		if entries > 0 then m.grow(sizedCapacity(entries))
+		return m
+	end 'sized'
 
-	export static function restored(consumes states ByteArray, consumes keys Array with String, consumes values Array with V, length Count, used Count) returns Self where V implements Droppable
-		let slots = restoredSlots(states, filled: values)
-		var held = States.create(0)
-		for i in 0 upto states.count() 'states'
-			held.push(try SlotState.allCases.get(states.get(i) as Count) otherwise panic("allCases: index out of range"))
-		end 'states'
-		return Self{states: held, keys: keys, vals: slots, len: length, used: used}
-	end 'restored'
+	// inKeyOrder is the slots that hold an entry, which keyAt and valueAt read, by the keys' bytes: the order of the contents
+	// alone, whatever the table's hash and the history of its inserts and removes. A walk whose result depends on its order
+	// takes it.
+	export function inKeyOrder() returns Places
+		return stringSlotsInOrder(states, keys: keys)
+	end 'inKeyOrder'
+
+	// inTableOrder is the slots that hold an entry in the order the table holds them, which changes with its hash and its
+	// history. A walk takes it only where no result depends on the order: its body touches only the entry of its own key, or
+	// the walk folds the entries by a count, a least or a greatest.
+	export function inTableOrder() returns Places
+		return occupiedSlots(states)
+	end 'inTableOrder'
 
 	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
 	export function find(key String, sets slot Count) returns bool
@@ -263,37 +276,36 @@ export type IntMap uses V
 		return len == 0
 	end 'isEmpty'
 
-	// capacity, stateAt, keyAt, valueAt, usedSlots and restored lay the map out as its arrays hold it, which the build cache
-	// stores and loads back as it is, so that a map it loads probes and iterates as the one it stored did.
-	export function capacity() returns Count
-		return states.count()
-	end 'capacity'
-
-	export function stateAt(index Count) returns Count
-		return (try states.get(index) otherwise panic("states: index out of range")).ordinal
-	end 'stateAt'
-
 	export function keyAt(index Count) returns borrowed Count
 		return try keys.get(index) otherwise panic("keys: index out of range")
 	end 'keyAt'
 
-	// valueAt is the value of an occupied slot: one that find gave, or whose stateAt is occupied.
+	// valueAt is the value of an occupied slot: one that find, inKeyOrder or inTableOrder gave.
 	export function valueAt(index Count) returns borrowed V
 		return vals.lendSlot(index)
 	end 'valueAt'
 
-	export function usedSlots() returns Count
-		return used
-	end 'usedSlots'
+	// sized is an empty map with room for entries entries, which the build cache loads a stored map into: inserts of that many
+	// entries grow it no more.
+	export static function sized(entries Count) returns Self where V implements Droppable
+		var m = Self.new()
+		if entries > 0 then m.grow(sizedCapacity(entries))
+		return m
+	end 'sized'
 
-	export static function restored(consumes states ByteArray, consumes keys Array with Count, consumes values Array with V, length Count, used Count) returns Self where V implements Droppable
-		let slots = restoredSlots(states, filled: values)
-		var held = States.create(0)
-		for i in 0 upto states.count() 'states'
-			held.push(try SlotState.allCases.get(states.get(i) as Count) otherwise panic("allCases: index out of range"))
-		end 'states'
-		return Self{states: held, keys: keys, vals: slots, len: length, used: used}
-	end 'restored'
+	// inKeyOrder is the slots that hold an entry, which keyAt and valueAt read, by the keys' values: the order of the contents
+	// alone, whatever the table's hash and the history of its inserts and removes. A walk whose result depends on its order
+	// takes it.
+	export function inKeyOrder() returns Places
+		return countSlotsInOrder(states, keys: keys)
+	end 'inKeyOrder'
+
+	// inTableOrder is the slots that hold an entry in the order the table holds them, which changes with its hash and its
+	// history. A walk takes it only where no result depends on the order: its body touches only the entry of its own key, or
+	// the walk folds the entries by a count, a least or a greatest.
+	export function inTableOrder() returns Places
+		return occupiedSlots(states)
+	end 'inTableOrder'
 
 	// find is whether the map holds key, and gives the slot that holds it, which valueAt reads, when it does.
 	export function find(key Count, sets slot Count) returns bool

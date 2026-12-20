@@ -26,3 +26,152 @@ test 'tables'
 	let lent = try im.get(77 as Count) otherwise "absent"
 	if lent != "absent" then panic("IntMap get of a removed key gave a value")
 end 'tables'
+
+typealias CountToCount = IntMap with Count
+
+// spread is i times by, which puts the keys of a map in an order that its table does not hold them in.
+function spread(i Count, by Count) returns Count
+	return try i * by otherwise panic("a test key past a word")
+end 'spread'
+
+// The stores and loads below are the functions tools/gen/cache writes for a StringMap with Count and an IntMap with Count
+// (mapBody), by hand: the count, then each entry in the order inKeyOrder gives, and a load into a table sized for the count.
+
+function storedStrings(v StrToCount) returns ByteArray
+	var w = CacheWriter.new()
+	w.word64(v.count() as Word64)
+	for i in v.inKeyOrder() 'entries'
+		w.text(v.keyAt(i))
+		w.word64(v.valueAt(i) as Word64)
+	end 'entries'
+	return w.finish()
+end 'storedStrings'
+
+function loadedStrings(mutates r CacheReader) returns StrToCount
+	let n = r.items()
+	var m = StrToCount.sized(n)
+	for _ in 0 upto n 'entries'
+		let key = r.text()
+		m.insert(key, value: r.word64() as Count)
+	end 'entries'
+	return m
+end 'loadedStrings'
+
+function storedCounts(v CountToCount) returns ByteArray
+	var w = CacheWriter.new()
+	w.word64(v.count() as Word64)
+	for i in v.inKeyOrder() 'entries'
+		w.word64(v.keyAt(i) as Word64)
+		w.word64(v.valueAt(i) as Word64)
+	end 'entries'
+	return w.finish()
+end 'storedCounts'
+
+function loadedCounts(mutates r CacheReader) returns CountToCount
+	let n = r.items()
+	var m = CountToCount.sized(n)
+	for _ in 0 upto n 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: r.word64() as Count)
+	end 'entries'
+	return m
+end 'loadedCounts'
+
+// stringKeys are the keys of v in the order inKeyOrder gives, each followed by a bar.
+function stringKeys(v StrToCount) returns String
+	var out = ""
+	for i in v.inKeyOrder() 'keys'
+		out = "{out}{v.keyAt(i)}|"
+	end 'keys'
+	return out
+end 'stringKeys'
+
+test 'a StringMap of equal contents is stored in equal bytes whatever its history'
+	var tenOnly = StrToCount.new()
+	var churned = StrToCount.new()
+	for i in 0 upto 100 'fill'
+		churned.insert("key_{i}", value: i as Count)
+	end 'fill'
+	for i in 10 upto 100 'drop'
+		_ = churned.remove("key_{i}")
+	end 'drop'
+	for i in 0 upto 10 'ten'
+		tenOnly.insert("key_{i}", value: i as Count)
+	end 'ten'
+	if tenOnly.count() != churned.count() then panic("the maps differ in count")
+	if storedStrings(tenOnly) != storedStrings(churned) then panic("a StringMap is stored in bytes that depend on its history")
+end 'a StringMap of equal contents is stored in equal bytes whatever its history'
+
+test 'an IntMap of equal contents is stored in equal bytes whatever its history'
+	var tenOnly = CountToCount.new()
+	var churned = CountToCount.new()
+	for i in 0 upto 100 'fill'
+		churned.insert(spread(i, by: 7919), value: i as Count)
+	end 'fill'
+	for i in 10 upto 100 'drop'
+		_ = churned.remove(spread(i, by: 7919))
+	end 'drop'
+	for i in 0 upto 10 'ten'
+		tenOnly.insert(spread(i, by: 7919), value: i as Count)
+	end 'ten'
+	if tenOnly.count() != churned.count() then panic("the maps differ in count")
+	if storedCounts(tenOnly) != storedCounts(churned) then panic("an IntMap is stored in bytes that depend on its history")
+end 'an IntMap of equal contents is stored in equal bytes whatever its history'
+
+test 'a StringMap gives its keys by their bytes, the empty string first and a key above ASCII after every ASCII one'
+	var m = StrToCount.new()
+	let keys = Array from ["z", "𝄞", "ab", "\u00E9", "", "b", "\u20AC", "a", "Z", "\u00E9a"]
+	for key in keys 'fill'
+		m.insert(key.clone(), value: 1 as Count)
+	end 'fill'
+	table.assertEqStr(stringKeys(m), expected: "|Z|a|ab|b|z|\u00E9|\u00E9a|\u20AC|𝄞|", label: "the keys of a StringMap in order")
+	_ = m.remove("b")
+	table.assertEqStr(stringKeys(m), expected: "|Z|a|ab|z|\u00E9|\u00E9a|\u20AC|𝄞|", label: "the keys of a StringMap after a remove")
+end 'a StringMap gives its keys by their bytes, the empty string first and a key above ASCII after every ASCII one'
+
+test 'an IntMap gives its keys by their value, whatever order its table holds them in'
+	var m = CountToCount.new()
+	for i in 0 upto 200 'fill'
+		m.insert(spread(199 - i, by: 104729), value: i as Count)
+	end 'fill'
+	m.insert(0 as Count, value: 0 as Count)
+	m.insert(4294967296 as Count, value: 0 as Count)
+	m.insert(9223372036854775807 as Count, value: 0 as Count)
+	var previous = 0 as Count
+	var seen = 0 as Count
+	for i in m.inKeyOrder() 'keys'
+		let key = m.keyAt(i)
+		if seen > 0 and key <= previous then panic("the keys of an IntMap are not ascending: {key} after {previous}")
+		previous = key
+		seen = seen + 1
+	end 'keys'
+	if seen != m.count() or previous != 9223372036854775807 as Count then panic("inKeyOrder of an IntMap gave {seen} of {m.count()} keys, the last {previous}")
+	if m.inTableOrder().count() != m.count() then panic("inTableOrder gave a different number of slots than the map holds entries")
+end 'an IntMap gives its keys by their value, whatever order its table holds them in'
+
+test 'a map stored and loaded holds what it held, and is stored again in the same bytes'
+	for n in Array from [0 as Count, 1 as Count, 11 as Count, 12 as Count, 13 as Count, 100 as Count] 'sizes'
+		var strings = StrToCount.new()
+		var counts = CountToCount.new()
+		for i in 0 upto n 'fill'
+			strings.insert("k{spread(i, by: 31)}", value: i as Count)
+			counts.insert(spread(i, by: 7919), value: i as Count)
+		end 'fill'
+		let storedS = storedStrings(strings)
+		var rs = CacheReader.of(String.from(storedS.clone()))
+		let loadedS = loadedStrings(rs)
+		if rs.broken or loadedS.count() != n then panic("a StringMap of {n} entries was loaded as {loadedS.count()}")
+		for i in 0 upto n 'each'
+			if (try loadedS.get("k{spread(i, by: 31)}") otherwise panic("a loaded StringMap lost a key")) != i as Count then panic("a loaded StringMap holds another value")
+		end 'each'
+		if storedStrings(loadedS) != storedS then panic("a loaded StringMap of {n} entries is stored in other bytes")
+		let storedC = storedCounts(counts)
+		var rc = CacheReader.of(String.from(storedC.clone()))
+		let loadedC = loadedCounts(rc)
+		if rc.broken or loadedC.count() != n then panic("an IntMap of {n} entries was loaded as {loadedC.count()}")
+		for i in 0 upto n 'each'
+			if (try loadedC.get(spread(i, by: 7919)) otherwise panic("a loaded IntMap lost a key")) != i as Count then panic("a loaded IntMap holds another value")
+		end 'each'
+		if storedCounts(loadedC) != storedC then panic("a loaded IntMap of {n} entries is stored in other bytes")
+	end 'sizes'
+end 'a map stored and loaded holds what it held, and is stored again in the same bytes'

@@ -1,0 +1,37 @@
+#if os(Linux)
+	let CapabilityToolName = "setpriv"
+
+	let CapabilityDropWords = "-dac_override,-dac_read_search"
+
+	let InheritableCapsOption = "--inh-caps="
+
+	let BoundingSetOption = "--bounding-set="
+
+	let EndOfToolOptions = "--"
+#endif
+
+// spawnCompilerBoundByPermissions runs the compiler under test so that a mode a case sets denies it whoever runs the gate: a case
+// that locks a path with mode bits and expects the system's refusal runs the compiler through here and never through
+// spawnCompiler. A superuser holds CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH, which pass every mode bit, the owner's too, so the
+// child starts with both gone from its inheritable and bounding sets: the bounding set is what an exec of a superuser's program
+// keeps, and a capability outside it cannot come back. The case's own chmod keeps them, so it can still restore the path.
+public function spawnCompilerBoundByPermissions(arguments StringArray, staged FilePath, what String, environment Environment, binary FilePath = testedCompilerPath()) returns MxCollectedOutput
+	#if os(Linux)
+		if runsAsSuperuser() 'superuser'
+			var wrapped = StringArray.create(0)
+			wrapped.push("{InheritableCapsOption}{CapabilityDropWords}")
+			wrapped.push("{BoundingSetOption}{CapabilityDropWords}")
+			wrapped.push(EndOfToolOptions)
+			wrapped.push("{binary.path}")
+			for argument in arguments 'eachArgument'
+				wrapped.push(argument.clone())
+			end 'eachArgument'
+			return spawnIn(Executable.name(CapabilityToolName), arguments: wrapped, staged: staged, what: what, environment: environment)
+		end 'superuser'
+	#else
+		#if not os(Windows)
+			if runsAsSuperuser() then panic("the gate could not run — {what} would not be refused by a mode: a superuser of this host ignores permission and its capabilities cannot be dropped here.")
+		#endif
+	#endif
+	return spawnCompiler(arguments, staged: staged, what: what, binary: binary, environment: environment)
+end 'spawnCompilerBoundByPermissions'
