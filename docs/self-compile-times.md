@@ -1069,6 +1069,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | 4f6ec925 | The server tests' harness, lsp and mcp waits end at the event they are for | 300028 | 5932 | 6595 | 5222 | 13528676 | 1234.2 | 1284.8 | desky x64-windows | busy machine | 2813 | 86338 | 8.1 | 9.6 | 1.3 | 10996 | 3.4 |
 | 2026-12-19 | 8f7170a4 | The tests share one way to wait for another process, and one for a state nothing reports | 300027 | 4955 | 5619 | 5029 | 13529380 | 1233.5 | 1285.0 | desky x64-windows | busy machine | 2927 | 86338 | 4.3 | 14.8 | 0.4 | 11080 | 4.9 |
 | 2026-12-19 | 4178f3a6 | Debug info for records and frame areas split into per-field slots | 300648 | 5388 | 5483 | 5537 | 13559588 | 1231.5 | 1282.1 | eric-pc x64-windows |  | 3188 | 86339 | 2.3 | 1.9 | 1.3 | 11615 | 0.8 |
+| 2026-12-19 | 41b93fca | The runtime's process tests wait for a process's own word or its end, and poll nothing | 300027 | 4846 | 5010 | 5319 | 13529380 | 1229.0 | 1280.9 | desky x64-windows | busy machine | 2827 | 86339 | 15.2 | 3.8 | 1.8 | 10777 | 3.0 |
 
 ## Growth with the size of a program
 
@@ -1296,6 +1297,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | 4f6ec925 | desky x64-windows | 6 | 68852211 | 10541.2 | 9296 | 1125.8 | 2.025 | 1.83 | 1.77 | — | 49938964 | 2.032 |
 | 2026-12-19 | 8f7170a4 | desky x64-windows | 6 | 68852211 | 10541.2 | 9328 | 1125.7 | 2.025 | 2.29 | 1.90 | — | 49938964 | 2.032 |
 | 2026-12-19 | 4178f3a6 | eric-pc x64-windows | 6 | 68947156 | 10625.3 | 14640 | 1127.9 | 2.025 | 2.60 | 2.17 | — | 49935697 | 2.032 |
+| 2026-12-19 | 41b93fca | desky x64-windows | 6 | 68852203 | 10540.0 | 9656 | 1120.6 | 2.025 | 1.79 | 1.78 | — | 49938964 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
