@@ -1083,6 +1083,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-20 | 9cece08d | An interface is reached at one binding only (E3995) | 301487 | 7133 | 7230 | 6889 | 13592124 | 1206.6 | — | cloud x64-linux |  | 3198 | 86781 | 7.7 | 10.4 | 1.2 | 15176 | 8.0 |
 | 2026-12-20 | 77970746 | In-process indexes hash under the process seed, and the key-order walks and cache verification stop costing time | 301690 | 8364 | 7649 | 7423 | 13619388 | 1206.6 | — | cloud x64-linux |  | 3452 | 86792 | 14.7 | 16.0 | 1.1 | 16712 | 6.5 |
 | 2026-12-20 | 72a78fd4 | Share exit drop ladders in IR, cap multi-phi fan-in in SSA, and complete #421 drop audit | 302161 | 24306 | 21066 | 16242 | 13474852 | 1234.3 | 1286.6 | eric-pc x64-windows | busy machine | 5952 | 86792 | 135.3 | 75.7 | 2.5 | 19108 | 38.1 |
+| 2026-12-20 | 2bf3674b | A generic interface is written with its arguments after implements and extends (E2056) | 302156 | 6268 | 6307 | 6298 | 13492156 | 1206.3 | — | cloud x64-linux |  | 3271 | 86792 | 6.9 | 5.8 | 0.9 | 14448 | 3.5 |
 
 ## Growth with the size of a program
 
@@ -1324,6 +1325,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-20 | 9cece08d | cloud x64-linux | 6 | 68999861 | 10628.9 | 11691 | 1126.9 | 2.025 | 1.89 | 1.81 | — | 49961987 | 2.032 |
 | 2026-12-20 | 77970746 | cloud x64-linux | 6 | 68997024 | 10613.1 | 13060 | 1128.1 | 2.025 | 1.93 | 1.86 | — | 49957241 | 2.032 |
 | 2026-12-20 | 72a78fd4 | eric-pc x64-windows | 6 | 69364762 | 10341.8 | 18078 | 1118.8 | 2.025 | 4.64 | 2.14 | — | 51134043 | 2.032 |
+| 2026-12-20 | 2bf3674b | cloud x64-linux | 6 | 69258601 | 10328.2 | 11716 | 1123.1 | 2.025 | 1.84 | 1.87 | — | 51129716 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
