@@ -887,6 +887,7 @@ export enum Intrinsic
 	intrRawCallImport
 	intrRawSyscall
 	intrRawExitProcess
+	intrRawMemoryGrow
 	intrRawProcessStartAddress
 	intrRawPreemptHandlerAddress
 	intrRawSignalReturnAddress
@@ -1032,6 +1033,7 @@ export function intrinsicRuntimeOnly(op Intrinsic) returns bool
 	if op == Intrinsic.intrRawCallImport then return true
 	if op == Intrinsic.intrRawSyscall then return true
 	if op == Intrinsic.intrRawExitProcess then return true
+	if op == Intrinsic.intrRawMemoryGrow then return true
 	if op == Intrinsic.intrRawProcessStartAddress then return true
 	if op == Intrinsic.intrRawPreemptHandlerAddress then return true
 	if op == Intrinsic.intrRawSignalReturnAddress then return true
@@ -1067,11 +1069,16 @@ end 'intrinsicNeedsAvx2'
 // intrinsicRunsOn is whether a call of the intrinsic is lowered on the system (E3104): an intrinsic that names its systems (on) only on them, any other on every system.
 export function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool
 	if op == Intrinsic.intrRawHeapAddress then return system == TargetSystem.windows
-	if op == Intrinsic.intrRawCallHost then return system == TargetSystem.windows or system == TargetSystem.macos
-	if op == Intrinsic.intrRawCallImport then return system == TargetSystem.windows or system == TargetSystem.macos
+	if op == Intrinsic.intrRawCallHost 'intrRawCallHost'
+		return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
+	end 'intrRawCallHost'
+	if op == Intrinsic.intrRawCallImport 'intrRawCallImport'
+		return system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi
+	end 'intrRawCallImport'
 	if op == Intrinsic.intrRawSyscall then return system == TargetSystem.linux
+	if op == Intrinsic.intrRawMemoryGrow then return system == TargetSystem.wasi
 	if op == Intrinsic.intrRawProcessStartAddress 'intrRawProcessStartAddress'
-		return system == TargetSystem.linux or system == TargetSystem.macos
+		return system == TargetSystem.linux or system == TargetSystem.macos or system == TargetSystem.wasi
 	end 'intrRawProcessStartAddress'
 	if op == Intrinsic.intrRawPreemptHandlerAddress 'intrRawPreemptHandlerAddress'
 		return system == TargetSystem.linux or system == TargetSystem.macos
@@ -1270,11 +1277,928 @@ export function intrinsicJudgedAtCall(op Intrinsic) returns bool
 	if op == Intrinsic.intrRawCallImport then return true
 	if op == Intrinsic.intrRawSyscall then return true
 	if op == Intrinsic.intrRawExitProcess then return true
+	if op == Intrinsic.intrRawMemoryGrow then return true
 	if op == Intrinsic.intrRawProcessStartAddress then return true
 	if op == Intrinsic.intrRawPreemptHandlerAddress then return true
 	if op == Intrinsic.intrRawSignalReturnAddress then return true
 	return false
 end 'intrinsicJudgedAtCall'
+
+// systemMissesEntries is whether the runtime of the system has no implementation of some entry (the missing column of
+// maxon-bin/ir/runtime_entries.tsv).
+export function systemMissesEntries(system TargetSystem) returns bool
+	return system == TargetSystem.wasi
+end 'systemMissesEntries'
+
+// intrinsicEntryName is the name in the table of the runtime entry that a call of the intrinsic is, or that its row says it reaches, for an
+// entry that the runtime of some system has no implementation of; none for any other intrinsic.
+export function intrinsicEntryName(op Intrinsic) returns Option with String
+	if op == Intrinsic.intrArrayAwaitAny then return Option.some("AsyncAwaitAny")
+	if op == Intrinsic.intrProcessId then return Option.some("OsProcessId")
+	if op == Intrinsic.intrSchedulerProcessorCount then return Option.some("OsProcessorCount")
+	if op == Intrinsic.intrSchedulerYield then return Option.some("Yield")
+	if op == Intrinsic.intrSchedulerPinToMachine then return Option.some("SchedPin")
+	if op == Intrinsic.intrSchedulerUnpinFromMachine then return Option.some("SchedUnpin")
+	if op == Intrinsic.intrSchedulerPinDepth then return Option.some("SchedPinDepth")
+	if op == Intrinsic.intrSchedulerCurrentMachine then return Option.some("SchedCurrentMachine")
+	if op == Intrinsic.intrSchedulerMachineCpuCount then return Option.some("OsMachineCpuCount")
+	if op == Intrinsic.intrSchedulerCounters then return Option.some("SchedCounter")
+	if op == Intrinsic.intrSchedulerQuiesce then return Option.some("SchedQuiesce")
+	if op == Intrinsic.intrServiceShutdown then return Option.some("ServiceShutdown")
+	if op == Intrinsic.intrServiceStopNow then return Option.some("ServiceStopNow")
+	if op == Intrinsic.intrServiceStopped then return Option.some("ServiceStopped")
+	if op == Intrinsic.intrServicePost then return Option.some("ServicePostedHold")
+	if op == Intrinsic.intrServiceNotifyStopped then return Option.some("ServiceNotifyStopped")
+	if op == Intrinsic.intrServiceMostQueued then return Option.some("ServiceMostQueued")
+	if op == Intrinsic.intrServiceOwnerWait then return Option.some("ServiceStopped")
+	if op == Intrinsic.intrServiceOwnerShutdown then return Option.some("ServiceShutdown")
+	if op == Intrinsic.intrServiceOwnerStopNow then return Option.some("ServiceStopNow")
+	if op == Intrinsic.intrPromiseCancel then return Option.some("AsyncCancel")
+	if op == Intrinsic.intrReplyAnswer then return Option.some("ReplyAnswer")
+	if op == Intrinsic.intrReplyLater then return Option.some("ReplyDefer")
+	if op == Intrinsic.intrPromiseIsComplete then return Option.some("AsyncComplete")
+	if op == Intrinsic.intrPromiseRequestCancel then return Option.some("AsyncRequestCancel")
+	if op == Intrinsic.intrServiceUnderLoad then return Option.some("ServiceUnderLoad")
+	if op == Intrinsic.intrServiceStopSelf then return Option.some("ServiceStopSelf")
+	if op == Intrinsic.intrServiceStopNowSelf then return Option.some("ServiceStopNowSelf")
+	if op == Intrinsic.intrServiceViewMark then return Option.some("ServiceViewMark")
+	if op == Intrinsic.intrServiceViewMarked then return Option.some("ServiceViewMarked")
+	if op == Intrinsic.intrServiceViewEnqueuedAt then return Option.some("ServiceViewEnqueuedAt")
+	if op == Intrinsic.intrSchedulerPinToken then return Option.some("SchedPinToken")
+	if op == Intrinsic.intrSchedulerUnpinToken then return Option.some("SchedUnpinToken")
+	if op == Intrinsic.intrGtIsComplete then return Option.some("AsyncComplete")
+	if op == Intrinsic.intrBuiltinsAwaitAny then return Option.some("AsyncAwaitAny")
+	if op == Intrinsic.intrSchedulerMaxActiveWorkers then return Option.some("SchedCounter")
+	if op == Intrinsic.intrSchedulerIdleProcessorCount then return Option.some("SchedCounter")
+	if op == Intrinsic.intrSchedulerGtRecordsCarved then return Option.some("SchedCounter")
+	if op == Intrinsic.intrSchedulerRunLogStart then return Option.some("SchedRunLogStart")
+	if op == Intrinsic.intrSchedulerRunLogTask then return Option.some("SchedRunLogTask")
+	if op == Intrinsic.intrSchedulerRunLogStop then return Option.some("SchedRunLogStop")
+	if op == Intrinsic.intrSchedulerRunLogDrain then return Option.some("SchedRunLogDrain")
+	if op == Intrinsic.intrSchedulerRunLogGreenId then return Option.some("SchedRunLogGreenId")
+	if op == Intrinsic.intrClockTickMillis then return Option.some("OsTickMillis")
+	if op == Intrinsic.intrClockThreadCpuTicks then return Option.some("OsThreadCpuTicks")
+	if op == Intrinsic.intrReadStdin then return Option.some("OsReadStdin")
+	if op == Intrinsic.intrForceSegfault then return Option.some("ForceSegfault")
+	if op == Intrinsic.intrBuiltinsRunProcess then return Option.some("OsRunCommandLine")
+	if op == Intrinsic.intrProcessSetPriority then return Option.some("OsSetPriority")
+	if op == Intrinsic.intrProcessPriority then return Option.some("OsPriority")
+	if op == Intrinsic.intrProcessNamespace then return Option.some("OsProcessNamespace")
+	if op == Intrinsic.intrProcessEndDescendants then return Option.some("OsEndDescendants")
+	if op == Intrinsic.intrProcessEndDescendantsForExit then return Option.some("OsEndDescendantsForExit")
+	if op == Intrinsic.intrProcessExecutablePathBytes then return Option.some("OsExecutablePathBytes")
+	if op == Intrinsic.intrProcessList then return Option.some("OsProcessList")
+	if op == Intrinsic.intrMachineCpu then return Option.some("OsMachineCpu")
+	if op == Intrinsic.intrProcessOpen then return Option.some("OsProcessOpen")
+	if op == Intrinsic.intrProcessDetails then return Option.some("OsProcessDetails")
+	if op == Intrinsic.intrProcessClose then return Option.some("OsProcessClose")
+	if op == Intrinsic.intrProcessWait then return Option.some("OsProcessWait")
+	if op == Intrinsic.intrProcessExitStatus then return Option.some("OsProcessExitStatus")
+	if op == Intrinsic.intrProcessIdentityPid then return Option.some("OsProcessIdentityPid")
+	if op == Intrinsic.intrProcessIdentityStart then return Option.some("OsProcessIdentityStart")
+	if op == Intrinsic.intrProcessNotify then return Option.some("OsProcessNotify")
+	if op == Intrinsic.intrProcessNotifyCancel then return Option.some("OsProcessNotifyCancel")
+	if op == Intrinsic.intrProcessNotifyEnded then return Option.some("OsProcessNotifyEnded")
+	if op == Intrinsic.intrProcessSignal then return Option.some("OsProcessSignalOpen")
+	if op == Intrinsic.intrProcessEndTree then return Option.some("OsProcessEndTree")
+	if op == Intrinsic.intrInterruptWatch then return Option.some("OsInterruptWatch")
+	if op == Intrinsic.intrInterruptNext then return Option.some("OsInterruptNext")
+	if op == Intrinsic.intrInterruptTake then return Option.some("OsInterruptTake")
+	if op == Intrinsic.intrInterruptRearm then return Option.some("OsInterruptRearm")
+	if op == Intrinsic.intrInterruptCancel then return Option.some("OsInterruptCancel")
+	if op == Intrinsic.intrProcessConsoleBreak then return Option.some("OsProcessConsoleBreak")
+	if op == Intrinsic.intrProcessHostname then return Option.some("OsHostname")
+	if op == Intrinsic.intrDebugProcessSignal then return Option.some("OsProcessSignal")
+	if op == Intrinsic.intrDebugProcessRetarget then return Option.some("OsDebugProcessRetarget")
+	if op == Intrinsic.intrDebugDescendantAdopt then return Option.some("OsDebugDescendantAdopt")
+	if op == Intrinsic.intrPortReadMemory then return Option.some("PortReadMemory")
+	if op == Intrinsic.intrPortWriteMemory then return Option.some("PortWriteMemory")
+	if op == Intrinsic.intrPortReadContext then return Option.some("PortReadContext")
+	if op == Intrinsic.intrPortWriteContext then return Option.some("PortWriteContext")
+	if op == Intrinsic.intrPortWaitEvent then return Option.some("PortWaitEvent")
+	if op == Intrinsic.intrPortContinueEvent then return Option.some("PortContinueEvent")
+	if op == Intrinsic.intrPortBreakProcess then return Option.some("PortBreakProcess")
+	if op == Intrinsic.intrPortDetachProcess then return Option.some("PortDetachProcess")
+	if op == Intrinsic.intrPortProtectRegion then return Option.some("PortProtectRegion")
+	if op == Intrinsic.intrPortFlushCode then return Option.some("PortFlushCode")
+	if op == Intrinsic.intrPortCloseHandle then return Option.some("PortCloseHandle")
+	if op == Intrinsic.intrPortSuspendThread then return Option.some("PortSuspendThread")
+	if op == Intrinsic.intrPortResumeThread then return Option.some("PortResumeThread")
+	if op == Intrinsic.intrPortTerminateProcess then return Option.some("PortTerminateProcess")
+	if op == Intrinsic.intrProfileMachSelfTask then return Option.some("ProfileMachSelfTask")
+	if op == Intrinsic.intrProfileMachTaskForPid then return Option.some("ProfileMachTaskForPid")
+	if op == Intrinsic.intrProfileMachTaskThreads then return Option.some("ProfileMachTaskThreads")
+	if op == Intrinsic.intrProfileMachThreadInfo then return Option.some("ProfileMachThreadInfo")
+	if op == Intrinsic.intrProfileMachReadMemory then return Option.some("ProfileMachReadMemory")
+	if op == Intrinsic.intrProfileMachTaskInfo then return Option.some("ProfileMachTaskInfo")
+	if op == Intrinsic.intrProfileMachReleasePort then return Option.some("ProfileMachReleasePort")
+	if op == Intrinsic.intrProfileMachReleaseMemory then return Option.some("ProfileMachReleaseMemory")
+	if op == Intrinsic.intrMachHold then return Option.some("MachHold")
+	if op == Intrinsic.intrMachThreadGetState then return Option.some("MachThreadGetState")
+	if op == Intrinsic.intrMachThreadSetState then return Option.some("MachThreadSetState")
+	if op == Intrinsic.intrMachWriteCode then return Option.some("MachWriteCode")
+	if op == Intrinsic.intrMachExceptionsClaim then return Option.some("MachExceptionsClaim")
+	if op == Intrinsic.intrMachExceptionsRelease then return Option.some("MachExceptionsRelease")
+	if op == Intrinsic.intrMachExceptionPorts then return Option.some("MachExceptionPorts")
+	if op == Intrinsic.intrMachPortNameHeld then return Option.some("MachPortNameHeld")
+	if op == Intrinsic.intrMachExceptionReceive then return Option.some("MachExceptionReceive")
+	if op == Intrinsic.intrMachExceptionReply then return Option.some("MachExceptionReply")
+	if op == Intrinsic.intrProfileSleepMicros then return Option.some("ProfileSleepMicros")
+	if op == Intrinsic.intrProfileOpenTarget then return Option.some("ProfileOpenTarget")
+	if op == Intrinsic.intrProfileNextThread then return Option.some("ProfileNextThread")
+	if op == Intrinsic.intrProfileThreadId then return Option.some("ProfileThreadId")
+	if op == Intrinsic.intrProfileThreadCycles then return Option.some("ProfileThreadCycles")
+	if op == Intrinsic.intrProfileProcessCycles then return Option.some("ProfileProcessCycles")
+	if op == Intrinsic.intrProfileModuleSnapshot then return Option.some("ProfileModuleSnapshot")
+	if op == Intrinsic.intrProfileModuleFirst then return Option.some("ProfileModuleFirst")
+	if op == Intrinsic.intrProfileModuleNext then return Option.some("ProfileModuleNext")
+	if op == Intrinsic.intrProfileQueryProcess then return Option.some("ProfileQueryProcess")
+	if op == Intrinsic.intrProfileQueryThread then return Option.some("ProfileQueryThread")
+	if op == Intrinsic.intrProfileReadRemote then return Option.some("ProfileReadRemote")
+	if op == Intrinsic.intrProfileClose then return Option.some("ProfileClose")
+	if op == Intrinsic.intrProfileHeldOpen then return Option.some("ProfileHeldOpen")
+	if op == Intrinsic.intrProfileHeldAdd then return Option.some("ProfileHeldAdd")
+	if op == Intrinsic.intrProfileHeldHolds then return Option.some("ProfileHeldHolds")
+	if op == Intrinsic.intrProfileHeldOwe then return Option.some("ProfileHeldOwe")
+	if op == Intrinsic.intrProfileHeldResume then return Option.some("ProfileHeldResume")
+	if op == Intrinsic.intrProfileHeldLetAllGo then return Option.some("ProfileHeldLetAllGo")
+	if op == Intrinsic.intrProfileHeldRelease then return Option.some("ProfileHeldRelease")
+	if op == Intrinsic.intrTraceRequest then return Option.some("TraceRequest")
+	if op == Intrinsic.intrTraceeRead then return Option.some("TraceeRead")
+	if op == Intrinsic.intrTraceAwait then return Option.some("TraceAwait")
+	if op == Intrinsic.intrTraceThreadSignal then return Option.some("TraceThreadSignal")
+	if op == Intrinsic.intrSharedMemoryCreate then return Option.some("ShmCreate")
+	if op == Intrinsic.intrSharedMemoryAdopt then return Option.some("ShmAdopt")
+	if op == Intrinsic.intrSharedMemoryMap then return Option.some("ShmMap")
+	if op == Intrinsic.intrSharedMemoryReadWord then return Option.some("ShmReadWord")
+	if op == Intrinsic.intrSharedMemoryWriteWord then return Option.some("ShmWriteWord")
+	if op == Intrinsic.intrSharedMemoryCopyOut then return Option.some("ShmCopyOut")
+	if op == Intrinsic.intrSharedMemoryClose then return Option.some("ShmClose")
+	if op == Intrinsic.intrSharedMemoryRelease then return Option.some("ShmRelease")
+	if op == Intrinsic.intrSharedMemoryHoldName then return Option.some("ShmHoldName")
+	if op == Intrinsic.intrSharedMemoryWithdraw then return Option.some("ShmUnpublish")
+	if op == Intrinsic.intrSubprocessSpawn then return Option.some("SubprocessSpawn")
+	if op == Intrinsic.intrSubprocessGetPid then return Option.some("SubprocessGetPid")
+	if op == Intrinsic.intrSubprocessWaitCollect then return Option.some("SubprocessWaitCollect")
+	if op == Intrinsic.intrSubprocessResultStatusKind then return Option.some("SubprocessResultStatusKind")
+	if op == Intrinsic.intrSubprocessResultStatusCode then return Option.some("SubprocessResultStatusCode")
+	if op == Intrinsic.intrSubprocessResultStdout then return Option.some("SubprocessResultStdout")
+	if op == Intrinsic.intrSubprocessResultStderr then return Option.some("SubprocessResultStderr")
+	if op == Intrinsic.intrSubprocessResultDurationMs then return Option.some("SubprocessResultDurationMs")
+	if op == Intrinsic.intrSubprocessResultHeld then return Option.some("SubprocessResultHeld")
+	if op == Intrinsic.intrSubprocessResultRelease then return Option.some("SubprocessResultRelease")
+	if op == Intrinsic.intrSubprocessReleaseHandle then return Option.some("SubprocessReleaseHandle")
+	if op == Intrinsic.intrSubprocessEndTree then return Option.some("SubprocessEndTree")
+	if op == Intrinsic.intrSubprocessEndRunTree then return Option.some("SubprocessEndRunTree")
+	if op == Intrinsic.intrSubprocessEndAtDeadline then return Option.some("SubprocessEndAtDeadline")
+	if op == Intrinsic.intrSubprocessDumpGrace then return Option.some("SubprocessDumpGrace")
+	if op == Intrinsic.intrSubprocessLauncherRoute then return Option.some("SubprocessLauncherRoute")
+	if op == Intrinsic.intrSubprocessSpawnStreaming then return Option.some("SubprocessSpawnStreaming")
+	if op == Intrinsic.intrSubprocessReadAvailable then return Option.some("SubprocessReadAvailable")
+	if op == Intrinsic.intrSubprocessStdoutState then return Option.some("SubprocessStdoutState")
+	if op == Intrinsic.intrSubprocessStderrState then return Option.some("SubprocessStderrState")
+	if op == Intrinsic.intrSubprocessWriteStdinAll then return Option.some("SubprocessWriteStdinAll")
+	if op == Intrinsic.intrSubprocessWriteStdinBytes then return Option.some("SubprocessWriteStdinBytes")
+	if op == Intrinsic.intrSubprocessQueueStdin then return Option.some("SubprocessQueueStdin")
+	if op == Intrinsic.intrSubprocessPushStdin then return Option.some("SubprocessPushStdin")
+	if op == Intrinsic.intrSubprocessAwaitStdinWritable then return Option.some("SubprocessAwaitStdinWritable")
+	if op == Intrinsic.intrSubprocessCloseStdin then return Option.some("SubprocessCloseStdin")
+	if op == Intrinsic.intrSubprocessWaitExit then return Option.some("SubprocessWaitExit")
+	if op == Intrinsic.intrSubprocessPollExit then return Option.some("SubprocessPollExit")
+	if op == Intrinsic.intrSubprocessExitSignal then return Option.some("SubprocessExitSignal")
+	if op == Intrinsic.intrSubprocessResultUsage then return Option.some("SubprocessResultUsage")
+	if op == Intrinsic.intrSubprocessChildUsage then return Option.some("SubprocessChildUsage")
+	if op == Intrinsic.intrSubprocessLeftRunning then return Option.some("SubprocessLeftRunning")
+	if op == Intrinsic.intrSubprocessLastErrorCode then return Option.some("SubprocessLastErrorCode")
+	if op == Intrinsic.intrSubprocessLastErrorMessage then return Option.some("SubprocessLastErrorMessage")
+	if op == Intrinsic.intrSubprocessResolveOnPath then return Option.some("SubprocessResolveOnPath")
+	if op == Intrinsic.intrSubprocessRunWithInput then return Option.some("OsRunInput")
+	if op == Intrinsic.intrAesExpandKey then return Option.some("AesExpandKey")
+	if op == Intrinsic.intrAesEncryptBlock then return Option.some("AesEncryptBlock")
+	if op == Intrinsic.intrAesDecryptBlock then return Option.some("AesDecryptBlock")
+	if op == Intrinsic.intrAesCtrXor then return Option.some("AesCtrXor")
+	if op == Intrinsic.intrAesGcmInit then return Option.some("AesGcmInitSpans")
+	if op == Intrinsic.intrAesGcmSeal then return Option.some("AesGcmSealSpans")
+	if op == Intrinsic.intrAesGcmOpen then return Option.some("AesGcmOpenSpans")
+	if op == Intrinsic.intrAesGcmSealRange then return Option.some("AesGcmSealRangeSpans")
+	if op == Intrinsic.intrAesGcmOpenRange then return Option.some("AesGcmOpenRangeSpans")
+	if op == Intrinsic.intrSha256Blocks then return Option.some("Sha256Blocks")
+	if op == Intrinsic.intrSha512Blocks then return Option.some("Sha512Blocks")
+	if op == Intrinsic.intrSha1Blocks then return Option.some("Sha1Blocks")
+	if op == Intrinsic.intrChaCha20Xor then return Option.some("ChaCha20XorSpans")
+	if op == Intrinsic.intrChaCha20XorRange then return Option.some("ChaCha20XorRangeSpans")
+	if op == Intrinsic.intrManagedFileOpenRead then return Option.some("FileOpen")
+	if op == Intrinsic.intrManagedFileOpenWrite then return Option.some("FileOpen")
+	if op == Intrinsic.intrManagedFileOpenWriteExecutable then return Option.some("FileOpen")
+	if op == Intrinsic.intrManagedFileOpenCreateNew then return Option.some("FileOpen")
+	if op == Intrinsic.intrManagedFileOpenAppend then return Option.some("FileOpen")
+	if op == Intrinsic.intrManagedFileOpenLock then return Option.some("FileOpen")
+	if op == Intrinsic.intrManagedFileReadAppending then return Option.some("FileReadAppending")
+	if op == Intrinsic.intrManagedFileWrite then return Option.some("FileWrite")
+	if op == Intrinsic.intrManagedFileSync then return Option.some("FileSync")
+	if op == Intrinsic.intrManagedFileSize then return Option.some("FileSize")
+	if op == Intrinsic.intrManagedFilePosition then return Option.some("FilePosition")
+	if op == Intrinsic.intrManagedFileReadAt then return Option.some("FileReadAt")
+	if op == Intrinsic.intrManagedFileClose then return Option.some("FileClose")
+	if op == Intrinsic.intrManagedFileLock then return Option.some("FileLock")
+	if op == Intrinsic.intrManagedFileUnlock then return Option.some("FileUnlock")
+	if op == Intrinsic.intrLogOpenFile then return Option.some("LogOpenFile")
+	if op == Intrinsic.intrLogOpenRootFile then return Option.some("LogOpenRootFile")
+	if op == Intrinsic.intrManagedDirectoryResolve then return Option.some("DirectoryResolve")
+	if op == Intrinsic.intrFileReadText then return Option.some("OsReadText")
+	if op == Intrinsic.intrFileReadBinary then return Option.some("OsReadBinary")
+	if op == Intrinsic.intrFileWriteText then return Option.some("OsWriteTextMode")
+	if op == Intrinsic.intrFileWriteBinary then return Option.some("OsWriteBinaryModeSpan")
+	if op == Intrinsic.intrFileRename then return Option.some("OsRename")
+	if op == Intrinsic.intrFileRenameNew then return Option.some("OsRenameNew")
+	if op == Intrinsic.intrFileDelete then return Option.some("OsDelete")
+	if op == Intrinsic.intrFileExists then return Option.some("OsExists")
+	if op == Intrinsic.intrFileInfo then return Option.some("OsFileStat")
+	if op == Intrinsic.intrFileModeWord then return Option.some("OsFileMode")
+	if op == Intrinsic.intrFileReadLink then return Option.some("OsReadLink")
+	if op == Intrinsic.intrFileSetTimes then return Option.some("OsSetTimes")
+	if op == Intrinsic.intrDirectoryIsDirectory then return Option.some("OsIsDirectory")
+	if op == Intrinsic.intrDirectoryCreate then return Option.some("OsCreateDirectory")
+	if op == Intrinsic.intrDirectoryCurrentPath then return Option.some("OsCurrentPath")
+	if op == Intrinsic.intrDirectoryDelete then return Option.some("OsDeleteDirectory")
+	if op == Intrinsic.intrDirectoryList then return Option.some("OsList")
+	if op == Intrinsic.intrProcessExecutablePath then return Option.some("OsExecutablePath")
+	if op == Intrinsic.intrSubprocessRun then return Option.some("OsRun")
+	if op == Intrinsic.intrSubprocessRunInDirectory then return Option.some("OsRunIn")
+	if op == Intrinsic.intrDebuggeeLaunch then return Option.some("DebugLaunch")
+	if op == Intrinsic.intrManagedSocketListen then return Option.some("SocketListen")
+	if op == Intrinsic.intrManagedSocketBoundPort then return Option.some("SocketBoundPort")
+	if op == Intrinsic.intrManagedSocketAccept then return Option.some("SocketAccept")
+	if op == Intrinsic.intrManagedSocketConnect then return Option.some("SocketConnect")
+	if op == Intrinsic.intrManagedSocketReadAppending then return Option.some("SocketReadAppending")
+	if op == Intrinsic.intrManagedSocketSendFrom then return Option.some("SocketSendFrom")
+	if op == Intrinsic.intrManagedSocketSendPair then return Option.some("SocketSendPair")
+	if op == Intrinsic.intrManagedSocketSendFile then return Option.some("SocketSendFile")
+	if op == Intrinsic.intrManagedSocketSetReadDeadline then return Option.some("SocketSetReadDeadline")
+	if op == Intrinsic.intrManagedSocketSetWriteDeadline then return Option.some("SocketSetWriteDeadline")
+	if op == Intrinsic.intrManagedSocketSetKeepAlive then return Option.some("SocketSetKeepAlive")
+	if op == Intrinsic.intrManagedSocketTimedOut then return Option.some("SocketTimedOut")
+	if op == Intrinsic.intrManagedSocketShutdownWrite then return Option.some("SocketShutdownWrite")
+	if op == Intrinsic.intrManagedSocketClose then return Option.some("SocketClose")
+	if op == Intrinsic.intrServicePostedCancel then return Option.some("ServicePostedCancel")
+	if op == Intrinsic.intrServiceTimerNew then return Option.some("TimerNew")
+	if op == Intrinsic.intrServiceTimerRearm then return Option.some("TimerRearm")
+	if op == Intrinsic.intrServiceTimerNext then return Option.some("TimerNext")
+	if op == Intrinsic.intrServiceTimerReset then return Option.some("TimerReset")
+	if op == Intrinsic.intrServiceTimerCancel then return Option.some("TimerCancel")
+	if op == Intrinsic.intrManagedSocketNotify then return Option.some("SocketNotify")
+	if op == Intrinsic.intrManagedSocketTryRead then return Option.some("SocketTryRead")
+	if op == Intrinsic.intrManagedSocketTrySend then return Option.some("SocketTrySend")
+	if op == Intrinsic.intrManagedSocketTryAccept then return Option.some("SocketTryAccept")
+	if op == Intrinsic.intrManagedSocketResolve then return Option.some("SocketResolve")
+	if op == Intrinsic.intrManagedSocketLocalAddress then return Option.some("SocketLocalAddress")
+	if op == Intrinsic.intrManagedSocketReadFrom then return Option.some("SocketReadFrom")
+	if op == Intrinsic.intrManagedSocketSendTo then return Option.some("SocketSendTo")
+	return Option.none
+end 'intrinsicEntryName'
+
+// entryNamedMissingOn is whether the runtime of the system has no implementation of the entry of the name in the table.
+export function entryNamedMissingOn(name String, system TargetSystem) returns bool
+	if name == "DumpCoverage" then return system == TargetSystem.wasi
+	if name == "ServiceAcquire" then return system == TargetSystem.wasi
+	if name == "ServicePostedTake" then return system == TargetSystem.wasi
+	if name == "ServiceRecord" then return system == TargetSystem.wasi
+	if name == "ServicePostedPark" then return system == TargetSystem.wasi
+	if name == "MainRun" then return system == TargetSystem.wasi
+	if name == "MainRunCounted" then return system == TargetSystem.wasi
+	if name == "AsyncNew" then return system == TargetSystem.wasi
+	if name == "AsyncStart" then return system == TargetSystem.wasi
+	if name == "AsyncAwait" then return system == TargetSystem.wasi
+	if name == "AsyncWait" then return system == TargetSystem.wasi
+	if name == "AsyncDropWait" then return system == TargetSystem.wasi
+	if name == "AsyncError" then return system == TargetSystem.wasi
+	if name == "AsyncTake" then return system == TargetSystem.wasi
+	if name == "AsyncCancel" then return system == TargetSystem.wasi
+	if name == "AsyncRequestCancel" then return system == TargetSystem.wasi
+	if name == "AsyncAwaitAny" then return system == TargetSystem.wasi
+	if name == "AsyncComplete" then return system == TargetSystem.wasi
+	if name == "AsyncHandle" then return system == TargetSystem.wasi
+	if name == "ForceSegfault" then return system == TargetSystem.wasi
+	if name == "Yield" then return system == TargetSystem.wasi
+	if name == "SchedPin" then return system == TargetSystem.wasi
+	if name == "SchedPinToken" then return system == TargetSystem.wasi
+	if name == "SchedUnpin" then return system == TargetSystem.wasi
+	if name == "SchedUnpinToken" then return system == TargetSystem.wasi
+	if name == "SchedPinDepth" then return system == TargetSystem.wasi
+	if name == "SchedCurrentMachine" then return system == TargetSystem.wasi
+	if name == "SchedCounter" then return system == TargetSystem.wasi
+	if name == "SchedQuiesce" then return system == TargetSystem.wasi
+	if name == "SchedRunLogStart" then return system == TargetSystem.wasi
+	if name == "SchedRunLogTask" then return system == TargetSystem.wasi
+	if name == "SchedRunLogStop" then return system == TargetSystem.wasi
+	if name == "SchedRunLogDrain" then return system == TargetSystem.wasi
+	if name == "SchedRunLogGreenId" then return system == TargetSystem.wasi
+	if name == "AesExpandKey" then return system == TargetSystem.wasi
+	if name == "AesEncryptBlock" then return system == TargetSystem.wasi
+	if name == "AesDecryptBlock" then return system == TargetSystem.wasi
+	if name == "AesCtrXor" then return system == TargetSystem.wasi
+	if name == "AesGcmInitSpans" then return system == TargetSystem.wasi
+	if name == "AesGcmSealSpans" then return system == TargetSystem.wasi
+	if name == "AesGcmOpenSpans" then return system == TargetSystem.wasi
+	if name == "AesGcmSealRangeSpans" then return system == TargetSystem.wasi
+	if name == "AesGcmOpenRangeSpans" then return system == TargetSystem.wasi
+	if name == "Sha256Blocks" then return system == TargetSystem.wasi
+	if name == "Sha512Blocks" then return system == TargetSystem.wasi
+	if name == "Sha1Blocks" then return system == TargetSystem.wasi
+	if name == "ChaCha20XorSpans" then return system == TargetSystem.wasi
+	if name == "ChaCha20XorRangeSpans" then return system == TargetSystem.wasi
+	if name == "ServiceNew" then return system == TargetSystem.wasi
+	if name == "ServiceReserve" then return system == TargetSystem.wasi
+	if name == "ServiceStart" then return system == TargetSystem.wasi
+	if name == "ServiceShutdown" then return system == TargetSystem.wasi
+	if name == "ServiceStopNow" then return system == TargetSystem.wasi
+	if name == "ServiceStopSelf" then return system == TargetSystem.wasi
+	if name == "ServiceStopNowSelf" then return system == TargetSystem.wasi
+	if name == "ServiceSelfHandle" then return system == TargetSystem.wasi
+	if name == "ServicePostedCancel" then return system == TargetSystem.wasi
+	if name == "TimerNew" then return system == TargetSystem.wasi
+	if name == "TimerRearm" then return system == TargetSystem.wasi
+	if name == "TimerNext" then return system == TargetSystem.wasi
+	if name == "TimerReset" then return system == TargetSystem.wasi
+	if name == "TimerCancel" then return system == TargetSystem.wasi
+	if name == "ServiceNotifyStopped" then return system == TargetSystem.wasi
+	if name == "ServicePostedHold" then return system == TargetSystem.wasi
+	if name == "ServicePostedStart" then return system == TargetSystem.wasi
+	if name == "ServiceStopped" then return system == TargetSystem.wasi
+	if name == "ServiceFreed" then return system == TargetSystem.wasi
+	if name == "ServiceAdopt" then return system == TargetSystem.wasi
+	if name == "ServiceStopStart" then return system == TargetSystem.wasi
+	if name == "ServiceMostQueued" then return system == TargetSystem.wasi
+	if name == "ServiceNewPending" then return system == TargetSystem.wasi
+	if name == "ServiceTryReserve" then return system == TargetSystem.wasi
+	if name == "ServiceQueued" then return system == TargetSystem.wasi
+	if name == "ServiceTurn" then return system == TargetSystem.wasi
+	if name == "ServicePutPending" then return system == TargetSystem.wasi
+	if name == "ServicePendingHeld" then return system == TargetSystem.wasi
+	if name == "ServiceTakePending" then return system == TargetSystem.wasi
+	if name == "ServiceUnderLoad" then return system == TargetSystem.wasi
+	if name == "ServiceShedStart" then return system == TargetSystem.wasi
+	if name == "ServiceShedEnd" then return system == TargetSystem.wasi
+	if name == "ServiceShedMarked" then return system == TargetSystem.wasi
+	if name == "ServiceViewOpen" then return system == TargetSystem.wasi
+	if name == "ServiceViewCount" then return system == TargetSystem.wasi
+	if name == "ServiceViewClose" then return system == TargetSystem.wasi
+	if name == "ServiceViewMessages" then return system == TargetSystem.wasi
+	if name == "ServiceViewMark" then return system == TargetSystem.wasi
+	if name == "ServiceViewMarked" then return system == TargetSystem.wasi
+	if name == "ServiceNow" then return system == TargetSystem.wasi
+	if name == "ServiceViewEnqueuedAt" then return system == TargetSystem.wasi
+	if name == "ReplyNew" then return system == TargetSystem.wasi
+	if name == "ReplyGive" then return system == TargetSystem.wasi
+	if name == "ServiceStateHeld" then return system == TargetSystem.wasi
+	if name == "ServiceCurrent" then return system == TargetSystem.wasi
+	if name == "ServiceBehaviourStart" then return system == TargetSystem.wasi
+	if name == "ServiceStateEnds" then return system == TargetSystem.wasi
+	if name == "ReplyDefer" then return system == TargetSystem.wasi
+	if name == "ReplyHeld" then return system == TargetSystem.wasi
+	if name == "ReplyAnswer" then return system == TargetSystem.wasi
+	if name == "ReplyDrop" then return system == TargetSystem.wasi
+	if name == "ReplyDropString" then return system == TargetSystem.wasi
+	if name == "ServiceEnding" then return system == TargetSystem.wasi
+	if name == "OsExecutablePath" then return system == TargetSystem.wasi
+	if name == "OsCurrentPath" then return system == TargetSystem.wasi
+	if name == "OsProcessId" then return system == TargetSystem.wasi
+	if name == "OsSetPriority" then return system == TargetSystem.wasi
+	if name == "OsPriority" then return system == TargetSystem.wasi
+	if name == "OsProcessNamespace" then return system == TargetSystem.wasi
+	if name == "OsEndDescendants" then return system == TargetSystem.wasi
+	if name == "OsEndDescendantsForExit" then return system == TargetSystem.wasi
+	if name == "OsExecutablePathBytes" then return system == TargetSystem.wasi
+	if name == "OsProcessList" then return system == TargetSystem.wasi
+	if name == "OsMachineCpu" then return system == TargetSystem.wasi
+	if name == "OsProcessOpen" then return system == TargetSystem.wasi
+	if name == "OsProcessDetails" then return system == TargetSystem.wasi
+	if name == "OsProcessClose" then return system == TargetSystem.wasi
+	if name == "OsProcessWait" then return system == TargetSystem.wasi
+	if name == "OsProcessExitStatus" then return system == TargetSystem.wasi
+	if name == "OsProcessIdentityPid" then return system == TargetSystem.wasi
+	if name == "OsProcessIdentityStart" then return system == TargetSystem.wasi
+	if name == "OsProcessNotify" then return system == TargetSystem.wasi
+	if name == "OsProcessNotifyCancel" then return system == TargetSystem.wasi
+	if name == "OsProcessNotifyEnded" then return system == TargetSystem.wasi
+	if name == "OsProcessSignalOpen" then return system == TargetSystem.wasi
+	if name == "OsProcessEndTree" then return system == TargetSystem.wasi
+	if name == "OsDebugProcessRetarget" then return system == TargetSystem.wasi
+	if name == "OsDebugDescendantAdopt" then return system == TargetSystem.wasi
+	if name == "OsInterruptWatch" then return system == TargetSystem.wasi
+	if name == "OsInterruptNext" then return system == TargetSystem.wasi
+	if name == "OsInterruptTake" then return system == TargetSystem.wasi
+	if name == "OsInterruptRearm" then return system == TargetSystem.wasi
+	if name == "OsInterruptCancel" then return system == TargetSystem.wasi
+	if name == "OsProcessConsoleBreak" then return system == TargetSystem.wasi
+	if name == "OsHostname" then return system == TargetSystem.wasi
+	if name == "OsProcessSignal" then return system == TargetSystem.wasi
+	if name == "ProfileMachSelfTask" then return system == TargetSystem.wasi
+	if name == "ProfileMachTaskForPid" then return system == TargetSystem.wasi
+	if name == "ProfileMachTaskThreads" then return system == TargetSystem.wasi
+	if name == "ProfileMachThreadInfo" then return system == TargetSystem.wasi
+	if name == "ProfileMachReadMemory" then return system == TargetSystem.wasi
+	if name == "ProfileMachTaskInfo" then return system == TargetSystem.wasi
+	if name == "ProfileMachReleasePort" then return system == TargetSystem.wasi
+	if name == "ProfileMachReleaseMemory" then return system == TargetSystem.wasi
+	if name == "MachHold" then return system == TargetSystem.wasi
+	if name == "MachThreadGetState" then return system == TargetSystem.wasi
+	if name == "MachThreadSetState" then return system == TargetSystem.wasi
+	if name == "MachWriteCode" then return system == TargetSystem.wasi
+	if name == "MachExceptionsClaim" then return system == TargetSystem.wasi
+	if name == "MachExceptionsRelease" then return system == TargetSystem.wasi
+	if name == "MachExceptionPorts" then return system == TargetSystem.wasi
+	if name == "MachPortNameHeld" then return system == TargetSystem.wasi
+	if name == "MachExceptionReceive" then return system == TargetSystem.wasi
+	if name == "MachExceptionReply" then return system == TargetSystem.wasi
+	if name == "ProfileSleepMicros" then return system == TargetSystem.wasi
+	if name == "ProfileOpenTarget" then return system == TargetSystem.wasi
+	if name == "ProfileNextThread" then return system == TargetSystem.wasi
+	if name == "ProfileThreadId" then return system == TargetSystem.wasi
+	if name == "ProfileThreadCycles" then return system == TargetSystem.wasi
+	if name == "ProfileProcessCycles" then return system == TargetSystem.wasi
+	if name == "ProfileModuleSnapshot" then return system == TargetSystem.wasi
+	if name == "ProfileModuleFirst" then return system == TargetSystem.wasi
+	if name == "ProfileModuleNext" then return system == TargetSystem.wasi
+	if name == "ProfileQueryProcess" then return system == TargetSystem.wasi
+	if name == "ProfileQueryThread" then return system == TargetSystem.wasi
+	if name == "ProfileReadRemote" then return system == TargetSystem.wasi
+	if name == "ProfileClose" then return system == TargetSystem.wasi
+	if name == "ProfileHeldOpen" then return system == TargetSystem.wasi
+	if name == "ProfileHeldAdd" then return system == TargetSystem.wasi
+	if name == "ProfileHeldHolds" then return system == TargetSystem.wasi
+	if name == "ProfileHeldOwe" then return system == TargetSystem.wasi
+	if name == "ProfileHeldResume" then return system == TargetSystem.wasi
+	if name == "ProfileHeldLetAllGo" then return system == TargetSystem.wasi
+	if name == "ProfileHeldRelease" then return system == TargetSystem.wasi
+	if name == "HeldDrop" then return system == TargetSystem.wasi
+	if name == "PortReadMemory" then return system == TargetSystem.wasi
+	if name == "PortWriteMemory" then return system == TargetSystem.wasi
+	if name == "PortReadContext" then return system == TargetSystem.wasi
+	if name == "PortWriteContext" then return system == TargetSystem.wasi
+	if name == "PortWaitEvent" then return system == TargetSystem.wasi
+	if name == "PortContinueEvent" then return system == TargetSystem.wasi
+	if name == "PortBreakProcess" then return system == TargetSystem.wasi
+	if name == "PortDetachProcess" then return system == TargetSystem.wasi
+	if name == "PortProtectRegion" then return system == TargetSystem.wasi
+	if name == "PortFlushCode" then return system == TargetSystem.wasi
+	if name == "PortCloseHandle" then return system == TargetSystem.wasi
+	if name == "PortSuspendThread" then return system == TargetSystem.wasi
+	if name == "PortResumeThread" then return system == TargetSystem.wasi
+	if name == "PortTerminateProcess" then return system == TargetSystem.wasi
+	if name == "TraceRequest" then return system == TargetSystem.wasi
+	if name == "TraceeRead" then return system == TargetSystem.wasi
+	if name == "TraceAwait" then return system == TargetSystem.wasi
+	if name == "TraceThreadSignal" then return system == TargetSystem.wasi
+	if name == "ShmCreate" then return system == TargetSystem.wasi
+	if name == "ShmAdopt" then return system == TargetSystem.wasi
+	if name == "ShmMap" then return system == TargetSystem.wasi
+	if name == "ShmReadWord" then return system == TargetSystem.wasi
+	if name == "ShmWriteWord" then return system == TargetSystem.wasi
+	if name == "ShmCopyOut" then return system == TargetSystem.wasi
+	if name == "ShmClose" then return system == TargetSystem.wasi
+	if name == "ShmRelease" then return system == TargetSystem.wasi
+	if name == "ShmHoldName" then return system == TargetSystem.wasi
+	if name == "ShmUnpublish" then return system == TargetSystem.wasi
+	if name == "ShmDrop" then return system == TargetSystem.wasi
+	if name == "DescendantsTrackedAlways" then return system == TargetSystem.wasi
+	if name == "DescendantsTrackedOnToken" then return system == TargetSystem.wasi
+	if name == "DescendantsAtStart" then return system == TargetSystem.wasi
+	if name == "DescendantTracking" then return system == TargetSystem.wasi
+	if name == "DescendantsEnded" then return system == TargetSystem.wasi
+	if name == "GreenWalk" then return system == TargetSystem.wasi
+	if name == "DescendantGreenPause" then return system == TargetSystem.wasi
+	if name == "DescendantThreadPause" then return system == TargetSystem.wasi
+	if name == "RootParked" then return system == TargetSystem.wasi
+	if name == "RootLooked" then return system == TargetSystem.wasi
+	if name == "WaiterAdd" then return system == TargetSystem.wasi
+	if name == "KickWaiters" then return system == TargetSystem.wasi
+	if name == "HandleTable" then return system == TargetSystem.wasi
+	if name == "SetLastError" then return system == TargetSystem.wasi
+	if name == "ProcessRecordsOfSame" then return system == TargetSystem.wasi
+	if name == "ProcessRecordsNone" then return system == TargetSystem.wasi
+	if name == "StartRequest" then return system == TargetSystem.wasi
+	if name == "HeapProfileWriteFile" then return system == TargetSystem.wasi
+	if name == "OsTickMillis" then return system == TargetSystem.wasi
+	if name == "OsThreadCpuTicks" then return system == TargetSystem.wasi
+	if name == "OsMachineCpuCount" then return system == TargetSystem.wasi
+	if name == "OsProcessorCount" then return system == TargetSystem.wasi
+	if name == "OsReadText" then return system == TargetSystem.wasi
+	if name == "OsReadBinary" then return system == TargetSystem.wasi
+	if name == "OsWriteTextMode" then return system == TargetSystem.wasi
+	if name == "OsWriteBinaryModeSpan" then return system == TargetSystem.wasi
+	if name == "OsRename" then return system == TargetSystem.wasi
+	if name == "OsRenameNew" then return system == TargetSystem.wasi
+	if name == "OsDelete" then return system == TargetSystem.wasi
+	if name == "OsFileMode" then return system == TargetSystem.wasi
+	if name == "OsReadLink" then return system == TargetSystem.wasi
+	if name == "OsFileStat" then return system == TargetSystem.wasi
+	if name == "OsSetTimes" then return system == TargetSystem.wasi
+	if name == "OsIsDirectory" then return system == TargetSystem.wasi
+	if name == "OsExists" then return system == TargetSystem.wasi
+	if name == "OsCreateDirectory" then return system == TargetSystem.wasi
+	if name == "OsDeleteDirectory" then return system == TargetSystem.wasi
+	if name == "OsList" then return system == TargetSystem.wasi
+	if name == "FileOpen" then return system == TargetSystem.wasi
+	if name == "DirectoryResolve" then return system == TargetSystem.wasi
+	if name == "FileReadAppending" then return system == TargetSystem.wasi
+	if name == "FileWrite" then return system == TargetSystem.wasi
+	if name == "FileSync" then return system == TargetSystem.wasi
+	if name == "FileSize" then return system == TargetSystem.wasi
+	if name == "FilePosition" then return system == TargetSystem.wasi
+	if name == "FileReadAt" then return system == TargetSystem.wasi
+	if name == "FileLock" then return system == TargetSystem.wasi
+	if name == "FileUnlock" then return system == TargetSystem.wasi
+	if name == "FileClose" then return system == TargetSystem.wasi
+	if name == "SocketListen" then return system == TargetSystem.wasi
+	if name == "SocketBoundPort" then return system == TargetSystem.wasi
+	if name == "SocketAccept" then return system == TargetSystem.wasi
+	if name == "SocketConnect" then return system == TargetSystem.wasi
+	if name == "SocketReadAppending" then return system == TargetSystem.wasi
+	if name == "SocketSendFrom" then return system == TargetSystem.wasi
+	if name == "SocketSendPair" then return system == TargetSystem.wasi
+	if name == "SocketSendTo" then return system == TargetSystem.wasi
+	if name == "SocketSendFile" then return system == TargetSystem.wasi
+	if name == "SocketSetReadDeadline" then return system == TargetSystem.wasi
+	if name == "SocketSetWriteDeadline" then return system == TargetSystem.wasi
+	if name == "SocketSetKeepAlive" then return system == TargetSystem.wasi
+	if name == "SocketTimedOut" then return system == TargetSystem.wasi
+	if name == "SocketShutdownWrite" then return system == TargetSystem.wasi
+	if name == "SocketClose" then return system == TargetSystem.wasi
+	if name == "SocketNotify" then return system == TargetSystem.wasi
+	if name == "SocketTryRead" then return system == TargetSystem.wasi
+	if name == "SocketTrySend" then return system == TargetSystem.wasi
+	if name == "SocketTryAccept" then return system == TargetSystem.wasi
+	if name == "SocketResolve" then return system == TargetSystem.wasi
+	if name == "SocketLocalAddress" then return system == TargetSystem.wasi
+	if name == "SocketReadFrom" then return system == TargetSystem.wasi
+	if name == "DebugLaunch" then return system == TargetSystem.wasi
+	if name == "OsRun" then return system == TargetSystem.wasi
+	if name == "OsRunIn" then return system == TargetSystem.wasi
+	if name == "OsRunCommandLine" then return system == TargetSystem.wasi
+	if name == "OsRunInput" then return system == TargetSystem.wasi
+	if name == "SubprocessSpawn" then return system == TargetSystem.wasi
+	if name == "SubprocessGetPid" then return system == TargetSystem.wasi
+	if name == "SubprocessWaitCollect" then return system == TargetSystem.wasi
+	if name == "SubprocessResultStatusKind" then return system == TargetSystem.wasi
+	if name == "SubprocessResultStatusCode" then return system == TargetSystem.wasi
+	if name == "SubprocessResultStdout" then return system == TargetSystem.wasi
+	if name == "SubprocessResultStderr" then return system == TargetSystem.wasi
+	if name == "SubprocessResultDurationMs" then return system == TargetSystem.wasi
+	if name == "SubprocessResultHeld" then return system == TargetSystem.wasi
+	if name == "SubprocessResultUsage" then return system == TargetSystem.wasi
+	if name == "SubprocessResultRelease" then return system == TargetSystem.wasi
+	if name == "SubprocessReleaseHandle" then return system == TargetSystem.wasi
+	if name == "SubprocessEndTree" then return system == TargetSystem.wasi
+	if name == "SubprocessEndRunTree" then return system == TargetSystem.wasi
+	if name == "SubprocessEndAtDeadline" then return system == TargetSystem.wasi
+	if name == "SubprocessDumpGrace" then return system == TargetSystem.wasi
+	if name == "SubprocessLauncherRoute" then return system == TargetSystem.wasi
+	if name == "SubprocessSpawnStreaming" then return system == TargetSystem.wasi
+	if name == "SubprocessReadAvailable" then return system == TargetSystem.wasi
+	if name == "SubprocessStdoutState" then return system == TargetSystem.wasi
+	if name == "SubprocessStderrState" then return system == TargetSystem.wasi
+	if name == "SubprocessWriteStdinAll" then return system == TargetSystem.wasi
+	if name == "SubprocessWriteStdinBytes" then return system == TargetSystem.wasi
+	if name == "SubprocessQueueStdin" then return system == TargetSystem.wasi
+	if name == "SubprocessPushStdin" then return system == TargetSystem.wasi
+	if name == "SubprocessAwaitStdinWritable" then return system == TargetSystem.wasi
+	if name == "SubprocessCloseStdin" then return system == TargetSystem.wasi
+	if name == "SubprocessWaitExit" then return system == TargetSystem.wasi
+	if name == "SubprocessPollExit" then return system == TargetSystem.wasi
+	if name == "SubprocessExitSignal" then return system == TargetSystem.wasi
+	if name == "SubprocessChildUsage" then return system == TargetSystem.wasi
+	if name == "SubprocessLeftRunning" then return system == TargetSystem.wasi
+	if name == "SubprocessLastErrorCode" then return system == TargetSystem.wasi
+	if name == "SubprocessLastErrorMessage" then return system == TargetSystem.wasi
+	if name == "SubprocessResolveOnPath" then return system == TargetSystem.wasi
+	if name == "OsReadStdin" then return system == TargetSystem.wasi
+	if name == "LogOpenFile" then return system == TargetSystem.wasi
+	if name == "LogOpenRootFile" then return system == TargetSystem.wasi
+	return false
+end 'entryNamedMissingOn'
+
+// entryNamedSymbol is the symbol that the IR text and a report give the entry of the name in the table, for an entry that the
+// runtime of some system has no implementation of.
+export function entryNamedSymbol(name String) returns String
+	if name == "DumpCoverage" then return "rt.dumpCoverage"
+	if name == "ServiceAcquire" then return "rt.service.acquire"
+	if name == "ServicePostedTake" then return "rt.service.postedTake"
+	if name == "ServiceRecord" then return "rt.service.record"
+	if name == "ServicePostedPark" then return "rt.service.postedPark"
+	if name == "MainRun" then return "rt.mainRun"
+	if name == "MainRunCounted" then return "rt.mainRunCounted"
+	if name == "AsyncNew" then return "rt.async.new"
+	if name == "AsyncStart" then return "rt.async.start"
+	if name == "AsyncAwait" then return "rt.async.await"
+	if name == "AsyncWait" then return "rt.async.wait"
+	if name == "AsyncDropWait" then return "rt.async.dropWait"
+	if name == "AsyncError" then return "rt.async.error"
+	if name == "AsyncTake" then return "rt.async.take"
+	if name == "AsyncCancel" then return "rt.async.cancel"
+	if name == "AsyncRequestCancel" then return "rt.async.requestCancel"
+	if name == "AsyncAwaitAny" then return "rt.async.awaitAny"
+	if name == "AsyncComplete" then return "rt.async.complete"
+	if name == "AsyncHandle" then return "rt.async.handle"
+	if name == "ForceSegfault" then return "rt.forceSegfault"
+	if name == "Yield" then return "rt.yield"
+	if name == "SchedPin" then return "rt.pin"
+	if name == "SchedPinToken" then return "rt.pinToken"
+	if name == "SchedUnpin" then return "rt.unpin"
+	if name == "SchedUnpinToken" then return "rt.unpinToken"
+	if name == "SchedPinDepth" then return "rt.pinDepth"
+	if name == "SchedCurrentMachine" then return "rt.currentMachine"
+	if name == "SchedCounter" then return "rt.schedCounter"
+	if name == "SchedQuiesce" then return "rt.quiesce"
+	if name == "SchedRunLogStart" then return "rt.runLog.start"
+	if name == "SchedRunLogTask" then return "rt.runLog.task"
+	if name == "SchedRunLogStop" then return "rt.runLog.stop"
+	if name == "SchedRunLogDrain" then return "rt.runLog.drain"
+	if name == "SchedRunLogGreenId" then return "rt.runLog.greenId"
+	if name == "AesExpandKey" then return "rt.aes.expandKey"
+	if name == "AesEncryptBlock" then return "rt.aes.encryptBlock"
+	if name == "AesDecryptBlock" then return "rt.aes.decryptBlock"
+	if name == "AesCtrXor" then return "rt.aes.ctrXor"
+	if name == "AesGcmInitSpans" then return "rt.aes.gcmInitSpans"
+	if name == "AesGcmSealSpans" then return "rt.aes.gcmSealSpans"
+	if name == "AesGcmOpenSpans" then return "rt.aes.gcmOpenSpans"
+	if name == "AesGcmSealRangeSpans" then return "rt.aes.gcmSealRangeSpans"
+	if name == "AesGcmOpenRangeSpans" then return "rt.aes.gcmOpenRangeSpans"
+	if name == "Sha256Blocks" then return "rt.sha.blocks256"
+	if name == "Sha512Blocks" then return "rt.sha.blocks512"
+	if name == "Sha1Blocks" then return "rt.sha.blocks1"
+	if name == "ChaCha20XorSpans" then return "rt.chacha.xorSpans"
+	if name == "ChaCha20XorRangeSpans" then return "rt.chacha.xorRangeSpans"
+	if name == "ServiceNew" then return "rt.service.new"
+	if name == "ServiceReserve" then return "rt.service.reserve"
+	if name == "ServiceStart" then return "rt.service.start"
+	if name == "ServiceShutdown" then return "rt.service.shutdown"
+	if name == "ServiceStopNow" then return "rt.service.stopNow"
+	if name == "ServiceStopSelf" then return "rt.service.stopSelf"
+	if name == "ServiceStopNowSelf" then return "rt.service.stopNowSelf"
+	if name == "ServiceSelfHandle" then return "rt.service.selfHandle"
+	if name == "ServicePostedCancel" then return "rt.service.postedCancel"
+	if name == "TimerNew" then return "rt.timer.new"
+	if name == "TimerRearm" then return "rt.timer.rearm"
+	if name == "TimerNext" then return "rt.timer.next"
+	if name == "TimerReset" then return "rt.timer.reset"
+	if name == "TimerCancel" then return "rt.timer.cancel"
+	if name == "ServiceNotifyStopped" then return "rt.service.notifyStopped"
+	if name == "ServicePostedHold" then return "rt.service.postedHold"
+	if name == "ServicePostedStart" then return "rt.service.postedStart"
+	if name == "ServiceStopped" then return "rt.service.stopped"
+	if name == "ServiceFreed" then return "rt.service.freed"
+	if name == "ServiceAdopt" then return "rt.service.adopt"
+	if name == "ServiceStopStart" then return "rt.service.stopStart"
+	if name == "ServiceMostQueued" then return "rt.service.mostQueued"
+	if name == "ServiceNewPending" then return "rt.service.newPending"
+	if name == "ServiceTryReserve" then return "rt.service.tryReserve"
+	if name == "ServiceQueued" then return "rt.service.queued"
+	if name == "ServiceTurn" then return "rt.service.turn"
+	if name == "ServicePutPending" then return "rt.service.putPending"
+	if name == "ServicePendingHeld" then return "rt.service.pendingHeld"
+	if name == "ServiceTakePending" then return "rt.service.takePending"
+	if name == "ServiceUnderLoad" then return "rt.service.underLoad"
+	if name == "ServiceShedStart" then return "rt.service.shedStart"
+	if name == "ServiceShedEnd" then return "rt.service.shedEnd"
+	if name == "ServiceShedMarked" then return "rt.service.shedMarked"
+	if name == "ServiceViewOpen" then return "rt.service.viewOpen"
+	if name == "ServiceViewCount" then return "rt.service.viewCount"
+	if name == "ServiceViewClose" then return "rt.service.viewClose"
+	if name == "ServiceViewMessages" then return "rt.service.viewMessages"
+	if name == "ServiceViewMark" then return "rt.service.viewMark"
+	if name == "ServiceViewMarked" then return "rt.service.viewMarked"
+	if name == "ServiceNow" then return "rt.service.now"
+	if name == "ServiceViewEnqueuedAt" then return "rt.service.viewEnqueuedAt"
+	if name == "ReplyNew" then return "rt.reply.new"
+	if name == "ReplyGive" then return "rt.reply.give"
+	if name == "ServiceStateHeld" then return "rt.service.stateHeld"
+	if name == "ServiceCurrent" then return "rt.service.current"
+	if name == "ServiceBehaviourStart" then return "rt.service.behaviourStart"
+	if name == "ServiceStateEnds" then return "rt.service.stateEnds"
+	if name == "ReplyDefer" then return "rt.reply.defer"
+	if name == "ReplyHeld" then return "rt.reply.held"
+	if name == "ReplyAnswer" then return "rt.reply.answer"
+	if name == "ReplyDrop" then return "rt.reply.drop"
+	if name == "ReplyDropString" then return "rt.reply.dropString"
+	if name == "ServiceEnding" then return "rt.service.ending"
+	if name == "OsExecutablePath" then return "rt.os.executablePath"
+	if name == "OsCurrentPath" then return "rt.os.currentPath"
+	if name == "OsProcessId" then return "rt.os.processId"
+	if name == "OsSetPriority" then return "rt.os.setPriority"
+	if name == "OsPriority" then return "rt.os.priority"
+	if name == "OsProcessNamespace" then return "rt.os.processNamespace"
+	if name == "OsEndDescendants" then return "rt.os.endDescendants"
+	if name == "OsEndDescendantsForExit" then return "rt.os.endDescendantsForExit"
+	if name == "OsExecutablePathBytes" then return "rt.os.executablePathBytes"
+	if name == "OsProcessList" then return "rt.os.processList"
+	if name == "OsMachineCpu" then return "rt.os.machineCpu"
+	if name == "OsProcessOpen" then return "rt.os.processOpen"
+	if name == "OsProcessDetails" then return "rt.os.processDetails"
+	if name == "OsProcessClose" then return "rt.os.processClose"
+	if name == "OsProcessWait" then return "rt.os.processWait"
+	if name == "OsProcessExitStatus" then return "rt.os.processExitStatus"
+	if name == "OsProcessIdentityPid" then return "rt.os.processIdentityPid"
+	if name == "OsProcessIdentityStart" then return "rt.os.processIdentityStart"
+	if name == "OsProcessNotify" then return "rt.os.processNotify"
+	if name == "OsProcessNotifyCancel" then return "rt.os.processNotifyCancel"
+	if name == "OsProcessNotifyEnded" then return "rt.os.processNotifyEnded"
+	if name == "OsProcessSignalOpen" then return "rt.os.processSignalOpen"
+	if name == "OsProcessEndTree" then return "rt.os.processEndTree"
+	if name == "OsDebugProcessRetarget" then return "rt.os.debugProcessRetarget"
+	if name == "OsDebugDescendantAdopt" then return "rt.os.debugDescendantAdopt"
+	if name == "OsInterruptWatch" then return "rt.os.interruptWatch"
+	if name == "OsInterruptNext" then return "rt.os.interruptNext"
+	if name == "OsInterruptTake" then return "rt.os.interruptTake"
+	if name == "OsInterruptRearm" then return "rt.os.interruptRearm"
+	if name == "OsInterruptCancel" then return "rt.os.interruptCancel"
+	if name == "OsProcessConsoleBreak" then return "rt.os.processConsoleBreak"
+	if name == "OsHostname" then return "rt.os.hostname"
+	if name == "OsProcessSignal" then return "rt.os.processSignal"
+	if name == "ProfileMachSelfTask" then return "rt.profile.machSelfTask"
+	if name == "ProfileMachTaskForPid" then return "rt.profile.machTaskForPid"
+	if name == "ProfileMachTaskThreads" then return "rt.profile.machTaskThreads"
+	if name == "ProfileMachThreadInfo" then return "rt.profile.machThreadInfo"
+	if name == "ProfileMachReadMemory" then return "rt.profile.machReadMemory"
+	if name == "ProfileMachTaskInfo" then return "rt.profile.machTaskInfo"
+	if name == "ProfileMachReleasePort" then return "rt.profile.machReleasePort"
+	if name == "ProfileMachReleaseMemory" then return "rt.profile.machReleaseMemory"
+	if name == "MachHold" then return "rt.mach.hold"
+	if name == "MachThreadGetState" then return "rt.mach.threadGetState"
+	if name == "MachThreadSetState" then return "rt.mach.threadSetState"
+	if name == "MachWriteCode" then return "rt.mach.writeCode"
+	if name == "MachExceptionsClaim" then return "rt.mach.exceptionsClaim"
+	if name == "MachExceptionsRelease" then return "rt.mach.exceptionsRelease"
+	if name == "MachExceptionPorts" then return "rt.mach.exceptionPorts"
+	if name == "MachPortNameHeld" then return "rt.mach.portNameHeld"
+	if name == "MachExceptionReceive" then return "rt.mach.exceptionReceive"
+	if name == "MachExceptionReply" then return "rt.mach.exceptionReply"
+	if name == "ProfileSleepMicros" then return "rt.profile.sleepMicros"
+	if name == "ProfileOpenTarget" then return "rt.profile.openTarget"
+	if name == "ProfileNextThread" then return "rt.profile.nextThread"
+	if name == "ProfileThreadId" then return "rt.profile.threadId"
+	if name == "ProfileThreadCycles" then return "rt.profile.threadCycles"
+	if name == "ProfileProcessCycles" then return "rt.profile.processCycles"
+	if name == "ProfileModuleSnapshot" then return "rt.profile.moduleSnapshot"
+	if name == "ProfileModuleFirst" then return "rt.profile.moduleFirst"
+	if name == "ProfileModuleNext" then return "rt.profile.moduleNext"
+	if name == "ProfileQueryProcess" then return "rt.profile.queryProcess"
+	if name == "ProfileQueryThread" then return "rt.profile.queryThread"
+	if name == "ProfileReadRemote" then return "rt.profile.readRemote"
+	if name == "ProfileClose" then return "rt.profile.close"
+	if name == "ProfileHeldOpen" then return "rt.profile.heldOpen"
+	if name == "ProfileHeldAdd" then return "rt.profile.heldAdd"
+	if name == "ProfileHeldHolds" then return "rt.profile.heldHolds"
+	if name == "ProfileHeldOwe" then return "rt.profile.heldOwe"
+	if name == "ProfileHeldResume" then return "rt.profile.heldResume"
+	if name == "ProfileHeldLetAllGo" then return "rt.profile.heldLetAllGo"
+	if name == "ProfileHeldRelease" then return "rt.profile.heldRelease"
+	if name == "HeldDrop" then return "rt.held.drop"
+	if name == "PortReadMemory" then return "rt.port.readMemory"
+	if name == "PortWriteMemory" then return "rt.port.writeMemory"
+	if name == "PortReadContext" then return "rt.port.readContext"
+	if name == "PortWriteContext" then return "rt.port.writeContext"
+	if name == "PortWaitEvent" then return "rt.port.waitEvent"
+	if name == "PortContinueEvent" then return "rt.port.continueEvent"
+	if name == "PortBreakProcess" then return "rt.port.breakProcess"
+	if name == "PortDetachProcess" then return "rt.port.detachProcess"
+	if name == "PortProtectRegion" then return "rt.port.protectRegion"
+	if name == "PortFlushCode" then return "rt.port.flushCode"
+	if name == "PortCloseHandle" then return "rt.port.closeHandle"
+	if name == "PortSuspendThread" then return "rt.port.suspendThread"
+	if name == "PortResumeThread" then return "rt.port.resumeThread"
+	if name == "PortTerminateProcess" then return "rt.port.terminateProcess"
+	if name == "TraceRequest" then return "rt.trace.request"
+	if name == "TraceeRead" then return "rt.trace.read"
+	if name == "TraceAwait" then return "rt.trace.await"
+	if name == "TraceThreadSignal" then return "rt.trace.threadSignal"
+	if name == "ShmCreate" then return "rt.shm.create"
+	if name == "ShmAdopt" then return "rt.shm.adopt"
+	if name == "ShmMap" then return "rt.shm.map"
+	if name == "ShmReadWord" then return "rt.shm.readWord"
+	if name == "ShmWriteWord" then return "rt.shm.writeWord"
+	if name == "ShmCopyOut" then return "rt.shm.copyOut"
+	if name == "ShmClose" then return "rt.shm.close"
+	if name == "ShmRelease" then return "rt.shm.release"
+	if name == "ShmHoldName" then return "rt.shm.holdName"
+	if name == "ShmUnpublish" then return "rt.shm.unpublish"
+	if name == "ShmDrop" then return "rt.shm.drop"
+	if name == "DescendantsTrackedAlways" then return "rt.descendantsTrackedAlways"
+	if name == "DescendantsTrackedOnToken" then return "rt.descendantsTrackedOnToken"
+	if name == "DescendantsAtStart" then return "rt.descendantsAtStart"
+	if name == "DescendantTracking" then return "rt.descendantTracking"
+	if name == "DescendantsEnded" then return "rt.descendantsEnded"
+	if name == "GreenWalk" then return "rt.greenWalk"
+	if name == "DescendantGreenPause" then return "rt.descendantGreenPause"
+	if name == "DescendantThreadPause" then return "rt.descendantThreadPause"
+	if name == "RootParked" then return "rt.rootParked"
+	if name == "RootLooked" then return "rt.rootLooked"
+	if name == "WaiterAdd" then return "rt.waiterAdd"
+	if name == "KickWaiters" then return "rt.kickWaiters"
+	if name == "HandleTable" then return "rt.handleTable"
+	if name == "SetLastError" then return "rt.setLastError"
+	if name == "ProcessRecordsOfSame" then return "rt.processRecordsOfSame"
+	if name == "ProcessRecordsNone" then return "rt.processRecordsNone"
+	if name == "StartRequest" then return "rt.startRequest"
+	if name == "HeapProfileWriteFile" then return "rt.heapProfileWriteFile"
+	if name == "OsTickMillis" then return "rt.os.tickMillis"
+	if name == "OsThreadCpuTicks" then return "rt.os.threadCpuTicks"
+	if name == "OsMachineCpuCount" then return "rt.os.machineCpuCount"
+	if name == "OsProcessorCount" then return "rt.os.processorCount"
+	if name == "OsReadText" then return "rt.os.readText"
+	if name == "OsReadBinary" then return "rt.os.readBinary"
+	if name == "OsWriteTextMode" then return "rt.os.writeTextMode"
+	if name == "OsWriteBinaryModeSpan" then return "rt.os.writeBinaryModeSpan"
+	if name == "OsRename" then return "rt.os.rename"
+	if name == "OsRenameNew" then return "rt.os.renameNew"
+	if name == "OsDelete" then return "rt.os.delete"
+	if name == "OsFileMode" then return "rt.os.fileMode"
+	if name == "OsReadLink" then return "rt.os.readLink"
+	if name == "OsFileStat" then return "rt.os.fileStat"
+	if name == "OsSetTimes" then return "rt.os.setTimes"
+	if name == "OsIsDirectory" then return "rt.os.isDirectory"
+	if name == "OsExists" then return "rt.os.exists"
+	if name == "OsCreateDirectory" then return "rt.os.createDirectory"
+	if name == "OsDeleteDirectory" then return "rt.os.deleteDirectory"
+	if name == "OsList" then return "rt.os.list"
+	if name == "FileOpen" then return "rt.file.open"
+	if name == "DirectoryResolve" then return "rt.directory.resolve"
+	if name == "FileReadAppending" then return "rt.file.readAppending"
+	if name == "FileWrite" then return "rt.file.write"
+	if name == "FileSync" then return "rt.file.sync"
+	if name == "FileSize" then return "rt.file.size"
+	if name == "FilePosition" then return "rt.file.position"
+	if name == "FileReadAt" then return "rt.file.readAt"
+	if name == "FileLock" then return "rt.file.lock"
+	if name == "FileUnlock" then return "rt.file.unlock"
+	if name == "FileClose" then return "rt.file.close"
+	if name == "SocketListen" then return "rt.socket.listen"
+	if name == "SocketBoundPort" then return "rt.socket.boundPort"
+	if name == "SocketAccept" then return "rt.socket.accept"
+	if name == "SocketConnect" then return "rt.socket.connect"
+	if name == "SocketReadAppending" then return "rt.socket.readAppending"
+	if name == "SocketSendFrom" then return "rt.socket.sendFrom"
+	if name == "SocketSendPair" then return "rt.socket.sendPair"
+	if name == "SocketSendTo" then return "rt.socket.sendTo"
+	if name == "SocketSendFile" then return "rt.socket.sendFile"
+	if name == "SocketSetReadDeadline" then return "rt.socket.setReadDeadline"
+	if name == "SocketSetWriteDeadline" then return "rt.socket.setWriteDeadline"
+	if name == "SocketSetKeepAlive" then return "rt.socket.setKeepAlive"
+	if name == "SocketTimedOut" then return "rt.socket.timedOut"
+	if name == "SocketShutdownWrite" then return "rt.socket.shutdownWrite"
+	if name == "SocketClose" then return "rt.socket.close"
+	if name == "SocketNotify" then return "rt.socket.notify"
+	if name == "SocketTryRead" then return "rt.socket.tryRead"
+	if name == "SocketTrySend" then return "rt.socket.trySend"
+	if name == "SocketTryAccept" then return "rt.socket.tryAccept"
+	if name == "SocketResolve" then return "rt.socket.resolve"
+	if name == "SocketLocalAddress" then return "rt.socket.localAddress"
+	if name == "SocketReadFrom" then return "rt.socket.readFrom"
+	if name == "DebugLaunch" then return "rt.debug.launch"
+	if name == "OsRun" then return "rt.os.run"
+	if name == "OsRunIn" then return "rt.os.runIn"
+	if name == "OsRunCommandLine" then return "rt.os.runCommandLine"
+	if name == "OsRunInput" then return "rt.os.runInput"
+	if name == "SubprocessSpawn" then return "rt.subprocess.spawn"
+	if name == "SubprocessGetPid" then return "rt.subprocess.getPid"
+	if name == "SubprocessWaitCollect" then return "rt.subprocess.waitCollect"
+	if name == "SubprocessResultStatusKind" then return "rt.subprocess.resultStatusKind"
+	if name == "SubprocessResultStatusCode" then return "rt.subprocess.resultStatusCode"
+	if name == "SubprocessResultStdout" then return "rt.subprocess.resultStdout"
+	if name == "SubprocessResultStderr" then return "rt.subprocess.resultStderr"
+	if name == "SubprocessResultDurationMs" then return "rt.subprocess.resultDurationMs"
+	if name == "SubprocessResultHeld" then return "rt.subprocess.resultHeld"
+	if name == "SubprocessResultUsage" then return "rt.subprocess.resultUsage"
+	if name == "SubprocessResultRelease" then return "rt.subprocess.resultRelease"
+	if name == "SubprocessReleaseHandle" then return "rt.subprocess.releaseHandle"
+	if name == "SubprocessEndTree" then return "rt.subprocess.endTree"
+	if name == "SubprocessEndRunTree" then return "rt.subprocess.endRunTree"
+	if name == "SubprocessEndAtDeadline" then return "rt.subprocess.endAtDeadline"
+	if name == "SubprocessDumpGrace" then return "rt.subprocess.dumpGrace"
+	if name == "SubprocessLauncherRoute" then return "rt.subprocess.launcherRoute"
+	if name == "SubprocessSpawnStreaming" then return "rt.subprocess.spawnStreaming"
+	if name == "SubprocessReadAvailable" then return "rt.subprocess.readAvailable"
+	if name == "SubprocessStdoutState" then return "rt.subprocess.stdoutState"
+	if name == "SubprocessStderrState" then return "rt.subprocess.stderrState"
+	if name == "SubprocessWriteStdinAll" then return "rt.subprocess.writeStdinAll"
+	if name == "SubprocessWriteStdinBytes" then return "rt.subprocess.writeStdinBytes"
+	if name == "SubprocessQueueStdin" then return "rt.subprocess.queueStdin"
+	if name == "SubprocessPushStdin" then return "rt.subprocess.pushStdin"
+	if name == "SubprocessAwaitStdinWritable" then return "rt.subprocess.awaitStdinWritable"
+	if name == "SubprocessCloseStdin" then return "rt.subprocess.closeStdin"
+	if name == "SubprocessWaitExit" then return "rt.subprocess.waitExit"
+	if name == "SubprocessPollExit" then return "rt.subprocess.pollExit"
+	if name == "SubprocessExitSignal" then return "rt.subprocess.exitSignal"
+	if name == "SubprocessChildUsage" then return "rt.subprocess.childUsage"
+	if name == "SubprocessLeftRunning" then return "rt.subprocess.leftRunning"
+	if name == "SubprocessLastErrorCode" then return "rt.subprocess.lastErrorCode"
+	if name == "SubprocessLastErrorMessage" then return "rt.subprocess.lastErrorMessage"
+	if name == "SubprocessResolveOnPath" then return "rt.subprocess.resolveOnPath"
+	if name == "OsReadStdin" then return "rt.os.readStdin"
+	if name == "LogOpenFile" then return "rt.log.openFile"
+	if name == "LogOpenRootFile" then return "rt.log.openRootFile"
+	panic("ast: {name} is no entry that a system lacks")
+end 'entryNamedSymbol'
 
 // Precondition is what a call of an intrinsic must have proved for it to leave through no failure exit.
 export enum Precondition
@@ -1913,6 +2837,7 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrRawCallImport or
 		intrRawSyscall or
 		intrRawExitProcess or
+		intrRawMemoryGrow or
 		intrRawProcessStartAddress or
 		intrRawPreemptHandlerAddress or
 		intrRawSignalReturnAddress or
@@ -2616,6 +3541,7 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrRawCallImport or
 		intrRawSyscall or
 		intrRawExitProcess or
+		intrRawMemoryGrow or
 		intrRawProcessStartAddress or
 		intrRawPreemptHandlerAddress or
 		intrRawSignalReturnAddress or
@@ -3342,6 +4268,7 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrRawCallImport or
 		intrRawSyscall or
 		intrRawExitProcess or
+		intrRawMemoryGrow or
 		intrRawProcessStartAddress or
 		intrRawPreemptHandlerAddress or
 		intrRawSignalReturnAddress or
@@ -4017,6 +4944,7 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrRawCallImport or
 		intrRawSyscall or
 		intrRawExitProcess or
+		intrRawMemoryGrow or
 		intrRawProcessStartAddress or
 		intrRawPreemptHandlerAddress or
 		intrRawSignalReturnAddress or
@@ -8585,6 +9513,9 @@ function declareRawMethodsPart4(mutates tt TypeSlot, reads TypeTable, mutates ft
 	ps140.push(ParamSpec.make("code", ty: b.countTy, conv: Convention.convLet))
 	let f141 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawExitProcess, name: "exitProcess", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps140, listed: true)
 	ft.openEntry(f141).mark(FuncMark.diverges)
+	var ps142 = ParamSpecList.create(0)
+	ps142.push(ParamSpec.make("pages", ty: b.countTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawMemoryGrow, name: "memoryGrow", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps142, listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawProcessStartAddress, name: "processStartAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawPreemptHandlerAddress, name: "preemptHandlerAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawSignalReturnAddress, name: "signalReturnAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)

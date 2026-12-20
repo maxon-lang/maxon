@@ -1,0 +1,523 @@
+// The WebAssembly emitter: a module's functions, from their IR, into a unit whose code is complete wasm function bodies. It is a
+// sibling of instruction selection and not a pass of it: a wasm function has as many locals as it wants, so each register of the
+// IR is a local (a String's two words, two), nothing is allocated or spilled, and the machine IR is never made. It reads the same
+// facts the machine model reads of each operation (model/machine.maxon) and the same descriptions of the calls that
+// instruction selection makes (lowered.maxon), so the meaning of an operation is stated once.
+//
+// Every word is an i64 and a float is its bits, so a function's type is how many words it takes and whether it throws
+// (WasmSignature). A function gives two words, the third being the error of one that throws, so that every call says its callee's
+// type from its own operands. An address is an i64 whose upper half is 0, wrapped at each load and store; memory keeps the words
+// of the layout every target has. A function that has slots, frame boxes or areas keeps them in a frame on the shadow stack, in
+// linear memory, whose pointer is a mutable global; its address is taken off it, and given back at each return.
+//
+// One block of a function is straight code. More are one loop over a br_table that goes to the block its pc names, which every
+// edge sets after it has set the parameters of the block it goes to, all at once, as the stack lets it.
+
+// The linear memory below wasmDataBase is the runtime's scratch, which the return areas of the WASI calls lie in.
+let wasmStackPointerGlobal = 0 as Count
+
+let wasmStackLimitGlobal = 1 as Count
+
+let wasmStackOverflowText = "stack overflow"
+
+// wasmMaxOffset is the largest displacement that an access holds in its memory argument, which is 32 bits.
+let wasmMaxOffset = 0x7FFFFFFF as FullRangeInt
+
+let wasmLowWordMask = 0xFFFFFFFF as FullRangeInt
+
+let wasmWordBits = 64 as FullRangeInt
+
+let wasmHalfBits = 32 as FullRangeInt
+
+// wasmTwoTo63 is 2^63 as the bits of a double, which a word is no longer in range at.
+let wasmTwoTo63Bits = 0x43E0000000000000 as Count
+
+typealias WasmCounts = Array with Count
+
+// fullOf is a count as a number that an instruction holds.
+function fullOf(c Count) returns FullRangeInt
+	return try c as FullRangeInt otherwise panic("backend: a count past the word")
+end 'fullOf'
+
+// maskOf is the mask of the low bits bits.
+function maskOf(bits Count) returns FullRangeInt
+	return try (((1 as Count) shl bits) - 1) as FullRangeInt otherwise panic("backend: a mask past the word")
+end 'maskOf'
+
+// wasmWordDisp is the displacement of word w of a value whose first word is at disp.
+function wasmWordDisp(disp FullRangeInt, word Count) returns FullRangeInt
+	let bytes = try word * wordBytes otherwise panic("backend: a word past memory")
+	return try disp + fullOf(bytes) otherwise panic("backend: a displacement past the word")
+end 'wasmWordDisp'
+
+// wasiImportIndex is the function index of a function of the WASI interfaces, which every module declares first, in the order of the
+// ABI table's rows.
+function wasiImportIndex(host ast.HostImport) returns Count
+	var index = 0 as Count
+	for candidate in ast.HostImport.allCases 'rows'
+		if ast.hostImportSystem(candidate) != ast.TargetSystem.wasi then continue 'rows'
+		if candidate == host then return index
+		index = table.successor(index)
+	end 'rows'
+	panic("backend: {ast.hostImportName(host)} is no function of a component")
+end 'wasiImportIndex'
+
+// WasmFn is the function being written: its instructions, the references it holds that the unit's fixups name, and where each
+// register of the IR is.
+type WasmFn
+	var body as WasmBody
+	// symbolRefs and dataRefs are the places of the body that the link fills in, as offsets of the body.
+	var symbolRefs as SymbolFixupList
+	var dataRefs as DataFixupList
+	var indirects as WasmIndirectList
+	// localTypes are the types of the locals past the parameters.
+	var localTypes as WasmTypeList
+	var paramWords as Count
+	var throwing as bool
+	// regLocal is the local of each register of the IR: its first word's, a String's second following.
+	var regLocal as WasmCounts
+	// paramAt is the first parameter word of each parameter of the IR.
+	var paramAt as WasmCounts
+	var pcLocal as Count
+	var fpLocal as Count
+	var frameBytes as Count
+	var boxesAt as Count
+	var tempA as Count
+	var tempB as Count
+	var tempC as Count
+	var tempFloat as Count
+	var blockCount as Count
+	var block as Count
+
+	static function make(throwing bool) returns WasmFn
+		return WasmFn{body: WasmBody.make(), symbolRefs: SymbolFixupList.create(0), dataRefs: DataFixupList.create(0), indirects: WasmIndirectList.create(0), localTypes: WasmTypeList.create(0), paramWords: 0, throwing: throwing, regLocal: WasmCounts.create(0), paramAt: WasmCounts.create(0), pcLocal: 0, fpLocal: 0, frameBytes: 0, boxesAt: 0, tempA: 0, tempB: 0, tempC: 0, tempFloat: 0, blockCount: 1, block: 0}
+	end 'make'
+
+	// newLocal is a new local of a type, past those it has.
+	function newLocal(mutates self, t WasmValType) returns Count
+		let index = target.sum(self.paramWords, b: self.localTypes.count())
+		self.localTypes.push(t)
+		return index
+	end 'newLocal'
+
+	function localOf(r ir.Reg) returns Count
+		return try self.regLocal.get(ir.regIndex(r)) otherwise panic("backend: a register past the function's locals")
+	end 'localOf'
+
+	// get pushes the word of a register, and getSecond the second word of a String's.
+	function get(mutates self, r ir.Reg)
+		self.body.localGet(self.localOf(r))
+	end 'get'
+
+	function getSecond(mutates self, r ir.Reg)
+		self.body.localGet(target.sum(self.localOf(r), b: 1))
+	end 'getSecond'
+
+	// set pops a word into a register, and setSecond into the second word of a String's.
+	function set(mutates self, r ir.Reg)
+		self.body.localSet(self.localOf(r))
+	end 'set'
+
+	function setSecond(mutates self, r ir.Reg)
+		self.body.localSet(target.sum(self.localOf(r), b: 1))
+	end 'setSecond'
+
+	// setOrDrop pops a word into a register, or drops it where there is none.
+	function setOrDrop(mutates self, r ir.Reg)
+		if r == ir.noReg 'none'
+			self.body.drop()
+			return
+		end 'none'
+		self.set(r)
+	end 'setOrDrop'
+
+	// getWordOf and setWordOf push and pop word w of a register, a String's first or second.
+	function getWordOf(mutates self, r ir.Reg, word Count)
+		self.body.localGet(target.sum(self.localOf(r), b: word))
+	end 'getWordOf'
+
+	function setWordOf(mutates self, r ir.Reg, word Count)
+		self.body.localSet(target.sum(self.localOf(r), b: word))
+	end 'setWordOf'
+
+	// word pushes a constant word.
+	function word(mutates self, value FullRangeInt)
+		self.body.i64Const(value)
+	end 'word'
+
+	// symbolValue pushes the function index of a symbol of code, or the address of one of data, which the link fills in.
+	function symbolValue(mutates self, symbol String, addend Count)
+		let at = self.body.i64ConstPadded()
+		self.symbolRefs.push(SymbolFixup.make(FixupKind.wasmIndex, pos: at, symbol: symbol.clone(), addend: addend))
+	end 'symbolValue'
+
+	// dataValue pushes the address of the byte at an offset of the unit's data.
+	function dataValue(mutates self, offset Count)
+		let at = self.body.i64ConstPadded()
+		self.dataRefs.push(DataFixup.make(FixupKind.wasmIndex, pos: at, dataOffset: offset))
+	end 'dataValue'
+
+	// callSymbol calls the function a symbol names, whose type its words and results are.
+	function callSymbol(mutates self, symbol String)
+		let at = self.body.callPadded()
+		self.symbolRefs.push(SymbolFixup.make(FixupKind.wasmIndex, pos: at, symbol: symbol.clone(), addend: 0))
+	end 'callSymbol'
+
+	// callIndirect calls the function whose index is the i32 on the stack, of a type.
+	function callIndirect(mutates self, consumes signature WasmSignature)
+		let at = self.body.callIndirectPadded()
+		self.indirects.push(WasmIndirect.make(at, signature: signature))
+	end 'callIndirect'
+
+	function wrap(mutates self)
+		self.body.i32WrapI64()
+	end 'wrap'
+
+	// pushAddress pushes the address a register holds as an i32 and gives the displacement that the memory argument of the
+	// access holds: all of disp where it fits, else it is added in the word first.
+	function pushAddress(mutates self, r ir.Reg, disp FullRangeInt) returns Count
+		self.get(r)
+		return self.wrapDisplaced(disp)
+	end 'pushAddress'
+
+	// pushAddressOf is pushAddress of a local.
+	function pushAddressOf(mutates self, local Count, disp FullRangeInt) returns Count
+		self.body.localGet(local)
+		return self.wrapDisplaced(disp)
+	end 'pushAddressOf'
+
+	// wrapDisplaced turns the word on the stack plus disp into an i32 address and the displacement left for the access.
+	function wrapDisplaced(mutates self, disp FullRangeInt) returns Count
+		if disp >= 0 and disp <= wasmMaxOffset 'near'
+			self.wrap()
+			return disp as Count
+		end 'near'
+		self.body.i64Const(disp)
+		self.body.i64Add()
+		self.wrap()
+		return 0
+	end 'wrapDisplaced'
+
+	// loadFrom pushes the word of an access at a register's address plus disp, and storeTo writes the word of the register src.
+	function loadFrom(mutates self, base ir.Reg, disp FullRangeInt, access WasmMemOp)
+		let at = self.pushAddress(base, disp: disp)
+		self.body.memory(access, offset: at)
+	end 'loadFrom'
+
+	function storeTo(mutates self, base ir.Reg, disp FullRangeInt, src ir.Reg, access WasmMemOp)
+		let at = self.pushAddress(base, disp: disp)
+		self.get(src)
+		self.body.memory(access, offset: at)
+	end 'storeTo'
+
+	// loadWordAt pushes the word at an offset of the address in a local, and storeWordAt writes the word on the stack there, after
+	// the address, which the caller has pushed with pushAddressOf.
+	function loadWordOfLocal(mutates self, local Count, disp FullRangeInt)
+		let at = self.pushAddressOf(local, disp: disp)
+		self.body.memory(WasmMemOp.i64Load, offset: at)
+	end 'loadWordOfLocal'
+
+	// the frame
+	function frameAddress(mutates self, disp Count)
+		self.body.localGet(self.fpLocal)
+		self.body.i64ExtendI32U()
+		if disp > 0 'moved'
+			self.body.i64Const(try disp as FullRangeInt otherwise panic("backend: a frame past memory"))
+			self.body.i64Add()
+		end 'moved'
+	end 'frameAddress'
+end 'WasmFn'
+
+// kindWords is how many words a value of a kind takes in memory and in locals: a vector is its words, which the few vector
+// operations of wasm_ops.maxon act on one by one.
+function wasmKindWords(k ir.IrKind) returns Count
+	return match k 'k'
+		kindScalar or
+		kindManaged gives 1
+		kindString gives 2
+		kindVector gives 2
+		kindVector256 gives 4
+	end 'k'
+end 'wasmKindWords'
+
+// wasmWordsOfParams is how many words the parameters of f take: a String's two.
+function wasmWordsOfParams(f ir.IrFunction) returns Count
+	var words = 0 as Count
+	for k in 0 upto f.paramCount 'params'
+		words = target.sum(words, b: 2 if ir.isFloatAt(f.stringParams, place: k) else 1)
+	end 'params'
+	return words
+end 'wasmWordsOfParams'
+
+// wasmRawAccess is the load of a width, which zero-extends, and the store of it, which writes the low bytes.
+function wasmLoadOf(width ir.RawWidth) returns WasmMemOp
+	return match width 'width'
+		width8 gives WasmMemOp.i64Load8U
+		width16 gives WasmMemOp.i64Load16U
+		width32 gives WasmMemOp.i64Load32U
+		width64 gives WasmMemOp.i64Load
+	end 'width'
+end 'wasmLoadOf'
+
+function wasmStoreOf(width ir.RawWidth) returns WasmMemOp
+	return match width 'width'
+		width8 gives WasmMemOp.i64Store8
+		width16 gives WasmMemOp.i64Store16
+		width32 gives WasmMemOp.i64Store32
+		width64 gives WasmMemOp.i64Store
+	end 'width'
+end 'wasmStoreOf'
+
+// wasmStoreOfBytes is the store of a word of bytes bytes, which a lowering gives as 1, 2, 4 or 8.
+function wasmStoreOfBytes(bytes Count) returns WasmMemOp
+	if bytes == 1 then return WasmMemOp.i64Store8
+	if bytes == 2 then return WasmMemOp.i64Store16
+	if bytes == 4 then return WasmMemOp.i64Store32
+	if bytes == 8 then return WasmMemOp.i64Store
+	panic("backend: a word of {bytes} bytes")
+end 'wasmStoreOfBytes'
+
+// wasmSlotBytes is how much of a frame a slot takes: the two words of a String, the most a value takes.
+let wasmSlotBytes = 16 as Count
+
+// WasmModule is what the functions of a module share while they are written: the tables of interface values and the constants the
+// unit defines already, and the tables that the function written last names and that are written after it.
+type WasmModule
+	var tables as TableSet
+	var datums as TableSet
+	var due as ir.WitnessTableList
+	// adapters are the functions whose function values the unit makes, by the adapter's symbol, and dueAdapters those the function
+	// written last made and the unit does not define yet.
+	var adapters as TableSet
+	var dueAdapters as ast.FuncIDList
+
+	static function new() returns WasmModule
+		return WasmModule{tables: TableSet.new(), datums: TableSet.new(), due: ir.WitnessTableList.create(0), adapters: TableSet.new(), dueAdapters: ast.FuncIDList.create(0)}
+	end 'new'
+end 'WasmModule'
+
+// wasmPrepare asks the unit for what the instructions of f name by handle and the code does not write itself: the tables of the
+// interface values it makes, its constants, the drop and copy routines, the names of types, and the adapters of the function values
+// it makes.
+function wasmPrepare(mutates u CodeUnit, mutates m WasmModule, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction)
+	nameTablesAndDatums(u, p: p, ms: ms, f: f, tables: m.tables, datums: m.datums, due: m.due)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrs.get(k)
+		nameRoutinesOf(u, p: p, ms: ms, f: f, x: x)
+		if x.op == ir.Opcode.opFuncValue 'funcValue'
+			let callee = ir.funcValueCallee(f, x: x)
+			if firstSeen(m.adapters, symbol: wasmAdapterSymbol(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: callee))) then m.dueAdapters.push(callee)
+		end 'funcValue'
+	end 'instrs'
+end 'wasmPrepare'
+
+// wasmEpilogue gives the frame back to the shadow stack.
+function wasmEpilogue(mutates e WasmFn)
+	if e.frameBytes == 0 then return
+	e.body.localGet(e.fpLocal)
+	e.body.i32Const(fullOf(e.frameBytes))
+	e.body.i32Add()
+	e.body.globalSet(wasmStackPointerGlobal)
+end 'wasmEpilogue'
+
+// wasmPrologue takes the function's frame off the shadow stack, which a stack past its limit is the entry's routine for the
+// overflow of, and zeroes it, so that a drop of a slot that holds nothing yet finds 0.
+function wasmPrologue(mutates e WasmFn)
+	if e.frameBytes == 0 then return
+	e.body.globalGet(wasmStackPointerGlobal)
+	e.body.i32Const(fullOf(e.frameBytes))
+	e.body.i32Sub()
+	e.body.localTee(e.fpLocal)
+	e.body.globalGet(wasmStackLimitGlobal)
+	e.body.i32LtU()
+	e.body.beginIf()
+	wasmPadWords(e, pushed: 0)
+	e.callSymbol(wasmStackOverflowSymbol)
+	e.body.drop()
+	e.body.drop()
+	e.body.unreachable()
+	e.body.endOp()
+	e.body.localGet(e.fpLocal)
+	e.body.globalSet(wasmStackPointerGlobal)
+	e.body.localGet(e.fpLocal)
+	e.body.i32Const(0)
+	e.body.i32Const(fullOf(e.frameBytes))
+	e.body.memoryFill()
+end 'wasmPrologue'
+
+// wasmRet returns the value, a String's two words, and 0 for the error of a function that throws.
+function wasmRet(mutates e WasmFn, f ir.IrFunction, t ir.Term)
+	let value = ir.retValue(t)
+	wasmEpilogue(e)
+	e.get(value)
+	if f.kindAt(value) == ir.IrKind.kindString 'string'
+		e.getSecond(value)
+	end 'string' else 'word'
+		e.word(0)
+	end 'word'
+	if e.throwing then e.word(0)
+	e.body.returnOp()
+end 'wasmRet'
+
+// wasmThrow returns an error, with the result words cleared.
+function wasmThrow(mutates e WasmFn, t ir.Term)
+	wasmEpilogue(e)
+	e.word(0)
+	e.word(0)
+	e.get(ir.throwErr(t))
+	e.body.returnOp()
+end 'wasmThrow'
+
+function wasmBranch(mutates e WasmFn, f ir.IrFunction, t ir.Term)
+	e.get(ir.branchCond(t))
+	e.word(0)
+	e.body.i64Ne()
+	e.body.beginIf()
+	wasmEdge(e, f: f, block: ir.branchIfTrue(t), start: ir.branchTrueArgsStart(t), count: ir.branchTrueArgsCount(t), extra: 1)
+	e.body.elseClause()
+	wasmEdge(e, f: f, block: ir.branchIfFalse(t), start: ir.branchFalseArgsStart(t), count: ir.branchFalseArgsCount(t), extra: 1)
+	e.body.endOp()
+end 'wasmBranch'
+
+// wasmSwitch compares the value with each case in turn, and goes to the fallback where none holds.
+function wasmSwitch(mutates e WasmFn, f ir.IrFunction, t ir.Term)
+	let start = ir.switchCasesStart(t)
+	for i in 0 upto ir.switchCasesCount(t) 'cases'
+		let arm = f.caseAt(target.sum(start, b: i))
+		e.get(ir.switchValue(t))
+		e.word(arm.value as FullRangeInt)
+		e.body.i64Eq()
+		e.body.beginIf()
+		wasmEdge(e, f: f, block: arm.target, start: arm.argsStart(), count: arm.argsCount(), extra: 1)
+		e.body.endOp()
+	end 'cases'
+	wasmEdge(e, f: f, block: ir.switchFallback(t), start: ir.switchFallbackArgsStart(t), count: ir.switchFallbackArgsCount(t), extra: 0)
+end 'wasmSwitch'
+
+function wasmTerm(mutates e WasmFn, f ir.IrFunction, t ir.Term)
+	match t.kind 'kind'
+		termNone then panic("backend: a block that ends in no terminator")
+		termJump then wasmEdge(e, f: f, block: ir.jumpTarget(t), start: ir.jumpArgsStart(t), count: ir.jumpArgsCount(t), extra: 0)
+		termBranch then wasmBranch(e, f: f, t: t)
+		termSwitch then wasmSwitch(e, f: f, t: t)
+		termRet then wasmRet(e, f: f, t: t)
+		termTrap then e.body.unreachable()
+		termThrow then wasmThrow(e, t: t)
+	end 'kind'
+end 'wasmTerm'
+
+// wasmFunction writes f, the function with the link name symbol, into the unit as a section of its own: its body as the module
+// holds it, and the references in it as fixups, which the link fills in. throwing is whether its type gives an error.
+function wasmFunction(mutates u CodeUnit, mutates m WasmModule, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, symbol String, instance bool, throwing bool)
+	wasmPrepare(u, m: m, p: p, ms: ms, f: f)
+	let defs = definitionsOf(f)
+	var e = WasmFn.make(throwing)
+	e.paramWords = wasmWordsOfParams(f)
+	var word = 0 as Count
+	for k in 0 upto f.paramCount 'params'
+		e.paramAt.push(word)
+		word = target.sum(word, b: 2 if ir.isFloatAt(f.stringParams, place: k) else 1)
+	end 'params'
+	for r in 0 upto f.regs.count() 'registers'
+		let held = maxOf(wasmKindWords(f.regs.get(r)), b: 1)
+		var first = 0 as Count
+		for w in 0 upto held 'words'
+			let local = e.newLocal(WasmValType.i64)
+			if w == 0 then first = local
+		end 'words'
+		e.regLocal.push(first)
+	end 'registers'
+	let tempA = e.newLocal(WasmValType.i64)
+	let tempB = e.newLocal(WasmValType.i64)
+	let tempC = e.newLocal(WasmValType.i64)
+	let tempFloat = e.newLocal(WasmValType.f64)
+	e.tempA = tempA
+	e.tempB = tempB
+	e.tempC = tempC
+	e.tempFloat = tempFloat
+	e.boxesAt = try f.slots.count() * wasmSlotBytes otherwise panic("backend: a frame past memory")
+	e.frameBytes = try e.boxesAt + f.frameBoxes * ifaceBoxBytes otherwise panic("backend: a frame past memory")
+	if e.frameBytes > 0 'framed'
+		let fp = e.newLocal(WasmValType.i32)
+		e.fpLocal = fp
+	end 'framed'
+	e.blockCount = f.blocks.count()
+	let straight = e.blockCount == 1 and (f.blockAt(0).term.kind == ir.TermKind.termRet or f.blockAt(0).term.kind == ir.TermKind.termTrap or f.blockAt(0).term.kind == ir.TermKind.termThrow)
+	wasmPrologue(e)
+	if not straight 'dispatch'
+		let pc = e.newLocal(WasmValType.i32)
+		e.pcLocal = pc
+		e.body.beginDispatch(e.pcLocal, blocks: e.blockCount)
+	end 'dispatch'
+	for i in 0 upto e.blockCount 'blocks'
+		if not straight then e.body.endOp()
+		e.block = i
+		for k in f.blockAt(i).first upto f.blockAt(i).endAt 'instrs'
+			wasmInstr(e, u: u, p: p, ms: ms, f: f, x: f.instrAt(k), defs: defs, symbol: symbol)
+		end 'instrs'
+		wasmTerm(e, f: f, t: f.blockAt(i).term)
+	end 'blocks'
+	if not straight 'close'
+		e.body.endOp()
+		e.body.unreachable()
+	end 'close'
+	u.beginSection(SectionKind.compiled)
+	u.defineFunction(symbol, instance: instance)
+	u.beginWasmFunction(WasmSignature.make(e.paramWords, throwing: throwing))
+	let base = u.asm.pos()
+	u.asm.code.append(e.body.bytes())
+	for ref in e.symbolRefs 'symbols'
+		u.asm.addSymbolFixup(ref.kind, at: target.sum(base, b: ref.pos), symbol: ref.symbol, addend: ref.addend)
+	end 'symbols'
+	for ref in e.dataRefs 'data'
+		u.asm.addDataFixup(ref.kind, at: target.sum(base, b: ref.pos), dataOffset: ref.dataOffset)
+	end 'data'
+	let last = table.predecessor(u.wasmFunctions.count())
+	(try u.wasmFunctions.get(last) otherwise panic("backend: a function that was not begun")).locals = e.localTypes.clone()
+	for ind in e.indirects 'indirects'
+		(try u.wasmFunctions.get(last) otherwise panic("backend: a function that was not begun")).indirects.push(WasmIndirect.make(target.sum(base, b: ind.pos), signature: ind.signature.clone()))
+	end 'indirects'
+end 'wasmFunction'
+
+// wasmAdapter writes the code that a function value of the function fid calls: the closure comes first, and the function takes
+// the words after it.
+function wasmAdapter(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
+	let callee = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid)
+	u.beginSection(SectionKind.routine)
+	u.defineFunction(wasmAdapterSymbol(callee), instance: true)
+	let words = wasmFuncWords(p, ms: ms, fid: fid)
+	u.beginWasmFunction(WasmSignature.make(target.sum(words, b: 1), throwing: false))
+	for i in 0 upto words 'shift'
+		RoutineOp.argFrom(i, from: table.successor(i)).emit(u, a: ast.TargetArch.wasm32)
+	end 'shift'
+	RoutineOp.jumpSymbol(callee).emit(u, a: ast.TargetArch.wasm32)
+end 'wasmAdapter'
+
+// wasmFunctionTree writes f and the tables, function values and bodies its code makes, as selectFunctionTree does: a behaviour's body
+// is left out, since a program of WebAssembly's has none.
+function wasmFunctionTree(mutates u CodeUnit, mutates m WasmModule, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, symbol String, instance bool, throwing bool)
+	wasmFunction(u, m: m, p: p, ms: ms, f: f, symbol: symbol, instance: instance, throwing: throwing)
+	emitDueTables(u, p: p, ms: ms, due: m.due)
+	let adapters = exchange(m.dueAdapters, value: ast.FuncIDList.create(0))
+	for i in 0 upto adapters.count() 'adapters'
+		wasmAdapter(u, p: p, ms: ms, fid: adapters.get(i))
+	end 'adapters'
+	for i in 0 upto f.bodies.count() 'bodies'
+		if isBehaviourBody(f.bodies.get(i)) then continue 'bodies'
+		let body = bodySymbol(symbol, index: i)
+		wasmFunctionTree(u, m: m, p: p, ms: ms, f: f.bodies.get(i), symbol: body, instance: instance, throwing: false)
+		if ownsCaptures(f.bodies.get(i)) then emitCaptureDrop(u, p: p, ms: ms, symbol: captureDropSymbol(body), body: f.bodies.get(i), instance: instance)
+	end 'bodies'
+end 'wasmFunctionTree'
+
+// wasmEmitModule is the unit with the code of a module's functions, which the link writes into the WebAssembly module.
+function wasmEmitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList) returns CodeUnit
+	var u = CodeUnit.new()
+	var m = WasmModule.new()
+	for i in 0 upto fns.count() 'each'
+		let linkage = FunctionLinkage.of(p, ms: ms, fid: fns.get(i).decl)
+		wasmFunctionTree(u, m: m, p: p, ms: ms, f: fns.get(i), symbol: linkage.symbol, instance: linkage.instance, throwing: wasmThrows(p, ms: ms, fid: fns.get(i).decl))
+	end 'each'
+	u.asm.endLabels()
+	return u
+end 'wasmEmitModule'

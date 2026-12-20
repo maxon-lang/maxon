@@ -54,25 +54,25 @@ function targetsCase(name String, targets String) returns String
 	return "<!-- test: {name} -->\n{line}```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
 end 'targetsCase'
 
-test 'a line that excludes wasm32-wasi alone is dropped, and wasm32-wasi leaves a list of others'
-	let bare = targetsCase("alone", targets: "")
-	let alone = specConverted("## Tests\n\n{targetsCase("alone", targets: "wasm32-wasi")}")
-	expectText(alone.text, want: "## Tests\n\n{bare}", what: "the case that excludes wasm32-wasi alone")
-	let wasmLists = "{targetsCase("listed", targets: "x64-windows, wasm32-wasi")}\n{targetsCase("amid", targets: "x64-linux, wasm32-wasi, arm64-macos")}"
-	let nativeLists = "{targetsCase("listed", targets: "x64-windows")}\n{targetsCase("amid", targets: "x64-linux, arm64-macos")}"
-	expectText(specConverted("## Tests\n\n{wasmLists}").text, want: "## Tests\n\n{nativeLists}", what: "the cases whose lists name wasm32-wasi")
-	let kept = "## Tests\n\n{targetsCase("native", targets: "x64-windows")}\n{bare}"
+test 'a line that names wasm32-wasi is kept as written'
+	let wasmAlone = "## Tests\n\n{targetsCase("alone", targets: "wasm32-wasi")}"
+	expectText(specConverted(wasmAlone).text, want: wasmAlone, what: "the case that excludes wasm32-wasi alone")
+	let wasmLists = "## Tests\n\n{targetsCase("listed", targets: "x64-windows, wasm32-wasi")}\n{targetsCase("amid", targets: "x64-linux, wasm32-wasi, arm64-macos")}"
+	expectText(specConverted(wasmLists).text, want: wasmLists, what: "the cases whose lists name wasm32-wasi")
+	let kept = "## Tests\n\n{targetsCase("native", targets: "x64-windows")}\n{targetsCase("bare", targets: "")}"
 	expectText(specConverted(kept).text, want: kept, what: "the cases that name no wasm32-wasi")
-end 'a line that excludes wasm32-wasi alone is dropped, and wasm32-wasi leaves a list of others'
+	let everyNativeAndWasm = "## Tests\n\n{targetsCase("all", targets: "x64-windows, x64-linux, arm64-linux, arm64-macos, wasm32-wasi")}"
+	expectText(specConverted(everyNativeAndWasm).text, want: everyNativeAndWasm, what: "the case whose list names every target")
+end 'a line that names wasm32-wasi is kept as written'
 
-test 'a list of every native target is the skip of a case that only wasm32-wasi runs, and the skip survives a conversion'
-	let skip = "<!-- test: wasm -->\n<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
+test 'a list of every native target is the line of a case that only wasm32-wasi runs, in one order'
+	let wasmOnly = targetsCase("wasm", targets: "x64-windows, x64-linux, arm64-linux, arm64-macos")
 	let res = specConverted("## Tests\n\n{targetsCase("wasm", targets: "x64-windows, x64-linux, arm64-macos, arm64-linux")}")
-	expectText(res.text, want: "## Tests\n\n{skip}", what: "the case that only wasm32-wasi runs")
+	expectText(res.text, want: "## Tests\n\n{wasmOnly}", what: "the case that only wasm32-wasi runs")
 	expectText(specConverted(res.text).text, want: res.text, what: "the conversion of that case again")
-	let withWasm = specConverted("## Tests\n\n{targetsCase("wasm", targets: "x64-windows, x64-linux, arm64-linux, arm64-macos, wasm32-wasi")}")
-	expectText(withWasm.text, want: res.text, what: "the case whose list names wasm32-wasi too")
-end 'a list of every native target is the skip of a case that only wasm32-wasi runs, and the skip survives a conversion'
+	let skipped = "<!-- test: old -->\n<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n"
+	if specConverted("## Tests\n\n{skipped}").text.contains("runs on wasm32-wasi alone") then panic("the old skip of a wasm-only case was kept")
+end 'a list of every native target is the line of a case that only wasm32-wasi runs, in one order'
 
 test 'a file without tests is not a spec'
 	if specConverted("Work here is compiler work.\n").tests.count() != 0 then panic("a file without tests has tests")

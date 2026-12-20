@@ -1,0 +1,505 @@
+// The link of a WebAssembly program. link() is shared with the native targets through its marking of the live code and its choice of
+// the scheduler; past it a program of WebAssembly's is laid out here: each live function gets the next function index after the
+// WASI imports, every live piece of data an address from wasmDataBase on, the shadow stack follows the data, and the heap is what the
+// runtime grows past them. A function's index is also its place in the one funcref table, which holds every function in order, so that
+// the address of code is the function's index and an entry of a table of an interface value is the function after the one before it.
+// The module is then wrapped in the component a runtime runs (wasm_component.maxon).
+
+// wasmDataBase is where the data of a program starts: the memory below it is the host's, whose results the runtime reads from the
+// return area at 256.
+let wasmDataBase = 1024 as Count
+
+// wasmStackBytes is the shadow stack of a program, which a function takes its frame from.
+let wasmStackBytes = 2097152 as Count
+
+// wasmPageBytes is a page of linear memory.
+let wasmPageBytes = 65536 as Count
+
+// wasmReallocSymbol is the runtime's allocator that the host calls (`cabi_realloc`) to place a list it returns, which the module exports
+// through a function of the types the canonical ABI gives it; the entry names it, so that the link keeps it.
+let wasmReallocSymbol = "runtime::cabiRealloc"
+
+// noFunction is the function index of a function the link does not keep.
+let noFunction = 0xFFFFFFFF as Count
+
+// wasmSymbolName is the name the name section gives the function at the code offset of a unit's symbol.
+type FunctionName
+	var index as Count
+	var name as String
+
+	static function make(index Count, consumes name String) returns FunctionName
+		return FunctionName{index: index, name: name}
+	end 'make'
+end 'FunctionName'
+
+typealias FunctionNames = Array with FunctionName
+
+// linkAt is the unit at place i of the link's layout, as the link sees it.
+function linkAt(links LinkUnitList, i Count) returns borrowed LinkUnit
+	return try links.get(i) otherwise panic("link: a unit past the layout")
+end 'linkAt'
+
+// targetOf is where the symbol of an id is defined.
+function targetOf(defined LinkTargetList, id Count) returns borrowed LinkTarget
+	return try defined.get(id) otherwise panic("link: a symbol past the table")
+end 'targetOf'
+
+// functionOf is the function at a place among a unit's.
+function functionOf(u CodeUnit, place Count) returns borrowed WasmFunction
+	return try u.wasmFunctions.get(place) otherwise panic("link: a function past the unit's")
+end 'functionOf'
+
+// functionAt is the place among a unit's functions of the one that starts at a code offset.
+function functionAt(u CodeUnit, offset Count) returns Count
+	let place = firstFunctionFrom(u, offset: offset)
+	if place >= u.wasmFunctions.count() or functionOf(u, place: place).at != offset then panic("link: a symbol of code at {offset}, where the unit starts no function")
+	return place
+end 'functionAt'
+
+// firstFunctionFrom is the place among a unit's functions of the first that starts at a code offset or after it.
+function firstFunctionFrom(u CodeUnit, offset Count) returns Count
+	var low = 0 as Count
+	var high = u.wasmFunctions.count()
+	while low < high 'search'
+		let middle = low + (high - low) / 2
+		if functionOf(u, place: middle).at < offset 'before'
+			low = middle + 1
+		end 'before' else 'after'
+			high = middle
+		end 'after'
+	end 'search'
+	return low
+end 'firstFunctionFrom'
+
+// emitWasmRuntime is the unit with the globals the runtime's source reads, the routines that start main, and the program's entry,
+// which a WebAssembly program starts at through the `run` the link exports: it runs main (rt.runMain, which the link makes the
+// single-thread form) and ends the program with its code through the runtime's exit door.
+function emitWasmRuntime(calls EntryCalls, options RuntimeOptions, platform ast.Target) returns CodeUnit
+	let a = platform.arch
+	let count = options.countAllocations
+	var u = newRuntimeUnit(EntryStub.wasm32Wasi, options: options)
+	emitStartRoutines(u, target: platform, calls: calls, count: count)
+	let textSymbol = "rt.stackOverflowText"
+	let textAt = u.data.textOffset(wasmStackOverflowText)
+	u.defineDataAt(textSymbol, offset: textAt)
+	u.beginSection(SectionKind.routine)
+	u.defineCode(wasmStackOverflowSymbol)
+	RoutineOp.address(rArg, symbol: textSymbol).emit(u, a: a)
+	RoutineOp.moveImm(rArgWord, imm: literalWord(wasmStackOverflowText)).emit(u, a: a)
+	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtPanic)).emit(u, a: a)
+	RoutineOp.trap.emit(u, a: a)
+	u.beginSection(SectionKind.routine)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
+	RoutineOp.address(rWork, symbol: wasmStackOverflowSymbol).emit(u, a: a)
+	RoutineOp.address(rWork, symbol: wasmReallocSymbol).emit(u, a: a)
+	RoutineOp.callSymbol(runMainSymbol).emit(u, a: a)
+	if count 'leaks'
+		RoutineOp.move(rArg, src: rResult).emit(u, a: a)
+		RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtCheckLeaks)).emit(u, a: a)
+	end 'leaks'
+	RoutineOp.move(rArg, src: rResult).emit(u, a: a)
+	RoutineOp.moveImm(rArgWord, imm: stubExitReturned).emit(u, a: a)
+	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtStubExit)).emit(u, a: a)
+	RoutineOp.ret.emit(u, a: a)
+	return u
+end 'emitWasmRuntime'
+
+// coreTypeOf is the value type of a word of a function of a component.
+function coreTypeOf(t ast.ImportCoreType) returns WasmValType
+	return match t 'type'
+		i32 gives WasmValType.i32
+		i64 gives WasmValType.i64
+	end 'type'
+end 'coreTypeOf'
+
+// DataPlaces is where the link put the data of each unit: the address of each live piece, and where the data ends.
+type DataPlaces
+	var pieces as Array with project.CountList
+	var finish as Count
+
+	static function new() returns DataPlaces
+		return DataPlaces{pieces: Array.create(0), finish: wasmDataBase}
+	end 'new'
+
+	// address is the address of the first byte of a piece of a unit.
+	function address(unit Count, piece Count) returns Count
+		let held = try self.pieces.get(unit) otherwise panic("link: a unit with no place for its data")
+		return try held.get(piece) otherwise panic("link: a piece with no place")
+	end 'address'
+end 'DataPlaces'
+
+// pieceBytes is how many bytes a piece of a unit's data has.
+function pieceBytes(l LinkUnit, piece Count) returns Count
+	return try l.pieceAt(table.successor(piece)) - l.pieceAt(piece) otherwise panic("link: a piece that ends before it starts")
+end 'pieceBytes'
+
+// layOutData gives each live piece of data of the units an address from wasmDataBase on, unit after unit, and gives the data's
+// bytes, with the words that hold the address of other data written.
+function layOutData(links LinkUnitList, units LinkUnits, mutates places DataPlaces) returns ByteArray
+	var cursor = wasmDataBase
+	for i in 0 upto links.count() 'units'
+		var addresses = project.CountList.create(0)
+		let l = linkAt(links, i: i)
+		for p in 0 upto l.liveData.count() 'pieces'
+			if not l.liveDataAt(p) 'dead'
+				addresses.push(0)
+				continue 'pieces'
+			end 'dead'
+			var alignment = linkDataAlignment
+			if l.wideAt(p) then alignment = vectorAlignment
+			cursor = target.alignUp(cursor, alignment: alignment)
+			addresses.push(cursor)
+			cursor = target.sum(cursor, b: pieceBytes(l, piece: p))
+		end 'pieces'
+		places.pieces.push(addresses)
+	end 'units'
+	places.finish = cursor
+	var bytes = ByteArray.create(try cursor - wasmDataBase otherwise panic("link: data before its base"), zeroed: true)
+	for i in 0 upto links.count() 'copy'
+		let l = linkAt(links, i: i)
+		let u = units.at(i)
+		for p in 0 upto l.liveData.count() 'pieces'
+			if not l.liveDataAt(p) then continue 'pieces'
+			let at = try places.address(i, piece: p) - wasmDataBase otherwise panic("link: data before its base")
+			copyRange(bytes, at: at, src: u.data.bytes, begin: l.pieceAt(p), finish: l.pieceAt(table.successor(p)))
+		end 'pieces'
+		for pointer in u.data.pointers 'pointers'
+			let piece = containing(l.pieces, offset: pointer.pos)
+			if not l.liveDataAt(piece) then continue 'pointers'
+			let base = places.address(i, piece: piece)
+			let inPiece = try pointer.pos - l.pieceAt(piece) otherwise panic("link: a pointer before its piece")
+			let reaches = try pointer.target - l.pieceAt(piece) otherwise panic("link: a pointer before its piece")
+			let at = try target.sum(base, b: inPiece) - wasmDataBase otherwise panic("link: data before its base")
+			target.writeLittle(bytes, at: at, width: wordBytes, value: target.sum(base, b: reaches))
+		end 'pointers'
+	end 'copy'
+	return bytes
+end 'layOutData'
+
+// addressOfData is the address of the byte at an offset of a unit's data.
+function addressOfData(links LinkUnitList, places DataPlaces, unit Count, offset Count) returns Count
+	let l = linkAt(links, i: unit)
+	let piece = containing(l.pieces, offset: offset)
+	let inPiece = try offset - l.pieceAt(piece) otherwise panic("link: an offset before its piece")
+	return target.sum(places.address(unit, piece: piece), b: inPiece)
+end 'addressOfData'
+
+// FunctionPlaces are the function indices of the live functions of each unit: of each of its functions, noFunction for one the
+// link drops.
+type FunctionPlaces
+	var indices as Array with project.CountList
+	var count as Count
+
+	static function new() returns FunctionPlaces
+		return FunctionPlaces{indices: Array.create(0), count: wasiImportCount}
+	end 'new'
+
+	function indexOf(unit Count, place Count) returns Count
+		let held = try self.indices.get(unit) otherwise panic("link: a unit with no functions numbered")
+		return try held.get(place) otherwise panic("link: a function with no index")
+	end 'indexOf'
+end 'FunctionPlaces'
+
+// numberFunctions gives each function of each live section of the units its index after the imports, in the order of the layout.
+function numberFunctions(links LinkUnitList, units LinkUnits, mutates places FunctionPlaces)
+	for i in 0 upto links.count() 'units'
+		let l = linkAt(links, i: i)
+		let u = units.at(i)
+		var indices = project.CountList.filled(u.wasmFunctions.count(), value: noFunction)
+		for s in 0 upto l.liveCode.count() 'sections'
+			if not l.liveCodeAt(s) then continue 'sections'
+			let begin = l.sectionAt(s).code
+			let finish = l.sectionAt(table.successor(s)).code
+			var k = firstFunctionFrom(u, offset: begin)
+			while k < u.wasmFunctions.count() and functionOf(u, place: k).at < finish 'functions'
+				try indices.set(k, value: places.count) otherwise panic("link: a function past the unit's")
+				places.count = table.successor(places.count)
+				k = table.successor(k)
+			end 'functions'
+		end 'sections'
+		places.indices.push(indices)
+	end 'units'
+end 'numberFunctions'
+
+// keepSymbols tells the plan where each live symbol is: the index of the function a symbol of code names, and the address of the data
+// a symbol of data names, and gives the names the name section gives the functions.
+function keepSymbols(mutates plan WasmPlan, links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, functions FunctionPlaces, data DataPlaces, mutates names FunctionNames)
+	for i in 0 upto links.count() 'units'
+		let u = units.at(i)
+		var id = linkAt(links, i: i).firstID
+		for j in 0 upto u.codeSymbols.count() 'code'
+			let symbol = u.codeSymbolAt(j).symbol.clone()
+			let mine = id
+			id = table.successor(id)
+			if lookupSymbol(symbols, symbol: symbol) != mine then continue 'code'
+			let t = targetOf(defined, id: mine)
+			if t.kind != LinkTargetKind.linkCode or not linkAt(links, i: t.unit).liveCodeAt(t.part) then continue 'code'
+			let holder = units.at(t.unit)
+			let place = functionAt(holder, offset: t.offset)
+			let index = functions.indexOf(t.unit, place: place)
+			plan.keepCode(symbol, index: index, signature: functionOf(holder, place: place).signature.clone())
+			if t.unit == i then names.push(FunctionName.make(index, name: symbol.clone()))
+		end 'code'
+		for j in 0 upto u.dataSymbols.count() 'data'
+			let symbol = u.dataSymbols.get(j).symbol.clone()
+			let mine = id
+			id = table.successor(id)
+			if lookupSymbol(symbols, symbol: symbol) != mine then continue 'data'
+			let t = targetOf(defined, id: mine)
+			if t.kind != LinkTargetKind.linkData or not linkAt(links, i: t.unit).liveDataAt(t.part) then continue 'data'
+			plan.values.insert(symbol, value: addressOfData(links, places: data, unit: t.unit, offset: t.offset))
+		end 'data'
+	end 'units'
+	for special in [ir.rtSymbol(ir.Rt.rtPreemptibleCode), ir.rtSymbol(ir.Rt.rtWaitNames), ir.rtSymbol(ir.Rt.rtCodeStart), ir.rtSymbol(ir.Rt.rtCodeEnd)] as ast.StringList 'special'
+		plan.values.insert(special.clone(), value: 0)
+	end 'special'
+end 'keepSymbols'
+
+// Adapter is a substitute of the link that has another type than the function it stands in for, which a call of the replaced symbol
+// passes the words of: the function that has the replaced type, takes those words and calls the substitute with the ones it takes.
+type Adapter
+	var symbol as String
+	var replaced as WasmSignature
+	var substitute as WasmSignature
+	var target as Count
+
+	static function make(consumes symbol String, consumes replaced WasmSignature, consumes substitute WasmSignature, target Count) returns Adapter
+		return Adapter{symbol: symbol, replaced: replaced, substitute: substitute, target: target}
+	end 'make'
+end 'Adapter'
+
+// adaptersOf are the substitutes of the link that have another type than the function they replace and that live code reaches.
+function adaptersOf(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, substituted SavedTargetList, functions FunctionPlaces) returns Array with Adapter
+	var adapters = Array.create(0) as Array with Adapter
+	for i in 0 upto substituted.count() 'substituted'
+		let saved = substituted.get(i)
+		let now = targetOf(defined, id: saved.id)
+		if now.kind != LinkTargetKind.linkCode or not linkAt(links, i: now.unit).liveCodeAt(now.part) then continue 'substituted'
+		if saved.target.kind != LinkTargetKind.linkCode then continue 'substituted'
+		let original = units.at(saved.target.unit)
+		let replaced = functionOf(original, place: functionAt(original, offset: saved.target.offset)).signature.clone()
+		let holder = units.at(now.unit)
+		let place = functionAt(holder, offset: now.offset)
+		let substitute = functionOf(holder, place: place).signature.clone()
+		if replaced.words == substitute.words and replaced.throwing == substitute.throwing then continue 'substituted'
+		var symbol = ""
+		for j in 0 upto original.codeSymbols.count() 'named'
+			let name = original.codeSymbolAt(j).symbol.clone()
+			if original.codeSymbolAt(j).offset == saved.target.offset and lookupSymbol(symbols, symbol: name) == saved.id then symbol = name
+		end 'named'
+		if symbol == "" then panic("link: a substitute that stands in for a symbol that no unit names")
+		adapters.push(Adapter.make(symbol, replaced: replaced, substitute: substitute, target: functions.indexOf(now.unit, place: place)))
+	end 'substituted'
+	return adapters
+end 'adaptersOf'
+
+// adapterBody calls the substitute with the words it takes of the words of the replaced function, and gives what it gives in the
+// shape of the replaced function's results.
+function adapterBody(a Adapter) returns ByteArray
+	var body = WasmBody.make()
+	for i in 0 upto a.substitute.words 'words'
+		if i < a.replaced.words 'given'
+			body.localGet(i)
+		end 'given' else 'zero'
+			body.i64Const(0)
+		end 'zero'
+	end 'words'
+	body.call(a.target)
+	if a.substitute.throwing and not a.replaced.throwing then body.drop()
+	if a.replaced.throwing and not a.substitute.throwing then body.i64Const(0)
+	return body.bytes()
+end 'adapterBody'
+
+// patchedBody is the bytes of the function at a place among a unit's, up to a code offset, with the references in them filled in:
+// each symbol's index or address, each constant of the data's address, and the type of each indirect call.
+function patchedBody(mutates plan WasmPlan, links LinkUnitList, units LinkUnits, places DataPlaces, unit Count, section Count, place Count, finish Count) returns ByteArray
+	let u = units.at(unit)
+	let l = linkAt(links, i: unit)
+	let fn = functionOf(u, place: place)
+	var code = ByteArray.create(0)
+	appendRange(code, src: u.asm.code, begin: fn.at, finish: finish)
+	let begin = l.sectionAt(section)
+	let next = l.sectionAt(table.successor(section))
+	for j in begin.symbolFixups upto next.symbolFixups 'symbols'
+		let fixup = u.asm.symbolFixupAt(j)
+		if fixup.pos < fn.at or fixup.pos >= finish then continue 'symbols'
+		patchPaddedLeb(code, at: fixup.pos - fn.at, v: target.sum(plan.valueOf(fixup.symbol), b: fixup.addend))
+	end 'symbols'
+	for j in begin.dataFixups upto next.dataFixups 'data'
+		let fixup = u.asm.dataFixupAt(j)
+		if fixup.pos < fn.at or fixup.pos >= finish then continue 'data'
+		patchPaddedLeb(code, at: fixup.pos - fn.at, v: addressOfData(links, places: places, unit: unit, offset: fixup.dataOffset))
+	end 'data'
+	for indirect in fn.indirects 'indirects'
+		patchPaddedLeb(code, at: try indirect.pos - fn.at otherwise panic("link: an indirect call before its function"), v: plan.typeOf(indirect.signature.clone()))
+	end 'indirects'
+	return code
+end 'patchedBody'
+
+// stepAt is the step of a unit at a place.
+function stepAt(u CodeUnit, place Count) returns borrowed RoutineStep
+	return try u.steps.get(place) otherwise panic("link: a step past the unit's")
+end 'stepAt'
+
+// addFunctions writes the functions of the live sections into the module in the order they were numbered: the bytes of a compiled
+// function, patched, or a routine translated from its steps.
+function addFunctions(mutates plan WasmPlan, links LinkUnitList, units LinkUnits, places DataPlaces)
+	for i in 0 upto links.count() 'units'
+		let u = units.at(i)
+		let l = linkAt(links, i: i)
+		for s in 0 upto l.liveCode.count() 'sections'
+			if not l.liveCodeAt(s) then continue 'sections'
+			let begin = l.sectionAt(s)
+			let finish = l.sectionAt(table.successor(s))
+			var k = firstFunctionFrom(u, offset: begin.code)
+			while k < u.wasmFunctions.count() and functionOf(u, place: k).at < finish.code 'functions'
+				var until = finish.code
+				let following = table.successor(k)
+				if following < u.wasmFunctions.count() and functionOf(u, place: following).at < until then until = functionOf(u, place: following).at
+				let signature = functionOf(u, place: k).signature.clone()
+				let typeIndex = plan.typeOf(signature.clone())
+				if begin.kind == SectionKind.routine 'steps'
+					var first = begin.steps
+					while first < finish.steps and stepAt(u, place: first).at < functionOf(u, place: k).at 'skip'
+						first = table.successor(first)
+					end 'skip'
+					var last = first
+					while last < finish.steps and stepAt(u, place: last).at < until 'range'
+						last = table.successor(last)
+					end 'range'
+					let body = translateRoutine(plan, steps: u.steps, first: first, until: last, signature: signature)
+					_ = plan.module.addFunction(typeIndex, localTypes: body.locals.clone(), body: body.code.clone(), debugName: "")
+				end 'steps' else 'bytes'
+					let code = patchedBody(plan, links: links, units: units, places: places, unit: i, section: s, place: k, finish: until)
+					_ = plan.module.addFunction(typeIndex, localTypes: functionOf(u, place: k).locals.clone(), body: code, debugName: "")
+				end 'bytes'
+				k = table.successor(k)
+			end 'functions'
+		end 'sections'
+	end 'units'
+end 'addFunctions'
+
+// addWasiImports declares the functions of the WASI interfaces that the ABI table's rows name, first, in the order of the rows, whether
+// the program calls them or not, since an import added or left out would move the index of every function after it: each by the
+// interface and the name that its row spells, and the types its row gives.
+function addWasiImports(mutates b WasmModuleBuilder)
+	for host in ast.HostImport.allCases 'rows'
+		if ast.hostImportSystem(host) != ast.TargetSystem.wasi then continue 'rows'
+		let name = ast.hostImportName(host)
+		var split = 0 as Count
+		while split < name.byteLength() and name.byteAt(split) != importFieldSeparator 'find'
+			split = table.successor(split)
+		end 'find'
+		if split >= name.byteLength() then panic("wasm: {name} names no function of an interface")
+		let moduleName = name.sliceBytes(0, endPos: split).clone()
+		let field = name.sliceBytes(table.successor(split), endPos: name.byteLength()).clone()
+		let signature = match consumes ast.hostImportSignature(host) 'row'
+			some(found) gives found
+			none gives panic("wasm: {name} has no core signature")
+		end 'row'
+		var params = WasmTypeList.create(0)
+		for t in signature.params 'params'
+			params.push(coreTypeOf(t))
+		end 'params'
+		var results = WasmTypeList.create(0)
+		for t in signature.results 'results'
+			results.push(coreTypeOf(t))
+		end 'results'
+		let typeIdx = b.internFuncType(params, results: results)
+		_ = b.addImportFunc(moduleName, fieldName: field, typeIdx: typeIdx, debugName: field)
+	end 'rows'
+	if b.functionCount() != wasiImportCount then panic("wasm: {b.functionCount()} imports were added, not {wasiImportCount}")
+end 'addWasiImports'
+
+// importFieldSeparator is the byte that ends the interface of a function of a component in its name and begins its field.
+let importFieldSeparator = 35 as Byte
+
+// runBody is the `run` the module exports: it calls the program's entry, with the words every routine takes, and ends the process
+// with what it gives as its code, which the host does not return from.
+function runBody(entry Count) returns ByteArray
+	var body = WasmBody.make()
+	for _ in 0 upto routineWords 'words'
+		body.i64Const(0)
+	end 'words'
+	body.call(entry)
+	body.drop()
+	body.i32WrapI64()
+	body.call(wasiExitWithCode)
+	body.i32Const(0)
+	return body.bytes()
+end 'runBody'
+
+// reallocBody is the `cabi_realloc` the module exports, of the types the canonical ABI gives it: the four words of the runtime's
+// allocator, which it calls, and its address.
+function reallocBody(allocator Count) returns ByteArray
+	var body = WasmBody.make()
+	for i in 0 upto 4 'words'
+		body.localGet(i)
+		body.i64ExtendI32U()
+	end 'words'
+	body.call(allocator)
+	body.drop()
+	body.i32WrapI64()
+	return body.bytes()
+end 'reallocBody'
+
+// linkWasm is the program's image, a component: the live functions and data of the units laid out as the top of this file says,
+// the module they make, and the envelope a runtime runs it by. substituted are the definitions that a substitute of the link
+// stands in for.
+function linkWasm(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, substituted SavedTargetList) returns Image
+	var module = WasmModuleBuilder.make()
+	addWasiImports(module)
+	var plan = WasmPlan.new(module)
+	var data = DataPlaces.new()
+	let bytes = layOutData(links, units: units, places: data)
+	var functions = FunctionPlaces.new()
+	numberFunctions(links, units: units, places: functions)
+	var names = FunctionNames.create(0)
+	keepSymbols(plan, links: links, units: units, symbols: symbols, defined: defined, functions: functions, data: data, names: names)
+	let adapters = adaptersOf(links, units: units, symbols: symbols, defined: defined, substituted: substituted, functions: functions)
+	var next = functions.count
+	for adapter in adapters 'adapters'
+		plan.keepCode(adapter.symbol.clone(), index: next, signature: adapter.replaced.clone())
+		next = table.successor(next)
+	end 'adapters'
+	addFunctions(plan, links: links, units: units, places: data)
+	for adapter in adapters 'bodies'
+		let typeIndex = plan.typeOf(adapter.replaced.clone())
+		_ = plan.module.addFunction(typeIndex, localTypes: WasmTypeList.create(0), body: adapterBody(adapter), debugName: "")
+	end 'bodies'
+	let entry = plan.valueOf(ir.rtSymbol(ir.Rt.rtEntry))
+	let allocator = plan.valueOf(wasmReallocSymbol)
+	if plan.signatureOf(wasmReallocSymbol).words != 4 then panic("link: {wasmReallocSymbol} takes {plan.signatureOf(wasmReallocSymbol).words} words, not the four of the allocator the host calls")
+	let runType = plan.module.internFuncType(WasmTypeList.create(0), results: singleType(WasmValType.i32))
+	let runIndex = plan.module.addFunction(runType, localTypes: WasmTypeList.create(0), body: runBody(entry), debugName: "run")
+	var realloc = WasmTypeList.create(0)
+	for _ in 0 upto 4 'words'
+		realloc.push(WasmValType.i32)
+	end 'words'
+	let reallocType = plan.module.internFuncType(realloc, results: singleType(WasmValType.i32))
+	let reallocIndex = plan.module.addFunction(reallocType, localTypes: WasmTypeList.create(0), body: reallocBody(allocator), debugName: "cabi_realloc")
+	for name in names 'names'
+		plan.module.nameFunction(name.index, name: name.name.clone())
+	end 'names'
+	let total = plan.module.functionCount()
+	var every = WasmIndexList.create(0)
+	for i in 0 upto total 'table'
+		every.push(i)
+	end 'table'
+	plan.module.addTable(total, fixed: false)
+	plan.module.addElement(0, funcs: every)
+	let stackLow = target.alignUp(data.finish, alignment: wasmStackAlignment)
+	let stackTop = target.sum(stackLow, b: wasmStackBytes)
+	plan.module.declareMemory(target.sum(stackTop, b: wasmPageBytes - 1) / wasmPageBytes)
+	_ = plan.module.addGlobal(WasmValType.i32, mutable: true, initial: fullOf(stackTop))
+	_ = plan.module.addGlobal(WasmValType.i32, mutable: false, initial: fullOf(stackLow))
+	plan.module.exportMemory(wasiMemoryExport)
+	plan.module.exportFunc(wasiReallocExport, funcIdx: reallocIndex)
+	plan.module.exportFunc(wasiRunExport, funcIdx: runIndex)
+	if bytes.count() > 0 then plan.module.addDataSegment(wasmDataBase, bytes: bytes)
+	let component = wrapInComponent(plan.module.finish())
+	return Image.whole(component, format: ast.ImageFormat.wasm)
+end 'linkWasm'
+
+// wasmStackAlignment is the boundary the shadow stack starts on.
+let wasmStackAlignment = 16 as Count

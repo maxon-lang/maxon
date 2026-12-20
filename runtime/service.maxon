@@ -909,31 +909,36 @@ end 'servicePostedCancel'
 // Reply is dropped by the service's last behaviour, which a posted message takes no place in the gate behind), is dropped,
 // its captures dropped by its thunk and its handler never run.
 function servicePostedStart(state Count, horizon Count) returns Count
-	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
-	startCounted(handle, offset: servicePostedOffset)
-	startOnGreen(handle)
-	let context = __Raw.threadContext()
-	let record = runningRecord()
-	if (postedMark(record) and postedOnTimer) != 0 'timer'
-		// Off the list first: the end of the service reads the timer through a record only while it is listed.
-		armedListRemove(handle, record: record)
-		timerRecordStarts(record)
-	end 'timer' else if (postedMark(record) and postedOnProcess) != 0 'process'
-		armedListRemove(handle, record: record)
-		notifyRecordStarts(record)
-	end 'process' else if (postedMark(record) and postedOnInterrupt) != 0 'interrupt'
-		armedListRemove(handle, record: record)
-		interruptRecordStarts(record)
-	end 'interrupt' else 'other'
-		postedSocketStarts(record)
-		armedListRemove(handle, record: record)
-	end 'other'
-	if (postedMark(record) and postedExcessLive) != 0 then stepLive(context, change: stepDown)
-	// A record moved to the ended record (servicePostedHold) is no horizon there: the ended record holds no pending words.
-	if horizon != 0 and handle != endedServiceRecord() and __Raw.loadWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1))) == record 'horizon'
-		__Raw.storeWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1)), value: noHorizon)
-	end 'horizon'
-	return postedDropped if postedOnlyDropped(record, svc: handle) else postedRun
+	#if os(Windows) or os(Linux) or os(macOS)
+		let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
+		startCounted(handle, offset: servicePostedOffset)
+		startOnGreen(handle)
+		let context = __Raw.threadContext()
+		let record = runningRecord()
+		if (postedMark(record) and postedOnTimer) != 0 'timer'
+			// Off the list first: the end of the service reads the timer through a record only while it is listed.
+			armedListRemove(handle, record: record)
+			timerRecordStarts(record)
+		end 'timer' else if (postedMark(record) and postedOnProcess) != 0 'process'
+			armedListRemove(handle, record: record)
+			notifyRecordStarts(record)
+		end 'process' else if (postedMark(record) and postedOnInterrupt) != 0 'interrupt'
+			armedListRemove(handle, record: record)
+			interruptRecordStarts(record)
+		end 'interrupt' else 'other'
+			postedSocketStarts(record)
+			armedListRemove(handle, record: record)
+		end 'other'
+		if (postedMark(record) and postedExcessLive) != 0 then stepLive(context, change: stepDown)
+		// A record moved to the ended record (servicePostedHold) is no horizon there: the ended record holds no pending words.
+		if horizon != 0 and handle != endedServiceRecord() and __Raw.loadWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1))) == record 'horizon'
+			__Raw.storeWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1)), value: noHorizon)
+		end 'horizon'
+		return postedDropped if postedOnlyDropped(record, svc: handle) else postedRun
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'servicePostedStart'
 
 // postedOnlyDropped is whether the start of a posted message to the service svc drops what it holds and runs no handler. The start marks
@@ -1068,36 +1073,41 @@ end 'armedListRemove'
 // the word beside it until it has been walked, so an end that comes again (a posted record queued on the ended service ends it once more
 // as it goes) waits for the lock where one is under way, and finds none.
 function disarmArmed(svc Count)
-	if __Raw.loadAcquire(svc, offset: serviceArmedOffset) == armedEnded then return
-	lock(svc, offset: serviceArmedLockOffset)
-	let word = __Raw.loadWord(svc, offset: serviceArmedOffset)
-	var record = word if (word and armedEnded) == 0 else __Raw.wrappingSub(word, right: armedEnded)
-	__Raw.storeRelease(svc, offset: serviceArmedOffset, value: __Raw.wrappingAdd(record, right: armedEnded))
-	while record != 0 'records'
-		let next = __Raw.loadWord(record, offset: postedNextOffset())
-		clearPostedMark(record, bit: postedListed)
-		let slot = __Raw.loadWord(record, offset: postedSlotOffset())
-		if (postedMark(record) and postedOnTimer) != 0 'timer'
-			timerDisarm(record)
-		end 'timer' else if (postedMark(record) and postedOnProcess) != 0 'process'
-			// The notify's own green thread queues the record, cancelled, once it has been woken to see the stop; a record that is
-			// queued already is marked cancelled, and its start drops it.
-			notifyStop(__Raw.loadWord(record, offset: postedProcessOffset()))
-		end 'process' else if (postedMark(record) and postedOnInterrupt) != 0 'interrupt'
-			interruptDisarm(record)
-		end 'interrupt' else if slot != 0 and __Raw.compareExchange(slot, offset: 0, expected: __Raw.wrappingAdd(record, right: postedEntryTag), desired: eventNobody) == __Raw.wrappingAdd(record, right: postedEntryTag) 'disarmed'
-			let context = __Raw.threadContext()
-			stepLive(context, change: stepDown)
-			eventWaiterDone(__Raw.loadWord(context, offset: contextSchedulerOffset))
-			postedSocketDisarmed(record)
-			setPostedMark(record, bit: postedCancelled)
-			postedQueue(record)
-		end 'disarmed'
-		record = next
-	end 'records'
-	_ = holdAt(schedulerOfThread(), hold: testHoldDisarm, mark: 0, bits: testDisarmLooked, value: testDisarmLooked, blocking: false)
-	__Raw.storeRelease(svc, offset: serviceArmedOffset, value: armedEnded)
-	unlock(svc, offset: serviceArmedLockOffset)
+	#if os(Windows) or os(Linux) or os(macOS)
+		if __Raw.loadAcquire(svc, offset: serviceArmedOffset) == armedEnded then return
+		lock(svc, offset: serviceArmedLockOffset)
+		let word = __Raw.loadWord(svc, offset: serviceArmedOffset)
+		var record = word if (word and armedEnded) == 0 else __Raw.wrappingSub(word, right: armedEnded)
+		__Raw.storeRelease(svc, offset: serviceArmedOffset, value: __Raw.wrappingAdd(record, right: armedEnded))
+		while record != 0 'records'
+			let next = __Raw.loadWord(record, offset: postedNextOffset())
+			clearPostedMark(record, bit: postedListed)
+			let slot = __Raw.loadWord(record, offset: postedSlotOffset())
+			if (postedMark(record) and postedOnTimer) != 0 'timer'
+				timerDisarm(record)
+			end 'timer' else if (postedMark(record) and postedOnProcess) != 0 'process'
+				// The notify's own green thread queues the record, cancelled, once it has been woken to see the stop; a record that is
+				// queued already is marked cancelled, and its start drops it.
+				notifyStop(__Raw.loadWord(record, offset: postedProcessOffset()))
+			end 'process' else if (postedMark(record) and postedOnInterrupt) != 0 'interrupt'
+				interruptDisarm(record)
+			end 'interrupt' else if slot != 0 and __Raw.compareExchange(slot, offset: 0, expected: __Raw.wrappingAdd(record, right: postedEntryTag), desired: eventNobody) == __Raw.wrappingAdd(record, right: postedEntryTag) 'disarmed'
+				let context = __Raw.threadContext()
+				stepLive(context, change: stepDown)
+				eventWaiterDone(__Raw.loadWord(context, offset: contextSchedulerOffset))
+				postedSocketDisarmed(record)
+				setPostedMark(record, bit: postedCancelled)
+				postedQueue(record)
+			end 'disarmed'
+			record = next
+		end 'records'
+		_ = holdAt(schedulerOfThread(), hold: testHoldDisarm, mark: 0, bits: testDisarmLooked, value: testDisarmLooked, blocking: false)
+		__Raw.storeRelease(svc, offset: serviceArmedOffset, value: armedEnded)
+		unlock(svc, offset: serviceArmedLockOffset)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'disarmArmed'
 
 // clearPostedMark takes a bit off a posted record's mark.

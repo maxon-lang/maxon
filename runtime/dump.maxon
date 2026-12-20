@@ -122,18 +122,28 @@ end 'fatalTraceback'
 // faultPc and faultFp are the instruction and the frame pointer of the code a fault or a signal stopped: on Linux and macOS from the
 // signal's context, on Windows from the CONTEXT the vectored handler was given.
 function faultPc(registers Count) returns Count
-	#if os(Windows)
-		return __Raw.loadWord(registers, offset: windowsContextRipOffset)
-	#else
-		return __Raw.loadWord(signalRegisterAddress(registers, register: SignalRegister.pc), offset: 0)
+	#if os(Windows) or os(Linux) or os(macOS)
+		#if os(Windows)
+			return __Raw.loadWord(registers, offset: windowsContextRipOffset)
+		#else
+			return __Raw.loadWord(signalRegisterAddress(registers, register: SignalRegister.pc), offset: 0)
+		#endif
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'faultPc'
 
 function faultFp(registers Count) returns Count
-	#if os(Windows)
-		return __Raw.loadWord(registers, offset: windowsContextRbpOffset)
-	#else
-		return __Raw.loadWord(signalRegisterAddress(registers, register: SignalRegister.fp), offset: 0)
+	#if os(Windows) or os(Linux) or os(macOS)
+		#if os(Windows)
+			return __Raw.loadWord(registers, offset: windowsContextRbpOffset)
+		#else
+			return __Raw.loadWord(signalRegisterAddress(registers, register: SignalRegister.fp), offset: 0)
+		#endif
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'faultFp'
 
@@ -167,32 +177,42 @@ end 'freezeWorld'
 // handler does, which signals the thread without the counts that only the monitor writes (claimPreemptSignal). Both ask through
 // askHolder, so that one decision says whom a processor's ask reaches.
 function preemptAll(scheduler Count, writer Count) returns bool
-	var asked = false
-	for i in 0 upto madeProcs(scheduler) 'procs'
-		let proc = procAt(scheduler, index: i)
-		if __Raw.loadAcquire(proc, offset: procStatusOffset) != procRunning or __Raw.loadAcquire(proc, offset: procThreadOffset) == writer then continue 'procs'
-		#if os(Windows)
-			if preemptOne(scheduler, proc: proc, again: true) then asked = true
-		#else
-			var thread = noThread
-			var g = noGreen
-			if not askHolder(proc, thread: thread, g: g) then continue 'procs'
-			if claimPreemptSignal(thread) then signalThread(__Raw.loadWord(thread, offset: contextThreadOffset))
-			asked = true
-		#endif
-	end 'procs'
-	return asked
+	#if os(Windows) or os(Linux) or os(macOS)
+		var asked = false
+		for i in 0 upto madeProcs(scheduler) 'procs'
+			let proc = procAt(scheduler, index: i)
+			if __Raw.loadAcquire(proc, offset: procStatusOffset) != procRunning or __Raw.loadAcquire(proc, offset: procThreadOffset) == writer then continue 'procs'
+			#if os(Windows)
+				if preemptOne(scheduler, proc: proc, again: true) then asked = true
+			#else
+				var thread = noThread
+				var g = noGreen
+				if not askHolder(proc, thread: thread, g: g) then continue 'procs'
+				if claimPreemptSignal(thread) then signalThread(__Raw.loadWord(thread, offset: contextThreadOffset))
+				asked = true
+			#endif
+		end 'procs'
+		return asked
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'preemptAll'
 
 // freezeWait is freezetheworld's usleep(1000).
 function freezeWait()
-	#if os(Windows)
-		_ = __Raw.callImport1("Sleep", arg1: freezeWaitMillis)
-	#else
-		let time = __Raw.frameBuffer(timespecBytes)
-		__Raw.storeWord(time, offset: 0, value: 0)
-		__Raw.storeWord(time, offset: wordBytes, value: freezeWaitNanos)
-		_ = sysNanosleep(time, remaining: noRemaining)
+	#if os(Windows) or os(Linux) or os(macOS)
+		#if os(Windows)
+			_ = __Raw.callImport1("Sleep", arg1: freezeWaitMillis)
+		#else
+			let time = __Raw.frameBuffer(timespecBytes)
+			__Raw.storeWord(time, offset: 0, value: 0)
+			__Raw.storeWord(time, offset: wordBytes, value: freezeWaitNanos)
+			_ = sysNanosleep(time, remaining: noRemaining)
+		#endif
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'freezeWait'
 
@@ -258,7 +278,9 @@ end 'freezeWait'
 		closeHandle(event)
 		return true
 	end 'askDump'
-#else
+#endif
+
+#if os(Linux) or os(macOS)
 	// askDump asks the process of an id for the dump of its runtime's state with SIGQUIT, sent to it alone and not to its group,
 	// and says whether the signal was sent. The caller has looked that the child is not waited for yet, so the id is its own.
 	function askDump(pid Count) returns bool

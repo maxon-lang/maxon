@@ -1,99 +1,100 @@
-// The memory of a held thread's process as the walk of that thread reads it. The stack above the thread's stack pointer is
-// copied once, when the hold begins, so that the walk's reads of its frame records make no system call while the thread stands
-// still: a walk reads about two words a frame, and each read through the system costs a call.
+#if not os(Wasi)
+	// The memory of a held thread's process as the walk of that thread reads it. The stack above the thread's stack pointer is
+	// copied once, when the hold begins, so that the walk's reads of its frame records make no system call while the thread stands
+	// still: a walk reads about two words a frame, and each read through the system costs a call.
+	// stackChunkBytes is what the window is read in. A 4 KiB-aligned chunk lies within one page of every system the profile runs on
+	// (4 KiB on x64, 16 KiB on arm64 macOS), so a chunk is wholly readable or not, and the window's end is where the stack's is.
+	let stackChunkBytes = 4096 as Count
 
-// stackChunkBytes is what the window is read in. A 4 KiB-aligned chunk lies within one page of every system the profile runs on
-// (4 KiB on x64, 16 KiB on arm64 macOS), so a chunk is wholly readable or not, and the window's end is where the stack's is.
-let stackChunkBytes = 4096 as Count
+	// HeldReader reads the memory of a held thread's process through the system, one call a read of at most readLimit bytes.
+	interface HeldReader
+		function readHeld(address Count, count Count) returns Option with ByteArray
+		function readLimit() returns Count
+	end 'HeldReader'
 
-// HeldReader reads the memory of a held thread's process through the system, one call a read of at most readLimit bytes.
-interface HeldReader
-	function readHeld(address Count, count Count) returns Option with ByteArray
-	function readLimit() returns Count
-end 'HeldReader'
+	// HeldWindow is a copy of a held thread's stack: the longest run of readable chunks from the one that holds its stack pointer
+	// up, at most a read's limit.
+	type HeldWindow
+		var start as Count
+		var bytes as ByteArray
 
-// HeldWindow is a copy of a held thread's stack: the longest run of readable chunks from the one that holds its stack pointer
-// up, at most a read's limit.
-type HeldWindow
-	var start as Count
-	var bytes as ByteArray
+		static function empty() returns HeldWindow
+			return HeldWindow{start: 0, bytes: ByteArray.create(0)}
+		end 'empty'
 
-	static function empty() returns HeldWindow
-		return HeldWindow{start: 0, bytes: ByteArray.create(0)}
-	end 'empty'
+		static function filled(reader R, sp Count) uses R returns HeldWindow where R implements HeldReader
+			let start = minus(sp, by: sp mod stackChunkBytes)
+			let limit = reader.readLimit()
+			var bytes = ByteArray.create(0)
+			while plus(bytes.count(), by: stackChunkBytes) <= limit 'chunks'
+				let at = plus(start, by: bytes.count())
+				if at < start then break
+				match consumes reader.readHeld(at, count: stackChunkBytes) 'chunk'
+					some(chunk) then bytes.append(chunk)
+					none then break 'chunks'
+				end 'chunk'
+			end 'chunks'
+			return HeldWindow{start: start, bytes: bytes}
+		end 'filled'
 
-	static function filled(reader R, sp Count) uses R returns HeldWindow where R implements HeldReader
-		let start = minus(sp, by: sp mod stackChunkBytes)
-		let limit = reader.readLimit()
-		var bytes = ByteArray.create(0)
-		while plus(bytes.count(), by: stackChunkBytes) <= limit 'chunks'
-			let at = plus(start, by: bytes.count())
-			if at < start then break
-			match consumes reader.readHeld(at, count: stackChunkBytes) 'chunk'
-				some(chunk) then bytes.append(chunk)
-				none then break 'chunks'
-			end 'chunk'
-		end 'chunks'
-		return HeldWindow{start: start, bytes: bytes}
-	end 'filled'
-
-	// read answers a read that lies wholly in the window from it, and passes any other to the reader.
-	function read(reader R, address Count, count Count) uses R returns Option with ByteArray where R implements HeldReader
-		if not self.holds(address, count: count) then return readThrough(reader, address: address, count: count)
-		let offset = minus(address, by: start)
-		return Option.some((try bytes.slice(offset, endIndex: plus(offset, by: count)) otherwise panic("profile: a read the window holds lies outside its bytes")).toArray())
-	end 'read'
-
-	function holds(address Count, count Count) returns bool
-		if address < start then return false
-		let offset = minus(address, by: start)
-		return offset <= bytes.count() and count <= minus(bytes.count(), by: offset)
-	end 'holds'
-end 'HeldWindow'
-
-// readThrough reads through the system in reads of at most the reader's limit, none where any of them is unreadable.
-function readThrough(reader R, address Count, count Count) uses R returns Option with ByteArray where R implements HeldReader
-	let limit = reader.readLimit()
-	var read = ByteArray.create(0)
-	while read.count() < count 'pieces'
-		let left = minus(count, by: read.count())
-		match consumes reader.readHeld(plus(address, by: read.count()), count: limit if left > limit else left) 'piece'
-			some(piece) then read.append(piece)
-			none then return Option.none
-		end 'piece'
-	end 'pieces'
-	return Option.some(read)
-end 'readThrough'
-
-// HeldMemory is the memory of the process for one walk of a thread it holds. It owns the process and the hold for the walk, and
-// its caller takes both back out of it to resume the thread, so no read can come after the thread runs again.
-type HeldMemory implements ProgramMemory, HeldReader
-	var process as SampledProcess
-	var held as HeldThread
-	var window as HeldWindow
-
-	static function filled(consumes process SampledProcess, consumes held HeldThread, sp Count) returns HeldMemory
-		var memory = HeldMemory{process: process, held: held, window: HeldWindow.empty()}
-		let window = HeldWindow.filled(memory, sp: sp)
-		memory.window = window
-		return memory
-	end 'filled'
-
-	function readMemory(address Count, count Count) returns Option with ByteArray
-		return window.read(self, address: address, count: count)
-	end 'readMemory'
-
-	// readHeld reads none past i64.max, where no system the profile runs on maps memory, and which the sampler's words cannot
-	// name.
-	function readHeld(address Count, count Count) returns Option with ByteArray
-		if address > (i64.max as Count) then return Option.none
-		let read = try process.read(held, address: registerWordOf(address), count: registerWordOf(count)) otherwise (e) 'read'
-			panic("profile: the read of a held thread's memory failed: {e.name}")
+		// read answers a read that lies wholly in the window from it, and passes any other to the reader.
+		function read(reader R, address Count, count Count) uses R returns Option with ByteArray where R implements HeldReader
+			if not self.holds(address, count: count) then return readThrough(reader, address: address, count: count)
+			let offset = minus(address, by: start)
+			return Option.some((try bytes.slice(offset, endIndex: plus(offset, by: count)) otherwise panic("profile: a read the window holds lies outside its bytes")).toArray())
 		end 'read'
-		return read
-	end 'readHeld'
 
-	function readLimit() returns Count
-		return countOf(SampledProcess.readLimit())
-	end 'readLimit'
-end 'HeldMemory'
+		function holds(address Count, count Count) returns bool
+			if address < start then return false
+			let offset = minus(address, by: start)
+			return offset <= bytes.count() and count <= minus(bytes.count(), by: offset)
+		end 'holds'
+	end 'HeldWindow'
+
+	// readThrough reads through the system in reads of at most the reader's limit, none where any of them is unreadable.
+	function readThrough(reader R, address Count, count Count) uses R returns Option with ByteArray where R implements HeldReader
+		let limit = reader.readLimit()
+		var read = ByteArray.create(0)
+		while read.count() < count 'pieces'
+			let left = minus(count, by: read.count())
+			match consumes reader.readHeld(plus(address, by: read.count()), count: limit if left > limit else left) 'piece'
+				some(piece) then read.append(piece)
+				none then return Option.none
+			end 'piece'
+		end 'pieces'
+		return Option.some(read)
+	end 'readThrough'
+
+	// HeldMemory is the memory of the process for one walk of a thread it holds. It owns the process and the hold for the walk, and
+	// its caller takes both back out of it to resume the thread, so no read can come after the thread runs again.
+	type HeldMemory implements ProgramMemory, HeldReader
+		var process as SampledProcess
+		var held as HeldThread
+		var window as HeldWindow
+
+		static function filled(consumes process SampledProcess, consumes held HeldThread, sp Count) returns HeldMemory
+			var memory = HeldMemory{process: process, held: held, window: HeldWindow.empty()}
+			let window = HeldWindow.filled(memory, sp: sp)
+			memory.window = window
+			return memory
+		end 'filled'
+
+		function readMemory(address Count, count Count) returns Option with ByteArray
+			return window.read(self, address: address, count: count)
+		end 'readMemory'
+
+		// readHeld reads none past i64.max, where no system the profile runs on maps memory, and which the sampler's words cannot
+		// name.
+		function readHeld(address Count, count Count) returns Option with ByteArray
+			if address > (i64.max as Count) then return Option.none
+			let read = try process.read(held, address: registerWordOf(address), count: registerWordOf(count)) otherwise (e) 'read'
+				panic("profile: the read of a held thread's memory failed: {e.name}")
+			end 'read'
+			return read
+		end 'readHeld'
+
+		function readLimit() returns Count
+			return countOf(SampledProcess.readLimit())
+		end 'readLimit'
+	end 'HeldMemory'
+#endif

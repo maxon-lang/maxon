@@ -510,22 +510,24 @@ function directoryDeleteFailures() returns Count
 	return failureCases(directoryDeleteNotFound, accessDenied: directoryDeleteFailed, busy: directoryDeleteBusy, alreadyExists: directoryDeleteNotEmpty, other: directoryDeleteFailed)
 end 'directoryDeleteFailures'
 
-// endDirectoryDelete ends osDeleteDirectory on a system whose rmdir answers ENOTDIR both for a path that is a file or a link
-// and for one that passes through a file: Directory.delete says deleteFailed for the first and notFound for the second, as
-// RemoveDirectoryW tells them apart, so a path that has a status is the first.
-function endDirectoryDelete(errorAddress Count, osError Count, notDirectory Count, path String)
-	// An entry that is no directory, a symbolic link whose target is gone among them, is refused, and only where nothing is
-	// at the path is it not found.
-	if osError == notDirectory and osEntryExists(path) 'file'
-		failWith(errorAddress, errorCase: directoryDeleteFailed)
-		return
-	end 'file'
-	if osError == notDirectory 'throughFile'
-		failWith(errorAddress, errorCase: directoryDeleteNotFound)
-		return
-	end 'throughFile'
-	endWithError(errorAddress, osError: osError, table: directoryDeleteFailures())
-end 'endDirectoryDelete'
+#if os(Windows) or os(Linux) or os(macOS)
+	// endDirectoryDelete ends osDeleteDirectory on a system whose rmdir answers ENOTDIR both for a path that is a file or a link
+	// and for one that passes through a file: Directory.delete says deleteFailed for the first and notFound for the second, as
+	// RemoveDirectoryW tells them apart, so a path that has a status is the first.
+	function endDirectoryDelete(errorAddress Count, osError Count, notDirectory Count, path String)
+		// An entry that is no directory, a symbolic link whose target is gone among them, is refused, and only where nothing is
+		// at the path is it not found.
+		if osError == notDirectory and osEntryExists(path) 'file'
+			failWith(errorAddress, errorCase: directoryDeleteFailed)
+			return
+		end 'file'
+		if osError == notDirectory 'throughFile'
+			failWith(errorAddress, errorCase: directoryDeleteNotFound)
+			return
+		end 'throughFile'
+		endWithError(errorAddress, osError: osError, table: directoryDeleteFailures())
+	end 'endDirectoryDelete'
+#endif
 
 // urlSchemeEnd is where the '://' of the text of a FilePath starts, or length where it holds none and is a path itself.
 function urlSchemeEnd(source Count, length Count) returns Count
@@ -632,11 +634,13 @@ function failWith(errorAddress Count, errorCase Count)
 	__Raw.storeWord(errorAddress, offset: 0, value: __Raw.wrappingAdd(errorCase, right: 1))
 end 'failWith'
 
-// endWithError ends an entry that did one call of the system with the case that the failure of the system's error has in a
-// table (endWithCase).
-function endWithError(errorAddress Count, osError Count, table Count)
-	endWithCase(errorAddress, osError: osError, errorCase: (table shr (failureOf(osError) * caseBits)) and caseMask)
-end 'endWithError'
+#if os(Windows) or os(Linux) or os(macOS)
+	// endWithError ends an entry that did one call of the system with the case that the failure of the system's error has in a
+	// table (endWithCase).
+	function endWithError(errorAddress Count, osError Count, table Count)
+		endWithCase(errorAddress, osError: osError, errorCase: (table shr (failureOf(osError) * caseBits)) and caseMask)
+	end 'endWithError'
+#endif
 
 // endWithCase ends an entry that did one call of the system: it did not fail when the system's error, a Win32 error or an
 // errno, is 0, and otherwise it fails with a case. A read, a write, a sync and a close of a file fail with one case whatever
@@ -1463,96 +1467,108 @@ function osPathFrom(path String, errorAddress Count) returns String
 	return decoded
 end 'osPathFrom'
 
-// writeContent writes a file whole, as osWriteTextMode and osWriteBinaryMode do, and ends the entry.
-function writeContent(path String, data Count, length Count, executable bool, errorAddress Count)
-	let osError = writeFile(path, data: data, length: length, executable: executable)
-	endWithError(errorAddress, osError: osError, table: writeFailures())
-end 'writeContent'
+#if os(Windows) or os(Linux) or os(macOS)
+	// writeContent writes a file whole, as osWriteTextMode and osWriteBinaryMode do, and ends the entry.
+	function writeContent(path String, data Count, length Count, executable bool, errorAddress Count)
+		let osError = writeFile(path, data: data, length: length, executable: executable)
+		endWithError(errorAddress, osError: osError, table: writeFailures())
+	end 'writeContent'
+#endif
 
-// osWriteTextMode replaces a file with a string. A file that it creates gets the executable mode when executable is set.
-function osWriteTextMode(path String, content String, executable bool, errorAddress Count)
-	writeContent(path, data: __Raw.stringBytes(content), length: __Raw.stringLength(content), executable: executable, errorAddress: errorAddress)
-end 'osWriteTextMode'
+#if os(Windows) or os(Linux) or os(macOS)
+	// osWriteTextMode replaces a file with a string. A file that it creates gets the executable mode when executable is set.
+	function osWriteTextMode(path String, content String, executable bool, errorAddress Count)
+		writeContent(path, data: __Raw.stringBytes(content), length: __Raw.stringLength(content), executable: executable, errorAddress: errorAddress)
+	end 'osWriteTextMode'
+#endif
 
-// osWriteBinaryModeSpan replaces a file with the count bytes of a byte array from at, a span that lies in it, as
-// osWriteTextMode does.
-function osWriteBinaryModeSpan(path String, content Count, at Count, count Count, executable bool, errorAddress Count)
-	let data = __Raw.wrappingAdd(__Raw.loadWord(content, offset: arrayDataOffset), right: at)
-	writeContent(path, data: data, length: count, executable: executable, errorAddress: errorAddress)
-end 'osWriteBinaryModeSpan'
+#if os(Windows) or os(Linux) or os(macOS)
+	// osWriteBinaryModeSpan replaces a file with the count bytes of a byte array from at, a span that lies in it, as
+	// osWriteTextMode does.
+	function osWriteBinaryModeSpan(path String, content Count, at Count, count Count, executable bool, errorAddress Count)
+		let data = __Raw.wrappingAdd(__Raw.loadWord(content, offset: arrayDataOffset), right: at)
+		writeContent(path, data: data, length: count, executable: executable, errorAddress: errorAddress)
+	end 'osWriteBinaryModeSpan'
+#endif
 
-// readRoomToEnd is the content of an open file from where it stands to its end, in a string room that the caller owns, as
-// readFileRoom gives it. The size the system reports is only where the room starts: a file of /proc reports 0 and still
-// holds text, and a file may grow while it is read, so the reads go on, the room growing as it fills, until one reads
-// nothing. The room starts a byte past the size, so a file that holds what it reports ends with no growth. A room the program
-// is not given (owned false) takes the uncounted doors, so the caller frees it with freeUncounted.
-function readRoomToEnd(handle Count, size Count, owned bool, lengthAddress Count, errorAddress Count) returns Count
-	let first = try size + 1 otherwise panic("file size overflows")
-	var room = __Raw.stringRoom(first) if owned else allocUncounted(first)
-	var capacity = boxCapacity(room)
-	var done = 0 as Count
-	var osError = 0 as Count
-	let slot = __Raw.frameBuffer(slotBytes)
-	initSlot(slot, handle: handle)
-	var reading = true
-	while reading 'read'
-		if done == capacity 'full'
-			let grown = grownCapacity(capacity, required: try capacity + 1 otherwise panic("file size overflows"))
+#if os(Windows) or os(Linux) or os(macOS)
+	// readRoomToEnd is the content of an open file from where it stands to its end, in a string room that the caller owns, as
+	// readFileRoom gives it. The size the system reports is only where the room starts: a file of /proc reports 0 and still
+	// holds text, and a file may grow while it is read, so the reads go on, the room growing as it fills, until one reads
+	// nothing. The room starts a byte past the size, so a file that holds what it reports ends with no growth. A room the program
+	// is not given (owned false) takes the uncounted doors, so the caller frees it with freeUncounted.
+	function readRoomToEnd(handle Count, size Count, owned bool, lengthAddress Count, errorAddress Count) returns Count
+		let first = try size + 1 otherwise panic("file size overflows")
+		var room = __Raw.stringRoom(first) if owned else allocUncounted(first)
+		var capacity = boxCapacity(room)
+		var done = 0 as Count
+		var osError = 0 as Count
+		let slot = __Raw.frameBuffer(slotBytes)
+		initSlot(slot, handle: handle)
+		var reading = true
+		while reading 'read'
+			if done == capacity 'full'
+				let grown = grownCapacity(capacity, required: try capacity + 1 otherwise panic("file size overflows"))
+				if owned 'counted'
+					let moved = grownBox(room, held: capacity, kept: done, bytes: grown)
+					sanitizeKind(moved, kind: stringBoxKind)
+					if moved != room then free(room)
+					room = moved
+				end 'counted' else 'uncounted'
+					let moved = allocUncounted(grown)
+					copyBytes(room, target: moved, count: done)
+					freeUncounted(room)
+					room = moved
+				end 'uncounted'
+				capacity = boxCapacity(room)
+			end 'full'
+			let chunk = readSlot(slot, buffer: __Raw.wrappingAdd(room, right: done), length: __Raw.wrappingSub(capacity, right: done), osErrorAddress: __Raw.addressOf(osError))
+			if chunk == 0 'end'
+				reading = false
+			end 'end' else 'more'
+				done = __Raw.wrappingAdd(done, right: chunk)
+			end 'more'
+		end 'read'
+		if osError != 0 'failed'
 			if owned 'counted'
-				let moved = grownBox(room, held: capacity, kept: done, bytes: grown)
-				sanitizeKind(moved, kind: stringBoxKind)
-				if moved != room then free(room)
-				room = moved
+				free(room)
 			end 'counted' else 'uncounted'
-				let moved = allocUncounted(grown)
-				copyBytes(room, target: moved, count: done)
 				freeUncounted(room)
-				room = moved
 			end 'uncounted'
-			capacity = boxCapacity(room)
-		end 'full'
-		let chunk = readSlot(slot, buffer: __Raw.wrappingAdd(room, right: done), length: __Raw.wrappingSub(capacity, right: done), osErrorAddress: __Raw.addressOf(osError))
-		if chunk == 0 'end'
-			reading = false
-		end 'end' else 'more'
-			done = __Raw.wrappingAdd(done, right: chunk)
-		end 'more'
-	end 'read'
-	if osError != 0 'failed'
-		if owned 'counted'
-			free(room)
-		end 'counted' else 'uncounted'
-			freeUncounted(room)
-		end 'uncounted'
-		endWithError(errorAddress, osError: osError, table: fileAccessFailures())
-		return 0
-	end 'failed'
-	succeed(errorAddress)
-	__Raw.storeWord(lengthAddress, offset: 0, value: done)
-	return room
-end 'readRoomToEnd'
+			endWithError(errorAddress, osError: osError, table: fileAccessFailures())
+			return 0
+		end 'failed'
+		succeed(errorAddress)
+		__Raw.storeWord(lengthAddress, offset: 0, value: done)
+		return room
+	end 'readRoomToEnd'
+#endif
 
-// osReadText is the whole content of a file as a String: the bytes of readFileRoom, which each system has its own.
-function osReadText(path String, errorAddress Count) returns String
-	var length = 0 as Count
-	let room = readFileRoom(path, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
-	if __Raw.loadWord(errorAddress, offset: 0) != 0 then return noString()
-	return stringOfRoom(room, length: length)
-end 'osReadText'
+#if os(Windows) or os(Linux) or os(macOS)
+	// osReadText is the whole content of a file as a String: the bytes of readFileRoom, which each system has its own.
+	function osReadText(path String, errorAddress Count) returns String
+		var length = 0 as Count
+		let room = readFileRoom(path, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
+		if __Raw.loadWord(errorAddress, offset: 0) != 0 then return noString()
+		return stringOfRoom(room, length: length)
+	end 'osReadText'
+#endif
 
-// osReadBinary is the whole content of a file as a new byte array, read as osReadText reads it: the bytes of the string room
-// are copied to the array and the room is freed.
-function osReadBinary(path String, errorAddress Count) returns Count
-	var length = 0 as Count
-	let room = readFileRoom(path, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
-	if __Raw.loadWord(errorAddress, offset: 0) != 0 then return 0
-	let bytes = bytesNew()
-	if length > 0 'some'
-		copyBytes(room, target: collectionExtend(bytes, count: length, elementBytes: byteBytes), count: length)
-	end 'some'
-	__Raw.freeStringRoom(room)
-	return bytes
-end 'osReadBinary'
+#if os(Windows) or os(Linux) or os(macOS)
+	// osReadBinary is the whole content of a file as a new byte array, read as osReadText reads it: the bytes of the string room
+	// are copied to the array and the room is freed.
+	function osReadBinary(path String, errorAddress Count) returns Count
+		var length = 0 as Count
+		let room = readFileRoom(path, lengthAddress: __Raw.addressOf(length), errorAddress: errorAddress)
+		if __Raw.loadWord(errorAddress, offset: 0) != 0 then return 0
+		let bytes = bytesNew()
+		if length > 0 'some'
+			copyBytes(room, target: collectionExtend(bytes, count: length, elementBytes: byteBytes), count: length)
+		end 'some'
+		__Raw.freeStringRoom(room)
+		return bytes
+	end 'osReadBinary'
+#endif
 
 #if os(Windows)
 	// osRename moves a file or a directory, and replaces what is at the destination.

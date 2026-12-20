@@ -1,0 +1,17 @@
+// A call of a __Raw intrinsic that the target's system does not lower, or of an import that it has no row for, is refused in the
+// runtime (E3104, E3993). Compiled for wasm32-wasi the runtime is not refused it: its shared files keep arms of other systems, and
+// the call is a trap where a program reaches it.
+let wasmTrapProgram = "function main() returns ExitCode\n\t_ = __Raw.syscall1(0, arg1: 0)\n\t_ = __Raw.callImport1(\"getpid\", arg1: 0)\n\treturn 0\nend 'main'\n"
+
+test 'the runtime for wasm32-wasi is given the call of what its system does not lower, and the runtime for each other system is refused it'
+	var made = TestDirectory.make("wasm-runtime", of: "traps")
+	let runtimeModule = RuntimeModule.under(made, file: "traps.maxon")
+	writeTestFile(runtimeModule.path, text: wasmTrapProgram)
+	let checked = checkedPath(runtimeModule.path, options: made.process.options(runtimeModule.home.clone()), shared: false, checks: Checks.every, lanes: CheckLanes.ownLane)
+	let found = formattedErrors(checked.errs)
+	made.ended()
+	if found.contains("wasm32-wasi") then panic("the runtime for wasm32-wasi was refused: {found}")
+	for target in ["x64-windows", "arm64-macos", "x64-linux", "arm64-linux"] 'natives'
+		if not found.contains(target) then panic("the runtime for {target} was given a call that its system does not lower: {found}")
+	end 'natives'
+end 'the runtime for wasm32-wasi is given the call of what its system does not lower, and the runtime for each other system is refused it'

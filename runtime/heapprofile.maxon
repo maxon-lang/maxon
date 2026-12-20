@@ -499,68 +499,72 @@ function tableRemove(profile Count, box Count) returns Count
 	return bucket
 end 'tableRemove'
 
-// heapProfileWriteFile is heapProfileAtExit of a build given --heap-profile: it writes the .mxheap file at the path that the
-// start unit holds (__Raw.heapProfilePathAddress), with the build id the link stamped below it, the status, the rate, the
-// heap's own counts of the process and each bucket, its figures at the peak resolved (peakFigure) and its figures in use as
-// those at the exit. It runs at every end of the program, a fault's signal stack among them, so it allocates nothing and takes
-// no lock: a bucket another thread is changing as the process ends is written as its words are read, and a bucket is on the
-// list only once its key is written. A process that ended before the profile's start writes no file, and a failure to write
-// is silent, since the program is ending.
-function heapProfileWriteFile(status Count)
-	let profile = processHeapProfile()
-	if profile == noHeapProfile then return
-	let path = __Raw.heapProfilePathAddress()
-	let slot = __Raw.wrappingAdd(profile, right: profileWriteSlotOffset)
-	if not openSidecar(path, slot: slot) then return
-	let first = __Raw.loadAcquire(profile, offset: profileBucketsOffset)
-	var count = 0 as Count
-	var bucket = first
-	while bucket != noBox 'count'
-		count = __Raw.wrappingAdd(count, right: 1)
-		bucket = __Raw.loadWord(bucket, offset: bucketNextOffset)
-	end 'count'
-	let buffer = __Raw.loadWord(profile, offset: profileWriteRoomOffset)
-	__Raw.storeWord(buffer, offset: mxheapMagicOffset, value: mxheapMagic)
-	__Raw.storeWord(buffer, offset: mxheapVersionOffset, value: mxheapVersion)
-	__Raw.storeWord(buffer, offset: mxheapBuildIdOffset, value: __Raw.loadWord(__Raw.wrappingSub(path, right: heapProfileBuildIdBelow), offset: 0))
-	__Raw.storeWord(buffer, offset: mxheapStatusOffset, value: status)
-	__Raw.storeWord(buffer, offset: mxheapRateOffset, value: __Raw.loadWord(profile, offset: profileRateOffset))
-	__Raw.storeWord(buffer, offset: mxheapAllocationsOffset, value: heapProcessAllocs())
-	__Raw.storeWord(buffer, offset: mxheapFreesOffset, value: heapProcessFrees())
-	__Raw.storeWord(buffer, offset: mxheapBytesOffset, value: heapProcessBytes())
-	__Raw.storeWord(buffer, offset: mxheapBucketCountOffset, value: count)
-	var filled = mxheapHeaderBytes
-	let peakClock = __Raw.loadWord(profile, offset: profilePeakClockOffset)
-	bucket = first
-	while bucket != noBox 'buckets'
-		filled = profileRoom(slot, buffer: buffer, filled: filled, bytes: mxheapBucketFramesOffset)
-		let record = __Raw.wrappingAdd(buffer, right: filled)
-		let depth = __Raw.loadWord(bucket, offset: bucketDepthOffset)
-		__Raw.storeWord(record, offset: mxheapBucketDepthOffset, value: depth)
-		__Raw.storeWord(record, offset: mxheapBucketFlagsOffset, value: __Raw.loadWord(bucket, offset: bucketFlagsOffset))
-		__Raw.storeWord(record, offset: mxheapBucketSizeOffset, value: __Raw.loadWord(bucket, offset: bucketSizeOffset))
-		__Raw.storeWord(record, offset: mxheapBucketAllocatedObjectsOffset, value: __Raw.loadWord(bucket, offset: bucketAllocObjectsOffset))
-		__Raw.storeWord(record, offset: mxheapBucketAllocatedBytesOffset, value: __Raw.loadWord(bucket, offset: bucketAllocBytesOffset))
-		__Raw.storeWord(record, offset: mxheapBucketPeakObjectsOffset, value: peakFigure(bucket, peakClock: peakClock, inUse: bucketInUseObjectsOffset, saved: bucketPeakObjectsOffset))
-		__Raw.storeWord(record, offset: mxheapBucketPeakBytesOffset, value: peakFigure(bucket, peakClock: peakClock, inUse: bucketInUseBytesOffset, saved: bucketPeakBytesOffset))
-		__Raw.storeWord(record, offset: mxheapBucketExitObjectsOffset, value: __Raw.loadWord(bucket, offset: bucketInUseObjectsOffset))
-		__Raw.storeWord(record, offset: mxheapBucketExitBytesOffset, value: __Raw.loadWord(bucket, offset: bucketInUseBytesOffset))
-		filled = __Raw.wrappingAdd(filled, right: mxheapBucketFramesOffset)
-		for i in 0 upto depth 'frames'
-			filled = profileRoom(slot, buffer: buffer, filled: filled, bytes: wordBytes)
-			__Raw.storeWord(buffer, offset: filled, value: __Raw.loadWord(bucket, offset: __Raw.wrappingAdd(bucketFramesOffset, right: frameWordsBytes(i))))
-			filled = __Raw.wrappingAdd(filled, right: wordBytes)
-		end 'frames'
-		bucket = __Raw.loadWord(bucket, offset: bucketNextOffset)
-	end 'buckets'
-	_ = writeSlot(slot, data: buffer, length: filled)
-	closeSidecar(slot)
-end 'heapProfileWriteFile'
+// The write of the profile to its file is missing on wasm32-wasi, which has no file to write it to (heapProfileWriteFile is an entry
+// that runtime_entries.tsv marks missing there).
+#if os(Windows) or os(Linux) or os(macOS)
+	// heapProfileWriteFile is heapProfileAtExit of a build given --heap-profile: it writes the .mxheap file at the path that the
+	// start unit holds (__Raw.heapProfilePathAddress), with the build id the link stamped below it, the status, the rate, the
+	// heap's own counts of the process and each bucket, its figures at the peak resolved (peakFigure) and its figures in use as
+	// those at the exit. It runs at every end of the program, a fault's signal stack among them, so it allocates nothing and takes
+	// no lock: a bucket another thread is changing as the process ends is written as its words are read, and a bucket is on the
+	// list only once its key is written. A process that ended before the profile's start writes no file, and a failure to write
+	// is silent, since the program is ending.
+	function heapProfileWriteFile(status Count)
+		let profile = processHeapProfile()
+		if profile == noHeapProfile then return
+		let path = __Raw.heapProfilePathAddress()
+		let slot = __Raw.wrappingAdd(profile, right: profileWriteSlotOffset)
+		if not openSidecar(path, slot: slot) then return
+		let first = __Raw.loadAcquire(profile, offset: profileBucketsOffset)
+		var count = 0 as Count
+		var bucket = first
+		while bucket != noBox 'count'
+			count = __Raw.wrappingAdd(count, right: 1)
+			bucket = __Raw.loadWord(bucket, offset: bucketNextOffset)
+		end 'count'
+		let buffer = __Raw.loadWord(profile, offset: profileWriteRoomOffset)
+		__Raw.storeWord(buffer, offset: mxheapMagicOffset, value: mxheapMagic)
+		__Raw.storeWord(buffer, offset: mxheapVersionOffset, value: mxheapVersion)
+		__Raw.storeWord(buffer, offset: mxheapBuildIdOffset, value: __Raw.loadWord(__Raw.wrappingSub(path, right: heapProfileBuildIdBelow), offset: 0))
+		__Raw.storeWord(buffer, offset: mxheapStatusOffset, value: status)
+		__Raw.storeWord(buffer, offset: mxheapRateOffset, value: __Raw.loadWord(profile, offset: profileRateOffset))
+		__Raw.storeWord(buffer, offset: mxheapAllocationsOffset, value: heapProcessAllocs())
+		__Raw.storeWord(buffer, offset: mxheapFreesOffset, value: heapProcessFrees())
+		__Raw.storeWord(buffer, offset: mxheapBytesOffset, value: heapProcessBytes())
+		__Raw.storeWord(buffer, offset: mxheapBucketCountOffset, value: count)
+		var filled = mxheapHeaderBytes
+		let peakClock = __Raw.loadWord(profile, offset: profilePeakClockOffset)
+		bucket = first
+		while bucket != noBox 'buckets'
+			filled = profileRoom(slot, buffer: buffer, filled: filled, bytes: mxheapBucketFramesOffset)
+			let record = __Raw.wrappingAdd(buffer, right: filled)
+			let depth = __Raw.loadWord(bucket, offset: bucketDepthOffset)
+			__Raw.storeWord(record, offset: mxheapBucketDepthOffset, value: depth)
+			__Raw.storeWord(record, offset: mxheapBucketFlagsOffset, value: __Raw.loadWord(bucket, offset: bucketFlagsOffset))
+			__Raw.storeWord(record, offset: mxheapBucketSizeOffset, value: __Raw.loadWord(bucket, offset: bucketSizeOffset))
+			__Raw.storeWord(record, offset: mxheapBucketAllocatedObjectsOffset, value: __Raw.loadWord(bucket, offset: bucketAllocObjectsOffset))
+			__Raw.storeWord(record, offset: mxheapBucketAllocatedBytesOffset, value: __Raw.loadWord(bucket, offset: bucketAllocBytesOffset))
+			__Raw.storeWord(record, offset: mxheapBucketPeakObjectsOffset, value: peakFigure(bucket, peakClock: peakClock, inUse: bucketInUseObjectsOffset, saved: bucketPeakObjectsOffset))
+			__Raw.storeWord(record, offset: mxheapBucketPeakBytesOffset, value: peakFigure(bucket, peakClock: peakClock, inUse: bucketInUseBytesOffset, saved: bucketPeakBytesOffset))
+			__Raw.storeWord(record, offset: mxheapBucketExitObjectsOffset, value: __Raw.loadWord(bucket, offset: bucketInUseObjectsOffset))
+			__Raw.storeWord(record, offset: mxheapBucketExitBytesOffset, value: __Raw.loadWord(bucket, offset: bucketInUseBytesOffset))
+			filled = __Raw.wrappingAdd(filled, right: mxheapBucketFramesOffset)
+			for i in 0 upto depth 'frames'
+				filled = profileRoom(slot, buffer: buffer, filled: filled, bytes: wordBytes)
+				__Raw.storeWord(buffer, offset: filled, value: __Raw.loadWord(bucket, offset: __Raw.wrappingAdd(bucketFramesOffset, right: frameWordsBytes(i))))
+				filled = __Raw.wrappingAdd(filled, right: wordBytes)
+			end 'frames'
+			bucket = __Raw.loadWord(bucket, offset: bucketNextOffset)
+		end 'buckets'
+		_ = writeSlot(slot, data: buffer, length: filled)
+		closeSidecar(slot)
+	end 'heapProfileWriteFile'
 
-// profileRoom makes room for bytes more in the exit write's buffer, filled up to filled, writing what it holds to the sidecar's
-// slot where the room is too short, and gives where the room starts.
-function profileRoom(slot Count, buffer Count, filled Count, bytes Count) returns Count
-	if __Raw.wrappingAdd(filled, right: bytes) <= heapProfileWriteBytes then return filled
-	_ = writeSlot(slot, data: buffer, length: filled)
-	return 0
-end 'profileRoom'
+	// profileRoom makes room for bytes more in the exit write's buffer, filled up to filled, writing what it holds to the sidecar's
+	// slot where the room is too short, and gives where the room starts.
+	function profileRoom(slot Count, buffer Count, filled Count, bytes Count) returns Count
+		if __Raw.wrappingAdd(filled, right: bytes) <= heapProfileWriteBytes then return filled
+		_ = writeSlot(slot, data: buffer, length: filled)
+		return 0
+	end 'profileRoom'
+#endif

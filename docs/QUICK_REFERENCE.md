@@ -528,7 +528,7 @@ end 'main'
 ```
 
 A directive stands on a line of its own at the indentation of the code around it, and the code of a branch one tab deeper.
-Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `arch(x64)`, `arch(arm64)`, `testing(...)`, `rcSanitize(...)`, `leakReport(...)`, `debugstream(...)` and `bootstrap(...)`; any other function is E2064, and a malformed condition is E2065. (`os(Wasi)` and `arch(wasm32)` are read but the wasm target returns in a later release.) Boolean operators: `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Can appear at top-level, inside function bodies, and inside `type`, `enum`, `union`, `interface`, and `extension` bodies. Nested `#if` blocks are supported. An `#if` with no `#endif`, or an `#else` or `#endif` with no `#if`, is E2063.
+Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)`, `arch(x64)`, `arch(arm64)`, `arch(wasm32)`, `testing(...)`, `rcSanitize(...)`, `leakReport(...)`, `debugstream(...)` and `bootstrap(...)`; any other function is E2064, and a malformed condition is E2065. (`os(Wasi)` and `arch(wasm32)` are true in a build for `wasm32-wasi`, and false in every other.) Boolean operators: `not`, `and`, `or` (precedence: `or` < `and` < `not`), plus parentheses for grouping. Can appear at top-level, inside function bodies, and inside `type`, `enum`, `union`, `interface`, and `extension` bodies. Nested `#if` blocks are supported. An `#if` with no `#endif`, or an `#else` or `#endif` with no `#if`, is E2063.
 
 ## Control Flow
 
@@ -1700,7 +1700,7 @@ maxon spec-test              # Run spec fragment tests (the COMPILER's own suite
 
 `maxon lsp` serves the Language Server Protocol on standard input and output, `maxon dap` the Debug Adapter Protocol (on x64
 Windows and arm64 macOS), and `maxon mcp` the Model Context Protocol. `maxon build --coverage` and `maxon coverage run|report` measure which
-lines and branch arms a program runs, `maxon profile run` where its CPU time goes, and `maxon build --heap-profile` and `maxon heap run|report` which stacks allocate its heap. The wasm target returns in a later release.
+lines and branch arms a program runs, `maxon profile run` where its CPU time goes, and `maxon build --heap-profile` and `maxon heap run|report` which stacks allocate its heap. `maxon build --target=wasm32-wasi` writes a WebAssembly component (see [CLI_REFERENCE.md](CLI_REFERENCE.md#targets)), which `vendor/wasmtime` runs. `profile` returns in a later release.
 See [CLI_REFERENCE.md](CLI_REFERENCE.md#commands) for every command and flag.
 
 ### Unit tests

@@ -181,14 +181,14 @@ empty cell, and a cell that holds several values is a comma list. Readers find a
 | Column | Holds |
 |---|---|
 | `target` | `<cpu>-<os>`, as `--target=` spells it |
-| `runner` | the GitHub runner that runs it natively, as `runs-on` of the workflows that matrix over its row. `-` makes it a cross target, which the `native` selector of `matrix.sh` leaves out |
+| `runner` | the GitHub runner that runs it natively, as `runs-on` of the workflows that matrix over its row. `-` makes it a cross target, which the `native` selector of `matrix.sh` leaves out (`wasm32-wasi` is one: no GitHub runner is that target, and its executables run through the vendored wasmtime on every native one) |
 | `executable` | the extension of its executables |
 | `archive` | the extension of its release archive |
 | `channels` | where a release ships it: `release`, `homebrew`, `install-sh`, `install-ps1`, `docker` |
 | `docker` | its Docker platform architecture |
 | `shell` | the login shell `install-script.yml` runs `install.sh` under |
 | `roles` | the CI work the row's lane hosts, as a comma list of the roles below; a workflow tests one with `contains(format(',{0},', matrix.roles), ',<role>,')`, or selects the rows that hold it with `matrix.sh`'s `roles=<role>` |
-| `gate-parts` | the gate jobs of the lane's CI run other than `main`, as a comma list, each job's parts joined by `+`: `fuzz,cross,run` is three jobs, `fuzz+cross,run` is two (one that runs both parts and one that runs `run`), `-` is none. `ci.yml` makes one `gate-parts` job per item (`matrix.sh json --each part=gate-parts native roles=gate`) and passes it to `gate check --part=`; the row with the role `cross-built-compiler` has the same cell, and `ci.yml` makes its `cross-built-lanes` jobs the same way and passes each to `gate suites --part=` |
+| `gate-parts` | the gate jobs of the lane's CI run other than `main`, as a comma list, each job's parts joined by `+`: `fuzz,cross,run,wasm` is four jobs, `fuzz+cross,run` is two (one that runs both parts and one that runs `run`), `-` is none. `ci.yml` makes one `gate-parts` job per item (`matrix.sh json --each part=gate-parts native roles=gate`) and passes it to `gate check --part=`; the row with the role `cross-built-compiler` has the same cell, and `ci.yml` makes its `cross-built-lanes` jobs the same way and passes each to `gate suites --part=` |
 
 The roles a row can hold:
 

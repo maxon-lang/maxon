@@ -401,12 +401,33 @@ function importsText(imports Imports, systems target.OsReaches) returns String
 		b = "{b}{importCasesGiving(imports, system: s.name, gives: giving)}"
 	end 'systems'
 	b = "{b}\tend 'host'\nend 'hostImportSystem'\n"
-	b = "{b}\n// hostImportName is the C name of the function.\n"
+	b = "{b}\n// hostImportName is the C name of the function of a library, or the name of the interface and the function of a component, apart\n"
+	b = "{b}// by #.\n"
 	b = "{b}function hostImportName(host HostImport) returns String\n\treturn match host 'host'\n"
 	for f in imports 'names'
 		b = "{b}{givesArm(f.caseName(), text: f.name)}"
 	end 'names'
 	b = "{b}\tend 'host'\nend 'hostImportName'\n"
+	b = "{b}\n// ImportCoreType is a core WebAssembly type that a word of a component function's signature travels as.\n"
+	b = "{b}enum ImportCoreType\n"
+	for c in CoreType.allCaseNames 'core'
+		b = "{b}\t{c}\n"
+	end 'core'
+	b = "{b}end 'ImportCoreType'\n"
+	b = "{b}\ntypealias ImportCoreTypes = Array with ImportCoreType\n"
+	b = "{b}\n// ImportSignature is the parameters and the results of a component function as core WebAssembly types.\n"
+	b = "{b}type ImportSignature\n\tvar params as ImportCoreTypes\n\tvar results as ImportCoreTypes\n\n"
+	b = "{b}\tstatic function make(consumes params ImportCoreTypes, consumes results ImportCoreTypes) returns ImportSignature\n"
+	b = "{b}\t\treturn ImportSignature\{params: params, results: results\}\n\tend 'make'\nend 'ImportSignature'\n"
+	b = "{b}\n// hostImportSignature is the core WebAssembly signature of a function of a component, none for a function of a library.\n"
+	b = "{b}function hostImportSignature(host HostImport) returns Option with ImportSignature\n\treturn match host 'host'\n"
+	for s in systems 'libraries'
+		if s.reach != target.SystemReach.components then b = "{b}{importCasesGiving(imports, system: s.name, gives: "Option.none")}"
+	end 'libraries'
+	for f in imports 'signatures'
+		b = "{b}{signatureArm(f)}"
+	end 'signatures'
+	b = "{b}\tend 'host'\nend 'hostImportSignature'\n"
 	b = "{b}\n// hostImportFixed is the words of a variadic function that go in registers, none for a function that is not variadic.\n"
 	b = "{b}function hostImportFixed(host HostImport) returns Option with Count\n"
 	for f in imports 'fixed'
@@ -436,6 +457,24 @@ function importsText(imports Imports, systems target.OsReaches) returns String
 	end 'named'
 	return b
 end 'importsText'
+
+// signatureArm is the arm of hostImportSignature for a row that has a signature, none for a row that has not.
+function signatureArm(f Import) returns String
+	return match f.signature 'signature'
+		some(signature) gives "\t\t{f.caseName()} gives Option.some(ImportSignature.make({coreTypesText(signature.params)}, results: {coreTypesText(signature.results)}))\n"
+		none gives ""
+	end 'signature'
+end 'signatureArm'
+
+// coreTypesText is the expression of an ImportCoreTypes of the types.
+function coreTypesText(types CoreTypes) returns String
+	if types.count() == 0 then return "ImportCoreTypes.create(0)"
+	var names = StringArray.create(0)
+	for t in types 'types'
+		names.push("ImportCoreType.{t}")
+	end 'types'
+	return "ImportCoreTypes from [{output.joined(names, separator: ", ")}]"
+end 'coreTypesText'
 
 // importsOf are the import rows of a system, in the table's order.
 function importsOf(imports Imports, system String) returns Imports

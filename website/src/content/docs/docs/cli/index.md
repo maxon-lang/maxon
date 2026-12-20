@@ -800,4 +800,3 @@ flag is refused or absent.
 
 - `maxon lint --define`, `--metrics` and the target word (#794).
 - `maxon debug --dump-info` of the section `statements`, and of a `.mxdbg` path as its input (#795).
-- WebAssembly output (#425).

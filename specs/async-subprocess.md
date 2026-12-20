@@ -1210,7 +1210,7 @@ error E3057: specs/async-subprocess/async-subprocess.error.bare-call-requires-tr
 
 <!-- test: async-subprocess.error.rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The other half: it spawns a Windows child through `__gt_process_run`, so a program that reaches it
 on any other target is refused at the call's own span with **E3104**. ⚠ Outside that gate the same program
 dies as a BACKEND PANIC three tiers down rather than as a diagnostic, which is what the gate buys.
@@ -1221,12 +1221,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:28: this construct lowers to the runtime entry '__gt_process_run', which has no wasm32-wasi implementation
+error E3104: specs/async-subprocess/async-subprocess.error.rejected-on-wasm.maxon:3:28: '__Builtins.runProcess' lowers to the runtime entry 'rt.os.runCommandLine', which has no wasm32-wasi implementation
 ```
 
 <!-- test: async-subprocess.rejected-on-wasm-when-unreached -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 **An unreached call is refused too, and that is the half worth pinning.** `spawner` is never called,
 yet its intrinsic is refused: `__Builtins.runProcess` emits `__gt_process_run` in the program's own source — a library-tier case's files included, because a project rooted under `stdlib/` keeps its own files as the program's rather than recording them as library source (`StdlibLoader.setAsideTheUsersOwnLibraryFiles`), where
 `SemanticCheck.requireTargetSupportsCallee` is reachability-BLIND — it visits every function, and
@@ -1246,7 +1246,7 @@ end 'main'
 public typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:24: this construct lowers to the runtime entry '__gt_process_run', which has no wasm32-wasi implementation
+error E3104: specs/async-subprocess/async-subprocess.rejected-on-wasm-when-unreached.maxon:3:24: '__Builtins.runProcess' lowers to the runtime entry 'rt.os.runCommandLine', which has no wasm32-wasi implementation
 ```
 
 <!-- test: async-subprocess.the-bare-name-is-an-ordinary-declaration -->

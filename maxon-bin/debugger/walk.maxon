@@ -53,7 +53,9 @@ union ContextRoute
 			linux gives match target.arch 'arch'
 				x64 gives Option.some(ContextRoute.baseSlot)
 				arm64 gives Option.some(ContextRoute.base)
+				wasm32 gives panic("debugger: wasm32 has no Linux thread")
 			end 'arch'
+			wasi gives panic("debugger: no debug session walks a Wasi program")
 		end 'system'
 	end 'of'
 
@@ -170,6 +172,7 @@ type LinuxSigframe
 		return match arch 'arch'
 			x64 gives LinuxSigframe{ucontext: target.linuxX64SigframeUcontextOffset as Count, registers: target.linuxX64UcontextRegistersOffset as Count, vectors: target.linuxX64FpstateVectorsOffset as Count, fpstate: Option.some(target.linuxX64UcontextFpstateOffset as Count)}
 			arm64 gives LinuxSigframe{ucontext: target.linuxArm64SigframeUcontextOffset as Count, registers: target.linuxArm64UcontextRegistersOffset as Count, vectors: target.linuxArm64UcontextVectorsOffset as Count, fpstate: Option.none}
+			wasm32 gives panic("debugger: wasm32 has no of")
 		end 'arch'
 	end 'of'
 end 'LinuxSigframe'
@@ -321,6 +324,7 @@ type FrameWalk
 				some(bytes) gives memory.readWord(minus(frame.fp, by: bytes))
 				none gives Option.none
 			end 'below'
+			wasm32 gives panic("debugger: wasm32 has no preemptedLink")
 		end 'arch'
 	end 'preemptedLink'
 
@@ -332,6 +336,7 @@ type FrameWalk
 		let name = match arch 'arch'
 			x64 gives mxdbg.AsyncPreemptX64PrologueBytesFigureName
 			arm64 gives mxdbg.AsyncPreemptArm64PrologueBytesFigureName
+			wasm32 gives panic("debugger: wasm32 has no unrecordedPreempt")
 		end 'arch'
 		return match consumes code.sidecar().figureCountNamed(name) 'prologue'
 			some(bytes) gives self.offsetInFunction(code, frame: frame) < bytes or self.inPreemptEpilogue(code, frame: frame)
@@ -346,6 +351,7 @@ type FrameWalk
 				some(bytes) gives self.bytesLeftInFunction(code, frame: frame) <= bytes
 				none gives true
 			end 'epilogue'
+			wasm32 gives panic("debugger: wasm32 has no inPreemptEpilogue")
 		end 'arch'
 	end 'inPreemptEpilogue'
 
@@ -359,6 +365,7 @@ type FrameWalk
 			let name = match arch 'arch'
 				x64 gives mxdbg.AsyncPreemptX64FrameBytesFigureName
 				arm64 gives mxdbg.AsyncPreemptArm64FrameBytesFigureName
+				wasm32 gives panic("debugger: wasm32 has no preemptStopped")
 			end 'arch'
 			let size = code.sidecar().figureCountNamed(name)
 			if not size.isSome() then return Option.none
@@ -409,9 +416,14 @@ type FrameWalk
 	// entry finds its ucontext in that frame's registers.
 	function signalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
 		return match system 'system'
-			macos gives self.macosSignalStopped(memory, code: code, frame: frame)
+			#if not os(Wasi)
+				macos gives self.macosSignalStopped(memory, code: code, frame: frame)
+			#else
+				macos gives panic("debugger: a Mach host is a macOS compiler's, and none runs on Wasi")
+			#endif
 			linux gives self.linuxSignalStopped(memory, frame: frame)
 			windows gives panic("debugger: a walk of a Windows program met rt.sigreturn, which no Windows program has")
+			wasi gives panic("debugger: no debug session walks a Wasi program")
 		end 'system'
 	end 'signalStopped'
 
@@ -444,17 +456,19 @@ type FrameWalk
 		return Option.some(contextSeed(RegisterFile.make(arch, pc: word(saved, at: try first * wordBytes otherwise panic("debugger: a register file past memory"), width: wordBytes), general: generals, vectorLows: vectorLows)))
 	end 'linuxSignalStopped'
 
-	function macosSignalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
-		let context = self.deliveredContext(memory, code: code, frame: frame)
-		if not context.isSome() then return Option.none
-		let saved = memory.readWord(plus(context.unwrap(), by: target.macosUcontextMcontextOffset))
-		if not saved.isSome() then return Option.none
-		let mcontext = saved.unwrap()
-		let general = memory.readMemory(plus(mcontext, by: target.macosMcontextThreadStateOffset), count: savedGeneralBytes)
-		let vector = memory.readMemory(plus(mcontext, by: target.macosMcontextNeonStateOffset), count: savedVectorBytes)
-		if not general.isSome() or not vector.isSome() then return Option.none
-		return Option.some(contextSeed(registersOfSaved(general.unwrap(), vector: vector.unwrap())))
-	end 'macosSignalStopped'
+	#if not os(Wasi)
+		function macosSignalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+			let context = self.deliveredContext(memory, code: code, frame: frame)
+			if not context.isSome() then return Option.none
+			let saved = memory.readWord(plus(context.unwrap(), by: target.macosUcontextMcontextOffset))
+			if not saved.isSome() then return Option.none
+			let mcontext = saved.unwrap()
+			let general = memory.readMemory(plus(mcontext, by: target.macosMcontextThreadStateOffset), count: savedGeneralBytes)
+			let vector = memory.readMemory(plus(mcontext, by: target.macosMcontextNeonStateOffset), count: savedVectorBytes)
+			if not general.isSome() or not vector.isSome() then return Option.none
+			return Option.some(contextSeed(registersOfSaved(general.unwrap(), vector: vector.unwrap())))
+		end 'macosSignalStopped'
+	#endif
 
 	function deliveredContext(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
 		let reader = code.sidecar()

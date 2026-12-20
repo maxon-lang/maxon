@@ -68,6 +68,10 @@ let specsLane = "specs"
 
 let nativeLane = "native"
 
+// wasmLane holds the step that holds the spec tests of wasm32-wasi to its own list of passes, run by the vendored wasmtime: the part
+// wasm, which one row of targets.tsv gives to its jobs.
+let wasmLane = "wasm"
+
 let behavioursSuffix = "-behaviours"
 
 // focusedLane holds the steps that only the focused gate runs, which no phase of the suites has.
@@ -80,6 +84,17 @@ let specsUnsharedStep = "specs unshared"
 
 let specsUnsharedPrefix = "specs unshared: "
 
+// specsOnWasmStep is the step of the wasm lane.
+let specsOnWasmStep = "specs on wasm32-wasi"
+
+// wasmSpecsTarget is the target of the wasm lane's spec tests, and wasmtimeTool the vendored tool that runs its executables, which
+// tools/scripts/fetch-vendor.sh places in vendor/ for the host.
+let wasmSpecsTarget = "wasm32-wasi"
+
+let wasmtimeTool = "wasmtime"
+
+let fetchVendorScript = "tools/scripts/fetch-vendor.sh"
+
 // realGitTests are the tests of the landing that run git on repositories of their own (tools/gate/land): a manual file, which
 // the gate's tests leave out for their time.
 let realGitTests = "tools/gate/land/landing.manual.maxtest"
@@ -91,6 +106,8 @@ let partFuzz = "fuzz"
 let partCross = "cross"
 
 let partRun = "run"
+
+let partWasm = "wasm"
 
 // capFlag gives the minutes that the CI job of the run may take (ci.yml's matrix cap), which the run weighs its wall time against
 // (Times.budgetText).
@@ -113,8 +130,15 @@ end 'crossBuiltOnlyWhy'
 
 // allParts are the parts of the gate, in the order CI's jobs list them.
 function allParts() returns StringArray
-	return [partMain, partFuzz, partCross, partRun]
+	return [partMain, partFuzz, partCross, partRun, partWasm]
 end 'allParts'
+
+// everyLaneParts are the parts that each lane of CI runs in a job of its own. A part of allParts that is not one of them is run by
+// the jobs of one lane alone, the row of targets.tsv that names it in its gate-parts: its work needs no more of a host than any
+// native one has, and one host's run of it is every host's.
+function everyLaneParts() returns StringArray
+	return [partMain, partFuzz, partCross, partRun]
+end 'everyLaneParts'
 
 // compileOnlyFlags are the corpus runner's flags that compile its cases for a target and run none.
 export function compileOnlyFlags(t String) returns StringArray
@@ -137,6 +161,7 @@ function lanePart(lane String, host Host) returns Option with String
 	if lane == crossLane or lane == libraryLane then return Option.some(partCross.clone())
 	if lane == checksLane or lane == serversLane or lane == buildsLane or lane == debugInfoLane then return Option.some(partMain.clone())
 	if lane == specsLane or lane == nativeLane or lane == "{nativeLane}{behavioursSuffix}" then return Option.some(partRun.clone())
+	if lane == wasmLane then return Option.some(partWasm.clone())
 	for t in otherRunTargets(host) 'others'
 		if lane == t or lane == "{t}{behavioursSuffix}" then return Option.some(partRun.clone())
 	end 'others'
@@ -309,6 +334,7 @@ union Work
 	selftestOn(target String)
 	corpusOn(target String)
 	behavioursOn(target String)
+	specsOnWasm
 	memcheck
 
 	// runsTests is whether the work runs `maxon test`, whose runner decides where and how each of its test processes starts.
@@ -354,6 +380,7 @@ union Work
 			stdlibCompilesFor or
 			corpusOn or
 			behavioursOn or
+			specsOnWasm or
 			memcheck gives false
 		end 'work'
 	end 'runsTests'
@@ -481,6 +508,9 @@ export type Suite
 			all.push(Step.make("corpus on {t}", lane: t, work: Work.corpusOn(t.clone())))
 			all.push(Step.make("behaviours on {t}", lane: "{t}{behavioursSuffix}", work: Work.behavioursOn(t.clone())))
 		end 'others'
+		// wasm32-wasi's executables run on every host that has the vendored wasmtime, which the step fetches: the spec tests are held
+		// to the list of the target, as the others are to passed.txt.
+		all.push(Step.make(specsOnWasmStep, lane: wasmLane, work: Work.specsOnWasm))
 		all.push(Step.make(memcheckStep, lane: nativeLane if host.target == wslTarget else wslTarget, work: Work.memcheck))
 		return all
 	end 'steps'
@@ -488,7 +518,7 @@ export type Suite
 	// phases are the lanes of each phase that the run has, the second beginning when the first has ended.
 	export function phases() returns Phases
 		var first = StringArray.create(0)
-		first.append([checksLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane])
+		first.append([checksLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane, wasmLane])
 		var second = StringArray.create(0)
 		second.push("{nativeLane}{behavioursSuffix}")
 		for t in otherRunTargets(host) 'others'
@@ -553,6 +583,7 @@ export type Suite
 			selftestOn(t) then try self.otherSelftest(t)
 			corpusOn(t) then try self.otherCorpus(t)
 			behavioursOn(t) then try self.otherBehaviours(t)
+			specsOnWasm then try self.specsOnWasm()
 			memcheck then try Memcheck.run(self)
 		end 'work'
 	end 'perform'
@@ -784,6 +815,14 @@ export type Suite
 		if not out.succeeded then throw sys.fail("{specs.lostLines(out.output).joined(separator: "\n")}\n{specsUnsharedPrefix}{counts}")
 		print("{specsUnsharedPrefix}{counts}\n")
 	end 'specsUnshared'
+
+	// specsOnWasm is the wasm lane's step: the spec tests, compiled for wasm32-wasi and run by the vendored wasmtime, held to the
+	// tests of the target's own list (specs/passed.wasm32-wasi.txt). wasmtime is fetched first where vendor/ lacks it, which
+	// fetch-vendor.sh does nothing for where it has the pinned version.
+	function specsOnWasm() throws sys.Failure
+		_ = try sys.capture(root, env: sys.noEnvironment(), name: try hosts.bashProgram(root), args: [fetchVendorScript, wasmtimeTool])
+		try specs.requiredOn(root, compiler: compiler, target: wasmSpecsTarget)
+	end 'specsOnWasm'
 
 	// otherCorpus runs the corpus for another target that the host runs.
 	function otherCorpus(t String) throws sys.Failure

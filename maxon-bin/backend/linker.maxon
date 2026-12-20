@@ -433,7 +433,8 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	for option in choice.options 'options'
 		pending.push(PendingOption.make(option.witness.clone(), saved: substitute(defined, symbols: symbols, substitutes: option.substitutes)))
 	end 'options'
-	markLive(links, units: units, symbols: symbols, defined: defined, start: start)
+	var refusals = LinkRefusals.of(platform.system)
+	markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
 	var scheduled = false
 	var marking = true
 	while marking 'choose'
@@ -456,9 +457,22 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 		pending = waiting
 		if marking 'again'
 			forgetLive(links)
-			markLive(links, units: units, symbols: symbols, defined: defined, start: start)
+			markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
 		end 'again'
 	end 'choose'
+	if platform.isWasm() and scheduled then refusals.note("the program reaches the scheduler, whose green threads switch stacks by rt.stackSwitch, which the runtime of {platform.name()} has no implementation of")
+	if refusals.any() then return Linked.refusing(refusals.texts.clone(), copies: copies, format: ast.imageFormatOf(platform.system))
+	if platform.isWasm() 'wasm'
+		var substituted = SavedTargetList.create(0)
+		for saving in [settled, saved] as Array with SavedTargetList 'lists'
+			substituted.append(saving.clone())
+		end 'lists'
+		for option in pending 'options'
+			substituted.append(option.saved.clone())
+		end 'options'
+		let component = linkWasm(links, units: units, symbols: symbols, defined: defined, substituted: substituted)
+		return Linked.make(component, symbolMap: "", lines: CodeLines.none(), scheduled: false, copies: copies, parts: LinkedParts.none())
+	end 'wasm'
 	let sizes = layOut(links, arch: platform.arch)
 	let preemptible = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
 	let waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
@@ -621,21 +635,67 @@ function defineAt(mutates symbols SymbolIds, mutates defined LinkTargetList, id 
 end 'defineAt'
 
 // markLive finds the sections and pieces that the entry reaches through the symbols and data their code refers to. The
-// layout does not depend on the order they are found in.
-function markLive(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, start LinkTarget)
+// layout does not depend on the order they are found in. What its code refers to that the target's runtime cannot give it is in
+// refusals after it (LinkRefusals).
+function markLive(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, start LinkTarget, mutates refusals LinkRefusals)
 	var work = LiveSectionList.create(0)
+	refusals.begin()
 	reachCode(links, work: work, unit: start.unit, part: start.part)
 	var at = 0 as Count
 	while at < work.count() 'reach'
 		let section = work.get(at).clone()
 		at = at + 1
-		markSection(links, u: units.at(section.unit), symbols: symbols, defined: defined, section: section, work: work)
+		markSection(links, u: units.at(section.unit), symbols: symbols, defined: defined, section: section, work: work, refusals: refusals)
 	end 'reach'
 end 'markLive'
 
+typealias EntryTexts = table.StringMap with String
+
+// LinkRefusals are what the last mark of a link found that the runtime of the target cannot give the program, which the check
+// refuses at the call that makes it (check/targetreach.maxon) and which a program no check found is refused here with the same
+// E3104, never linked: a symbol that live code refers to and that no unit defines, and an entry that the target lacks
+// (ir.entryMissingOn), each with the function that refers to it, once.
+type LinkRefusals
+	// lacking is, for each entry that the target lacks, its symbol and its text.
+	var lacking as EntryTexts
+	var texts as ast.StringList
+
+	static function of(system ast.TargetSystem) returns LinkRefusals
+		var lacking = EntryTexts.new()
+		if ast.systemMissesEntries(system) 'some'
+			for entry in ir.Rt.allCases 'entries'
+				if ir.entryMissingOn(entry, system: system) then lacking.insert(ir.rtSymbol(entry).clone(), value: ir.rtText(entry).clone())
+			end 'entries'
+		end 'some'
+		return LinkRefusals{lacking: lacking, texts: ast.StringList.create(0)}
+	end 'of'
+
+	function begin(mutates self)
+		texts.truncate(0)
+	end 'begin'
+
+	function any() returns bool
+		return texts.count() > 0
+	end 'any'
+
+	// note keeps the refusal text, where the mark has not kept it.
+	function note(mutates self, consumes text String)
+		if not texts.contains(text) then texts.push(text)
+	end 'note'
+end 'LinkRefusals'
+
+// referrerOf is the symbol of the section of the unit u at index, which refers to what a refusal names: the first symbol that
+// the unit defines in it.
+function referrerOf(links LinkUnitList, u CodeUnit, unit Count, index Count) returns String
+	for i in 0 upto u.codeSymbols.count() 'symbols'
+		if containing((try links.get(unit) otherwise panic("links: index out of range")).sectionStarts, offset: u.codeSymbols.get(i).offset) == index then return u.codeSymbols.get(i).symbol.clone()
+	end 'symbols'
+	return "the program"
+end 'referrerOf'
+
 // markSection reads one live section, of the unit u: the pieces of data and the sections of code it refers to. It queues the
 // sections that no one had reached before.
-function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, defined LinkTargetList, section LiveSection, mutates work LiveSectionList)
+function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, defined LinkTargetList, section LiveSection, mutates work LiveSectionList, mutates refusals LinkRefusals)
 	let unit = section.unit
 	let begin = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section.index).clone()
 	let nextSection = table.successor(section.index)
@@ -653,8 +713,13 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 			try (try links.get(unit) otherwise panic("links: index out of range")).targets.set(j, value: id) otherwise panic("LinkUnit.targets: an index past the end")
 		end 'unlooked'
 		let target = (try defined.get(id) otherwise panic("defined: index out of range")).clone()
+		var lacked as Count
+		if refusals.lacking.find(u.asm.symbolFixupAt(j).symbol, slot: lacked) 'lacking'
+			refusals.note("'{referrerOf(links, u: u, unit: section.unit, index: section.index)}' reaches the runtime entry '{refusals.lacking.valueAt(lacked)}', which the runtime of the target has no implementation of")
+		end 'lacking'
+		if target.kind == LinkTargetKind.linkUndefined then refusals.note("'{referrerOf(links, u: u, unit: section.unit, index: section.index)}' reaches '{u.asm.symbolFixupAt(j).symbol}', which no unit of the program defines")
 		match target.kind 'kind'
-			linkUndefined then panic("undefined symbol {u.asm.symbolFixupAt(j).symbol}")
+			linkUndefined then continue 'symbols'
 			linkData then try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
 			linkCode then reachCode(links, work: work, unit: target.unit, part: target.part)
 			linkPreemptibleCode or
@@ -917,7 +982,8 @@ function linkPatch(mutates code ByteArray, kind FixupKind, pos Count, textRva Co
 		pageOffset12Word or
 		pageOffset12Vector then arm64PatchPageOffset(code, kind: kind, at: pos, target: target)
 		adr21 or
-		tableOffset then panic("link: a fixup of kind {kind.name}, which a label of the code fills in, is left for the link")
+		tableOffset or
+		wasmIndex then panic("link: a fixup of kind {kind.name}, which a label of the code fills in or the WebAssembly link alone does, is left for it")
 	end 'kind'
 end 'linkPatch'
 
@@ -1033,7 +1099,7 @@ end 'copyPiece'
 // LinkImports are the library functions an executable imports, which are the ones its live sections call and no other:
 // the names its table binds, in the order of their slots, and the function's name of each slot that a fixup names. A PE
 // binds its DLL functions in the order of their names, by byte; a Mach-O binds its libSystem functions in the order of
-// ast.HostImport's cases, under their symbols, since dyld binds each slot at launch. A static ELF imports nothing.
+// ast.HostImport's cases, under their symbols, since dyld binds each slot at launch. A static ELF imports nothing, and a wasm module declares its fixed imports itself.
 type LinkImports
 	var names as NameList
 	var called as NameList
@@ -1041,7 +1107,8 @@ type LinkImports
 	static function of(system ast.TargetSystem, links LinkUnitList, units LinkUnits) returns LinkImports
 		return match ast.imageFormatOf(system) 'format'
 			pe gives LinkImports.dll(calledNames(links, units: units))
-			elf gives LinkImports{names: NameList.create(0), called: NameList.create(0)}
+			elf or
+			wasm gives LinkImports{names: NameList.create(0), called: NameList.create(0)}
 			machO gives LinkImports.libSystem(calledNames(links, units: units))
 		end 'format'
 	end 'of'

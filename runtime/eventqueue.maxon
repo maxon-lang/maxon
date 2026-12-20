@@ -127,13 +127,18 @@ let nanosPerMilli = 1000000 as Count
 // eventRegister registers a handle with the event queue and gives its event entry, or noEntry when the event queue refuses
 // it.
 function eventRegister(handle Count) returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
-	let entry = entryTake(scheduler, kind: entryKindHandle, handle: handle)
-	if not entryRegister(scheduler, entry: entry) 'refused'
-		entryGive(scheduler, entry: entry)
-		return noEntry
-	end 'refused'
-	return entry
+	#if os(Windows) or os(Linux) or os(macOS)
+		let scheduler = schedulerOf(__Raw.threadContext())
+		let entry = entryTake(scheduler, kind: entryKindHandle, handle: handle)
+		if not entryRegister(scheduler, entry: entry) 'refused'
+			entryGive(scheduler, entry: entry)
+			return noEntry
+		end 'refused'
+		return entry
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventRegister'
 
 // eventForget evicts a handle's entry that other green threads may be waiting on, waits until no wait on it is in progress,
@@ -150,18 +155,23 @@ end 'eventForget'
 // one owner releases it, as an open file's close does, has none, so the release never yields. The handle is the caller's to
 // close after.
 function eventRelease(entry Count)
-	if __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) != 0 'waiting'
-		panic("runtime: an event entry is released while a wait on it is in progress")
-	end 'waiting'
-	let scheduler = schedulerOf(__Raw.threadContext())
-	#if os(Windows)
-		if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket 'socket'
-			pollRelease(scheduler, entry: entry)
-			return
-		end 'socket'
+	#if os(Windows) or os(Linux) or os(macOS)
+		if __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) != 0 'waiting'
+			panic("runtime: an event entry is released while a wait on it is in progress")
+		end 'waiting'
+		let scheduler = schedulerOf(__Raw.threadContext())
+		#if os(Windows)
+			if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket 'socket'
+				pollRelease(scheduler, entry: entry)
+				return
+			end 'socket'
+		#endif
+		entryUnregister(scheduler, entry: entry)
+		entryGive(scheduler, entry: entry)
 	#endif
-	entryUnregister(scheduler, entry: entry)
-	entryGive(scheduler, entry: entry)
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventRelease'
 
 // eventEvict ends the waits on an entry with eventClosed, and every wait after it at once (Go's pollUnblock).
@@ -179,16 +189,26 @@ end 'eventDeadline'
 
 // eventUserNew is a user event's event entry, which eventUserFree gives back.
 function eventUserNew() returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
-	let entry = entryTake(scheduler, kind: entryKindUser, handle: 0)
-	entryUserNew(scheduler, entry: entry)
-	return entry
+	#if os(Windows) or os(Linux) or os(macOS)
+		let scheduler = schedulerOf(__Raw.threadContext())
+		let entry = entryTake(scheduler, kind: entryKindUser, handle: 0)
+		entryUserNew(scheduler, entry: entry)
+		return entry
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventUserNew'
 
 function eventUserFree(entry Count)
-	let scheduler = schedulerOf(__Raw.threadContext())
-	entryUserFree(scheduler, entry: entry)
-	entryGive(scheduler, entry: entry)
+	#if os(Windows) or os(Linux) or os(macOS)
+		let scheduler = schedulerOf(__Raw.threadContext())
+		entryUserFree(scheduler, entry: entry)
+		entryGive(scheduler, entry: entry)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventUserFree'
 
 #if os(Linux) or os(macOS)
@@ -203,9 +223,14 @@ end 'eventUserFree'
 
 // eventProcessFree stops watching a process and gives its entry back, once no wait on it is in progress.
 function eventProcessFree(entry Count)
-	let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
-	eventForget(entry)
-	processWatchClose(handle)
+	#if os(Windows) or os(Linux) or os(macOS)
+		let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
+		eventForget(entry)
+		processWatchClose(handle)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventProcessFree'
 
 // eventExitNew gives the entry for one wait for the exit of an open process, whose eventWait in the mode eventRead ends with
@@ -216,7 +241,12 @@ end 'eventProcessFree'
 // about after the entry was made, so that a pid that was taken by another process meanwhile is seen. eventExitFree gives the entry
 // back, once no wait on it is in progress.
 function eventExitNew(process Count) returns Count
-	return exitWatchNew(schedulerOf(__Raw.threadContext()), process: process)
+	#if os(Windows) or os(Linux) or os(macOS)
+		return exitWatchNew(schedulerOf(__Raw.threadContext()), process: process)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventExitNew'
 
 // eventExitSeen is whether the entry of an exit has taken the event of the exit itself, which a host may report before the process
@@ -224,7 +254,12 @@ end 'eventExitNew'
 // that the system answers for. A host that reports the end only when the process is asked about (Linux's pidfd, Windows' handle)
 // has nothing to say here. Seeing it ends the entry's exit for good, so it is asked until it says so.
 function eventExitSeen(entry Count) returns bool
-	return exitWatchSeen(entry)
+	#if os(Windows) or os(Linux) or os(macOS)
+		return exitWatchSeen(entry)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventExitSeen'
 
 // eventKick gives the wait that is parked on an entry's mode eventRead an event from a thread that is not the host's, so that it
@@ -237,7 +272,12 @@ function eventKick(entry Count)
 end 'eventKick'
 
 function eventExitFree(entry Count)
-	exitWatchFree(entry)
+	#if os(Windows) or os(Linux) or os(macOS)
+		exitWatchFree(entry)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventExitFree'
 
 // eventProcessOrphan gives up the wait for a process that the caller started and that may still run, and has the event queue reap
@@ -248,17 +288,22 @@ end 'eventExitFree'
 // exchanges the entry's orphan word to 0 first gives the entry back. Windows has no zombie: the entry is given back, and the
 // process goes on.
 function eventProcessOrphan(entry Count, pid Count)
-	#if os(Windows)
-		eventProcessFree(entry)
-	#else
-		__Raw.storeRelease(entry, offset: entryOrphanOffset, value: pid)
-		var ended = orphanEnded(pid)
-		if not ended and not orphanArmed(entry) 'unwatched'
-			// The process has started to exit, which no event is reported for from now on: it is waited for as it ends.
-			orphanReap(pid)
-			ended = true
-		end 'unwatched'
-		if ended and __Raw.atomicExchange(entry, offset: entryOrphanOffset, value: 0) != 0 then eventProcessFree(entry)
+	#if os(Windows) or os(Linux) or os(macOS)
+		#if os(Windows)
+			eventProcessFree(entry)
+		#else
+			__Raw.storeRelease(entry, offset: entryOrphanOffset, value: pid)
+			var ended = orphanEnded(pid)
+			if not ended and not orphanArmed(entry) 'unwatched'
+				// The process has started to exit, which no event is reported for from now on: it is waited for as it ends.
+				orphanReap(pid)
+				ended = true
+			end 'unwatched'
+			if ended and __Raw.atomicExchange(entry, offset: entryOrphanOffset, value: 0) != 0 then eventProcessFree(entry)
+		#endif
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'eventProcessOrphan'
 
@@ -784,6 +829,9 @@ function eventWaitArgument(context Count, delay Count) returns Count
 		__Raw.storeWord(timeout, offset: wordBytes, value: 0)
 		return timeout
 	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventWaitArgument'
 
 // eventTimerKey is the key of the wait timer's expiry, which ends a timed wait of the event queue: on Windows a wait packet's
@@ -821,19 +869,24 @@ let eventTimerKey = 3 as Count
 // time left (timeLeft), Linux's wait timer's expiry alone being such an end (eventsWaited); one that took anything, a break or
 // Windows' wait timer's expiry among them, ends the take.
 function takeEvents(context Count, delay Count) returns Count
-	if takeSilenced(context, delay: delay) then return noGreen
-	if delay == takeEventsForever or delay == takeEventsNoWait 'untimed'
-		return eventsTakenOn(context, delay: delay, got: eventsWaited(context, delay: delay))
-	end 'untimed'
-	let deadline = __Raw.wrappingAdd(nanotime(context), right: delay)
-	var left = timeLeft(context, deadline: deadline)
-	while true 'wait'
-		let got = eventsWaited(context, delay: left)
-		if got != 0 or left == takeEventsNoWait then return eventsTakenOn(context, delay: left, got: got)
-		left = timeLeft(context, deadline: deadline)
-		if left == takeEventsNoWait then return noGreen
-	end 'wait'
-	panic("a take of the event queue for a deadline left its loop")
+	#if os(Windows) or os(Linux) or os(macOS)
+		if takeSilenced(context, delay: delay) then return noGreen
+		if delay == takeEventsForever or delay == takeEventsNoWait 'untimed'
+			return eventsTakenOn(context, delay: delay, got: eventsWaited(context, delay: delay))
+		end 'untimed'
+		let deadline = __Raw.wrappingAdd(nanotime(context), right: delay)
+		var left = timeLeft(context, deadline: deadline)
+		while true 'wait'
+			let got = eventsWaited(context, delay: left)
+			if got != 0 or left == takeEventsNoWait then return eventsTakenOn(context, delay: left, got: got)
+			left = timeLeft(context, deadline: deadline)
+			if left == takeEventsNoWait then return noGreen
+		end 'wait'
+		panic("a take of the event queue for a deadline left its loop")
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'takeEvents'
 
 // heldTakeMicros is the longest a take that testHoldTake silences sleeps.
@@ -859,13 +912,18 @@ end 'takeSilenced'
 // come by then readies, which the decision of the drain's end rests on (letHandGo). Go's netpoll takes one block, since no end is
 // decided by it.
 function eventsTakenOn(context Count, delay Count, got Count) returns Count
-	var more = false
-	var list = eventsTaken(context, delay: delay, got: got, more: more)
-	while list == noGreen and more 'more'
-		let next = eventsWaited(context, delay: takeEventsNoWait)
-		list = eventsTaken(context, delay: takeEventsNoWait, got: next, more: more)
-	end 'more'
-	return list
+	#if os(Windows) or os(Linux) or os(macOS)
+		var more = false
+		var list = eventsTaken(context, delay: delay, got: got, more: more)
+		while list == noGreen and more 'more'
+			let next = eventsWaited(context, delay: takeEventsNoWait)
+			list = eventsTaken(context, delay: takeEventsNoWait, got: next, more: more)
+		end 'more'
+		return list
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'eventsTakenOn'
 
 // eventWaiterDone ends one green thread's or one armed record's count among the event waiters, for a party that is not the
@@ -895,10 +953,15 @@ end 'breakIdlePoller'
 
 // breakEventWait ends the wait of the thread in the event queue, once for any number of breaks before it takes one.
 function breakEventWait(scheduler Count)
-	if __Raw.compareExchange(scheduler, offset: schedEventWakeSigOffset, expected: unset, desired: set) != unset 'sent'
-		return
-	end 'sent'
-	sendBreak(scheduler)
+	#if os(Windows) or os(Linux) or os(macOS)
+		if __Raw.compareExchange(scheduler, offset: schedEventWakeSigOffset, expected: unset, desired: set) != unset 'sent'
+			return
+		end 'sent'
+		sendBreak(scheduler)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'breakEventWait'
 
 // tookBreak is what a take does with a break it took, as Go's netpoll does. A take that waited had its wait broken, and the
@@ -906,11 +969,16 @@ end 'breakEventWait'
 // claim of schedLastTakeOffset read before that thread's does not keep it from taking events while that thread waits; it passes
 // the break on, or that thread would wait out its old deadline past an earlier timer.
 function tookBreak(scheduler Count, delay Count)
-	if delay == takeEventsNoWait 'passOn'
-		sendBreak(scheduler)
-		return
-	end 'passOn'
-	__Raw.storeRelease(scheduler, offset: schedEventWakeSigOffset, value: unset)
+	#if os(Windows) or os(Linux) or os(macOS)
+		if delay == takeEventsNoWait 'passOn'
+			sendBreak(scheduler)
+			return
+		end 'passOn'
+		__Raw.storeRelease(scheduler, offset: schedEventWakeSigOffset, value: unset)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'tookBreak'
 
 #if os(Windows)

@@ -864,11 +864,13 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		let choice = runnerFor(given.target)
 		let found = choice.runner()
 		if not found.isSome() 'noRunner'
-			let advice = ", so its spec tests run on another host: {commandline.compileOnlyFlag} compiles them for {given.target.name()}" if mode == TestMode.specs else ""
+			let advice = ", so its spec tests run on another host: {commandline.compileOnlyFlag} compiles them for {given.target.name()}" if mode == TestMode.specs and choice.isElsewhere() else ""
 			printError("test: {noRunnerText(given.target, choice: choice)}{advice}\n")
 			return refused
 		end 'noRunner'
 		corpus.runner = found.unwrap()
+		// The pins name the tier the target's programs run, which a failure's line repeats to run it again (HashPins.runningOn).
+		corpus.pins = corpus.pins.runningOn(corpus.runner)
 	end 'runner'
 	corpus.sanitizes = given.runtimeSwitches.sanitizes
 	if corpus.sanitizes and corpus.compilesOnly 'compileOnlySanitize'
@@ -886,7 +888,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			return refused
 		end 'corpusFlags'
 		if corpus.compilesOnly and (options.needsList() or resultsFlagged) 'compileOnlyList'
-			printError("test: {commandline.compileOnlyFlag} holds each spec test to the host's compile of it, not to {passedListName} or kept results\n")
+			printError("test: {commandline.compileOnlyFlag} holds each spec test to the host's compile of it, not to {passedListNameFor(given.target)} or kept results\n")
 			return refused
 		end 'compileOnlyList'
 		// maxon's spec runner builds every case with --poison-freed, which the spec files' cases of a use after a free expect.
@@ -1433,27 +1435,56 @@ end 'interpretedExitCode'
 // through runner, in the runner's working directory with no input, for no longer than deadlineMs, as the program the run numbers
 // serial. A program that does not compile is a fault of the runner's, which panics naming it as what.
 function runSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String, pins HashPins, serial Count, runEnd Option with RunEnd.handle) returns ExecutableRun
-	let exe = compileSource(shared, dir: dir, name: name, source: source, target: target, what: what)
-	return runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs, pins: pins, serial: serial, runEnd: runEnd)
+	return match consumes runSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, runner: runner, deadlineMs: deadlineMs, what: what, pins: pins, serial: serial, runEnd: runEnd) 'ran'
+		some(run) gives run
+		none panic("test: {what} is refused by the target")
+	end 'ran'
 end 'runSource'
+
+// runSourceUnlessRefused is runSource for a program that the target may refuse: one whose compile ends in errors that are all
+// E3104, a call of an entry the target has no implementation of, runs nothing and gives none.
+function runSourceUnlessRefused(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String, pins HashPins, serial Count, runEnd Option with RunEnd.handle) returns Option with ExecutableRun
+	return match consumes compileSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, what: what) 'compiled'
+		some(exe) gives Option.some(runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs, pins: pins, serial: serial, runEnd: runEnd))
+		none gives Option.none
+	end 'compiled'
+end 'runSourceUnlessRefused'
+
+// refusedByTarget is whether a compile ended in errors that are all the target's refusal of what the program reaches (E3104).
+function refusedByTarget(errs diag.ErrorList) returns bool
+	if errs.count() == 0 then return false
+	for i in 0 upto errs.count() 'each'
+		if errs.get(i).code != diag.errTargetUnsupported then return false
+	end 'each'
+	return true
+end 'refusedByTarget'
 
 // compileSource writes a program's source into the directory dir as name and compiles it on the shared runtime for target, giving
 // the executable's path; a program that does not compile is a fault of the runner's, which panics naming it as what.
 function compileSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String
-	let path = FilePath.joinedSpelling(dir, name: "{name}{sourceExtension}")
-	try File.writeText(try FilePath.from(path) otherwise panic("test: {path} is not a path"), content: source) otherwise panic("test: cannot write {path}")
-	return compileFile(shared, file: path, dir: dir, name: name, target: target, what: what)
+	return match consumes compileSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, what: what) 'compiled'
+		some(exe) gives exe
+		none panic("test: {what} is refused by the target")
+	end 'compiled'
 end 'compileSource'
 
-// compileFile compiles a program's file staged in the directory dir as name on the shared runtime for target, giving the executable's
-// path; a program that does not compile is a fault of the runner's, which panics naming it as what.
-function compileFile(shared SharedRuntime, file String, dir String, name String, target ast.Target, what String) returns String
-	let exe = stagedExecutable(dir, name: name, target: target)
+// compileSourceUnlessRefused is compileSource for a program that the target may refuse (refusedByTarget), which gives none.
+function compileSourceUnlessRefused(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns Option with String
 	var errs = diag.ErrorList.create(0)
-	_ = compileForTest(shared, file: file, output: exe, verifies: false, keepsIr: false, errs: errs)
+	let exe = compiledSource(shared, dir: dir, name: name, source: source, target: target, errs: errs)
+	if refusedByTarget(errs) then return Option.none
 	if errs.count() > 0 then panic("test: {what} does not compile: {joinErrors(errs)}")
+	return Option.some(exe)
+end 'compileSourceUnlessRefused'
+
+// compiledSource is compileSource that leaves the errors of the compile in errs.
+function compiledSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, mutates errs diag.ErrorList) returns String
+	let path = FilePath.joinedSpelling(dir, name: "{name}{sourceExtension}")
+	try File.writeText(try FilePath.from(path) otherwise panic("test: {path} is not a path"), content: source) otherwise panic("test: cannot write {path}")
+	let exe = stagedExecutable(dir, name: name, target: target)
+	_ = compileForTest(shared, file: path, output: exe, verifies: false, keepsIr: false, errs: errs)
 	return exe
-end 'compileFile'
+end 'compiledSource'
 
 // runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
 // of the directive is not enforced. The program runs in directory.

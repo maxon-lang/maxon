@@ -6,14 +6,16 @@ let smallArm64 = "arm64\tlinuxSysMkdirat\t34\tplain\truntime\tmkdirat(directory 
 
 let smallEntry = "entry\tentryStateOffset\t0\t0\tthe state.\nentry\tentryOverlappedOffset\t1\t-\tthe OVERLAPPED.\nentry\teventEntryBytes\t8\t8\tthe size.\n"
 
-let smallImports = "import\tmacos\twrite\t-\nimport\tmacos\topen\t2\nimport\twindows\tWriteFile\t-\n"
+let smallImports = "import\tmacos\twrite\t-\t-\nimport\tmacos\topen\t2\t-\nimport\twindows\tWriteFile\t-\t-\n"
 
-// smallSystems are the systems of the target table: Linux's programs make system calls, and the others import.
+// smallSystems are the systems of the target table: Linux's programs make system calls, Wasi's import the functions of
+// components, and the others import the functions of libraries.
 function smallSystems() returns target.OsReaches
 	var systems = target.OsReaches.create(0)
-	systems.push(target.OsReach.make("windows", imports: true))
-	systems.push(target.OsReach.make("linux", imports: false))
-	systems.push(target.OsReach.make("macos", imports: true))
+	systems.push(target.OsReach.make("windows", reach: target.SystemReach.imports))
+	systems.push(target.OsReach.make("linux", reach: target.SystemReach.syscalls))
+	systems.push(target.OsReach.make("macos", reach: target.SystemReach.imports))
+	systems.push(target.OsReach.make("wasi", reach: target.SystemReach.components))
 	return systems
 end 'smallSystems'
 
@@ -88,14 +90,14 @@ test 'a row the table cannot read is refused at its line'
 	let outs = accepted(smallTable(), what: "the small table")
 	Expect.contains(fixture.outputCode(outs, path: runtimeOutput), needle: "let wordBytes = 8 as Count\n", message: "the table that the refusals below change")
 	Expect.contains(tableProblem("{smallTable()}frob\tx\n"), needle: ":12: \"frob\" is none of its column's words", message: "an unknown kind")
-	Expect.contains(tableProblem("{smallTable()}import\tread\n"), needle: "an import row has 4 tab-separated columns, found 2", message: "a short row")
+	Expect.contains(tableProblem("{smallTable()}import\tread\n"), needle: "an import row has 5 tab-separated columns, found 2", message: "a short row")
 	Expect.contains(tableProblem("{smallTable()}{smallArm64}"), needle: ":12: linuxSysMkdirat is declared twice", message: "a name twice")
 	Expect.contains(tableProblem(smallTable().replace("\tplain\truntime ir backend\t", with: "\twords\truntime ir backend\t")), needle: "has no plain const row wordBytes", message: "no word size")
 	Expect.equal(tableProblem(smallTable().replace("const\twordBytes\t8\t", with: "const\twordBytes\t0\t")), expected: "maxon-bin/backend/abi.tsv: the plain const row wordBytes is 0, and a word is at least one byte")
 end 'a row the table cannot read is refused at its line'
 
 // cellRefusals are cells of the small table, each written over by another that its column does not hold, and the refusal.
-let cellRefusals = [["\t2\twords\t", "\t0x\twords\t", ":2: \"0x\" is no number"], ["\tir backend ast\t", "\tir front\t", ":2: \"front\" is none of its column's words: write runtime, ir, backend, ast, debugger, toolchild, sampler, target or model"], ["\t2\twords\t", "\t2\tword\t", ":2: \"word\" is none of its column's words: write plain or words"], ["\t63\t", "\tsixty\t", ":3: \"sixty\" is no number"], ["entryOverlappedOffset\t1\t", "entryOverlappedOffset\t-1\t", ":7: \"-1\" is past the integers of its column: write one from 0 to 18446744073709551615"], ["import\tmacos\topen\t2", "import\tmacos\topen\ttwo", ":10: \"two\" is no number"]]
+let cellRefusals = [["\t2\twords\t", "\t0x\twords\t", ":2: \"0x\" is no number"], ["\tir backend ast\t", "\tir front\t", ":2: \"front\" is none of its column's words: write runtime, ir, backend, ast, debugger, toolchild, sampler, target or model"], ["\t2\twords\t", "\t2\tword\t", ":2: \"word\" is none of its column's words: write plain or words"], ["\t63\t", "\tsixty\t", ":3: \"sixty\" is no number"], ["entryOverlappedOffset\t1\t", "entryOverlappedOffset\t-1\t", ":7: \"-1\" is past the integers of its column: write one from 0 to 18446744073709551615"], ["import\tmacos\topen\t2\t-", "import\tmacos\topen\ttwo\t-", ":10: \"two\" is no number"]]
 
 test 'a cell that its column does not hold is refused at its line'
 	for c in cellRefusals 'cells'
@@ -195,14 +197,14 @@ test 'an uncatchable signal has that flag alone, and its number is generated as 
 end 'an uncatchable signal has that flag alone, and its number is generated as every signal row has its own'
 
 test 'no library function is listed twice in a system'
-	Expect.contains(tableProblem("{smallTable()}import\tmacos\twrite\t-\n"), needle: ":12: the function write is listed twice for macos", message: "an import twice in macOS")
-	Expect.contains(tableProblem("{smallTable()}import\twindows\tWriteFile\t-\n"), needle: ":12: the function WriteFile is listed twice for windows", message: "an import twice in Windows")
+	Expect.contains(tableProblem("{smallTable()}import\tmacos\twrite\t-\t-\n"), needle: ":12: the function write is listed twice for macos", message: "an import twice in macOS")
+	Expect.contains(tableProblem("{smallTable()}import\twindows\tWriteFile\t-\t-\n"), needle: ":12: the function WriteFile is listed twice for windows", message: "an import twice in Windows")
 end 'no library function is listed twice in a system'
 
 // importRefusals are import rows added to the small table, whose rows end at line 11, and the refusal of each: a Windows row
 // with fixed words, one name in two systems and two names of one case, a system whose programs make system calls, and a system
 // the target table lacks.
-let importRefusals = [["import\twindows\tSleep\t1\n", ":12: Sleep has fixed words, which windows's convention does not use"], ["import\tmacos\tget_x\t-\nimport\tmacos\tgetX\t-\n", ":13: the functions getX of macos and get_x of macos are both the case getX of HostImport"], ["import\tmacos\tWriteFile\t-\n", ":12: the functions WriteFile of macos and WriteFile of windows are both the case writeFile of HostImport"], ["import\tlinux\tread\t-\n", ":12: the programs of linux reach the system by system calls and import nothing"], ["import\tplan9\tread\t-\n", ":12: an import row is of a system of the target table: windows, linux, macos, not plan9"]]
+let importRefusals = [["import\twindows\tSleep\t1\t-\n", ":12: Sleep has fixed words, which windows's functions do not have"], ["import\tmacos\tget_x\t-\t-\nimport\tmacos\tgetX\t-\t-\n", ":13: the functions getX of macos and get_x of macos are both the case getX of HostImport"], ["import\tmacos\tWriteFile\t-\t-\n", ":12: the functions WriteFile of macos and WriteFile of windows are both the case writeFile of HostImport"], ["import\tlinux\tread\t-\t-\n", ":12: the programs of linux reach the system by system calls and import nothing"], ["import\tplan9\tread\t-\t-\n", ":12: an import row is of a system of the target table: windows, linux, macos, wasi, not plan9"], ["import\twasi\twasi:cli/exit@0.2.6#exit-with-code\t-\t-\n", ":12: wasi:cli/exit@0.2.6#exit-with-code is wasi's: write its core WebAssembly signature"], ["import\tmacos\tread\t-\ti32 -> -\n", ":12: read is macos's: write - in the last column"], ["import\twasi\twasi:cli/exit@0.2.6#exit-with-code\t1\ti32 -> -\n", ":12: wasi:cli/exit@0.2.6#exit-with-code has fixed words, which wasi's functions do not have"], ["import\twasi\twasi:cli/exit@0.2.6#exit-with-code\t-\ti32 i32\n", ":12: \"i32 i32\" is none of its column's words: write - or <types> -> <types>"], ["import\twasi\twasi:cli/exit@0.2.6#exit-with-code\t-\tf32 -> -\n", ":12: \"f32\" is none of its column's words: write i32 or i64"]]
 
 test 'a malformed import row is refused at its line'
 	for c in importRefusals 'rows'
@@ -210,9 +212,22 @@ test 'a malformed import row is refused at its line'
 		let refusal = try c.get(1) otherwise panic("an import refusal's refusal")
 		Expect.contains(tableProblem("{smallTable()}{rows}"), needle: refusal, message: rows)
 	end 'rows'
-	let outs = accepted("{smallTable()}import\tmacos\tfcntl\t2\n", what: "a variadic function of macOS")
+	let outs = accepted("{smallTable()}import\tmacos\tfcntl\t2\t-\n", what: "a variadic function of macOS")
 	Expect.contains(fixture.outputCode(outs, path: importsOutput), needle: "\t\tfcntl gives \"fcntl\"\n", message: "a variadic function of macOS is taken as an import")
 end 'a malformed import row is refused at its line'
+
+// componentImports are two functions of a component, the second with parameters and a result.
+let componentImports = "import\twasi\twasi:cli/exit@0.2.6#exit-with-code\t-\ti32 -> -\nimport\twasi\twasi:clocks/monotonic-clock@0.2.6#subscribe-duration\t-\ti64 -> i32\nimport\twasi\twasi:cli/stdout@0.2.6#get-stdout\t-\t- -> i32\n"
+
+test 'a function of a component has its core signature, and the case of its name spells the punctuation as words'
+	let outs = accepted("{smallTable()}{componentImports}", what: "the functions of a component")
+	let code = fixture.outputCode(outs, path: importsOutput)
+	Expect.contains(code, needle: "\twasiCliExit026ExitWithCode\n\twasiClocksMonotonicClock026SubscribeDuration\n\twasiCliStdout026GetStdout\nend 'HostImport'\n", message: "a case for each function")
+	Expect.contains(code, needle: "\t\twasiCliExit026ExitWithCode gives Option.some(ImportSignature.make(ImportCoreTypes from [ImportCoreType.i32], results: ImportCoreTypes.create(0)))\n\t\twasiClocksMonotonicClock026SubscribeDuration gives Option.some(ImportSignature.make(ImportCoreTypes from [ImportCoreType.i64], results: ImportCoreTypes from [ImportCoreType.i32]))\n\t\twasiCliStdout026GetStdout gives Option.some(ImportSignature.make(ImportCoreTypes.create(0), results: ImportCoreTypes from [ImportCoreType.i32]))\n", message: "each function's signature")
+	Expect.contains(code, needle: "\t\twrite or\n\t\topen gives Option.none\n", message: "a function of a library has none")
+	Expect.contains(code, needle: "\t\twasi gives wasiImportNamed(name)\n", message: "the lookup by system")
+	Expect.contains(code, needle: "\t\twasiCliExit026ExitWithCode or\n\t\twasiClocksMonotonicClock026SubscribeDuration or\n\t\twasiCliStdout026GetStdout gives TargetSystem.wasi\n", message: "each function's system")
+end 'a function of a component has its core signature, and the case of its name spells the punctuation as words'
 
 // violationRows are two kinds of violation, whose second's reports end in a tail, and an access that a report names, after the
 // small table's rows, which end at line 11.
@@ -268,7 +283,7 @@ end 'a park reason has a word of its own, which is not the one of a thread that 
 
 // importCaseOf is the name of the case of ast.HostImport that the import row of a C name makes.
 function importCaseOf(name String) returns String
-	let rows = tsv.rows("import\tmacos\t{name}\t-\n")
+	let rows = tsv.rows("import\tmacos\t{name}\t-\t-\n")
 	let row = try rows.get(0) otherwise panic("the import row of {name} is lost")
 	let f = try Import.fromRow(row) otherwise panic("the import row of {name} is refused")
 	return f.caseName()
@@ -282,6 +297,7 @@ test 'the case of an import is its C name in camel case, without leading undersc
 	Expect.equal(importCaseOf("K32GetProcessMemoryInfo"), expected: "k32GetProcessMemoryInfo")
 	Expect.equal(importCaseOf("clock_gettime_nsec_np"), expected: "clockGettimeNsecNp")
 	Expect.equal(importCaseOf("pthread_key_create"), expected: "pthreadKeyCreate")
+	Expect.equal(importCaseOf("wasi:io/poll@0.2.6#[resource-drop]pollable"), expected: "wasiIoPoll026ResourceDropPollable")
 end 'the case of an import is its C name in camel case, without leading underscores'
 
 // variableRows are two environment variables of the runtime, the first read by the compiler too, and the words of the first, after

@@ -31,12 +31,17 @@ function imageTempPath(name String) returns FilePath
 	return try FilePath.from(made) otherwise panic("not a path")
 end 'imageTempPath'
 
-// runIr links the functions with the entry stub and the test runtime, and runs the executable.
-export function runIr(mutates p ast.Project, fns ir.IrFunctionList, entry ast.FuncID, count bool, name String, expectedCode ExitCode, expectedOutput String)
+// linkIr links the functions with the entry stub and the test runtime.
+function linkIr(mutates p ast.Project, fns ir.IrFunctionList, entry ast.FuncID, count bool) returns Linked
 	var modules = FunctionLists.create(0)
 	modules.push(fns.clone())
 	var unrecorded = ast.TargetReads.none()
-	let linked = buildProgram(p, modules: modules, ready: testReady(p.targetReadBy(unrecorded), count: count), entry: entry, options: RuntimeOptions.make(count), mapsSymbols: false)
+	return buildProgram(p, modules: modules, ready: testReady(p.targetReadBy(unrecorded), count: count), entry: entry, options: RuntimeOptions.make(count), mapsSymbols: false)
+end 'linkIr'
+
+// runIr links the functions with the entry stub and the test runtime, and runs the executable.
+export function runIr(mutates p ast.Project, fns ir.IrFunctionList, entry ast.FuncID, count bool, name String, expectedCode ExitCode, expectedOutput String)
+	let linked = linkIr(p, fns: fns, entry: entry, count: count)
 	runImage(linked.image, name: name, expectedCode: expectedCode, expectedOutput: expectedOutput)
 end 'runIr'
 
@@ -92,9 +97,11 @@ end 'testReady'
 // code and write nothing, aloneAtStart, cpuAtStart and exitClaim, which return, and stubExit, which exits with its
 // code. A test program uses no scheduler, so its entry calls main itself (start.maxon) and needs nothing of the scheduler's.
 function runtimeUnit(target ast.Target, count bool) returns CodeUnit
+	if target.isWasm() then return wasmRuntimeUnit(count)
 	var u = match target.arch 'arch'
 		x64 gives x64RuntimeUnit(target.system, count: count)
 		arm64 gives arm64RuntimeUnit(target.system, count: count)
+		wasm32 gives panic("backend: wasm32 has no runtimeUnit")
 	end 'arch'
 	// The single-thread entry starts the reaper, the heap profile and the hash state before main, none of which a test program
 	// is ever exec'd for or asks for: the stand-in returns.
@@ -110,9 +117,32 @@ function runtimeUnit(target ast.Target, count bool) returns CodeUnit
 	match target.arch 'door'
 		x64 then emitTestX64StubExit(u, system: target.system)
 		arm64 then emitArm64Exit(u, system: target.system)
+		wasm32 then panic("backend: wasm32 has no runtimeUnit")
 	end 'door'
 	return u
 end 'runtimeUnit'
+
+// wasmRuntimeUnit is the entries of the runtime that the entry of a WebAssembly program calls, each a function that returns: the
+// runtime's own source is compiled by the driver, which a test of the backend does not run.
+function wasmRuntimeUnit(count bool) returns CodeUnit
+	var u = CodeUnit.new()
+	var standIns = ast.StringList.create(0)
+	standIns.push(ir.rtSymbol(ir.Rt.rtAloneAtStart))
+	standIns.push(ir.rtSymbol(ir.Rt.rtCpuAtStart))
+	standIns.push(ir.rtSymbol(ir.Rt.rtStubExit))
+	standIns.push(ir.rtSymbol(ir.Rt.rtPanic))
+	if count then standIns.push(ir.rtSymbol(ir.Rt.rtCheckLeaks))
+	for i in 0 upto standIns.count() 'routines'
+		u.beginSection(SectionKind.routine)
+		u.defineCode(standIns.get(i))
+		RoutineOp.ret.emit(u, a: ast.TargetArch.wasm32)
+	end 'routines'
+	u.beginSection(SectionKind.routine)
+	u.defineCode(wasmReallocSymbol)
+	u.beginWasmFunction(WasmSignature.make(4, throwing: false))
+	RoutineOp.ret.emit(u, a: ast.TargetArch.wasm32)
+	return u
+end 'wasmRuntimeUnit'
 
 function emitTestX64StubExit(mutates u CodeUnit, system ast.TargetSystem)
 	asmPrologue(u)
@@ -127,6 +157,7 @@ function x64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 		windows gives windowsRuntimeUnit(count)
 		linux gives linuxRuntimeUnit(count)
 		macos gives panic("backend: x64 runs no macOS")
+		wasi gives panic("backend: x64 runs no Wasi")
 	end 'system'
 end 'x64RuntimeUnit'
 

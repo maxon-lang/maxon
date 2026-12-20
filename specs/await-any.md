@@ -956,18 +956,18 @@ error E3005: specs/await-any/await-any.error.operand-type.maxon:9:25: '__Builtin
 
 <!-- test: await-any.error.rejected-on-wasm -->
 <!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 A WASI component has no addressable call stack for a context switch to move, so it has no green-thread
 scheduler and a program that selects over promises is refused at its own source span with `E3104` naming
-`__gt_await_any` — never a panic from inside a backend.
+`rt.async.awaitAny` — never a panic from inside a backend.
 
 ⚠ **THE THUNK YIELDS THROUGH `Scheduler.parallelBoundary()` AND NOT `Scheduler.yield()`, WHICH IS THE
 DIFFERENCE BETWEEN PINNING THIS RULE AND PINNING A NEIGHBOUR'S.** A legal `async` needs a callee that can
-suspend (E3073), and `Scheduler.yield` lowers to `__gt_resched`, which is on the SAME target roster — so it
+suspend (E3073), and `Scheduler.yield` lowers to `rt.yield`, which is on the SAME target roster — so it
 raises its own E3104 four lines earlier and the case would pass against a compiler that had never heard of
 `awaitAny`. The CPU-parallel checkpoint satisfies E3073 and is deliberately NOT on that roster (its body is
-a void return, which lowers everywhere). The `async` spawn is refused on its own line (`__gt_spawn`), and
-the `__gt_await_any` line after it is this rule's.
+a void return, which lowers everywhere). The `async` spawn is refused on its own line (`rt.async.start`), and
+the `rt.async.awaitAny` line after it is this rule's.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

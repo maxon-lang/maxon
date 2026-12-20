@@ -56,10 +56,10 @@ function generate(src String, helpers output.Helpers) returns output.Outputs thr
 	end 'unshaped'
 	outs.push(output.Output.make(shapeOutput.clone(), code: shape))
 	for t in table.targets 'targets'
-		if t.compiled then outs.push(try regsOutput(t, oses: table.oses, helpers: helpers))
+		if t.compiled and t.hasRegisterFile() then outs.push(try regsOutput(t, oses: table.oses, helpers: helpers))
 	end 'targets'
 	for t in table.targets 'pending'
-		if not t.compiled then outs.push(try regsOutput(t, oses: table.oses, helpers: helpers))
+		if not t.compiled and t.hasRegisterFile() then outs.push(try regsOutput(t, oses: table.oses, helpers: helpers))
 	end 'pending'
 	return outs
 end 'generate'
@@ -131,14 +131,15 @@ export function registerFile(root String, name String) returns RegisterFile thro
 	panic("target: {name} has no target row")
 end 'registerFile'
 
-// OsReach is a system of the table with whether its programs reach it through the functions of its libraries (an executable's
-// imports) rather than by system calls: what the generator of the import table (abi/) reads of the table.
+// OsReach is a system of the table with how its programs reach it, through the functions of its libraries (an executable's
+// imports), by system calls, or through the interfaces of a component: what the generator of the import table (abi/) reads of
+// the table.
 export type OsReach
 	export var name as String
-	export var imports as bool
+	export var reach as SystemReach
 
-	export static function make(consumes name String, imports bool) returns OsReach
-		return OsReach{name: name, imports: imports}
+	export static function make(consumes name String, reach SystemReach) returns OsReach
+		return OsReach{name: name, reach: reach}
 	end 'make'
 end 'OsReach'
 
@@ -149,7 +150,7 @@ export function osReaches(root String) returns OsReaches throws TargetError
 	let table = try tableAt(root)
 	var out = OsReaches.create(0)
 	for o in table.oses 'oses'
-		out.push(OsReach.make(o.name.clone(), imports: o.reach == SystemReach.imports))
+		out.push(OsReach.make(o.name.clone(), reach: o.reach))
 	end 'oses'
 	return out
 end 'osReaches'
@@ -178,12 +179,23 @@ end 'MachineTarget'
 
 export typealias MachineTargets = Array with MachineTarget
 
-// machineTargets are the compiled targets of the table of the repository at root, in its order.
+// machineTargets are the compiled targets of the table of the repository at root that have a register file, in its order.
 export function machineTargets(root String) returns MachineTargets throws TargetError
 	let table = try tableAt(root)
 	var out = MachineTargets.create(0)
 	for t in table.targets 'targets'
-		if t.compiled then out.push(MachineTarget.of(t))
+		if t.compiled and t.hasRegisterFile() then out.push(MachineTarget.of(t))
 	end 'targets'
 	return out
 end 'machineTargets'
+
+// registerlessTargets are the names of the compiled targets of the table of the repository at root that have no register file,
+// in its order: the generators of what every register file answers write them an arm that panics.
+export function registerlessTargets(root String) returns StringArray throws TargetError
+	let table = try tableAt(root)
+	var out = StringArray.create(0)
+	for t in table.targets 'targets'
+		if t.compiled and not t.hasRegisterFile() then out.push(t.name.clone())
+	end 'targets'
+	return out
+end 'registerlessTargets'

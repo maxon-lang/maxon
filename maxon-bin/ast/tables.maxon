@@ -671,13 +671,17 @@ export typealias TypeFlagMap = table.IntMap with bool
 
 // BoundCall is a call that a generic function makes through a bound of a type parameter, by its body or a call it makes: the
 // parameter, one of the function's generics, and the name of the requirement it calls. An instance of the function judges
-// it at its type argument, by the method of that type (check/waits.maxon).
+// it at its type argument, by the method of that type (check/waits.maxon). A boxed one is no call the function makes: it is the
+// method that meets a requirement of an interface for a value of the type that the function puts in a value of the interface,
+// which only the walk for the entries a target lacks follows (check/targetreach.maxon), and param is then the type of the value,
+// which may mention type parameters.
 export type BoundCall
 	export var param as TypeID
 	export var member as String
+	export var boxed as bool
 
-	export static function make(param TypeID, consumes member String) returns BoundCall
-		return BoundCall{param: param, member: member}
+	export static function make(param TypeID, consumes member String, boxed bool) returns BoundCall
+		return BoundCall{param: param, member: member, boxed: boxed}
 	end 'make'
 end 'BoundCall'
 
@@ -802,9 +806,17 @@ export type CallFacts
 	// reads: the finder and the walks of waiting key an instance of it by its type arguments there alone (instanceArgs). A
 	// function with no entry reads every position.
 	export var readPositions as FuncReadsMap
+	// missingEntry is, for each function whose body the module checked that reaches a runtime entry the compiled target's runtime
+	// has no implementation of (ir.entryMissingOn), by its body or a call it makes, the symbol of the first such entry its walk
+	// finds, in source order: the check of a module outside the library tiers refuses the call of it (check/targetreach.maxon),
+	// by the function. A function that reaches none, and every function where the target lacks no entry, has none.
+	export var missingEntry as EntryMap
+	// storedMissingEntry is missingEntry of the module's stored code that a reader of another module runs, by the node of its
+	// expression.
+	export var storedMissingEntry as EntryMap
 
 	export static function none() returns CallFacts
-		return CallFacts{lendsPlace: FuncFlagMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: StoredFlagMap.new(), storedUnpoliced: StoredKindMap.new(), readPositions: FuncReadsMap.new()}
+		return CallFacts{lendsPlace: FuncFlagMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: StoredFlagMap.new(), storedUnpoliced: StoredKindMap.new(), readPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new()}
 	end 'none'
 end 'CallFacts'
 
@@ -854,6 +866,10 @@ export typealias StoredBoundCallsMap = table.IntMap with BoundCallList
 export typealias StoredFlagMap = table.IntMap with bool
 
 export typealias StoredKindMap = table.IntMap with FuncID
+
+// EntryMap is the symbol of a runtime entry by a key: the function (CallFacts.missingEntry) or the node of stored code
+// (CallFacts.storedMissingEntry).
+export typealias EntryMap = table.IntMap with String
 
 // DiscardDoor is how a statement takes none of a call's result: written alone as a statement, or given to '_ =', to a tuple
 // whose every target is '_' or to the '_' of a conditional try, which E3065 admits and E3064 does not, or bound by a `let` to

@@ -71,6 +71,10 @@ let carveBlockBytes = 65536 as Count
 
 let firstCarveBlockBytes = 4096 as Count
 
+#if os(Wasi)
+	let noSchedulerReason = "no scheduler on wasm32-wasi"
+#endif
+
 #if os(Windows)
 	// The Win32 values the scheduler passes.
 	let allProcessorGroups = 0xFFFF
@@ -256,15 +260,20 @@ end 'regainProc'
 // thread-local slot: the code the context names, after which the thread ends, or else Go's mstart, the scheduler with the
 // processor its starter handed it, which never returns.
 function workerMain(context Count)
-	let code = __Raw.loadWord(context, offset: contextStartCodeOffset)
-	if code != workerLoop 'own'
-		_ = __Raw.callCode1(code, arg1: context)
-		return
-	end 'own'
-	setThreadIdentity(context)
-	acquireProc(context, proc: __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc))
-	scheduleLoop(context)
-	panic("a thread's scheduler returned")
+	#if os(Windows) or os(Linux) or os(macOS)
+		let code = __Raw.loadWord(context, offset: contextStartCodeOffset)
+		if code != workerLoop 'own'
+			_ = __Raw.callCode1(code, arg1: context)
+			return
+		end 'own'
+		setThreadIdentity(context)
+		acquireProc(context, proc: __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc))
+		scheduleLoop(context)
+		panic("a thread's scheduler returned")
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'workerMain'
 
 // workerLoop is the start code of a worker's context: none of its own.
@@ -1557,8 +1566,12 @@ end 'runqGrab'
 function runNextBackoff()
 	#if os(Windows)
 		osyield()
-	#else
+	#endif
+	#if os(Linux) or os(macOS)
 		sleepMicros(__Raw.threadContext(), micros: runNextBackoffMicros)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'runNextBackoff'
 
@@ -1701,6 +1714,11 @@ function locksHeldStep(change Count)
 	if context == 0 then return
 	__Raw.storeWord(context, offset: contextLocksOffset, value: __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextLocksOffset), right: change))
 end 'locksHeldStep'
+
+// bitsSet is whether a word that another thread writes, read with an acquire, holds any of the bits.
+function bitsSet(base Count, offset Count, bits Count) returns bool
+	return (__Raw.loadAcquire(base, offset: offset) and bits) != 0
+end 'bitsSet'
 
 // lock2 is Go's lock2: four rounds of pauses where the machine has more than one processor and one yield, then the waiter pushes
 // itself on the lock's sleepers and sleeps on its thread's sema until an unlock wakes it. It sleeps and keeps its processor,
@@ -1887,6 +1905,9 @@ function osyield()
 	#if os(macOS)
 		_ = __Raw.callImport0("sched_yield")
 	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'osyield'
 
 // semaBlock is the block of the running thread's context, which holds its sema (Go's semacreate, made with the block).
@@ -1918,6 +1939,9 @@ function semasleep(block Count)
 		end 'sleep'
 		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
 	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'semasleep'
 
 // semawakeup is Go's semawakeup of the thread whose block it is: one count, which wakes it where it sleeps.
@@ -1935,6 +1959,9 @@ function semawakeup(block Count)
 		__Raw.storeWord(block, offset: threadBlockSemaOffset, value: __Raw.wrappingAdd(__Raw.loadWord(block, offset: threadBlockSemaOffset), right: 1))
 		_ = __Raw.callImport1("pthread_cond_signal", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset))
 		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'semawakeup'
 
@@ -1957,10 +1984,14 @@ function notewakeup(record Count, offset Count)
 	#if os(Linux)
 		if __Raw.atomicExchange(record, offset: offset, value: noteWoken) != 0 then lockFatal("notewakeup: double wakeup")
 		futexWakeOne(__Raw.wrappingAdd(record, right: offset))
-	#else
+	#endif
+	#if os(Windows) or os(macOS)
 		let v = __Raw.atomicExchange(record, offset: offset, value: noteWoken)
 		if v == noteWoken then lockFatal("notewakeup: double wakeup")
 		if v != 0 then semawakeup(threadBlockSwitch(v))
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'notewakeup'
 
@@ -1970,9 +2001,13 @@ function notesleep(record Count, offset Count)
 		while __Raw.loadAcquire(record, offset: offset) == 0 'sleep'
 			futexWait(__Raw.wrappingAdd(record, right: offset), value: 0)
 		end 'sleep'
-	#else
+	#endif
+	#if os(Windows) or os(macOS)
 		let context = __Raw.threadContext()
 		if noteSleepClaimed(record, offset: offset, context: context) then semasleep(semaBlock(context))
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'notesleep'
 
@@ -1993,7 +2028,8 @@ function notetsleep(record Count, offset Count, nanos Count) returns bool
 			if __Raw.loadAcquire(record, offset: offset) != 0 then return true
 		end 'sleep'
 		panic("a timed sleep on a note left its loop")
-	#else
+	#endif
+	#if os(Windows) or os(macOS)
 		if not noteSleepClaimed(record, offset: offset, context: context) then return true
 		let block = semaBlock(context)
 		if semasleepFor(block, nanos: nanos) then return true
@@ -2001,6 +2037,9 @@ function notetsleep(record Count, offset Count, nanos Count) returns bool
 		noteWokenChecked(record, offset: offset)
 		semasleep(block)
 		return true
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'notetsleep'
 
@@ -2147,6 +2186,9 @@ function newThreadBlock() returns Count
 	#if os(macOS)
 		newSemaOf(block)
 	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 	return block
 end 'newThreadBlock'
 
@@ -2208,51 +2250,56 @@ end 'wordPublish'
 // waits on (makeDumpEvent), and on Linux and macOS then makes rt.dumpHandler SIGQUIT's action (initDump): the handler reaches the
 // scheduler through the main thread's context, which initThread has written.
 function makeScheduler(mainContext Count) returns Count
-	let procs = workerCount()
-	let scheduler = keep(try schedProcessorsOffset + procs * wordBytes otherwise panic("too many processors for memory"))
-	__Raw.storeWord(scheduler, offset: schedProcsOffset, value: procs)
-	__Raw.storeWord(scheduler, offset: schedSpinOffset, value: mutexActiveSpinCount if availableProcessors() > 1 else 0)
-	__Raw.storeWord(scheduler, offset: schedMainThreadOffset, value: mainContext)
-	__Raw.storeWord(scheduler, offset: schedFatalCodeOffset, value: __Raw.codeAddress("fatalTraceback"))
-	__Raw.storeWord(scheduler, offset: schedFatalHoldCodeOffset, value: __Raw.codeAddress("fatalHold"))
-	__Raw.storeWord(scheduler, offset: schedClaimWaitCodeOffset, value: __Raw.codeAddress("exitClaimWait"))
-	__Raw.storeWord(scheduler, offset: schedNextGreenIdOffset, value: __Raw.wrappingAdd(noGreenId, right: 1))
-	__Raw.storeWord(scheduler, offset: schedIdleProcCountOffset, value: __Raw.wrappingSub(procs, right: 1))
-	__Raw.storeWord(scheduler, offset: schedPreemptOffOffset, value: set if preemptSwitchedOff() else unset)
-	__Raw.storeWord(scheduler, offset: schedCountsSlowedOffset, value: set if countsSlowedSends() else unset)
-	__Raw.storeWord(scheduler, offset: schedPreemptCountsOffset, value: newPreemptCounts())
-	#if os(Windows)
-		__Raw.storeWord(scheduler, offset: schedStackGuardBytesOffset, value: stackGuardBytesOfHost())
+	#if os(Windows) or os(Linux) or os(macOS)
+		let procs = workerCount()
+		let scheduler = keep(try schedProcessorsOffset + procs * wordBytes otherwise panic("too many processors for memory"))
+		__Raw.storeWord(scheduler, offset: schedProcsOffset, value: procs)
+		__Raw.storeWord(scheduler, offset: schedSpinOffset, value: mutexActiveSpinCount if availableProcessors() > 1 else 0)
+		__Raw.storeWord(scheduler, offset: schedMainThreadOffset, value: mainContext)
+		__Raw.storeWord(scheduler, offset: schedFatalCodeOffset, value: __Raw.codeAddress("fatalTraceback"))
+		__Raw.storeWord(scheduler, offset: schedFatalHoldCodeOffset, value: __Raw.codeAddress("fatalHold"))
+		__Raw.storeWord(scheduler, offset: schedClaimWaitCodeOffset, value: __Raw.codeAddress("exitClaimWait"))
+		__Raw.storeWord(scheduler, offset: schedNextGreenIdOffset, value: __Raw.wrappingAdd(noGreenId, right: 1))
+		__Raw.storeWord(scheduler, offset: schedIdleProcCountOffset, value: __Raw.wrappingSub(procs, right: 1))
+		__Raw.storeWord(scheduler, offset: schedPreemptOffOffset, value: set if preemptSwitchedOff() else unset)
+		__Raw.storeWord(scheduler, offset: schedCountsSlowedOffset, value: set if countsSlowedSends() else unset)
+		__Raw.storeWord(scheduler, offset: schedPreemptCountsOffset, value: newPreemptCounts())
+		#if os(Windows)
+			__Raw.storeWord(scheduler, offset: schedStackGuardBytesOffset, value: stackGuardBytesOfHost())
+		#endif
+		newServiceTable(scheduler)
+		let main = makeProc(scheduler)
+		initThread(scheduler, context: mainContext)
+		// Go's schedinit sets sched.lastpoll: the monitor's first take is a stale gap after the start, since one at its first round
+		// would race the program's first wait on the network and stop the processor before it runs the waiter. After initThread, whose
+		// block the clock reads on Linux.
+		__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: nanotime(mainContext))
+		setThreadIdentity(mainContext)
+		#if os(Linux)
+			reopenStandardFds()
+			ignoreBrokenPipes()
+			raiseFileLimit(scheduler)
+		#endif
+		#if os(macOS)
+			reopenStandardFds()
+			ignoreBrokenPipes()
+			raiseFileLimit(scheduler)
+		#endif
+		initEventQueue(scheduler)
+		initPreemption()
+		acquireProc(mainContext, proc: main)
+		#if os(Windows)
+			makeDumpEvent(scheduler)
+		#endif
+		startMonitor(scheduler)
+		#if os(Linux) or os(macOS)
+			initDump(mainContext)
+		#endif
+		return scheduler
 	#endif
-	newServiceTable(scheduler)
-	let main = makeProc(scheduler)
-	initThread(scheduler, context: mainContext)
-	// Go's schedinit sets sched.lastpoll: the monitor's first take is a stale gap after the start, since one at its first round
-	// would race the program's first wait on the network and stop the processor before it runs the waiter. After initThread, whose
-	// block the clock reads on Linux.
-	__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: nanotime(mainContext))
-	setThreadIdentity(mainContext)
-	#if os(Linux)
-		reopenStandardFds()
-		ignoreBrokenPipes()
-		raiseFileLimit(scheduler)
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
-	#if os(macOS)
-		reopenStandardFds()
-		ignoreBrokenPipes()
-		raiseFileLimit(scheduler)
-	#endif
-	initEventQueue(scheduler)
-	initPreemption()
-	acquireProc(mainContext, proc: main)
-	#if os(Windows)
-		makeDumpEvent(scheduler)
-	#endif
-	startMonitor(scheduler)
-	#if os(Linux) or os(macOS)
-		initDump(mainContext)
-	#endif
-	return scheduler
 end 'makeScheduler'
 
 // initThread gives a thread's context what the scheduler reads of it, before the thread runs green threads: its block,
@@ -2274,11 +2321,16 @@ end 'initThread'
 
 // newThread is Go's newm: a thread of its own context that runs proc, started at once.
 function newThread(scheduler Count, proc Count, spinning bool)
-	let context = newContext()
-	initThread(scheduler, context: context)
-	__Raw.storeWord(context, offset: contextNextProcOffset, value: proc)
-	__Raw.storeWord(context, offset: contextSpinningOffset, value: set if spinning else unset)
-	startThread(context)
+	#if os(Windows) or os(Linux) or os(macOS)
+		let context = newContext()
+		initThread(scheduler, context: context)
+		__Raw.storeWord(context, offset: contextNextProcOffset, value: proc)
+		__Raw.storeWord(context, offset: contextSpinningOffset, value: set if spinning else unset)
+		startThread(context)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'newThread'
 
 // noThreadBlock is the block of the one thread of a program without the scheduler, which has none.
@@ -2369,7 +2421,12 @@ end 'workerCount'
 // getCPUCount and, on Linux, the cgroup's CPU quota): not the machine's, which a process under an affinity mask or a container's
 // quota shares with others, so that more workers than it has processors would only wait for one another.
 function availableProcessors() returns Count
-	let processors = processorsAllowed()
+	#if os(Windows) or os(Linux) or os(macOS)
+		let processors = processorsAllowed()
+	#endif
+	#if os(Wasi)
+		let processors = fewestWorkers
+	#endif
 	if processors < fewestWorkers then return fewestWorkers
 	return processors
 end 'availableProcessors'
@@ -2379,8 +2436,12 @@ end 'availableProcessors'
 function machineCpuCount() returns Count
 	#if os(Windows)
 		let processors = allGroupsProcessors()
-	#else
+	#endif
+	#if os(Linux) or os(macOS)
 		let processors = onlineProcessors()
+	#endif
+	#if os(Wasi)
+		let processors = fewestWorkers
 	#endif
 	if processors < fewestWorkers then return fewestWorkers
 	return processors

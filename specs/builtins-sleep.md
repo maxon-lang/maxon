@@ -155,7 +155,7 @@ error E3004: <fragment>:3:13: call to undefined function '__Builtins.nope': the 
 
 <!-- test: builtins-sleep.runs-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 On wasm32-wasi a sleep blocks on a WASI `monotonic-clock` pollable, so the monotonic clock has moved at
 least the requested 20 ms when it returns.
 ```maxon

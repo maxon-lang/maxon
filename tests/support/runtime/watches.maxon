@@ -4,94 +4,97 @@
 // The test sets testWatch before it starts the party it waits for. A wait here keeps the strand of the green thread that makes it, so a
 // coroutine of that strand reaches no state meanwhile: its test yields to it first.
 
-// The record of a watched count, on the stack of the green thread that waits: the address of the count and what it is to reach.
-let watchedAddressOffset = 0 as Count
+// wasm32-wasi has none of the facilities this file reaches (sockets, processes, threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// The record of a watched count, on the stack of the green thread that waits: the address of the count and what it is to reach.
+	let watchedAddressOffset = 0 as Count
 
-let watchedCountOffset = 8 as Count
+	let watchedCountOffset = 8 as Count
 
-// awaitParked sleeps until a green thread waits in a park, its reason and its subject stored.
-export function awaitParked(g Count)
-	watchUntil(__Raw.codeAddress("hasParked"), argument: g)
-end 'awaitParked'
+	// awaitParked sleeps until a green thread waits in a park, its reason and its subject stored.
+	export function awaitParked(g Count)
+		watchUntil(__Raw.codeAddress("hasParked"), argument: g)
+	end 'awaitParked'
 
-function hasParked(g Count) returns Count
-	return set if waitsInPark(g) else unset
-end 'hasParked'
+	function hasParked(g Count) returns Count
+		return set if waitsInPark(g) else unset
+	end 'hasParked'
 
-export function waitsInPark(g Count) returns bool
-	return __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting
-end 'waitsInPark'
+	export function waitsInPark(g Count) returns bool
+		return __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting
+	end 'waitsInPark'
 
-// holdGreen writes the words a debugger writes to hold a green thread or to release it.
-export function holdGreen(scheduler Count, g Count, held bool)
-	__Raw.storeWord(g, offset: greenHoldOffset, value: greenHeld if held else greenNotHeld)
-	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 1 if held else 0)
-end 'holdGreen'
+	// holdGreen writes the words a debugger writes to hold a green thread or to release it.
+	export function holdGreen(scheduler Count, g Count, held bool)
+		__Raw.storeWord(g, offset: greenHoldOffset, value: greenHeld if held else greenNotHeld)
+		_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 1 if held else 0)
+	end 'holdGreen'
 
-// awaitGreenHeld sleeps until a held green thread is the newest on the scheduler's list of held ones.
-export function awaitGreenHeld(g Count)
-	watchUntil(__Raw.codeAddress("heldListed"), argument: g)
-end 'awaitGreenHeld'
+	// awaitGreenHeld sleeps until a held green thread is the newest on the scheduler's list of held ones.
+	export function awaitGreenHeld(g Count)
+		watchUntil(__Raw.codeAddress("heldListed"), argument: g)
+	end 'awaitGreenHeld'
 
-// heldListed is whether a held green thread is the newest on the scheduler's list of held ones, a watch's condition.
-export function heldListed(g Count) returns Count
-	return set if __Raw.loadAcquire(schedulerOfThread(), offset: schedHeldGreensOffset) == g else unset
-end 'heldListed'
+	// heldListed is whether a held green thread is the newest on the scheduler's list of held ones, a watch's condition.
+	export function heldListed(g Count) returns Count
+		return set if __Raw.loadAcquire(schedulerOfThread(), offset: schedHeldGreensOffset) == g else unset
+	end 'heldListed'
 
-// readWaits is whether a green thread that has published itself in an event entry's read word waits there in its park.
-export function readWaits(entry Count) returns bool
-	let waiter = __Raw.loadAcquire(entry, offset: eventRead)
-	return waiter > eventClaimedByCancel and waitsInPark(waiter)
-end 'readWaits'
+	// readWaits is whether a green thread that has published itself in an event entry's read word waits there in its park.
+	export function readWaits(entry Count) returns bool
+		let waiter = __Raw.loadAcquire(entry, offset: eventRead)
+		return waiter > eventClaimedByCancel and waitsInPark(waiter)
+	end 'readWaits'
 
-// awaitReadWaits sleeps until a green thread waits in an event entry's read word.
-export function awaitReadWaits(entry Count)
-	watchUntil(__Raw.codeAddress("entryReadWaits"), argument: entry)
-end 'awaitReadWaits'
+	// awaitReadWaits sleeps until a green thread waits in an event entry's read word.
+	export function awaitReadWaits(entry Count)
+		watchUntil(__Raw.codeAddress("entryReadWaits"), argument: entry)
+	end 'awaitReadWaits'
 
-function entryReadWaits(entry Count) returns Count
-	return set if readWaits(entry) else unset
-end 'entryReadWaits'
+	function entryReadWaits(entry Count) returns Count
+		return set if readWaits(entry) else unset
+	end 'entryReadWaits'
 
-// awaitStreamRead sleeps until a reader of a run's stream, whose record it is given, waits on the stream's pipe holding the stream's
-// claim.
-export function awaitStreamRead(stream Count)
-	watchUntil(__Raw.codeAddress("streamReadWaits"), argument: stream)
-end 'awaitStreamRead'
+	// awaitStreamRead sleeps until a reader of a run's stream, whose record it is given, waits on the stream's pipe holding the stream's
+	// claim.
+	export function awaitStreamRead(stream Count)
+		watchUntil(__Raw.codeAddress("streamReadWaits"), argument: stream)
+	end 'awaitStreamRead'
 
-function streamReadWaits(stream Count) returns Count
-	let entry = entryOfWord(stream, offset: endKeyOffset)
-	let claimed = (__Raw.loadAcquire(stream, offset: streamClaimOffset) and mutexLocked) != 0
-	return set if claimed and entry != noEntry and readWaits(entry) else unset
-end 'streamReadWaits'
+	function streamReadWaits(stream Count) returns Count
+		let entry = entryOfWord(stream, offset: endKeyOffset)
+		let claimed = (__Raw.loadAcquire(stream, offset: streamClaimOffset) and mutexLocked) != 0
+		return set if claimed and entry != noEntry and readWaits(entry) else unset
+	end 'streamReadWaits'
 
-// countTold steps a count that a test waits for and tells of it.
-export function countTold(record Count, offset Count)
-	_ = __Raw.atomicAdd(record, offset: offset, value: 1)
-	testStateChanged(schedulerOfThread())
-end 'countTold'
+	// countTold steps a count that a test waits for and tells of it.
+	export function countTold(record Count, offset Count)
+		_ = __Raw.atomicAdd(record, offset: offset, value: 1)
+		testStateChanged(schedulerOfThread())
+	end 'countTold'
 
-// awaitCount sleeps until a count that its parties step (countTold) is count.
-export function awaitCount(record Count, offset Count, count Count)
-	let watched = __Raw.frameBuffer(16)
-	__Raw.storeWord(watched, offset: watchedAddressOffset, value: __Raw.wrappingAdd(record, right: offset))
-	__Raw.storeWord(watched, offset: watchedCountOffset, value: count)
-	watchUntil(__Raw.codeAddress("countReached"), argument: watched)
-end 'awaitCount'
+	// awaitCount sleeps until a count that its parties step (countTold) is count.
+	export function awaitCount(record Count, offset Count, count Count)
+		let watched = __Raw.frameBuffer(16)
+		__Raw.storeWord(watched, offset: watchedAddressOffset, value: __Raw.wrappingAdd(record, right: offset))
+		__Raw.storeWord(watched, offset: watchedCountOffset, value: count)
+		watchUntil(__Raw.codeAddress("countReached"), argument: watched)
+	end 'awaitCount'
 
-function countReached(watched Count) returns Count
-	let counted = __Raw.loadAcquire(__Raw.loadWord(watched, offset: watchedAddressOffset), offset: 0)
-	return set if counted == __Raw.loadWord(watched, offset: watchedCountOffset) else unset
-end 'countReached'
+	function countReached(watched Count) returns Count
+		let counted = __Raw.loadAcquire(__Raw.loadWord(watched, offset: watchedAddressOffset), offset: 0)
+		return set if counted == __Raw.loadWord(watched, offset: watchedCountOffset) else unset
+	end 'countReached'
 
-// globalPushesOverSleep is how many green threads went on the global run queue while the caller slept for nanos. Every green thread
-// is held unstopped meanwhile (testHoldNoPreempt), since a stop goes there too: the caller, readied from its sleep on a slice it ran
-// out before it slept, would stop as its park returns (honourAsk) and count among them.
-export function globalPushesOverSleep(scheduler Count, nanos Count) returns Count
-	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
-	let before = __Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset)
-	greenSleep(nanos)
-	let pushes = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset), right: before)
-	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
-	return pushes
-end 'globalPushesOverSleep'
+	// globalPushesOverSleep is how many green threads went on the global run queue while the caller slept for nanos. Every green thread
+	// is held unstopped meanwhile (testHoldNoPreempt), since a stop goes there too: the caller, readied from its sleep on a slice it ran
+	// out before it slept, would stop as its park returns (honourAsk) and count among them.
+	export function globalPushesOverSleep(scheduler Count, nanos Count) returns Count
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+		let before = __Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset)
+		greenSleep(nanos)
+		let pushes = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset), right: before)
+		testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+		return pushes
+	end 'globalPushesOverSleep'
+#endif

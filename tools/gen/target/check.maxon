@@ -21,6 +21,8 @@ export union CheckError implements Error
 	secondResult(target String, prefix String)
 	errorFlag(target String, prefix String)
 	noThreadContext(target String, system String)
+	registerCells(target String)
+	registerlessCells(target String)
 
 	export function text() returns String
 		return match self 'error'
@@ -37,6 +39,8 @@ export union CheckError implements Error
 			secondResult(target, prefix) gives "{target} {prefix}: the second word of a String result shares a register with the result or the error flag"
 			errorFlag(target, prefix) gives "{target} {prefix}: the error flag shares a register with a value"
 			noThreadContext(target, system) gives "{target} on {system}: no ThreadContext"
+			registerCells(target) gives "{target}: a target with registers has a stack alignment, a stack register and a frame register"
+			registerlessCells(target) gives "{target}: a target with no registers has no stack alignment, stack, frame, link or reserved register: write {tsv.noneCell}"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -114,6 +118,10 @@ end 'registerType'
 // registers do not split the registers that are not reserved, or whose argument, result or error registers are not
 // registers it may leave holding anything.
 function checkTarget(t Target) throws CheckError
+	let roles = t.stackAlignment.isSome() and t.stack.isSome() and t.frame.isSome()
+	if t.hasRegisterFile() and not roles then throw CheckError.registerCells(t.name.clone())
+	let noRoles = not t.stackAlignment.isSome() and not t.stack.isSome() and not t.frame.isSome() and not t.link.isSome() and t.reserved.count() == 0
+	if not t.hasRegisterFile() and not noRoles then throw CheckError.registerlessCells(t.name.clone())
 	var vectorSeen = false
 	for r in t.registers 'order'
 		if vectorSeen and not r.vector then throw CheckError.classOrder(t.name.clone(), name: r.name.clone())

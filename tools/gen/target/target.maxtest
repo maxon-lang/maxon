@@ -16,6 +16,19 @@ function smallTable() returns String
 	return "{smallOs}{smallTarget}{smallInternal}{smallSystem}{smallHost}{smallSyscall}"
 end 'smallTable'
 
+// bareOs, bareTarget and bareSystem are a machine with no register file, as WebAssembly is: its programs reach their system through
+// components, and it has no registers, lists or conventions.
+let bareOs = "os\tbox\tBox\twasm\tcomponents\t.wasm\tTMPDIR\tHOME\t-\t255\n"
+
+let bareTarget = "target\tbare\tyes\t-\t-\t-\t-\t-\n"
+
+let bareSystem = "system\tbare\tbox\t-\tyes\n"
+
+// bareTable is the small table with a compiled target that has no register file, on a system of its own.
+function bareTable() returns String
+	return "{smallOs}{bareOs}{smallTarget}{smallInternal}{smallSystem}{smallHost}{smallSyscall}{bareTarget}{bareSystem}"
+end 'bareTable'
+
 // smallHelperRows ask for the host's argument registers by number and the system call's number by system.
 let smallHelperRows = "maxon-bin/target/registers_gen.maxon\ttoyLinuxHostArgNumber\nmaxon-bin/backend/regs_toy_gen.maxon\ttoySyscallNumber\n"
 
@@ -62,8 +75,8 @@ test 'a row the table cannot read is refused at its line'
 	Expect.contains(tableProblem("{smallOs}{smallTarget}{smallTarget}"), needle: ":6: the target toy is declared twice", message: "a target twice")
 	Expect.contains(tableProblem("{smallTable()}{smallSystem}"), needle: ":10: the system linux is declared twice", message: "a target's system twice")
 	Expect.contains(tableProblem("{smallTable()}{smallSyscall}"), needle: ":10: the convention toyLinuxSyscall is declared twice", message: "a convention twice")
-	Expect.contains(tableProblem(smallTable().replace("\telf\t", with: "\tcoff\t")), needle: ":1: \"coff\" is none of its column's words: write pe, elf or machO", message: "an unknown image format")
-	Expect.contains(tableProblem(smallTable().replace("\tsyscalls\t", with: "\tcalls\t")), needle: ":1: \"calls\" is none of its column's words: write imports or syscalls", message: "an unknown reach")
+	Expect.contains(tableProblem(smallTable().replace("\telf\t", with: "\tcoff\t")), needle: ":1: \"coff\" is none of its column's words: write pe, elf, machO or wasm", message: "an unknown image format")
+	Expect.contains(tableProblem(smallTable().replace("\tsyscalls\t", with: "\tcalls\t")), needle: ":1: \"calls\" is none of its column's words: write imports, syscalls or components", message: "an unknown reach")
 	Expect.contains(tableProblem(smallTable().replace("\tinternal\t", with: "\tinner\t")), needle: ":6: \"inner\" is none of its column's words: write internal, host or syscall", message: "an unknown role")
 	Expect.contains(tableProblem(smallTable().replace("\t-\tinternal\t", with: "\tlinux\tinternal\t")), needle: ":6: an internal convention runs on no system, but names linux: write -", message: "an internal convention of a system")
 	Expect.contains(tableProblem(smallTable().replace("\tlinux\thost\t", with: "\t-\thost\t")), needle: ":8: a host convention runs on a system: name its os", message: "a host convention of no system")
@@ -83,3 +96,29 @@ test 'a target whose table contradicts itself is refused in the words of the gen
 	Expect.contains(tableProblem(smallTable().replace("internal\ta\tv0\tb", with: "internal\ta\tv0\tz")), needle: "toy: z is no register", message: "an unknown register")
 	Expect.contains(tableProblem(smallTable().replace("internal\ta\tv0\tb", with: "internal\ta\tv0\t-")), needle: "toy: - is no register", message: "no result register")
 end 'a target whose table contradicts itself is refused in the words of the generator'
+
+test 'a target with no register file writes no declarations and a panic where the register files are read'
+	let outs = try generate(bareTable(), helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
+		panic("the table with a bare target: {error.text()}")
+	end 'refused'
+	for o in outs 'outs'
+		if o.path.contains("bare") then panic("a file of a target with no register file: {o.path}")
+	end 'outs'
+	let shape = fixture.outputCode(outs, path: "maxon-bin/target/registers_gen.maxon")
+	if shape.contains("Bare") then panic("a register enum of a target with no register file: {shape}")
+	if not shape.contains("function registerFileSize(arch ast.TargetArch) returns Count\n\treturn match arch 'arch'\n\t\ttoy gives toyRegisterFileSize\n\t\tbare gives panic(\"target: bare has no register file\")\n") then panic("the register file's size: {shape}")
+	let model = fixture.outputCode(outs, path: "maxon-bin/ast/targets_gen.maxon")
+	if not model.contains("\tbare\n") then panic("the architecture: {model}")
+	if not model.contains("\t\tbox gives ImageFormat.wasm\n") then panic("the system's image: {model}")
+	if not model.contains("\t\tbox gives SystemReach.components\n") then panic("the system's reach: {model}")
+	if not model.contains("targets.push(Target.make(TargetArch.bare, system: TargetSystem.box))") then panic("the target: {model}")
+	let regs = fixture.outputCode(outs, path: "maxon-bin/backend/regs_toy_gen.maxon")
+	if not regs.contains("\t\tbox gives panic(\"backend: toy runs no Box\")\n") then panic("a system the other target does not run: {regs}")
+end 'a target with no register file writes no declarations and a panic where the register files are read'
+
+test 'a target with no register file is refused where it names registers or conventions'
+	Expect.contains(tableProblem(bareTable().replace("target\tbare\tyes\t-\t-", with: "target\tbare\tyes\t16\t-")), needle: "bare: a target with no registers has no stack alignment, stack, frame, link or reserved register", message: "an alignment")
+	Expect.contains(tableProblem(bareTable().replace("-\t-\t-\t-\t-\nsystem\tbare", with: "-\t-\t-\t-\tsp\nsystem\tbare")), needle: "bare: a target with no registers has no stack alignment", message: "a reserved register")
+	Expect.contains(tableProblem("{bareTable()}convention\tbare\t-\tinternal\ta\t-\tb\t-\t-\t-\t-\t0\tregisters\t-\t-\tthe bare's own\n"), needle: "the convention bareInternal is of bare, which has no registers", message: "a convention")
+	Expect.contains(tableProblem(smallTable().replace("\tyes\t16\tsp\tc\t-\tsp", with: "\tyes\t-\tsp\tc\t-\tsp")), needle: "toy: a target with registers has a stack alignment, a stack register and a frame register", message: "no alignment")
+end 'a target with no register file is refused where it names registers or conventions'

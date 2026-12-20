@@ -814,13 +814,15 @@ end 'AssociatedRegionBound'
 function storeBoundCall(mutates w table.CacheWriter, v BoundCall)
 	w.word64(v.param as Word64)
 	w.text(v.member)
+	w.flag(v.boxed)
 end 'storeBoundCall'
 
 extension BoundCall
 	static function cacheLoad(mutates r table.CacheReader) returns BoundCall
 		let theParam = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theMember = r.text()
-		return BoundCall{param: theParam, member: theMember}
+		let theBoxed = r.flag()
+		return BoundCall{param: theParam, member: theMember, boxed: theBoxed}
 	end 'cacheLoad'
 end 'BoundCall'
 
@@ -836,6 +838,8 @@ function storeCallFacts(mutates w table.CacheWriter, v CallFacts)
 	storeIntMapOfBool(w, v: v.storedUnseen)
 	storeIntMapOfFuncID(w, v: v.storedUnpoliced)
 	storeIntMapOfArrayOfCount(w, v: v.readPositions)
+	storeIntMapOfString(w, v: v.missingEntry)
+	storeIntMapOfString(w, v: v.storedMissingEntry)
 end 'storeCallFacts'
 
 extension CallFacts
@@ -851,7 +855,9 @@ extension CallFacts
 		let theStoredUnseen = loadIntMapOfBool(r)
 		let theStoredUnpoliced = loadIntMapOfFuncID(r)
 		let theReadPositions = loadIntMapOfArrayOfCount(r)
-		return CallFacts{lendsPlace: theLendsPlace, waiting: theWaiting, boundCalls: theBoundCalls, paramCalls: theParamCalls, unseen: theUnseen, unpoliced: theUnpoliced, storedWaiting: theStoredWaiting, storedBoundCalls: theStoredBoundCalls, storedUnseen: theStoredUnseen, storedUnpoliced: theStoredUnpoliced, readPositions: theReadPositions}
+		let theMissingEntry = loadIntMapOfString(r)
+		let theStoredMissingEntry = loadIntMapOfString(r)
+		return CallFacts{lendsPlace: theLendsPlace, waiting: theWaiting, boundCalls: theBoundCalls, paramCalls: theParamCalls, unseen: theUnseen, unpoliced: theUnpoliced, storedWaiting: theStoredWaiting, storedBoundCalls: theStoredBoundCalls, storedUnseen: theStoredUnseen, storedUnpoliced: theStoredUnpoliced, readPositions: theReadPositions, missingEntry: theMissingEntry, storedMissingEntry: theStoredMissingEntry}
 	end 'cacheLoad'
 end 'CallFacts'
 
@@ -1607,6 +1613,17 @@ function storeIntMapOfString(mutates w table.CacheWriter, v table.IntMap with St
 		w.text(v.valueAt(i))
 	end 'entries'
 end 'storeIntMapOfString'
+
+function loadIntMapOfString(mutates r table.CacheReader) returns table.IntMap with String
+	let length = r.items()
+	var m as table.IntMap with String
+	m = table.IntMap.sized(length)
+	for _ in 0 upto length 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: r.text())
+	end 'entries'
+	return m
+end 'loadIntMapOfString'
 
 function storeIntMapOfTypeID(mutates w table.CacheWriter, v table.IntMap with TypeID)
 	w.word64(v.count() as Word64)
@@ -3489,6 +3506,7 @@ end 'digestArrayOfString'
 function digestBoundCall(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v BoundCall)
 	addTypeLinkName(h, p: p, ms: ms, t: v.param)
 	h.addText(v.member)
+	h.addBool(v.boxed)
 end 'digestBoundCall'
 
 function digestCallFacts(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v CallFacts)
@@ -3503,6 +3521,8 @@ function digestCallFacts(mutates h table.Hasher, mutates names LinkNames, p Proj
 	digestIntMapByNodeIDOfBool(h, names: names, p: p, ms: ms, v: v.storedUnseen)
 	digestIntMapByNodeIDOfFuncID(h, names: names, p: p, ms: ms, v: v.storedUnpoliced)
 	digestIntMapByFuncIDOfArrayOfCount(h, names: names, p: p, ms: ms, v: v.readPositions)
+	digestIntMapByFuncIDOfString(h, names: names, p: p, ms: ms, v: v.missingEntry)
+	digestIntMapByNodeIDOfString(h, names: names, p: p, ms: ms, v: v.storedMissingEntry)
 end 'digestCallFacts'
 
 function digestFuncFacts(mutates h table.Hasher, v FuncFacts)
@@ -3551,6 +3571,15 @@ function digestIntMapByFuncIDOfFuncID(mutates h table.Hasher, mutates names Link
 	end 'keys'
 end 'digestIntMapByFuncIDOfFuncID'
 
+function digestIntMapByFuncIDOfString(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with String)
+	let keys = names.inLinkOrder(p, ms: ms, fids: heldFuncs(v))
+	h.addCount(keys.count())
+	for key in keys 'keys'
+		addFuncLinkName(h, p: p, ms: ms, names: names, fid: key)
+		h.addText(v.expect(key as Count, what: "a key the map holds"))
+	end 'keys'
+end 'digestIntMapByFuncIDOfString'
+
 function digestIntMapByFuncIDOfWaiting(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with Waiting)
 	let keys = names.inLinkOrder(p, ms: ms, fids: heldFuncs(v))
 	h.addCount(keys.count())
@@ -3586,6 +3615,15 @@ function digestIntMapByNodeIDOfFuncID(mutates h table.Hasher, mutates names Link
 		addFuncLinkName(h, p: p, ms: ms, names: names, fid: v.expect(key as Count, what: "a key the map holds"))
 	end 'keys'
 end 'digestIntMapByNodeIDOfFuncID'
+
+function digestIntMapByNodeIDOfString(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with String)
+	let keys = names.inStoredOrder(p, ms: ms, nodes: heldNodes(v))
+	h.addCount(keys.count())
+	for key in keys 'keys'
+		addStoredLinkName(h, p: p, ms: ms, names: names, node: key)
+		h.addText(v.expect(key as Count, what: "a key the map holds"))
+	end 'keys'
+end 'digestIntMapByNodeIDOfString'
 
 function digestIntMapByNodeIDOfWaiting(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with Waiting)
 	let keys = names.inStoredOrder(p, ms: ms, nodes: heldNodes(v))

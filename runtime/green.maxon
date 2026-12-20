@@ -435,17 +435,22 @@ end 'switchToScheduler'
 // leaveForScheduler is the switch without switchToScheduler's check, for a stop alone: a stop is refused to a thread that holds a lock
 // (stopFinding, honourAsk), and the link bounds the depth of the asynchronous stop's calls, which the fatal error's would pass.
 function leaveForScheduler(context Count, intent Count)
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
-	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
-	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
+	#if os(Windows) or os(Linux) or os(macOS)
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
+		let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
+			switchStacks(context, from: from, onto: threadBlockSwitch(context))
+			return
+		end 'unkept'
+		let left = threadCpuTime()
 		switchStacks(context, from: from, onto: threadBlockSwitch(context))
-		return
-	end 'unkept'
-	let left = threadCpuTime()
-	switchStacks(context, from: from, onto: threadBlockSwitch(context))
-	let gap = __Raw.wrappingSub(left, right: threadCpuTime())
-	_ = addWord(g, offset: greenCpuClockOffset, change: gap)
+		let gap = __Raw.wrappingSub(left, right: threadCpuTime())
+		_ = addWord(g, offset: greenCpuClockOffset, change: gap)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'leaveForScheduler'
 
 // setGreenClockAside and takeGreenClockBack keep the scheduler's own work that runs on a green thread's stack out of its
@@ -461,31 +466,38 @@ function takeGreenClockBack(context Count)
 end 'takeGreenClockBack'
 
 function shiftGreenClock(context Count, ending bool)
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g == noGreen then return
-	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset then return
-	let now = threadCpuTime()
-	let clock = __Raw.loadWord(g, offset: greenCpuClockOffset)
-	__Raw.storeWord(g, offset: greenCpuClockOffset, value: __Raw.wrappingSub(clock, right: now) if ending else __Raw.wrappingAdd(clock, right: now))
+	#if os(Windows) or os(Linux) or os(macOS)
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		if g == noGreen then return
+		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset then return
+		let now = threadCpuTime()
+		let clock = __Raw.loadWord(g, offset: greenCpuClockOffset)
+		__Raw.storeWord(g, offset: greenCpuClockOffset, value: __Raw.wrappingSub(clock, right: now) if ending else __Raw.wrappingAdd(clock, right: now))
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'shiftGreenClock'
 
-// osThreadCpuTicks is maxon's thread CPU clock, the CPU time the running green thread has used: its thread's, plus what
-// the threads it ran on before gave it (greenCpuClockOffset, which only its own switches change), so a green thread that
-// moved to another thread reads on from where it was and never back. The first read starts the keeping, so the time
-// before it is the thread's own. Off a green thread, in a program without the scheduler, it is the thread's. The sum is
-// taken before the read's check of an ask (preemptionPoint), since a stop there may move the green thread to another thread.
-function osThreadCpuTicks() returns Count
-	let context = __Raw.threadContext()
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g == noGreen then return threadCpuTime()
-	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'first'
-		__Raw.storeWord(g, offset: greenCpuClockOffset, value: 0)
-		__Raw.storeWord(g, offset: greenCpuKeptOffset, value: set)
-	end 'first'
-	let reading = __Raw.wrappingAdd(threadCpuTime(), right: __Raw.loadWord(g, offset: greenCpuClockOffset))
-	preemptionPoint()
-	return reading
-end 'osThreadCpuTicks'
+#if os(Windows) or os(Linux) or os(macOS)
+	// osThreadCpuTicks is maxon's thread CPU clock, the CPU time the running green thread has used: its thread's, plus what
+	// the threads it ran on before gave it (greenCpuClockOffset, which only its own switches change), so a green thread that
+	// moved to another thread reads on from where it was and never back. The first read starts the keeping, so the time
+	// before it is the thread's own. Off a green thread, in a program without the scheduler, it is the thread's. The sum is
+	// taken before the read's check of an ask (preemptionPoint), since a stop there may move the green thread to another thread.
+	function osThreadCpuTicks() returns Count
+		let context = __Raw.threadContext()
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		if g == noGreen then return threadCpuTime()
+		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'first'
+			__Raw.storeWord(g, offset: greenCpuClockOffset, value: 0)
+			__Raw.storeWord(g, offset: greenCpuKeptOffset, value: set)
+		end 'first'
+		let reading = __Raw.wrappingAdd(threadCpuTime(), right: __Raw.loadWord(g, offset: greenCpuClockOffset))
+		preemptionPoint()
+		return reading
+	end 'osThreadCpuTicks'
+#endif
 
 // switchStacks saves the running stack's registers into from and goes on the stack of onto (rt.stackSwitch).
 function switchStacks(context Count, from Count, onto Count)
@@ -925,17 +937,22 @@ end 'putFreeGreen'
 
 // takeFreeStack is a free stack: the processor's, the scheduler's, or a new one.
 function takeFreeStack(scheduler Count, proc Count) returns Count
-	let kept = listPop(proc, head: procFreeStacksOffset, link: pooledStackNextOffset)
-	if kept != noStack 'kept'
-		_ = addWord(proc, offset: procFreeStackCountOffset, change: stepDown)
-		return kept
-	end 'kept'
-	lock(scheduler, offset: schedLockOffset)
-	let shared = listPop(scheduler, head: schedFreeStacksOffset, link: pooledStackNextOffset)
-	if shared != noStack then _ = addWord(scheduler, offset: schedFreeStackCountOffset, change: stepDown)
-	unlock(scheduler, offset: schedLockOffset)
-	if shared != noStack then return shared
-	return newStack()
+	#if os(Windows) or os(Linux) or os(macOS)
+		let kept = listPop(proc, head: procFreeStacksOffset, link: pooledStackNextOffset)
+		if kept != noStack 'kept'
+			_ = addWord(proc, offset: procFreeStackCountOffset, change: stepDown)
+			return kept
+		end 'kept'
+		lock(scheduler, offset: schedLockOffset)
+		let shared = listPop(scheduler, head: schedFreeStacksOffset, link: pooledStackNextOffset)
+		if shared != noStack then _ = addWord(scheduler, offset: schedFreeStackCountOffset, change: stepDown)
+		unlock(scheduler, offset: schedLockOffset)
+		if shared != noStack then return shared
+		return newStack()
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'takeFreeStack'
 
 // putFreeStack keeps a stack for reuse on the processor, and sends half of what it keeps to the scheduler's list when it
@@ -945,42 +962,47 @@ end 'takeFreeStack'
 // trimmed, since it is trimmed before the lock that another thread takes it by. The system calls are made outside the lock.
 // Go's gfput, which keeps a stack of the starting size and frees the others, whose pages its stack cache gives back.
 function putFreeStack(scheduler Count, proc Count, stack Count)
-	if stackGrew(stack) 'grew'
-		releaseStack(stack)
-		return
-	end 'grew'
-	__Raw.storeWord(stack, offset: pooledStackTrimmedOffset, value: unset)
-	listPush(proc, head: procFreeStacksOffset, item: stack, link: pooledStackNextOffset)
-	let kept = addWord(proc, offset: procFreeStackCountOffset, change: 1)
-	if kept <= freeStacksKept then return
-	var spilled = noStack
-	for i in 0 upto freeStacksKept / 2 'spill'
-		let one = listPop(proc, head: procFreeStacksOffset, link: pooledStackNextOffset)
-		if __Raw.loadWord(one, offset: pooledStackTrimmedOffset) == unset then trimStack(one)
-		__Raw.storeWord(one, offset: pooledStackNextOffset, value: spilled)
-		spilled = one
-	end 'spill'
-	__Raw.storeWord(proc, offset: procFreeStackCountOffset, value: __Raw.wrappingSub(kept, right: freeStacksKept / 2))
-	var released = noStack
-	lock(scheduler, offset: schedLockOffset)
-	while spilled != noStack 'place'
-		let one = spilled
-		spilled = __Raw.loadWord(one, offset: pooledStackNextOffset)
-		let shared = __Raw.loadWord(scheduler, offset: schedFreeStackCountOffset)
-		if shared < schedStacksKept 'room'
-			listPush(scheduler, head: schedFreeStacksOffset, item: one, link: pooledStackNextOffset)
-			__Raw.storeWord(scheduler, offset: schedFreeStackCountOffset, value: __Raw.wrappingAdd(shared, right: 1))
-		end 'room' else 'full'
-			__Raw.storeWord(one, offset: pooledStackNextOffset, value: released)
-			released = one
-		end 'full'
-	end 'place'
-	unlock(scheduler, offset: schedLockOffset)
-	while released != noStack 'release'
-		let next = __Raw.loadWord(released, offset: pooledStackNextOffset)
-		releaseStack(released)
-		released = next
-	end 'release'
+	#if os(Windows) or os(Linux) or os(macOS)
+		if stackGrew(stack) 'grew'
+			releaseStack(stack)
+			return
+		end 'grew'
+		__Raw.storeWord(stack, offset: pooledStackTrimmedOffset, value: unset)
+		listPush(proc, head: procFreeStacksOffset, item: stack, link: pooledStackNextOffset)
+		let kept = addWord(proc, offset: procFreeStackCountOffset, change: 1)
+		if kept <= freeStacksKept then return
+		var spilled = noStack
+		for i in 0 upto freeStacksKept / 2 'spill'
+			let one = listPop(proc, head: procFreeStacksOffset, link: pooledStackNextOffset)
+			if __Raw.loadWord(one, offset: pooledStackTrimmedOffset) == unset then trimStack(one)
+			__Raw.storeWord(one, offset: pooledStackNextOffset, value: spilled)
+			spilled = one
+		end 'spill'
+		__Raw.storeWord(proc, offset: procFreeStackCountOffset, value: __Raw.wrappingSub(kept, right: freeStacksKept / 2))
+		var released = noStack
+		lock(scheduler, offset: schedLockOffset)
+		while spilled != noStack 'place'
+			let one = spilled
+			spilled = __Raw.loadWord(one, offset: pooledStackNextOffset)
+			let shared = __Raw.loadWord(scheduler, offset: schedFreeStackCountOffset)
+			if shared < schedStacksKept 'room'
+				listPush(scheduler, head: schedFreeStacksOffset, item: one, link: pooledStackNextOffset)
+				__Raw.storeWord(scheduler, offset: schedFreeStackCountOffset, value: __Raw.wrappingAdd(shared, right: 1))
+			end 'room' else 'full'
+				__Raw.storeWord(one, offset: pooledStackNextOffset, value: released)
+				released = one
+			end 'full'
+		end 'place'
+		unlock(scheduler, offset: schedLockOffset)
+		while released != noStack 'release'
+			let next = __Raw.loadWord(released, offset: pooledStackNextOffset)
+			releaseStack(released)
+			released = next
+		end 'release'
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'putFreeStack'
 
 // trimFreeStacks is the pass over a processor's pooled stacks before it goes idle (lockToIdle), which gives back the pages
@@ -1005,8 +1027,13 @@ end 'holdsUntrimmed'
 // trimStack gives back the pages of a pooled stack that only the caller reaches (on its processor's list, or taken off it for a
 // spill), and marks it trimmed.
 function trimStack(stack Count)
-	releaseStackPages(stack)
-	__Raw.storeWord(stack, offset: pooledStackTrimmedOffset, value: set)
+	#if os(Windows) or os(Linux) or os(macOS)
+		releaseStackPages(stack)
+		__Raw.storeWord(stack, offset: pooledStackTrimmedOffset, value: set)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'trimStack'
 
 // The blocking-call hand-off, Go's entersyscall and exitsyscall. A runtime function that makes a system call that may
@@ -1216,7 +1243,12 @@ end 'stackFloor'
 
 // pooledStackFloor is the lowest address of a pooled stack that code may write, its reserve's first byte past its guard page.
 function pooledStackFloor(stack Count) returns Count
-	return __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)
+	#if os(Windows) or os(Linux) or os(macOS)
+		return __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'pooledStackFloor'
 
 // preemptibleAt is whether an address is in a range of the link's table of preemptible code, whose words say how far

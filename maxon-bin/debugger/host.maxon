@@ -178,7 +178,12 @@ function hostKindOf(target ast.Target) returns Option with HostKind
 	return match target.system 'system'
 		windows gives servedOn(target, arch: ast.TargetArch.x64, kind: HostKind.debugPort)
 		macos gives servedOn(target, arch: ast.TargetArch.arm64, kind: HostKind.machTask)
-		linux gives Option.some(HostKind.processTrace)
+		linux gives match target.arch 'arch'
+			x64 or
+			arm64 gives Option.some(HostKind.processTrace)
+			wasm32 gives Option.none
+		end 'arch'
+		wasi gives Option.none
 	end 'system'
 end 'hostKindOf'
 
@@ -241,14 +246,19 @@ function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, co
 	end 'target'
 	return match kind 'kind'
 		debugPort gives drive(WindowsHost.launch(program, output: output, ring: ring), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
-		machTask gives match consumes StackGuards.read(reader) 'guards'
-			some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, hold: stopHold, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
-			none gives refusedSession(front, reason: guardsLacking(program.executable))
-		end 'guards'
-		processTrace gives match consumes StackGuards.read(reader) 'guards'
-			some(guards) gives drive(PtraceHost.launch(program, output: output, ring: ring, guards: guards), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
-			none gives refusedSession(front, reason: guardsLacking(program.executable))
-		end 'guards'
+		#if not os(Wasi)
+			machTask gives match consumes StackGuards.read(reader) 'guards'
+				some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, hold: stopHold, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
+				none gives refusedSession(front, reason: guardsLacking(program.executable))
+			end 'guards'
+			processTrace gives match consumes StackGuards.read(reader) 'guards'
+				some(guards) gives drive(PtraceHost.launch(program, output: output, ring: ring, guards: guards), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
+				none gives refusedSession(front, reason: guardsLacking(program.executable))
+			end 'guards'
+		#else
+			machTask gives panic("debugger: a Mach host is a macOS compiler's, and none runs on Wasi")
+			processTrace gives panic("debugger: a ptrace host is a Linux compiler's, and none runs on Wasi")
+		#endif
 	end 'kind'
 end 'launchOn'
 

@@ -9,7 +9,7 @@ let targetConditionalProgram = "function main() returns ExitCode\n\t#if os(Linux
 let targetRangeProgram = "function main() returns ExitCode\n\treturn 300\nend 'main'\n"
 
 // A table of systems that answers otherwise (TargetRead.system), in a test of the runtime, which alone may call __Raw: Windows
-// imports ExitProcess, and Linux lowers no callImport.
+// imports ExitProcess, Linux lowers no callImport, and Wasi lowers it but has no import of that name.
 let targetSystemProgram = "function main() returns ExitCode\n\t_ = __Raw.callImport1(\"ExitProcess\", arg1: 0)\n\treturn 0\nend 'main'\n"
 
 // A program that names only types of modules that read nothing of the target.
@@ -85,11 +85,8 @@ end 'a range that differs between targets checks the targets that answer it othe
 
 test 'a table of systems that differs between targets checks the targets that answer it otherwise'
 	var made = TestDirectory.make("fix-targets", of: "system")
-	let tests = made.madeBelow(project.testsDirName)
-	let path = FilePath.joinedSpelling(madeIn(tests, name: "runtime"), name: "system.maxon")
-	var home = checkoutHome()
-	home.tests = Option.some(tests.clone())
-	requireForcedIn(made, path: path, text: targetSystemProgram, home: home, shared: false, kind: ast.TargetRead.system, targets: 4)
+	let runtimeModule = RuntimeModule.under(made, file: "system.maxon")
+	requireForcedIn(made, path: runtimeModule.path, text: targetSystemProgram, home: runtimeModule.home, shared: false, kind: ast.TargetRead.system, targets: 5)
 end 'a table of systems that differs between targets checks the targets that answer it otherwise'
 
 test 'a library module reached through another that varies checks the targets that answer it otherwise'
@@ -111,6 +108,20 @@ function requireRelayedForced(shared bool)
 	requireForcedIn(made, path: path, text: targetRelayedProgram, home: home, shared: shared, kind: ast.TargetRead.reachedLibrary, targets: 2)
 end 'requireRelayedForced'
 
+// RuntimeModule is a file of the runtime's directory in the directory of tests that a test made, and the home whose tests are
+// that directory.
+type RuntimeModule
+	var path as String
+	var home as ast.Home
+
+	static function under(made TestDirectory, file String) returns RuntimeModule
+		let tests = made.madeBelow(project.testsDirName)
+		var home = checkoutHome()
+		home.tests = Option.some(tests.clone())
+		return RuntimeModule{path: FilePath.joinedSpelling(madeIn(tests, name: "runtime"), name: file), home: home}
+	end 'under'
+end 'RuntimeModule'
+
 // requireForcedIn holds the program text, written at path in made and checked with home, to requireForced's verdict with targets targets checked, and ends made.
 function requireForcedIn(consumes made TestDirectory, path String, text String, home ast.Home, shared bool, kind ast.TargetRead, targets Count)
 	var held = made
@@ -119,10 +130,12 @@ function requireForcedIn(consumes made TestDirectory, path String, text String, 
 	held.ended()
 end 'requireForcedIn'
 
+// The program of FilePath is checked for Windows, whose separator differs, and for wasm32-wasi, whose runtime lacks the entry that
+// the library's directory module resolves a path with (check/targetreach.maxon), besides the first target.
 test 'a library module that reads the target checks the targets that answer it otherwise on the shared library and without it'
 	for shared in [false, true] 'paths'
 		let cheap = checkedProgram("filepath", text: targetFilePathProgram, shared: shared, checks: Checks.cheap)
-		if not cheap.reads.holds(ast.TargetRead.reachedLibrary) or cheap.targets.count() != 2 then panic("a program of FilePath (shared: {shared}) read {cheap.reads.text()} and was checked {cheap.targets.count()} times")
+		if not cheap.reads.holds(ast.TargetRead.reachedLibrary) or cheap.targets.count() != 3 then panic("a program of FilePath (shared: {shared}) read {cheap.reads.text()} and was checked {cheap.targets.count()} times")
 	end 'paths'
 end 'a library module that reads the target checks the targets that answer it otherwise on the shared library and without it'
 
@@ -130,9 +143,9 @@ test 'a program of types whose modules read nothing of the target is checked onc
 	requireCheckedOnce("plain", text: targetlessProgram)
 end 'a program of types whose modules read nothing of the target is checked once'
 
-// A conditional that every known target answers alike (each is x64 or arm64): its other branch is no target's, so it is not
+// A conditional that every known target answers alike (each is x64, arm64 or wasm32): its other branch is no target's, so it is not
 // judged, and no target answers otherwise than the first.
-let targetAlikeProgram = "function main() returns ExitCode\n\t#if arch(x64) or arch(arm64)\n\t\treturn 0\n\t#else\n\t\treturn \"none\"\n\t#endif\nend 'main'\n"
+let targetAlikeProgram = "function main() returns ExitCode\n\t#if arch(x64) or arch(arm64) or arch(wasm32)\n\t\treturn 0\n\t#else\n\t\treturn \"none\"\n\t#endif\nend 'main'\n"
 
 // A conditional that three targets answer alike and Windows otherwise: one check of each answer.
 let targetNegatedProgram = "function main() returns ExitCode\n\t#if not os(Windows)\n\t\treturn \"posix\"\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
@@ -148,6 +161,16 @@ test 'a conditional that one target alone answers otherwise is checked for that 
 	requireConditionalNamed("conjunction", text: targetConjunctionProgram, targets: 2, refused: true, answering: function(target ast.Target) gives target.name() == "arm64-linux")
 end 'a conditional that one target alone answers otherwise is checked for that target and the first'
 
+// A conditional on the system Wasi and one on the architecture wasm32, which wasm32-wasi alone answers true.
+let targetWasiProgram = "function main() returns ExitCode\n\t#if os(Wasi)\n\t\treturn \"wasi\"\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+let targetWasm32Program = "function main() returns ExitCode\n\t#if arch(wasm32)\n\t\treturn \"wasm32\"\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+test 'a conditional on os(Wasi) or on arch(wasm32) is true for wasm32-wasi alone, which is checked with it and the first target'
+	requireConditionalNamed("wasi", text: targetWasiProgram, targets: 2, refused: true, answering: function(target ast.Target) gives target.name() == "wasm32-wasi")
+	requireConditionalNamed("wasm32", text: targetWasm32Program, targets: 2, refused: true, answering: function(target ast.Target) gives target.name() == "wasm32-wasi")
+end 'a conditional on os(Wasi) or on arch(wasm32) is true for wasm32-wasi alone, which is checked with it and the first target'
+
 // A conditional inside a branch that no known target takes (a flag every target answers alike, here off) is not evaluated on
 // any target, so it reads nothing and its branches are no target's.
 let targetUnreachedProgram = "function main() returns ExitCode\n\t#if bootstrap(true)\n\t\t#if os(Windows)\n\t\t\treturn \"windows\"\n\t\t#else\n\t\t\treturn \"elsewhere\"\n\t\t#endif\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
@@ -157,7 +180,7 @@ let targetUnreachedProgram = "function main() returns ExitCode\n\t#if bootstrap(
 let targetNestedOuterProgram = "function main() returns ExitCode\n\t#if os(Windows)\n\t\t#if arch(arm64)\n\t\t\treturn \"arm64 windows\"\n\t\t#else\n\t\t\treturn 0\n\t\t#endif\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
 
 // A conditional inside a branch that every target takes: the inner one is evaluated on each, and answers otherwise on Linux.
-let targetNestedInnerProgram = "function main() returns ExitCode\n\t#if arch(x64) or arch(arm64)\n\t\t#if os(Linux)\n\t\t\treturn \"linux\"\n\t\t#else\n\t\t\treturn 0\n\t\t#endif\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+let targetNestedInnerProgram = "function main() returns ExitCode\n\t#if arch(x64) or arch(arm64) or arch(wasm32)\n\t\t#if os(Linux)\n\t\t\treturn \"linux\"\n\t\t#else\n\t\t\treturn 0\n\t\t#endif\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
 
 test 'a conditional inside a branch that no target takes is checked once'
 	requireCheckedOnce("unreached", text: targetUnreachedProgram)

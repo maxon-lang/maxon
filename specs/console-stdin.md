@@ -242,7 +242,7 @@ error E3005: <fragment>:3:20: '__Builtins.readStdin' requires an argument of typ
 ```
 
 <!-- test: console-stdin.rejected-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The stdin substrate is every native lane. On wasm32-wasi a program reaching it is refused with `E3104` at
 the stdlib call it wrote, naming the runtime entry that has no lowering there — never a panic from inside the
 wasm backend. The program is blamed at `Console.stdin`, the call that builds the reader over the entry.
@@ -254,7 +254,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:22: 'Console.stdin' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/console-stdin.rejected-on-wasm.maxon:4:24: 'input.readBytes' lowers to the runtime entry 'rt.os.readStdin', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdin-is-read-line-by-line-through-a-stream-reader -->
@@ -286,22 +286,22 @@ hello|ended
 ```
 
 <!-- test: rejected-on-wasm.a-stream-reader-over-a-library-source-built-in-user-code -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-A library source whose `readSome` reads stdin, wrapped in a `StreamReader` by the user's own call, reaches `__con_read_stdin` through the reader's witness. On wasm32-wasi that is refused with `E3104` at the user's call, as when a library factory builds the reader, never a panic from inside the wasm backend.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+A library source whose `readSome` reads stdin, wrapped in a `StreamReader` by the user's own call, reaches `rt.os.readStdin` through the reader's witness. On wasm32-wasi that is refused with `E3104` at the user's call, as when a library factory builds the reader, never a panic from inside the wasm backend.
 ```maxon
 // --- stdlib-overlay: system/console/Console.maxon
-public type ZSrc implements ByteSource
+public type ZSrc implements stream.ByteSource
 	public static function create() returns ZSrc
 		return Self{}
 	end 'create'
 
-	public function readSome(most ReadCapacity) returns ByteArray throws StreamError
+	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
 		return ByteArray.init(__Builtins.readStdin(most))
 	end 'readSome'
 end 'ZSrc'
 // --- file: main.maxon
 function main() returns ExitCode
-	let reader = StreamReader.over(ZSrc.create())
+	var reader = StreamReader.over(ZSrc.create())
 	let read = try reader.readLine() otherwise return 2
 	match read 'read'
 		line(text) then print("{text}\n")
@@ -311,13 +311,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:14:28: 'StreamReader.over' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
-error E3104: <fragment>:14:38: 'ZSrc.create' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-stream-reader-over-a-library-source-built-in-user-code.maxon:15:24: 'reader.readLine' lowers to the runtime entry 'rt.os.readStdin', which has no wasm32-wasi implementation
 ```
 
 <!-- test: rejected-on-wasm.a-library-enum-widened-to-an-interface-reaches-its-witness -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-A library function hands back a library enum widened to an interface, and the user calls the requirement on it. The enum's witness reads stdin, so the program reaches `__con_read_stdin` through the interface value and is refused with `E3104` at the user's call of `zLoud`, the library function that does the widening, as it is when the function returns the enum itself.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+A library function hands back a library enum widened to an interface, and the user calls the requirement on it. The enum's witness reads stdin, so the program reaches `rt.os.readStdin` through the interface value and is refused with `E3104` at the user's call of `zLoud`, the library function that does the widening, as it is when the function returns the enum itself.
 ```maxon
 // --- stdlib-overlay: system/console/Console.maxon
 public interface ZShouter
@@ -348,35 +347,35 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:26:10: 'zLoud' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-library-enum-widened-to-an-interface-reaches-its-witness.maxon:25:10: 'zLoud' lowers to the runtime entry 'rt.os.readStdin', which has no wasm32-wasi implementation
 ```
 
 <!-- test: rejected-on-wasm.a-reader-named-only-as-an-element-type-reaches-its-source -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-The user's program names `StreamReader with ZSrc` only as the element type of the array a library function answers, and reads a line from each element. The reader's `readLine` reaches `ZSrc.readSome` and through it `__con_read_stdin`, so the program is refused with `E3104` on wasm32-wasi.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The user's program names `StreamReader with ZSrc` only as the element type of the array a library function answers, and reads a line from each element. The reader's `readLine` reaches `ZSrc.readSome` and through it `rt.os.readStdin`, so the program is refused with `E3104` on wasm32-wasi.
 ```maxon
 // --- stdlib-overlay: system/console/Console.maxon
-public type ZSrc implements ByteSource
+public type ZSrc implements stream.ByteSource
 	static function create() returns ZSrc
 		return Self{}
 	end 'create'
 
-	public function readSome(most ReadCapacity) returns ByteArray throws StreamError
+	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
 		return ByteArray.init(__Builtins.readStdin(most))
 	end 'readSome'
 end 'ZSrc'
 
-public typealias ZReaderArray = Array with (StreamReader with ZSrc)
+public typealias ZReaderArray = Array with (stream.StreamReader with ZSrc)
 
 public function zReaders() returns ZReaderArray
-	let readers = ZReaderArray.create(0)
-	readers.push(StreamReader.over(ZSrc.create()))
+	var readers = ZReaderArray.create(0)
+	readers.push(stream.StreamReader.over(ZSrc.create()))
 	return readers
 end 'zReaders'
 // --- file: main.maxon
 function main() returns ExitCode
-	let readers = zReaders()
-	var reader = try readers.get(0) otherwise return 2
+	var readers = zReaders()
+	var reader = try readers.pop() otherwise return 2
 	let read = try reader.readLine() otherwise return 3
 	match read 'read'
 		line(text) then print("{text}\n")
@@ -386,22 +385,21 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:21:10: 'main' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
-error E3104: <fragment>:22:16: 'zReaders' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-reader-named-only-as-an-element-type-reaches-its-source.maxon:24:24: 'reader.readLine' lowers to the runtime entry 'rt.os.readStdin', which has no wasm32-wasi implementation
 ```
 
-<!-- test: rejected-on-wasm.a-reader-type-named-only-inside-another-type-reaches-its-source -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-`StreamReader with ZSrc` appears only as the element type inside `ZReaderArray`, the type the library functions take and answer, and no body anywhere calls `StreamReader.over`. Building and counting that array instantiates the reader type, whose `readLine` reaches `ZSrc.readSome` and through it `__con_read_stdin`, so both of the user's calls are refused with `E3104` on wasm32-wasi.
+<!-- test: compiles-on-wasm.a-reader-type-named-only-inside-another-type-reaches-nothing -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`StreamReader with ZSrc` appears only as the element type inside `ZReaderArray`, the type the library functions take and answer, and no body anywhere calls `StreamReader.over` or reads a line. Naming a type reaches none of its methods, so nothing the program runs reaches `ZSrc.readSome` and its read of standard input: the program is no refusal on wasm32-wasi, it builds, and builds and counts an empty array.
 ```maxon
 // --- stdlib-overlay: system/console/Console.maxon
-public type ZSrc implements ByteSource
-	public function readSome(most ReadCapacity) returns ByteArray throws StreamError
+public type ZSrc implements stream.ByteSource
+	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
 		return ByteArray.init(__Builtins.readStdin(most))
 	end 'readSome'
 end 'ZSrc'
 
-public typealias ZReaderArray = Array with (StreamReader with ZSrc)
+public typealias ZReaderArray = Array with (stream.StreamReader with ZSrc)
 
 public function zNew() returns ZReaderArray
 	return ZReaderArray.create(0)
@@ -418,14 +416,16 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3104: <fragment>:20:16: 'zNew' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
-error E3104: <fragment>:21:10: 'zSize' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+```stdout
+0
+```
+```exitcode
+0
 ```
 
 <!-- test: rejected-on-wasm.a-library-struct-widened-to-an-interface-reaches-its-witness -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-A library function hands back a library struct widened to an interface, and the user calls the requirement on it. The struct's witness reads stdin, so the program reaches `__con_read_stdin` through the interface value and is refused with `E3104` at the user's call of `zLoud`, the library function that does the widening.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+A library function hands back a library struct widened to an interface, and the user calls the requirement on it. The struct's witness reads stdin, so the program reaches `rt.os.readStdin` through the interface value and is refused with `E3104` at the user's call of `zLoud`, the library function that does the widening.
 ```maxon
 // --- stdlib-overlay: system/console/Console.maxon
 public interface ZShouter
@@ -454,11 +454,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:23:10: 'zLoud' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-library-struct-widened-to-an-interface-reaches-its-witness.maxon:23:10: 'zLoud' lowers to the runtime entry 'rt.os.readStdin', which has no wasm32-wasi implementation
 ```
 
 <!-- test: rejected-on-wasm.a-host-bound-reader-answered-in-a-tuple-reaches-its-source -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The user's function answers a `FileStreamReader`, whose source is host-bound file IO, as element 0 of a tuple, and the caller reads a line from that element. The program is refused with `E3104` on wasm32-wasi at the host-bound `File.openRead`, never a panic from inside the wasm backend.
 ```maxon
 function openPair(path FilePath) returns (FileStreamReader, Count) throws FileAccessError
@@ -466,45 +466,55 @@ function openPair(path FilePath) returns (FileStreamReader, Count) throws FileAc
 	return (reader, 1)
 end 'openPair'
 
-function main() returns ExitCode
-	let pair = try openPair(FilePath from "input.txt") otherwise return 2
-	let read = try pair.0.readLine() otherwise return 3
+function firstLine(consumes pair (FileStreamReader, Count)) returns Count
+	var reader = pair.0
+	let read = try reader.readLine() otherwise 'failed'
+		try reader.source.close() otherwise ignore
+		return 3
+	end 'failed'
 	match read 'read'
 		line(text) then print("{text}\n")
 		ended then print("ended\n")
 	end 'read'
+	try reader.source.close() otherwise ignore
 	return 0
+end 'firstLine'
+
+function main() returns ExitCode
+	let pair = try openPair(FilePath from "input.txt") otherwise return 2
+	return try firstLine(pair) as ExitCode otherwise 4
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:2:10: 'openPair' lowers to the runtime entry '__mf_read_append', which has no wasm32-wasi implementation
-error E3104: <fragment>:3:24: 'File.openRead' lowers to the runtime entry '__mf_open_read', which has no wasm32-wasi implementation
-error E3104: <fragment>:7:10: 'main' lowers to the runtime entry '__mf_read_append', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-host-bound-reader-answered-in-a-tuple-reaches-its-source.maxon:3:24: 'File.openRead' lowers to the runtime entry 'rt.file.open', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-host-bound-reader-answered-in-a-tuple-reaches-its-source.maxon:9:24: 'reader.readLine' lowers to the runtime entry 'rt.file.readAppending', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-host-bound-reader-answered-in-a-tuple-reaches-its-source.maxon:10:21: 'reader.source.close' lowers to the runtime entry 'rt.file.close', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-host-bound-reader-answered-in-a-tuple-reaches-its-source.maxon:17:20: 'reader.source.close' lowers to the runtime entry 'rt.file.close', which has no wasm32-wasi implementation
 ```
 
 <!-- test: rejected-on-wasm.a-library-reader-answered-in-a-tuple-reaches-its-source -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-A library function answers a `StreamReader` over a library source whose `readSome` reads stdin as element 0 of a tuple, and the user reads a line from that element. The user's program names the reader only through the tuple, so the reach walk must follow the tuple element's type to `ZSrc.readSome` and `__con_read_stdin`: the program is refused with `E3104` on wasm32-wasi at the user's call of `zPair`, never a panic from inside the wasm backend.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+A library function answers a `StreamReader` over a library source whose `readSome` reads stdin as element 0 of a tuple, and the user reads a line from that element. The user's program names the reader only through the tuple, so the reach walk must follow the tuple element's type to `ZSrc.readSome` and `rt.os.readStdin`: the program is refused with `E3104` on wasm32-wasi at the user's call of `zPair`, never a panic from inside the wasm backend.
 ```maxon
 // --- stdlib-overlay: system/console/Console.maxon
-public type ZSrc implements ByteSource
+public type ZSrc implements stream.ByteSource
 	static function create() returns ZSrc
 		return Self{}
 	end 'create'
 
-	public function readSome(most ReadCapacity) returns ByteArray throws StreamError
+	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
 		return ByteArray.init(__Builtins.readStdin(most))
 	end 'readSome'
 end 'ZSrc'
 
-public typealias ZReader = StreamReader with ZSrc
+public typealias ZReader = stream.StreamReader with ZSrc
 
 public function zPair() returns (ZReader, Count)
-	return (StreamReader.over(ZSrc.create()), 1)
+	return (stream.StreamReader.over(ZSrc.create()), 1)
 end 'zPair'
 // --- file: main.maxon
 function main() returns ExitCode
-	let pair = zPair()
+	var pair = zPair()
 	let read = try pair.0.readLine() otherwise return 2
 	match read 'read'
 		line(text) then print("{text}\n")
@@ -514,13 +524,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:19:10: 'main' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
-error E3104: <fragment>:20:13: 'zPair' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-library-reader-answered-in-a-tuple-reaches-its-source.maxon:21:24: 'pair.0.readLine' lowers to the runtime entry 'rt.os.readStdin', which has no wasm32-wasi implementation
 ```
 
 <!-- test: rejected-on-wasm.a-user-function-widening-a-library-source-in-its-own-body -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-The user's own function widens a library enum, whose witness reads stdin, to the library interface in its own body, and `main` calls the requirement through the interface value. No library function does the widening and no library factory is called: an enum case is a tag literal, so the only library names in the program are the type and its interface. The program reaches `__con_read_stdin` through the witness and is refused with `E3104` on wasm32-wasi, never a panic from inside the wasm backend.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The user's own function widens a library enum, whose witness reads stdin, to the library interface in its own body, and `main` calls the requirement through the interface value. No library function does the widening and no library factory is called: an enum case is a tag literal, so the only library names in the program are the type and its interface. The program reaches `rt.os.readStdin` through the witness and is refused with `E3104` on wasm32-wasi, never a panic from inside the wasm backend.
 ```maxon
 // --- stdlib-overlay: system/console/Console.maxon
 public interface ZShouter
@@ -551,15 +560,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:21:10: 'louder' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-user-function-widening-a-library-source-in-its-own-body.maxon:21:17: a value widened to an interface lowers to the runtime entry 'rt.os.readStdin', which has no wasm32-wasi implementation
 ```
 
 <!-- test: rejected-on-wasm.a-for-loop-over-a-library-iterable-reaches-its-cursor-witness -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-A library collection's cursor reads stdin in its `advance`, and the user's program only loops over the collection. The loop reaches the cursor's `Iterator` witness through the `Iterable` constraint and not through any name the user wrote, so the reach walk must credit the cursor's impls implicitly: the program reaches `__con_read_stdin` and is refused with `E3104` on wasm32-wasi, never a panic from inside the wasm backend.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+A library collection's cursor reads stdin in its `advance`, and the user's program only loops over the collection. The loop reaches the cursor's `Iterator` witness through the `Iterable` constraint and not through any name the user wrote, so the reach walk must credit the cursor's impls implicitly: the program reaches `rt.os.readStdin` and is refused with `E3104` on wasm32-wasi, never a panic from inside the wasm backend.
 ```maxon
 // --- stdlib-overlay: system/console/Console.maxon
-public type ZCursor implements Iterator with Count
+public type ZCursor implements core.Iterator with Count
 	var steps as Count
 
 	static function create() returns ZCursor
@@ -575,11 +584,11 @@ public type ZCursor implements Iterator with Count
 		if heard.length() == 0 'quiet'
 			throw IterationError.exhausted
 		end 'quiet'
-		self.steps = self.steps + 1
+		self.steps = try self.steps + 1 otherwise self.steps
 	end 'advance'
 end 'ZCursor'
 
-public type ZBag implements Iterable with (Count, ZCursor)
+public type ZBag implements core.Iterable with (Count, ZCursor)
 	public static function create() returns ZBag
 		return Self{}
 	end 'create'
@@ -592,22 +601,19 @@ end 'ZBag'
 function main() returns ExitCode
 	var total = 0 as Count
 	for step in ZBag.create() 'steps'
-		total = total + step
+		total = try total + step otherwise total
 	end 'steps'
 	print("{total}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:38:2: 'ZBag.createIterator' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
-error E3104: <fragment>:38:2: 'ZCursor.advance' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
-error E3104: <fragment>:38:6: 'ZCursor.current' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
-error E3104: <fragment>:38:19: 'ZBag.create' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-for-loop-over-a-library-iterable-reaches-its-cursor-witness.maxon:35:2: this construct lowers to the runtime entry 'rt.os.readStdin', which has no wasm32-wasi implementation
 ```
 
 <!-- test: rejected-on-wasm.a-where-constrained-user-type-over-a-library-enum-reaches-its-witness -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-The user's own generic type constrains its parameter to a library interface and is instantiated at a library enum. An enum case is a tag literal, so no function of the enum is reached for the value to exist, and the only route to the enum's witness is the `where` constraint of the user's method. The enum's requirement reads stdin, so the program reaches `__con_read_stdin` and is refused with `E3104` on wasm32-wasi, never a panic from inside the wasm backend.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The user's own generic type constrains its parameter to a library interface and is instantiated at a library enum. An enum case is a tag literal, so no function of the enum is reached for the value to exist, and the only route to the enum's witness is the `where` constraint of the user's method. The enum's requirement reads stdin, so the program reaches `rt.os.readStdin` and is refused with `E3104` on wasm32-wasi, never a panic from inside the wasm backend.
 ```maxon
 // --- stdlib-overlay: system/console/Console.maxon
 public interface ZShouter
@@ -635,7 +641,7 @@ type Amp uses Source where Source implements ZShouter
 	end 'create'
 
 	function boost(source Source) returns Count
-		return source.shout() * self.gain
+		return try source.shout() * self.gain otherwise 0
 	end 'boost'
 end 'Amp'
 
@@ -649,7 +655,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:24:18: 'Amp.create' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
-error E3104: <fragment>:28:11: 'Amp.boost' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
-error E3104: <fragment>:35:10: 'main' lowers to the runtime entry '__con_read_stdin', which has no wasm32-wasi implementation
+error E3104: specs/console-stdin/rejected-on-wasm.a-where-constrained-user-type-over-a-library-enum-reaches-its-witness.maxon:36:14: 'amp.boost' lowers to the runtime entry 'rt.os.readStdin', which has no wasm32-wasi implementation
 ```

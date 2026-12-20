@@ -2903,66 +2903,67 @@ spawned=true echoed=true len=17
 
 <!-- test: subprocess-builtins.rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-The subprocess substrate is gated on `HostFacility.subprocess`, which every native lane provides
-and wasm does not. On a target that does not, the call is refused at its source span
-with `E3104`, naming the runtime entry that has no lowering there — never a panic from inside the
-wasm backend.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The subprocess substrate is the runtime entries `rt.subprocess.*` and `rt.os.run*`, which every native lane implements
+and wasm does not (the `missing` column of `maxon-bin/ir/runtime_entries.tsv`). On a target that has no implementation of
+an entry, the call that lowers to it is refused at its source span with `E3104`, naming the entry — never a panic from
+inside the wasm backend.
 
-⚠ **THE GATE IS THE FACILITY TABLE, NOT A LIST OF LANES.** A lowering left out on the strength of a
-lane list is an isel panic in any program that reaches it — a `--target=arm64-macos` program touching
-`Subprocess`, even with the DEFAULT `Environment.inherit`, builds the environment reader and needs the
-environment-block ops lowered on that lane.
+⚠ **THE GATE IS THE TABLE OF ENTRIES, NOT A LIST OF LANES.** A lowering left out on the strength of a lane list is an isel
+panic in any program that reaches it, so each entry says which systems lack it, and the refusal follows from that.
 ```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
+typealias RawBytes = __ManagedMemory with Byte
 
 function main() returns ExitCode
-	let argv = ByteArray.create(0)
+	let argv = try RawBytes.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	let empty = ""
-	let env = try __ManagedMemory.create(1, 1) otherwise panic("create(1, 1) cannot fail")
+	let env = try RawBytes.create(1, 1) otherwise panic("create(1, 1) cannot fail")
 	let h = __Builtins.subprocessSpawn(argv, 0, empty.cstr(), env, 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)
-	return h as ExitCode
+	return try h as ExitCode otherwise 1
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:9:21: this construct lowers to the runtime entry '__gt_subp_attached_spawn', which has no wasm32-wasi implementation
+error E3104: specs/subprocess-builtins/subprocess-builtins.rejected-on-wasm.maxon:8:21: '__Builtins.subprocessSpawn' lowers to the runtime entry 'rt.subprocess.spawn', which has no wasm32-wasi implementation
 ```
 
 <!-- test: subprocess-builtins.streaming-rejected-off-its-substrate -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-The bare-name streaming builtin is gated by the same band and names its own entry. ⚠ Outside that gate it
-dies on such a target as a BACKEND PANIC rather than as a diagnostic.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The streaming child is refused by the same entries, each at the call the program wrote: a spawn, the close of the child's
+standard input, a wait and the release of the handle each lower to an entry of the subprocess substrate or of the service
+that owns the child's pump. ⚠ Outside that refusal it dies on such a target as a BACKEND PANIC or an undefined symbol
+rather than as a diagnostic.
 
 ⚠ **THE LANE IS `wasm32-wasi`, AND IT IS THE ONLY ONE THAT CAN CARRY THIS RULE.** Every native lane has
 a child-process substrate — arm64-macOS (`posix_spawnp`, a file-actions builder, anonymous pipes, `waitpid`
 behind a handle object), arm64-Linux (which has no `posix_spawn` syscall: `clone(SIGCHLD)`, `dup3`,
 `execve`, and a close-on-exec status pipe reporting a failed exec back to the parent) and x64-Linux on the
 same POSIX shape — so all of them COMPILE AND RUN it. A WASI component has no process-spawn primitive at
-all, so its refusal is PERMANENT — a difference in KIND carried by
-`SemanticCheck.targetCanHostSubprocess`'s E3074, not by this case, which pins only that the band is gated
-and names its own entry.
+all, so its refusal is PERMANENT: a difference in KIND carried by the runtime entries that the target has no
+implementation of (`E3104`), not by this case, which pins only that the streaming door is gated and names its own entries.
 
 ⇒ **THE NAME DOES NOT CARRY A TARGET, AND THAT IS DELIBERATE.** A target in the name would be a third
 copy beside the `unsupported-targets:` marker and the `maxoncstderr` text, forcing a rename at every re-point. The
 marker and the text are the pair the runner checks against each other; a name is the copy nothing
 verifies.
 
-⚠ **IT IS NOT A DUPLICATE OF `subprocess-builtins.rejected-on-wasm`, AND THE ENTRY NAME SEPARATES THEM.**
-That case calls the raw fifteen-argument `__Builtins.subprocessSpawn` and names
-`__gt_subp_attached_spawn`; this one calls the BARE-NAME `subpSpawn` and names `__gt_subp_spawn`. Two
-doors, two entries, two gates — compiled for `wasm32-wasi`, this program emits exactly the
-diagnostic below.
-
+⚠ **IT IS NOT A DUPLICATE OF `subprocess-builtins.rejected-on-wasm`, AND THE ENTRIES SEPARATE THEM.**
+That case calls the raw fifteen-argument `__Builtins.subprocessSpawn` and names `rt.subprocess.spawn`; this one spawns
+through `StreamingSubprocess`, whose door is the streaming spawn. This compiler has no bare-name `subpSpawn` (docs/DIFFERENCES.md).
 ```maxon
 function main() returns ExitCode
-	let h = subpSpawn("cmd /c echo hi")
-	return h as ExitCode
+	let cat = try FilePath.from("/bin/cat") otherwise panic("/bin/cat is a spellable path")
+	var child = try StreamingSubprocess.spawn(Executable.path(cat), arguments: StringArray.create(0)) otherwise return 2
+	child.closeStdin()
+	_ = try child.wait() otherwise return 3
+	child.release()
+	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:10: this construct lowers to the runtime entry '__gt_subp_spawn', which has no wasm32-wasi implementation
+error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:4:38: 'StreamingSubprocess.spawn' lowers to the runtime entry 'rt.os.currentPath', which has no wasm32-wasi implementation
+error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:5:8: 'child.closeStdin' lowers to the runtime entry 'rt.subprocess.closeStdin', which has no wasm32-wasi implementation
+error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:6:16: 'child.wait' lowers to the runtime entry 'rt.subprocess.waitExit', which has no wasm32-wasi implementation
+error E3104: specs/subprocess-builtins/subprocess-builtins.streaming-rejected-off-its-substrate.maxon:7:8: 'child.release' lowers to the runtime entry 'rt.service.reserve', which has no wasm32-wasi implementation
 ```
 
 <!-- test: subprocess-builtins.the-stdlib-api-compiles-on-arm64 -->

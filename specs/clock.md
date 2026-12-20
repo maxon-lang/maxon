@@ -366,7 +366,7 @@ ok
 ```
 
 <!-- test: clock.wall-clock-nanos-agree-with-seconds-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 On wasm32-wasi both calendar readings come from WASI's `wall-clock`: the nanosecond reading, taken after
 the seconds, falls in the same second or the next one.
 ```maxon

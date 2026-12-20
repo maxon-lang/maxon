@@ -259,3 +259,19 @@ test 'a record of the spec files that --only names drops the rows of a deleted o
 	let list = "a.md: one\na.md: gone @x64-windows\ngone.md: x @x64-linux\ngone.md: y\nz.md: kept @arm64-macos\n"
 	requireSelectedRecord(options, list: list, passing: "a.md: one", failing: ast.StringList.create(0), want: "a.md: one\nz.md: kept @arm64-macos\n", lost: 0, what: "a record of named files")
 end 'a record of the spec files that --only names drops the rows of a deleted one and keeps every other row'
+
+test 'wasm32-wasi is held to the list of its own, which it alone records, and every other target to passed.txt'
+	for target in ast.knownTargets() 'targets'
+		let wanted = "passed.wasm32-wasi.txt" if target.name() == "wasm32-wasi" else "passed.txt"
+		if passedListNameFor(target) != wanted then panic("passedlist: {target.name()} is held to {passedListNameFor(target)}, not {wanted}")
+		if keepsOwnList(target) != (target.name() == "wasm32-wasi") then panic("passedlist: {target.name()} keeps a list of its own: {keepsOwnList(target)}")
+	end 'targets'
+	if not recordsList("wasm32-wasi") then panic("passedlist: wasm32-wasi does not record the list it keeps")
+	if recordingHosts().contains("wasm32-wasi") then panic("passedlist: wasm32-wasi is a recording host of passed.txt, whose scopes name the hosts that write it")
+	var recording = listRun("wasm32-wasi", list: "a.md: one\nb.md: two\n", record: true)
+	passes(recording, key: "a.md: one", test: everywhere())
+	passes(recording, key: "b.md: two", test: everywhere())
+	passes(recording, key: "c.md: new", test: everywhere())
+	requireText("{recording.lost}", want: "0", what: "the rows lost by a record on wasm32-wasi")
+	requireText(passedListText(recording), want: "a.md: one\nb.md: two\nc.md: new\n", what: "the list that wasm32-wasi records, whose rows have no scope")
+end 'wasm32-wasi is held to the list of its own, which it alone records, and every other target to passed.txt'

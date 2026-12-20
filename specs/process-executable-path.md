@@ -250,7 +250,7 @@ error E3036: specs/process-executable-path/process-executable-path.builtin-arity
 ```
 
 <!-- test: process-executable-path.rejected-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 wasm32-wasi has no process-introspection substrate, so the call is refused at the span the program wrote
 with `E3104`, naming the library function and the runtime entry that has no lowering there — never a
 panic from inside the wasm backend.
@@ -261,5 +261,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:25: 'Process.executablePath' lowers to the runtime entry '__proc_exe_path', which has no wasm32-wasi implementation
+error E3104: specs/process-executable-path/process-executable-path.rejected-on-wasm.maxon:3:25: 'Process.executablePath' lowers to the runtime entry 'rt.os.executablePath', which has no wasm32-wasi implementation
 ```

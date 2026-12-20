@@ -1,151 +1,152 @@
-// `maxon profile run`, the command line of debugger.runProfile: the sidecar beside the executable is loaded and vouched for before
-// anything starts, since a profile with no symbols is a list of addresses. Stdout is the report alone, and this command's exit
-// code says only whether the measured run completed; the program's own exit code is data in the report.
+#if not os(Wasi)
+	// `maxon profile run`, the command line of debugger.runProfile: the sidecar beside the executable is loaded and vouched for before
+	// anything starts, since a profile with no symbols is a list of addresses. Stdout is the report alone, and this command's exit
+	// code says only whether the measured run completed; the program's own exit code is data in the report.
+	// profileFailureExit is the exit of a refusal after the command line was read.
+	let profileFailureExit = 1 as ExitCode
 
-// profileFailureExit is the exit of a refusal after the command line was read.
-let profileFailureExit = 1 as ExitCode
+	// lowestMinPercent and unreachedMinPercent bound the share a text report folds rows under: 100 would fold every row, a report
+	// that measured something and shows none of it.
+	let lowestMinPercent = 0.0
 
-// lowestMinPercent and unreachedMinPercent bound the share a text report folds rows under: 100 would fold every row, a report
-// that measured something and shows none of it.
-let lowestMinPercent = 0.0
+	let unreachedMinPercent = 100.0
 
-let unreachedMinPercent = 100.0
+	let exitHoldVariable = "MAXON_PROFILE_EXIT_HOLD"
 
-let exitHoldVariable = "MAXON_PROFILE_EXIT_HOLD"
+	let holdOn = "on"
 
-let holdOn = "on"
+	// ProfileCommandLine is what a `profile run` command line asked for, the program's arguments among it.
+	type ProfileCommandLine
+		var program as debugger.ProgramLaunch
+		var timeoutMs as Count
+		var rateHz as debugger.ProfileRateHz
+		var minPercent as debugger.ProfileShare
+		var json as bool
+		var folded as bool
+		var exe as String
 
-// ProfileCommandLine is what a `profile run` command line asked for, the program's arguments among it.
-type ProfileCommandLine
-	var program as debugger.ProgramLaunch
-	var timeoutMs as Count
-	var rateHz as debugger.ProfileRateHz
-	var minPercent as debugger.ProfileShare
-	var json as bool
-	var folded as bool
-	var exe as String
+		static function make() returns ProfileCommandLine
+			return ProfileCommandLine{program: debugger.ProgramLaunch.make("", arguments: StringArray.create(0)), timeoutMs: commandline.defaultProfileTimeoutMs, rateHz: rateOf("{commandline.defaultProfileRateHz}").unwrap(), minPercent: minPercentOf(commandline.defaultProfileMinPercent).unwrap(), json: false, folded: false, exe: ""}
+		end 'make'
 
-	static function make() returns ProfileCommandLine
-		return ProfileCommandLine{program: debugger.ProgramLaunch.make("", arguments: StringArray.create(0)), timeoutMs: commandline.defaultProfileTimeoutMs, rateHz: rateOf("{commandline.defaultProfileRateHz}").unwrap(), minPercent: minPercentOf(commandline.defaultProfileMinPercent).unwrap(), json: false, folded: false, exe: ""}
-	end 'make'
+		function format() returns debugger.ProfileFormat
+			return reportFormatOf(json, folded: folded)
+		end 'format'
+	end 'ProfileCommandLine'
 
-	function format() returns debugger.ProfileFormat
-		return reportFormatOf(json, folded: folded)
-	end 'format'
-end 'ProfileCommandLine'
+	// reportFormatOf is the format of a report that --json and --folded ask for, which a command line holds to at most one of.
+	function reportFormatOf(json bool, folded bool) returns debugger.ProfileFormat
+		if json then return debugger.ProfileFormat.json
+		if folded then return debugger.ProfileFormat.folded
+		return debugger.ProfileFormat.text
+	end 'reportFormatOf'
 
-// reportFormatOf is the format of a report that --json and --folded ask for, which a command line holds to at most one of.
-function reportFormatOf(json bool, folded bool) returns debugger.ProfileFormat
-	if json then return debugger.ProfileFormat.json
-	if folded then return debugger.ProfileFormat.folded
-	return debugger.ProfileFormat.text
-end 'reportFormatOf'
+	// ProfileParse is a command line read, or the exit of its refusal, which has been printed.
+	union ProfileParse
+		read(line ProfileCommandLine)
+		refused(exit ExitCode)
+	end 'ProfileParse'
 
-// ProfileParse is a command line read, or the exit of its refusal, which has been printed.
-union ProfileParse
-	read(line ProfileCommandLine)
-	refused(exit ExitCode)
-end 'ProfileParse'
+	// profileCommand is `profile run [options] <exe> [-- <args>...]`: args are the command's word, the verb and the words after it,
+	// the program's arguments after the exe or after commandline.programArgumentsMark.
+	function profileCommand(args StringArray, scratches scratch.Registry.handle) returns ExitCode
+		return match consumes profileLineOf(args) 'parsed'
+			refused(exit) gives exit
+			read(line) gives profiled(line, scratches: scratches)
+		end 'parsed'
+	end 'profileCommand'
 
-// profileCommand is `profile run [options] <exe> [-- <args>...]`: args are the command's word, the verb and the words after it,
-// the program's arguments after the exe or after commandline.programArgumentsMark.
-function profileCommand(args StringArray, scratches scratch.Registry.handle) returns ExitCode
-	return match consumes profileLineOf(args) 'parsed'
-		refused(exit) gives exit
-		read(line) gives profiled(line, scratches: scratches)
-	end 'parsed'
-end 'profileCommand'
+	function profileLineOf(args StringArray) returns ProfileParse
+		var line = ProfileCommandLine.make()
+		var programWords = false
+		for i in 2 upto args.count() 'words'
+			let word = args.get(i)
+			if programWords 'program'
+				line.program.arguments.push(word.clone())
+			end 'program' else if word == commandline.programArgumentsMark 'mark'
+				programWords = true
+			end 'mark' else if word == commandline.jsonFlag 'json'
+				line.json = true
+			end 'json' else if word == commandline.foldedFlag 'folded'
+				line.folded = true
+			end 'folded' else if hasPrefix(word, prefix: commandline.testTimeoutFlagPrefix) 'timeout'
+				let ms = positiveFlagValue(afterPrefix(word, prefix: commandline.testTimeoutFlagPrefix))
+				if ms == 0 then return refusedProfileLine("{word}: the deadline is a whole number of milliseconds from 1")
+				line.timeoutMs = ms
+			end 'timeout' else if hasPrefix(word, prefix: commandline.rateFlagPrefix) 'rate'
+				match consumes rateOf(afterPrefix(word, prefix: commandline.rateFlagPrefix)) 'stated'
+					some(rate) then line.rateHz = rate
+					none then return refusedProfileLine("{word}: the rate is a whole number of samples a CPU-second from {commandline.fewestProfileRateHz} to {commandline.mostProfileRateHz}")
+				end 'stated'
+			end 'rate' else if hasPrefix(word, prefix: commandline.minPercentFlagPrefix) 'minPercent'
+				match consumes minPercentOf(afterPrefix(word, prefix: commandline.minPercentFlagPrefix)) 'share'
+					some(share) then line.minPercent = share
+					none then return refusedProfileLine("{word}: the share is a number from {lowestMinPercent} up to but not {unreachedMinPercent}")
+				end 'share'
+			end 'minPercent' else if isLaunchOption(word) 'launch'
+				let refusal = applyLaunchOption(line.program, option: word)
+				if refusal.isSome() then return refusedProfileLine("{word}: {refusal.unwrap()}")
+			end 'launch' else if commandline.isOption(word) 'unknown'
+				return refusedProfileLine("unknown option '{word}'")
+			end 'unknown' else if line.exe == "" 'exe'
+				line.exe = word.clone()
+			end 'exe' else 'argument'
+				line.program.arguments.push(word.clone())
+			end 'argument'
+		end 'words'
+		if line.exe == "" then return refusedProfileLine("expected an executable")
+		if line.json and line.folded then return refusedProfileLine("{commandline.jsonFlag} and {commandline.foldedFlag} are two formats of one report: name one")
+		return ProfileParse.read(line)
+	end 'profileLineOf'
 
-function profileLineOf(args StringArray) returns ProfileParse
-	var line = ProfileCommandLine.make()
-	var programWords = false
-	for i in 2 upto args.count() 'words'
-		let word = args.get(i)
-		if programWords 'program'
-			line.program.arguments.push(word.clone())
-		end 'program' else if word == commandline.programArgumentsMark 'mark'
-			programWords = true
-		end 'mark' else if word == commandline.jsonFlag 'json'
-			line.json = true
-		end 'json' else if word == commandline.foldedFlag 'folded'
-			line.folded = true
-		end 'folded' else if hasPrefix(word, prefix: commandline.testTimeoutFlagPrefix) 'timeout'
-			let ms = positiveFlagValue(afterPrefix(word, prefix: commandline.testTimeoutFlagPrefix))
-			if ms == 0 then return refusedProfileLine("{word}: the deadline is a whole number of milliseconds from 1")
-			line.timeoutMs = ms
-		end 'timeout' else if hasPrefix(word, prefix: commandline.rateFlagPrefix) 'rate'
-			match consumes rateOf(afterPrefix(word, prefix: commandline.rateFlagPrefix)) 'stated'
-				some(rate) then line.rateHz = rate
-				none then return refusedProfileLine("{word}: the rate is a whole number of samples a CPU-second from {commandline.fewestProfileRateHz} to {commandline.mostProfileRateHz}")
-			end 'stated'
-		end 'rate' else if hasPrefix(word, prefix: commandline.minPercentFlagPrefix) 'minPercent'
-			match consumes minPercentOf(afterPrefix(word, prefix: commandline.minPercentFlagPrefix)) 'share'
-				some(share) then line.minPercent = share
-				none then return refusedProfileLine("{word}: the share is a number from {lowestMinPercent} up to but not {unreachedMinPercent}")
-			end 'share'
-		end 'minPercent' else if isLaunchOption(word) 'launch'
-			let refusal = applyLaunchOption(line.program, option: word)
-			if refusal.isSome() then return refusedProfileLine("{word}: {refusal.unwrap()}")
-		end 'launch' else if commandline.isOption(word) 'unknown'
-			return refusedProfileLine("unknown option '{word}'")
-		end 'unknown' else if line.exe == "" 'exe'
-			line.exe = word.clone()
-		end 'exe' else 'argument'
-			line.program.arguments.push(word.clone())
-		end 'argument'
-	end 'words'
-	if line.exe == "" then return refusedProfileLine("expected an executable")
-	if line.json and line.folded then return refusedProfileLine("{commandline.jsonFlag} and {commandline.foldedFlag} are two formats of one report: name one")
-	return ProfileParse.read(line)
-end 'profileLineOf'
+	function refusedProfileLine(problem String) returns ProfileParse
+		return ProfileParse.refused(refusedCommandLine(commandline.profileCommandName, problem: problem))
+	end 'refusedProfileLine'
 
-function refusedProfileLine(problem String) returns ProfileParse
-	return ProfileParse.refused(refusedCommandLine(commandline.profileCommandName, problem: problem))
-end 'refusedProfileLine'
+	// rateOf is the rate a --rate= value spells, none for a value that is no whole number inside the type's range.
+	function rateOf(text String) returns Option with debugger.ProfileRateHz
+		let count = try Count.fromString(text) otherwise return Option.none
+		return Option.some(try count as debugger.ProfileRateHz otherwise return Option.none)
+	end 'rateOf'
 
-// rateOf is the rate a --rate= value spells, none for a value that is no whole number inside the type's range.
-function rateOf(text String) returns Option with debugger.ProfileRateHz
-	let count = try Count.fromString(text) otherwise return Option.none
-	return Option.some(try count as debugger.ProfileRateHz otherwise return Option.none)
-end 'rateOf'
+	// minPercentOf is the share a --min-percent= value spells, none for a value that is no number from lowestMinPercent up to
+	// unreachedMinPercent: a value that is not a number compares false with both.
+	function minPercentOf(text String) returns Option with debugger.ProfileShare
+		let value = try float.fromString(text) otherwise return Option.none
+		if not (value >= lowestMinPercent and value < unreachedMinPercent) then return Option.none
+		return Option.some(try value as debugger.ProfileShare otherwise return Option.none)
+	end 'minPercentOf'
 
-// minPercentOf is the share a --min-percent= value spells, none for a value that is no number from lowestMinPercent up to
-// unreachedMinPercent: a value that is not a number compares false with both.
-function minPercentOf(text String) returns Option with debugger.ProfileShare
-	let value = try float.fromString(text) otherwise return Option.none
-	if not (value >= lowestMinPercent and value < unreachedMinPercent) then return Option.none
-	return Option.some(try value as debugger.ProfileShare otherwise return Option.none)
-end 'minPercentOf'
+	function refuseProfile(reason String) returns ExitCode
+		printError("profile: {reason}\n")
+		return profileFailureExit
+	end 'refuseProfile'
 
-function refuseProfile(reason String) returns ExitCode
-	printError("profile: {reason}\n")
-	return profileFailureExit
-end 'refuseProfile'
+	function holdValue(variable String) returns String
+		return try Process.environmentVariable(variable) otherwise ""
+	end 'holdValue'
 
-function holdValue(variable String) returns String
-	return try Process.environmentVariable(variable) otherwise ""
-end 'holdValue'
-
-// profiled launches the program once the sidecar beside it describes this very build of it.
-function profiled(line ProfileCommandLine, scratches scratch.Registry.handle) returns ExitCode
-	let exe = line.exe.clone()
-	let path = try FilePath.from(exe) otherwise return refuseProfile("'{exe}' is not a path")
-	if not File.exists(path.clone()) then return refuseProfile("no such executable: {exe}")
-	match consumes programPathRefusal(commandline.profileCommandName, path: exe, home: project.findHome()) 'refused'
-		some(reason) then return printedRefusal(reason, code: profileFailureExit)
-		none then break
-	end 'refused'
-	let launched = absolutePath(exe)
-	if not launched.isSome() then return refuseProfile("'{exe}' is not a path")
-	for variable in [exitHoldVariable, debugger.loaderHoldVariable] 'holds'
-		let value = holdValue(variable)
-		if value != "" and value != holdOn then return refuseProfile("{variable} is '{value}', and its one value is '{holdOn}': unset it, or set it to {holdOn}")
-	end 'holds'
-	var program = line.program.clone()
-	program.executable = launched.unwrap()
-	let request = debugger.ProfileRequest.make(program, timeoutMs: line.timeoutMs as DurationMs, rateHz: line.rateHz, minPercent: line.minPercent, format: line.format(), exitHold: holdValue(exitHoldVariable) == holdOn, loaderHold: holdValue(debugger.loaderHoldVariable) == holdOn)
-	return match consumes loadSidecar(exe) 'loaded'
-		loaded(reader, code) gives debugger.runProfile(request, reader: reader, code: code, scratches: scratches)
-		refused(reason) gives refuseProfile("{exe}: {reason}")
-	end 'loaded'
-end 'profiled'
+	// profiled launches the program once the sidecar beside it describes this very build of it.
+	function profiled(line ProfileCommandLine, scratches scratch.Registry.handle) returns ExitCode
+		let exe = line.exe.clone()
+		let path = try FilePath.from(exe) otherwise return refuseProfile("'{exe}' is not a path")
+		if not File.exists(path.clone()) then return refuseProfile("no such executable: {exe}")
+		match consumes programPathRefusal(commandline.profileCommandName, path: exe, home: project.findHome()) 'refused'
+			some(reason) then return printedRefusal(reason, code: profileFailureExit)
+			none then break
+		end 'refused'
+		let launched = absolutePath(exe)
+		if not launched.isSome() then return refuseProfile("'{exe}' is not a path")
+		for variable in [exitHoldVariable, debugger.loaderHoldVariable] 'holds'
+			let value = holdValue(variable)
+			if value != "" and value != holdOn then return refuseProfile("{variable} is '{value}', and its one value is '{holdOn}': unset it, or set it to {holdOn}")
+		end 'holds'
+		var program = line.program.clone()
+		program.executable = launched.unwrap()
+		let request = debugger.ProfileRequest.make(program, timeoutMs: line.timeoutMs as DurationMs, rateHz: line.rateHz, minPercent: line.minPercent, format: line.format(), exitHold: holdValue(exitHoldVariable) == holdOn, loaderHold: holdValue(debugger.loaderHoldVariable) == holdOn)
+		return match consumes loadSidecar(exe) 'loaded'
+			loaded(reader, code) gives debugger.runProfile(request, reader: reader, code: code, scratches: scratches)
+			refused(reason) gives refuseProfile("{exe}: {reason}")
+		end 'loaded'
+	end 'profiled'
+#endif

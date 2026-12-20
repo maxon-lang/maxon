@@ -374,7 +374,7 @@ error E3004: <fragment>:3:16: call to undefined function '__whatever': the '__' 
 
 <!-- test: builtins-clock.monotonic-clock-runs-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 On wasm32-wasi the monotonic reading is WASI's `monotonic-clock`: a running program reads a positive
 value, and a second reading does not move backwards.
 ```maxon
@@ -393,7 +393,7 @@ end 'main'
 
 <!-- test: builtins-clock.wall-clock-runs-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 On wasm32-wasi the calendar is WASI's `wall-clock`, so it reads a date after November 2023
 (Unix second 1,700,000,000), not zero.
 ```maxon
@@ -530,7 +530,7 @@ error E3036: specs/builtins-clock/builtins-clock.thread-cpu-ticks-arity-checked.
 
 <!-- test: builtins-clock.thread-cpu-ticks-rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The CPU clock is refused on wasm32-wasi while the other three run there, naming its OWN runtime entry —
 which is what says the gate is keyed on the `__thread_` band rather than on the clock band it shares a
 file with. WASI exposes no per-thread CPU clock, so a lowering there could only fabricate a cost.
@@ -543,12 +543,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: this construct lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
+error E3104: specs/builtins-clock/builtins-clock.thread-cpu-ticks-rejected-on-wasm.maxon:3:20: '__Builtins.threadCpuTicks' lowers to the runtime entry 'rt.os.threadCpuTicks', which has no wasm32-wasi implementation
 ```
 
 <!-- test: builtins-clock.thread-cpu-ticks-rejected-on-wasm-when-unreached -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The gate is REACHABILITY-BLIND for the program's own source — a library-tier case's files included, because a project rooted under `stdlib/` keeps its own files as the program's rather than recording them as library source (`StdlibLoader.setAsideTheUsersOwnLibraryFiles`): `napper` is never called, yet its intrinsic is still refused.
 `SemanticCheck` visits every function and dead-function elimination runs two tiers later, so this is the
 same rule that reports a type error in an unreached function. Pinned because the stdlib loader's own
@@ -564,12 +564,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: this construct lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
+error E3104: specs/builtins-clock/builtins-clock.thread-cpu-ticks-rejected-on-wasm-when-unreached.maxon:3:20: '__Builtins.threadCpuTicks' lowers to the runtime entry 'rt.os.threadCpuTicks', which has no wasm32-wasi implementation
 ```
 
 <!-- test: builtins-clock.uptime-clock-rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The machine's uptime is refused on wasm32-wasi, naming its own runtime entry: WASI has no time-since-boot
 clock, and the monotonic clock's origin is arbitrary, so it cannot stand in for one.
 ```maxon
@@ -578,7 +578,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: this construct lowers to the runtime entry '__uptime_ms', which has no wasm32-wasi implementation
+error E3104: specs/builtins-clock/builtins-clock.uptime-clock-rejected-on-wasm.maxon:3:20: '__Builtins.tickCountMs' lowers to the runtime entry 'rt.os.tickMillis', which has no wasm32-wasi implementation
 ```
 
 <!-- test: builtins-clock.the-public-cpu-clock-follows-the-thread-not-the-wall -->

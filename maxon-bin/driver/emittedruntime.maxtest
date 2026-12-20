@@ -146,39 +146,66 @@ test 'shared memory, debug stream producer and run queue steal lower ordered acc
 	end 'steal'
 end 'shared memory, debug stream producer and run queue steal lower ordered accesses to loadAcquire and storeRelease'
 
-test 'published scheduler words are stored with release and loaded with acquire across all targets'
+// requireSchedulerWordOrder holds the scheduler's published words in the IR of a runtime that runs a scheduler to the ordered
+// accesses: release stores and acquire loads, and no raw access where the word is published.
+function requireSchedulerWordOrder(functions IrFunctionTexts)
+	requireOpCount(functions, name: "mainBody", op: storeReleaseOp, expected: 1)
+	requireOpCount(functions, name: "mainBody", op: storeRawOp, expected: 0)
+	requireMinOpCount(functions, name: "findRunnable", op: loadAcquireOp, minimum: findRunnableMinAcquires)
+	requireMinOpCount(functions, name: "scheduleLoop", op: loadAcquireOp, minimum: scheduleLoopMinAcquires)
+	requireMinOpCount(functions, name: "checkDead", op: loadAcquireOp, minimum: checkDeadMinAcquires)
+	requireOpCount(functions, name: "drainEnded", op: loadAcquireOp, expected: 1)
+	requireMinOpCount(functions, name: "drainDue", op: loadAcquireOp, minimum: drainDueMinAcquires)
+	requireMinOpCount(functions, name: "drainAskHeld", op: loadAcquireOp, minimum: drainAskHeldMinAcquires)
+	requireOpCount(functions, name: "idleProcGet", op: loadAcquireOp, expected: 1)
+	requireMinOpCount(functions, name: "takeEventsIfStale", op: loadAcquireOp, minimum: takeStaleMinAcquires)
+	requireMinOpCount(functions, name: "waitInEventQueue", op: loadAcquireOp, minimum: waitQueueMinAcquires)
+	requireOpCount(functions, name: "waitInEventQueue", op: storeReleaseOp, expected: waitQueueReleases)
+	requireOpCount(functions, name: "waitInEventQueue", op: storeRawOp, expected: 0)
+	requireMinOpCount(functions, name: "claimGivenBack", op: storeReleaseOp, minimum: claimBackMinReleases)
+	requireOpCount(functions, name: "wakeEventQueue", op: loadAcquireOp, expected: 1)
+	requireOpCount(functions, name: "wakeEventQueue", op: loadRawOp, expected: 0)
+	requireOpCount(functions, name: "breakLateWait", op: loadAcquireOp, expected: 1)
+	requireOpCount(functions, name: "timersOwnedByWaiter", op: loadAcquireOp, expected: 1)
+	requireOpCount(functions, name: "timersOwnedByWaiter", op: loadRawOp, expected: 0)
+	requireOpCount(functions, name: "breakIdlePoller", op: loadAcquireOp, expected: breakIdleAcquires)
+	requireMinOpCount(functions, name: "letHandGo", op: loadAcquireOp, minimum: letHandGoMinAcquires)
+	requireOpCount(functions, name: "eventsPending", op: loadAcquireOp, expected: 1)
+	requireOpCount(functions, name: "eventsPending", op: loadRawOp, expected: 0)
+	requireOpCount(functions, name: "timersWake", op: loadAcquireOp, expected: timersWakeAcquires)
+	requireOpCount(functions, name: "timersWake", op: loadRawOp, expected: 0)
+	requireMinOpCount(functions, name: "timersAdjust", op: storeReleaseOp, minimum: timersAdjustMinReleases)
+	requireOpCount(functions, name: "timerPush", op: storeReleaseOp, expected: 1)
+	requireOpCount(functions, name: "timerRemove", op: storeReleaseOp, expected: timerRemoveReleases)
+	requireOpCount(functions, name: "timerRekey", op: storeReleaseOp, expected: 1)
+end 'requireSchedulerWordOrder'
+
+// schedulerEntryFunctions are the functions that start the scheduler and the green thread of main, which the runtime compiles only for
+// the systems that run one (strand.maxon, under `#if os(Windows) or os(Linux) or os(macOS)`).
+let schedulerEntryFunctions = ["runMainGreen", "mainBody"]
+
+// requireNoSchedulerEntry holds the IR of the runtime of a target that has no scheduler to lay out none of schedulerEntryFunctions.
+function requireNoSchedulerEntry(functions IrFunctionTexts, targetName String)
+	for f in functions 'functions'
+		for name in schedulerEntryFunctions 'names'
+			if f.name == name then panic("emitted runtime: the runtime IR for {targetName} has {name}, which starts a scheduler")
+		end 'names'
+	end 'functions'
+end 'requireNoSchedulerEntry'
+
+// A WebAssembly program never links the scheduler (the link refuses one that reaches it: linker.link) and the runtime for it starts
+// none: its shared files keep the scheduler's functions, with arms of their own where a word is read by no other thread (the event
+// queue's, plain accesses), so the ordering of the published words is held for the targets with a scheduler, and for a target
+// without one that there is no start of one.
+test 'published scheduler words are stored with release and loaded with acquire across all targets with a scheduler, and the runtime of a target with none starts none'
 	var made = TestDirectory.make("emitted-runtime", of: "published-scheduler-words")
 	for target in ast.knownTargets() 'targets'
 		let functions = runtimeIrForTarget(made, target: target)
-		requireOpCount(functions, name: "mainBody", op: storeReleaseOp, expected: 1)
-		requireOpCount(functions, name: "mainBody", op: storeRawOp, expected: 0)
-		requireMinOpCount(functions, name: "findRunnable", op: loadAcquireOp, minimum: findRunnableMinAcquires)
-		requireMinOpCount(functions, name: "scheduleLoop", op: loadAcquireOp, minimum: scheduleLoopMinAcquires)
-		requireMinOpCount(functions, name: "checkDead", op: loadAcquireOp, minimum: checkDeadMinAcquires)
-		requireOpCount(functions, name: "drainEnded", op: loadAcquireOp, expected: 1)
-		requireMinOpCount(functions, name: "drainDue", op: loadAcquireOp, minimum: drainDueMinAcquires)
-		requireMinOpCount(functions, name: "drainAskHeld", op: loadAcquireOp, minimum: drainAskHeldMinAcquires)
-		requireOpCount(functions, name: "idleProcGet", op: loadAcquireOp, expected: 1)
-		requireMinOpCount(functions, name: "takeEventsIfStale", op: loadAcquireOp, minimum: takeStaleMinAcquires)
-		requireMinOpCount(functions, name: "waitInEventQueue", op: loadAcquireOp, minimum: waitQueueMinAcquires)
-		requireOpCount(functions, name: "waitInEventQueue", op: storeReleaseOp, expected: waitQueueReleases)
-		requireOpCount(functions, name: "waitInEventQueue", op: storeRawOp, expected: 0)
-		requireMinOpCount(functions, name: "claimGivenBack", op: storeReleaseOp, minimum: claimBackMinReleases)
-		requireOpCount(functions, name: "wakeEventQueue", op: loadAcquireOp, expected: 1)
-		requireOpCount(functions, name: "wakeEventQueue", op: loadRawOp, expected: 0)
-		requireOpCount(functions, name: "breakLateWait", op: loadAcquireOp, expected: 1)
-		requireOpCount(functions, name: "timersOwnedByWaiter", op: loadAcquireOp, expected: 1)
-		requireOpCount(functions, name: "timersOwnedByWaiter", op: loadRawOp, expected: 0)
-		requireOpCount(functions, name: "breakIdlePoller", op: loadAcquireOp, expected: breakIdleAcquires)
-		requireMinOpCount(functions, name: "letHandGo", op: loadAcquireOp, minimum: letHandGoMinAcquires)
-		requireOpCount(functions, name: "eventsPending", op: loadAcquireOp, expected: 1)
-		requireOpCount(functions, name: "eventsPending", op: loadRawOp, expected: 0)
-		requireOpCount(functions, name: "timersWake", op: loadAcquireOp, expected: timersWakeAcquires)
-		requireOpCount(functions, name: "timersWake", op: loadRawOp, expected: 0)
-		requireMinOpCount(functions, name: "timersAdjust", op: storeReleaseOp, minimum: timersAdjustMinReleases)
-		requireOpCount(functions, name: "timerPush", op: storeReleaseOp, expected: 1)
-		requireOpCount(functions, name: "timerRemove", op: storeReleaseOp, expected: timerRemoveReleases)
-		requireOpCount(functions, name: "timerRekey", op: storeReleaseOp, expected: 1)
+		if target.isWasm() 'unscheduled'
+			requireNoSchedulerEntry(functions, targetName: target.name())
+		end 'unscheduled' else 'scheduled'
+			requireSchedulerWordOrder(functions)
+		end 'scheduled'
 	end 'targets'
 	made.ended()
-end 'published scheduler words are stored with release and loaded with acquire across all targets'
+end 'published scheduler words are stored with release and loaded with acquire across all targets with a scheduler, and the runtime of a target with none starts none'

@@ -384,8 +384,67 @@ function caseConstants(cases Cases) returns String
 	return sb
 end 'caseConstants'
 
+// missingSystems are the systems that the entries missing somewhere name, each once, in the order the entries first name them.
+function missingSystems(runtime RuntimeTable) returns StringArray
+	var systems = StringArray.create(0)
+	for e in runtime.entries 'entries'
+		for system in e.missing 'systems'
+			if not systems.contains(system) then systems.push(system.clone())
+		end 'systems'
+	end 'entries'
+	return systems
+end 'missingSystems'
+
+// missingEntriesText are the queries of the ast about the entries a system's runtime lacks (the missing column of
+// maxon-bin/ir/runtime_entries.tsv): which systems lack any, which entry a call of an intrinsic is or reaches where some system lacks it,
+// and for an entry by its name which systems lack it and what its symbol is. The checker reads them (check/targetreach.maxon);
+// the table's other reader is ir.entryMissingOn.
+function missingEntriesText(runtime RuntimeTable, built Built) returns String
+	var sb = "// systemMissesEntries is whether the runtime of the system has no implementation of some entry (the missing column of\n// maxon-bin/ir/runtime_entries.tsv).\nfunction systemMissesEntries(system TargetSystem) returns bool\n"
+	let systems = missingSystems(runtime)
+	let anywhere = "false" if systems.count() == 0 else systemsTest(systems)
+	sb = "{sb}\treturn {anywhere}\nend 'systemMissesEntries'\n\n"
+	sb = "{sb}// intrinsicEntryName is the name in the table of the runtime entry that a call of the intrinsic is, or that its row says it reaches, for an\n// entry that the runtime of some system has no implementation of; none for any other intrinsic.\nfunction intrinsicEntryName(op Intrinsic) returns Option with String\n"
+	for each in built.intrinsics 'intrinsics'
+		let named = loweredEntry(each)
+		if not named.isSome() then continue 'intrinsics'
+		let entryName = named.unwrap()
+		if entryNamed(runtime, name: entryName).missing.count() == 0 then continue 'intrinsics'
+		sb = "{sb}\tif op == Intrinsic.intr{each.name} then return Option.some({output.quoted(entryName)})\n"
+	end 'intrinsics'
+	sb = "{sb}\treturn Option.none\nend 'intrinsicEntryName'\n\n"
+	sb = "{sb}// entryNamedMissingOn is whether the runtime of the system has no implementation of the entry of the name in the table.\nfunction entryNamedMissingOn(name String, system TargetSystem) returns bool\n"
+	for e in runtime.entries 'entries'
+		if e.missing.count() == 0 then continue 'entries'
+		sb = "{sb}\tif name == {output.quoted(e.name)} then return {systemsTest(e.missing)}\n"
+	end 'entries'
+	sb = "{sb}\treturn false\nend 'entryNamedMissingOn'\n\n"
+	sb = "{sb}// entryNamedSymbol is the symbol that the IR text and a report give the entry of the name in the table, for an entry that the\n// runtime of some system has no implementation of.\nfunction entryNamedSymbol(name String) returns String\n"
+	for e in runtime.entries 'symbols'
+		if e.missing.count() == 0 then continue 'symbols'
+		sb = "{sb}\tif name == {output.quoted(e.name)} then return {output.quoted(e.symbol)}\n"
+	end 'symbols'
+	return "{sb}\tpanic(\"ast: \{name\} is no entry that a system lacks\")\nend 'entryNamedSymbol'\n\n"
+end 'missingEntriesText'
+
+// loweredEntry is the entry that a call of the intrinsic is, or that a row says its handler or its family lowers to (reaches), none
+// for an intrinsic that says none.
+function loweredEntry(each Intrinsic) returns Option with String
+	return match each.lowering 'lowering'
+		handler gives each.reaches.clone()
+		entry(name, call) gives Option.some(name.clone())
+		family(name, args) gives each.reaches.clone()
+	end 'lowering'
+end 'loweredEntry'
+
+// entryNamed is the entry of the table of the name.
+function entryNamed(runtime RuntimeTable, name String) returns Entry
+	let at = try runtime.entries.findFirstWhere(function(e Entry) gives e.name == name) otherwise panic("builtin: a row names the entry {name}, which the table does not have")
+	return (try runtime.entries.get(at) otherwise panic("builtin: the entry found is past the table")).clone()
+end 'entryNamed'
+
 // declareText is builtins_gen.maxon.
-function declareText(t Types, built Built) returns String throws EmitError
+function declareText(t Types, built Built, runtime RuntimeTable) returns String throws EmitError
 	var sb = header(builtinTables)
 	for r in t.records 'records'
 		for (i, text) in r.fields.enumerated() 'fields'
@@ -417,7 +476,7 @@ function declareText(t Types, built Built) returns String throws EmitError
 	sb = "{sb}// intrinsicRunsOn is whether a call of the intrinsic is lowered on the system (E3104): an intrinsic that names its systems (on) only on them, any other on every system.\nfunction intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n{runsOnIfs(built)}\treturn true\nend 'intrinsicRunsOn'\n\n"
 	sb = "{sb}// intrinsicMayOverlap is whether an argument of a call of the intrinsic may name the place of its receiver.\nfunction intrinsicMayOverlap(op Intrinsic) returns bool\n{trueIfs(mayOverlap)}\treturn false\nend 'intrinsicMayOverlap'\n\n"
 	sb = "{sb}// intrinsicJudgedAtCall is whether the checker judges a call of the intrinsic on what only the call shows: its element,\n// its arguments, its receiver or the module and target that make it. A call through a bound shows none of these.\nfunction intrinsicJudgedAtCall(op Intrinsic) returns bool\n{trueIfs(judgedAtCall)}\treturn false\nend 'intrinsicJudgedAtCall'\n\n"
-	sb = "{sb}{columnsText(built)}{rawSurfaceText(t, built: built)}"
+	sb = "{sb}{missingEntriesText(runtime, built: built)}{columnsText(built)}{rawSurfaceText(t, built: built)}"
 	var groups = StringArray.create(0)
 	for f in built.fns 'groups'
 		let group = groupFunction(f.row.owner)

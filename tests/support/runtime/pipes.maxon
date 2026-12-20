@@ -1,26 +1,29 @@
 // The wait of a run with no child, for a test of what the runtime does with a run's pipes: the test makes the pipe of each stream that
 // it needs and holds the write end, as the child or a process that the child left would.
 
-// pipelessWait is a new wait record, none of whose streams has a pipe and whose end asks for no dump. The caller frees it
-// (freeUncounted).
-export function pipelessWait() returns Count
-	let wait = allocUncounted(waitBytes)
-	__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
-	for stream in [waitInputOffset, waitOutputOffset, waitErrorOffset] 'streams'
-		__Raw.storeWord(fieldAt(wait, offset: stream), offset: endKeyOffset, value: noEntry)
-	end 'streams'
-	return wait
-end 'pipelessWait'
+// wasm32-wasi has none of the facilities this file reaches (sockets, processes, threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// pipelessWait is a new wait record, none of whose streams has a pipe and whose end asks for no dump. The caller frees it
+	// (freeUncounted).
+	export function pipelessWait() returns Count
+		let wait = allocUncounted(waitBytes)
+		__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
+		for stream in [waitInputOffset, waitOutputOffset, waitErrorOffset] 'streams'
+			__Raw.storeWord(fieldAt(wait, offset: stream), offset: endKeyOffset, value: noEntry)
+		end 'streams'
+		return wait
+	end 'pipelessWait'
 
-// heldPipe makes the pipe of a stream of a run's wait, whose write end the test holds, starts the stream, and is the pipe's ends, which
-// the caller frees (freeUncounted).
-export function heldPipe(stream Count, wait Count) returns Count
-	let ends = allocUncounted(pipeEndBytes)
-	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
-	let entry = eventRegister(endOf(ends, writeEnd: false))
-	if entry == noEntry then panic("cannot register a pipe")
-	storeEntryKey(stream, offset: endKeyOffset, entry: entry)
-	startStream(stream, wait: wait)
-	__Raw.storeWord(stream, offset: streamLimitOffset, value: noLimit)
-	return ends
-end 'heldPipe'
+	// heldPipe makes the pipe of a stream of a run's wait, whose write end the test holds, starts the stream, and is the pipe's ends, which
+	// the caller frees (freeUncounted).
+	export function heldPipe(stream Count, wait Count) returns Count
+		let ends = allocUncounted(pipeEndBytes)
+		if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
+		let entry = eventRegister(endOf(ends, writeEnd: false))
+		if entry == noEntry then panic("cannot register a pipe")
+		storeEntryKey(stream, offset: endKeyOffset, entry: entry)
+		startStream(stream, wait: wait)
+		__Raw.storeWord(stream, offset: streamLimitOffset, value: noLimit)
+		return ends
+	end 'heldPipe'
+#endif

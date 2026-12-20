@@ -607,41 +607,30 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-tls-slot-read-is-refused-where-the-lane-has-no-thread-local -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-⛔⛔ **A `__Raw` ROW'S HOST FACILITY REACHES A REFUSABLE SITE, AND THE SITE IS THE CROSSING.** A
-`rawIntrinsic` op names no callee, so the door that meets a runtime entry BY NAME
-(`TargetFacilities.calleeHostFacility`) can never meet one — which alone would leave a lane missing the
-facility reaching instruction selection and panicking there. `StdlibSource.stdlibSubstrateEntries` seeds the
-fixpoint with the ROW itself, so a library body that reaches the op carries that need out to the first
-call from user code, exactly as a body reaching `__gt_now_ns` does.
+<!-- test: a-raw-op-wasm-lacks-in-the-runtime-is-no-refusal-on-wasm -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+⛔⛔ **A `__Raw` ROW'S SYSTEMS ARE JUDGED WHERE THE RUNTIME CALLS IT, AND THE RUNTIME OF `wasm32-wasi` IS NOT REFUSED.** A
+`rawIntrinsic` op names no callee and no runtime entry, so there is no crossing to refuse it at: a call of a row that a system
+does not lower (`on=` in `builtins_raw.tsv`: `syscall0` is Linux's alone) is E3104 in the runtime's source on a native target, which keeps such
+a call in the `#if os(..)` arm of the systems that lower it. The runtime compiled for `wasm32-wasi` is the one source that
+is not refused, since its facilities are the entries of `runtime_entries.tsv` that the target lacks and the code of such an entry
+a program cannot reach is never run: the op is lowered as a trap. A function of the runtime that names one
+and that nothing calls is therefore no reason for the build of a program to stop, and the program runs.
 
-⚠ **THE SENTENCE NAMES NO RUNTIME ENTRY, AND THAT IS THE WHOLE OF WHAT `__Raw` IS.** There is no symbol
-between a raw row and the machine, so the ordinary E3104 wording — *"lowers to the runtime entry X"* —
-would send the reader looking for something that does not exist.
-
-⚠ A WASI component has ONE thread, so this refusal is of the permanent kind rather than the not-yet kind:
-per-OS-thread storage answers a question the lane cannot ask, and a constant would silently hand every
-reader the same slot.
+⚠ A WASI component has ONE thread and no system call, so the permanent kind of refusal belongs to the entries the program's own
+code reaches (E3104 at the call it wrote), never to the raw op, which no program names.
 ```maxon
 // --- runtime-file: Probe.maxon
-function __probe_tls_slot(tebOffset ExitCode) returns ExitCode
-	if tebOffset == 0 'neverAMachine'
-		return 0
-	end 'neverAMachine'
-	return __Raw.tlsSlotLoad(tebOffset as MachineWord) as ExitCode
-end '__probe_tls_slot'
-// --- stdlib-overlay: core/Interfaces.maxon
-export function probeTlsSlot(tebOffset ExitCode) returns ExitCode
-	return __probe_tls_slot(tebOffset)
-end 'probeTlsSlot'
+function probeSyscall(number Count) returns Count
+	return __Raw.syscall0(number)
+end 'probeSyscall'
 // --- file: main.maxon
 function main() returns ExitCode
-	return probeTlsSlot(0)
+	return 4
 end 'main'
 ```
-```maxoncstderr
-error E3104: <fragment>:16:9: 'probeTlsSlot' reaches '__Raw.tlsSlotLoad', a raw machine operation the wasm32-wasi lane does not provide
+```exitcode
+4
 ```
 
 <!-- test: runtime-file-may-address-the-size-class-tables -->

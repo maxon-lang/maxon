@@ -1,0 +1,310 @@
+// What a target's runtime cannot do, refused where a program asks for it. The runtime of a system may have no implementation of
+// an entry (the missing column of maxon-bin/ir/runtime_entries.tsv: no files on wasm32-wasi, say), and a program built for that
+// system is refused with E3104 at the call, written outside the library and the runtime, of whatever lowers to the entry: a
+// built-in call whose row is the entry (ast.intrinsicEntryName), a construct that lowers to one (Construct), or a call of a
+// function of the library that reaches one, however many calls down. Nothing that a program does not call is refused later:
+// the refusal is a property of its source, whether or not main reaches the call.
+//
+// The reach is the walk of the wait inference (waits.maxon), with the goal firstEntry: what a function of the library tier
+// reaches is published with its other facts (ast.CallFacts.missingEntry), the first entry its walk met, so the check of a module
+// outside the library reads each call of one function as a fact, and a bound call is judged at the type arguments of its
+// instance as the walks of waits and sends judge it. The seeds of a walk are edges of the function that makes the call
+// (WaitCall.entry), noted only where the compiled target lacks the entry; a seed notes a read of the target, so a program that
+// has one is checked for the targets that answer otherwise too, and a module with none checks alike on every target.
+
+// Construct is a built-in construct that is no call of a function and lowers to a runtime entry, and so how the refusal says what
+// it refuses.
+export enum Construct
+	// call is a call of a built-in, said by the callee as it is written.
+	call
+	// asyncStart is the start of a coroutine, `async f()`.
+	asyncStart
+	// serviceSpawn is `spawn`, the start of a service.
+	serviceSpawn
+	// messageSend is a message to a service through its handle.
+	messageSend
+	// serviceDeclared is the declaration of a service, whose behaviours run on the scheduler.
+	serviceDeclared
+	// awaitPromise is `await` of a promise, which waits on the scheduler.
+	awaitPromise
+	// boxed is a value put in a value of an interface, whose witness holds the methods that run wherever the value is called.
+	boxed
+end 'Construct'
+
+// constructEntry is the entry of the table (the name of its row) that the lowering of the construct calls first, which the target
+// may lack.
+function constructEntry(construct Construct) returns String
+	return match construct 'construct'
+		call gives panic("check: a call of a built-in is no construct that names an entry")
+		asyncStart gives "AsyncStart"
+		serviceSpawn or
+		serviceDeclared gives "ServiceNew"
+		messageSend gives "ServiceReserve"
+		awaitPromise gives "AsyncAwait"
+		boxed gives panic("check: a value put in an interface names no entry of its own: the methods of its witness do")
+	end 'construct'
+end 'constructEntry'
+
+// TargetMisses is whether the compiled target's runtime lacks any entry, which a module reads once.
+export enum TargetMisses
+	unread
+	lacksNone
+	lacksSome
+end 'TargetMisses'
+
+// targetMissesEntries is whether the runtime of the compiled target has no implementation of some entry, which decides whether the
+// module has anything to publish or refuse. It notes no read of the target: a module that reads nothing else of it checks alike on
+// every target, and what it publishes or refuses of the library's facts follows from the facts of the modules it names, which the
+// key of its check holds, and from the seeds it notes (noteEntry), each of which notes the read.
+function targetMissesEntries(mutates c Checker, p ast.Project) returns bool
+	if c.targetMisses == TargetMisses.unread 'read'
+		var unnoted = ast.TargetReads.none()
+		c.targetMisses = TargetMisses.lacksSome if p.systemAnswerBy(unnoted, test: function(system ast.TargetSystem) gives ast.systemMissesEntries(system)) else TargetMisses.lacksNone
+	end 'read'
+	return c.targetMisses == TargetMisses.lacksSome
+end 'targetMissesEntries'
+
+// compiledMissesEntry is whether the runtime of the compiled target has no implementation of the entry of the name in the table,
+// which is a read of the target, so that a check of a module that asks is made for the targets that answer otherwise too
+// (ast.TargetReads).
+function compiledMissesEntry(mutates c Checker, p ast.Project, name String) returns bool
+	let sought = name.clone()
+	return p.systemAnswerBy(c.reads, test: function(system ast.TargetSystem) gives ast.entryNamedMissingOn(sought, system: system))
+end 'compiledMissesEntry'
+
+// noteEntry notes, as an edge of the function or the stored code being checked, that the node at runs what lowers to the entry
+// of the name in the table, where the compiled target lacks it.
+function noteEntry(mutates c Checker, p ast.Project, name String, at ast.NodeID, construct Construct)
+	if not compiledMissesEntry(c, p: p, name: name) then return
+	c.waitCalls.push(WaitCall.entry(ast.entryNamedSymbol(name), at: at, construct: construct))
+end 'noteEntry'
+
+// noteIntrinsicEntry notes a call of the built-in op at the node at, where it is the call of an entry the compiled target lacks. The
+// library's function that an `async` start of a built-in runs in its place (ast.reachedThroughBuiltin) notes none: the start is
+// refused itself, and a module that holds such functions, which every program reaches, would otherwise read the target.
+function noteIntrinsicEntry(mutates c Checker, p ast.Project, ms ast.ModuleState, op ast.Intrinsic, at ast.NodeID)
+	let named = ast.intrinsicEntryName(op)
+	if not named.isSome() then return
+	if c.rootFn != ast.noFunc and ast.reachedThroughBuiltin(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).name) then return
+	noteEntry(c, p: p, name: named.unwrap(), at: at, construct: Construct.call)
+end 'noteIntrinsicEntry'
+
+// noteConstruct notes the construct at the node at, where the entry its lowering calls is one the compiled target lacks.
+function noteConstruct(mutates c Checker, p ast.Project, at ast.NodeID, construct Construct)
+	noteEntry(c, p: p, name: constructEntry(construct), at: at, construct: construct)
+end 'noteConstruct'
+
+// reachEntry is what the walk of the goal firstEntry takes of the seed edge of the entry with the symbol: the first it meets is
+// what the walk found. Any other goal takes it as a call that waits for nothing and sends nothing.
+function reachEntry(symbol String, mutates walk WaitWalk) returns ast.Waiting
+	if walk.goal == WalkGoal.firstEntry then walk.meets(Option.some(symbol.clone()))
+	return ast.Waiting.waitsNever
+end 'reachEntry'
+
+// entryIn is the symbol that entries holds at key, none where it holds none.
+function entryIn(entries ast.EntryMap, key Count) returns Option with String
+	var slot as Count
+	if not entries.find(key, slot: slot) then return Option.none
+	return Option.some(entries.valueAt(slot).clone())
+end 'entryIn'
+
+// publishedEntry is the first entry that f reaches, as the module that declares it published, none where it reaches none or its
+// module published nothing, as the standard library, whose functions with a body are the built-ins'.
+function publishedEntry(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns Option with String
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
+	if module == diag.stdlibID then return Option.none
+	return entryIn(typingOf(p, module: module).facts.missingEntry, key: f as Count)
+end 'publishedEntry'
+
+// entriesReached notes in the walk's metEntry the first entry the target lacks that a call of f, which is no instance, runs at
+// the type arguments args: the one its module published of it, for a function of another module, else those of its body in
+// source order (the edges of its facts); and of what it runs (successorsOf). Each instance is visited once a walk, and a
+// function the publication settled, reached at type arguments that nest nesting levels deep, not at all where the walk takes it
+// (WaitWalk.takesSettled), as sendsReached does.
+function entriesReached(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, args ast.TypeIDList, nesting ast.TypeNesting, entered ast.NodeID, mutates walk WaitWalk)
+	if not visitsFirst(c, p: p, ms: ms, f: f, args: args, nesting: nesting, walk: walk) then return
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module != c.modID then walk.meets(publishedEntry(p, ms: ms, f: f))
+	_ = successorsOf(c, p: p, ms: ms, fid: f, given: args, entered: entered, walk: walk)
+end 'entriesReached'
+
+// storedEntriesReached is entriesReached for stored code that the node at runs at the type arguments args: the entry its module
+// published of it, for stored code of another module, else those its facts hold; and of what it runs.
+function storedEntriesReached(c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk)
+	if not visitsStoredFirst(c, p: p, code: code, args: args, walk: walk) then return
+	if code.module != c.modID then walk.meets(entryIn(typingOf(p, module: code.module).facts.storedMissingEntry, key: code.node as Count))
+	followStoredRest(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
+end 'storedEntriesReached'
+
+// reachBox follows, for the walk's goal, the witness of a value of the type src put in a value of the interface iface, at the node
+// at: the method of src that meets each requirement of iface runs wherever the interface value is called, and src is read at the
+// type arguments given, where it is a type of the function the walk follows, place. The walk for the entries follows each method
+// (reachWitness); one for a type that stays a type parameter is left for the publication as a call through a bound is, and the
+// publication of what a function may wait for keeps the requirements of a type that mentions its own type parameters as boxed bound
+// calls, which a call that binds them follows. Any other walk takes the box as no call, since it judges a call through an
+// interface an unknown.
+function reachBox(c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, at ast.NodeID, generics ast.TypeIDList, place ast.FuncID, given ast.TypeIDList, mutates walk WaitWalk) returns ast.Waiting
+	let held = boundType(p, ms: ms, t: src, generics: generics, given: given)
+	let requirements = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
+	match walk.goal 'goal'
+		sends or
+		firstSend then return ast.Waiting.waitsNever
+		verdict then keepBoxedBounds(p, ms: ms, held: held, requirements: requirements, walk: walk)
+		firstEntry then followBox(c, p: p, ms: ms, held: held, requirements: requirements, at: at, place: place, walk: walk)
+	end 'goal'
+	return ast.Waiting.waitsNever
+end 'reachBox'
+
+// keepBoxedBounds leaves, in the walk for a publication, a box of a type that mentions the type parameters the walk judges (its
+// roots): each requirement of the interface is a boxed bound call of that type, which the callers of the function bind.
+function keepBoxedBounds(p ast.Project, ms ast.ModuleState, held ast.TypeID, requirements ast.RequirementList, mutates walk WaitWalk)
+	var mentioned = false
+	for root in walk.roots 'roots'
+		if ast.mentionsType(ms.types, reads: p.types, t: held, target: root) then mentioned = true
+	end 'roots'
+	if not mentioned then return
+	for i in 0 upto requirements.count() 'requirements'
+		walk.unresolved.push(ast.BoundCall.make(held, member: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirements.get(i).sig).name.clone(), boxed: true))
+	end 'requirements'
+end 'keepBoxedBounds'
+
+// followBox follows the method of held that meets each of the requirements, in their order, up to the first entry.
+function followBox(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, requirements ast.RequirementList, at ast.NodeID, place ast.FuncID, mutates walk WaitWalk)
+	for i in 0 upto requirements.count() 'requirements'
+		let member = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirements.get(i).sig).name.clone()
+		match consumes boundTarget(c, p: p, ms: ms, t: held, member: member) 'target'
+			method(fn, args) then _ = reachWitness(c, p: p, ms: ms, fn: fn, args: args, at: at, walk: walk)
+			typeParam then _ = parameterBound(held, member: member, place: place, boxed: true, walk: walk)
+			unseen then continue 'requirements'
+		end 'target'
+		if walk.metEntry.isSome() then return
+	end 'requirements'
+end 'followBox'
+
+// publishTargetReach keeps in the module's typing the first entry the compiled target lacks that each of its functions, and each
+// of its stored code, reaches (publishFirst). Only the library tier publishes: a module outside it has no caller that is refused
+// for what it reaches, since its own calls are refused where they cross into the library.
+function publishTargetReach(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, order CalleeFirst)
+	if not p.moduleAt(c.modIdx).tier.isLibrary or not targetMissesEntries(c, p: p) then return
+	publishFirst(c, p: p, ms: ms, functions: functions, order: order, goal: WalkGoal.firstEntry)
+end 'publishTargetReach'
+
+// verifyTargetReach is E3104 at each call of a module outside the library and the runtime, in a function or in stored code of
+// it, that lowers to an entry the compiled target lacks: a seed of its own (a built-in call, a construct), or a call of a
+// function or stored code of the library that reaches one. Its calls of the module's own functions are no crossing, and are
+// refused where they cross into the library. A node is refused once. A module that the library's lint adds only for its uses
+// (ast.ModuleTier.addsUsesOnly: a spec case or a test of the library, which no audit judges) is refused nothing: the case that
+// stages it is the one that meets the target's refusals.
+function verifyTargetReach(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates errs diag.ErrorList)
+	if p.moduleAt(c.modIdx).tier.isLibrary or p.moduleAt(c.modIdx).tier.isRuntime or p.moduleAt(c.modIdx).tier.addsUsesOnly or not targetMissesEntries(c, p: p) then return
+	var walk = takeWalk(c, goal: WalkGoal.firstEntry, from: WalkFrom.everyFunction)
+	var refused = BoolIntMap.new()
+	for f in functions 'functions'
+		var slot as Count
+		if not c.waits.find(f as Count, slot: slot) then continue 'functions'
+		let fact = c.waits.valueAt(slot).clone()
+		refuseCrossings(c, p: p, ms: ms, fact: fact, generics: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics), walk: walk, refused: refused, errs: errs)
+	end 'functions'
+	let stored = c.storedCode.clone()
+	for code in stored 'stored'
+		var slot as Count
+		if not c.storedWaits.find(code.node as Count, slot: slot) then continue 'stored'
+		let fact = c.storedWaits.valueAt(slot).clone()
+		refuseCrossings(c, p: p, ms: ms, fact: fact, generics: code.params.clone(), walk: walk, refused: refused, errs: errs)
+	end 'stored'
+	giveWalk(c, walk: walk)
+	refuseServices(c, p: p, ms: ms, refused: refused, errs: errs)
+end 'verifyTargetReach'
+
+// refuseServices refuses each service the module declares where the compiled target's runtime has no scheduler for its behaviours,
+// at its declaration, whether or not anything spawns it: the service's behaviours are code that runs only there.
+function refuseServices(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	if c.serviceNodes.count() == 0 or not compiledMissesEntry(c, p: p, name: constructEntry(Construct.serviceDeclared)) then return
+	for node in c.serviceNodes.clone() 'declared'
+		refuseEntry(c, p: p, ms: ms, at: node, construct: Construct.serviceDeclared, symbol: ast.entryNamedSymbol(constructEntry(Construct.serviceDeclared)), refused: refused, errs: errs)
+	end 'declared'
+end 'refuseServices'
+
+// refuseCrossings refuses each edge of fact, in source order, that lowers to an entry the target lacks, its type parameters
+// generics.
+function refuseCrossings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, generics ast.TypeIDList, mutates walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	for edge in fact.calls 'edges'
+		match edge 'edge'
+			entry(symbol, at, construct) then refuseEntry(c, p: p, ms: ms, at: at, construct: construct, symbol: symbol, refused: refused, errs: errs)
+			call(callee, args, at) then refuseCall(c, p: p, ms: ms, callee: callee, args: args, at: at, generics: generics, walk: walk, refused: refused, errs: errs)
+			stored(code, at) then refuseStored(c, p: p, ms: ms, code: code, at: at, generics: generics, walk: walk, refused: refused, errs: errs)
+			boxed(src, iface, at) then refuseBox(c, p: p, ms: ms, src: src, iface: iface, at: at, generics: generics, walk: walk, refused: refused, errs: errs)
+		end 'edge'
+	end 'edges'
+end 'refuseCrossings'
+
+// refuseCall refuses the call of callee at the node at where callee is a function of the library that reaches an entry the target
+// lacks, or a function of a module of the program, given the type arguments args, that reaches one in the library by a type
+// argument's witness, as a call through a bound or the box of a value of a type parameter does at an instance: what such a function
+// reaches of its own it is refused for where it does, and no generic body holds what its type arguments bring.
+function refuseCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, args ast.TypeIDList, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	let library = crossesIntoLibrary(c, p: p, ms: ms, callee: callee)
+	if not library and (args.count() == 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).module == diag.stdlibID) then return
+	walk.begin(generics)
+	walk.witnessOnly = not library
+	_ = reach(c, p: p, ms: ms, fn: callee, args: args, at: at, walk: walk)
+	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.call, walk: walk, refused: refused, errs: errs)
+end 'refuseCall'
+
+// refuseBox refuses the node at, which puts a value of the type src in a value of the interface iface, where the witness of the
+// one for the other holds a method of the library that reaches an entry the target lacks: the interface value is called wherever
+// it goes, and each method of the witness is in the program.
+function refuseBox(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	walk.begin(generics)
+	walk.witnessOnly = true
+	_ = reachBox(c, p: p, ms: ms, src: src, iface: iface, at: at, generics: generics, place: ast.noFunc, given: ast.TypeIDList.create(0), walk: walk)
+	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.boxed, walk: walk, refused: refused, errs: errs)
+end 'refuseBox'
+
+// refuseStored refuses the node at where it runs stored code of the library (a parameter's default, a constant) that reaches an
+// entry the target lacks.
+function refuseStored(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	if code.module == c.modID or not ast.isLibraryModule(p, modID: code.module) then return
+	walk.begin(generics)
+	_ = followStored(c, p: p, ms: ms, code: code, args: code.args, at: at, walk: walk)
+	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.call, walk: walk, refused: refused, errs: errs)
+end 'refuseStored'
+
+// refuseMet refuses the call at the node at for the entry the walk met, where it met one.
+function refuseMet(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, construct Construct, walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	if walk.metEntry.isSome() then refuseEntry(c, p: p, ms: ms, at: at, construct: construct, symbol: walk.metEntry.clone().unwrap(), refused: refused, errs: errs)
+end 'refuseMet'
+
+// crossesIntoLibrary is whether a call of callee goes from a module outside the library into a function of the library.
+function crossesIntoLibrary(c Checker, p ast.Project, ms ast.ModuleState, callee ast.FuncID) returns bool
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).module
+	return module != c.modID and module != diag.stdlibID and ast.isLibraryModule(p, modID: module)
+end 'crossesIntoLibrary'
+
+// refuseEntry is E3104 at the node at, which lowers to the runtime entry with the symbol that the compiled target lacks: in the
+// words of the construct, or for a call by its callee as it is written.
+function refuseEntry(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, construct Construct, symbol String, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	if refused.has(at as Count) then return
+	refused.insert(at as Count, value: true)
+	let target = p.targetReadBy(c.reads).name()
+	checkFailCaused(c.modID, off: ms.tree().reportStartOf(at), code: diag.errTargetUnsupported, cause: diag.ErrorCause.targetLacksEntry, msg: "{lowering(ms, at: at, construct: construct)} lowers to the runtime entry '{symbol}', which has no {target} implementation", errs: errs)
+end 'refuseEntry'
+
+// lowering is the words that name what lowers to an entry: the callee of a call as it is written, quoted, or what the construct
+// is, or for a node that is no call (an operator, a loop's call of the iteration protocol) this construct.
+function lowering(ms ast.ModuleState, at ast.NodeID, construct Construct) returns String
+	return match construct 'construct'
+		asyncStart gives "an `async` spawn"
+		serviceSpawn gives "'spawn'"
+		messageSend gives "a message send"
+		serviceDeclared gives "a service"
+		awaitPromise gives "an `await`"
+		boxed gives "a value widened to an interface"
+		call gives calledText(ms, at: at)
+	end 'construct'
+end 'lowering'
+
+// calledText is the callee of the call the node at is, quoted as written, or this construct where the node is no call.
+function calledText(ms ast.ModuleState, at ast.NodeID) returns String
+	if ms.tree().kindOf(at) != ast.NodeKind.callExpr then return "this construct"
+	return "'{calleeText(ms.tree(), call: at)}'"
+end 'calledText'

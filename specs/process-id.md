@@ -177,7 +177,7 @@ error E3036: specs/process-id/process-id.arity-checked.maxon:3:20: '__Builtins.c
 ```
 
 <!-- test: process-id.rejected-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 wasm32-wasi has no process-introspection substrate, so the call is refused at the span the program wrote
 with `E3104`, naming the library function and the runtime entry that has no lowering there — never a
 panic from inside the wasm backend.
@@ -188,5 +188,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: 'Process.id' lowers to the runtime entry '__proc_pid', which has no wasm32-wasi implementation
+error E3104: specs/process-id/process-id.rejected-on-wasm.maxon:3:20: 'Process.id' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```

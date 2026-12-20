@@ -206,3 +206,61 @@ test 'a place and a named path under the directory of a multi-file case are spel
 	table.assertEqStr(errorsInCase(directory, message: "'{inSub}' and '{directory}'"), expected: "error E3102: <project>/export:3:4: '{errorsSectionName}' and 'export'", label: "a directory of the case")
 	table.assertEqStr(errorsInCase(inSub, message: errorsWords), expected: "error E3102: sub/{fragmentToken}:5:4: {errorsWords}", label: "a section of the case")
 end 'a place and a named path under the directory of a multi-file case are spelled with a slash on every host'
+
+let refusalWords = "'Process.id' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation"
+
+// refusalFound is the diagnostics of a compile that the target refused with E3104 at line 5, after a second error of code
+// other, at line other's line.
+function refusalFound(other String, otherLine Count) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	diag.pushLocatedError(errs, code: diag.errTargetUnsupported.clone(), message: refusalWords.clone(), file: fragmentToken, line: 5, col: 3)
+	if other != "" then diag.pushLocatedError(errs, code: other.clone(), message: errorsWords.clone(), file: fragmentToken, line: otherLine, col: 3)
+	return errs
+end 'refusalFound'
+
+// refusalChecked is what checkSpecTest says of the case of spec for the compile that found errs, on wasm32-wasi.
+function refusalChecked(spec String, errs diag.ErrorList) returns Option with TestResult
+	var found = errs.clone()
+	let tests = readTests(spec)
+	if tests.count() == 0 then panic("the spec holds no case")
+	return checkSpecTest(tests.get(0).clone(), text: spec, stem: "errors", target: wasmTarget(), errs: found, sections: SourceSections.create(0))
+end 'refusalChecked'
+
+// requireUnsupportedByRefusal is that the verdict is unsupported on wasm32-wasi and names E3104 and the entry.
+function requireUnsupportedByRefusal(consumes verdict Option with TestResult, what String)
+	let result = match consumes verdict 'verdict'
+		some(found) gives found
+		none panic("{what} is judged by its run")
+	end 'verdict'
+	if result.outcome != TestOutcome.testUnsupported then panic("{what} is not unsupported: {result.detail}")
+	let want = "unsupported on wasm32-wasi: E3104 {refusalWords}"
+	if result.detail != want then panic("{what} is unsupported as \"{result.detail}\", want \"{want}\"")
+end 'requireUnsupportedByRefusal'
+
+test 'a case whose compile the target refuses with E3104 is unsupported on it, naming the refusal and its entry'
+	let run = "{errorsHeader}<!-- test: errors.case -->\n{errorsProgram}```exitcode\n0\n```\n"
+	requireUnsupportedByRefusal(refusalChecked(run, errs: refusalFound("", otherLine: 0)), what: "a run case")
+end 'a case whose compile the target refuses with E3104 is unsupported on it, naming the refusal and its entry'
+
+test 'an error case that expects another code and meets E3104, first or after its own errors, is unsupported on the target'
+	let spec = errorsSpec(errorsLine("E3102", line: 5, col: 3, message: errorsWords))
+	requireUnsupportedByRefusal(refusalChecked(spec, errs: refusalFound("E3102", otherLine: 9)), what: "an error case that meets E3104 first")
+	requireUnsupportedByRefusal(refusalChecked(spec, errs: refusalFound("E3102", otherLine: 2)), what: "an error case that meets E3104 after its own error")
+end 'an error case that expects another code and meets E3104, first or after its own errors, is unsupported on the target'
+
+test 'a case that expects E3104 is held to its block as any other'
+	let own = errorsLine("E3104", line: 5, col: 3, message: refusalWords)
+	let held = refusalChecked(errorsSpec(own), errs: refusalFound("", otherLine: 0))
+	if not held.isSome() or held.unwrap().outcome != TestOutcome.testPassed then panic("a case that expects its E3104 does not pass")
+	let wrong = refusalChecked(errorsSpec(errorsLine("E3104", line: 5, col: 3, message: "other words")), errs: refusalFound("", otherLine: 0))
+	if not wrong.isSome() or wrong.unwrap().outcome != TestOutcome.testFailed then panic("a case whose E3104 text differs does not fail")
+end 'a case that expects E3104 is held to its block as any other'
+
+test 'a listed case that the target refuses with E3104 is counted unsupported, and a run that requires the list fails it as lost'
+	var run = listRun("wasm32-wasi", list: "s.md: s.listed\n", record: false)
+	let refused = TestResult.unsupported("unsupported on wasm32-wasi: E3104 {refusalWords}")
+	run.take(SpecJob.make(0, key: "s.md: s.listed".clone(), test: SpecTest.make("t"), listed: false, byHand: false, replayed: Option.none), result: refused)
+	run.take(SpecJob.make(1, key: "s.md: s.unlisted".clone(), test: SpecTest.make("u"), listed: false, byHand: false, replayed: Option.none), result: refused.clone())
+	if run.lost != 1 then panic("the listed case that falls to E3104 is {run.lost} lost, want 1")
+	if run.skipped != 2 then panic("{run.skipped} cases are counted unsupported, want 2")
+end 'a listed case that the target refuses with E3104 is counted unsupported, and a run that requires the list fails it as lost'

@@ -34,6 +34,9 @@ export function target() returns String
 	#if os(macOS)
 		return "arm64-macos"
 	#endif
+	#if os(Wasi)
+		panic("gate: the gate runs on no Wasi system")
+	#endif
 end 'target'
 
 // The systems of the targets, as each target's spelling ends.
@@ -58,6 +61,10 @@ let matrixList = "list"
 
 export let targetColumn = "target"
 
+// nativeSelector picks the rows of the targets that have a runner on a CI host: a target the compiler compiles for that no host runs
+// (wasm32-wasi, whose executables a wasmtime runs) is a cross row, which the gate's per-target lanes leave out.
+let nativeSelector = "native"
+
 // crossBuiltSelector picks the rows of the targets that have no seed: CI runs their lanes on a compiler another host cross-built.
 export let crossBuiltSelector = "roles=cross-built-compiler"
 
@@ -75,7 +82,7 @@ end 'tableColumn'
 // Targets are the facts of the table of targets that the gate acts on. Reading them runs bash, so a gate process reads them once, in
 // main, and hands them to every command and step that needs them; a test builds them from `of`.
 export type Targets
-	// all are every target the compiler compiles for, in the table's order, which is the order the gate checks them in.
+	// all are every native target the compiler compiles for, in the table's order, which is the order the gate checks them in.
 	export var all as StringArray
 	// crossBuilt are the targets that have no seed and run the lanes of a compiler another host cross-built.
 	export var crossBuilt as StringArray
@@ -86,9 +93,11 @@ export type Targets
 
 	export static function read(root String) returns Targets throws sys.Failure
 		let bash = try bashProgram(root)
-		var selectors = StringArray.create(0)
+		var native = StringArray.create(0)
+		native.push(nativeSelector.clone())
+		var selectors = native.clone()
 		selectors.push(crossBuiltSelector.clone())
-		return Targets.of(try tableColumn(root, bash: bash, column: targetColumn, selectors: StringArray.create(0)), crossBuilt: try tableColumn(root, bash: bash, column: targetColumn, selectors: selectors))
+		return Targets.of(try tableColumn(root, bash: bash, column: targetColumn, selectors: native), crossBuilt: try tableColumn(root, bash: bash, column: targetColumn, selectors: selectors))
 	end 'read'
 
 	export function hasSeed(target String) returns bool

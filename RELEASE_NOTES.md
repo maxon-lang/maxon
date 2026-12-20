@@ -869,6 +869,26 @@ release's version as its heading when the release is cut.
   ignored. An extension of a generic type extends every one of its instances: `extension Array`, with a `where` to limit
   its methods to the instances whose type arguments meet it.
   Fix: extend the generic type by its name (`extension Array`).
+- A program for `wasm32-wasi` is refused with `E3104`, at the call, wherever it calls what has no implementation there: a
+  file, a directory, a socket, standard input, a process or its id, the processors, the thread clock, the scheduler, an `async`
+  start, a `spawn` or a message send, or a library function that reaches one. A subprocess is refused so, where 0.5.0 refused it
+  with `E3074`, which no longer exists. The message names the runtime entry by its symbol in the runtime
+  (`'Process.id' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation`), where 0.5.0 named an
+  internal name of its own (`__proc_pid`).
+  Fix: guard the call with `#if not os(Wasi)`; a script that matched `E3074` matches `E3104` and the words `which has no
+  wasm32-wasi implementation`, and one that matched an internal name matches the symbol the message now gives.
+
+### Added
+
+- `--target=wasm32-wasi` returns: `maxon build --target=wasm32-wasi` writes a `.wasm` WebAssembly component of WASI 0.2.6, which the compiler
+  makes whole, with no external `wasm-tools` and no tool to fetch at build time. A program of one thread builds and runs: it prints to standard
+  output and standard error, reads its arguments and environment, the clocks and random numbers, sleeps (the whole program waits), panics as on
+  every target (`panic at <file>:<line>: <message>`, exit code 2, no frame trace) and ends with its exit code. What the target has no function
+  for is refused at compile time with `E3104` at the call that reaches it, naming the runtime entry: files and directories, standard input,
+  processes and `Subprocess`, sockets, shared memory, threads, `async`, `spawn` and services. A build for it takes no build cache and
+  writes no debug info, and `--coverage`, `--heap-profile`, `--debugstream`, `--emit-map` and `--fast-preemption` are refused for it.
+  `tools/scripts/fetch-vendor.sh` places the wasmtime that runs a component in `vendor/wasmtime`, and `test`, `corpus` and `spec-test` with
+  `--target=wasm32-wasi` use it; `spec-test` holds the target to its own list, `specs/passed.wasm32-wasi.txt`. `os(Wasi)` and `arch(wasm32)` hold in a build for it.
 
 ### Added
 

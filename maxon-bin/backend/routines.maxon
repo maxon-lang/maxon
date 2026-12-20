@@ -1143,6 +1143,7 @@ function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState
 	u.defineFunction(t.symbol, instance: true)
 	let managed = ast.holdsManaged(ms.types, reads: p.types, t: t.concrete)
 	var start = u.asm.pos()
+	beginTableEntry(u, a: a, signature: routineSignature())
 	if managed 'drop'
 		let drop = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: t.concrete)
 		RoutineOp.jumpSymbol(drop).emit(u, a: a)
@@ -1151,6 +1152,7 @@ function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState
 	end 'nothing'
 	padEntry(u, a: a, start: start)
 	start = u.asm.pos()
+	beginTableEntry(u, a: a, signature: routineSignature())
 	// A handle is copied whatever its interface, as every handle is: a word that holds nothing.
 	if not ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: t.iface) 'uncopied'
 		RoutineOp.trap.emit(u, a: a)
@@ -1163,6 +1165,7 @@ function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState
 	end 'same'
 	padEntry(u, a: a, start: start)
 	start = u.asm.pos()
+	beginTableEntry(u, a: a, signature: routineSignature())
 	RoutineOp.address(rResult, symbol: typeSymbol.clone()).emit(u, a: a)
 	RoutineOp.ret.emit(u, a: a)
 	padEntry(u, a: a, start: start)
@@ -1170,6 +1173,7 @@ function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState
 	let depth = frozenDepth(p, ms: ms, t: t.concrete)
 	for i in 0 upto t.methods.count() 'methods'
 		start = u.asm.pos()
+		beginTableEntry(u, a: a, signature: methodEntrySignature(p, ms: ms, fid: t.methods.get(i)))
 		if depth > 0 'frozen'
 			if takesStringReceiver(p, ms: ms, fid: t.methods.get(i)) then panic("routines: a frozen String was boxed to be owned (check.frozenHoldable)")
 			receivers.push(i)
@@ -1190,6 +1194,21 @@ function emitTable(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState
 		end 'string'
 	end 'receivers'
 end 'emitTable'
+
+// beginTableEntry starts the function of an entry of a table on WebAssembly, whose entries are functions one after another, each of
+// the type its callers' calls give it.
+function beginTableEntry(mutates u CodeUnit, a ast.TargetArch, consumes signature WasmSignature)
+	if a == ast.TargetArch.wasm32 then u.beginWasmFunction(signature)
+end 'beginTableEntry'
+
+// methodEntrySignature is the type of the entry of the table of an interface value that calls the method fid, and of the routine that
+// moves its receiver: a call passes the value the box holds first, then the other arguments, and then the word of a String the box
+// holds, whether the method reads it or not.
+function methodEntrySignature(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns WasmSignature
+	let receiver = 2 if takesStringReceiver(p, ms: ms, fid: fid) else 1
+	let others = try wasmFuncWords(p, ms: ms, fid: fid) - receiver otherwise panic("routines: a method with fewer words than its receiver")
+	return WasmSignature.make(target.sum(others, b: 2), throwing: wasmThrows(p, ms: ms, fid: fid))
+end 'methodEntrySignature'
 
 // frozenDepth is how many frozen values the type t nests, outside what they hold: 0 for a type that is not frozen.
 function frozenDepth(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Count
@@ -1218,6 +1237,7 @@ function emitFrozenReceiver(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	let method = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: t.methodAt(index))
 	u.beginSection(SectionKind.routine)
 	u.defineFunction(frozenReceiverSymbol(t.symbol, index: index), instance: true)
+	beginTableEntry(u, a: a, signature: methodEntrySignature(p, ms: ms, fid: t.methodAt(index)))
 	for _ in 0 upto depth 'nest'
 		RoutineOp.roleOfArg(rThunkBase, index: 0).emit(u, a: a)
 		RoutineOp.loadArgWord(0, base: rThunkBase, disp: imm32Of(frozenValueOffset)).emit(u, a: a)
@@ -1247,10 +1267,11 @@ function emitStringReceiver(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	let a = p.targetReadBy(unrecorded).arch
 	let fid = t.methodAt(index)
 	let method = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid)
-	let last = table.successor(wordsAfterReceiver(p, ms: ms, fid: fid))
 	u.beginSection(SectionKind.routine)
 	u.defineFunction(stringReceiverSymbol(t.symbol, index: index), instance: true)
-	if last >= internalArgCount(a) 'stacked'
+	beginTableEntry(u, a: a, signature: methodEntrySignature(p, ms: ms, fid: fid))
+	let last = lastReceiverWord(p, ms: ms, fid: fid, a: a)
+	if a != ast.TargetArch.wasm32 and last >= internalArgCount(a) 'stacked'
 		moveReceiverWordThroughFrame(u, p: p, ms: ms, fid: fid)
 		RoutineOp.jumpSymbol(method).emit(u, a: a)
 		return
@@ -1264,6 +1285,15 @@ function emitStringReceiver(mutates u CodeUnit, p ast.Project, mutates ms ast.Mo
 	RoutineOp.argOfRole(1, src: rThunkBase).emit(u, a: a)
 	RoutineOp.jumpSymbol(method).emit(u, a: a)
 end 'emitStringReceiver'
+
+// lastReceiverWord is the place of the word of the String that a call passes after every other argument: where every word of a call
+// is a word of its own, a float's too, the last of the method's, and else the one after the words that follow the receiver.
+function lastReceiverWord(p ast.Project, ms ast.ModuleState, fid ast.FuncID, a ast.TargetArch) returns Count
+	if a == ast.TargetArch.wasm32 'wasm'
+		return try wasmFuncWords(p, ms: ms, fid: fid) - 1 otherwise panic("routines: a method with no words")
+	end 'wasm'
+	return table.successor(wordsAfterReceiver(p, ms: ms, fid: fid))
+end 'lastReceiverWord'
 
 // incomingArgsDisp is where a routine's frame finds the first of the arguments its caller passed on the stack: past the
 // frame pointer it saved and the return address.
@@ -1398,6 +1428,7 @@ end 'wordsAfterReceiver'
 // padEntry fills an entry of a table that started at start up to tableEntryBytes with returns, which no code
 // reaches.
 function padEntry(mutates u CodeUnit, a ast.TargetArch, start Count)
+	if a == ast.TargetArch.wasm32 then return
 	let finish = try start + tableEntrySize(a) otherwise panic("routines: a table past memory")
 	if u.asm.pos() > finish then panic("routines: an entry of a table is longer than tableEntrySize")
 	while u.asm.pos() < finish 'pad'

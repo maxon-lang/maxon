@@ -1,0 +1,41 @@
+// wasiImports are the functions of the components that a WebAssembly program imports, as the ABI table lists them: the order is the
+// index of each function in the module.
+let wasiImports = ["wasi:cli/exit@0.2.6#exit-with-code", "wasi:cli/stdout@0.2.6#get-stdout", "wasi:io/streams@0.2.6#[method]output-stream.blocking-write-and-flush", "wasi:cli/stderr@0.2.6#get-stderr", "wasi:random/random@0.2.6#get-random-u64", "wasi:clocks/monotonic-clock@0.2.6#now", "wasi:clocks/monotonic-clock@0.2.6#subscribe-duration", "wasi:io/poll@0.2.6#[method]pollable.block", "wasi:io/poll@0.2.6#[resource-drop]pollable", "wasi:clocks/wall-clock@0.2.6#now", "wasi:cli/environment@0.2.6#get-arguments", "wasi:cli/environment@0.2.6#get-environment"]
+
+// signatureText is a signature as the table writes it.
+function signatureText(signature ImportSignature) returns String
+	var words = StringArray.create(0)
+	for core in signature.params 'params'
+		words.push("{core}")
+	end 'params'
+	words.push("->")
+	for core in signature.results 'results'
+		words.push("{core}")
+	end 'results'
+	return words.joined(separator: " ")
+end 'signatureText'
+
+test 'the functions of a component have core signatures in the order of the table, and the functions of a library have none'
+	var named = StringArray.create(0)
+	var signatures = StringArray.create(0)
+	for host in HostImport.allCases 'imports'
+		let component = hostImportSystem(host) == TargetSystem.wasi
+		let signature = hostImportSignature(host)
+		if signature.isSome() != component then panic("the function {hostImportName(host)} has a signature: {signature.isSome()}, and is of a component: {component}")
+		if signature.isSome() 'component'
+			named.push(hostImportName(host).clone())
+			signatures.push(signatureText(signature.unwrap()))
+		end 'component'
+	end 'imports'
+	if named.joined(separator: "\n") != wasiImports.joined(separator: "\n") then panic("the functions of the component are {named.joined(separator: ", ")}")
+	let expected = ["i32 ->", "-> i32", "i32 i32 i32 i32 ->", "-> i32", "-> i64", "-> i64", "i64 -> i32", "i32 ->", "i32 ->", "i32 ->", "i32 ->", "i32 ->"]
+	if signatures.joined(separator: "\n") != expected.joined(separator: "\n") then panic("the signatures are {signatures.joined(separator: ", ")}")
+end 'the functions of a component have core signatures in the order of the table, and the functions of a library have none'
+
+test 'a function of a component is found by its name in the system that has it alone'
+	for name in wasiImports 'names'
+		let found = hostImportNamed(TargetSystem.wasi, name: name)
+		if not found.isSome() or hostImportName(found.unwrap()) != name then panic("{name} is no function of Wasi")
+		if hostImportNamed(TargetSystem.macos, name: name).isSome() or hostImportNamed(TargetSystem.windows, name: name).isSome() then panic("{name} is a function of a library")
+	end 'names'
+end 'a function of a component is found by its name in the system that has it alone'

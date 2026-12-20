@@ -51,24 +51,29 @@ let nanosPerMicro = 1000 as Count
 
 // startMonitor starts the monitor's thread, which makeScheduler does once, so that every program that runs the scheduler has one.
 function startMonitor(scheduler Count)
-	let context = newContext()
-	__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
-	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: newThreadBlock())
-	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("monitorMain"))
-	#if os(Windows)
-		__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: keep(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment + windowsRegionBytes)))
-		__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: highResolutionTimer())
-	#else
-		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+	#if os(Windows) or os(Linux) or os(macOS)
+		let context = newContext()
+		__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
+		__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: newThreadBlock())
+		__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("monitorMain"))
+		#if os(Windows)
+			__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: keep(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment + windowsRegionBytes)))
+			__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: highResolutionTimer())
+		#else
+			__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+		#endif
+		#if os(macOS)
+			__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: monitorTimerQueue())
+		#endif
+		__Raw.storeWord(scheduler, offset: schedMonitorOffset, value: context)
+		#if os(Windows)
+			startRaisedThread(context)
+		#else
+			startThread(context)
+		#endif
 	#endif
-	#if os(macOS)
-		__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: monitorTimerQueue())
-	#endif
-	__Raw.storeWord(scheduler, offset: schedMonitorOffset, value: context)
-	#if os(Windows)
-		startRaisedThread(context)
-	#else
-		startThread(context)
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
 	#endif
 end 'startMonitor'
 
@@ -319,15 +324,20 @@ end 'askAgain'
 // green threads inherit from one another (runqGet) holds more than one, and the ask is the slice's, which a green thread that
 // inherits the slice inherits too (execute), so asking the one that runs then is asking again.
 function preemptOne(scheduler Count, proc Count, again bool) returns bool
-	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
-	if status != procRunning and status != procSyscall then return false
-	var thread = noThread
-	var g = noGreen
-	if not askHolder(proc, thread: thread, g: g) then return false
-	countPreempt(scheduler, offset: preemptCountAsksOffset, value: 1)
-	if status == procRunning then preemptThread(scheduler, context: thread, g: g)
-	if not again then stepCount(scheduler, offset: schedPreemptAsksOffset)
-	return true
+	#if os(Windows) or os(Linux) or os(macOS)
+		let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
+		if status != procRunning and status != procSyscall then return false
+		var thread = noThread
+		var g = noGreen
+		if not askHolder(proc, thread: thread, g: g) then return false
+		countPreempt(scheduler, offset: preemptCountAsksOffset, value: 1)
+		if status == procRunning then preemptThread(scheduler, context: thread, g: g)
+		if not again then stepCount(scheduler, offset: schedPreemptAsksOffset)
+		return true
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'preemptOne'
 
 // askHolder is the part of Go's preemptone that both of its callers here share (preemptOne and preemptAll): it asks the green
@@ -558,7 +568,9 @@ end 'exitClaimant'
 	// initPreemption has nothing to set up on Windows, where the monitor stops a thread from outside.
 	function initPreemption()
 	end 'initPreemption'
-#else
+#endif
+
+#if os(Linux) or os(macOS)
 	// preemptThread stops a thread on Linux and macOS: it sends it the preemption signal, unless one is not yet answered, as
 	// Go's preemptM does.
 	function preemptThread(scheduler Count, context Count, g Count)

@@ -316,7 +316,7 @@ error E3036: specs/builtins-cpu-parallel/builtins-cpu-parallel.cpu-count-arity-c
 
 <!-- test: builtins-cpu-parallel.cpu-count-rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 WASI has no processor-count primitive at all, so this lane is a refusal of the permanent kind rather
 than of the not-yet kind. The call is refused at its source span with `E3104`, naming the runtime
 entry that has no lowering there — never a panic from inside the wasm backend, and never a
@@ -328,12 +328,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:24: this construct lowers to the runtime entry '__cpu_count', which has no wasm32-wasi implementation
+error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.cpu-count-rejected-on-wasm.maxon:3:24: '__Builtins.cpuCount' lowers to the runtime entry 'rt.os.machineCpuCount', which has no wasm32-wasi implementation
 ```
 
 <!-- test: builtins-cpu-parallel.cpu-count-rejected-on-wasm-when-unreached -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The gate is REACHABILITY-BLIND for the program's own source — a library-tier case's files included, because a project rooted under `stdlib/` keeps its own files as the program's rather than recording them as library source (`StdlibLoader.setAsideTheUsersOwnLibraryFiles`): `probe` is never called, yet its intrinsic is still
 refused. `SemanticCheck` visits every function and dead-function elimination runs two tiers later,
 so this is the same rule that reports a type error in an unreached function — the half
@@ -348,11 +348,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: this construct lowers to the runtime entry '__cpu_count', which has no wasm32-wasi implementation
+error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.cpu-count-rejected-on-wasm-when-unreached.maxon:3:20: '__Builtins.cpuCount' lowers to the runtime entry 'rt.os.machineCpuCount', which has no wasm32-wasi implementation
 ```
 
 <!-- test: builtins-cpu-parallel.a-machine-pin-is-refused-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 WASI has no green threads, so there is no machine to bind one to. `MachinePin.acquire()` is refused at its source span
 with `E3104`, never by a panic from inside the wasm backend.
 ```maxon
@@ -363,12 +363,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:23: 'MachinePin.acquire' lowers to the runtime entry '__gt_pin_acquire', which has no wasm32-wasi implementation
-error E3104: <fragment>:4:6: 'MachinePin.release' lowers to the runtime entry '__gt_pin_release', which has no wasm32-wasi implementation
+error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.a-machine-pin-is-refused-on-wasm.maxon:3:23: 'MachinePin.acquire' lowers to the runtime entry 'rt.pinToken', which has no wasm32-wasi implementation
+error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.a-machine-pin-is-refused-on-wasm.maxon:4:6: 'pin.release' lowers to the runtime entry 'rt.unpinToken', which has no wasm32-wasi implementation
 ```
 
 <!-- test: builtins-cpu-parallel.the-raw-pin-pair-is-refused-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 `Scheduler.pinToMachine()`, `Scheduler.unpinFromMachine()` and `Scheduler.currentMachine()` are refused on WASI at their
 own spans for the same reason.
 ```maxon
@@ -381,9 +381,9 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:19: 'Scheduler.pinToMachine' lowers to the runtime entry '__gt_pin_m', which has no wasm32-wasi implementation
-error E3104: <fragment>:7:12: 'Scheduler.unpinFromMachine' lowers to the runtime entry '__gt_unpin_m', which has no wasm32-wasi implementation
-error E3104: <fragment>:8:19: 'Scheduler.currentMachine' lowers to the runtime entry '__gt_current_m', which has no wasm32-wasi implementation
+error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.the-raw-pin-pair-is-refused-on-wasm.maxon:3:19: 'Scheduler.pinToMachine' lowers to the runtime entry 'rt.pin', which has no wasm32-wasi implementation
+error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.the-raw-pin-pair-is-refused-on-wasm.maxon:6:12: 'Scheduler.unpinFromMachine' lowers to the runtime entry 'rt.unpin', which has no wasm32-wasi implementation
+error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.the-raw-pin-pair-is-refused-on-wasm.maxon:7:19: 'Scheduler.currentMachine' lowers to the runtime entry 'rt.currentMachine', which has no wasm32-wasi implementation
 ```
 
 <!-- test: builtins-cpu-parallel.sched-max-active-workers-is-one -->
@@ -476,16 +476,13 @@ end 'main'
 error E3036: specs/builtins-cpu-parallel/builtins-cpu-parallel.sched-max-active-workers-arity-checked.maxon:3:20: '__Builtins.schedMaxActiveWorkers' expects 0 argument(s) but 1 were provided
 ```
 
-<!-- test: builtins-cpu-parallel.sched-max-active-workers-runs-on-wasm -->
+<!-- test: builtins-cpu-parallel.sched-max-active-workers-rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-**THE OTHER HALF OF THE TARGET PAIR, AND IT IS AN ACCEPTANCE.** The scheduler query reaches no OS —
-its whole body is one `.data` load and a `ret` — so it lowers on every target the compiler emits and is
-refused nowhere. ⭐ It is also the one case that proves the counter's `.data` slot is laid out for a
-program that installs NO scheduler: on a lane with no green threads at all, the load still has a slot
-to read, because `schedRuntimeGlobals` gates the two worker counters on the QUERY as well as on
-`usesGt`. Without this case, `cpu-count-rejected-on-wasm` would pass just as happily against a
-compiler that refused the entire family on wasm; with it, the gate has to be the narrow one.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The scheduler query reads a word of the scheduler's record, and a wasm32-wasi program installs no scheduler (it has no green
+threads), so there is no record to read: the call is refused at its own span with `E3104`, naming `rt.schedCounter`, as
+`cpu-count-rejected-on-wasm` refuses the processor count. The refusal does not depend on the program having started a
+scheduler, which it cannot.
 ```maxon
 function main() returns ExitCode
 	let workers = __Builtins.schedMaxActiveWorkers()
@@ -495,21 +492,21 @@ function main() returns ExitCode
 	return 1
 end 'main'
 ```
-```exitcode
-3
+```maxoncstderr
+error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.sched-max-active-workers-rejected-on-wasm.maxon:3:27: '__Builtins.schedMaxActiveWorkers' lowers to the runtime entry 'rt.schedCounter', which has no wasm32-wasi implementation
 ```
 
 <!-- test: builtins-cpu-parallel.error.the-per-processor-counters-are-refused-off-their-substrate -->
 <!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 ⛔⛔ **THE PER-PROCESSOR COUNTERS ARE REFUSED WITH `E3104`, NOT LEFT TO THE BACKEND.** Off its substrate a
 counter reaches `SchedRuntime.tlsSlotArrayBase`, which has no per-OS-thread slot on `wasm32-wasi`. **A panic
 is the worst answer a compiler can give**: no span, no code, and it names a runtime emitter rather than the
 call the user wrote.
 
 ⇒ The per-P counter sums sit in `TargetFacilities.calleeHostFacility` under
-`HostFacility.greenThreads`, as `__gt_await_any` and a service's two ops do, so the refusal
+`HostFacility.greenThreads`, as `rt.async.awaitAny` and a service's two ops do, so the refusal
 lands on the call's own span. ⚠ **They are named individually and NOT by prefix** — one of them is a
 `__slab_` entry, and `schedMaxActiveWorkers` sets no `usesGt` and **must keep working here**, which the
 sibling case `sched-max-active-workers-runs-on-wasm` in this file is what proves. `schedProcessorCount` is on

@@ -32,6 +32,11 @@ function pagesReserve(bytes Count) returns Count
 		if failed(block) then return 0
 		return block
 	#endif
+	#if os(Wasi)
+		var block as Count
+		if reservePages(bytes, block: block) != 0 then return 0
+		return block
+	#endif
 end 'pagesReserve'
 
 // pagesRelease gives back the pages at a base, reserved for a number of bytes.
@@ -112,984 +117,988 @@ function profileWriteWord(base Count, offset Count, value Count)
 	__Raw.storeWord(__Raw.wrappingAdd(base, right: offset), offset: 0, value: value)
 end 'profileWriteWord'
 
-// osProcessSignal sends a POSIX signal to a process and gives 1 where the system took it, else 0, as maxon's
-// debugProcessSignal does.
-function osProcessSignal(pid Count, signal Count) returns Count
-	#if os(Windows)
-		panic("a POSIX signal was asked of Windows, which has none")
-	#else
-		if failed(signalProcess(pid, signal: signal)) then return 0
-		return 1
-	#endif
-end 'osProcessSignal'
+// wasm32-wasi has no implementation of the debugger's and the sampler's floor: its entries are missing there (runtime_entries.tsv), so what follows is compiled for the other
+// systems alone.
+#if os(Windows) or os(Linux) or os(macOS)
+	// osProcessSignal sends a POSIX signal to a process and gives 1 where the system took it, else 0, as maxon's
+	// debugProcessSignal does.
+	function osProcessSignal(pid Count, signal Count) returns Count
+		#if os(Windows)
+			panic("a POSIX signal was asked of Windows, which has none")
+		#else
+			if failed(signalProcess(pid, signal: signal)) then return 0
+			return 1
+		#endif
+	end 'osProcessSignal'
 
-// The debug port's calls over words, on Windows: each gives what its Win32 call returns, which maxon's DebugPort reads.
-function portReadMemory(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport5("ReadProcessMemory", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: a4))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portReadMemory'
+	// The debug port's calls over words, on Windows: each gives what its Win32 call returns, which maxon's DebugPort reads.
+	function portReadMemory(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport5("ReadProcessMemory", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: a4))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portReadMemory'
 
-function portWriteMemory(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport5("WriteProcessMemory", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: a4))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portWriteMemory'
+	function portWriteMemory(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport5("WriteProcessMemory", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: a4))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portWriteMemory'
 
-function portReadContext(a0 Count, a1 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport2("GetThreadContext", arg1: a0, arg2: a1))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portReadContext'
+	function portReadContext(a0 Count, a1 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport2("GetThreadContext", arg1: a0, arg2: a1))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portReadContext'
 
-function portWriteContext(a0 Count, a1 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport2("SetThreadContext", arg1: a0, arg2: a1))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portWriteContext'
+	function portWriteContext(a0 Count, a1 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport2("SetThreadContext", arg1: a0, arg2: a1))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portWriteContext'
 
-// portWaitEvent waits at most a1 milliseconds for a debug event into the DEBUG_EVENT at a0, in the blocking bracket, since
-// it parks the thread; only the thread that started the debuggee may wait for its events.
-function portWaitEvent(a0 Count, a1 Count) returns Count
-	#if os(Windows)
-		enterBlocking()
-		let came = dword(__Raw.callImport2("WaitForDebugEvent", arg1: a0, arg2: a1))
-		exitBlocking()
-		return came
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portWaitEvent'
+	// portWaitEvent waits at most a1 milliseconds for a debug event into the DEBUG_EVENT at a0, in the blocking bracket, since
+	// it parks the thread; only the thread that started the debuggee may wait for its events.
+	function portWaitEvent(a0 Count, a1 Count) returns Count
+		#if os(Windows)
+			enterBlocking()
+			let came = dword(__Raw.callImport2("WaitForDebugEvent", arg1: a0, arg2: a1))
+			exitBlocking()
+			return came
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portWaitEvent'
 
-function portContinueEvent(a0 Count, a1 Count, a2 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport3("ContinueDebugEvent", arg1: a0, arg2: a1, arg3: a2))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portContinueEvent'
+	function portContinueEvent(a0 Count, a1 Count, a2 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport3("ContinueDebugEvent", arg1: a0, arg2: a1, arg3: a2))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portContinueEvent'
 
-function portBreakProcess(a0 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport1("DebugBreakProcess", arg1: a0))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portBreakProcess'
+	function portBreakProcess(a0 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport1("DebugBreakProcess", arg1: a0))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portBreakProcess'
 
-function portDetachProcess(a0 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport1("DebugActiveProcessStop", arg1: a0))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portDetachProcess'
+	function portDetachProcess(a0 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport1("DebugActiveProcessStop", arg1: a0))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portDetachProcess'
 
-function portProtectRegion(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport5("VirtualProtectEx", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: a4))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portProtectRegion'
+	function portProtectRegion(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport5("VirtualProtectEx", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: a4))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portProtectRegion'
 
-function portFlushCode(a0 Count, a1 Count, a2 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport3("FlushInstructionCache", arg1: a0, arg2: a1, arg3: a2))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portFlushCode'
+	function portFlushCode(a0 Count, a1 Count, a2 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport3("FlushInstructionCache", arg1: a0, arg2: a1, arg3: a2))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portFlushCode'
 
-function portCloseHandle(a0 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport1("CloseHandle", arg1: a0))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portCloseHandle'
+	function portCloseHandle(a0 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport1("CloseHandle", arg1: a0))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portCloseHandle'
 
-// portSuspendThread and portResumeThread give the DWORD the call returns, the thread's previous suspend count or 0xFFFFFFFF.
-function portSuspendThread(a0 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport1("SuspendThread", arg1: a0))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portSuspendThread'
+	// portSuspendThread and portResumeThread give the DWORD the call returns, the thread's previous suspend count or 0xFFFFFFFF.
+	function portSuspendThread(a0 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport1("SuspendThread", arg1: a0))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portSuspendThread'
 
-function portResumeThread(a0 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport1("ResumeThread", arg1: a0))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portResumeThread'
+	function portResumeThread(a0 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport1("ResumeThread", arg1: a0))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portResumeThread'
 
-function portTerminateProcess(a0 Count, a1 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport2("TerminateProcess", arg1: a0, arg2: a1))
-	#else
-		panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'portTerminateProcess'
+	function portTerminateProcess(a0 Count, a1 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport2("TerminateProcess", arg1: a0, arg2: a1))
+		#else
+			panic("the Win32 debug port was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'portTerminateProcess'
 
-#if os(Linux)
-	// wait4's __WALL and WNOHANG, which a wait for a traced thread takes: any thread of the tracee may report, and none blocks.
-	let traceWaitOptions = 0x40000001 as Count
-
-	// The pause between two polls of a wait for a traced thread, as maxon's (PosixChildPollMs).
-	let tracePollNanos = 1000000 as Count
-
-	// A wait status whose low byte is waitStoppedLow reports a stop (WIFSTOPPED), not an end.
-	let waitStatusLowMask = 0xFF as Count
-
-	let waitStoppedLow = 0x7F as Count
-
-	// tracePauseNew is the struct timespec of a poll's pause (tracePause), which the caller frees.
-	function tracePauseNew() returns Count
-		let pause = allocUncounted(16)
-		__Raw.storeWord(pause, offset: 0, value: 0)
-		__Raw.storeWord(pause, offset: 8, value: tracePollNanos)
-		return pause
-	end 'tracePauseNew'
-
-	// tracePause sleeps a poll's pause, its machine let go meanwhile.
-	function tracePause(pause Count)
-		enterBlocking()
-		_ = sysNanosleep(pause, remaining: 0)
-		exitBlocking()
-	end 'tracePause'
-#endif
-
-// traceRequest is ptrace(a0 request, a1 pid, a2 address, a3 data), 1 where it succeeded and 0 where it failed.
-function traceRequest(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 	#if os(Linux)
-		if failed(__Raw.syscall4(linuxSysPtrace, arg1: a0, arg2: a1, arg3: a2, arg4: a3)) then return 0
-		return 1
-	#else
-		panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'traceRequest'
+		// wait4's __WALL and WNOHANG, which a wait for a traced thread takes: any thread of the tracee may report, and none blocks.
+		let traceWaitOptions = 0x40000001 as Count
 
-// traceeRead copies a3 bytes of the memory of the process a0 at a1 to a2 (process_vm_readv), and writes how many it copied
-// to the word at a4: 1 where it copied them all, else 0 with 0 written.
-function traceeRead(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
-	#if os(Linux)
-		let iovecs = allocUncounted(32)
-		__Raw.storeWord(iovecs, offset: 0, value: a2)
-		__Raw.storeWord(iovecs, offset: 8, value: a3)
-		__Raw.storeWord(iovecs, offset: 16, value: a1)
-		__Raw.storeWord(iovecs, offset: 24, value: a3)
-		let moved = __Raw.syscall6(linuxSysProcessVmReadv, arg1: a0, arg2: iovecs, arg3: 1, arg4: __Raw.wrappingAdd(iovecs, right: 16), arg5: 1, arg6: 0)
-		freeUncounted(iovecs)
-		if moved != a3 'short'
-			__Raw.storeWord(a4, offset: 0, value: 0)
+		// The pause between two polls of a wait for a traced thread, as maxon's (PosixChildPollMs).
+		let tracePollNanos = 1000000 as Count
+
+		// A wait status whose low byte is waitStoppedLow reports a stop (WIFSTOPPED), not an end.
+		let waitStatusLowMask = 0xFF as Count
+
+		let waitStoppedLow = 0x7F as Count
+
+		// tracePauseNew is the struct timespec of a poll's pause (tracePause), which the caller frees.
+		function tracePauseNew() returns Count
+			let pause = allocUncounted(16)
+			__Raw.storeWord(pause, offset: 0, value: 0)
+			__Raw.storeWord(pause, offset: 8, value: tracePollNanos)
+			return pause
+		end 'tracePauseNew'
+
+		// tracePause sleeps a poll's pause, its machine let go meanwhile.
+		function tracePause(pause Count)
+			enterBlocking()
+			_ = sysNanosleep(pause, remaining: 0)
+			exitBlocking()
+		end 'tracePause'
+	#endif
+
+	// traceRequest is ptrace(a0 request, a1 pid, a2 address, a3 data), 1 where it succeeded and 0 where it failed.
+	function traceRequest(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+		#if os(Linux)
+			if failed(__Raw.syscall4(linuxSysPtrace, arg1: a0, arg2: a1, arg3: a2, arg4: a3)) then return 0
+			return 1
+		#else
+			panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'traceRequest'
+
+	// traceeRead copies a3 bytes of the memory of the process a0 at a1 to a2 (process_vm_readv), and writes how many it copied
+	// to the word at a4: 1 where it copied them all, else 0 with 0 written.
+	function traceeRead(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
+		#if os(Linux)
+			let iovecs = allocUncounted(32)
+			__Raw.storeWord(iovecs, offset: 0, value: a2)
+			__Raw.storeWord(iovecs, offset: 8, value: a3)
+			__Raw.storeWord(iovecs, offset: 16, value: a1)
+			__Raw.storeWord(iovecs, offset: 24, value: a3)
+			let moved = __Raw.syscall6(linuxSysProcessVmReadv, arg1: a0, arg2: iovecs, arg3: 1, arg4: __Raw.wrappingAdd(iovecs, right: 16), arg5: 1, arg6: 0)
+			freeUncounted(iovecs)
+			if moved != a3 'short'
+				__Raw.storeWord(a4, offset: 0, value: 0)
+				return 0
+			end 'short'
+			__Raw.storeWord(a4, offset: 0, value: moved)
+			return 1
+		#else
+			panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'traceeRead'
+
+	// traceAwait waits at most a1 milliseconds for a traced thread to report, polling wait4 on the id a2 (a thread's id, and a
+	// negative one for a process's group), and gives the thread that reported, its status in the word at a0, or 0 where none did.
+	function traceAwait(a0 Count, a1 Count, a2 Count) returns Count
+		#if os(Linux)
+			let deadline = __Raw.wrappingAdd(monotonicNanos(), right: try a1 * nanosPerMilli otherwise panic("a wait for a traced thread past the clock"))
+			let pause = tracePauseNew()
+			while true 'poll'
+				let reporter = __Raw.syscall4(linuxSysWait4, arg1: a2, arg2: a0, arg3: traceWaitOptions, arg4: 0)
+				if failed(reporter) then break 'poll'
+				if reporter != 0 'reported'
+					freeUncounted(pause)
+					return reporter
+				end 'reported'
+				if monotonicNanos() >= deadline then break 'poll'
+				tracePause(pause)
+			end 'poll'
+			freeUncounted(pause)
 			return 0
-		end 'short'
-		__Raw.storeWord(a4, offset: 0, value: moved)
+		#else
+			panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'traceAwait'
+
+	// traceThreadSignal sends the signal a2 to the thread a1 of the process a0 (tgkill), 1 where it succeeded and 0 where it failed.
+	function traceThreadSignal(a0 Count, a1 Count, a2 Count) returns Count
+		#if os(Linux)
+			if failed(__Raw.syscall3(linuxSysTgkill, arg1: a0, arg2: a1, arg3: a2)) then return 0
+			return 1
+		#else
+			panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
+		#endif
+	end 'traceThreadSignal'
+
+	#if os(macOS)
+		let machWordMask = 0xFFFFFFFF as Count
+
+		// machResult is a kern_return_t or a mach_port_t, a 32-bit word.
+		function machResult(value Count) returns Count
+			return value and machWordMask
+		end 'machResult'
+	#endif
+
+	function profileMachSelfTask() returns Count
+		#if os(macOS)
+			return machResult(__Raw.callImport0("mach_task_self"))
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'profileMachSelfTask'
+
+	function profileMachTaskForPid(a0 Count, a1 Count, a2 Count) returns Count
+		#if os(macOS)
+			return machResult(__Raw.callImport3("task_for_pid", arg1: a0, arg2: a1, arg3: a2))
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'profileMachTaskForPid'
+
+	function profileMachTaskThreads(a0 Count, a1 Count, a2 Count) returns Count
+		#if os(macOS)
+			return machResult(__Raw.callImport3("task_threads", arg1: a0, arg2: a1, arg3: a2))
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'profileMachTaskThreads'
+
+	function profileMachThreadInfo(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+		#if os(macOS)
+			return machResult(__Raw.callImport4("thread_info", arg1: a0, arg2: a1, arg3: a2, arg4: a3))
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'profileMachThreadInfo'
+
+	function profileMachReadMemory(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
+		#if os(macOS)
+			return machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: a4))
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'profileMachReadMemory'
+
+	function profileMachTaskInfo(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+		#if os(macOS)
+			return machResult(__Raw.callImport4("task_info", arg1: a0, arg2: a1, arg3: a2, arg4: a3))
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'profileMachTaskInfo'
+
+	function profileMachReleasePort(a0 Count, a1 Count) returns Count
+		#if os(macOS)
+			return machResult(__Raw.callImport2("mach_port_deallocate", arg1: a0, arg2: a1))
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'profileMachReleasePort'
+
+	function profileMachReleaseMemory(a0 Count, a1 Count, a2 Count) returns Count
+		#if os(macOS)
+			return machResult(__Raw.callImport3("mach_vm_deallocate", arg1: a0, arg2: a1, arg3: a2))
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'profileMachReleaseMemory'
+
+	#if os(macOS)
+		let machSuccessCode = 0 as Count
+
+		let machHoldTaskSuspend = 0 as Count
+
+		let machHoldTaskResume = 1 as Count
+
+		let machHoldThreadSuspend = 2 as Count
+
+		let machHoldThreadResume = 3 as Count
+	#endif
+
+	// The Mach calls of the debugger's macOS host beyond the sampler's (maxon's library drives a Mach task through stdlib's
+	// MachTask over these and the profileMach* rows): each gives the kern_return_t of its call, and the routines of more than one
+	// call are macos_debuggee.maxon's.
+	// machHold is a0's hold or release, the call a1 picks: the numbers are stdlib's MachHold, in its order.
+	function machHold(a0 Count, a1 Count) returns Count
+		#if os(macOS)
+			if a1 == machHoldTaskSuspend then return machResult(__Raw.callImport1("task_suspend", arg1: a0))
+			if a1 == machHoldTaskResume then return machResult(__Raw.callImport1("task_resume", arg1: a0))
+			if a1 == machHoldThreadSuspend then return machResult(__Raw.callImport1("thread_suspend", arg1: a0))
+			if a1 == machHoldThreadResume then return machResult(__Raw.callImport1("thread_resume", arg1: a0))
+			panic("a hold of a Mach task or thread names no call")
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machHold'
+
+	#if os(macOS)
+		// machThreadState is thread_get_state of the thread a0, or thread_set_state where writing: both stop the thread and wait for it,
+		// interruptibly, so a signal to the calling thread (the monitor's preemption) ends the wait with KERN_ABORTED, Mach's EINTR, which
+		// leaves the thread as it was and is asked again (Go's os ignoringEINTR). thread_suspend is not asked again: it counts a suspension
+		// before its wait and answers KERN_SUCCESS whatever the wait's end.
+		function machThreadState(a0 Count, flavor Count, state Count, words Count, writing bool) returns Count
+			while true 'untilNotAborted'
+				var result as Count
+				if writing 'set'
+					result = machResult(__Raw.callImport4("thread_set_state", arg1: a0, arg2: flavor, arg3: state, arg4: words))
+				end 'set' else 'get'
+					result = machResult(__Raw.callImport4("thread_get_state", arg1: a0, arg2: flavor, arg3: state, arg4: words))
+				end 'get'
+				if result != macosKernAborted then return result
+			end 'untilNotAborted'
+			panic("a Mach call ended its retry")
+		end 'machThreadState'
+	#endif
+
+	// machThreadGetState is thread_get_state(a0 thread, a1 flavor, a2 state, a3 the address of its count of 32-bit words).
+	function machThreadGetState(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+		#if os(macOS)
+			return machThreadState(a0, flavor: a1, state: a2, words: a3, writing: false)
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machThreadGetState'
+
+	// machThreadSetState is thread_set_state(a0 thread, a1 flavor, a2 state, a3 its count of 32-bit words).
+	function machThreadSetState(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+		#if os(macOS)
+			return machThreadState(a0, flavor: a1, state: a2, words: a3, writing: true)
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machThreadSetState'
+
+	// machWriteCode writes a3 bytes at a2 over the code or the data of the task a0 at a1 (writeTaskCode).
+	function machWriteCode(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+		#if os(macOS)
+			return writeTaskCode(a0, address: a1, data: a2, count: a3)
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machWriteCode'
+
+	// machExceptionsClaim has the task a0 raise the debugger's exceptions to a port of this process, and gives the claim's record,
+	// or 0 where the task refused (claimExceptions).
+	function machExceptionsClaim(a0 Count) returns Count
+		#if os(macOS)
+			return claimExceptions(a0)
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machExceptionsClaim'
+
+	// machExceptionsRelease ends the claim whose record is a0: what it replaced is put back, and its rights and record given
+	// back (releaseExceptions).
+	function machExceptionsRelease(a0 Count) returns Count
+		#if os(macOS)
+			return releaseExceptions(a0)
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machExceptionsRelease'
+
+	// machExceptionPorts writes the exception ports of the task a0 to the record at a1 (readExceptionPorts).
+	function machExceptionPorts(a0 Count, a1 Count) returns Count
+		#if os(macOS)
+			return readExceptionPorts(a0, out: a1)
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machExceptionPorts'
+
+	// machPortNameHeld gives 1 where this process's port space holds the name a0, a right's name staying until its last reference
+	// is given back, else 0. A change of a right's count by nothing finds the name without changing it, and fails with
+	// KERN_INVALID_NAME for a name the space does not hold, whichever rights a held name has.
+	function machPortNameHeld(a0 Count) returns Count
+		#if os(macOS)
+			let probed = machResult(__Raw.callImport4("mach_port_mod_refs", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: a0, arg3: macosMachPortRightSend, arg4: 0))
+			return 0 if probed == macosKernInvalidName else 1
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machPortNameHeld'
+
+	// machExceptionReceive waits at most a2 milliseconds for an exception on the port a0 and writes it to the record at a1
+	// (receiveException).
+	function machExceptionReceive(a0 Count, a1 Count, a2 Count) returns Count
+		#if os(macOS)
+			return receiveException(a0, event: a1, timeoutMs: a2)
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machExceptionReceive'
+
+	// machExceptionReply answers the exception whose reply port is a0, handled where a1 is not 0 (replyException).
+	function machExceptionReply(a0 Count, a1 Count) returns Count
+		#if os(macOS)
+			return replyException(a0, handled: a1)
+		#else
+			panic("a Mach call was asked of a system that has none")
+		#endif
+	end 'machExceptionReply'
+
+	// profileSleepMicros sleeps the calling thread for a number of microseconds, in the blocking bracket, on macOS and Linux:
+	// the pause of Linux's poll for a traced thread's stop, inside one ptrace operation, which keeps its strand throughout.
+	function profileSleepMicros(a0 Count)
+		#if os(Windows)
+			panic("a microsecond sleep was asked of Windows, whose sampler polls no traced thread")
+		#else
+			let time = allocUncounted(16)
+			__Raw.storeWord(time, offset: 0, value: a0 / 1000000)
+			__Raw.storeWord(time, offset: 8, value: (a0 mod 1000000) * 1000)
+			enterBlocking()
+			_ = sysNanosleep(time, remaining: 0)
+			exitBlocking()
+			freeUncounted(time)
+		#endif
+	end 'profileSleepMicros'
+
+	#if os(Windows)
+		// What maxon's Windows profiler asks (ProfileRuntime.maxon and Sampler.maxon): the access of the target process
+		// (PROCESS_QUERY_INFORMATION and PROCESS_VM_READ) and of each thread the walk hands back (suspend and resume, get context,
+		// query information, limited and full), and TH32CS_SNAPMODULE with SNAPMODULE32.
+		let profileProcessAccess = 0x0410 as Count
+
+		let profileThreadAccess = 0x084A as Count
+
+		let moduleSnapshotFlags = 0x18 as Count
+
+		// ntdllFunction is the address of a function of ntdll, which the runtime's imports from kernel32 do not name.
+		function ntdllFunction(name String) returns Count
+			let address = libraryFunction(libraryLoaded("ntdll.dll"), name: name)
+			if address == 0 then panic("a function of ntdll is missing")
+			return address
+		end 'ntdllFunction'
+	#endif
+
+	function profileOpenTarget(a0 Count) returns Count
+		#if os(Windows)
+			return __Raw.callImport3("OpenProcess", arg1: profileProcessAccess, arg2: 0, arg3: a0)
+		#else
+			panic("a Win32 process handle was asked of a system that has none")
+		#endif
+	end 'profileOpenTarget'
+
+	// profileNextThread is the next thread of the process after the cursor (NtGetNextThread), a handle with the sampler's access,
+	// or 0 at the end of the walk and on any failure.
+	function profileNextThread(a0 Count, a1 Count) returns Count
+		#if os(Windows)
+			let out = allocUncounted(8)
+			__Raw.storeWord(out, offset: 0, value: 0)
+			let status = __Raw.callHost6(ntdllFunction("NtGetNextThread"), arg1: a0, arg2: a1, arg3: profileThreadAccess, arg4: 0, arg5: 0, arg6: out)
+			let handle = __Raw.loadWord(out, offset: 0)
+			freeUncounted(out)
+			if not ntSuccess(status) then return 0
+			return handle
+		#else
+			panic("a Win32 thread walk was asked of a system that has none")
+		#endif
+	end 'profileNextThread'
+
+	function profileThreadId(a0 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport1("GetThreadId", arg1: a0))
+		#else
+			panic("a Win32 thread id was asked of a system that has none")
+		#endif
+	end 'profileThreadId'
+
+	// profileThreadCycles is the thread's cycle count (QueryThreadCycleTime), 0 for a thread that is gone.
+	function profileThreadCycles(a0 Count) returns Count
+		return win32Cycles(a0, ofProcess: false)
+	end 'profileThreadCycles'
+
+	// profileProcessCycles is the cycle count of every thread the process ran, ended ones included (QueryProcessCycleTime), 0 where
+	// the system reads none.
+	function profileProcessCycles(a0 Count) returns Count
+		return win32Cycles(a0, ofProcess: true)
+	end 'profileProcessCycles'
+
+	// win32Cycles is the cycle count of a process's handle (QueryProcessCycleTime) or of a thread's (QueryThreadCycleTime), 0 where
+	// the system reads none.
+	function win32Cycles(handle Count, ofProcess bool) returns Count
+		#if os(Windows)
+			let out = allocUncounted(wordBytes)
+			__Raw.storeWord(out, offset: 0, value: 0)
+			if ofProcess 'process'
+				_ = __Raw.callImport2("QueryProcessCycleTime", arg1: handle, arg2: out)
+			end 'process' else 'thread'
+				_ = __Raw.callImport2("QueryThreadCycleTime", arg1: handle, arg2: out)
+			end 'thread'
+			let cycles = __Raw.loadWord(out, offset: 0)
+			freeUncounted(out)
+			return cycles
+		#else
+			panic("a Win32 cycle count was asked of a system that has none")
+		#endif
+	end 'win32Cycles'
+
+	function profileModuleSnapshot(a0 Count) returns Count
+		#if os(Windows)
+			return __Raw.callImport2("CreateToolhelp32Snapshot", arg1: moduleSnapshotFlags, arg2: a0)
+		#else
+			panic("a Toolhelp snapshot was asked of a system that has none")
+		#endif
+	end 'profileModuleSnapshot'
+
+	function profileModuleFirst(a0 Count, a1 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport2("Module32FirstW", arg1: a0, arg2: a1))
+		#else
+			panic("a Toolhelp snapshot was asked of a system that has none")
+		#endif
+	end 'profileModuleFirst'
+
+	function profileModuleNext(a0 Count, a1 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport2("Module32NextW", arg1: a0, arg2: a1))
+		#else
+			panic("a Toolhelp snapshot was asked of a system that has none")
+		#endif
+	end 'profileModuleNext'
+
+	function profileQueryProcess(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callHost5(ntdllFunction("NtQueryInformationProcess"), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+		#else
+			panic("NtQueryInformationProcess was asked of a system that has none")
+		#endif
+	end 'profileQueryProcess'
+
+	function profileQueryThread(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callHost5(ntdllFunction("NtQueryInformationThread"), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+		#else
+			panic("NtQueryInformationThread was asked of a system that has none")
+		#endif
+	end 'profileQueryThread'
+
+	function profileReadRemote(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+		#if os(Windows)
+			return dword(__Raw.callImport5("ReadProcessMemory", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+		#else
+			panic("ReadProcessMemory was asked of a system that has none")
+		#endif
+	end 'profileReadRemote'
+
+	function profileClose(a0 Count)
+		#if os(Windows)
+			if a0 != 0 then _ = __Raw.callImport1("CloseHandle", arg1: a0)
+		#else
+			panic("a Win32 handle was closed on a system that has none")
+		#endif
+	end 'profileClose'
+
+	// The held table of a sampler or a debugger (the library's __ManagedHeldThreads; on Linux maxon's seized table, its
+	// HostContextLayout and Sampler.maxon): the process at its first word, the count of holds, the token of the MachinePin its
+	// caller surrendered (0 for none), whether a kill ended the process (Linux), and from heldEntriesOffset an entry of
+	// heldEntryBytes for each hold, in heldTableBytes of pages of their own. An entry is the key of the thread, or on macOS of
+	// the task (heldKeyOf), the table's own reference to it (a duplicated handle on Windows, a send right on macOS, the thread's
+	// id on Linux), the signal the thread's stop holds for delivery (Linux), which its resume hands back, or heldOwedUnread until
+	// its caller has said it, and its kind. The own
+	// reference is what lets the table's drop resume a thread whose handle the caller's drop closed first.
+	let heldTableBytes = 32768 as Count
+
+	let heldProcessOffset = 0 as Count
+
+	let heldCountOffset = 8 as Count
+
+	let heldPinOffset = 16 as Count
+
+	let heldKilledOffset = 24 as Count
+
+	let heldEntriesOffset = 32 as Count
+
+	let heldEntryBytes = 32 as Count
+
+	let heldKeyOffset = 0 as Count
+
+	let heldOwnOffset = 8 as Count
+
+	let heldOwedOffset = 16 as Count
+
+	let heldKindOffset = 24 as Count
+
+	// The kinds of a hold, the library's HoldKind in its order: a thread's suspension, and on macOS a whole task's.
+	let heldKindThread = 0 as Count
+
+	let heldKindTask = 1 as Count
+
+	// heldOwedUnread is past every signal's number: no one has read what the thread's stop holds, so its detach reads it.
+	let heldOwedUnread = 256 as Count
+
+	// heldNoKey is GetThreadId's answer for a handle that names no thread; no thread has the id 0.
+	let heldNoKey = 0 as Count
+
+	#if os(Linux)
+		// What a resume asks of ptrace (the library's PtraceDetach and PtraceInterrupt) and how long it waits for a thread it
+		// interrupted to stop (the library's TraceStopBudgetMillis), and the signal that kills a process whose thread stays seized.
+		let heldPtraceDetach = 17 as Count
+
+		let heldPtraceInterrupt = 0x4207 as Count
+
+		let heldPtraceGetSigInfo = 0x4202 as Count
+
+		// The size of a siginfo, where its si_code is, and what the code of a stop that holds no signal carries above its low byte
+		// (PTRACE_EVENT_STOP).
+		let heldSigInfoBytes = 128 as Count
+
+		let heldSigInfoCodeOffset = 8 as Count
+
+		let heldSignalCodeScale = 256 as Count
+
+		let heldEventStop = 128 as Count
+
+		let heldStopBudgetMillis = 10000 as Count
+
+		let heldKillSignal = 9 as Count
+	#endif
+
+	// profileHeldOpen is __Builtins.profileHeldOpen(process, pin token): the held table of a process, which holds the token of the
+	// MachinePin its caller surrendered (0 for none), or 0 where the system refuses its pages, with the pin lifted then.
+	function profileHeldOpen(a0 Count, a1 Count) returns Count
+		let base = pagesReserve(heldTableBytes)
+		if base == 0 'refused'
+			heldUnpin(a1)
+			return 0
+		end 'refused'
+		__Raw.storeWord(base, offset: heldProcessOffset, value: a0)
+		__Raw.storeWord(base, offset: heldCountOffset, value: 0)
+		__Raw.storeWord(base, offset: heldPinOffset, value: a1)
+		return base
+	end 'profileHeldOpen'
+
+	// profileHeldAdd is __Builtins.profileHeldAdd(table, thread, kind): the table takes over a hold of the kind the caller made,
+	// of a thread or on macOS a task, and gives 1, or gives 0 where it cannot take a reference of its own to it (a Mach thread
+	// or task that has ended, a Windows handle that names no thread) and holds nothing more.
+	function profileHeldAdd(a0 Count, a1 Count, a2 Count) returns Count
+		let key = heldKeyOf(a1)
+		if key == heldNoKey then return 0
+		if heldHolds(a0, key: key) then panic("a held table was given a thread it holds")
+		heldRequireKind(a2)
+		let count = heldCount(a0)
+		if heldEntryOffset(__Raw.wrappingAdd(count, right: 1)) > heldTableBytes then panic("a held table holds as many threads as its pages")
+		let entry = heldEntryAt(a0, index: count)
+		if not heldReferenced(entry, thread: a1) then return 0
+		__Raw.storeWord(entry, offset: heldKeyOffset, value: key)
+		__Raw.storeWord(entry, offset: heldOwedOffset, value: heldOwedUnread)
+		__Raw.storeWord(entry, offset: heldKindOffset, value: a2)
+		__Raw.storeWord(a0, offset: heldCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 		return 1
-	#else
-		panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'traceeRead'
-
-// traceAwait waits at most a1 milliseconds for a traced thread to report, polling wait4 on the id a2 (a thread's id, and a
-// negative one for a process's group), and gives the thread that reported, its status in the word at a0, or 0 where none did.
-function traceAwait(a0 Count, a1 Count, a2 Count) returns Count
-	#if os(Linux)
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: try a1 * nanosPerMilli otherwise panic("a wait for a traced thread past the clock"))
-		let pause = tracePauseNew()
-		while true 'poll'
-			let reporter = __Raw.syscall4(linuxSysWait4, arg1: a2, arg2: a0, arg3: traceWaitOptions, arg4: 0)
-			if failed(reporter) then break 'poll'
-			if reporter != 0 'reported'
-				freeUncounted(pause)
-				return reporter
-			end 'reported'
-			if monotonicNanos() >= deadline then break 'poll'
-			tracePause(pause)
-		end 'poll'
-		freeUncounted(pause)
-		return 0
-	#else
-		panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'traceAwait'
-
-// traceThreadSignal sends the signal a2 to the thread a1 of the process a0 (tgkill), 1 where it succeeded and 0 where it failed.
-function traceThreadSignal(a0 Count, a1 Count, a2 Count) returns Count
-	#if os(Linux)
-		if failed(__Raw.syscall3(linuxSysTgkill, arg1: a0, arg2: a1, arg3: a2)) then return 0
-		return 1
-	#else
-		panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
-	#endif
-end 'traceThreadSignal'
-
-#if os(macOS)
-	let machWordMask = 0xFFFFFFFF as Count
-
-	// machResult is a kern_return_t or a mach_port_t, a 32-bit word.
-	function machResult(value Count) returns Count
-		return value and machWordMask
-	end 'machResult'
-#endif
-
-function profileMachSelfTask() returns Count
-	#if os(macOS)
-		return machResult(__Raw.callImport0("mach_task_self"))
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'profileMachSelfTask'
-
-function profileMachTaskForPid(a0 Count, a1 Count, a2 Count) returns Count
-	#if os(macOS)
-		return machResult(__Raw.callImport3("task_for_pid", arg1: a0, arg2: a1, arg3: a2))
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'profileMachTaskForPid'
-
-function profileMachTaskThreads(a0 Count, a1 Count, a2 Count) returns Count
-	#if os(macOS)
-		return machResult(__Raw.callImport3("task_threads", arg1: a0, arg2: a1, arg3: a2))
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'profileMachTaskThreads'
-
-function profileMachThreadInfo(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
-	#if os(macOS)
-		return machResult(__Raw.callImport4("thread_info", arg1: a0, arg2: a1, arg3: a2, arg4: a3))
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'profileMachThreadInfo'
-
-function profileMachReadMemory(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
-	#if os(macOS)
-		return machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: a4))
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'profileMachReadMemory'
-
-function profileMachTaskInfo(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
-	#if os(macOS)
-		return machResult(__Raw.callImport4("task_info", arg1: a0, arg2: a1, arg3: a2, arg4: a3))
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'profileMachTaskInfo'
-
-function profileMachReleasePort(a0 Count, a1 Count) returns Count
-	#if os(macOS)
-		return machResult(__Raw.callImport2("mach_port_deallocate", arg1: a0, arg2: a1))
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'profileMachReleasePort'
-
-function profileMachReleaseMemory(a0 Count, a1 Count, a2 Count) returns Count
-	#if os(macOS)
-		return machResult(__Raw.callImport3("mach_vm_deallocate", arg1: a0, arg2: a1, arg3: a2))
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'profileMachReleaseMemory'
-
-#if os(macOS)
-	let machSuccessCode = 0 as Count
-
-	let machHoldTaskSuspend = 0 as Count
-
-	let machHoldTaskResume = 1 as Count
-
-	let machHoldThreadSuspend = 2 as Count
-
-	let machHoldThreadResume = 3 as Count
-#endif
-
-// The Mach calls of the debugger's macOS host beyond the sampler's (maxon's library drives a Mach task through stdlib's
-// MachTask over these and the profileMach* rows): each gives the kern_return_t of its call, and the routines of more than one
-// call are macos_debuggee.maxon's.
-// machHold is a0's hold or release, the call a1 picks: the numbers are stdlib's MachHold, in its order.
-function machHold(a0 Count, a1 Count) returns Count
-	#if os(macOS)
-		if a1 == machHoldTaskSuspend then return machResult(__Raw.callImport1("task_suspend", arg1: a0))
-		if a1 == machHoldTaskResume then return machResult(__Raw.callImport1("task_resume", arg1: a0))
-		if a1 == machHoldThreadSuspend then return machResult(__Raw.callImport1("thread_suspend", arg1: a0))
-		if a1 == machHoldThreadResume then return machResult(__Raw.callImport1("thread_resume", arg1: a0))
-		panic("a hold of a Mach task or thread names no call")
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machHold'
-
-#if os(macOS)
-	// machThreadState is thread_get_state of the thread a0, or thread_set_state where writing: both stop the thread and wait for it,
-	// interruptibly, so a signal to the calling thread (the monitor's preemption) ends the wait with KERN_ABORTED, Mach's EINTR, which
-	// leaves the thread as it was and is asked again (Go's os ignoringEINTR). thread_suspend is not asked again: it counts a suspension
-	// before its wait and answers KERN_SUCCESS whatever the wait's end.
-	function machThreadState(a0 Count, flavor Count, state Count, words Count, writing bool) returns Count
-		while true 'untilNotAborted'
-			var result as Count
-			if writing 'set'
-				result = machResult(__Raw.callImport4("thread_set_state", arg1: a0, arg2: flavor, arg3: state, arg4: words))
-			end 'set' else 'get'
-				result = machResult(__Raw.callImport4("thread_get_state", arg1: a0, arg2: flavor, arg3: state, arg4: words))
-			end 'get'
-			if result != macosKernAborted then return result
-		end 'untilNotAborted'
-		panic("a Mach call ended its retry")
-	end 'machThreadState'
-#endif
-
-// machThreadGetState is thread_get_state(a0 thread, a1 flavor, a2 state, a3 the address of its count of 32-bit words).
-function machThreadGetState(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
-	#if os(macOS)
-		return machThreadState(a0, flavor: a1, state: a2, words: a3, writing: false)
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machThreadGetState'
-
-// machThreadSetState is thread_set_state(a0 thread, a1 flavor, a2 state, a3 its count of 32-bit words).
-function machThreadSetState(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
-	#if os(macOS)
-		return machThreadState(a0, flavor: a1, state: a2, words: a3, writing: true)
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machThreadSetState'
-
-// machWriteCode writes a3 bytes at a2 over the code or the data of the task a0 at a1 (writeTaskCode).
-function machWriteCode(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
-	#if os(macOS)
-		return writeTaskCode(a0, address: a1, data: a2, count: a3)
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machWriteCode'
-
-// machExceptionsClaim has the task a0 raise the debugger's exceptions to a port of this process, and gives the claim's record,
-// or 0 where the task refused (claimExceptions).
-function machExceptionsClaim(a0 Count) returns Count
-	#if os(macOS)
-		return claimExceptions(a0)
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machExceptionsClaim'
-
-// machExceptionsRelease ends the claim whose record is a0: what it replaced is put back, and its rights and record given
-// back (releaseExceptions).
-function machExceptionsRelease(a0 Count) returns Count
-	#if os(macOS)
-		return releaseExceptions(a0)
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machExceptionsRelease'
-
-// machExceptionPorts writes the exception ports of the task a0 to the record at a1 (readExceptionPorts).
-function machExceptionPorts(a0 Count, a1 Count) returns Count
-	#if os(macOS)
-		return readExceptionPorts(a0, out: a1)
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machExceptionPorts'
-
-// machPortNameHeld gives 1 where this process's port space holds the name a0, a right's name staying until its last reference
-// is given back, else 0. A change of a right's count by nothing finds the name without changing it, and fails with
-// KERN_INVALID_NAME for a name the space does not hold, whichever rights a held name has.
-function machPortNameHeld(a0 Count) returns Count
-	#if os(macOS)
-		let probed = machResult(__Raw.callImport4("mach_port_mod_refs", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: a0, arg3: macosMachPortRightSend, arg4: 0))
-		return 0 if probed == macosKernInvalidName else 1
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machPortNameHeld'
-
-// machExceptionReceive waits at most a2 milliseconds for an exception on the port a0 and writes it to the record at a1
-// (receiveException).
-function machExceptionReceive(a0 Count, a1 Count, a2 Count) returns Count
-	#if os(macOS)
-		return receiveException(a0, event: a1, timeoutMs: a2)
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machExceptionReceive'
-
-// machExceptionReply answers the exception whose reply port is a0, handled where a1 is not 0 (replyException).
-function machExceptionReply(a0 Count, a1 Count) returns Count
-	#if os(macOS)
-		return replyException(a0, handled: a1)
-	#else
-		panic("a Mach call was asked of a system that has none")
-	#endif
-end 'machExceptionReply'
-
-// profileSleepMicros sleeps the calling thread for a number of microseconds, in the blocking bracket, on macOS and Linux:
-// the pause of Linux's poll for a traced thread's stop, inside one ptrace operation, which keeps its strand throughout.
-function profileSleepMicros(a0 Count)
-	#if os(Windows)
-		panic("a microsecond sleep was asked of Windows, whose sampler polls no traced thread")
-	#else
-		let time = allocUncounted(16)
-		__Raw.storeWord(time, offset: 0, value: a0 / 1000000)
-		__Raw.storeWord(time, offset: 8, value: (a0 mod 1000000) * 1000)
-		enterBlocking()
-		_ = sysNanosleep(time, remaining: 0)
-		exitBlocking()
-		freeUncounted(time)
-	#endif
-end 'profileSleepMicros'
-
-#if os(Windows)
-	// What maxon's Windows profiler asks (ProfileRuntime.maxon and Sampler.maxon): the access of the target process
-	// (PROCESS_QUERY_INFORMATION and PROCESS_VM_READ) and of each thread the walk hands back (suspend and resume, get context,
-	// query information, limited and full), and TH32CS_SNAPMODULE with SNAPMODULE32.
-	let profileProcessAccess = 0x0410 as Count
-
-	let profileThreadAccess = 0x084A as Count
-
-	let moduleSnapshotFlags = 0x18 as Count
-
-	// ntdllFunction is the address of a function of ntdll, which the runtime's imports from kernel32 do not name.
-	function ntdllFunction(name String) returns Count
-		let address = libraryFunction(libraryLoaded("ntdll.dll"), name: name)
-		if address == 0 then panic("a function of ntdll is missing")
-		return address
-	end 'ntdllFunction'
-#endif
-
-function profileOpenTarget(a0 Count) returns Count
-	#if os(Windows)
-		return __Raw.callImport3("OpenProcess", arg1: profileProcessAccess, arg2: 0, arg3: a0)
-	#else
-		panic("a Win32 process handle was asked of a system that has none")
-	#endif
-end 'profileOpenTarget'
-
-// profileNextThread is the next thread of the process after the cursor (NtGetNextThread), a handle with the sampler's access,
-// or 0 at the end of the walk and on any failure.
-function profileNextThread(a0 Count, a1 Count) returns Count
-	#if os(Windows)
-		let out = allocUncounted(8)
-		__Raw.storeWord(out, offset: 0, value: 0)
-		let status = __Raw.callHost6(ntdllFunction("NtGetNextThread"), arg1: a0, arg2: a1, arg3: profileThreadAccess, arg4: 0, arg5: 0, arg6: out)
-		let handle = __Raw.loadWord(out, offset: 0)
-		freeUncounted(out)
-		if not ntSuccess(status) then return 0
-		return handle
-	#else
-		panic("a Win32 thread walk was asked of a system that has none")
-	#endif
-end 'profileNextThread'
-
-function profileThreadId(a0 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport1("GetThreadId", arg1: a0))
-	#else
-		panic("a Win32 thread id was asked of a system that has none")
-	#endif
-end 'profileThreadId'
-
-// profileThreadCycles is the thread's cycle count (QueryThreadCycleTime), 0 for a thread that is gone.
-function profileThreadCycles(a0 Count) returns Count
-	return win32Cycles(a0, ofProcess: false)
-end 'profileThreadCycles'
-
-// profileProcessCycles is the cycle count of every thread the process ran, ended ones included (QueryProcessCycleTime), 0 where
-// the system reads none.
-function profileProcessCycles(a0 Count) returns Count
-	return win32Cycles(a0, ofProcess: true)
-end 'profileProcessCycles'
-
-// win32Cycles is the cycle count of a process's handle (QueryProcessCycleTime) or of a thread's (QueryThreadCycleTime), 0 where
-// the system reads none.
-function win32Cycles(handle Count, ofProcess bool) returns Count
-	#if os(Windows)
-		let out = allocUncounted(wordBytes)
-		__Raw.storeWord(out, offset: 0, value: 0)
-		if ofProcess 'process'
-			_ = __Raw.callImport2("QueryProcessCycleTime", arg1: handle, arg2: out)
-		end 'process' else 'thread'
-			_ = __Raw.callImport2("QueryThreadCycleTime", arg1: handle, arg2: out)
-		end 'thread'
-		let cycles = __Raw.loadWord(out, offset: 0)
-		freeUncounted(out)
-		return cycles
-	#else
-		panic("a Win32 cycle count was asked of a system that has none")
-	#endif
-end 'win32Cycles'
-
-function profileModuleSnapshot(a0 Count) returns Count
-	#if os(Windows)
-		return __Raw.callImport2("CreateToolhelp32Snapshot", arg1: moduleSnapshotFlags, arg2: a0)
-	#else
-		panic("a Toolhelp snapshot was asked of a system that has none")
-	#endif
-end 'profileModuleSnapshot'
-
-function profileModuleFirst(a0 Count, a1 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport2("Module32FirstW", arg1: a0, arg2: a1))
-	#else
-		panic("a Toolhelp snapshot was asked of a system that has none")
-	#endif
-end 'profileModuleFirst'
-
-function profileModuleNext(a0 Count, a1 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport2("Module32NextW", arg1: a0, arg2: a1))
-	#else
-		panic("a Toolhelp snapshot was asked of a system that has none")
-	#endif
-end 'profileModuleNext'
-
-function profileQueryProcess(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callHost5(ntdllFunction("NtQueryInformationProcess"), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
-	#else
-		panic("NtQueryInformationProcess was asked of a system that has none")
-	#endif
-end 'profileQueryProcess'
-
-function profileQueryThread(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callHost5(ntdllFunction("NtQueryInformationThread"), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
-	#else
-		panic("NtQueryInformationThread was asked of a system that has none")
-	#endif
-end 'profileQueryThread'
-
-function profileReadRemote(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
-	#if os(Windows)
-		return dword(__Raw.callImport5("ReadProcessMemory", arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
-	#else
-		panic("ReadProcessMemory was asked of a system that has none")
-	#endif
-end 'profileReadRemote'
-
-function profileClose(a0 Count)
-	#if os(Windows)
-		if a0 != 0 then _ = __Raw.callImport1("CloseHandle", arg1: a0)
-	#else
-		panic("a Win32 handle was closed on a system that has none")
-	#endif
-end 'profileClose'
-
-// The held table of a sampler or a debugger (the library's __ManagedHeldThreads; on Linux maxon's seized table, its
-// HostContextLayout and Sampler.maxon): the process at its first word, the count of holds, the token of the MachinePin its
-// caller surrendered (0 for none), whether a kill ended the process (Linux), and from heldEntriesOffset an entry of
-// heldEntryBytes for each hold, in heldTableBytes of pages of their own. An entry is the key of the thread, or on macOS of
-// the task (heldKeyOf), the table's own reference to it (a duplicated handle on Windows, a send right on macOS, the thread's
-// id on Linux), the signal the thread's stop holds for delivery (Linux), which its resume hands back, or heldOwedUnread until
-// its caller has said it, and its kind. The own
-// reference is what lets the table's drop resume a thread whose handle the caller's drop closed first.
-let heldTableBytes = 32768 as Count
-
-let heldProcessOffset = 0 as Count
-
-let heldCountOffset = 8 as Count
-
-let heldPinOffset = 16 as Count
-
-let heldKilledOffset = 24 as Count
-
-let heldEntriesOffset = 32 as Count
-
-let heldEntryBytes = 32 as Count
-
-let heldKeyOffset = 0 as Count
-
-let heldOwnOffset = 8 as Count
-
-let heldOwedOffset = 16 as Count
-
-let heldKindOffset = 24 as Count
-
-// The kinds of a hold, the library's HoldKind in its order: a thread's suspension, and on macOS a whole task's.
-let heldKindThread = 0 as Count
-
-let heldKindTask = 1 as Count
-
-// heldOwedUnread is past every signal's number: no one has read what the thread's stop holds, so its detach reads it.
-let heldOwedUnread = 256 as Count
-
-// heldNoKey is GetThreadId's answer for a handle that names no thread; no thread has the id 0.
-let heldNoKey = 0 as Count
-
-#if os(Linux)
-	// What a resume asks of ptrace (the library's PtraceDetach and PtraceInterrupt) and how long it waits for a thread it
-	// interrupted to stop (the library's TraceStopBudgetMillis), and the signal that kills a process whose thread stays seized.
-	let heldPtraceDetach = 17 as Count
-
-	let heldPtraceInterrupt = 0x4207 as Count
-
-	let heldPtraceGetSigInfo = 0x4202 as Count
-
-	// The size of a siginfo, where its si_code is, and what the code of a stop that holds no signal carries above its low byte
-	// (PTRACE_EVENT_STOP).
-	let heldSigInfoBytes = 128 as Count
-
-	let heldSigInfoCodeOffset = 8 as Count
-
-	let heldSignalCodeScale = 256 as Count
-
-	let heldEventStop = 128 as Count
-
-	let heldStopBudgetMillis = 10000 as Count
-
-	let heldKillSignal = 9 as Count
-#endif
-
-// profileHeldOpen is __Builtins.profileHeldOpen(process, pin token): the held table of a process, which holds the token of the
-// MachinePin its caller surrendered (0 for none), or 0 where the system refuses its pages, with the pin lifted then.
-function profileHeldOpen(a0 Count, a1 Count) returns Count
-	let base = pagesReserve(heldTableBytes)
-	if base == 0 'refused'
-		heldUnpin(a1)
-		return 0
-	end 'refused'
-	__Raw.storeWord(base, offset: heldProcessOffset, value: a0)
-	__Raw.storeWord(base, offset: heldCountOffset, value: 0)
-	__Raw.storeWord(base, offset: heldPinOffset, value: a1)
-	return base
-end 'profileHeldOpen'
-
-// profileHeldAdd is __Builtins.profileHeldAdd(table, thread, kind): the table takes over a hold of the kind the caller made,
-// of a thread or on macOS a task, and gives 1, or gives 0 where it cannot take a reference of its own to it (a Mach thread
-// or task that has ended, a Windows handle that names no thread) and holds nothing more.
-function profileHeldAdd(a0 Count, a1 Count, a2 Count) returns Count
-	let key = heldKeyOf(a1)
-	if key == heldNoKey then return 0
-	if heldHolds(a0, key: key) then panic("a held table was given a thread it holds")
-	heldRequireKind(a2)
-	let count = heldCount(a0)
-	if heldEntryOffset(__Raw.wrappingAdd(count, right: 1)) > heldTableBytes then panic("a held table holds as many threads as its pages")
-	let entry = heldEntryAt(a0, index: count)
-	if not heldReferenced(entry, thread: a1) then return 0
-	__Raw.storeWord(entry, offset: heldKeyOffset, value: key)
-	__Raw.storeWord(entry, offset: heldOwedOffset, value: heldOwedUnread)
-	__Raw.storeWord(entry, offset: heldKindOffset, value: a2)
-	__Raw.storeWord(a0, offset: heldCountOffset, value: __Raw.wrappingAdd(count, right: 1))
-	return 1
-end 'profileHeldAdd'
-
-// heldRequireKind refuses a kind of hold the system does not make: a task is held whole only through Mach.
-function heldRequireKind(kind Count)
-	if kind == heldKindThread then return
-	if kind != heldKindTask then panic("a held table was given a hold of kind {kind}, which names none")
-	#if not os(macOS)
-		panic("a held table was given a task to hold on a system whose debugger holds threads alone")
-	#endif
-end 'heldRequireKind'
-
-// profileHeldHolds is __Builtins.profileHeldHolds(table, thread): 1 where the table holds the thread, else 0.
-function profileHeldHolds(a0 Count, a1 Count) returns Count
-	let key = heldKeyOf(a1)
-	return 1 if key != heldNoKey and heldHolds(a0, key: key) else 0
-end 'profileHeldHolds'
-
-// profileHeldOwe is __Builtins.profileHeldOwe(table, thread, signal): the resume of a thread the table holds hands the signal
-// back, the one its stop holds for delivery.
-function profileHeldOwe(a0 Count, a1 Count, a2 Count)
-	__Raw.storeWord(heldEntryAt(a0, index: heldIndexOf(a0, key: heldKeyOf(a1))), offset: heldOwedOffset, value: a2)
-end 'profileHeldOwe'
-
-// profileHeldResume is __Builtins.profileHeldResume(table, thread): a thread the table holds is let go and forgotten (heldLetGo);
-// 1 where it was let go, 0 where its process was killed instead.
-function profileHeldResume(a0 Count, a1 Count) returns Count
-	return 1 if heldLetGo(a0, index: heldIndexOf(a0, key: heldKeyOf(a1))) else 0
-end 'profileHeldResume'
-
-// profileHeldLetAllGo is __Builtins.profileHeldLetAllGo(table): every thread the table holds is let go, the last first
-// (heldLetGo), and the table stays open, holding none. On Linux those that go at once go first, so that none stands stopped
-// while the let-go of another waits out its wait of the kernel.
-function profileHeldLetAllGo(a0 Count)
-	#if os(Linux)
-		var index = heldCount(a0)
-		while index != 0 'atOnce'
-			index = __Raw.wrappingSub(index, right: 1)
-			if heldDetachedOrCollected(a0, entry: heldEntryAt(a0, index: index)) then heldRemoveAt(a0, index: index)
-		end 'atOnce'
-	#endif
-	while heldCount(a0) != 0 'eachHeld'
-		_ = heldLetGo(a0, index: __Raw.wrappingSub(heldCount(a0), right: 1))
-	end 'eachHeld'
-end 'profileHeldLetAllGo'
-
-// profileHeldRelease is __Builtins.profileHeldRelease(table), the release of a held table: every thread it holds is let go,
-// then the pin is lifted and the pages given back. The unpin comes after since ptrace answers only the OS thread that
-// attached: unpinned first, the green thread could move to a machine whose detach the kernel refuses, leaving the tracees
-// stopped.
-function profileHeldRelease(a0 Count)
-	profileHeldLetAllGo(a0)
-	heldUnpin(__Raw.loadWord(a0, offset: heldPinOffset))
-	pagesRelease(a0, bytes: heldTableBytes)
-end 'profileHeldRelease'
-
-// The word of the box of a __ManagedHeldThreads (stdlib/system/debuggee/managedHeldThreads.maxon): the table, 0 once it is
-// released.
-let heldWordOffset = 0 as Count
-
-// heldDrop is the drop of a __ManagedHeldThreads: the table its box still holds is released, every thread it holds let go. A
-// release before it left the word 0; the drop routine frees the box after.
-function heldDrop(box Count)
-	let table = __Raw.loadWord(box, offset: heldWordOffset)
-	if table != 0 then profileHeldRelease(table)
-end 'heldDrop'
-
-// heldReferenced writes the table's own reference to a thread into its entry, and says whether it could take one.
-function heldReferenced(entry Count, thread Count) returns bool
-	#if os(Windows)
-		let process = __Raw.callImport0("GetCurrentProcess")
-		var own = 0 as Count
-		if dword(__Raw.callImport7("DuplicateHandle", arg1: process, arg2: thread, arg3: process, arg4: __Raw.addressOf(own), arg5: 0, arg6: 0, arg7: duplicateSameAccess)) == 0 then return false
-		__Raw.storeWord(entry, offset: heldOwnOffset, value: own)
+	end 'profileHeldAdd'
+
+	// heldRequireKind refuses a kind of hold the system does not make: a task is held whole only through Mach.
+	function heldRequireKind(kind Count)
+		if kind == heldKindThread then return
+		if kind != heldKindTask then panic("a held table was given a hold of kind {kind}, which names none")
+		#if not os(macOS)
+			panic("a held table was given a task to hold on a system whose debugger holds threads alone")
+		#endif
+	end 'heldRequireKind'
+
+	// profileHeldHolds is __Builtins.profileHeldHolds(table, thread): 1 where the table holds the thread, else 0.
+	function profileHeldHolds(a0 Count, a1 Count) returns Count
+		let key = heldKeyOf(a1)
+		return 1 if key != heldNoKey and heldHolds(a0, key: key) else 0
+	end 'profileHeldHolds'
+
+	// profileHeldOwe is __Builtins.profileHeldOwe(table, thread, signal): the resume of a thread the table holds hands the signal
+	// back, the one its stop holds for delivery.
+	function profileHeldOwe(a0 Count, a1 Count, a2 Count)
+		__Raw.storeWord(heldEntryAt(a0, index: heldIndexOf(a0, key: heldKeyOf(a1))), offset: heldOwedOffset, value: a2)
+	end 'profileHeldOwe'
+
+	// profileHeldResume is __Builtins.profileHeldResume(table, thread): a thread the table holds is let go and forgotten (heldLetGo);
+	// 1 where it was let go, 0 where its process was killed instead.
+	function profileHeldResume(a0 Count, a1 Count) returns Count
+		return 1 if heldLetGo(a0, index: heldIndexOf(a0, key: heldKeyOf(a1))) else 0
+	end 'profileHeldResume'
+
+	// profileHeldLetAllGo is __Builtins.profileHeldLetAllGo(table): every thread the table holds is let go, the last first
+	// (heldLetGo), and the table stays open, holding none. On Linux those that go at once go first, so that none stands stopped
+	// while the let-go of another waits out its wait of the kernel.
+	function profileHeldLetAllGo(a0 Count)
+		#if os(Linux)
+			var index = heldCount(a0)
+			while index != 0 'atOnce'
+				index = __Raw.wrappingSub(index, right: 1)
+				if heldDetachedOrCollected(a0, entry: heldEntryAt(a0, index: index)) then heldRemoveAt(a0, index: index)
+			end 'atOnce'
+		#endif
+		while heldCount(a0) != 0 'eachHeld'
+			_ = heldLetGo(a0, index: __Raw.wrappingSub(heldCount(a0), right: 1))
+		end 'eachHeld'
+	end 'profileHeldLetAllGo'
+
+	// profileHeldRelease is __Builtins.profileHeldRelease(table), the release of a held table: every thread it holds is let go,
+	// then the pin is lifted and the pages given back. The unpin comes after since ptrace answers only the OS thread that
+	// attached: unpinned first, the green thread could move to a machine whose detach the kernel refuses, leaving the tracees
+	// stopped.
+	function profileHeldRelease(a0 Count)
+		profileHeldLetAllGo(a0)
+		heldUnpin(__Raw.loadWord(a0, offset: heldPinOffset))
+		pagesRelease(a0, bytes: heldTableBytes)
+	end 'profileHeldRelease'
+
+	// The word of the box of a __ManagedHeldThreads (stdlib/system/debuggee/managedHeldThreads.maxon): the table, 0 once it is
+	// released.
+	let heldWordOffset = 0 as Count
+
+	// heldDrop is the drop of a __ManagedHeldThreads: the table its box still holds is released, every thread it holds let go. A
+	// release before it left the word 0; the drop routine frees the box after.
+	function heldDrop(box Count)
+		let table = __Raw.loadWord(box, offset: heldWordOffset)
+		if table != 0 then profileHeldRelease(table)
+	end 'heldDrop'
+
+	// heldReferenced writes the table's own reference to a thread into its entry, and says whether it could take one.
+	function heldReferenced(entry Count, thread Count) returns bool
+		#if os(Windows)
+			let process = __Raw.callImport0("GetCurrentProcess")
+			var own = 0 as Count
+			if dword(__Raw.callImport7("DuplicateHandle", arg1: process, arg2: thread, arg3: process, arg4: __Raw.addressOf(own), arg5: 0, arg6: 0, arg7: duplicateSameAccess)) == 0 then return false
+			__Raw.storeWord(entry, offset: heldOwnOffset, value: own)
+			return true
+		#endif
+		#if os(macOS)
+			let task = machResult(__Raw.callImport0("mach_task_self"))
+			if machResult(__Raw.callImport4("mach_port_mod_refs", arg1: task, arg2: thread, arg3: macosMachPortRightSend, arg4: 1)) != machSuccessCode then return false
+			__Raw.storeWord(entry, offset: heldOwnOffset, value: thread)
+			return true
+		#endif
+		#if os(Linux)
+			__Raw.storeWord(entry, offset: heldOwnOffset, value: thread)
+			return true
+		#endif
+	end 'heldReferenced'
+
+	// heldLetGo lets the thread or the task of an entry run and removes the entry: on Windows and macOS a resume through the
+	// table's own reference, which is given back; on Linux a detach that hands back the signal the stop held (heldDetached), or,
+	// where the thread cannot be detached, the kill of its process (heldKill), which leaves the table holding none. It says
+	// whether the thread was let go.
+	function heldLetGo(base Count, index Count) returns bool
+		let entry = heldEntryAt(base, index: index)
+		let own = __Raw.loadWord(entry, offset: heldOwnOffset)
+		#if os(Windows)
+			_ = __Raw.callImport1("ResumeThread", arg1: own)
+			_ = __Raw.callImport1("CloseHandle", arg1: own)
+		#endif
+		#if os(macOS)
+			let resume = machHoldTaskResume if __Raw.loadWord(entry, offset: heldKindOffset) == heldKindTask else machHoldThreadResume
+			_ = machHold(own, a1: resume)
+			_ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: own)
+		#endif
+		#if os(Linux)
+			if not heldDetached(base, entry: entry, began: monotonicNanos()) 'stillSeized'
+				heldKill(base, thread: own)
+				return false
+			end 'stillSeized'
+		#endif
+		heldRemoveAt(base, index: index)
 		return true
-	#endif
-	#if os(macOS)
-		let task = machResult(__Raw.callImport0("mach_task_self"))
-		if machResult(__Raw.callImport4("mach_port_mod_refs", arg1: task, arg2: thread, arg3: macosMachPortRightSend, arg4: 1)) != machSuccessCode then return false
-		__Raw.storeWord(entry, offset: heldOwnOffset, value: thread)
-		return true
-	#endif
+	end 'heldLetGo'
+
+	// heldKeyOf is the key the table holds a thread or a task by, heldNoKey for a Windows handle that names no thread. On Windows
+	// it is the thread's id, not the caller's handle: the system closes a debug event's handle when it is answered past its
+	// thread's end or the debugging stops, and gives the value to the next handle it opens, perhaps a new thread's, while no
+	// other thread takes the id as long as the table's own handle keeps the thread. Elsewhere it is the caller's own name, which
+	// the table's reference keeps as well: a send right's name on macOS, and on Linux a seized thread's id, which a thread that
+	// has ended keeps until its tracer collects it.
+	function heldKeyOf(thread Count) returns Count
+		#if os(Windows)
+			return profileThreadId(thread)
+		#else
+			return thread
+		#endif
+	end 'heldKeyOf'
+
+	function heldHolds(base Count, key Count) returns bool
+		for i in 0 upto heldCount(base) 'entries'
+			if heldKeyAt(base, index: i) == key then return true
+		end 'entries'
+		return false
+	end 'heldHolds'
+
+	// heldIndexOf is the index of the entry of a key the table holds, which every caller has asked of it.
+	function heldIndexOf(base Count, key Count) returns Count
+		for i in 0 upto heldCount(base) 'entries'
+			if heldKeyAt(base, index: i) == key then return i
+		end 'entries'
+		panic("a held table was asked of a thread it does not hold")
+	end 'heldIndexOf'
+
+	// heldRemoveAt takes an entry out, the last one moved into its place.
+	function heldRemoveAt(base Count, index Count)
+		let last = __Raw.wrappingSub(heldCount(base), right: 1)
+		heldMoveEntry(base, from: last, to: index)
+		__Raw.storeWord(base, offset: heldCountOffset, value: last)
+	end 'heldRemoveAt'
+
+	function heldMoveEntry(base Count, from Count, to Count)
+		if from == to then return
+		let source = heldEntryAt(base, index: from)
+		let destination = heldEntryAt(base, index: to)
+		var offset = 0 as Count
+		while offset < heldEntryBytes 'words'
+			__Raw.storeWord(destination, offset: offset, value: __Raw.loadWord(source, offset: offset))
+			offset = __Raw.wrappingAdd(offset, right: wordBytes)
+		end 'words'
+	end 'heldMoveEntry'
+
+	function heldCount(base Count) returns Count
+		return __Raw.loadWord(base, offset: heldCountOffset)
+	end 'heldCount'
+
+	function heldEntryOffset(index Count) returns Count
+		return __Raw.wrappingAdd(heldEntriesOffset, right: try index * heldEntryBytes otherwise panic("a held table holds more threads than its pages"))
+	end 'heldEntryOffset'
+
+	function heldEntryAt(base Count, index Count) returns Count
+		return __Raw.wrappingAdd(base, right: heldEntryOffset(index))
+	end 'heldEntryAt'
+
+	function heldKeyAt(base Count, index Count) returns Count
+		return __Raw.loadWord(heldEntryAt(base, index: index), offset: heldKeyOffset)
+	end 'heldKeyAt'
+
+	// heldUnpin lifts the pin a table holds by its token; 0 is no pin, or a pin that had no machine to hold.
+	function heldUnpin(token Count)
+		if token != 0 then schedUnpinToken(token)
+	end 'heldUnpin'
+
 	#if os(Linux)
-		__Raw.storeWord(entry, offset: heldOwnOffset, value: thread)
-		return true
+		// heldKill is maxon's __prof_seized_kill(table, thread): the process of a thread the table cannot detach is killed rather
+		// than left stopped, and said so on standard error, once a table, since after the first kill every thread it holds is of a
+		// dead process; then every thread the table holds is collected (heldCollectAll), and it holds none. Its words are pinned
+		// by specs/debuggee-sampler.md.
+		function heldKill(base Count, thread Count)
+			if __Raw.loadWord(base, offset: heldKilledOffset) == 0 'first'
+				__Raw.storeWord(base, offset: heldKilledOffset, value: 1)
+				heldSays(base, thread: thread, outcome: "so the process was killed rather than left stopped")
+				_ = osProcessSignal(__Raw.loadWord(base, offset: heldProcessOffset), signal: heldKillSignal)
+			end 'first'
+			heldCollectAll(base)
+		end 'heldKill'
+
+		// heldSays writes on standard error that a thread the table holds could not be detached within heldStopBudgetMillis, and what
+		// came of it.
+		function heldSays(base Count, thread Count, outcome String)
+			let pid = __Raw.loadWord(base, offset: heldProcessOffset)
+			let named = concat("sampler: thread ", right: itoa(thread, unsigned: true))
+			let process = concat(named, right: concat(" of process ", right: itoa(pid, unsigned: true)))
+			let budget = concat(" could not be detached within ", right: itoa(heldStopBudgetMillis, unsigned: true))
+			writeText(standardError(), text: concat(process, right: concat(budget, right: concat(" ms, ", right: concat(outcome, right: "\n")))))
+		end 'heldSays'
+
+		// heldDetached detaches a thread the table holds, handing back the signal its stop held, or collects it where it has left
+		// (heldCollected). A detach is refused while the thread runs, so a refused one is interrupted and asked again until it
+		// stops, within heldStopBudgetMillis; it says whether the thread was let go. The time a thread spends in an uninterruptible
+		// wait is not counted, however long: the kernel detaches no thread in one but at the end of the thread that traces it, which
+		// a machine of the scheduler does not reach, and the thread stops once the wait is over. A let-go that began, by
+		// monotonicNanos, longer ago than the budget and still meets the wait says once what it waits for.
+		function heldDetached(base Count, entry Count, began Count) returns bool
+			if heldDetachedOrCollected(base, entry: entry) then return true
+			let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
+			_ = traceRequest(heldPtraceInterrupt, a1: thread, a2: 0, a3: 0)
+			var deadline = heldStopDeadline()
+			let pause = tracePauseNew()
+			var gone = false
+			var said = false
+			while not gone and monotonicNanos() < deadline 'untilStopped'
+				tracePause(pause)
+				gone = heldDetachedOrCollected(base, entry: entry)
+				if gone or not threadUninterruptible(thread) then continue 'untilStopped'
+				deadline = heldStopDeadline()
+				if not said and __Raw.wrappingSub(monotonicNanos(), right: began) > heldStopBudgetMillis * nanosPerMilli 'long'
+					heldSays(base, thread: thread, outcome: "since it is in an uninterruptible wait, whose end the sampler waits for")
+					said = true
+				end 'long'
+			end 'untilStopped'
+			freeUncounted(pause)
+			return gone
+		end 'heldDetached'
+
+		function heldStopDeadline() returns Count
+			return __Raw.wrappingAdd(monotonicNanos(), right: heldStopBudgetMillis * nanosPerMilli)
+		end 'heldStopDeadline'
+
+		function heldDetachedOrCollected(base Count, entry Count) returns bool
+			let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
+			return heldDetachedAtStop(thread, owed: __Raw.loadWord(entry, offset: heldOwedOffset)) or heldCollected(base, thread: thread)
+		end 'heldDetachedOrCollected'
+
+		// heldDetachedAtStop detaches a thread that stands stopped, and says whether it did. A thread whose signal is unread is not
+		// detached where the read finds no stop: it could stop for a signal between the two, and a detach that names none cancels it.
+		function heldDetachedAtStop(thread Count, owed Count) returns bool
+			var signal = owed
+			if owed == heldOwedUnread 'unread'
+				signal = heldSignalAtStop(thread)
+				if signal == heldOwedUnread then return false
+			end 'unread'
+			return traceRequest(heldPtraceDetach, a1: thread, a2: 0, a3: signal) != 0
+		end 'heldDetachedAtStop'
+
+		// heldSignalAtStop is the signal the thread's stop holds for delivery, 0 where the stop is an event's, and heldOwedUnread
+		// where the thread is not stopped.
+		function heldSignalAtStop(thread Count) returns Count
+			let info = allocUncounted(heldSigInfoBytes)
+			let stopped = traceRequest(heldPtraceGetSigInfo, a1: thread, a2: 0, a3: info) != 0
+			let signal = __Raw.loadWord(info, offset: 0) and lowHalfMask
+			let code = __Raw.loadWord(info, offset: heldSigInfoCodeOffset) and lowHalfMask
+			freeUncounted(info)
+			if not stopped then return heldOwedUnread
+			return 0 if code / heldSignalCodeScale == heldEventStop else signal
+		end 'heldSignalAtStop'
+
+		// heldCollected is whether a thread the table holds has left and is collected. A traced thread that has left, its process
+		// with it, is hidden from its real parent's wait until its tracer waits for it, so this process collects it with that wait,
+		// which also takes a stop the thread reports meanwhile and keeps the thread. The leader of a process this one started is
+		// the exception: this process's own wait collects it, and a wait here would take the status that wait is owed, so it counts
+		// as collected once it has left.
+		function heldCollected(base Count, thread Count) returns bool
+			if thread == __Raw.loadWord(base, offset: heldProcessOffset) 'leader'
+				var left = 0 as Count
+				if startedProcessLeft(thread, leftAddress: __Raw.addressOf(left)) then return left != 0
+			end 'leader'
+			let status = allocUncounted(wordBytes)
+			__Raw.storeWord(status, offset: 0, value: 0)
+			let reporter = __Raw.syscall4(linuxSysWait4, arg1: thread, arg2: status, arg3: traceWaitOptions, arg4: 0)
+			let word = __Raw.loadWord(status, offset: 0)
+			freeUncounted(status)
+			// A wait that does not block fails only where no thread of the id is this process's to wait for: it was collected.
+			if failed(reporter) then return true
+			return reporter != 0 and (word and waitStatusLowMask) != waitStoppedLow
+		end 'heldCollected'
+
+		// heldCollectAll waits until every thread the table holds is collected (heldCollected), which each thread of a killed
+		// process is once it has ended, and leaves the table holding none. A leader is collected only after its other threads, so a
+		// pass keeps it for the next.
+		function heldCollectAll(base Count)
+			let pause = tracePauseNew()
+			while heldCount(base) != 0 'passes'
+				var kept = 0 as Count
+				for i in 0 upto heldCount(base) 'threads'
+					if heldCollected(base, thread: __Raw.loadWord(heldEntryAt(base, index: i), offset: heldOwnOffset)) then continue 'threads'
+					heldMoveEntry(base, from: i, to: kept)
+					kept = __Raw.wrappingAdd(kept, right: 1)
+				end 'threads'
+				__Raw.storeWord(base, offset: heldCountOffset, value: kept)
+				if kept != 0 then tracePause(pause)
+			end 'passes'
+			freeUncounted(pause)
+		end 'heldCollectAll'
 	#endif
-end 'heldReferenced'
-
-// heldLetGo lets the thread or the task of an entry run and removes the entry: on Windows and macOS a resume through the
-// table's own reference, which is given back; on Linux a detach that hands back the signal the stop held (heldDetached), or,
-// where the thread cannot be detached, the kill of its process (heldKill), which leaves the table holding none. It says
-// whether the thread was let go.
-function heldLetGo(base Count, index Count) returns bool
-	let entry = heldEntryAt(base, index: index)
-	let own = __Raw.loadWord(entry, offset: heldOwnOffset)
-	#if os(Windows)
-		_ = __Raw.callImport1("ResumeThread", arg1: own)
-		_ = __Raw.callImport1("CloseHandle", arg1: own)
-	#endif
-	#if os(macOS)
-		let resume = machHoldTaskResume if __Raw.loadWord(entry, offset: heldKindOffset) == heldKindTask else machHoldThreadResume
-		_ = machHold(own, a1: resume)
-		_ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: own)
-	#endif
-	#if os(Linux)
-		if not heldDetached(base, entry: entry, began: monotonicNanos()) 'stillSeized'
-			heldKill(base, thread: own)
-			return false
-		end 'stillSeized'
-	#endif
-	heldRemoveAt(base, index: index)
-	return true
-end 'heldLetGo'
-
-// heldKeyOf is the key the table holds a thread or a task by, heldNoKey for a Windows handle that names no thread. On Windows
-// it is the thread's id, not the caller's handle: the system closes a debug event's handle when it is answered past its
-// thread's end or the debugging stops, and gives the value to the next handle it opens, perhaps a new thread's, while no
-// other thread takes the id as long as the table's own handle keeps the thread. Elsewhere it is the caller's own name, which
-// the table's reference keeps as well: a send right's name on macOS, and on Linux a seized thread's id, which a thread that
-// has ended keeps until its tracer collects it.
-function heldKeyOf(thread Count) returns Count
-	#if os(Windows)
-		return profileThreadId(thread)
-	#else
-		return thread
-	#endif
-end 'heldKeyOf'
-
-function heldHolds(base Count, key Count) returns bool
-	for i in 0 upto heldCount(base) 'entries'
-		if heldKeyAt(base, index: i) == key then return true
-	end 'entries'
-	return false
-end 'heldHolds'
-
-// heldIndexOf is the index of the entry of a key the table holds, which every caller has asked of it.
-function heldIndexOf(base Count, key Count) returns Count
-	for i in 0 upto heldCount(base) 'entries'
-		if heldKeyAt(base, index: i) == key then return i
-	end 'entries'
-	panic("a held table was asked of a thread it does not hold")
-end 'heldIndexOf'
-
-// heldRemoveAt takes an entry out, the last one moved into its place.
-function heldRemoveAt(base Count, index Count)
-	let last = __Raw.wrappingSub(heldCount(base), right: 1)
-	heldMoveEntry(base, from: last, to: index)
-	__Raw.storeWord(base, offset: heldCountOffset, value: last)
-end 'heldRemoveAt'
-
-function heldMoveEntry(base Count, from Count, to Count)
-	if from == to then return
-	let source = heldEntryAt(base, index: from)
-	let destination = heldEntryAt(base, index: to)
-	var offset = 0 as Count
-	while offset < heldEntryBytes 'words'
-		__Raw.storeWord(destination, offset: offset, value: __Raw.loadWord(source, offset: offset))
-		offset = __Raw.wrappingAdd(offset, right: wordBytes)
-	end 'words'
-end 'heldMoveEntry'
-
-function heldCount(base Count) returns Count
-	return __Raw.loadWord(base, offset: heldCountOffset)
-end 'heldCount'
-
-function heldEntryOffset(index Count) returns Count
-	return __Raw.wrappingAdd(heldEntriesOffset, right: try index * heldEntryBytes otherwise panic("a held table holds more threads than its pages"))
-end 'heldEntryOffset'
-
-function heldEntryAt(base Count, index Count) returns Count
-	return __Raw.wrappingAdd(base, right: heldEntryOffset(index))
-end 'heldEntryAt'
-
-function heldKeyAt(base Count, index Count) returns Count
-	return __Raw.loadWord(heldEntryAt(base, index: index), offset: heldKeyOffset)
-end 'heldKeyAt'
-
-// heldUnpin lifts the pin a table holds by its token; 0 is no pin, or a pin that had no machine to hold.
-function heldUnpin(token Count)
-	if token != 0 then schedUnpinToken(token)
-end 'heldUnpin'
-
-#if os(Linux)
-	// heldKill is maxon's __prof_seized_kill(table, thread): the process of a thread the table cannot detach is killed rather
-	// than left stopped, and said so on standard error, once a table, since after the first kill every thread it holds is of a
-	// dead process; then every thread the table holds is collected (heldCollectAll), and it holds none. Its words are pinned
-	// by specs/debuggee-sampler.md.
-	function heldKill(base Count, thread Count)
-		if __Raw.loadWord(base, offset: heldKilledOffset) == 0 'first'
-			__Raw.storeWord(base, offset: heldKilledOffset, value: 1)
-			heldSays(base, thread: thread, outcome: "so the process was killed rather than left stopped")
-			_ = osProcessSignal(__Raw.loadWord(base, offset: heldProcessOffset), signal: heldKillSignal)
-		end 'first'
-		heldCollectAll(base)
-	end 'heldKill'
-
-	// heldSays writes on standard error that a thread the table holds could not be detached within heldStopBudgetMillis, and what
-	// came of it.
-	function heldSays(base Count, thread Count, outcome String)
-		let pid = __Raw.loadWord(base, offset: heldProcessOffset)
-		let named = concat("sampler: thread ", right: itoa(thread, unsigned: true))
-		let process = concat(named, right: concat(" of process ", right: itoa(pid, unsigned: true)))
-		let budget = concat(" could not be detached within ", right: itoa(heldStopBudgetMillis, unsigned: true))
-		writeText(standardError(), text: concat(process, right: concat(budget, right: concat(" ms, ", right: concat(outcome, right: "\n")))))
-	end 'heldSays'
-
-	// heldDetached detaches a thread the table holds, handing back the signal its stop held, or collects it where it has left
-	// (heldCollected). A detach is refused while the thread runs, so a refused one is interrupted and asked again until it
-	// stops, within heldStopBudgetMillis; it says whether the thread was let go. The time a thread spends in an uninterruptible
-	// wait is not counted, however long: the kernel detaches no thread in one but at the end of the thread that traces it, which
-	// a machine of the scheduler does not reach, and the thread stops once the wait is over. A let-go that began, by
-	// monotonicNanos, longer ago than the budget and still meets the wait says once what it waits for.
-	function heldDetached(base Count, entry Count, began Count) returns bool
-		if heldDetachedOrCollected(base, entry: entry) then return true
-		let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
-		_ = traceRequest(heldPtraceInterrupt, a1: thread, a2: 0, a3: 0)
-		var deadline = heldStopDeadline()
-		let pause = tracePauseNew()
-		var gone = false
-		var said = false
-		while not gone and monotonicNanos() < deadline 'untilStopped'
-			tracePause(pause)
-			gone = heldDetachedOrCollected(base, entry: entry)
-			if gone or not threadUninterruptible(thread) then continue 'untilStopped'
-			deadline = heldStopDeadline()
-			if not said and __Raw.wrappingSub(monotonicNanos(), right: began) > heldStopBudgetMillis * nanosPerMilli 'long'
-				heldSays(base, thread: thread, outcome: "since it is in an uninterruptible wait, whose end the sampler waits for")
-				said = true
-			end 'long'
-		end 'untilStopped'
-		freeUncounted(pause)
-		return gone
-	end 'heldDetached'
-
-	function heldStopDeadline() returns Count
-		return __Raw.wrappingAdd(monotonicNanos(), right: heldStopBudgetMillis * nanosPerMilli)
-	end 'heldStopDeadline'
-
-	function heldDetachedOrCollected(base Count, entry Count) returns bool
-		let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
-		return heldDetachedAtStop(thread, owed: __Raw.loadWord(entry, offset: heldOwedOffset)) or heldCollected(base, thread: thread)
-	end 'heldDetachedOrCollected'
-
-	// heldDetachedAtStop detaches a thread that stands stopped, and says whether it did. A thread whose signal is unread is not
-	// detached where the read finds no stop: it could stop for a signal between the two, and a detach that names none cancels it.
-	function heldDetachedAtStop(thread Count, owed Count) returns bool
-		var signal = owed
-		if owed == heldOwedUnread 'unread'
-			signal = heldSignalAtStop(thread)
-			if signal == heldOwedUnread then return false
-		end 'unread'
-		return traceRequest(heldPtraceDetach, a1: thread, a2: 0, a3: signal) != 0
-	end 'heldDetachedAtStop'
-
-	// heldSignalAtStop is the signal the thread's stop holds for delivery, 0 where the stop is an event's, and heldOwedUnread
-	// where the thread is not stopped.
-	function heldSignalAtStop(thread Count) returns Count
-		let info = allocUncounted(heldSigInfoBytes)
-		let stopped = traceRequest(heldPtraceGetSigInfo, a1: thread, a2: 0, a3: info) != 0
-		let signal = __Raw.loadWord(info, offset: 0) and lowHalfMask
-		let code = __Raw.loadWord(info, offset: heldSigInfoCodeOffset) and lowHalfMask
-		freeUncounted(info)
-		if not stopped then return heldOwedUnread
-		return 0 if code / heldSignalCodeScale == heldEventStop else signal
-	end 'heldSignalAtStop'
-
-	// heldCollected is whether a thread the table holds has left and is collected. A traced thread that has left, its process
-	// with it, is hidden from its real parent's wait until its tracer waits for it, so this process collects it with that wait,
-	// which also takes a stop the thread reports meanwhile and keeps the thread. The leader of a process this one started is
-	// the exception: this process's own wait collects it, and a wait here would take the status that wait is owed, so it counts
-	// as collected once it has left.
-	function heldCollected(base Count, thread Count) returns bool
-		if thread == __Raw.loadWord(base, offset: heldProcessOffset) 'leader'
-			var left = 0 as Count
-			if startedProcessLeft(thread, leftAddress: __Raw.addressOf(left)) then return left != 0
-		end 'leader'
-		let status = allocUncounted(wordBytes)
-		__Raw.storeWord(status, offset: 0, value: 0)
-		let reporter = __Raw.syscall4(linuxSysWait4, arg1: thread, arg2: status, arg3: traceWaitOptions, arg4: 0)
-		let word = __Raw.loadWord(status, offset: 0)
-		freeUncounted(status)
-		// A wait that does not block fails only where no thread of the id is this process's to wait for: it was collected.
-		if failed(reporter) then return true
-		return reporter != 0 and (word and waitStatusLowMask) != waitStoppedLow
-	end 'heldCollected'
-
-	// heldCollectAll waits until every thread the table holds is collected (heldCollected), which each thread of a killed
-	// process is once it has ended, and leaves the table holding none. A leader is collected only after its other threads, so a
-	// pass keeps it for the next.
-	function heldCollectAll(base Count)
-		let pause = tracePauseNew()
-		while heldCount(base) != 0 'passes'
-			var kept = 0 as Count
-			for i in 0 upto heldCount(base) 'threads'
-				if heldCollected(base, thread: __Raw.loadWord(heldEntryAt(base, index: i), offset: heldOwnOffset)) then continue 'threads'
-				heldMoveEntry(base, from: i, to: kept)
-				kept = __Raw.wrappingAdd(kept, right: 1)
-			end 'threads'
-			__Raw.storeWord(base, offset: heldCountOffset, value: kept)
-			if kept != 0 then tracePause(pause)
-		end 'passes'
-		freeUncounted(pause)
-	end 'heldCollectAll'
 #endif

@@ -17,7 +17,7 @@ carry-less multiply AES-GCM's GHASH is built on. It takes no arguments and answe
 | x64-windows, x64-linux | `cpuid` leaf 1 at startup: AES-NI (ECX bit 25), PCLMULQDQ (bit 1), SSSE3 (bit 9) and SSE4.1 (bit 19) must all be set, and leaf 0 must report leaf 1 |
 | arm64-linux | the auxiliary vector's `AT_HWCAP`: `HWCAP_AES` (bit 3) and `HWCAP_PMULL` (bit 4) must both be set |
 | arm64-macos | always `true`: every Apple Silicon CPU has both |
-| wasm32-wasi | none: the call is refused with E3104 |
+| wasm32-wasi | always `false`: WebAssembly has no such instructions, and a WASI program cannot ask |
 
 `__Builtins.cpuHasSha()` answers, the same way, whether this CPU can run the hardware SHA-256 compression:
 
@@ -26,7 +26,7 @@ carry-less multiply AES-GCM's GHASH is built on. It takes no arguments and answe
 | x64-windows, x64-linux | `cpuid` leaf 7: SHA-NI (EBX bit 29), with SSSE3 and SSE4.1 from leaf 1 |
 | arm64-linux | `AT_HWCAP`: `HWCAP_SHA2` (bit 6) |
 | arm64-macos | always `true` |
-| wasm32-wasi | none: the call is refused with E3104 |
+| wasm32-wasi | always `false`: WebAssembly has no such instructions, and a WASI program cannot ask |
 
 The probe is part of the program only when something asks it: a `cpuHasAes()` or `cpuHasSha()` call, or a
 hash that chooses its tier at startup (`Hasher`, `KeyedHasher`, `String.hash` and every `hash()` built on them). A program
@@ -150,11 +150,12 @@ end 'main'
 error E3185: specs/builtins-cpu-features/builtins-cpu-features.error.refused-outside-the-library-tiers.maxon:3:26: call to '__Builtins.cpuHasAes' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Aes.create(key)'
 ```
 
-<!-- test: builtins-cpu-features.error.rejected-on-wasm -->
+<!-- test: builtins-cpu-features.cpu-has-aes-is-false-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-WASI has no way to ask the CPU what it can do, so this lane refuses the call at its own span with `E3104`,
-naming the runtime entry that has no lowering there. It never answers `false` for a question it cannot ask.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+WebAssembly has no AES instructions, and a WASI program cannot ask the machine behind it what it has, so on wasm32-wasi
+`cpuHasAes` is a runtime entry that answers `false`: it is lowered there like any other, a program that asks compiles,
+and the library takes its software cipher.
 ```maxon
 function main() returns ExitCode
 	let usable = __Builtins.cpuHasAes()
@@ -162,15 +163,18 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3104: <fragment>:3:26: this construct lowers to the runtime entry '__cpufeat_aes_usable', which has no wasm32-wasi implementation
+```stdout
+false
+```
+```exitcode
+0
 ```
 
-<!-- test: builtins-cpu-features.error.rejected-on-wasm-when-unreached -->
+<!-- test: builtins-cpu-features.an-unreached-cpu-query-compiles-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-The refusal does not depend on the program reaching the call: `probe` is never called and is still refused,
-for the reason `builtins-cpu-parallel.cpu-count-rejected-on-wasm-when-unreached` gives.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The query has a lowering on wasm32-wasi, so a function that asks it and that nothing calls is no refusal there: the
+program builds and runs `main`.
 ```maxon
 public function probe() returns bool
 	return __Builtins.cpuHasAes()
@@ -180,8 +184,8 @@ function main() returns ExitCode
 	return 4
 end 'main'
 ```
-```maxoncstderr
-error E3104: <fragment>:3:20: this construct lowers to the runtime entry '__cpufeat_aes_usable', which has no wasm32-wasi implementation
+```exitcode
+4
 ```
 
 <!-- test: builtins-cpu-features.sha-answer-is-a-bool-and-stable -->
@@ -221,11 +225,11 @@ end 'main'
 error E3036: specs/builtins-cpu-features/builtins-cpu-features.error.sha-arity-checked.maxon:3:20: '__Builtins.cpuHasSha' expects 0 argument(s) but 1 were provided
 ```
 
-<!-- test: builtins-cpu-features.error.sha-rejected-on-wasm -->
+<!-- test: builtins-cpu-features.cpu-has-sha-is-false-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-WASI cannot ask the CPU for its SHA instructions either, so this lane refuses the call with `E3104`, naming
-the runtime entry that has no lowering there.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+WebAssembly has no SHA instructions either, and the vector schedule that the x64 routine falls back to needs the SSSE3
+and SSE4.1 instruction sets, so `cpuHasSha` answers `false` on wasm32-wasi, and the library hashes with its software SHA.
 ```maxon
 function main() returns ExitCode
 	let usable = __Builtins.cpuHasSha()
@@ -233,6 +237,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3104: <fragment>:3:26: this construct lowers to the runtime entry '__cpufeat_sha_usable', which has no wasm32-wasi implementation
+```stdout
+false
+```
+```exitcode
+0
 ```

@@ -38,7 +38,8 @@ let streamPartLines = 20 as Count
 let streamPartBytes = 2000 as Count
 
 // HashPins are the hash seed and tier of a run, which every program of it is given and each failure names, maxon's: the seed
-// that MAXON_HASH_SEED pins or one drawn for the run, and the tier that MAXON_HASH_TIER names or the best the host runs.
+// that MAXON_HASH_SEED pins or one drawn for the run, and the tier that MAXON_HASH_TIER names or the best the host runs, which a
+// program of another runner has by runningOn.
 type HashPins
 	var seed as String
 	var tier as String
@@ -72,6 +73,22 @@ type HashPins
 		end 'assignments'
 		return pinned
 	end 'under'
+
+	// runningOn is the pins of a program that runner starts: the tier is the best that the program's own target runs, where none was
+	// named, and not the host's best. A native program and one through WSL (an x64 Linux one, on the same processor) run the host's
+	// best; a WebAssembly component has no AES rounds, wasm32 runs the software fold alone (wiki, Design-hashing), whatever the
+	// host's processor has, so asking it for the aes tier would end it with "aes is not available". A tier that was named is the
+	// named one, which the program refuses if it cannot run.
+	function runningOn(runner TargetRunner) returns HashPins
+		var pinned = self.clone()
+		if tierNamed then return pinned
+		match runner 'runner'
+			native or
+			wsl then break
+			wasmtime then pinned.tier = ir.hashTierSoftwareName
+		end 'runner'
+		return pinned
+	end 'runningOn'
 
 	// interpreted is the pins that an interpreted program of the run runs under and its failure names: the interpreter's one
 	// tier is the software fold, so the tier is the named one, or software where the host's best stands in for none.
@@ -118,34 +135,60 @@ function trackingToken(serial Count) returns String
 	return "{trackingTokenOwner()}{serial}"
 end 'trackingToken'
 
-// childGateArmed is whether a run arms its program's own exit gate with its token, beside the end of the program's tree at its
-// exit: on macOS alone, where that end reaches the process groups the run holds, and the groups the program holds only the
-// program can end. A runner on macOS starts only the host's own programs.
-function childGateArmed() returns bool
-	return ast.Target.host().system == ast.TargetSystem.macos
+// childGateArmed is whether a run through runner arms its program's own exit gate with its token, beside the end of the program's
+// tree at its exit: on macOS alone, where that end reaches the process groups the run holds, and the groups the program holds only
+// the program can end. Only a native program of the host has that gate: a WebAssembly component has no process groups, so the
+// host's system says nothing of it.
+function childGateArmed(runner TargetRunner) returns bool
+	return match runner 'runner'
+		native gives ast.Target.host().system == ast.TargetSystem.macos
+		wsl or
+		wasmtime gives false
+	end 'runner'
 end 'childGateArmed'
 
-// programOverrides are what a program a runner starts has over the runner's environment: the run's hash pins, the arm of its exit
-// gate with token where arms says the run does (childGateArmed), then the assignments (NAME=VALUE) of the program alone, which come last
-// and so replace a pin; through WSL, WSLENV names them all too, since wsl.exe passes the Linux program only the variables it names.
+// programAssignments are the variables that a program a runner starts is given over the runner's environment, each as NAME=VALUE: the
+// run's hash pins as the program of runner has them (HashPins.runningOn), the arm of its exit gate with token where arms says the
+// run does (childGateArmed), then the assignments of the program alone, which come last and so replace a pin. It is the one list that
+// the process's environment (programOverrides) and a runner that hands the program its variables itself (runnerLaunch's wasmtime)
+// are made from.
+function programAssignments(pins HashPins, token String, assignments StringArray, runner TargetRunner, arms bool) returns StringArray
+	var given = StringArray.create(0)
+	let pinned = pins.runningOn(runner)
+	assigned(given, name: ir.hashSeedVariable, value: pinned.seed)
+	assigned(given, name: ir.hashTierVariable, value: pinned.tier)
+	if arms then assigned(given, name: ir.trackDescendantsVariable, value: "{ir.armedDescendantsMark}{token}")
+	for assignment in assignments 'assignments'
+		assigned(given, name: assignedName(assignment), value: assignedValue(assignment))
+	end 'assignments'
+	return given
+end 'programAssignments'
+
+// assigned gives the variable name the value, in the place of the assignment that gave it one before.
+function assigned(mutates given StringArray, name String, value String)
+	let assignment = "{name}{assignedValueSeparator}{value}"
+	for i in 0 upto given.count() 'given'
+		if assignedName(given.get(i)) == name 'replaced'
+			given.set(i, value: assignment)
+			return
+		end 'replaced'
+	end 'given'
+	given.push(assignment)
+end 'assigned'
+
+// programOverrides are what a program a runner starts has over the runner's environment: programAssignments; through WSL, WSLENV
+// names them all too, since wsl.exe passes the Linux program only the variables it names.
 function programOverrides(pins HashPins, token String, assignments StringArray, runner TargetRunner, arms bool) returns EnvMap
 	var overrides = EnvMap.create()
 	var names = StringArray.create(0)
-	overrides.upsert(ir.hashSeedVariable.clone(), value: pins.seed.clone())
-	names.push(ir.hashSeedVariable.clone())
-	overrides.upsert(ir.hashTierVariable.clone(), value: pins.tier.clone())
-	names.push(ir.hashTierVariable.clone())
-	if arms 'armed'
-		overrides.upsert(ir.trackDescendantsVariable.clone(), value: "{ir.armedDescendantsMark}{token}")
-		names.push(ir.trackDescendantsVariable.clone())
-	end 'armed'
-	for assignment in assignments 'assignments'
+	for assignment in programAssignments(pins, token: token, assignments: assignments, runner: runner, arms: arms) 'given'
 		let name = assignedName(assignment).clone()
 		overrides.upsert(name.clone(), value: assignedValue(assignment).clone())
-		if not names.contains(name) then names.push(name)
-	end 'assignments'
+		names.push(name.clone())
+	end 'given'
 	match runner 'runner'
-		native then break
+		native or
+		wasmtime then break
 		wsl then overrides.upsert(wslForwardedVariable.clone(), value: forwardedToWsl(try Process.environmentVariable(wslForwardedVariable) otherwise "", names: names))
 	end 'runner'
 	return overrides
@@ -326,7 +369,9 @@ end 'StartedRun'
 // tree, which the Windows run's own process, wsl.exe, reaches neither of.
 function startedRun(exe String, runner TargetRunner, directory String, assignments StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, token String, runEnd Option with RunEnd.handle) returns StartedRun
 	let exePath = try FilePath.from(exe) otherwise return StartedRun.unstarted("{exe} is not a path")
-	let start = RunStart.make(exePath, launch: runnerLaunch(runner, exe: exe, arguments: arguments, token: token, deadlineMs: deadlineMs), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner, arms: childGateArmed())), deadlineMs: deadlineMs, runner: runner, token: token, runEnd: runEnd)
+	let arms = childGateArmed(runner)
+	let given = programAssignments(pins, token: token, assignments: assignments, runner: runner, arms: arms)
+	let start = RunStart.make(exePath, module: exe, launch: runnerLaunch(runner, exe: exe, arguments: arguments, forwarded: given, token: token, deadlineMs: deadlineMs), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner, arms: arms)), deadlineMs: deadlineMs, runner: runner, token: token, runEnd: runEnd)
 	return match input 'input'
 		text(bytes) gives collectedRun(start, text: bytes)
 		fedAfter(anchor, fedLine) gives fedRun(start, anchor: anchor, fedLine: fedLine)
@@ -339,7 +384,8 @@ end 'startedRun'
 // (LauncherRoute), where an end at once would name it as left by every program.
 function endsTreeAtExit(runner TargetRunner) returns bool
 	return match runner 'runner'
-		native gives true
+		native or
+		wasmtime gives true
 		wsl gives false
 	end 'runner'
 end 'endsTreeAtExit'
@@ -353,6 +399,9 @@ end 'requireUnasked'
 // RunStart is what startedRun starts, whatever the program's standard input.
 type RunStart
 	var executable as Executable
+	// module is the path of the program as the runner was given it, which a runner that names it in what it writes is read through
+	// (withoutModulePath).
+	var module as String
 	var launch as RunnerLaunch
 	var directory as WorkingDirectory
 	var environment as Environment
@@ -361,13 +410,14 @@ type RunStart
 	var token as String
 	var runEnd as Option with RunEnd.handle
 
-	// make starts the executable at exe through runner: the executable itself, or the runner that runs it.
-	static function make(exe FilePath, consumes launch RunnerLaunch, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, token String, runEnd Option with RunEnd.handle) returns RunStart
+	// make starts the executable at exe, which module spells, through runner: the executable itself, or the runner that runs it.
+	static function make(exe FilePath, module String, consumes launch RunnerLaunch, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, token String, runEnd Option with RunEnd.handle) returns RunStart
 		let executable = match runner 'runner'
 			native gives Executable.path(exe.clone())
 			wsl gives Wsl.executable()
+			wasmtime(path) gives Executable.path(try FilePath.from(path) otherwise panic("test: the vendored wasmtime {path} is not a path"))
 		end 'runner'
-		return RunStart{executable: executable, launch: launch, directory: directory, environment: environment, deadlineMs: deadlineMs, runner: runner.clone(), token: token.clone(), runEnd: runEnd.clone()}
+		return RunStart{executable: executable, module: module.clone(), launch: launch, directory: directory, environment: environment, deadlineMs: deadlineMs, runner: runner.clone(), token: token.clone(), runEnd: runEnd.clone()}
 	end 'make'
 end 'RunStart'
 
@@ -468,7 +518,8 @@ end 'refusedWait'
 // transport's backstop (RunnerLaunch): one that fires is a wsl.exe that did not end, never the program's time out.
 function endedRun(start RunStart, survivors String, stdout String, stderr String) returns StartedRun
 	match start.runner 'runner'
-		native then return StartedRun.outlived(survivors.clone(), stdout: stdout.clone(), stderr: stderr.clone())
+		native or
+		wasmtime then return StartedRun.outlived(survivors.clone(), stdout: stdout.clone(), stderr: stderr.clone())
 		wsl then break
 	end 'runner'
 	if runEndAsked(start.runEnd) then return StartedRun.outlived(survivors.clone(), stdout: stdout.clone(), stderr: stderr.clone())
@@ -486,12 +537,14 @@ end 'runEndAsked'
 // exitedRun is the run of start whose program ended by itself: treeEnd is what the end of its tree at its exit did, and held what
 // held its output open past that end. Through WSL, the frames of what the launcher ended are taken out of its standard error into
 // the same list, and a program whose deadline its launcher framed outlived it. A start that WSL refused is judged before the status,
-// which is the shell's or the launcher's, not the program's (wslRefusedStart).
+// which is the shell's or the launcher's, not the program's (wslRefusedStart). Through wasmtime, the path of the module is
+// replaced in its standard error (withoutModulePath).
 function exitedRun(start RunStart, status TerminationStatus, stdout String, stderr String, treeEnd ExitTreeEnd, held ast.StringList) returns StartedRun
 	var left = ast.StringList.create(0)
 	var kept = stderr.clone()
 	let throughWsl = match start.runner 'runner'
-		native gives false
+		native or
+		wasmtime gives false
 		wsl gives true
 	end 'runner'
 	if throughWsl 'launched'
@@ -504,6 +557,11 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 		pushProcesses(left, processes: launched.left)
 		kept = launched.stderr.clone()
 	end 'launched'
+	match start.runner 'runner'
+		native or
+		wsl then break
+		wasmtime then kept = withoutModulePath(kept, module: start.module)
+	end 'runner'
 	match treeEnd 'treeEnd'
 		notAsked then requireUnasked(start.runner)
 		ended(processes) then pushProcesses(left, processes: processes)

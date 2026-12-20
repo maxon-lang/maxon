@@ -239,68 +239,74 @@ function logStandardWrite(stream Count, data Count, length Count)
 	mutexUnlock(record, offset: logMutexOffset)
 end 'logStandardWrite'
 
-// logOpenFile is the id of Logger.file's sink of the file that the bytes of a byte array name, opened to append and made where it
-// is not there: the sink of the same file where one is open already, whose fd or HANDLE the new one's is closed for, so the file
-// has one record and one lock however many paths name it.
-function logOpenFile(path Count, errorAddress Count) returns Count
-	let handle = openLogFileOf(path, errorAddress: errorAddress)
-	if handle == noLogRecord then return 0
-	let identity = allocUncounted(logIdentityBytes)
-	let osError = logFileIdentity(handle, identity: identity)
-	if osError != 0 'unidentified'
+#if os(Windows) or os(Linux) or os(macOS)
+	// logOpenFile is the id of Logger.file's sink of the file that the bytes of a byte array name, opened to append and made where it
+	// is not there: the sink of the same file where one is open already, whose fd or HANDLE the new one's is closed for, so the file
+	// has one record and one lock however many paths name it.
+	function logOpenFile(path Count, errorAddress Count) returns Count
+		let handle = openLogFileOf(path, errorAddress: errorAddress)
+		if handle == noLogRecord then return 0
+		let identity = allocUncounted(logIdentityBytes)
+		let osError = logFileIdentity(handle, identity: identity)
+		if osError != 0 'unidentified'
+			freeUncounted(identity)
+			_ = closeFileHandle(handle, writes: false)
+			endWithError(errorAddress, osError: osError, table: openFailures())
+			return 0
+		end 'unidentified'
+		let first = __Raw.loadWord(identity, offset: 0)
+		let second = __Raw.loadWord(identity, offset: wordBytes)
 		freeUncounted(identity)
-		_ = closeFileHandle(handle, writes: false)
-		endWithError(errorAddress, osError: osError, table: openFailures())
-		return 0
-	end 'unidentified'
-	let first = __Raw.loadWord(identity, offset: 0)
-	let second = __Raw.loadWord(identity, offset: wordBytes)
-	freeUncounted(identity)
-	let table = logTable()
-	lock(table, offset: logTableLockOffset)
-	var record = __Raw.loadWord(table, offset: logTableSharedOffset)
-	while record != noLogRecord 'shared'
-		if __Raw.loadWord(record, offset: logIdentityOffset) == first and __Raw.loadWord(record, offset: logIdentitySecondOffset) == second then break 'shared'
-		record = __Raw.loadWord(record, offset: logNextSharedOffset)
-	end 'shared'
-	if record != noLogRecord 'found'
+		let table = logTable()
+		lock(table, offset: logTableLockOffset)
+		var record = __Raw.loadWord(table, offset: logTableSharedOffset)
+		while record != noLogRecord 'shared'
+			if __Raw.loadWord(record, offset: logIdentityOffset) == first and __Raw.loadWord(record, offset: logIdentitySecondOffset) == second then break 'shared'
+			record = __Raw.loadWord(record, offset: logNextSharedOffset)
+		end 'shared'
+		if record != noLogRecord 'found'
+			unlock(table, offset: logTableLockOffset)
+			_ = closeFileHandle(handle, writes: false)
+			succeed(errorAddress)
+			return __Raw.loadWord(record, offset: logIdOffset)
+		end 'found'
+		record = carveLogRecordLocked(table, kind: logKindSharedFile)
+		logHoldFile(record, handle: handle)
+		__Raw.storeWord(record, offset: logIdentityOffset, value: first)
+		__Raw.storeWord(record, offset: logIdentitySecondOffset, value: second)
+		listPush(table, head: logTableSharedOffset, item: record, link: logNextSharedOffset)
 		unlock(table, offset: logTableLockOffset)
-		_ = closeFileHandle(handle, writes: false)
 		succeed(errorAddress)
 		return __Raw.loadWord(record, offset: logIdOffset)
-	end 'found'
-	record = carveLogRecordLocked(table, kind: logKindSharedFile)
-	logHoldFile(record, handle: handle)
-	__Raw.storeWord(record, offset: logIdentityOffset, value: first)
-	__Raw.storeWord(record, offset: logIdentitySecondOffset, value: second)
-	listPush(table, head: logTableSharedOffset, item: record, link: logNextSharedOffset)
-	unlock(table, offset: logTableLockOffset)
-	succeed(errorAddress)
-	return __Raw.loadWord(record, offset: logIdOffset)
-end 'logOpenFile'
+	end 'logOpenFile'
+#endif
 
-// logOpenRootFile is the id of a sink of its own of the file that the bytes of a byte array name, opened to append and made where
-// it is not there, which logEnd ends.
-function logOpenRootFile(path Count, errorAddress Count) returns Count
-	let handle = openLogFileOf(path, errorAddress: errorAddress)
-	if handle == noLogRecord then return 0
-	let record = carveLogRecord(logTable(), kind: logKindRootFile)
-	logHoldFile(record, handle: handle)
-	succeed(errorAddress)
-	return __Raw.loadWord(record, offset: logIdOffset)
-end 'logOpenRootFile'
+#if os(Windows) or os(Linux) or os(macOS)
+	// logOpenRootFile is the id of a sink of its own of the file that the bytes of a byte array name, opened to append and made where
+	// it is not there, which logEnd ends.
+	function logOpenRootFile(path Count, errorAddress Count) returns Count
+		let handle = openLogFileOf(path, errorAddress: errorAddress)
+		if handle == noLogRecord then return 0
+		let record = carveLogRecord(logTable(), kind: logKindRootFile)
+		logHoldFile(record, handle: handle)
+		succeed(errorAddress)
+		return __Raw.loadWord(record, offset: logIdOffset)
+	end 'logOpenRootFile'
+#endif
 
-// openLogFileOf opens the file that the bytes of a byte array name to append (openLogFile, each system's), or sets the error word
-// and gives noLogRecord.
-function openLogFileOf(path Count, errorAddress Count) returns Count
-	var osError = 0 as Count
-	let handle = openLogFile(__Raw.loadWord(path, offset: arrayDataOffset), length: __Raw.loadWord(path, offset: arrayLengthOffset), osErrorAddress: __Raw.addressOf(osError))
-	if osError != 0 'refused'
-		endWithError(errorAddress, osError: osError, table: openFailures())
-		return noLogRecord
-	end 'refused'
-	return handle
-end 'openLogFileOf'
+#if os(Windows) or os(Linux) or os(macOS)
+	// openLogFileOf opens the file that the bytes of a byte array name to append (openLogFile, each system's), or sets the error word
+	// and gives noLogRecord.
+	function openLogFileOf(path Count, errorAddress Count) returns Count
+		var osError = 0 as Count
+		let handle = openLogFile(__Raw.loadWord(path, offset: arrayDataOffset), length: __Raw.loadWord(path, offset: arrayLengthOffset), osErrorAddress: __Raw.addressOf(osError))
+		if osError != 0 'refused'
+			endWithError(errorAddress, osError: osError, table: openFailures())
+			return noLogRecord
+		end 'refused'
+		return handle
+	end 'openLogFileOf'
+#endif
 
 // logWrite writes the bytes of a byte array whole to the stream or file of a sink, under its lock; a write that the sink drops
 // (logEnterRecord) or the system refuses is counted.
@@ -339,7 +345,12 @@ function logEnd(id Count, errorAddress Count)
 	let slot = __Raw.loadWord(record, offset: logSlotOffset)
 	flushSlot(slot)
 	mutexUnlock(record, offset: logMutexOffset)
-	endWithCase(errorAddress, osError: closeFileHandle(slotHandle(slot), writes: false), errorCase: managedFileWriteFailed)
+	#if os(Windows) or os(Linux) or os(macOS)
+		endWithCase(errorAddress, osError: closeFileHandle(slotHandle(slot), writes: false), errorCase: managedFileWriteFailed)
+	#endif
+	#if os(Wasi)
+		runtimeFatal("no wasm32-wasi implementation: a log sink of a file, which no root opens there")
+	#endif
 end 'logEnd'
 
 // logOpen is the id of a new sink of a custom writer, whose box it keeps until logTake gives it back.

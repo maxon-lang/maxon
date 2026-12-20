@@ -222,13 +222,15 @@ type Options
 		return syntax.BuildConditions.make(target, debugStream: debugStream, bootstrap: bootstrap)
 	end 'conditions'
 
-	// atHome is blank at another home: the options of a compile of a program staged with tiers of its own (StagedTiers).
+	// atHome is blank at another home: the options of a compile of a program staged with tiers of its own (StagedTiers), for the
+	// same target.
 	function atHome(other ast.Home) returns Options
 		var options = Options.new(other.clone(), scratches: scratches)
 		options.store = store.clone()
 		options.ordered = ordered
 		options.sourceOrder = sourceOrder
 		options.runtimeSwitches = runtimeSwitches.clone()
+		options.target = target.clone()
 		return options
 	end 'atHome'
 
@@ -271,13 +273,13 @@ type Options
 
 	// buildsFor makes these the options of the programs that command builds: a runner and execute build theirs to run them
 	// themselves (buildsToRun); build and run deliver theirs, whatever they then run, and no other command runs what it builds.
-	// Build, run and test write the debug info of the program they build unless writesDebugInfo is false (--no-debug-info);
-	// no other command writes any. They take the build cache where the command's row of the roster says (usesCache). Only build
+	// Build, run and test write the debug info of the program they build unless writesDebugInfo is false (--no-debug-info) or the
+	// target is WebAssembly, whose programs have none; no other command writes any. They take the build cache where the command's row of the roster says (usesCache). Only build
 	// delivers its program (deliversBuild).
 	function buildsFor(mutates self, command String, writesDebugInfo bool)
 		usesCache = commandline.takesBuildCache(command)
 		deliversBuild = command == commandline.buildCommandName
-		debugInfo = writesDebugInfo and (command == commandline.buildCommandName or command == commandline.runCommandName or command == commandline.testCommandName)
+		debugInfo = writesDebugInfo and not target.isWasm() and (command == commandline.buildCommandName or command == commandline.runCommandName or command == commandline.testCommandName)
 		if isRunner(command) then buildsToRun(RunImage.runner)
 		if command == commandline.executeCommandName then buildsToRun(RunImage.executed)
 	end 'buildsFor'
@@ -453,6 +455,12 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 		commandline.printOverview(hostTarget().name())
 		return 0
 	end 'noCommand'
+	if options.target.isWasm() 'wasm'
+		match refusedForWasm(seen, command: command, target: options.target) 'refused'
+			some(code) then return code
+			none then break
+		end 'refused'
+	end 'wasm'
 	var rest = StringArray.create(0)
 	rest.push(command.clone())
 	rest.append(words.clone())
@@ -472,6 +480,28 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 	watch.shutdown()
 	return code
 end 'run'
+
+// wasmRefusalOf is why a build for a WebAssembly target cannot honour the option flag, none for an option it honours.
+function wasmRefusalOf(flag String) returns Option with String
+	if flag == commandline.coverageFlag or flag == commandline.heapProfileFlag then return Option.some("a WebAssembly program has no debug-info sidecar, which places what it counts")
+	if flag == commandline.debugStreamFlag then return Option.some("a WebAssembly program shares no segment with a monitor, which the debug stream writes its events to")
+	if flag == commandline.emitMapFlag then return Option.some("a WebAssembly module has no symbol map: its functions are numbered")
+	if flag == commandline.fastPreemptionFlag then return Option.some("a WebAssembly program is never preempted")
+	return Option.none
+end 'wasmRefusalOf'
+
+// refusedForWasm refuses the first of the options seen that a build for the WebAssembly target has no implementation of
+// (wasmRefusalOf), as E3104 refuses a call of what the target's system lacks, and is the code the command's refusal ends with.
+function refusedForWasm(seen StringArray, command String, target ast.Target) returns Option with ExitCode
+	for flag in seen 'seen'
+		let refusal = wasmRefusalOf(flag)
+		if refusal.isSome() 'refused'
+			printError("error: {flag} has no {target.name()} implementation: {refusal.unwrap()}\n")
+			return Option.some(commandline.refusedExitCodeOf(command))
+		end 'refused'
+	end 'seen'
+	return Option.none
+end 'refusedForWasm'
 
 // dispatched is the code that dispatch ends command with, or refusedOutput's where an output could not be written.
 function dispatched(command String, rest StringArray, words StringArray, positionals StringArray, output String, options Options) returns ExitCode
@@ -505,8 +535,10 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 	if command == commandline.breakingChangesCommandName then return breakingChangesCommand(rest)
 	if command == commandline.debugCommandName then return debugCommand(rest, ordered: options.ordered, scratches: options.scratches)
 	if command == commandline.coverageCommandName then return coverageCommand(rest)
-	if command == commandline.heapCommandName then return heapCommand(rest)
-	if command == commandline.profileCommandName then return profileCommand(rest, scratches: options.scratches)
+	#if not os(Wasi)
+		if command == commandline.heapCommandName then return heapCommand(rest)
+		if command == commandline.profileCommandName then return profileCommand(rest, scratches: options.scratches)
+	#endif
 	if command == commandline.monitorCommandName then return monitorCommand(rest, input: options.programInput())
 	if command == commandline.initCommandName then return projectfile.initCommand(positionals)
 	if command == commandline.helpCommandName then return commandline.helpCommand(positionals, targets: targetRoster())

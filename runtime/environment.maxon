@@ -4,7 +4,8 @@
 // those two is an entry a real environment holds, since every entry has a name and no entry is a lone NUL, so a reader tells
 // the three answers apart by what it is given and needs no count. Each system walks its own structure (appendEnvironmentEntry):
 // Windows a UTF-16 block that it is handed a copy of, Linux and macOS the process's vector of entries (processStart), which
-// this file owns there with the arguments, and which the changes of the environment publish.
+// this file owns there with the arguments, and which the changes of the environment publish, and wasm32-wasi the same vector,
+// made on the first read from the host's lists.
 
 // The three ways an entry's walk ends.
 let environmentEntryFound = 0 as Count
@@ -40,7 +41,7 @@ function appendBytesOf(bytes Count, address Count, length Count)
 	copyBytes(address, target: collectionExtend(bytes, count: length, elementBytes: byteBytes), count: length)
 end 'appendBytesOf'
 
-#if os(Linux) or os(macOS)
+#if os(Linux) or os(macOS) or os(Wasi)
 	let terminatorWord = 0 as Count
 
 	let equalsByte = 0x3D as Byte
@@ -52,9 +53,14 @@ end 'appendBytesOf'
 	// arguments, a null, the environment's entries, each `NAME=value`, a null, and what the system put after it
 	// (startTailWords). Every reader of the environment reads it through this one word, and a change publishes a whole new
 	// copy there (publishEnvironment); no copy is ever given back, so a reader on any thread reads the copy it took whole
-	// however many changes are published meanwhile.
+	// however many changes are published meanwhile. A wasm program has no start but the host's arguments and environment, which
+	// the first read makes into the same words (wasiProcessStart).
 	function processStart() returns Count
-		return __Raw.loadAcquire(__Raw.processStartAddress(), offset: 0)
+		let start = __Raw.loadAcquire(__Raw.processStartAddress(), offset: 0)
+		#if os(Wasi)
+			if start == 0 then return wasiProcessStart()
+		#endif
+		return start
 	end 'processStart'
 
 	// startWord is the word at an index of the words the process started with: the argument count is the first.

@@ -1,0 +1,37 @@
+// A build for wasm32-wasi writes a WebAssembly component, whatever the host: the file's name ends with the target's `.wasm`, where
+// the host's own executables end with its suffix, and it begins with a component's preamble, the magic and then the component
+// model's version and layer. The case runs nothing, so it holds on a host that has no wasmtime.
+
+let WasmCaseDirName = "cli-build-for-wasm32-wasi"
+
+let OutputName = "hello"
+
+let BuiltExitCode = 0
+
+// expectBuiltComponent runs the build of the staged tree with the arguments, holds it to succeeding and writing a component at
+// `written` of the tree, and to writing no file of those `unwritten` names, and removes the case.
+function expectBuiltComponent(staged harness.CommandCase, arguments StringArray, written String, unwritten StringArray) throws TestFailure
+	let ran = staged.run(arguments)
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	try Expect.equal(ran.exitCode(), expected: BuiltExitCode, message: "`maxon {harness.joined(arguments, separator: harness.Space)}` exited {ran.exitCode()}. {said}")
+	try expectComponentAt(staged.tree.join(written), said: said)
+	for name in unwritten 'unwritten'
+		try Expect.isFalse(File.exists(staged.tree.join(name)), message: "the build wrote {name}. {said}")
+	end 'unwritten'
+	staged.discard()
+end 'expectBuiltComponent'
+
+test 'a build of a program for wasm32-wasi given an output writes a component named with the target suffix and no file without it'
+	let staged = harness.CommandCase.stagedProgram(WasmCaseDirName, program: harness.WellFormedMainSource)
+	try expectBuiltComponent(staged, arguments: [harness.BuildCommandName, harness.StagedProgramFileName, WasmTargetOption, "{harness.OutputOptionPrefix}{OutputName}"], written: "{OutputName}{WasmSuffix}", unwritten: [OutputName])
+end 'a build of a program for wasm32-wasi given an output writes a component named with the target suffix and no file without it'
+
+test 'a build for wasm32-wasi given an output that already ends with the suffix does not add it twice'
+	let staged = harness.CommandCase.stagedProgram(WasmCaseDirName, program: harness.WellFormedMainSource)
+	try expectBuiltComponent(staged, arguments: [harness.BuildCommandName, harness.StagedProgramFileName, WasmTargetOption, "{harness.OutputOptionPrefix}{OutputName}{WasmSuffix}"], written: "{OutputName}{WasmSuffix}", unwritten: ["{OutputName}{WasmSuffix}{WasmSuffix}"])
+end 'a build for wasm32-wasi given an output that already ends with the suffix does not add it twice'
+
+test 'a build of a directory for wasm32-wasi given no output names the component for the directory with the target suffix'
+	let staged = harness.CommandCase.stagedProgram(WasmCaseDirName, program: harness.WellFormedMainSource)
+	try expectBuiltComponent(staged, arguments: [harness.BuildCommandName, ".", WasmTargetOption], written: "{staged.tree.filename()}{WasmSuffix}", unwritten: StringArray.create(0))
+end 'a build of a directory for wasm32-wasi given no output names the component for the directory with the target suffix'

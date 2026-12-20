@@ -2,7 +2,7 @@
 // executable through it, as a Maxon program, in the launcher's deadline form with the run's token, deadline and dump grace, after the
 // trap that frames the shell's refusal; wsl.exe's own run has the transport's backstop past them.
 test 'wsl runs the program through its launcher in one shell command line'
-	let launch = runnerLaunch(TargetRunner.wsl, exe: "C:\\Dev\\out dir\\prog.exe", arguments: quotedWords(), token: "42-7", deadlineMs: 10000)
+	let launch = runnerLaunch(TargetRunner.wsl, exe: "C:\\Dev\\out dir\\prog.exe", arguments: quotedWords(), forwarded: StringArray.create(0), token: "42-7", deadlineMs: 10000)
 	let got = launch.arguments.clone()
 	var wanted = StringArray.create(0)
 	wanted.push("--exec")
@@ -19,6 +19,120 @@ test 'wsl runs the program through its launcher in one shell command line'
 	if launch.deadlineMs != 130000 then panic("runners: wsl.exe's run has a deadline of {launch.deadlineMs} ms when it should be the backstop of 130000 ms")
 end 'wsl runs the program through its launcher in one shell command line'
 
+// wasmtimeName's executable in the place the vendored tool is: vendor/wasmtime/wasmtime, with the host's own suffix.
+function vendoredWasmtimeIn(root String) returns String
+	let name = "{wasmtimeName}{ast.executableSuffix(hostTarget().system)}"
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: project.vendorDirName), name: wasmtimeName), name: name)
+end 'vendoredWasmtimeIn'
+
+// wasmtimePathOf is the wasmtime that choice runs through, which it must.
+function wasmtimePathOf(choice RunnerChoice) returns String
+	let runner = choice.runner()
+	if not runner.isSome() then panic("runners: no runner was found")
+	return match runner.unwrap() 'runner'
+		wasmtime(path) gives path.clone()
+		native or
+		wsl gives panic("runners: the runner is not wasmtime")
+	end 'runner'
+end 'wasmtimePathOf'
+
+function wasmTargetOfTheCompiler() returns ast.Target
+	return targetOrPanic("wasm32-wasi")
+end 'wasmTargetOfTheCompiler'
+
+test 'wasmtime starts the component after its flags, with the variables of the run as environment and its own arguments after the module'
+	var forwarded = StringArray.create(0)
+	forwarded.push("MAXON_HASH_SEED=7")
+	forwarded.push("EMPTY=")
+	forwarded.push("SPACED=a b=c")
+	let launch = runnerLaunch(TargetRunner.wasmtime("/v/wasmtime"), exe: "/out dir/prog.wasm", arguments: quotedWords(), forwarded: forwarded, token: "42-7", deadlineMs: 10000)
+	var wanted = StringArray.create(0)
+	for word in ["run", "-S", "cli-exit-with-code=y", "--env", "MAXON_HASH_SEED=7", "--env", "EMPTY=", "--env", "SPACED=a b=c", "/out dir/prog.wasm"] 'flags'
+		wanted.push(word.clone())
+	end 'flags'
+	for word in quotedWords() 'arguments'
+		wanted.push(word.clone())
+	end 'arguments'
+	if launch.arguments.joined(separator: "|") != wanted.joined(separator: "|") then panic("runners: wasmtime is started with {launch.arguments.joined(separator: "|")} when it should be {wanted.joined(separator: "|")}")
+	if launch.route.isSome() then panic("runners: a wasmtime run has a launcher route")
+	if launch.deadlineMs != 10000 then panic("runners: a wasmtime run has a deadline of {launch.deadlineMs} ms when it should be its own")
+end 'wasmtime starts the component after its flags, with the variables of the run as environment and its own arguments after the module'
+
+test 'a program is given the hash pins, the arm of its exit gate where the run arms it and its assignments, each name once and the last given winning'
+	let pins = HashPins.pinned("5", namedTier: "software", hostTier: "aes")
+	var assignments = StringArray.create(0)
+	assignments.push("MAXON_HASH_SEED=9")
+	assignments.push("OTHER=x=y")
+	let plain = programAssignments(pins, token: "1-2", assignments: assignments, runner: TargetRunner.native, arms: false)
+	if plain.joined(separator: "|") != "{ir.hashSeedVariable}=9|{ir.hashTierVariable}=software|OTHER=x=y" then panic("runners: the assignments of a program are {plain.joined(separator: "|")}")
+	let armed = programAssignments(pins, token: "1-2", assignments: StringArray.create(0), runner: TargetRunner.native, arms: true)
+	if armed.joined(separator: "|") != "{ir.hashSeedVariable}=5|{ir.hashTierVariable}=software|{ir.trackDescendantsVariable}={ir.armedDescendantsMark}1-2" then panic("runners: the assignments of an armed program are {armed.joined(separator: "|")}")
+end 'a program is given the hash pins, the arm of its exit gate where the run arms it and its assignments, each name once and the last given winning'
+
+// tierOf is the tier that a program of runner is given of pins: the value of its MAXON_HASH_TIER.
+function tierOf(pins HashPins, runner TargetRunner) returns String
+	let given = programAssignments(pins, token: "1-2", assignments: StringArray.create(0), runner: runner, arms: false)
+	for assignment in given 'given'
+		if assignedName(assignment) == ir.hashTierVariable then return assignedValue(assignment).clone()
+	end 'given'
+	panic("runners: a program is given no hash tier")
+end 'tierOf'
+
+test 'a program gets the hash tier its own target runs: a component the software fold, whatever the host runs, and a tier that was named as named'
+	let host = HashPins.pinned("5", namedTier: "", hostTier: "aes")
+	if tierOf(host, runner: TargetRunner.native) != "aes" then panic("runners: a native program of an aes host runs tier {tierOf(host, runner: TargetRunner.native)}")
+	if tierOf(host, runner: TargetRunner.wsl) != "aes" then panic("runners: a program through wsl, on the host's processor, runs tier {tierOf(host, runner: TargetRunner.wsl)}")
+	if tierOf(host, runner: TargetRunner.wasmtime("/v/wasmtime")) != "software" then panic("runners: a component runs tier {tierOf(host, runner: TargetRunner.wasmtime("/v/wasmtime"))}, which has no aes rounds")
+	if host.runningOn(TargetRunner.wasmtime("/v/wasmtime")).reportLine() != "{ir.hashSeedVariable}=5 {ir.hashTierVariable}=software" then panic("runners: the line that names a component's run says {host.runningOn(TargetRunner.wasmtime("/v/wasmtime")).reportLine()}")
+	let named = HashPins.pinned("5", namedTier: "aes", hostTier: "aes")
+	if tierOf(named, runner: TargetRunner.wasmtime("/v/wasmtime")) != "aes" then panic("runners: a tier that was named is not the named one for a component")
+end 'a program gets the hash tier its own target runs: a component the software fold, whatever the host runs, and a tier that was named as named'
+
+test 'only a native program of the host arms its exit gate: a component or a program through wsl never does'
+	if childGateArmed(TargetRunner.wasmtime("/v/wasmtime")) then panic("runners: a component is run with an exit gate armed")
+	if childGateArmed(TargetRunner.wsl) then panic("runners: a program through wsl is run with an exit gate armed")
+	if childGateArmed(TargetRunner.native) != (hostTarget().system == ast.TargetSystem.macos) then panic("runners: a native program arms its exit gate where the host is not macOS, or not where it is")
+end 'only a native program of the host arms its exit gate: a component or a program through wsl never does'
+
+test 'the vendored wasmtime is the runner of the WebAssembly target where a directory above the search holds it, and its absence refuses naming the fetch'
+	var made = TestDirectory.make(runnerUse, of: "wasmtime-found")
+	let below = FilePath.joinedSpelling(FilePath.joinedSpelling(made.path, name: "checkout"), name: "a")
+	let sibling = FilePath.joinedSpelling(made.path, name: "elsewhere")
+	makeTestDirectory(FilePath.joinedSpelling(FilePath.joinedSpelling(FilePath.joinedSpelling(made.path, name: "checkout"), name: project.vendorDirName), name: wasmtimeName))
+	makeTestDirectory(below)
+	makeTestDirectory(sibling)
+	let tool = vendoredWasmtimeIn(FilePath.joinedSpelling(made.path, name: "checkout"))
+	writeTestFile(tool, text: "")
+	let wasm = wasmTargetOfTheCompiler()
+	let foundPath = wasmtimePathOf(wasmtimeRunner(project.vendoredToolFrom(below, name: wasmtimeName)))
+	let missing = wasmtimeRunner(project.vendoredToolFrom(sibling, name: wasmtimeName))
+	made.ended()
+	if foundPath != tool then panic("runners: the wasmtime found is {foundPath} when it is {tool}")
+	if missing.runner().isSome() then panic("runners: a search from a directory with no vendor directory above it found a wasmtime")
+	if missing.isElsewhere() then panic("runners: a missing wasmtime is a run on another host")
+	let refusal = noRunnerText(wasm, choice: missing)
+	if not refusal.endsWith(": vendor/wasmtime is absent: run tools/scripts/fetch-vendor.sh") or not findText(refusal, needle: "the executables of wasm32-wasi").isSome() then panic("runners: the refusal of a run with no wasmtime is {refusal}")
+end 'the vendored wasmtime is the runner of the WebAssembly target where a directory above the search holds it, and its absence refuses naming the fetch'
+
+test 'a run for the WebAssembly target has a runner where the compiler finds a vendored wasmtime and says how to fetch it where it finds none'
+	let choice = runnerFor(wasmTargetOfTheCompiler())
+	let vendored = project.vendoredTool(wasmtimeName)
+	if choice.runner().isSome() != vendored.isSome() then panic("runners: the runner of wasm32-wasi is there exactly where the vendored wasmtime is")
+	if vendored.isSome() 'found'
+		if wasmtimePathOf(choice) != vendored.unwrap() then panic("runners: the runner of wasm32-wasi is not the vendored wasmtime")
+	end 'found' else 'missing'
+		if not noRunnerText(wasmTargetOfTheCompiler(), choice: choice).endsWith(": vendor/wasmtime is absent: run tools/scripts/fetch-vendor.sh") then panic("runners: the refusal of a run with no wasmtime does not name the fetch")
+	end 'missing'
+end 'a run for the WebAssembly target has a runner where the compiler finds a vendored wasmtime and says how to fetch it where it finds none'
+
+test 'wasmtime names the module by the path it was given, which the report of a run replaces so that a trap reads the same in every directory'
+	let report = "Error: failed to run main module `/tmp/spec-1/bin/case.wasm`\n\nCaused by:\n    0: failed to invoke `run` function\n    2: wasm trap: wasm `unreachable` instruction executed\n"
+	let wanted = "Error: failed to run main module `<module>`\n\nCaused by:\n    0: failed to invoke `run` function\n    2: wasm trap: wasm `unreachable` instruction executed\n"
+	let got = withoutModulePath(report, module: "/tmp/spec-1/bin/case.wasm")
+	if got != wanted then panic("runners: the report of a trap reads {got}")
+	if withoutModulePath("no path here", module: "/tmp/spec-1/bin/case.wasm") != "no path here" then panic("runners: a report without the module's path changed")
+end 'wasmtime names the module by the path it was given, which the report of a run replaces so that a trap reads the same in every directory'
+
 // quotedWords are a program's arguments that a shell would split, expand or lose unquoted.
 function quotedWords() returns StringArray
 	var words = StringArray.create(0)
@@ -31,7 +145,7 @@ function quotedWords() returns StringArray
 end 'quotedWords'
 
 test 'a native run starts the executable with its own arguments alone'
-	let launch = runnerLaunch(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: quotedWords(), token: "42-7", deadlineMs: 10000)
+	let launch = runnerLaunch(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: quotedWords(), forwarded: StringArray.create(0), token: "42-7", deadlineMs: 10000)
 	if launch.arguments.joined(separator: "|") != quotedWords().joined(separator: "|") then panic("runners: a native run's arguments are not the program's")
 	if launch.route.isSome() then panic("runners: a native run has a launcher route")
 	if launch.deadlineMs != 10000 then panic("runners: a native run has a deadline of {launch.deadlineMs} ms when it should be its own")
@@ -72,6 +186,7 @@ function heldSignalFor(runner TargetRunner, root FilePath) returns HeldSignal
 	return match runner 'runner'
 		native gives HeldSignal.connection(try TcpListener.bind(loopbackHost, port: 0) otherwise panic("runners: the test cannot listen on the loopback"))
 		wsl gives HeldSignal.marker(markerIn(root))
+		wasmtime gives panic("runners: a component that wasmtime runs has no loopback and no drive to tell the test that its point is reached")
 	end 'runner'
 end 'heldSignalFor'
 
@@ -175,6 +290,7 @@ end 'markerCame'
 function programPath(hostPath String, runner TargetRunner) returns String
 	return match runner 'runner'
 		native gives hostPath.clone()
+		wasmtime gives panic("runners: a component that wasmtime runs sees no path of this host")
 		wsl gives try Wsl.path(hostPath) otherwise panic("runners: {hostPath} has no drive, which WSL would find it on")
 	end 'runner'
 end 'programPath'
@@ -207,7 +323,8 @@ function wslHost() returns Option with LinuxHost
 	if not host.isSome() then return Option.none
 	let linux = host.unwrap()
 	return match linux.runner 'runner'
-		native gives Option.none
+		native or
+		wasmtime gives Option.none
 		wsl gives Option.some(linux.clone())
 	end 'runner'
 end 'wslHost'
@@ -675,9 +792,9 @@ function endedKind(consumes run StartedRun) returns String
 end 'endedKind'
 
 function wslStart(runEnd Option with RunEnd.handle) returns RunStart
-	let launch = runnerLaunch(TargetRunner.wsl, exe: "C:\\Dev\\prog.exe", arguments: StringArray.create(0), token: "42-7", deadlineMs: outlivedDeadlineMs)
+	let launch = runnerLaunch(TargetRunner.wsl, exe: "C:\\Dev\\prog.exe", arguments: StringArray.create(0), forwarded: StringArray.create(0), token: "42-7", deadlineMs: outlivedDeadlineMs)
 	let exe = try FilePath.from("C:\\Dev\\prog.exe") otherwise panic("runners: no path")
-	return RunStart.make(exe, launch: launch, directory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: outlivedDeadlineMs, runner: TargetRunner.wsl, token: "42-7", runEnd: runEnd)
+	return RunStart.make(exe, module: "C:\\Dev\\prog.exe", launch: launch, directory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: outlivedDeadlineMs, runner: TargetRunner.wsl, token: "42-7", runEnd: runEnd)
 end 'wslStart'
 
 // Through WSL the Windows run's own deadline is the transport's backstop: a run it ends is a wsl.exe that did not end, never the

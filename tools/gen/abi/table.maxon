@@ -18,7 +18,7 @@ enum RowKind
 	const = tsv.Shape.of(7)
 	arm64 = tsv.Shape.of(6)
 	entry = tsv.Shape.of(5)
-	import = tsv.Shape.of(4)
+	import = tsv.Shape.of(5)
 	signal = tsv.Shape.of(6)
 	violation = tsv.Shape.of(5)
 	access = tsv.Shape.of(4)
@@ -268,24 +268,32 @@ type Import
 	var name as String
 	var variadic as bool
 	var fixed as Count
+	var signature as Option with ImportSignature
 
 	static function fromRow(row tsv.Row) returns Import throws tsv.CellError
 		let variadic = row.column(3) != tsv.noneCell
 		var fixed = 0 as Count
 		if variadic then fixed = try row.number(3)
-		return Import{line: row.line, system: row.column(1), name: row.column(2), variadic: variadic, fixed: fixed}
+		var signature = Option.none as Option with ImportSignature
+		if row.column(signatureColumn) != tsv.noneCell then signature = Option.some(try ImportSignature.fromRow(row))
+		return Import{line: row.line, system: row.column(1), name: row.column(2), variadic: variadic, fixed: fixed, signature: signature}
 	end 'fromRow'
 
-	// caseName is the name of the case of ast.HostImport that stands for the function: the C name without its leading
+	// caseName is the name of the case of ast.HostImport that stands for the function: the name without its leading
 	// underscores, snake case as camel case, and the capitals that start it lower case (`_NSGetExecutablePath` is
-	// nsGetExecutablePath, `GetProcessHeap` getProcessHeap).
+	// nsGetExecutablePath, `GetProcessHeap` getProcessHeap). The punctuation of a component function's name
+	// (`wasi:cli/exit@0.2.6#exit-with-code`) separates words as the underscore does: wasiCliExit026ExitWithCode.
 	function caseName() returns String
+		var snake = name.clone()
+		for mark in importNameMarks 'marks'
+			snake = snake.replace(mark, with: "_")
+		end 'marks'
 		var start = 0 as Count
-		while start < name.byteLength() and name.byteAt(start) == underscoreByte 'underscores'
+		while start < snake.byteLength() and snake.byteAt(start) == underscoreByte 'underscores'
 			start = start + 1
 		end 'underscores'
 		var out = ""
-		for (i, word) in name.sliceBytes(start, endPos: name.byteLength()).split("_").enumerated() 'words'
+		for (i, word) in snake.sliceBytes(start, endPos: snake.byteLength()).split("_").enumerated() 'words'
 			let part = loweredCapitals(word) if i == 0 else output.upperFirst(word)
 			out = "{out}{part}"
 		end 'words'
@@ -294,6 +302,53 @@ type Import
 end 'Import'
 
 let underscoreByte = 95 as Byte
+
+// importNameMarks are the characters of a component function's name that separate its words, as an underscore does a C name's.
+let importNameMarks = [":", "/", "@", "#", "-", ".", "[", "]"]
+
+// signatureColumn is the column of an import row that holds the core WebAssembly signature of a component function, - for a
+// function of a library.
+let signatureColumn = 4 as Count
+
+// signatureArrow stands between the parameters and the results of a signature.
+let signatureArrow = "->"
+
+// signatureForm is what a signature cell is written as, which a cell of no arrow is refused with.
+let signatureForm = "<types> -> <types>"
+
+// CoreType is a core WebAssembly value type that a word of a component function's signature travels as, the cases of
+// ast.ImportCoreType. The canonical ABI of the functions the runtime imports lowers to these two alone.
+enum CoreType
+	i32
+	i64
+end 'CoreType'
+
+typealias CoreTypes = Array with CoreType
+
+// ImportSignature is the parameters and the results of a component function as core WebAssembly types, as the row's cell
+// writes them: the types of the parameters, ->, and the types of the results, - for none on either side (`i32 i32 -> i64`).
+type ImportSignature
+	var params as CoreTypes
+	var results as CoreTypes
+
+	static function fromRow(row tsv.Row) returns ImportSignature throws tsv.CellError
+		let words = tsv.words(row.column(signatureColumn))
+		var arrow = words.count()
+		for (i, word) in words.enumerated() 'arrow'
+			if word == signatureArrow then arrow = i as Count
+		end 'arrow'
+		if arrow == words.count() then throw row.notWord(signatureColumn, words: [tsv.noneCell.clone(), signatureForm.clone()])
+		var out = ImportSignature{params: CoreTypes.create(0), results: CoreTypes.create(0)}
+		for (i, word) in words.enumerated() 'words'
+			let place = i as Count
+			if place == arrow or word == tsv.noneCell then continue 'words'
+			let core = try CoreType.fromName(word) otherwise throw tsv.CellError.notWord(row.line, word: word.clone(), words: CoreType.allCaseNames)
+			if place < arrow then out.params.push(core)
+			if place > arrow then out.results.push(core)
+		end 'words'
+		return out
+	end 'fromRow'
+end 'ImportSignature'
 
 // loweredCapitals is a word with the capitals that start it made lower case, but for the last of a run that is followed by a
 // lower case letter, which starts the next word of a camel case name: NSGet is nsGet, and Get is get.

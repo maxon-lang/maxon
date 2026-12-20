@@ -446,7 +446,7 @@ error E3036: specs/sched-processor/sched-processor.error.idle-processor-count-ar
 
 <!-- test: sched-processor.error.idle-processor-count-is-refused-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The count is a fact about processors, and a WASI component has none to count, so the query is refused where
 the green-thread substrate is: at the call's own span, with E3104.
 ```maxon
@@ -455,7 +455,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: this construct lowers to the runtime entry '__sched_idle_processor_count', which has no wasm32-wasi implementation
+error E3104: specs/sched-processor/sched-processor.error.idle-processor-count-is-refused-on-wasm.maxon:3:20: '__Builtins.schedIdleProcessorCount' lowers to the runtime entry 'rt.schedCounter', which has no wasm32-wasi implementation
 ```
 
 <!-- test: sched-processor.error.gt-records-carved-arity-checked -->
@@ -472,7 +472,7 @@ error E3036: specs/sched-processor/sched-processor.error.gt-records-carved-arity
 
 <!-- test: sched-processor.error.gt-records-carved-is-refused-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The count is a fact about the scheduler's record arena, and a WASI component has no green threads to carve
 records for, so the query is refused where the green-thread substrate is: at the call's own span, with E3104.
 ```maxon
@@ -481,5 +481,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: this construct lowers to the runtime entry '__sched_gt_records_carved', which has no wasm32-wasi implementation
+error E3104: specs/sched-processor/sched-processor.error.gt-records-carved-is-refused-on-wasm.maxon:3:20: '__Builtins.schedGtRecordsCarved' lowers to the runtime entry 'rt.schedCounter', which has no wasm32-wasi implementation
 ```

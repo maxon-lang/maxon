@@ -2,16 +2,12 @@
 // fenced blocks after it, up to the next test or `## ` heading, and only a ```maxon block is source. Everything else in the
 // file is copied as it is.
 
-// A case's `unsupported-targets` line names the lanes that cannot serve it. wasm32-wasi is no target of this compiler, so the
-// name excludes nothing here and is left out of the line, and a case that only wasm32-wasi runs on (its line names every
-// native target) is skipped instead, the one reason a case of that kind has.
+// A case's `unsupported-targets` line names the lanes that cannot serve it, and wasm32-wasi is one of this compiler's targets,
+// so the line is kept as written. A case that only wasm32-wasi runs on names every native target; the line is written in the
+// order of nativeTargets, whatever order maxon wrote it in, so every such case reads alike.
 let specTargetsKey = "unsupported-targets"
 
-let wasmTarget = "wasm32-wasi"
-
 let nativeTargets = "x64-windows x64-linux arm64-linux arm64-macos"
-
-let wasmOnlyReason = "runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release"
 
 let specHeadingPrefix = "## "
 
@@ -113,7 +109,7 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 			i = try close + 1 otherwise panic("out of range")
 			continue 'lines'
 		end 'fence'
-		if c.open and holdsDirective(line, key: specSkipKey) and line != wasmOnlySkip() 'skip'
+		if c.open and holdsDirective(line, key: specSkipKey) 'skip'
 			// Regenerated from this conversion's own warnings.
 			i = i + 1
 			continue 'lines'
@@ -130,7 +126,7 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 			c.names = names
 		end 'test' else if c.open and holdsDirective(line, key: specTargetsKey) 'targets'
 			match directiveValue(line) 'list'
-				some(list) then c.out.append(targetsLineHere(line, list: list))
+				some(list) then c.out.push(targetsLineHere(line, list: list))
 				none then c.out.push(line.clone())
 			end 'list'
 		end 'targets' else if line.startsWith(specHeadingPrefix) 'heading'
@@ -170,39 +166,21 @@ function opensCase(line String) returns bool
 	return comment.unwrap().opensCase()
 end 'opensCase'
 
-// wasmOnlySkip is the skip line of a case that only wasm32-wasi runs.
-function wasmOnlySkip() returns String
-	return Markdown.commentText("{specSkipKey}: {wasmOnlyReason}")
-end 'wasmOnlySkip'
-
-// targetsLineHere is the lines that a case's `unsupported-targets` line becomes: the line as it is when it names no
-// wasm32-wasi and leaves a native target to run on, the line without wasm32-wasi when something else remains, no line when
-// nothing does, and the skip of a case that no native target runs when the list names every native target. line is the
-// line as written and list the comma separated targets it holds.
-function targetsLineHere(line String, list String) returns StringArray
-	var kept = StringArray.create(0)
-	var wasm = false
+// targetsLineHere is the line that a case's `unsupported-targets` line becomes: the line as written, or when its list names
+// every native target and no other the line that lists them in the order of nativeTargets (the case that only wasm32-wasi
+// runs on). line is the line as written and list the comma separated targets it holds.
+function targetsLineHere(line String, list String) returns String
+	let natives = nativeTargets.split(" ")
+	var named = StringArray.create(0)
 	for name in list.split(",") 'names'
 		let target = name.trim()
-		if target == wasmTarget 'wasm'
-			wasm = true
-		end 'wasm' else if target != "" 'named'
-			kept.push(target.clone())
-		end 'named'
+		if target != "" then named.push(target.clone())
 	end 'names'
-	var lines = StringArray.create(0)
-	var everyNative = true
-	for native in nativeTargets.split(" ") 'natives'
-		if not kept.contains(native) then everyNative = false
+	if named.count() != natives.count() then return line.clone()
+	for native in natives 'natives'
+		if not named.contains(native) then return line.clone()
 	end 'natives'
-	if everyNative 'skip'
-		lines.push(wasmOnlySkip())
-	end 'skip' else if not wasm 'unchanged'
-		lines.push(line.clone())
-	end 'unchanged' else if kept.count() > 0 'without'
-		lines.push(Markdown.commentText("{specTargetsKey}: {kept.joined(separator: ", ")}"))
-	end 'without'
-	return lines
+	return Markdown.commentText("{specTargetsKey}: {natives.joined(separator: ", ")}")
 end 'targetsLineHere'
 
 // SpecConverter holds the state of one spec file's conversion.

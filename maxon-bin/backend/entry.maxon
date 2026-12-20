@@ -71,6 +71,8 @@ enum EntryStub
 	x64Linux
 	arm64Linux
 	arm64Macos
+	// wasm32Wasi is a WebAssembly program, whose entry the link calls from the `run` it exports (emitWasmRuntime).
+	wasm32Wasi
 end 'EntryStub'
 
 function entryStubOf(target ast.Target) returns EntryStub
@@ -79,12 +81,15 @@ function entryStubOf(target ast.Target) returns EntryStub
 			windows gives EntryStub.x64Windows
 			linux gives EntryStub.x64Linux
 			macos gives panic("backend: x64 has no entry stub for macOS")
+			wasi gives panic("backend: x64 has no entry stub for Wasi")
 		end 'x64'
 		arm64 gives match target.system 'arm64'
 			windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
 			linux gives EntryStub.arm64Linux
 			macos gives EntryStub.arm64Macos
+			wasi gives panic("backend: arm64 has no entry stub for Wasi")
 		end 'arm64'
+		wasm32 gives EntryStub.wasm32Wasi
 	end 'arch'
 end 'entryStubOf'
 
@@ -96,6 +101,7 @@ function runtimeGlobals(stub EntryStub) returns ir.RtList
 		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtFaultThread] as ir.RtList
 		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtFaultThread] as ir.RtList
 		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtTlsOffset, ir.Rt.rtFaultThread] as ir.RtList
+		wasm32Wasi gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtFaultThread] as ir.RtList
 	end 'stub'
 end 'runtimeGlobals'
 
@@ -114,17 +120,25 @@ function globalBytes(rt ir.Rt) returns Count
 	return wordBytes
 end 'globalBytes'
 
-// emitRuntime is the unit with the entry point, the start of a thread the runtime makes, the fault handler, the green
-// threads' code and the globals the runtime's source reads, for the target the executable runs on. calls are the
-// functions the entry calls.
-function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target) returns CodeUnit
-	let stub = entryStubOf(target)
-	let count = options.countAllocations
+// newRuntimeUnit is the unit of the runtime of the stub's executable that holds the globals the runtime's source reads and the
+// start data, which the entry and the routines that start main are written after.
+function newRuntimeUnit(stub EntryStub, options RuntimeOptions) returns CodeUnit
 	var u = CodeUnit.new()
 	for rt in runtimeGlobals(stub) 'globals'
 		u.defineData(ir.rtSymbol(rt), size: globalBytes(rt))
 	end 'globals'
 	emitStartData(u, options: options)
+	return u
+end 'newRuntimeUnit'
+
+// emitRuntime is the unit with the entry point, the start of a thread the runtime makes, the fault handler, the green
+// threads' code and the globals the runtime's source reads, for the target the executable runs on. calls are the
+// functions the entry calls.
+function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target) returns CodeUnit
+	let stub = entryStubOf(target)
+	if stub == EntryStub.wasm32Wasi then return emitWasmRuntime(calls, options: options, platform: target)
+	let count = options.countAllocations
+	var u = newRuntimeUnit(stub, options: options)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtEntry))
 	let entryStart = u.asm.pos()
@@ -134,6 +148,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		x64Linux then emitLinuxEntry(u, count: count)
 		arm64Linux then emitArm64LinuxEntry(u, count: count)
 		arm64Macos then emitArm64MacosEntry(u, count: count)
+		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'entry'
 	emitStartRoutines(u, target: target, calls: calls, count: count)
 	u.beginSection(SectionKind.intrinsic)
@@ -143,6 +158,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		x64Linux then emitLinuxThreadStart(u)
 		arm64Linux then emitArm64ThreadStart(u)
 		arm64Macos then emitArm64MacosThreadStart(u)
+		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'threadStart'
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(faultSymbol)
@@ -151,22 +167,26 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		x64Linux then emitLinuxFaultHandler(u)
 		arm64Linux then emitArm64FaultHandler(u, system: ast.TargetSystem.linux)
 		arm64Macos then emitArm64FaultHandler(u, system: ast.TargetSystem.macos)
+		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'faultHandler'
 	emitSignalReturn(u, stub: stub)
 	match target.arch 'green'
 		x64 then emitGreenRoutines(u, system: target.system)
 		arm64 then emitArm64GreenRoutines(u, system: target.system)
+		wasm32 then panic("backend: wasm32 has no emitRuntime")
 	end 'green'
 	match stub 'interrupt'
 		x64Windows then emitWindowsInterruptHandler(u)
 		x64Linux then emitLinuxInterruptHandler(u)
 		arm64Linux then emitArm64InterruptHandler(u, system: ast.TargetSystem.linux)
 		arm64Macos then emitArm64InterruptHandler(u, system: ast.TargetSystem.macos)
+		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'interrupt'
 	if hasDumpHandler(target.system) 'dump'
 		match target.arch 'arch'
 			x64 then emitX64DumpHandler(u)
 			arm64 then emitArm64DumpHandler(u, system: target.system)
+			wasm32 then panic("backend: wasm32 has no emitRuntime")
 		end 'arch'
 	end 'dump'
 	return u
@@ -180,6 +200,7 @@ function emitSignalReturn(mutates u CodeUnit, stub EntryStub)
 		x64Linux then emitLinuxRestorer(u, a: ast.TargetArch.x64)
 		arm64Linux then emitLinuxRestorer(u, a: ast.TargetArch.arm64)
 		arm64Macos then emitArm64MacosSignalTrampoline(u)
+		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'stub'
 end 'emitSignalReturn'
 
@@ -188,6 +209,7 @@ function emitLinuxRestorer(mutates u CodeUnit, a ast.TargetArch)
 	match a 'arch'
 		x64 then stubSyscall(u, number: linuxSysRtSigreturn)
 		arm64 then arm64StubSyscall(u, number: arm64LinuxSysRtSigreturn)
+		wasm32 then panic("backend: wasm32 has no emitLinuxRestorer")
 	end 'arch'
 end 'emitLinuxRestorer'
 
@@ -259,6 +281,7 @@ function x64SystemArg(system ast.TargetSystem, index Count) returns target.X64Re
 		windows gives x64WindowsHostArg(index)
 		linux gives x64LinuxSyscallArg(index)
 		macos gives panic("backend: x64 has no entry stub for macOS")
+		wasi gives panic("backend: x64 has no entry stub for Wasi")
 	end 'system'
 end 'x64SystemArg'
 
@@ -274,6 +297,7 @@ function systemExit(arch ast.TargetArch, system ast.TargetSystem) returns System
 		windows gives SystemExit.imported(ast.HostImport.exitProcess)
 		macos gives SystemExit.imported(ast.HostImport.exit)
 		linux gives SystemExit.kernel(linuxExitGroup(arch))
+		wasi gives panic("backend: a Wasi program ends through the wasm32 emitter's own lowering of ExitProcess")
 	end 'system'
 end 'systemExit'
 
@@ -281,6 +305,7 @@ function linuxExitGroup(arch ast.TargetArch) returns FullRangeInt
 	return match arch 'arch'
 		x64 gives linuxSysExitGroup
 		arm64 gives arm64LinuxSysExitGroup
+		wasm32 gives panic("backend: wasm32 has no linuxExitGroup")
 	end 'arch'
 end 'linuxExitGroup'
 
@@ -474,6 +499,7 @@ export function codeOpening(system ast.TargetSystem) returns String
 		windows gives unconvertedOpening()
 		linux or
 		macos gives "{target.fatalOpening}signal 0x"
+		wasi gives panic("backend: a Wasi program has no fault handler")
 	end 'system'
 end 'codeOpening'
 
@@ -482,6 +508,7 @@ export function codeDigits(system ast.TargetSystem) returns Count
 		windows gives exceptionCodeDigits
 		linux or
 		macos gives signalDigits
+		wasi gives panic("backend: a Wasi program has no fault handler")
 	end 'system'
 end 'codeDigits'
 
@@ -995,6 +1022,7 @@ function emitStderrWrite(mutates u CodeUnit, system ast.TargetSystem)
 		windows then emitWriteFile(u)
 		linux then emitStderrSyscall(u)
 		macos then panic("backend: x64 has no entry stub for macOS")
+		wasi then panic("backend: x64 has no entry stub for Wasi")
 	end 'system'
 end 'emitStderrWrite'
 

@@ -1049,7 +1049,7 @@ armed=0 laps=100 foundEveryShell=true missed=0
 ```
 
 <!-- test: process-descendants.rejected-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 ```maxon
 function main() returns ExitCode
 	let found = try Process.endDescendants() otherwise (unended) 'unended17'
@@ -1059,5 +1059,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:26: 'Process.endDescendants' lowers to the runtime entry '__proc_end_descendants_text', which has no wasm32-wasi implementation
+error E3104: specs/process-descendants/process-descendants.rejected-on-wasm.maxon:3:26: 'Process.endDescendants' lowers to the runtime entry 'rt.os.endDescendants', which has no wasm32-wasi implementation
+error E3104: specs/process-descendants/process-descendants.rejected-on-wasm.maxon:4:48: 'unended.text' lowers to the runtime entry 'rt.os.processList', which has no wasm32-wasi implementation
 ```

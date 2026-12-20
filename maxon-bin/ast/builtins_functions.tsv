@@ -84,6 +84,10 @@
 #                    or none for a row that returns nothing; a row that throws gives the
 #                    entry the error word last and fails with the case it holds. The rows of one intrinsic name the same
 #                    entry and call it alike.
+#     reaches=name   the entry of maxon-bin/ir/runtime_entries.tsv that the handler or the family lowering the row calls, which a call of
+#                    the row is not itself (a row with entry= says that): a program built for a system whose runtime lacks the
+#                    entry is refused at the call, E3104, as it is for the call of a row that is the entry. The rows of one intrinsic
+#                    say the same.
 #     lower=Family   the family (a family row) whose one handler, ir's lower+Family, lowers the row in place of a
 #                    lower+intrinsic of its own. The row says a word of each parameter of the family, parameter=word, and
 #                    the dispatch passes the handler the parameter's expression of that word; a fact of no parameter, a
@@ -520,46 +524,46 @@ function	Scheduler	currentMachine	static	-	Count	-	SchedulerCurrentMachine	entry
 function	Scheduler	machineCpuCount	static	-	Count	-	SchedulerMachineCpuCount	entry=OsMachineCpuCount	-
 # counters is maxon's: the scheduler's counts of its events, each read on its own as maxon's fourteen __Builtins.sched*
 # reads are (rt.schedCounter). Asking installs the scheduler, as maxon's does.
-function	Scheduler	counters	static	-	SchedulerCounters	-	SchedulerCounters	-	-
+function	Scheduler	counters	static	-	SchedulerCounters	-	SchedulerCounters	reaches=SchedCounter	-
 # quiesce is maxon's: the calling green thread waits until nothing else can run, every other processor idle with no timer,
 # event or blocking call pending, and answers how many green threads and behaviours are left live. One green thread waits
 # at a time: a second ends the program with maxon's runtime abort 123.
 function	Scheduler	quiesce	static	-	Count	-	SchedulerQuiesce	entry=SchedQuiesce	-
 # shutdown is maxon's: the service's mailbox closes, so every later send fails with serviceStopped, and the messages
 # queued already run. It always succeeds.
-function	Service	shutdown	-	-	-	-	ServiceShutdown	atCall	-
+function	Service	shutdown	-	-	-	-	ServiceShutdown	atCall reaches=ServiceShutdown	-
 # stopNow ends a service whose type implements StopsNow at once: its mailbox closes as at shutdown, and the messages
 # queued are not handled: each drops what it holds, and the await of its reply fails with serviceStopped.
-function	Service	stopNow	-	-	-	-	ServiceStopNow	atCall	-
+function	Service	stopNow	-	-	-	-	ServiceStopNow	atCall reaches=ServiceStopNow	-
 # stopped is a promise of no value that the end of the service completes: once its mailbox is closed and its last message
 # has ended, or once it is freed. The checker gives the call its promise's type, which no row can name.
-function	Service	stopped	-	-	-	-	ServiceStopped	atCall	-
+function	Service	stopped	-	-	-	-	ServiceStopped	atCall reaches=ServiceStopped	-
 # post makes a message to post to the service later, `h.post(T.Message.kind(...))`, a value of the service's own message
 # union whose kind gives no reply: the library's PostedMessage, whose record holds a hold on the service, which every
 # source of a posted message takes (notifyStopped, a socket's readiness). The checker types its argument and its result,
 # which no row can name.
-function	Service	post	-	-	-	-	ServicePost	atCall	-
+function	Service	post	-	-	-	-	ServicePost	atCall reaches=ServicePostedHold	-
 # notifyStopped tells a service by a message once the service ends: `h.notifyStopped(watcher.post(m))` posts m to the
 # service it was made for, as the runtime posts a message (docs/SUBSET.md, "Stops"). The checker types its argument, the library's
 # PostedMessage, which no row can name.
-function	Service	notifyStopped	-	-	-	-	ServiceNotifyStopped	atCall	-
+function	Service	notifyStopped	-	-	-	-	ServiceNotifyStopped	atCall reaches=ServiceNotifyStopped	-
 # mostQueued is the most messages the service has had queued at once, as its slowed sends counted them: exact once that
 # passed a turn's worth, so a test holds backpressure to its bound without timing it.
-function	Service	mostQueued	-	-	Count	-	ServiceMostQueued	-	-
+function	Service	mostQueued	-	-	Count	-	ServiceMostQueued	reaches=ServiceMostQueued	-
 raw	a service's queue length is read	let the runtime's backpressure bound it	-
 # wait, shutdown and stopNow end an owner, which each consumes: wait waits until the service has ended, however it ends,
 # shutdown closes its mailbox as a handle's does, so the messages queued still run, and stopNow ends it at once.
-function	ServiceOwner	wait	consumes	-	-	-	ServiceOwnerWait	atCall	-
-function	ServiceOwner	shutdown	consumes	-	-	-	ServiceOwnerShutdown	atCall	-
-function	ServiceOwner	stopNow	consumes	-	-	-	ServiceOwnerStopNow	atCall	-
+function	ServiceOwner	wait	consumes	-	-	-	ServiceOwnerWait	atCall reaches=ServiceStopped	-
+function	ServiceOwner	shutdown	consumes	-	-	-	ServiceOwnerShutdown	atCall reaches=ServiceShutdown	-
+function	ServiceOwner	stopNow	consumes	-	-	-	ServiceOwnerStopNow	atCall reaches=ServiceStopNow	-
 # cancel is maxon's: it consumes the promise; a coroutine that has not started never runs, and one that has runs on with
 # each sleep it is in or makes ending at once, and the cancel waits for it to finish and drops what it gave.
-function	Promise	cancel	consumes	-	-	-	PromiseCancel	bound=T:Droppable bound=E:Droppable	-
+function	Promise	cancel	consumes	-	-	-	PromiseCancel	bound=T:Droppable bound=E:Droppable reaches=AsyncCancel	-
 # answer is maxon's: it consumes the Reply and completes its sender's await with the value, which never waits.
-function	Reply	answer	consumes	consumes value T	-	-	ReplyAnswer	-	-
+function	Reply	answer	consumes	consumes value T	-	-	ReplyAnswer	reaches=ReplyAnswer	-
 # replyLater is what `reply.later()` in a message calls, at the message's reply type: the message's own reply, taken
 # out of the behaviour that runs it, as a Reply.
-function	-	replyLater	-	-	Reply with T	-	ReplyLater	generic=T field=ReplyLater	-
+function	-	replyLater	-	-	Reply with T	-	ReplyLater	generic=T field=ReplyLater reaches=ReplyDefer	-
 # awaitAny is maxon's: it waits until a promise of an array of them has finished and gives the index of the first that has,
 # consuming none; a slot a take left empty is skipped.
 function	Array	awaitAny	-	-	ElementIndex	-	ArrayAwaitAny	checked entry=AsyncAwaitAny	-

@@ -32,10 +32,10 @@ cd "$repo_root"
 . tools/scripts/lib/download.sh
 . tools/scripts/lib/system-temp.sh
 
-# ⚠ `wasm-opt` IS NOT FETCHED BY DEFAULT BECAUSE NOTHING IN THIS TREE INVOKES IT. The wasm lane runs
-# `wasmtime` (to execute a component) and `wasm-tools` (to wrap the emitted core module into one, and
-# to disassemble when a wrong answer has to be attributed to an instruction). Binaryen is here for a
-# reader who wants a second, stricter parser's opinion of an emitted module — ask for it by name.
+# ⚠ `wasm-opt` IS NOT FETCHED BY DEFAULT BECAUSE NOTHING IN THIS TREE INVOKES IT. The wasm lane runs `wasmtime` (to execute a
+# component, which the compiler writes whole itself), and `wasm-tools` is for a reader who validates or disassembles an emitted
+# component to attribute a wrong answer to an instruction. Binaryen is here for a reader who wants a second, stricter parser's
+# opinion of an emitted module — ask for it by name.
 DEFAULT_TOOLS="wasmtime wasm-tools"
 
 WASMTIME_VERSION="v44.0.0"

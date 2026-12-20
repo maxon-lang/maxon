@@ -211,36 +211,43 @@ function dsState() returns Count
 end 'dsState'
 
 // dsAttach maps the segment MAXON_DEBUGSTREAM names and claims it, and gives its base, or dsDark where the producer stays
-// dark.
+// dark: a wasm32-wasi program has no shared section to map, and the driver refuses the option for it.
 function dsAttach() returns Count
-	let room = allocUncounted(dsNameRoom)
-	let length = osEnvironmentBytes(debugStreamVariable, room: room, capacity: dsNameRoom)
-	if length == 0 'unset'
+	#if os(Windows) or os(Linux) or os(macOS)
+		let room = allocUncounted(dsNameRoom)
+		let length = osEnvironmentBytes(debugStreamVariable, room: room, capacity: dsNameRoom)
+		if length == 0 'unset'
+			freeUncounted(room)
+			return dsDark
+		end 'unset'
+		let name = stringOfBytes(room, length: length)
 		freeUncounted(room)
+		let handle = shmAdopt(name, bytes: dsSegmentBytes)
+		if handle == 0 or handle == shmAnswer(shmNameTakenMagnitude) or handle == shmAnswer(shmNotYetPublishedMagnitude) then return dsDark
+		let base = shmMap(handle, bytes: dsSegmentBytes)
+		// The view keeps the section, so the handle has done its work.
+		shmCloseHandle(handle)
+		if base == 0 then return dsDark
+		if __Raw.loadAcquire(base, offset: dsOffMagic) != dsMagic then return dsRefused(base)
+		// The schema is announced before the monitor's is checked, so a monitor of another sees what this one speaks.
+		__Raw.storeRelease(base, offset: dsOffProducerVersion, value: dsSchemaVersion)
+		if __Raw.loadAcquire(base, offset: dsOffVersion) != dsSchemaVersion then return dsRefused(base)
+		if __Raw.compareExchange(base, offset: dsOffProducerClaim, expected: 0, desired: 1) != 0 then return dsRefused(base)
+		__Raw.storeRelease(base, offset: dsOffFlags, value: dsProducerAlive)
+		return base
+	#endif
+	#if os(Wasi)
 		return dsDark
-	end 'unset'
-	let name = stringOfBytes(room, length: length)
-	freeUncounted(room)
-	let handle = shmAdopt(name, bytes: dsSegmentBytes)
-	if handle == 0 or handle == shmAnswer(shmNameTakenMagnitude) or handle == shmAnswer(shmNotYetPublishedMagnitude) then return dsDark
-	let base = shmMap(handle, bytes: dsSegmentBytes)
-	// The view keeps the section, so the handle has done its work.
-	shmCloseHandle(handle)
-	if base == 0 then return dsDark
-	if __Raw.loadAcquire(base, offset: dsOffMagic) != dsMagic then return dsRefused(base)
-	// The schema is announced before the monitor's is checked, so a monitor of another sees what this one speaks.
-	__Raw.storeRelease(base, offset: dsOffProducerVersion, value: dsSchemaVersion)
-	if __Raw.loadAcquire(base, offset: dsOffVersion) != dsSchemaVersion then return dsRefused(base)
-	if __Raw.compareExchange(base, offset: dsOffProducerClaim, expected: 0, desired: 1) != 0 then return dsRefused(base)
-	__Raw.storeRelease(base, offset: dsOffFlags, value: dsProducerAlive)
-	return base
+	#endif
 end 'dsAttach'
 
 // dsRefused gives back the view of a segment that the producer may not write, which stays dark.
-function dsRefused(base Count) returns Count
-	shmUnmap(base, bytes: dsSegmentBytes)
-	return dsDark
-end 'dsRefused'
+#if os(Windows) or os(Linux) or os(macOS)
+	function dsRefused(base Count) returns Count
+		shmUnmap(base, bytes: dsSegmentBytes)
+		return dsDark
+	end 'dsRefused'
+#endif
 
 // dsReserve places the header of an entry of a type and a size, uncommitted, and gives the entry's address, or dsNoEntry where the
 // ring has no room, which drops the event and counts it.

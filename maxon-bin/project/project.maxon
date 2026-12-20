@@ -189,6 +189,25 @@ export function findHome() returns ast.Home
 	return homeFrom(homeStartOf(exe), executable: Option.some(exe))
 end 'findHome'
 
+// vendorDirName is the directory of a checkout that tools/scripts/fetch-vendor.sh places third-party tools in, each in a directory of
+// its own name.
+export let vendorDirName = "vendor"
+
+// vendoredToolFrom is the executable of the tool name that fetch-vendor.sh placed, under its host's natural name, in the nearest
+// vendor directory, from start upward, that holds it, or none where no directory above start holds one.
+export function vendoredToolFrom(start String, name String) returns Option with String
+	let relative = FilePath.joinedSpelling(FilePath.joinedSpelling(vendorDirName, name: name), name: "{name}{ast.executableSuffix(ast.Target.host().system)}")
+	return nearestEntry(start, relative: relative, kind: EntryKind.file)
+end 'vendoredToolFrom'
+
+// vendoredTool is vendoredToolFrom the directory the running compiler's home is found from (homeStart), so that a compiler built in a
+// checkout finds that checkout's tools and one installed elsewhere finds none.
+export function vendoredTool(name String) returns Option with String
+	let start = homeStart()
+	if not start.isSome() then return Option.none
+	return vendoredToolFrom(start.unwrap(), name: name)
+end 'vendoredTool'
+
 // homeStartSuffix ends the name of the file beside an executable that names the directory its home is found from: a run's copy
 // of the compiler (checkout.compilerOfRun) sits in a scratch directory, and finds the home of the image it was copied from.
 let homeStartSuffix = ".home"
@@ -217,8 +236,8 @@ end 'homeStartFileOf'
 // of the checkout the compiler belongs to (CheckoutRole). It is the one discovery of a home: an executable of tests that compiles
 // as the build does finds the checkout's from the working directory, which its paths are named from.
 export function homeFrom(start String, executable Option with FilePath) returns ast.Home
-	let runtime = nearestDirectory(start, name: runtimeDirName)
-	let library = nearestDirectory(start, name: libraryDirName)
+	let runtime = nearestEntry(start, relative: runtimeDirName, kind: EntryKind.directory)
+	let library = nearestEntry(start, relative: libraryDirName, kind: EntryKind.directory)
 	let role = checkoutRoleOf(start, runtime: runtime, library: library, executable: executable)
 	let scriptlib = scriptlibBeside(library)
 	return ast.Home.make(runtime, library: library, scriptlib: scriptlib, compiler: role.compilerSource(), specs: role.corpusDirectory(specsDirName), tests: role.corpusDirectory(testsDirName))
@@ -339,14 +358,14 @@ function scriptlibBeside(library Option with String) returns Option with String
 	end 'found'
 end 'scriptlibBeside'
 
-// nearestDirectory is the directory called name of the nearest directory, from start upward, that has one.
-function nearestDirectory(start String, name String) returns Option with String
+// nearestEntry is the entry of kind at relative of the nearest directory, from start upward, that has one.
+function nearestEntry(start String, relative String, kind EntryKind) returns Option with String
 	var walk = Walk.new()
-	return match consumes ancestorHolding(start, relative: name, kind: EntryKind.directory, walk: walk) 'found'
-		some(dir) gives Option.some(FilePath.joinedSpelling(dir, name: name))
+	return match consumes ancestorHolding(start, relative: relative, kind: kind, walk: walk) 'found'
+		some(dir) gives Option.some(FilePath.joinedSpelling(dir, name: relative))
 		none gives Option.none
 	end 'found'
-end 'nearestDirectory'
+end 'nearestEntry'
 
 // EntryKind is what a walk up from a directory looks for (ancestorHolding).
 enum EntryKind

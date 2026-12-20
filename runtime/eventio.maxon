@@ -11,407 +11,408 @@
 // the child's, which becomes its standard input, output or error, waits as a file's does (and on Windows is the end the child
 // inherits).
 
-// The results of a transfer that moved nothing: above any count.
-let transferFailed = 0xFFFFFFFFFFFFFFFF as Count
+// wasm32-wasi has no implementation of transfers through the event queue: its entries are missing there (runtime_entries.tsv), so what follows is compiled for the other
+// systems alone.
+#if os(Windows) or os(Linux) or os(macOS)
+	// The results of a transfer that moved nothing: above any count.
+	let transferFailed = 0xFFFFFFFFFFFFFFFF as Count
 
-let transferExpired = 0xFFFFFFFFFFFFFFFE as Count
+	let transferExpired = 0xFFFFFFFFFFFFFFFE as Count
 
-let transferClosed = 0xFFFFFFFFFFFFFFFD as Count
+	let transferClosed = 0xFFFFFFFFFFFFFFFD as Count
 
-let transferCancelled = 0xFFFFFFFFFFFFFFFC as Count
+	let transferCancelled = 0xFFFFFFFFFFFFFFFC as Count
 
-// What a look at the read end of a pipe (pipeProbe) answers where it holds no byte: no process holds its write end, which ends what
-// the pipe brings, or one does. Both are above any count.
-let pipeEnded = 0xFFFFFFFFFFFFFFFF as Count
+	// What a look at the read end of a pipe (pipeProbe) answers where it holds no byte: no process holds its write end, which ends what
+	// the pipe brings, or one does. Both are above any count.
+	let pipeEnded = 0xFFFFFFFFFFFFFFFF as Count
 
-let pipeHeld = 0xFFFFFFFFFFFFFFFE as Count
+	let pipeHeld = 0xFFFFFFFFFFFFFFFE as Count
 
-// probeAnswer is what pipeProbe answers of a pipe that holds a count of bytes, and whose write end no process holds where writerGone.
-function probeAnswer(held Count, writerGone bool) returns Count
-	if held != 0 then return held
-	return pipeEnded if writerGone else pipeHeld
-end 'probeAnswer'
+	// probeAnswer is what pipeProbe answers of a pipe that holds a count of bytes, and whose write end no process holds where writerGone.
+	function probeAnswer(held Count, writerGone bool) returns Count
+		if held != 0 then return held
+		return pipeEnded if writerGone else pipeHeld
+	end 'probeAnswer'
 
-// transferOf is the result of a transfer whose wait ended with a status other than eventReady.
-function transferOf(status Count) returns Count
-	if status == eventExpired then return transferExpired
-	if status == eventClosed then return transferClosed
-	if status == eventNotPollable then return transferFailed
-	return transferCancelled
-end 'transferOf'
+	// transferOf is the result of a transfer whose wait ended with a status other than eventReady.
+	function transferOf(status Count) returns Count
+		if status == eventExpired then return transferExpired
+		if status == eventClosed then return transferClosed
+		if status == eventNotPollable then return transferFailed
+		return transferCancelled
+	end 'transferOf'
 
-// lowHalfMask is the low 32 bits of a word, where pipe writes its first int.
-let lowHalfMask = 0xFFFFFFFF as Count
+	// evicted is whether an entry was evicted, so a transfer starts no operation of it.
+	function evicted(entry Count) returns bool
+		return __Raw.loadAcquire(entry, offset: entryClosingOffset) == set
+	end 'evicted'
 
-// evicted is whether an entry was evicted, so a transfer starts no operation of it.
-function evicted(entry Count) returns bool
-	return __Raw.loadAcquire(entry, offset: entryClosingOffset) == set
-end 'evicted'
-
-// writeAllThrough writes the length bytes at an address through the entry whose key a word of a record holds, at most a number of bytes
-// at a time, until a deadline, and gives 0 once all are written, or the failure word of the transfer that stopped it. It reads the
-// entry again before each write, since a close may take it away (noEntry), which stops it with transferClosed.
-function writeAllThrough(record Count, offset Count, address Count, length Count, most Count, deadline Count) returns Count
-	var done = 0 as Count
-	while done < length 'write'
-		let entry = entryOfWord(record, offset: offset)
-		if entry == noEntry then return transferClosed
-		let left = __Raw.wrappingSub(length, right: done)
-		let asked = left if left < most else most
-		let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.wrappingAdd(address, right: done), length: asked, deadline: deadline)
-		if wrote > asked then return wrote
-		done = __Raw.wrappingAdd(done, right: wrote)
-	end 'write'
-	return 0
-end 'writeAllThrough'
-
-// pipeEndBytes is the room of eventPipe's two ends, a word each: the read end, then the write end.
-let pipeEndBytes = 16 as Count
-
-// eventTransfer is transferThrough of an entry that is not evicted: Go's fd.Read and fd.Write, which a closing fd refuses before
-// any call (fdMutex's rwlock).
-function eventTransfer(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
-	if evicted(entry) then return transferClosed
-	return transferThrough(entry, mode: mode, buffer: buffer, length: length, deadline: deadline)
-end 'eventTransfer'
-
-#if os(Linux) or os(macOS)
-	// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, waiting for the
-	// handle, until a deadline (eventNoDeadline for none), as long as the call would wait (EAGAIN).
-	function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
-		let fd = __Raw.loadWord(entry, offset: entryHandleOffset)
-		let asked = callBytes(length)
-		while true 'attempt'
-			let result = transferCall(fd, mode: mode, buffer: buffer, length: asked)
-			if not failed(result) then return result
-			let errno = errnoOf(result)
-			if errno == eintr then continue 'attempt'
-			if errno != eagain 'failed'
-				if mode == eventWrite then _ = endOnBrokenStandardStream(fd, errno: errno)
-				return transferFailed
-			end 'failed'
-			let status = eventWait(entry, mode: mode, deadline: deadline)
-			if status != eventReady then return transferOf(status)
-		end 'attempt'
-		panic("transferThrough's loop left without a return")
-	end 'transferThrough'
-
-	// transferCall is one read or write of an fd, which never waits: its count or -errno. It is in the blocking bracket, as a socket's
-	// are (socketSystemCall), since a program may read or write a ready pipe again and again without parking.
-	function transferCall(fd Count, mode Count, buffer Count, length Count) returns Count
-		enterBlocking()
-		let result = transferSystemCall(fd, mode: mode, buffer: buffer, length: length)
-		exitBlocking()
-		return result
-	end 'transferCall'
-
-	// closeSystemHandle closes a handle of the system's, an fd or a HANDLE: an end of a pipe, a file or the null device, after
-	// eventForget of its entry where the event queue watches it.
-	function closeSystemHandle(handle Count)
-		closeFd(handle)
-	end 'closeSystemHandle'
-#endif
-
-#if os(Linux)
-	// transferSystemCall is one read or write of an fd, its count or -errno.
-	function transferSystemCall(fd Count, mode Count, buffer Count, length Count) returns Count
-		if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
-		return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: length)
-	end 'transferSystemCall'
-
-	// pipeProbe looks at the read end of a pipe without waiting: the count of the bytes it holds that no read has taken (FIONREAD), or
-	// where it holds none, pipeEnded once no process holds its write end (POLLHUP) and pipeHeld while one does. The poll comes before
-	// the count: a writer that writes and closes between them leaves bytes, which the count gives. Go's internal/poll has no such
-	// look: its Cmd.Wait closes the pipes after WaitDelay whatever holds them, where a run asks the pipe whether a writer lives.
-	function pipeProbe(fd Count) returns Count
-		let block = allocUncounted(pollProbeBytes)
-		__Raw.storeWord32(block, offset: 0, value: fd)
-		__Raw.storeWord16(block, offset: linuxPollFdEventsOffset, value: linuxPollIn)
-		var ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
-		while interrupted(ready) 'again'
-			ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
-		end 'again'
-		let hungUp = (__Raw.loadWord16(block, offset: linuxPollFdReventsOffset) and linuxPollHup) != 0
-		freeUncounted(block)
-		if failed(ready) then panic("runtime: the system refused a look at a pipe")
-		var held = 0 as Count
-		if failed(__Raw.syscall3(linuxSysIoctl, arg1: fd, arg2: linuxFionread, arg3: __Raw.addressOf(held))) then panic("runtime: the system refused to say what a pipe holds")
-		return probeAnswer(held and lowHalfMask, writerGone: hungUp)
-	end 'pipeProbe'
-
-	// pipeCreated makes a pipe with the flags into ends, its read end and then its write end, and gives 0, or the failure that
-	// carries the errno of pipe2.
-	function pipeCreated(ends Count, flags Count) returns Count
-		var pair = 0 as Count
-		let result = __Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressOf(pair), arg2: flags)
-		if failed(result) then return pipeFailure(win32CodeOf(errnoOf(result)))
-		__Raw.storeWord(ends, offset: 0, value: pair and lowHalfMask)
-		__Raw.storeWord(ends, offset: wordBytes, value: pair shr 32)
-		return 0
-	end 'pipeCreated'
-
-	// eventPipe makes a pipe whose ends do not wait (O_NONBLOCK) and close in a child that execs, into ends.
-	function eventPipe(ends Count) returns bool
-		return pipeCreated(ends, flags: linuxOpenNonblock or linuxOpenCloseOnExec) == 0
-	end 'eventPipe'
-
-	// eventChildPipe makes a pipe into ends, its read end and then its write end, whose end that this process uses does not wait
-	// and whose end the child uses does, both closing in a child that execs, the one the child's dup3 puts at its standard
-	// handle excepted. The child writes the pipe where childWrites is set. It gives 0, or the failure of the creation.
-	function eventChildPipe(ends Count, childWrites bool) returns Count
-		let failure = pipeCreated(ends, flags: linuxOpenCloseOnExec)
-		if failure != 0 then return failure
-		let ours = __Raw.loadWord(ends, offset: 0 if childWrites else wordBytes)
-		let flags = fdStatusFlags(ours)
-		setFdStatusFlags(ours, flags: flags or linuxOpenNonblock)
-		return 0
-	end 'eventChildPipe'
-#endif
-
-#if os(macOS)
-	// transferSystemCall is one read or write of an fd, its count or -errno.
-	function transferSystemCall(fd Count, mode Count, buffer Count, length Count) returns Count
-		if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
-		return sysRead(fd, buffer: buffer, length: length)
-	end 'transferSystemCall'
-
-	// pipeProbe looks at the read end of a pipe without waiting, as Linux's does: poll(2) says whether a process holds its write end,
-	// which XNU answers with POLLHUP for a pipe that has no writer, held bytes or none; then the count is the size fstat gives a
-	// pipe, its buffer's count (XNU's pipe_stat), since ioctl is no import the runtime has.
-	function pipeProbe(fd Count) returns Count
-		// A struct pollfd: the fd in its first 32 bits, the events wanted in the next 16, those that came in the last 16.
-		var pollfd = __Raw.wrappingAdd(fd and lowHalfMask, right: macosPollIn shl 32)
-		var ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: 0))
-		while interrupted(ready) 'again'
-			ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: 0))
-		end 'again'
-		if failed(ready) then panic("runtime: the system refused a look at a pipe")
-		let hungUp = ((pollfd shr pollReventsShift) and macosPollHup) != 0
-		let stat = newStat()
-		let result = sysFstat(fd, stat: stat)
-		let held = __Raw.loadWord(stat, offset: statSizeOffset)
-		freeUncounted(stat)
-		if failed(result) then panic("runtime: the system refused to say what a pipe holds")
-		return probeAnswer(held, writerGone: hungUp)
-	end 'pipeProbe'
-
-	// eventPipe makes a pipe whose ends do not wait (O_NONBLOCK) and close in a child that execs, into ends; a write to it
-	// once its reader closed it fails with EPIPE, since the runtime ignores SIGPIPE (ignoreBrokenPipes).
-	function eventPipe(ends Count) returns bool
-		var pair = 0 as Count
-		if failed(checkedInt(__Raw.callImport1("pipe", arg1: __Raw.addressOf(pair)))) then return false
-		let reader = pair and lowHalfMask
-		let writer = pair shr 32
-		nonblockingCloseOnExec(reader)
-		nonblockingCloseOnExec(writer)
-		__Raw.storeWord(ends, offset: 0, value: reader)
-		__Raw.storeWord(ends, offset: wordBytes, value: writer)
-		return true
-	end 'eventPipe'
-
-	// eventChildPipe makes a pipe into ends, its read end and then its write end, whose end that this process uses does not wait
-	// and whose end the child uses does, both closing in a child that execs, the one the child's file actions put at its standard
-	// handle excepted. The child writes the pipe where childWrites is set, and gets SIGPIPE from a write once this process has
-	// closed its end, as a child of a pipe does; this process's write end fails with EPIPE instead, as eventPipe's does. It gives 0,
-	// or the failure that carries the errno of pipe.
-	function eventChildPipe(ends Count, childWrites bool) returns Count
-		var pair = 0 as Count
-		let result = checkedInt(__Raw.callImport1("pipe", arg1: __Raw.addressOf(pair)))
-		if failed(result) then return pipeFailure(win32CodeOf(errnoOf(result)))
-		let reader = pair and lowHalfMask
-		let writer = pair shr 32
-		if childWrites 'output'
-			nonblockingCloseOnExec(reader)
-			_ = __Raw.callImport3("fcntl", arg1: writer, arg2: macosFcntlSetFd, arg3: macosFdCloexec)
-		end 'output' else 'input'
-			nonblockingCloseOnExec(writer)
-			_ = __Raw.callImport3("fcntl", arg1: reader, arg2: macosFcntlSetFd, arg3: macosFdCloexec)
-		end 'input'
-		__Raw.storeWord(ends, offset: 0, value: reader)
-		__Raw.storeWord(ends, offset: wordBytes, value: writer)
-		return 0
-	end 'eventChildPipe'
-
-	// nonblockingCloseOnExec makes an fd, an end of a pipe or a socket, one that does not wait and that an exec closes.
-	function nonblockingCloseOnExec(fd Count)
-		let flags = fdStatusFlags(fd)
-		setFdStatusFlags(fd, flags: flags or macosOpenNonblock)
-		_ = __Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlSetFd, arg3: macosFdCloexec)
-	end 'nonblockingCloseOnExec'
-#endif
-
-#if os(Windows)
-	// The Win32 values of a transfer and of a pipe.
-	let errorIoPending = 997 as Count
-
-	let errorBrokenPipe = 109 as Count
-
-	let errorHandleEof = 38 as Count
-
-	let statusSuccess = 0 as Count
-
-	let statusEndOfFile = 0xC0000011 as Count
-
-	let statusPipeBroken = 0xC000014B as Count
-
-	// pipeOpenMode is PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE: the server's end reads,
-	// overlapped, and the pipe is made, not one of another's name opened.
-	let pipeOpenMode = 0x40080001 as Count
-
-	// pipeOpenModeWrite is pipeOpenMode's with PIPE_ACCESS_OUTBOUND: the server's end writes.
-	let pipeOpenModeWrite = 0x40080002 as Count
-
-	// pipeMode is PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS.
-	let pipeMode = 8 as Count
-
-	let onePipeInstance = 1 as Count
-
-	let pipeBufferBytes = 65536 as Count
-
-	let defaultPipeTimeout = 0 as Count
-
-	let fileFlagOverlapped = 0x40000000 as Count
-
-	// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, through the
-	// entry's OVERLAPPED of the mode: an operation that completes at once gives its count, and one that is pending is
-	// waited for until a deadline (eventNoDeadline for none). A read at the end of the data or of a pipe whose writer has closed
-	// it gives 0.
-	function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
-		let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
-		let overlapped = eventOverlapped(entry, mode: mode)
-		let error = transferStartError(handle, mode: mode, buffer: buffer, length: length, overlapped: overlapped)
-		if error != errorSuccess 'notDone'
-			if error != errorIoPending 'refused'
-				if mode == eventRead and (error == errorBrokenPipe or error == errorHandleEof) then return 0
-				return transferFailed
-			end 'refused'
-			operationStarted(entry, mode: mode)
-			let status = eventWait(entry, mode: mode, deadline: deadline)
-			if status != eventReady then return transferOf(status)
-		end 'notDone'
-		let result = dword(__Raw.loadWord(overlapped, offset: 0))
-		if result == statusSuccess then return __Raw.loadWord(overlapped, offset: wordBytes)
-		if mode == eventRead and (result == statusEndOfFile or result == statusPipeBroken) then return 0
-		return transferFailed
-	end 'transferThrough'
-
-	let errorSuccess = 0 as Count
-
-	// transferStartError starts a read of up to length bytes of a handle into buffer, or a write of them from it, for a mode, through an
-	// OVERLAPPED, and gives the Win32 error it left: errorSuccess where it completed at once, errorIoPending where it goes on. It is in
-	// the blocking bracket, as a socket's calls are (socketSystemCall), since a program may read or write a ready pipe again and again
-	// without parking; the error is read in the bracket, whose exit may move the green thread to a thread whose last error is another's.
-	function transferStartError(handle Count, mode Count, buffer Count, length Count, overlapped Count) returns Count
-		enterBlocking()
+	// writeAllThrough writes the length bytes at an address through the entry whose key a word of a record holds, at most a number of bytes
+	// at a time, until a deadline, and gives 0 once all are written, or the failure word of the transfer that stopped it. It reads the
+	// entry again before each write, since a close may take it away (noEntry), which stops it with transferClosed.
+	function writeAllThrough(record Count, offset Count, address Count, length Count, most Count, deadline Count) returns Count
 		var done = 0 as Count
-		if mode == eventWrite 'write'
-			done = __Raw.callImport5("WriteFile", arg1: handle, arg2: buffer, arg3: dword(callBytes(length)), arg4: 0, arg5: overlapped)
-		end 'write' else 'read'
-			done = __Raw.callImport5("ReadFile", arg1: handle, arg2: buffer, arg3: dword(callBytes(length)), arg4: 0, arg5: overlapped)
-		end 'read'
-		let error = dword(win32ErrorUnless(done))
-		exitBlocking()
-		return error
-	end 'transferStartError'
-
-	// pipeProbe looks at the read end of a pipe without waiting, as Linux's does, by PeekNamedPipe's total: the bytes it holds that no
-	// read has taken, none with the pipe held while a process holds its write end, and a broken pipe once every writer has closed it
-	// and its reads have taken all it held. A pipe that holds bytes says nothing of its writers.
-	function pipeProbe(handle Count) returns Count
-		var held = 0 as Count
-		if dword(__Raw.callImport6("PeekNamedPipe", arg1: handle, arg2: 0, arg3: 0, arg4: 0, arg5: __Raw.addressOf(held), arg6: 0)) != 0 then return probeAnswer(held and lowHalfMask, writerGone: false)
-		if dword(win32Error()) == errorBrokenPipe then return pipeEnded
-		panic("runtime: the system refused to say what a pipe holds")
-	end 'pipeProbe'
-
-	// eventPipe makes a pipe of two overlapped ends, which no child inherits, into ends: a named pipe, the one Windows pipe
-	// that overlapped I/O works on, of a name of the process's and a serial, whose server end reads and whose client end
-	// writes.
-	function eventPipe(ends Count) returns bool
-		return namedPipe(ends, serverReads: true, clientFlags: fileFlagOverlapped, clientSecurity: noSecurity) == 0
-	end 'eventPipe'
-
-	// eventChildPipe makes a named pipe into ends, its read end and then its write end, whose server end, overlapped, is the
-	// one this process uses and whose client end, which waits as any handle does, is the one the child inherits. The child writes
-	// the pipe where childWrites is set. It gives 0, or the failure that carries the error of the creation.
-	function eventChildPipe(ends Count, childWrites bool) returns Count
-		let security = inheritableSecurity()
-		let failure = namedPipe(ends, serverReads: childWrites, clientFlags: 0, clientSecurity: security)
-		freeUncounted(security)
-		return failure
-	end 'eventChildPipe'
-
-	// A pipe's name is maxon's: `\\.\pipe\mx` and sixteen lowercase hexadecimal digits, the process's id above a per-process serial.
-	let pipeNamePrefix = "\\\\.\\pipe\\mx"
-
-	let pipeNameHalfDigits = 8 as Count
-
-	let hexNibbleBits = 4 as Count
-
-	let hexNibbleMask = 15 as Count
-
-	let hexDecimalDigits = 10 as Count
-
-	let hexZeroUnit = 48 as Count
-
-	let hexLetterAUnit = 97 as Count
-
-	let wordHalfBits = 32 as Count
-
-	// storePipeNameDigits stores the eight lowercase hexadecimal digits of the low 32 bits of value, the highest first, as the
-	// units of name from the index first.
-	function storePipeNameDigits(name Count, first Count, value Count)
-		var shift = wordHalfBits
-		for at in 0 upto pipeNameHalfDigits 'digits'
-			shift = __Raw.wrappingSub(shift, right: hexNibbleBits)
-			let nibble = (value shr shift) and hexNibbleMask
-			let unit = __Raw.wrappingAdd(hexZeroUnit, right: nibble) if nibble < hexDecimalDigits else __Raw.wrappingAdd(hexLetterAUnit, right: __Raw.wrappingSub(nibble, right: hexDecimalDigits))
-			storeUnit(name, index: __Raw.wrappingAdd(first, right: at), value: unit)
-		end 'digits'
-	end 'storePipeNameDigits'
-
-	// pipeNameOf is the new zero-terminated UTF-16 name of the pipe of a process's id and a serial.
-	function pipeNameOf(process Count, serial Count) returns Count
-		let prefixUnits = __Raw.stringLength(pipeNamePrefix)
-		let units = __Raw.wrappingAdd(prefixUnits, right: __Raw.wrappingAdd(pipeNameHalfDigits, right: pipeNameHalfDigits))
-		let name = allocUncounted(try (units + 1) * wideUnitBytes otherwise panic("a pipe name past memory"))
-		_ = utf16FromUtf8(__Raw.stringBytes(pipeNamePrefix), byteLength: prefixUnits, dst: name)
-		storePipeNameDigits(name, first: prefixUnits, value: process)
-		storePipeNameDigits(name, first: __Raw.wrappingAdd(prefixUnits, right: pipeNameHalfDigits), value: serial and lowHalfMask)
-		storeUnit(name, index: units, value: 0)
-		return name
-	end 'pipeNameOf'
-
-	// namedPipe makes a named pipe of the process's and a serial into ends, its read end and then its write end: the server end,
-	// overlapped and never inherited, reads where serverReads is set and writes where it is not, and the client end does the
-	// other, opened with the flags and the security attributes given. It gives 0, or the failure that carries the Win32 error of the
-	// call that failed: ERROR_PIPE_BUSY where another process holds the name of a single-instance pipe.
-	function namedPipe(ends Count, serverReads bool, clientFlags Count, clientSecurity Count) returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
-		let serial = __Raw.atomicAdd(scheduler, offset: schedPipeSerialOffset, value: 1)
-		let process = dword(__Raw.callImport0("GetCurrentProcessId"))
-		let name = pipeNameOf(process, serial: serial)
-		let server = __Raw.callImport8("CreateNamedPipeW", arg1: name, arg2: pipeOpenMode if serverReads else pipeOpenModeWrite, arg3: pipeMode, arg4: onePipeInstance, arg5: pipeBufferBytes, arg6: pipeBufferBytes, arg7: defaultPipeTimeout, arg8: noSecurity)
-		if server == invalidHandle 'refused'
-			let refusal = win32Error()
-			freeUncounted(name)
-			return pipeFailure(refusal)
-		end 'refused'
-		let client = __Raw.callImport7("CreateFileW", arg1: name, arg2: genericWrite if serverReads else genericRead, arg3: noSharing, arg4: clientSecurity, arg5: openExisting, arg6: clientFlags, arg7: noTemplate)
-		let unopening = win32Error()
-		freeUncounted(name)
-		if client == invalidHandle 'unopened'
-			closeHandle(server)
-			return pipeFailure(unopening)
-		end 'unopened'
-		__Raw.storeWord(ends, offset: 0, value: server if serverReads else client)
-		__Raw.storeWord(ends, offset: wordBytes, value: client if serverReads else server)
+		while done < length 'write'
+			let entry = entryOfWord(record, offset: offset)
+			if entry == noEntry then return transferClosed
+			let left = __Raw.wrappingSub(length, right: done)
+			let asked = left if left < most else most
+			let wrote = eventTransfer(entry, mode: eventWrite, buffer: __Raw.wrappingAdd(address, right: done), length: asked, deadline: deadline)
+			if wrote > asked then return wrote
+			done = __Raw.wrappingAdd(done, right: wrote)
+		end 'write'
 		return 0
-	end 'namedPipe'
+	end 'writeAllThrough'
 
-	// closeSystemHandle closes a handle of the system's, an fd or a HANDLE: an end of a pipe, a file or the null device, after
-	// eventForget of its entry where the event queue watches it.
-	function closeSystemHandle(handle Count)
-		closeHandle(handle)
-	end 'closeSystemHandle'
+	// pipeEndBytes is the room of eventPipe's two ends, a word each: the read end, then the write end.
+	let pipeEndBytes = 16 as Count
+
+	// eventTransfer is transferThrough of an entry that is not evicted: Go's fd.Read and fd.Write, which a closing fd refuses before
+	// any call (fdMutex's rwlock).
+	function eventTransfer(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
+		if evicted(entry) then return transferClosed
+		return transferThrough(entry, mode: mode, buffer: buffer, length: length, deadline: deadline)
+	end 'eventTransfer'
+
+	#if os(Linux) or os(macOS)
+		// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, waiting for the
+		// handle, until a deadline (eventNoDeadline for none), as long as the call would wait (EAGAIN).
+		function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
+			let fd = __Raw.loadWord(entry, offset: entryHandleOffset)
+			let asked = callBytes(length)
+			while true 'attempt'
+				let result = transferCall(fd, mode: mode, buffer: buffer, length: asked)
+				if not failed(result) then return result
+				let errno = errnoOf(result)
+				if errno == eintr then continue 'attempt'
+				if errno != eagain 'failed'
+					if mode == eventWrite then _ = endOnBrokenStandardStream(fd, errno: errno)
+					return transferFailed
+				end 'failed'
+				let status = eventWait(entry, mode: mode, deadline: deadline)
+				if status != eventReady then return transferOf(status)
+			end 'attempt'
+			panic("transferThrough's loop left without a return")
+		end 'transferThrough'
+
+		// transferCall is one read or write of an fd, which never waits: its count or -errno. It is in the blocking bracket, as a socket's
+		// are (socketSystemCall), since a program may read or write a ready pipe again and again without parking.
+		function transferCall(fd Count, mode Count, buffer Count, length Count) returns Count
+			enterBlocking()
+			let result = transferSystemCall(fd, mode: mode, buffer: buffer, length: length)
+			exitBlocking()
+			return result
+		end 'transferCall'
+
+		// closeSystemHandle closes a handle of the system's, an fd or a HANDLE: an end of a pipe, a file or the null device, after
+		// eventForget of its entry where the event queue watches it.
+		function closeSystemHandle(handle Count)
+			closeFd(handle)
+		end 'closeSystemHandle'
+	#endif
+
+	#if os(Linux)
+		// transferSystemCall is one read or write of an fd, its count or -errno.
+		function transferSystemCall(fd Count, mode Count, buffer Count, length Count) returns Count
+			if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
+			return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: length)
+		end 'transferSystemCall'
+
+		// pipeProbe looks at the read end of a pipe without waiting: the count of the bytes it holds that no read has taken (FIONREAD), or
+		// where it holds none, pipeEnded once no process holds its write end (POLLHUP) and pipeHeld while one does. The poll comes before
+		// the count: a writer that writes and closes between them leaves bytes, which the count gives. Go's internal/poll has no such
+		// look: its Cmd.Wait closes the pipes after WaitDelay whatever holds them, where a run asks the pipe whether a writer lives.
+		function pipeProbe(fd Count) returns Count
+			let block = allocUncounted(pollProbeBytes)
+			__Raw.storeWord32(block, offset: 0, value: fd)
+			__Raw.storeWord16(block, offset: linuxPollFdEventsOffset, value: linuxPollIn)
+			var ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
+			while interrupted(ready) 'again'
+				ready = __Raw.syscall5(linuxSysPpoll, arg1: block, arg2: 1, arg3: fieldAt(block, offset: linuxPollFdBytes), arg4: 0, arg5: linuxSignalMaskBytes)
+			end 'again'
+			let hungUp = (__Raw.loadWord16(block, offset: linuxPollFdReventsOffset) and linuxPollHup) != 0
+			freeUncounted(block)
+			if failed(ready) then panic("runtime: the system refused a look at a pipe")
+			var held = 0 as Count
+			if failed(__Raw.syscall3(linuxSysIoctl, arg1: fd, arg2: linuxFionread, arg3: __Raw.addressOf(held))) then panic("runtime: the system refused to say what a pipe holds")
+			return probeAnswer(held and lowHalfMask, writerGone: hungUp)
+		end 'pipeProbe'
+
+		// pipeCreated makes a pipe with the flags into ends, its read end and then its write end, and gives 0, or the failure that
+		// carries the errno of pipe2.
+		function pipeCreated(ends Count, flags Count) returns Count
+			var pair = 0 as Count
+			let result = __Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressOf(pair), arg2: flags)
+			if failed(result) then return pipeFailure(win32CodeOf(errnoOf(result)))
+			__Raw.storeWord(ends, offset: 0, value: pair and lowHalfMask)
+			__Raw.storeWord(ends, offset: wordBytes, value: pair shr 32)
+			return 0
+		end 'pipeCreated'
+
+		// eventPipe makes a pipe whose ends do not wait (O_NONBLOCK) and close in a child that execs, into ends.
+		function eventPipe(ends Count) returns bool
+			return pipeCreated(ends, flags: linuxOpenNonblock or linuxOpenCloseOnExec) == 0
+		end 'eventPipe'
+
+		// eventChildPipe makes a pipe into ends, its read end and then its write end, whose end that this process uses does not wait
+		// and whose end the child uses does, both closing in a child that execs, the one the child's dup3 puts at its standard
+		// handle excepted. The child writes the pipe where childWrites is set. It gives 0, or the failure of the creation.
+		function eventChildPipe(ends Count, childWrites bool) returns Count
+			let failure = pipeCreated(ends, flags: linuxOpenCloseOnExec)
+			if failure != 0 then return failure
+			let ours = __Raw.loadWord(ends, offset: 0 if childWrites else wordBytes)
+			let flags = fdStatusFlags(ours)
+			setFdStatusFlags(ours, flags: flags or linuxOpenNonblock)
+			return 0
+		end 'eventChildPipe'
+	#endif
+
+	#if os(macOS)
+		// transferSystemCall is one read or write of an fd, its count or -errno.
+		function transferSystemCall(fd Count, mode Count, buffer Count, length Count) returns Count
+			if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
+			return sysRead(fd, buffer: buffer, length: length)
+		end 'transferSystemCall'
+
+		// pipeProbe looks at the read end of a pipe without waiting, as Linux's does: poll(2) says whether a process holds its write end,
+		// which XNU answers with POLLHUP for a pipe that has no writer, held bytes or none; then the count is the size fstat gives a
+		// pipe, its buffer's count (XNU's pipe_stat), since ioctl is no import the runtime has.
+		function pipeProbe(fd Count) returns Count
+			// A struct pollfd: the fd in its first 32 bits, the events wanted in the next 16, those that came in the last 16.
+			var pollfd = __Raw.wrappingAdd(fd and lowHalfMask, right: macosPollIn shl 32)
+			var ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: 0))
+			while interrupted(ready) 'again'
+				ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: 0))
+			end 'again'
+			if failed(ready) then panic("runtime: the system refused a look at a pipe")
+			let hungUp = ((pollfd shr pollReventsShift) and macosPollHup) != 0
+			let stat = newStat()
+			let result = sysFstat(fd, stat: stat)
+			let held = __Raw.loadWord(stat, offset: statSizeOffset)
+			freeUncounted(stat)
+			if failed(result) then panic("runtime: the system refused to say what a pipe holds")
+			return probeAnswer(held, writerGone: hungUp)
+		end 'pipeProbe'
+
+		// eventPipe makes a pipe whose ends do not wait (O_NONBLOCK) and close in a child that execs, into ends; a write to it
+		// once its reader closed it fails with EPIPE, since the runtime ignores SIGPIPE (ignoreBrokenPipes).
+		function eventPipe(ends Count) returns bool
+			var pair = 0 as Count
+			if failed(checkedInt(__Raw.callImport1("pipe", arg1: __Raw.addressOf(pair)))) then return false
+			let reader = pair and lowHalfMask
+			let writer = pair shr 32
+			nonblockingCloseOnExec(reader)
+			nonblockingCloseOnExec(writer)
+			__Raw.storeWord(ends, offset: 0, value: reader)
+			__Raw.storeWord(ends, offset: wordBytes, value: writer)
+			return true
+		end 'eventPipe'
+
+		// eventChildPipe makes a pipe into ends, its read end and then its write end, whose end that this process uses does not wait
+		// and whose end the child uses does, both closing in a child that execs, the one the child's file actions put at its standard
+		// handle excepted. The child writes the pipe where childWrites is set, and gets SIGPIPE from a write once this process has
+		// closed its end, as a child of a pipe does; this process's write end fails with EPIPE instead, as eventPipe's does. It gives 0,
+		// or the failure that carries the errno of pipe.
+		function eventChildPipe(ends Count, childWrites bool) returns Count
+			var pair = 0 as Count
+			let result = checkedInt(__Raw.callImport1("pipe", arg1: __Raw.addressOf(pair)))
+			if failed(result) then return pipeFailure(win32CodeOf(errnoOf(result)))
+			let reader = pair and lowHalfMask
+			let writer = pair shr 32
+			if childWrites 'output'
+				nonblockingCloseOnExec(reader)
+				_ = __Raw.callImport3("fcntl", arg1: writer, arg2: macosFcntlSetFd, arg3: macosFdCloexec)
+			end 'output' else 'input'
+				nonblockingCloseOnExec(writer)
+				_ = __Raw.callImport3("fcntl", arg1: reader, arg2: macosFcntlSetFd, arg3: macosFdCloexec)
+			end 'input'
+			__Raw.storeWord(ends, offset: 0, value: reader)
+			__Raw.storeWord(ends, offset: wordBytes, value: writer)
+			return 0
+		end 'eventChildPipe'
+
+		// nonblockingCloseOnExec makes an fd, an end of a pipe or a socket, one that does not wait and that an exec closes.
+		function nonblockingCloseOnExec(fd Count)
+			let flags = fdStatusFlags(fd)
+			setFdStatusFlags(fd, flags: flags or macosOpenNonblock)
+			_ = __Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlSetFd, arg3: macosFdCloexec)
+		end 'nonblockingCloseOnExec'
+	#endif
+
+	#if os(Windows)
+		// The Win32 values of a transfer and of a pipe.
+		let errorIoPending = 997 as Count
+
+		let errorBrokenPipe = 109 as Count
+
+		let errorHandleEof = 38 as Count
+
+		let statusSuccess = 0 as Count
+
+		let statusEndOfFile = 0xC0000011 as Count
+
+		let statusPipeBroken = 0xC000014B as Count
+
+		// pipeOpenMode is PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE: the server's end reads,
+		// overlapped, and the pipe is made, not one of another's name opened.
+		let pipeOpenMode = 0x40080001 as Count
+
+		// pipeOpenModeWrite is pipeOpenMode's with PIPE_ACCESS_OUTBOUND: the server's end writes.
+		let pipeOpenModeWrite = 0x40080002 as Count
+
+		// pipeMode is PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS.
+		let pipeMode = 8 as Count
+
+		let onePipeInstance = 1 as Count
+
+		let pipeBufferBytes = 65536 as Count
+
+		let defaultPipeTimeout = 0 as Count
+
+		let fileFlagOverlapped = 0x40000000 as Count
+
+		// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, through the
+		// entry's OVERLAPPED of the mode: an operation that completes at once gives its count, and one that is pending is
+		// waited for until a deadline (eventNoDeadline for none). A read at the end of the data or of a pipe whose writer has closed
+		// it gives 0.
+		function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
+			let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
+			let overlapped = eventOverlapped(entry, mode: mode)
+			let error = transferStartError(handle, mode: mode, buffer: buffer, length: length, overlapped: overlapped)
+			if error != errorSuccess 'notDone'
+				if error != errorIoPending 'refused'
+					if mode == eventRead and (error == errorBrokenPipe or error == errorHandleEof) then return 0
+					return transferFailed
+				end 'refused'
+				operationStarted(entry, mode: mode)
+				let status = eventWait(entry, mode: mode, deadline: deadline)
+				if status != eventReady then return transferOf(status)
+			end 'notDone'
+			let result = dword(__Raw.loadWord(overlapped, offset: 0))
+			if result == statusSuccess then return __Raw.loadWord(overlapped, offset: wordBytes)
+			if mode == eventRead and (result == statusEndOfFile or result == statusPipeBroken) then return 0
+			return transferFailed
+		end 'transferThrough'
+
+		let errorSuccess = 0 as Count
+
+		// transferStartError starts a read of up to length bytes of a handle into buffer, or a write of them from it, for a mode, through an
+		// OVERLAPPED, and gives the Win32 error it left: errorSuccess where it completed at once, errorIoPending where it goes on. It is in
+		// the blocking bracket, as a socket's calls are (socketSystemCall), since a program may read or write a ready pipe again and again
+		// without parking; the error is read in the bracket, whose exit may move the green thread to a thread whose last error is another's.
+		function transferStartError(handle Count, mode Count, buffer Count, length Count, overlapped Count) returns Count
+			enterBlocking()
+			var done = 0 as Count
+			if mode == eventWrite 'write'
+				done = __Raw.callImport5("WriteFile", arg1: handle, arg2: buffer, arg3: dword(callBytes(length)), arg4: 0, arg5: overlapped)
+			end 'write' else 'read'
+				done = __Raw.callImport5("ReadFile", arg1: handle, arg2: buffer, arg3: dword(callBytes(length)), arg4: 0, arg5: overlapped)
+			end 'read'
+			let error = dword(win32ErrorUnless(done))
+			exitBlocking()
+			return error
+		end 'transferStartError'
+
+		// pipeProbe looks at the read end of a pipe without waiting, as Linux's does, by PeekNamedPipe's total: the bytes it holds that no
+		// read has taken, none with the pipe held while a process holds its write end, and a broken pipe once every writer has closed it
+		// and its reads have taken all it held. A pipe that holds bytes says nothing of its writers.
+		function pipeProbe(handle Count) returns Count
+			var held = 0 as Count
+			if dword(__Raw.callImport6("PeekNamedPipe", arg1: handle, arg2: 0, arg3: 0, arg4: 0, arg5: __Raw.addressOf(held), arg6: 0)) != 0 then return probeAnswer(held and lowHalfMask, writerGone: false)
+			if dword(win32Error()) == errorBrokenPipe then return pipeEnded
+			panic("runtime: the system refused to say what a pipe holds")
+		end 'pipeProbe'
+
+		// eventPipe makes a pipe of two overlapped ends, which no child inherits, into ends: a named pipe, the one Windows pipe
+		// that overlapped I/O works on, of a name of the process's and a serial, whose server end reads and whose client end
+		// writes.
+		function eventPipe(ends Count) returns bool
+			return namedPipe(ends, serverReads: true, clientFlags: fileFlagOverlapped, clientSecurity: noSecurity) == 0
+		end 'eventPipe'
+
+		// eventChildPipe makes a named pipe into ends, its read end and then its write end, whose server end, overlapped, is the
+		// one this process uses and whose client end, which waits as any handle does, is the one the child inherits. The child writes
+		// the pipe where childWrites is set. It gives 0, or the failure that carries the error of the creation.
+		function eventChildPipe(ends Count, childWrites bool) returns Count
+			let security = inheritableSecurity()
+			let failure = namedPipe(ends, serverReads: childWrites, clientFlags: 0, clientSecurity: security)
+			freeUncounted(security)
+			return failure
+		end 'eventChildPipe'
+
+		// A pipe's name is maxon's: `\\.\pipe\mx` and sixteen lowercase hexadecimal digits, the process's id above a per-process serial.
+		let pipeNamePrefix = "\\\\.\\pipe\\mx"
+
+		let pipeNameHalfDigits = 8 as Count
+
+		let hexNibbleBits = 4 as Count
+
+		let hexNibbleMask = 15 as Count
+
+		let hexDecimalDigits = 10 as Count
+
+		let hexZeroUnit = 48 as Count
+
+		let hexLetterAUnit = 97 as Count
+
+		let wordHalfBits = 32 as Count
+
+		// storePipeNameDigits stores the eight lowercase hexadecimal digits of the low 32 bits of value, the highest first, as the
+		// units of name from the index first.
+		function storePipeNameDigits(name Count, first Count, value Count)
+			var shift = wordHalfBits
+			for at in 0 upto pipeNameHalfDigits 'digits'
+				shift = __Raw.wrappingSub(shift, right: hexNibbleBits)
+				let nibble = (value shr shift) and hexNibbleMask
+				let unit = __Raw.wrappingAdd(hexZeroUnit, right: nibble) if nibble < hexDecimalDigits else __Raw.wrappingAdd(hexLetterAUnit, right: __Raw.wrappingSub(nibble, right: hexDecimalDigits))
+				storeUnit(name, index: __Raw.wrappingAdd(first, right: at), value: unit)
+			end 'digits'
+		end 'storePipeNameDigits'
+
+		// pipeNameOf is the new zero-terminated UTF-16 name of the pipe of a process's id and a serial.
+		function pipeNameOf(process Count, serial Count) returns Count
+			let prefixUnits = __Raw.stringLength(pipeNamePrefix)
+			let units = __Raw.wrappingAdd(prefixUnits, right: __Raw.wrappingAdd(pipeNameHalfDigits, right: pipeNameHalfDigits))
+			let name = allocUncounted(try (units + 1) * wideUnitBytes otherwise panic("a pipe name past memory"))
+			_ = utf16FromUtf8(__Raw.stringBytes(pipeNamePrefix), byteLength: prefixUnits, dst: name)
+			storePipeNameDigits(name, first: prefixUnits, value: process)
+			storePipeNameDigits(name, first: __Raw.wrappingAdd(prefixUnits, right: pipeNameHalfDigits), value: serial and lowHalfMask)
+			storeUnit(name, index: units, value: 0)
+			return name
+		end 'pipeNameOf'
+
+		// namedPipe makes a named pipe of the process's and a serial into ends, its read end and then its write end: the server end,
+		// overlapped and never inherited, reads where serverReads is set and writes where it is not, and the client end does the
+		// other, opened with the flags and the security attributes given. It gives 0, or the failure that carries the Win32 error of the
+		// call that failed: ERROR_PIPE_BUSY where another process holds the name of a single-instance pipe.
+		function namedPipe(ends Count, serverReads bool, clientFlags Count, clientSecurity Count) returns Count
+			let scheduler = schedulerOf(__Raw.threadContext())
+			let serial = __Raw.atomicAdd(scheduler, offset: schedPipeSerialOffset, value: 1)
+			let process = dword(__Raw.callImport0("GetCurrentProcessId"))
+			let name = pipeNameOf(process, serial: serial)
+			let server = __Raw.callImport8("CreateNamedPipeW", arg1: name, arg2: pipeOpenMode if serverReads else pipeOpenModeWrite, arg3: pipeMode, arg4: onePipeInstance, arg5: pipeBufferBytes, arg6: pipeBufferBytes, arg7: defaultPipeTimeout, arg8: noSecurity)
+			if server == invalidHandle 'refused'
+				let refusal = win32Error()
+				freeUncounted(name)
+				return pipeFailure(refusal)
+			end 'refused'
+			let client = __Raw.callImport7("CreateFileW", arg1: name, arg2: genericWrite if serverReads else genericRead, arg3: noSharing, arg4: clientSecurity, arg5: openExisting, arg6: clientFlags, arg7: noTemplate)
+			let unopening = win32Error()
+			freeUncounted(name)
+			if client == invalidHandle 'unopened'
+				closeHandle(server)
+				return pipeFailure(unopening)
+			end 'unopened'
+			__Raw.storeWord(ends, offset: 0, value: server if serverReads else client)
+			__Raw.storeWord(ends, offset: wordBytes, value: client if serverReads else server)
+			return 0
+		end 'namedPipe'
+
+		// closeSystemHandle closes a handle of the system's, an fd or a HANDLE: an end of a pipe, a file or the null device, after
+		// eventForget of its entry where the event queue watches it.
+		function closeSystemHandle(handle Count)
+			closeHandle(handle)
+		end 'closeSystemHandle'
+	#endif
 #endif

@@ -60,6 +60,7 @@ export function compileProgram(mutates p ast.Project, consumes modules UnitList,
 	var heapProfile = Option.none as Option with String
 	if p.switches.profilesHeap then heapProfile = Option.some(mxdbg.mxheapPathOf(project.absolutePath(delivery.executable)))
 	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(delivery.executable, version: version), coverage: coverage, heapProfile: heapProfile, mapsSymbols: delivery.symbolMap.isSome(), describes: false)
+	if linked.refused.count() > 0 then return LinkFacts.refusing(exchange(linked.refused, value: ast.StringList.create(0)), copies: exchange(linked.copies, value: InstanceCopies.make(false)))
 	stampBuildId(linked.image.file)
 	var sidecar = Option.none as Option with ByteArray
 	if delivery.sidecar.isSome() then sidecar = Option.some(sidecarBytes(p, lines: linked.lines))
@@ -96,12 +97,19 @@ export type LinkFacts
 	export var scheduled as bool
 	export var copies as InstanceCopies
 	export var pending as Option with PendingDelivery
+	// refused is what the link found that the runtime of the target cannot give the program (Linked.refused), which the compile
+	// reports as errors: no file is made then.
+	export var refused as ast.StringList
 
 	export static function make(scheduled bool, consumes copies InstanceCopies, consumes pending Option with PendingDelivery) returns LinkFacts
-		return LinkFacts{scheduled: scheduled, copies: copies, pending: pending}
+		return LinkFacts{scheduled: scheduled, copies: copies, pending: pending, refused: ast.StringList.create(0)}
 	end 'make'
 
 	export static function none() returns LinkFacts
-		return LinkFacts{scheduled: false, copies: InstanceCopies.make(false), pending: Option.none}
+		return LinkFacts{scheduled: false, copies: InstanceCopies.make(false), pending: Option.none, refused: ast.StringList.create(0)}
 	end 'none'
+
+	export static function refusing(consumes refused ast.StringList, consumes copies InstanceCopies) returns LinkFacts
+		return LinkFacts{scheduled: false, copies: copies, pending: Option.none, refused: refused}
+	end 'refusing'
 end 'LinkFacts'

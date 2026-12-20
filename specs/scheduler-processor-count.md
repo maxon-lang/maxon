@@ -261,7 +261,7 @@ end 'main'
 ```
 
 <!-- test: scheduler-processor-count.rejected-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 A WASI component has no green-thread scheduler, so the call is refused at the span the user wrote, naming
 the stdlib function rather than a line inside `stdlib/`.
 ```maxon
@@ -271,5 +271,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: 'Scheduler.processorCount' lowers to the runtime entry '__sched_processor_count', which has no wasm32-wasi implementation
+error E3104: specs/scheduler-processor-count/scheduler-processor-count.rejected-on-wasm.maxon:3:20: 'Scheduler.processorCount' lowers to the runtime entry 'rt.os.processorCount', which has no wasm32-wasi implementation
 ```

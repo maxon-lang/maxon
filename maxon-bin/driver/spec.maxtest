@@ -40,14 +40,7 @@ test 'a host directive that names no capability is a skip of its own, on any hos
 end 'a host directive that names no capability is a skip of its own, on any host'
 
 test 'a held row skipped for a capability the host lacks is kept, and one that network: live leaves out is lost'
-	var options = SpecOptions.new()
-	options.requirePassed = true
-	let list = "s.md: s.v6\ns.md: s.net\ns.md: s.v7\n"
-	let before = match consumes passedRowsOf(list) 'rows'
-		rows(value) gives value
-		refused(reason) panic("the list is refused: {reason}")
-	end 'rows'
-	var run = SpecRun.make(options.clone(), before: before, listPath: "", includesManual: false, slowest: 0, host: "x64-linux", honours: honouring(HostCapabilities.create(0)))
+	var run = listRun("x64-linux", list: "s.md: s.v6\ns.md: s.net\ns.md: s.v7\n", record: false)
 	unsupportedTake(run, key: "s.md: s.v6", test: directed("host: ipv6"))
 	if run.lost != 0 then panic("a row skipped for a capability the host lacks is lost")
 	unsupportedTake(run, key: "s.md: s.net", test: directed("network: live"))
@@ -105,6 +98,15 @@ test 'the probe of ipv6 through the host runner finds IPv6 exactly where this pr
 	let binds = bindsIpv6Loopback()
 	if found.contains(HostCapability.ipv6) != binds then panic("the probe found IPv6: {found.contains(HostCapability.ipv6)}, and a bind of ::1 here succeeds: {binds}")
 end 'the probe of ipv6 through the host runner finds IPv6 exactly where this process binds ::1'
+
+test 'the probe of ipv6 for wasm32-wasi finds none, since the target refuses the program that binds a socket'
+	var process = TestProcess.start()
+	let wasm = wasmTarget()
+	let shared = prepareSharedRuntime(wasm, given: process.options(project.findHome()))
+	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: false, shared: shared, runner: TargetRunner.native, target: wasm, pins: HashPins.forRun())
+	process.ended()
+	if found.contains(HostCapability.ipv6) then panic("the probe found IPv6 for wasm32-wasi")
+end 'the probe of ipv6 for wasm32-wasi finds none, since the target refuses the program that binds a socket'
 
 test 'a probe that ends other than present or absent fails the run, and is never read as absent'
 	requireSkip(Option.some(probeVerdictText(exitVerdict(probePresentExit, what: "the probe", stderr: ""))), want: "present", what: "the verdict of exit 0")

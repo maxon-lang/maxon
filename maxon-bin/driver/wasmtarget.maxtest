@@ -1,0 +1,68 @@
+// wasmOptionsFor are the options the driver compiles the programs of command with for the target wasm32-wasi.
+function wasmOptionsFor(command String) returns Options
+	var process = TestProcess.start()
+	var options = process.options(ast.Home.none())
+	options.target = wasmTarget()
+	options.buildsFor(command, writesDebugInfo: true)
+	process.ended()
+	return options
+end 'wasmOptionsFor'
+
+// wasmTarget is the target named wasm32-wasi, which the compiler has.
+function wasmTarget() returns ast.Target
+	return match consumes targetNamed("wasm32-wasi") 'named'
+		some(target) gives target
+		none gives panic("wasm32-wasi is no target of the compiler")
+	end 'named'
+end 'wasmTarget'
+
+test 'wasm32-wasi is a target that is WebAssembly and the others are not'
+	let wasm = wasmTarget()
+	if not wasm.isWasm() or wasm.name() != "wasm32-wasi" or wasm.os() != "Wasi" or wasm.archText() != "wasm32" then panic("wasm32-wasi is {wasm.name()}, os {wasm.os()}, arch {wasm.archText()}, WebAssembly {wasm.isWasm()}")
+	for target in ast.knownTargets() 'targets'
+		if target.name() != wasm.name() and target.isWasm() then panic("{target.name()} is WebAssembly")
+	end 'targets'
+	if not targetRoster().endsWith(", wasm32-wasi") then panic("the roster of targets ends in {targetRoster()}")
+end 'wasm32-wasi is a target that is WebAssembly and the others are not'
+
+test 'a build for wasm32-wasi writes no debug info, whatever the command'
+	for command in [commandline.buildCommandName, commandline.runCommandName, commandline.testCommandName] 'writers'
+		if wasmOptionsFor(command).debugInfo then panic("{command}: a build for wasm32-wasi writes debug info")
+	end 'writers'
+end 'a build for wasm32-wasi writes no debug info, whatever the command'
+
+test 'a build for wasm32-wasi takes no build cache, and a build for the host does'
+	var made = TestDirectory.make("wasm-target", of: "cache")
+	var options = cachedOptions(made, name: "cache")
+	let host = usesBuildCache(options)
+	options.target = wasmTarget()
+	let wasm = usesBuildCache(options)
+	made.ended()
+	if not host or wasm then panic("the build cache is taken by the host: {host}, by wasm32-wasi: {wasm}")
+end 'a build for wasm32-wasi takes no build cache, and a build for the host does'
+
+test 'the options of a compile at another home keep its target, so that a spec case staged in the library takes no build cache of the host'
+	var made = TestDirectory.make("wasm-target", of: "at-home")
+	var options = cachedOptions(made, name: "cache")
+	var hosted = options.atHome(ast.Home.none())
+	takeCache(hosted, dir: options.cacheDir, compiler: options.compiler)
+	options.target = wasmTarget()
+	var staged = options.atHome(ast.Home.none())
+	takeCache(staged, dir: options.cacheDir, compiler: options.compiler)
+	made.ended()
+	if staged.target.name() != "wasm32-wasi" then panic("the options at another home are for {staged.target.name()}")
+	if not hosted.speculates or staged.speculates then panic("the options at another home take the build cache: the host's {hosted.speculates}, wasm32-wasi's {staged.speculates}")
+end 'the options of a compile at another home keep its target, so that a spec case staged in the library takes no build cache of the host'
+
+test 'the options that need a sidecar, a monitor, a symbol map or preemption are refused for wasm32-wasi, and the rest are not'
+	for flag in [commandline.coverageFlag, commandline.heapProfileFlag, commandline.debugStreamFlag, commandline.emitMapFlag, commandline.fastPreemptionFlag] 'refused'
+		if not wasmRefusalOf(flag).isSome() then panic("{flag} is not refused for wasm32-wasi")
+	end 'refused'
+	for flag in [commandline.sanitizeFlag, commandline.poisonFreedFlag, commandline.noDebugInfoFlag, commandline.verifyIrFlag] 'taken'
+		if wasmRefusalOf(flag).isSome() then panic("{flag} is refused for wasm32-wasi")
+	end 'taken'
+	match consumes refusedForWasm(StringArray from [commandline.sanitizeFlag], command: commandline.buildCommandName, target: wasmTarget()) 'sanitize'
+		some(_) then panic("--sanitize ends a build for wasm32-wasi")
+		none then break
+	end 'sanitize'
+end 'the options that need a sidecar, a monitor, a symbol map or preemption are refused for wasm32-wasi, and the rest are not'

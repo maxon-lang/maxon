@@ -360,6 +360,19 @@ A case whose source names a library type that a target's system lacks (the facil
 alone. A marker is for a case that would otherwise go RED — an ISA-specific codegen reading (register pressure,
 `.rdata`, emitted symbol names) or a POSIX or Windows shell spelling — and the prose above it states its reason.
 
+A case that a target refuses with `E3104` (a call that lowers to a runtime entry the target has no implementation of, a library
+type or an intrinsic its system lacks) needs no marker: where the case does not expect `E3104`, whether it is a run case or an error
+case that expects another code, its compile for that target is no verdict, and the run reports it as a counted skip,
+`unsupported on <target>: E3104 <the refusal, naming the entry>`, whatever the other errors of its compile. The reason is the
+compiler's own, so no spec file keeps a list of the targets that lack an entry. A case of the run's passed list that falls to `E3104` is
+LOST under `--require-passed`, as any listed case that is skipped; a case that expects `E3104` is judged against its block.
+
+`wasm32-wasi` is one of the targets a marker may name, for a case it cannot serve for a reason that is no `E3104` refusal:
+`<!-- unsupported-targets: wasm32-wasi -->`. A case that only `wasm32-wasi` runs, because it is about a WebAssembly program, names the four
+native targets, `<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->` (the converter writes that order), which is not a list of every target.
+`spec-test --target=wasm32-wasi` holds the cases it runs to `specs/passed.wasm32-wasi.txt`, the target's own list of unscoped
+rows, and `specs/passed.txt` is the native targets'.
+
 #### Blocks
 
 A case holds one block of each kind: one ` ```maxon ` program, one ` ```exitcode `, one each of the portable

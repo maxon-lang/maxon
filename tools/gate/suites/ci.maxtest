@@ -1,7 +1,7 @@
 // CI runs every part of the gate (allParts) on each lane whose row of targets.tsv has the role gate or the role
 // cross-built-compiler: the job `main`, and a job for each of the row's gate-parts, which a comma separates and each of which joins
 // its parts with partJoiner. A part that no job runs is a check that no push makes, and one that two jobs run is a job's time spent
-// twice.
+// twice. The parts that every lane runs (everyLaneParts) are run once on each lane; any other part is run on one lane alone.
 
 test 'the jobs of every gate lane run every part of the gate once'
 	let lanes = try ciLanes(repositoryRoot) otherwise (error) 'unread'
@@ -16,7 +16,7 @@ test 'the jobs of every gate lane run every part of the gate once'
 			end 'refused'
 			runs.append(partNames(job))
 		end 'jobs'
-		for part in allParts() 'parts'
+		for part in everyLaneParts() 'parts'
 			var times = 0 as Count
 			for each in runs 'runs'
 				if each == part then times = try times + 1 otherwise panic("too many jobs")
@@ -25,6 +25,27 @@ test 'the jobs of every gate lane run every part of the gate once'
 		end 'parts'
 	end 'lanes'
 end 'the jobs of every gate lane run every part of the gate once'
+
+test 'every part that not every lane runs is run by the jobs of exactly one lane, once'
+	let lanes = try ciLanes(repositoryRoot) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	for part in allParts() 'parts'
+		if everyLaneParts().contains(part) then continue 'parts'
+		var lanesRunning = StringArray.create(0)
+		for lane in lanes 'lanes'
+			var times = 0 as Count
+			for job in lane.jobs() 'jobs'
+				for each in partNames(job) 'names'
+					if each == part then times = try times + 1 otherwise panic("too many jobs")
+				end 'names'
+			end 'jobs'
+			if times > 1 then panic("{lane.target}'s jobs run the part {part} {times} times, want once")
+			if times == 1 then lanesRunning.push(lane.target.clone())
+		end 'lanes'
+		if lanesRunning.count() != 1 then panic("the part {part} is run by the jobs of {lanesRunning.count()} lanes ({lanesRunning.joined(separator: ", ")}), want one: name it in the gate-parts of one row of targets.tsv")
+	end 'parts'
+end 'every part that not every lane runs is run by the jobs of exactly one lane, once'
 
 // A target with no seed runs `gate suites` in the jobs of its own row, which is no row with the role gate.
 test 'every target with no seed has a lane that runs gate suites'

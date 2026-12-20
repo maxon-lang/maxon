@@ -1,0 +1,324 @@
+// The wasm encoder and the component envelope. What an engine runs is the lane's to prove: these hold the bytes to what the
+// WebAssembly specification and `wasm-tools` write for the same input.
+
+// expectWasmHex holds bytes to the hex of what is expected.
+function expectWasmHex(bytes ByteArray, expected String, label String)
+	let got = Hex.encode(bytes)
+	if got != expected then panic("{label}: expected {expected}, got {got}")
+end 'expectWasmHex'
+
+// bytesFrom is a copy of the bytes from start up to until.
+function bytesFrom(bytes ByteArray, start Count, until Count) returns ByteArray
+	var copy = ByteArray.create(0)
+	for i in start upto until 'bytes'
+		copy.push(try bytes.get(i) otherwise panic("a range past the end"))
+	end 'bytes'
+	return copy
+end 'bytesFrom'
+
+function ulebHex(v Count) returns String
+	var bytes = ByteArray.create(0)
+	pushUleb128(bytes, v: v)
+	return Hex.encode(bytes)
+end 'ulebHex'
+
+function slebHex(v FullRangeInt) returns String
+	var bytes = ByteArray.create(0)
+	pushSleb128(bytes, v: v)
+	return Hex.encode(bytes)
+end 'slebHex'
+
+function expectWasmEqual(got String, expected String, label String)
+	if got != expected then panic("{label}: expected {expected}, got {got}")
+end 'expectWasmEqual'
+
+test 'wasm uleb128 of the edges of its byte counts'
+	expectWasmEqual(ulebHex(0), expected: "00", label: "0")
+	expectWasmEqual(ulebHex(127), expected: "7f", label: "127")
+	expectWasmEqual(ulebHex(128), expected: "8001", label: "128")
+	expectWasmEqual(ulebHex(624485), expected: "e58e26", label: "the specification's example")
+	expectWasmEqual(ulebHex(16383), expected: "ff7f", label: "two bytes full")
+	expectWasmEqual(ulebHex(16384), expected: "808001", label: "three bytes")
+	expectWasmEqual(ulebHex(4294967295), expected: "ffffffff0f", label: "u32 max")
+	expectWasmEqual(ulebHex(18446744073709551615), expected: "ffffffffffffffffff01", label: "u64 max")
+end 'wasm uleb128 of the edges of its byte counts'
+
+test 'wasm sleb128 of the edges of its byte counts and of its sign'
+	expectWasmEqual(slebHex(0), expected: "00", label: "0")
+	expectWasmEqual(slebHex(63), expected: "3f", label: "63")
+	expectWasmEqual(slebHex(64), expected: "c000", label: "64 needs a byte for its sign")
+	expectWasmEqual(slebHex(127), expected: "ff00", label: "127")
+	expectWasmEqual(slebHex(-1), expected: "7f", label: "-1")
+	expectWasmEqual(slebHex(-64), expected: "40", label: "-64")
+	expectWasmEqual(slebHex(-65), expected: "bf7f", label: "-65")
+	expectWasmEqual(slebHex(-128), expected: "807f", label: "-128")
+	expectWasmEqual(slebHex(-123456), expected: "c0bb78", label: "the specification's example")
+	expectWasmEqual(slebHex(9223372036854775807), expected: "ffffffffffffffffff00", label: "i64 max")
+	expectWasmEqual(slebHex(-9223372036854775808), expected: "8080808080808080807f", label: "i64 min")
+end 'wasm sleb128 of the edges of its byte counts and of its sign'
+
+test 'wasm instructions carry their immediates in the encoding of their kind'
+	var body = WasmBody.make()
+	body.i32Const(-1)
+	body.i64Const(300)
+	body.localGet(200)
+	body.memory(WasmMemOp.i64Load, offset: 16)
+	body.memory(WasmMemOp.i32Store8, offset: 3)
+	body.callIndirect(5)
+	body.brTable(WasmIndexList from [2, 1], defaultTarget: 0)
+	body.memoryCopy()
+	body.memoryFill()
+	body.f64Const(0x3FF0000000000000)
+	expectWasmHex(body.bytes(), expected: "417f42ac0220c8012903103a00031105000e02020100fc0a0000fc0b0044000000000000f03f", label: "a body")
+end 'wasm instructions carry their immediates in the encoding of their kind'
+
+test 'wasm a section is its id, the length of its payload and the payload'
+	var bytes = ByteArray.create(0)
+	pushSection(bytes, id: wasmSectionType, payload: ByteArray.filled(3, value: 7 as Byte))
+	expectWasmHex(bytes, expected: "0103070707", label: "a short payload")
+	var long = ByteArray.create(0)
+	pushSection(long, id: wasmSectionData, payload: ByteArray.filled(200, value: 0 as Byte))
+	if long.count() != 203 then panic("a payload of 200 bytes is framed in 3 more: {long.count()}")
+	expectWasmHex(bytesFrom(long.clone(), start: 0, until: 3), expected: "0bc801", label: "its length takes two bytes")
+end 'wasm a section is its id, the length of its payload and the payload'
+
+test 'wasm a module of one function is its sections in id order, and equal function types share an index'
+	var b = WasmModuleBuilder.make()
+	let none = b.internFuncType(WasmTypeList.create(0), results: WasmTypeList.create(0))
+	let returnsI32 = b.internFuncType(WasmTypeList.create(0), results: singleType(WasmValType.i32))
+	if b.internFuncType(WasmTypeList.create(0), results: WasmTypeList.create(0)) != none then panic("an equal function type has an index of its own")
+	if returnsI32 != 1 then panic("the second function type is at {returnsI32}")
+	var body = WasmBody.make()
+	body.i32Const(42)
+	let mainIdx = b.addFunction(returnsI32, localTypes: WasmTypeList.create(0), body: body.bytes(), debugName: "main")
+	b.exportFunc("main", funcIdx: mainIdx)
+	b.declareMemory(1)
+	b.exportMemory("memory")
+	let header = "0061736d01000000"
+	let types = "0108026000006000017f"
+	let functions = "03020101"
+	let memory = "0503010001"
+	let exports = "071102046d61696e0000066d656d6f72790200"
+	let code = "0a06010400412a0b"
+	let names = "000e046e616d6501070100046d61696e"
+	expectWasmHex(b.finish(), expected: "{header}{types}{functions}{memory}{exports}{code}{names}", label: "a module")
+end 'wasm a module of one function is its sections in id order, and equal function types share an index'
+
+test 'wasm a module of tables, a global and a segment is its sections in id order'
+	var b = WasmModuleBuilder.make()
+	let typeIdx = b.internFuncType(WasmTypeList.create(0), results: WasmTypeList.create(0))
+	var body = WasmBody.make()
+	body.globalGet(0)
+	body.drop()
+	let funcIdx = b.addFunction(typeIdx, localTypes: WasmTypeList.create(0), body: body.bytes(), debugName: "")
+	b.addTable(2, fixed: true)
+	b.declareMemory(2)
+	_ = b.addGlobal(WasmValType.i32, mutable: true, initial: 65536)
+	b.exportTable("table", tableIdx: 0)
+	b.addElement(1, funcs: WasmIndexList from [funcIdx])
+	b.addDataSegment(1024, bytes: ByteArray.filled(2, value: 255 as Byte))
+	let header = "0061736d01000000"
+	let types = "010401600000"
+	let functions = "03020100"
+	let tables = "04050170010202"
+	let memory = "0503010002"
+	let globals = "0608017f01418080040b"
+	let exports = "070901057461626c650100"
+	let elements = "0907010041010b0100"
+	let code = "0a0701050023001a0b"
+	let data = "0b0901004180080b02ffff"
+	expectWasmHex(b.finish(), expected: "{header}{types}{functions}{tables}{memory}{globals}{exports}{elements}{code}{data}", label: "a module")
+end 'wasm a module of tables, a global and a segment is its sections in id order'
+
+// minimalCoreModule is a module of the shape the component wraps: the 12 imports, a memory, a cabi_realloc that no import
+// reaches here, and a run that returns 0, which a component reads as ok.
+function minimalCoreModule() returns ByteArray
+	var b = WasmModuleBuilder.make()
+	addWasiImports(b)
+	let reallocType = b.internFuncType(valTypesOf("iiii"), results: valTypesOf("i"))
+	let runType = b.internFuncType(valTypesOf(""), results: valTypesOf("i"))
+	var realloc = WasmBody.make()
+	realloc.unreachable()
+	let reallocIdx = b.addFunction(reallocType, localTypes: WasmTypeList.create(0), body: realloc.bytes(), debugName: wasiReallocExport)
+	var run = WasmBody.make()
+	run.i32Const(0)
+	let runIdx = b.addFunction(runType, localTypes: WasmTypeList.create(0), body: run.bytes(), debugName: "run")
+	b.declareMemory(1)
+	b.exportMemory(wasiMemoryExport)
+	b.exportFunc(wasiReallocExport, funcIdx: reallocIdx)
+	b.exportFunc(wasiRunExport, funcIdx: runIdx)
+	return b.finish()
+end 'minimalCoreModule'
+
+// componentLayout is the sections of a component as their ids in order, separated by spaces, and the payloads of the core
+// module sections.
+type ComponentLayout
+	var ids as String
+	var coreModules as ByteArrays
+
+	static function read(bytes ByteArray) returns ComponentLayout
+		var layout = ComponentLayout{ids: "", coreModules: ByteArrays.create(0)}
+		var at = 8 as Count
+		while at < bytes.count() 'sections'
+			let id = bytes.get(at) as Count
+			let length = readUlebAt(bytes, at: target.sum(at, b: 1))
+			let start = target.sum(target.sum(at, b: 1), b: ulebLength(length))
+			layout.ids = "{layout.ids}{id} "
+			if id == componentSectionCoreModule then layout.coreModules.push(bytesFrom(bytes, start: start, until: target.sum(start, b: length)))
+			at = target.sum(start, b: length)
+		end 'sections'
+		return layout
+	end 'read'
+end 'ComponentLayout'
+
+function ulebLength(v Count) returns Count
+	var bytes = ByteArray.create(0)
+	pushUleb128(bytes, v: v)
+	return bytes.count()
+end 'ulebLength'
+
+function readUlebAt(bytes ByteArray, at Count) returns Count
+	var value = 0 as Count
+	var scale = 1 as Count
+	for i in at upto bytes.count() 'digits'
+		let b = bytes.get(i) as Count
+		value = target.sum(value, b: target.product(b and 127, b: scale))
+		if (b and 128) == 0 then return value
+		scale = target.product(scale, b: 128)
+	end 'digits'
+	panic("a LEB128 that does not end")
+end 'readUlebAt'
+
+// The bytes of the shim and the fixup modules that `wasm-tools component new` writes for this import set, without its
+// producers section.
+let wasmToolsShim = "0061736d01000000010c0260047f7f7f7f0060017f000305040001010104050170010404071c05013000000131000101320002013300030824696d706f72747301000a2f040f00200020012002200341001100000b0900200041011101000b0900200041021101000b0900200041031101000b"
+
+let wasmToolsFixup = "0061736d01000000010c0260047f7f7f7f0060017f000224050001300000000131000100013200010001330001000824696d706f7274730170010404090a010041000b0400010203"
+
+// The sections of the component `wasm-tools component new` writes for the module, by id, and the bytes it adds around the
+// module and its section header, once the tool's custom sections are stripped.
+let wasmToolsSectionIds = "7 10 7 10 7 10 6 7 10 6 7 10 6 7 10 7 10 6 7 10 7 10 7 10 1 1 1 2 6 8 2 6 8 2 6 2 6 8 2 6 8 2 6 8 6 8 2 6 8 6 8 2 6 2 6 2 6 8 6 8 6 8 6 8 2 7 6 8 4 5 11 "
+
+let wasmToolsEnvelopeBytes = 2373 as Count
+
+// readComponent is the layout of a component that is what wasm-tools writes for a module: the preamble of a component and the
+// sections it writes, in its order.
+function readComponent(component ByteArray) returns ComponentLayout
+	expectWasmHex(bytesFrom(component.clone(), start: 0, until: 8), expected: "0061736d0d000100", label: "the preamble of a component")
+	let layout = ComponentLayout.read(component)
+	expectWasmEqual(layout.ids, expected: wasmToolsSectionIds, label: "the sections")
+	return layout
+end 'readComponent'
+
+test 'wasm the component envelope is the parts wasm-tools writes around the module, which is embedded as it is'
+	let core = minimalCoreModule()
+	let component = wrapInComponent(core.clone())
+	let layout = readComponent(component.clone())
+	if layout.coreModules.count() != 3 then panic("the component embeds {layout.coreModules.count()} core modules, not 3")
+	expectWasmHex(layout.coreModules.get(0).clone(), expected: Hex.encode(core.clone()), label: "the module")
+	expectWasmHex(layout.coreModules.get(1).clone(), expected: wasmToolsShim, label: "the shim")
+	expectWasmHex(layout.coreModules.get(2).clone(), expected: wasmToolsFixup, label: "the fixup")
+	// Every byte but the module and its section header (an id and the length) is the tool's.
+	let header = target.sum(1, b: ulebLength(core.count()))
+	let expected = target.sum(wasmToolsEnvelopeBytes, b: target.sum(header, b: core.count()))
+	if component.count() != expected then panic("the component is {component.count()} bytes, expected {expected}")
+end 'wasm the component envelope is the parts wasm-tools writes around the module, which is embedded as it is'
+
+// The emitter. A function of the IR is a function of the module: its instruction bytes (the link frames them with their locals
+// and their end), its signature in words, and the calls and data it leaves to the link as fixups, whose 5-byte indexes it
+// pads.
+
+function wasmProject() returns ast.Project
+	return ir.irProject(target: ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi))
+end 'wasmProject'
+
+// addOneFunction is a function of a parameter that gives it plus one.
+function addOneFunction(decl ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "addOne", paramCount: 1)
+	let value = loadedParam(b, param: 0)
+	let sum = b.addConstant(value, value: 1)
+	b.finish(ir.newRet(sum))
+	return b.f
+end 'addOneFunction'
+
+// signatureOf is the signature of a function of a unit, the nth in the order of its code.
+function signatureOf(u CodeUnit, at Count) returns WasmSignature
+	let f = try u.wasmFunctions.get(at) otherwise panic("the unit holds no function {at}")
+	return f.signature.clone()
+end 'signatureOf'
+
+// expectPlainFunction holds the first function of u to the instructions the hex gives and to a signature of one word that does not
+// throw.
+function expectPlainFunction(u CodeUnit, expected String, label String)
+	expectWasmHex(u.asm.code, expected: expected, label: label)
+	let f = signatureOf(u, at: 0)
+	if f.words != 1 or f.throwing then panic("{label} is {f.words} words, throwing {f.throwing}")
+end 'expectPlainFunction'
+
+test 'wasm the body of a function of one block is its instructions, with the result after its two words'
+	var p = wasmProject()
+	let id = addFunction(p, name: "addOne", errTy: ast.noType)
+	expectPlainFunction(unitOf(p, f: addOneFunction(id)), expected: "2000210142012102200120027c2103200342000f", label: "addOne")
+end 'wasm the body of a function of one block is its instructions, with the result after its two words'
+
+test 'wasm a loop is a dispatcher on the block to go to, and its slots are a frame of the shadow stack'
+	var p = wasmProject()
+	let id = addFunction(p, name: "sum", errTy: ast.noType)
+	expectPlainFunction(unitOf(p, f: sumFunction(id)), expected: "230041206b221023014904404200420042001080808080001a1a000b20102400201041004120fc0b000340024002400240024020110e0400010203030b420021012010ad210e200ea72001370300420121022010ad42107c210e200ea72002370300410121110c030b200021032010ad42107c210e200ea729030021042004200357ad210520054200520440410221110c0305410321110c030b0b2010ad210e200ea729030021062010ad42107c210e200ea72903002107200620077c21082010ad210e200ea7200837030042012109200720097c210a2010ad42107c210e200ea7200a370300410121110c010b2010ad210e200ea7290300210b201041206a2400200b42000f0b00", label: "sum")
+end 'wasm a loop is a dispatcher on the block to go to, and its slots are a frame of the shadow stack'
+
+// callerFunction calls the function callee with a constant and gives what it gives.
+function callerFunction(decl ast.FuncID, callee ast.FuncID) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "caller", paramCount: 0)
+	let result = b.callWithConstant(callee, value: 5, errReg: ir.noReg)
+	b.finish(ir.newRet(result))
+	return b.f
+end 'callerFunction'
+
+test 'wasm a call is the call of an index the link writes, padded to five bytes, and a fixup that names the callee'
+	var p = wasmProject()
+	let callee = addFunction(p, name: "addOne", errTy: ast.noType)
+	let id = addFunction(p, name: "caller", errTy: ast.noType)
+	let u = unitOf(p, f: callerFunction(id, callee: callee))
+	expectWasmHex(u.asm.code, expected: "4205210020001080808080001a2101200142000f", label: "caller")
+	if u.asm.symbolFixups.count() != 1 then panic("the call has {u.asm.symbolFixups.count()} fixups")
+	let fixup = u.asm.symbolFixups.get(0)
+	if fixup.kind != FixupKind.wasmIndex then panic("the call's fixup is not of an index")
+	expectWasmEqual(fixup.symbol, expected: "export::addOne", label: "the callee")
+end 'wasm a call is the call of an index the link writes, padded to five bytes, and a fixup that names the callee'
+
+test 'wasm a function that throws returns its error as a third word, and the call of it takes the word'
+	var p = wasmProject()
+	let half = addFunction(p, name: "half", errTy: p.builtins.arithmeticErrorTy)
+	let caller = addFunction(p, name: "main", errTy: ast.noType)
+	let thrower = unitOf(p, f: halfFunction(half))
+	expectWasmHex(thrower.asm.code, expected: "0340024002400240200b0e03000102020b200021014201210220012002832103200342005204404101210b0c03054102210b0c030b0b420121044200420020040f0b42022105200120057f21062006420042000f0b00", label: "half")
+	let signature = signatureOf(thrower, at: 0)
+	if signature.words != 1 or not signature.throwing then panic("half is {signature.words} words, throwing {signature.throwing}")
+	var b = ir.FnBuilder.new(caller, name: "main", paramCount: 0)
+	let result = callHalf(b, half: half, value: 4, fails: 1, goesOn: 2)
+	b.finish(ir.newRet(result))
+	let failed = b.constant(1)
+	b.finish(ir.newRet(failed))
+	let calling = unitOf(p, f: b.f)
+	expectWasmHex(calling.asm.code, expected: "034002400240024020080e03000102020b42042100200010808080800021011a210220014200520440410121080c0305410221080c030b0b200242000f0b42012103200342000f0b00", label: "main")
+end 'wasm a function that throws returns its error as a third word, and the call of it takes the word'
+
+// linkedComponent is the image of a program of one function, main, which returns 42 by way of arithmetic, linked as the driver
+// links it for WebAssembly, with a runtime of stand-ins.
+function linkedComponent() returns ByteArray
+	var p = wasmProject()
+	let mainId = addFunction(p, name: "main", errTy: ast.noType)
+	let linked = linkIr(p, fns: ir.oneFunction(arithmeticMain(mainId)), entry: mainId, count: false)
+	return linked.image.file.clone()
+end 'linkedComponent'
+
+test 'wasm a program is linked into a component that holds its module, which exports run, cabi_realloc and its memory'
+	let layout = readComponent(linkedComponent())
+	let core = layout.coreModules.get(0).clone()
+	expectWasmHex(bytesFrom(core.clone(), start: 0, until: 8), expected: "0061736d01000000", label: "the preamble of the module")
+	let hex = Hex.encode(core)
+	for name in ["run", "cabi_realloc", "memory"] 'exports'
+		if not hex.contains(Hex.encode(name.toByteArray())) then panic("the module does not export {name}")
+	end 'exports'
+end 'wasm a program is linked into a component that holds its module, which exports run, cabi_realloc and its memory'

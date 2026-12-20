@@ -826,25 +826,18 @@ end 'main'
 3
 ```
 
-<!-- test: builtins-mm-counters.all-six-run-on-wasm -->
+<!-- test: builtins-mm-counters.the-counters-run-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-**THE ACCEPTANCE HALF OF THE TARGET PAIR.** The six counters reach no OS — each sums a column of the
-allocator's own state region — so they lower on every target the compiler emits and are refused nowhere. Pinned on the lane that REFUSES
-`__Builtins.threadCpuTicks()` (`builtins-clock.md`'s `thread-cpu-ticks-rejected-on-wasm`), because
-that refusal alone cannot tell a narrow gate from a compiler that has stopped serving the whole
-instrumentation family there.
-
-It is also the one case that names all six in one program, and so the only place `mmRawAllocBytes`
-is exercised outside the scheduler cases. The three raw readers must answer exactly 0: every slab request
-this program makes is a box, and a box credits no raw column.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+**THE ACCEPTANCE HALF OF THE TARGET PAIR.** The three counters this compiler has (`mmAllocTotal`, `mmAllocLive` and
+`mmAllocBytes`, the heap's own totals) reach no OS, so they lower on every target the compiler emits and are refused
+nowhere. Pinned on the lane that REFUSES `__Builtins.threadCpuTicks()` (`builtins-clock.md`'s `thread-cpu-ticks-rejected-on-wasm`),
+because that refusal alone cannot tell a narrow gate from a compiler that has stopped serving the whole instrumentation
+family there. The raw columns of maxon's allocator (`mmRawAllocTotal`, `mmRawAllocLive` and `mmRawAllocBytes`) have no
+counterpart here (docs/DIFFERENCES.md), so the case names the three there are.
 ```maxon
-typealias Byte = int(0 to u8.max)
-
-typealias ByteArray = Array with Byte
-
 function main() returns ExitCode
-	let buf = ByteArray.create(0)
+	var buf = ByteArray.create(0)
 	buf.push(1)
 	var score = 0 as Count
 	if __Builtins.mmAllocTotal() > 0 'total'
@@ -856,20 +849,11 @@ function main() returns ExitCode
 	if __Builtins.mmAllocBytes() > 0 'bytes'
 		score = score + 1
 	end 'bytes'
-	if __Builtins.mmRawAllocTotal() == 0 'rawTotal'
-		score = score + 1
-	end 'rawTotal'
-	if __Builtins.mmRawAllocLive() == 0 'rawLive'
-		score = score + 1
-	end 'rawLive'
-	if __Builtins.mmRawAllocBytes() == 0 'rawBytes'
-		score = score + 1
-	end 'rawBytes'
 	return score as ExitCode
 end 'main'
 ```
 ```exitcode
-6
+3
 ```
 
 <!-- test: builtins-mm-counters.a-thread-is-billed-only-its-own-allocations -->

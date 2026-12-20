@@ -1,0 +1,945 @@
+// The WASI 0.2.6 component that wraps a core module. A wasm32-wasi build emits one core module that imports the same 12
+// WASI functions every time and exports `memory`, `cabi_realloc` and `wasi:cli/run@0.2.6#run`, and a runtime runs a
+// component, not a core module. Because the imports are fixed, so is everything of the component around the module: the
+// types of the WASI interfaces it imports, the lowering of each import for the module, the shim and fixup modules that
+// let `cabi_realloc` and the memory, which the module's own exports are, serve the lowerings of the imports that pass a
+// string or a list, and the lift and export of `run`. This file writes all of it, which `wasm-tools component embed` and
+// `component new` write from the world of vendor/wasi-wit/world.wit for an external build, in that tool's order, so that
+// the two outputs are the same bytes once the tool's custom sections (producers, names) are stripped.
+//
+// The module is the one thing that varies, and it is embedded as it is. The shim is a module of four functions that call
+// through a table, which the module's imports of the four lowerings that need memory are bound to, since those lowerings
+// name the memory and the realloc that the module itself exports; the fixup is a module that fills the shim's table with
+// the lowerings once the module is instantiated (the cycle that wit-component breaks the same way).
+
+// --- The core module's imports ---
+
+// The function indices of the 12 imports, which every module declares in this order whether it calls them or not: a
+// conditional import would move the index of every function after it.
+let wasiExitWithCode = 0 as Count
+
+let wasiImportCount = 12 as Count
+
+// The names the module exports, which the component names as the lift of `run` and as the realloc and the memory of the
+// lowerings.
+let wasiRunExport = "wasi:cli/run@0.2.6#run"
+
+let wasiReallocExport = "cabi_realloc"
+
+let wasiMemoryExport = "memory"
+
+let wasiTableExport = "$imports"
+
+let wasiExitModule = "wasi:cli/exit@0.2.6"
+
+let wasiStdoutModule = "wasi:cli/stdout@0.2.6"
+
+let wasiStderrModule = "wasi:cli/stderr@0.2.6"
+
+let wasiEnvironmentModule = "wasi:cli/environment@0.2.6"
+
+let wasiStreamsModule = "wasi:io/streams@0.2.6"
+
+let wasiErrorModule = "wasi:io/error@0.2.6"
+
+let wasiPollModule = "wasi:io/poll@0.2.6"
+
+let wasiMonotonicClockModule = "wasi:clocks/monotonic-clock@0.2.6"
+
+let wasiWallClockModule = "wasi:clocks/wall-clock@0.2.6"
+
+let wasiRandomModule = "wasi:random/random@0.2.6"
+
+let wasiRunInterface = "wasi:cli/run@0.2.6"
+
+let wasiBlockingWriteField = "[method]output-stream.blocking-write-and-flush"
+
+let wasiPollableBlockField = "[method]pollable.block"
+
+let wasiPollableDropField = "[resource-drop]pollable"
+
+// valTypeOfLetter is the value type that valTypeLetter writes a letter for.
+function valTypeOfLetter(letter Byte) returns WasmValType
+	for t in WasmTypeList from [WasmValType.i32, WasmValType.i64, WasmValType.f32, WasmValType.f64] 'types'
+		if valTypeLetter(t).byteAt(0) == letter then return t
+	end 'types'
+	panic("wasm: {letter} is the letter of no value shape")
+end 'valTypeOfLetter'
+
+function valTypesOf(letters String) returns WasmTypeList
+	var types = WasmTypeList.create(0)
+	for i in 0 upto letters.byteLength() 'letters'
+		types.push(valTypeOfLetter(letters.byteAt(i)))
+	end 'letters'
+	return types
+end 'valTypesOf'
+
+// --- The component binary format ---
+
+// The preamble of a component is the magic of a module and a version of 13 and a layer of 1: bytes 0D 00 01 00.
+let componentVersionAndLayer = 0x0001000D as Count
+
+// The section ids of a component.
+let componentSectionCoreModule = 1 as Count
+
+let componentSectionCoreInstance = 2 as Count
+
+let componentSectionComponent = 4 as Count
+
+let componentSectionInstance = 5 as Count
+
+let componentSectionAlias = 6 as Count
+
+let componentSectionType = 7 as Count
+
+let componentSectionCanon = 8 as Count
+
+let componentSectionImport = 10 as Count
+
+let componentSectionExport = 11 as Count
+
+// The sorts of what an alias, an export or an argument names. A core sort follows the core marker.
+let sortCore = 0x00 as Count
+
+let sortFunc = 0x01 as Count
+
+let sortType = 0x03 as Count
+
+let sortInstance = 0x05 as Count
+
+let coreSortFunc = 0x00 as Count
+
+let coreSortTable = 0x01 as Count
+
+let coreSortMemory = 0x02 as Count
+
+let coreSortInstance = 0x12 as Count
+
+// The value types of the component model that the WASI interfaces use, as the byte that stands for each. A type that a
+// declaration defines is written as its index, which is below 0x40, so one byte tells the two apart.
+let valU8 = 0x7D as Count
+
+let valU32 = 0x79 as Count
+
+let valU64 = 0x77 as Count
+
+let valString = 0x73 as Count
+
+let valTypeIndexBelow = 0x40 as Count
+
+let valPrimitiveLowest = 0x64 as Count
+
+// The defined types.
+let definedRecord = 0x72 as Count
+
+let definedVariant = 0x71 as Count
+
+let definedList = 0x70 as Count
+
+let definedTuple = 0x6F as Count
+
+let definedResult = 0x6A as Count
+
+let definedOwn = 0x69 as Count
+
+let definedBorrow = 0x68 as Count
+
+let definedFunc = 0x40 as Count
+
+let definedInstance = 0x42 as Count
+
+// The declarations of an instance type, and the descriptions an import or an export of one gives.
+let declType = 0x01 as Count
+
+let declAlias = 0x02 as Count
+
+let declExport = 0x04 as Count
+
+let descFunc = 0x01 as Count
+
+let descInstance = 0x05 as Count
+
+let descTypeEq = 0x00 as Count
+
+let descTypeResource = 0x01 as Count
+
+let descType = 0x03 as Count
+
+// An alias is of an instance's export, of a core instance's export or of an outer component's type, by its marker.
+let aliasInstanceExport = 0x00 as Count
+
+let aliasCoreExport = 0x01 as Count
+
+let aliasOuter = 0x02 as Count
+
+// The canonical functions: lower a component function to a core one, lift a core function, and drop a resource. The
+// options of a lowering are the memory it reads and writes, the realloc it calls and the encoding of its strings.
+let canonLift = 0x00 as Count
+
+let canonLower = 0x01 as Count
+
+let canonResourceDrop = 0x03 as Count
+
+let canonOptionUtf8 = 0x00 as Count
+
+let canonOptionMemory = 0x03 as Count
+
+let canonOptionRealloc = 0x04 as Count
+
+// The forms of a core instance: made by instantiating a module, or by gathering exports.
+let coreInstantiate = 0x00 as Count
+
+let coreFromExports = 0x01 as Count
+
+let componentInstantiate = 0x00 as Count
+
+// pushExternName appends a name of an import or an export, which a flag byte of 0 precedes.
+function pushExternName(mutates w ByteArray, name String)
+	target.pushU8(w, v: 0)
+	pushName(w, name: name)
+end 'pushExternName'
+
+function pushValType(mutates w ByteArray, ty Count)
+	if ty >= valTypeIndexBelow and ty < valPrimitiveLowest then panic("wasm: the component shape {ty} is past the indices that one byte holds")
+	target.pushU8(w, v: ty)
+end 'pushValType'
+
+// definedOf is a defined type that has a body made of one value type: list, own and borrow.
+function definedOf(kind Count, ty Count) returns ByteArray
+	var shape = ByteArray.create(0)
+	target.pushU8(shape, v: kind)
+	pushValType(shape, ty: ty)
+	return shape
+end 'definedOf'
+
+function ownOf(ty Count) returns ByteArray
+	return definedOf(definedOwn, ty: ty)
+end 'ownOf'
+
+function borrowOf(ty Count) returns ByteArray
+	return definedOf(definedBorrow, ty: ty)
+end 'borrowOf'
+
+function listOf(ty Count) returns ByteArray
+	return definedOf(definedList, ty: ty)
+end 'listOf'
+
+// tupleOfStrings is the (string, string) of an environment variable.
+function tupleOfStrings() returns ByteArray
+	var shape = ByteArray.create(0)
+	target.pushU8(shape, v: definedTuple)
+	pushUleb128(shape, v: 2)
+	pushValType(shape, ty: valString)
+	pushValType(shape, ty: valString)
+	return shape
+end 'tupleOfStrings'
+
+// datetimeRecord is the datetime record: seconds and nanoseconds.
+function datetimeRecord() returns ByteArray
+	var shape = ByteArray.create(0)
+	target.pushU8(shape, v: definedRecord)
+	pushUleb128(shape, v: 2)
+	pushName(shape, name: "seconds")
+	pushValType(shape, ty: valU64)
+	pushName(shape, name: "nanoseconds")
+	pushValType(shape, ty: valU32)
+	return shape
+end 'datetimeRecord'
+
+// resultOf is a result type: a success and an error that may each carry a type, which hasOk and hasErr say.
+function resultOf(hasOk bool, ok Count, hasErr bool, err Count) returns ByteArray
+	var shape = ByteArray.create(0)
+	target.pushU8(shape, v: definedResult)
+	pushOptionalValType(shape, has: hasOk, ty: ok)
+	pushOptionalValType(shape, has: hasErr, ty: err)
+	return shape
+end 'resultOf'
+
+// pushOptionalValType appends a value type that may be absent: a 0 for none, or a 1 and the type.
+function pushOptionalValType(mutates w ByteArray, has bool, ty Count)
+	if has 'carries'
+		target.pushU8(w, v: 1)
+		pushValType(w, ty: ty)
+	end 'carries' else 'none'
+		target.pushU8(w, v: 0)
+	end 'none'
+end 'pushOptionalValType'
+
+// streamErrorVariant is wasi:io's stream-error: `last-operation-failed` carrying the owned error, and `closed`.
+function streamErrorVariant(ownedError Count) returns ByteArray
+	var shape = ByteArray.create(0)
+	target.pushU8(shape, v: definedVariant)
+	pushUleb128(shape, v: 2)
+	pushName(shape, name: "last-operation-failed")
+	target.pushU8(shape, v: 1)
+	pushValType(shape, ty: ownedError)
+	target.pushU8(shape, v: 0)
+	pushName(shape, name: "closed")
+	target.pushU8(shape, v: 0)
+	target.pushU8(shape, v: 0)
+	return shape
+end 'streamErrorVariant'
+
+// ComponentParam is a named parameter of a component function.
+type ComponentParam
+	var name as String
+	var ty as Count
+
+	static function make(consumes name String, ty Count) returns ComponentParam
+		return ComponentParam{name: name, ty: ty}
+	end 'make'
+end 'ComponentParam'
+
+typealias ComponentParams = Array with ComponentParam
+
+function paramsOf(name String, ty Count) returns ComponentParams
+	var params = ComponentParams.create(0)
+	params.push(ComponentParam.make(name.clone(), ty: ty))
+	return params
+end 'paramsOf'
+
+function noParams() returns ComponentParams
+	return ComponentParams.create(0)
+end 'noParams'
+
+function funcTypeVoid(params ComponentParams) returns ByteArray
+	return funcType(params, hasResult: false, result: 0)
+end 'funcTypeVoid'
+
+function funcTypeReturning(params ComponentParams, result Count) returns ByteArray
+	return funcType(params, hasResult: true, result: result)
+end 'funcTypeReturning'
+
+// funcType is a function type of named parameters. A function with no result ends in 01 00 (no named results), and one with a
+// result in 00 and the result's type.
+function funcType(params ComponentParams, hasResult bool, result Count) returns ByteArray
+	var shape = ByteArray.create(0)
+	target.pushU8(shape, v: definedFunc)
+	pushUleb128(shape, v: params.count())
+	for param in params 'params'
+		pushName(shape, name: param.name)
+		pushValType(shape, ty: param.ty)
+	end 'params'
+	if hasResult 'returns'
+		target.pushU8(shape, v: 0)
+		pushValType(shape, ty: result)
+	end 'returns' else 'void'
+		target.pushU8(shape, v: 1)
+		target.pushU8(shape, v: 0)
+	end 'void'
+	return shape
+end 'funcType'
+
+// InstanceType is the declarations of an instance type, which a WASI interface is imported as. It keeps the count of the
+// types the declarations define, since an alias and the export of a type each define one and a function's export does not.
+type InstanceType
+	var decls as ByteArray
+	var declCount as Count
+	var types as Count
+
+	static function make() returns InstanceType
+		return InstanceType{decls: ByteArray.create(0), declCount: 0, types: 0}
+	end 'make'
+
+	function declare(mutates self, kind Count)
+		target.pushU8(self.decls, v: kind)
+		self.declCount = target.sum(self.declCount, b: 1)
+	end 'declare'
+
+	function nextType(mutates self) returns Count
+		let index = self.types
+		self.types = target.sum(index, b: 1)
+		return index
+	end 'nextType'
+
+	// defineType declares a defined type or a function type, and answers its index.
+	function defineType(mutates self, shape ByteArray) returns Count
+		self.declare(declType)
+		self.decls.append(shape.clone())
+		return self.nextType()
+	end 'defineType'
+
+	// aliasOuter declares the type at an index of the component that holds this instance type, which is its parent.
+	function aliasOuterType(mutates self, parentType Count) returns Count
+		self.declare(declAlias)
+		target.pushU8(self.decls, v: sortType)
+		target.pushU8(self.decls, v: aliasOuter)
+		pushUleb128(self.decls, v: 1)
+		pushUleb128(self.decls, v: parentType)
+		return self.nextType()
+	end 'aliasOuterType'
+
+	// exportResource exports a resource type under a name; a resource is a type that nothing defines but its users.
+	function exportResource(mutates self, name String) returns Count
+		self.declare(declExport)
+		pushExternName(self.decls, name: name)
+		target.pushU8(self.decls, v: descType)
+		target.pushU8(self.decls, v: descTypeResource)
+		return self.nextType()
+	end 'exportResource'
+
+	// exportEqual exports a type under a name as equal to another, so that the name is bound to the one type.
+	function exportEqual(mutates self, name String, ty Count) returns Count
+		self.declare(declExport)
+		pushExternName(self.decls, name: name)
+		target.pushU8(self.decls, v: descType)
+		target.pushU8(self.decls, v: descTypeEq)
+		pushUleb128(self.decls, v: ty)
+		return self.nextType()
+	end 'exportEqual'
+
+	function exportFunc(mutates self, name String, funcTypeIdx Count)
+		self.declare(declExport)
+		pushExternName(self.decls, name: name)
+		target.pushU8(self.decls, v: descFunc)
+		pushUleb128(self.decls, v: funcTypeIdx)
+	end 'exportFunc'
+
+	function encoded() returns ByteArray
+		var shape = ByteArray.create(0)
+		target.pushU8(shape, v: definedInstance)
+		pushUleb128(shape, v: self.declCount)
+		shape.append(self.decls.clone())
+		return shape
+	end 'encoded'
+end 'InstanceType'
+
+// IndexSpace is a space that the items of a component are numbered in. An item is named by the index it was given when it was made.
+enum IndexSpace
+	types
+	instances
+	funcs
+	coreFuncs
+	coreInstances
+	coreModules
+	coreMemories
+	coreTables
+	components
+end 'IndexSpace'
+
+// pushNamedRefs appends a vector of references that each name a thing of a sort at an index: the arguments of an instantiation
+// and the exports of a core instance gathered from other things.
+function pushNamedRefs(mutates w ByteArray, names StringArray, sorts WasmIndexList, indices WasmIndexList)
+	pushUleb128(w, v: names.count())
+	for (i, name) in names.enumerated() 'refs'
+		pushName(w, name: name)
+		target.pushU8(w, v: try sorts.get(i) otherwise panic("wasm: a reference without a sort"))
+		pushUleb128(w, v: try indices.get(i) otherwise panic("wasm: a reference without an index"))
+	end 'refs'
+end 'pushNamedRefs'
+
+// canonItem is a canonical function of an opcode over a function, with the options of its lowering or lifting.
+function canonItem(opcode Count, funcIdx Count, options ByteArray, optionCount Count) returns ByteArray
+	var item = ByteArray.create(0)
+	target.pushU8(item, v: opcode)
+	target.pushU8(item, v: 0)
+	pushUleb128(item, v: funcIdx)
+	pushUleb128(item, v: optionCount)
+	item.append(options.clone())
+	return item
+end 'canonItem'
+
+// aliasItem is an alias of what an instance exports, by the sort bytes that say what it is and a marker that says what kind of
+// instance it is exported by.
+function aliasItem(sorts WasmIndexList, marker Count, instance Count, name String) returns ByteArray
+	var item = ByteArray.create(0)
+	for sort in sorts 'sorts'
+		target.pushU8(item, v: sort)
+	end 'sorts'
+	target.pushU8(item, v: marker)
+	pushUleb128(item, v: instance)
+	pushName(item, name: name)
+	return item
+end 'aliasItem'
+
+// exportItem is an export of a thing of a sort at an index, with the type it is ascribed or the byte that says it has none.
+function exportItem(name String, sort Count, index Count, ascription ByteArray) returns ByteArray
+	var item = ByteArray.create(0)
+	pushExternName(item, name: name)
+	target.pushU8(item, v: sort)
+	pushUleb128(item, v: index)
+	item.append(ascription.clone())
+	return item
+end 'exportItem'
+
+// importItem is an import of a name whose description is of a kind at an index of the component's own spaces.
+function importItem(name String, descKind Count, index Count) returns ByteArray
+	var item = ByteArray.create(0)
+	pushExternName(item, name: name)
+	target.pushU8(item, v: descKind)
+	pushUleb128(item, v: index)
+	return item
+end 'importItem'
+
+// ComponentWriter writes a component's sections in the order its items are made. It numbers each index space as the items
+// that fill it are added, so that a caller names what it made and never counts. Consecutive items of one section id share
+// a section, as the tool writes them.
+type ComponentWriter
+	var out as ByteArray
+	var items as ByteArray
+	var itemCount as Count
+	var openId as Count
+	var isOpen as bool
+	// sizes is how many items each space holds, by the ordinal of its IndexSpace.
+	var sizes as WasmIndexList
+
+	static function make() returns ComponentWriter
+		var out = ByteArray.create(0)
+		target.pushU32(out, v: wasmMagic)
+		target.pushU32(out, v: componentVersionAndLayer)
+		return ComponentWriter{out: out, items: ByteArray.create(0), itemCount: 0, openId: 0, isOpen: false, sizes: WasmIndexList.filled(9, value: 0)}
+	end 'make'
+
+	// close ends the section being written.
+	function close(mutates self)
+		if not self.isOpen then return
+		pushCountedSection(self.out, id: self.openId, count: self.itemCount, items: exchange(self.items, value: ByteArray.create(0)))
+		self.isOpen = false
+		self.itemCount = 0
+	end 'close'
+
+	function finish(mutates self) returns ByteArray
+		self.close()
+		return exchange(self.out, value: ByteArray.create(0))
+	end 'finish'
+
+	// nextIndex answers the index that the next item of a space takes, and counts it.
+	function nextIndex(mutates self, space IndexSpace) returns Count
+		let index = try self.sizes.get(space.ordinal) otherwise panic("wasm: a space of no size")
+		try self.sizes.set(space.ordinal, value: target.sum(index, b: 1)) otherwise panic("wasm: a space of no size")
+		return index
+	end 'nextIndex'
+
+	// add appends an item to the section of an id, which it starts where the section being written is another's, and
+	// answers the index the item takes in its space.
+	function add(mutates self, id Count, item ByteArray, space IndexSpace) returns Count
+		if self.isOpen and self.openId != id then self.close()
+		self.openId = id
+		self.isOpen = true
+		self.items.append(item.clone())
+		self.itemCount = target.sum(self.itemCount, b: 1)
+		return self.nextIndex(space)
+	end 'add'
+
+	// addWhole appends a section that is one blob and not a vector of items, a core module or a component, and answers its index.
+	function addWhole(mutates self, id Count, blob ByteArray, space IndexSpace) returns Count
+		self.close()
+		pushSection(self.out, id: id, payload: blob.clone())
+		return self.nextIndex(space)
+	end 'addWhole'
+
+	function addType(mutates self, shape ByteArray) returns Count
+		return self.add(componentSectionType, item: shape, space: IndexSpace.types)
+	end 'addType'
+
+	// importInstance imports an instance whose type is a type of this component.
+	function importInstance(mutates self, name String, typeIdx Count) returns Count
+		return self.add(componentSectionImport, item: importItem(name, descKind: descInstance, index: typeIdx), space: IndexSpace.instances)
+	end 'importInstance'
+
+	// importInterface imports a WASI interface, as an instance of the instance type that describes it.
+	function importInterface(mutates self, name String, interface InstanceType) returns Count
+		let typeIdx = self.addType(interface.encoded())
+		return self.importInstance(name, typeIdx: typeIdx)
+	end 'importInterface'
+
+	// importFunc imports a function of a type of this component.
+	function importFunc(mutates self, name String, typeIdx Count) returns Count
+		return self.add(componentSectionImport, item: importItem(name, descKind: descFunc, index: typeIdx), space: IndexSpace.funcs)
+	end 'importFunc'
+
+	// aliasExport aliases a thing that an instance exports: a type or a function.
+	function aliasExport(mutates self, sort Count, instance Count, name String, space IndexSpace) returns Count
+		return self.add(componentSectionAlias, item: aliasItem(WasmIndexList from [sort], marker: aliasInstanceExport, instance: instance, name: name), space: space)
+	end 'aliasExport'
+
+	function aliasType(mutates self, instance Count, name String) returns Count
+		return self.aliasExport(sortType, instance: instance, name: name, space: IndexSpace.types)
+	end 'aliasType'
+
+	function aliasFunc(mutates self, instance Count, name String) returns Count
+		return self.aliasExport(sortFunc, instance: instance, name: name, space: IndexSpace.funcs)
+	end 'aliasFunc'
+
+	// aliasCoreExport aliases a thing that a core instance exports, of a core sort.
+	function aliasCoreExport(mutates self, coreSort Count, instance Count, name String, space IndexSpace) returns Count
+		return self.add(componentSectionAlias, item: aliasItem(WasmIndexList from [sortCore, coreSort], marker: aliasCoreExport, instance: instance, name: name), space: space)
+	end 'aliasCoreExport'
+
+	function aliasCoreFunc(mutates self, instance Count, name String) returns Count
+		return self.aliasCoreExport(coreSortFunc, instance: instance, name: name, space: IndexSpace.coreFuncs)
+	end 'aliasCoreFunc'
+
+	// lower makes the core function that calls a component function. Its options are those of the memory, the realloc and the
+	// string encoding, in that order, which a function with no string or list in its signature needs none of.
+	function lower(mutates self, funcIdx Count, options ByteArray, optionCount Count) returns Count
+		return self.add(componentSectionCanon, item: canonItem(canonLower, funcIdx: funcIdx, options: options, optionCount: optionCount), space: IndexSpace.coreFuncs)
+	end 'lower'
+
+	function lowerPlain(mutates self, funcIdx Count) returns Count
+		return self.lower(funcIdx, options: ByteArray.create(0), optionCount: 0)
+	end 'lowerPlain'
+
+	function resourceDrop(mutates self, typeIdx Count) returns Count
+		var item = ByteArray.create(0)
+		target.pushU8(item, v: canonResourceDrop)
+		pushUleb128(item, v: typeIdx)
+		return self.add(componentSectionCanon, item: item, space: IndexSpace.coreFuncs)
+	end 'resourceDrop'
+
+	// lift makes the component function that calls a core function of the given type, with no options.
+	function lift(mutates self, coreFunc Count, typeIdx Count) returns Count
+		var item = canonItem(canonLift, funcIdx: coreFunc, options: ByteArray.create(0), optionCount: 0)
+		pushUleb128(item, v: typeIdx)
+		return self.add(componentSectionCanon, item: item, space: IndexSpace.funcs)
+	end 'lift'
+
+	function addCoreModule(mutates self, module ByteArray) returns Count
+		return self.addWhole(componentSectionCoreModule, blob: module, space: IndexSpace.coreModules)
+	end 'addCoreModule'
+
+	// addComponent embeds a component inside this one.
+	function addComponent(mutates self, component ByteArray) returns Count
+		return self.addWhole(componentSectionComponent, blob: component, space: IndexSpace.components)
+	end 'addComponent'
+
+	// instantiateCore makes a core instance of a module with the given arguments, each a name and the core instance whose
+	// exports it is.
+	function instantiateCore(mutates self, module Count, argNames StringArray, argInstances WasmIndexList) returns Count
+		var item = ByteArray.create(0)
+		target.pushU8(item, v: coreInstantiate)
+		pushUleb128(item, v: module)
+		pushNamedRefs(item, names: argNames, sorts: WasmIndexList.filled(argNames.count(), value: coreSortInstance), indices: argInstances)
+		return self.add(componentSectionCoreInstance, item: item, space: IndexSpace.coreInstances)
+	end 'instantiateCore'
+
+	// instantiateComponent makes an instance of an embedded component that is given one function, by the name it imports it as.
+	function instantiateComponent(mutates self, component Count, argName String, funcIdx Count) returns Count
+		var item = ByteArray.create(0)
+		target.pushU8(item, v: componentInstantiate)
+		pushUleb128(item, v: component)
+		pushNamedRefs(item, names: StringArray from [argName.clone()], sorts: WasmIndexList from [sortFunc], indices: WasmIndexList from [funcIdx])
+		return self.add(componentSectionInstance, item: item, space: IndexSpace.instances)
+	end 'instantiateComponent'
+
+	// coreInstanceOfExports gathers exports into a core instance by name: each is of a core sort at an index of its space.
+	function coreInstanceOfExports(mutates self, names StringArray, sorts WasmIndexList, indices WasmIndexList) returns Count
+		var item = ByteArray.create(0)
+		target.pushU8(item, v: coreFromExports)
+		pushNamedRefs(item, names: names, sorts: sorts, indices: indices)
+		return self.add(componentSectionCoreInstance, item: item, space: IndexSpace.coreInstances)
+	end 'coreInstanceOfExports'
+
+	// coreInstanceOfFunc is the instance of one core function, which is how an import's lowering is handed to the module.
+	function coreInstanceOfFunc(mutates self, name String, funcIdx Count) returns Count
+		return self.coreInstanceOfExports(StringArray from [name.clone()], sorts: WasmIndexList from [coreSortFunc], indices: WasmIndexList from [funcIdx])
+	end 'coreInstanceOfFunc'
+
+	// exportFunc exports a function, ascribed the type of a function that it is exported as.
+	function exportFunc(mutates self, name String, funcIdx Count, typeIdx Count)
+		var ascription = ByteArray.create(0)
+		target.pushU8(ascription, v: 1)
+		target.pushU8(ascription, v: descFunc)
+		pushUleb128(ascription, v: typeIdx)
+		_ = self.add(componentSectionExport, item: exportItem(name, sort: sortFunc, index: funcIdx, ascription: ascription), space: IndexSpace.funcs)
+	end 'exportFunc'
+
+	function exportInstance(mutates self, name String, instance Count)
+		_ = self.add(componentSectionExport, item: exportItem(name, sort: sortInstance, index: instance, ascription: ByteArray.filled(1, value: 0 as Byte)), space: IndexSpace.instances)
+	end 'exportInstance'
+end 'ComponentWriter'
+
+// --- The WASI interfaces the module imports ---
+// Each is the instance type that wit-component writes for the interface of vendor/wasi-wit at 0.2.6, cut to what the 12
+// imports use. A type that another interface defines is aliased from the component that imports both: the error resource
+// of wasi:io/error is the one the stream-error of wasi:io/streams carries, and the output-stream of streams is the one
+// that get-stdout and get-stderr hand out.
+
+function exitInterface() returns InstanceType
+	var t = InstanceType.make()
+	let exit = t.defineType(funcTypeVoid(paramsOf("status-code", ty: valU8)))
+	t.exportFunc("exit-with-code", funcTypeIdx: exit)
+	return t
+end 'exitInterface'
+
+function errorInterface() returns InstanceType
+	var t = InstanceType.make()
+	_ = t.exportResource("error")
+	return t
+end 'errorInterface'
+
+function pollInterface() returns InstanceType
+	var t = InstanceType.make()
+	let pollable = t.exportResource("pollable")
+	let borrowed = t.defineType(borrowOf(pollable))
+	let block = t.defineType(funcTypeVoid(paramsOf("self", ty: borrowed)))
+	t.exportFunc(wasiPollableBlockField, funcTypeIdx: block)
+	return t
+end 'pollInterface'
+
+function streamsInterface(errorType Count) returns InstanceType
+	var t = InstanceType.make()
+	let stream = t.exportResource("output-stream")
+	let parentError = t.aliasOuterType(errorType)
+	let error = t.exportEqual("error", ty: parentError)
+	let ownedError = t.defineType(ownOf(error))
+	let variant = t.defineType(streamErrorVariant(ownedError))
+	let streamError = t.exportEqual("stream-error", ty: variant)
+	let borrowed = t.defineType(borrowOf(stream))
+	let bytes = t.defineType(listOf(valU8))
+	let outcome = t.defineType(resultOf(false, ok: 0, hasErr: true, err: streamError))
+	var params = paramsOf("self", ty: borrowed)
+	params.push(ComponentParam.make("contents", ty: bytes))
+	let write = t.defineType(funcTypeReturning(params, result: outcome))
+	t.exportFunc(wasiBlockingWriteField, funcTypeIdx: write)
+	return t
+end 'streamsInterface'
+
+// outputStreamInterface is get-stdout and get-stderr's: a function of the name that gives an owned output stream.
+function outputStreamInterface(outputStreamType Count, getter String) returns InstanceType
+	var t = InstanceType.make()
+	let parentStream = t.aliasOuterType(outputStreamType)
+	let stream = t.exportEqual("output-stream", ty: parentStream)
+	let owned = t.defineType(ownOf(stream))
+	let get = t.defineType(funcTypeReturning(noParams(), result: owned))
+	t.exportFunc(getter, funcTypeIdx: get)
+	return t
+end 'outputStreamInterface'
+
+function environmentInterface() returns InstanceType
+	var t = InstanceType.make()
+	let pair = t.defineType(tupleOfStrings())
+	let pairs = t.defineType(listOf(pair))
+	let environment = t.defineType(funcTypeReturning(noParams(), result: pairs))
+	t.exportFunc("get-environment", funcTypeIdx: environment)
+	let strings = t.defineType(listOf(valString))
+	let arguments = t.defineType(funcTypeReturning(noParams(), result: strings))
+	t.exportFunc("get-arguments", funcTypeIdx: arguments)
+	return t
+end 'environmentInterface'
+
+function primitiveType(ty Count) returns ByteArray
+	var shape = ByteArray.create(0)
+	pushValType(shape, ty: ty)
+	return shape
+end 'primitiveType'
+
+function monotonicClockInterface(pollableType Count) returns InstanceType
+	var t = InstanceType.make()
+	let instantBits = t.defineType(primitiveType(valU64))
+	let instant = t.exportEqual("instant", ty: instantBits)
+	let durationBits = t.defineType(primitiveType(valU64))
+	let duration = t.exportEqual("duration", ty: durationBits)
+	let parentPollable = t.aliasOuterType(pollableType)
+	let pollable = t.exportEqual("pollable", ty: parentPollable)
+	let now = t.defineType(funcTypeReturning(noParams(), result: instant))
+	t.exportFunc("now", funcTypeIdx: now)
+	let owned = t.defineType(ownOf(pollable))
+	let subscribe = t.defineType(funcTypeReturning(paramsOf("when", ty: duration), result: owned))
+	t.exportFunc("subscribe-duration", funcTypeIdx: subscribe)
+	return t
+end 'monotonicClockInterface'
+
+function wallClockInterface() returns InstanceType
+	var t = InstanceType.make()
+	let record = t.defineType(datetimeRecord())
+	let datetime = t.exportEqual("datetime", ty: record)
+	let now = t.defineType(funcTypeReturning(noParams(), result: datetime))
+	t.exportFunc("now", funcTypeIdx: now)
+	return t
+end 'wallClockInterface'
+
+function randomInterface() returns InstanceType
+	var t = InstanceType.make()
+	let random = t.defineType(funcTypeReturning(noParams(), result: valU64))
+	t.exportFunc("get-random-u64", funcTypeIdx: random)
+	return t
+end 'randomInterface'
+
+// --- The shim and the fixup ---
+// The lowering of an import that passes a string, a list or a record through memory names the module's memory, and the
+// lowering of one that returns a list names its cabi_realloc, and both are the module's own exports: the module cannot
+// be given them as imports without being instantiated first. The shim is instantiated first and exports four functions
+// that call through a table; the module imports those four in place of the lowerings; and the fixup, instantiated last,
+// imports the lowerings and fills the shim's table with them.
+
+// The slots of the shim's table, which are the imports of the module whose lowerings need the memory.
+let shimSlotBlockingWrite = 0 as Count
+
+let shimSlotWallClockNow = 1 as Count
+
+let shimSlotGetArguments = 2 as Count
+
+let shimSlotGetEnvironment = 3 as Count
+
+let shimSlotCount = 4 as Count
+
+// shimSlotParams is the core parameters of the function of a slot, whose type is the one of the module's import there.
+function shimSlotParams(slot Count) returns String
+	return "iiii" if slot == shimSlotBlockingWrite else "i"
+end 'shimSlotParams'
+
+function shimSlotName(slot Count) returns String
+	return "{slot}"
+end 'shimSlotName'
+
+// shimCoreModule is the module of the four functions that each call the slot of its own through the table.
+function shimCoreModule() returns ByteArray
+	var b = WasmModuleBuilder.make()
+	for slot in 0 upto shimSlotCount 'slots'
+		let params = valTypesOf(shimSlotParams(slot))
+		let typeIdx = b.internFuncType(params.clone(), results: valTypesOf(""))
+		var body = WasmBody.make()
+		for param in 0 upto params.count() 'params'
+			body.localGet(param)
+		end 'params'
+		body.i32Const(slot as FullRangeInt)
+		body.callIndirect(typeIdx)
+		let funcIdx = b.addFunction(typeIdx, localTypes: WasmTypeList.create(0), body: body.bytes(), debugName: "")
+		b.exportFunc(shimSlotName(slot), funcIdx: funcIdx)
+	end 'slots'
+	b.addTable(shimSlotCount, fixed: true)
+	b.exportTable(wasiTableExport, tableIdx: 0)
+	return b.finish()
+end 'shimCoreModule'
+
+// fixupCoreModule imports the four lowerings and the shim's table, and fills the table with the lowerings.
+function fixupCoreModule() returns ByteArray
+	var b = WasmModuleBuilder.make()
+	var funcs = WasmIndexList.create(0)
+	for slot in 0 upto shimSlotCount 'slots'
+		let typeIdx = b.internFuncType(valTypesOf(shimSlotParams(slot)), results: valTypesOf(""))
+		funcs.push(b.addImportFunc("", fieldName: shimSlotName(slot), typeIdx: typeIdx, debugName: ""))
+	end 'slots'
+	b.addImportTable("", fieldName: wasiTableExport, size: shimSlotCount)
+	b.addElement(0, funcs: funcs)
+	return b.finish()
+end 'fixupCoreModule'
+
+// --- The component ---
+
+let componentRunImportName = "import-func-run"
+
+let componentRunName = "run"
+
+// runShimComponent is the component that exports `run` under the name of the wasi:cli/run interface's function: wit-component
+// puts every exported interface through one, so that the lifted function and the interface's type are checked against
+// each other.
+function runShimComponent() returns ByteArray
+	var w = ComponentWriter.make()
+	let result = w.addType(resultOf(false, ok: 0, hasErr: false, err: 0))
+	let run = w.addType(funcTypeReturning(noParams(), result: result))
+	let imported = w.importFunc(componentRunImportName, typeIdx: run)
+	let exportedResult = w.addType(resultOf(false, ok: 0, hasErr: false, err: 0))
+	let exportedRun = w.addType(funcTypeReturning(noParams(), result: exportedResult))
+	w.exportFunc(componentRunName, funcIdx: imported, typeIdx: exportedRun)
+	return w.finish()
+end 'runShimComponent'
+
+// lowerPlainInstance is the core instance that hands the module the lowering of one function that touches no memory.
+function lowerPlainInstance(mutates w ComponentWriter, interface Count, name String) returns Count
+	let func = w.aliasFunc(interface, name: name)
+	let lowered = w.lowerPlain(func)
+	return w.coreInstanceOfFunc(name, funcIdx: lowered)
+end 'lowerPlainInstance'
+
+// memoryOptions are the options of a lowering that reads or writes memory: the module's memory.
+function memoryOptions(memory Count) returns ByteArray
+	var options = ByteArray.create(0)
+	target.pushU8(options, v: canonOptionMemory)
+	pushUleb128(options, v: memory)
+	return options
+end 'memoryOptions'
+
+// listOptions are the options of a lowering that allocates a list or a string in the module's memory: its realloc and UTF-8.
+function listOptions(memory Count, realloc Count) returns ByteArray
+	var options = memoryOptions(memory)
+	target.pushU8(options, v: canonOptionRealloc)
+	pushUleb128(options, v: realloc)
+	target.pushU8(options, v: canonOptionUtf8)
+	return options
+end 'listOptions'
+
+let memoryOptionCount = 1 as Count
+
+let listOptionCount = 3 as Count
+
+// wrapInComponent is the WASI component that runs a core module: the embedded module, the imports it is given, and its `run`
+// as the exported wasi:cli/run. The module is one that declares the 12 imports (addWasiImports) and exports memory,
+// cabi_realloc and run.
+//
+// The order of the items is the order that wasm-tools writes them in, which a build against it can be compared to byte for
+// byte after `wasm-tools strip`.
+function wrapInComponent(module ByteArray) returns ByteArray
+	var w = ComponentWriter.make()
+	let exitInstance = w.importInterface(wasiExitModule, interface: exitInterface())
+	let errorInstance = w.importInterface(wasiErrorModule, interface: errorInterface())
+	let pollInstance = w.importInterface(wasiPollModule, interface: pollInterface())
+	let errorType = w.aliasType(errorInstance, name: "error")
+	let streamsInstance = w.importInterface(wasiStreamsModule, interface: streamsInterface(errorType))
+	let stdoutStream = w.aliasType(streamsInstance, name: "output-stream")
+	let stdoutInstance = w.importInterface(wasiStdoutModule, interface: outputStreamInterface(stdoutStream, getter: "get-stdout"))
+	let stderrStream = w.aliasType(streamsInstance, name: "output-stream")
+	let stderrInstance = w.importInterface(wasiStderrModule, interface: outputStreamInterface(stderrStream, getter: "get-stderr"))
+	let environmentInstance = w.importInterface(wasiEnvironmentModule, interface: environmentInterface())
+	let pollableType = w.aliasType(pollInstance, name: "pollable")
+	let monotonicInstance = w.importInterface(wasiMonotonicClockModule, interface: monotonicClockInterface(pollableType))
+	let wallClockInstance = w.importInterface(wasiWallClockModule, interface: wallClockInterface())
+	let randomInstance = w.importInterface(wasiRandomModule, interface: randomInterface())
+	let mainModule = w.addCoreModule(module)
+	let shimModule = w.addCoreModule(shimCoreModule())
+	let fixupModule = w.addCoreModule(fixupCoreModule())
+	let shim = w.instantiateCore(shimModule, argNames: StringArray.create(0), argInstances: WasmIndexList.create(0))
+	// The instances the module's imports are, each the name of the module's import and what lowers it. The lowerings that need
+	// memory are the shim's, which come later from the fixup.
+	let exitCore = lowerPlainInstance(w, interface: exitInstance, name: "exit-with-code")
+	let stdoutCore = lowerPlainInstance(w, interface: stdoutInstance, name: "get-stdout")
+	let blockingWrite = w.aliasCoreFunc(shim, name: shimSlotName(shimSlotBlockingWrite))
+	let streamsCore = w.coreInstanceOfFunc(wasiBlockingWriteField, funcIdx: blockingWrite)
+	let stderrCore = lowerPlainInstance(w, interface: stderrInstance, name: "get-stderr")
+	let randomCore = lowerPlainInstance(w, interface: randomInstance, name: "get-random-u64")
+	let now = w.aliasFunc(monotonicInstance, name: "now")
+	let nowLowered = w.lowerPlain(now)
+	let subscribe = w.aliasFunc(monotonicInstance, name: "subscribe-duration")
+	let subscribeLowered = w.lowerPlain(subscribe)
+	let monotonicCore = w.coreInstanceOfExports(StringArray from ["now", "subscribe-duration"], sorts: WasmIndexList from [coreSortFunc, coreSortFunc], indices: WasmIndexList from [nowLowered, subscribeLowered])
+	let block = w.aliasFunc(pollInstance, name: wasiPollableBlockField)
+	let blockLowered = w.lowerPlain(block)
+	let pollableResource = w.aliasType(pollInstance, name: "pollable")
+	let dropLowered = w.resourceDrop(pollableResource)
+	let pollCore = w.coreInstanceOfExports(StringArray from [wasiPollableBlockField, wasiPollableDropField], sorts: WasmIndexList from [coreSortFunc, coreSortFunc], indices: WasmIndexList from [blockLowered, dropLowered])
+	let wallClockNow = w.aliasCoreFunc(shim, name: shimSlotName(shimSlotWallClockNow))
+	let wallClockCore = w.coreInstanceOfFunc("now", funcIdx: wallClockNow)
+	let getArguments = w.aliasCoreFunc(shim, name: shimSlotName(shimSlotGetArguments))
+	let getEnvironment = w.aliasCoreFunc(shim, name: shimSlotName(shimSlotGetEnvironment))
+	let environmentCore = w.coreInstanceOfExports(StringArray from ["get-arguments", "get-environment"], sorts: WasmIndexList from [coreSortFunc, coreSortFunc], indices: WasmIndexList from [getArguments, getEnvironment])
+	let imports = StringArray from [wasiExitModule, wasiStdoutModule, wasiStreamsModule, wasiStderrModule, wasiRandomModule, wasiMonotonicClockModule, wasiPollModule, wasiWallClockModule, wasiEnvironmentModule]
+	let importInstances = WasmIndexList from [exitCore, stdoutCore, streamsCore, stderrCore, randomCore, monotonicCore, pollCore, wallClockCore, environmentCore]
+	let main = w.instantiateCore(mainModule, argNames: imports, argInstances: importInstances)
+	// The module's memory and realloc exist now, so the four lowerings that name them can be made, and handed to the fixup.
+	let memory = w.aliasCoreExport(coreSortMemory, instance: main, name: wasiMemoryExport, space: IndexSpace.coreMemories)
+	let table = w.aliasCoreExport(coreSortTable, instance: shim, name: wasiTableExport, space: IndexSpace.coreTables)
+	let write = w.aliasFunc(streamsInstance, name: wasiBlockingWriteField)
+	let realloc = w.aliasCoreFunc(main, name: wasiReallocExport)
+	let writeLowered = w.lower(write, options: memoryOptions(memory), optionCount: memoryOptionCount)
+	let wallClock = w.aliasFunc(wallClockInstance, name: "now")
+	let wallClockLowered = w.lower(wallClock, options: memoryOptions(memory), optionCount: memoryOptionCount)
+	let arguments = w.aliasFunc(environmentInstance, name: "get-arguments")
+	let argumentsLowered = w.lower(arguments, options: listOptions(memory, realloc: realloc), optionCount: listOptionCount)
+	let environment = w.aliasFunc(environmentInstance, name: "get-environment")
+	let environmentLowered = w.lower(environment, options: listOptions(memory, realloc: realloc), optionCount: listOptionCount)
+	let fixupNames = StringArray from [wasiTableExport, shimSlotName(shimSlotBlockingWrite), shimSlotName(shimSlotWallClockNow), shimSlotName(shimSlotGetArguments), shimSlotName(shimSlotGetEnvironment)]
+	let fixupSorts = WasmIndexList from [coreSortTable, coreSortFunc, coreSortFunc, coreSortFunc, coreSortFunc]
+	let fixupIndices = WasmIndexList from [table, writeLowered, wallClockLowered, argumentsLowered, environmentLowered]
+	let fixupArgs = w.coreInstanceOfExports(fixupNames, sorts: fixupSorts, indices: fixupIndices)
+	_ = w.instantiateCore(fixupModule, argNames: StringArray from [""], argInstances: WasmIndexList from [fixupArgs])
+	// The export: the module's run, lifted, and handed to the shim component that exports it as the interface.
+	let result = w.addType(resultOf(false, ok: 0, hasErr: false, err: 0))
+	let runType = w.addType(funcTypeReturning(noParams(), result: result))
+	let coreRun = w.aliasCoreFunc(main, name: wasiRunExport)
+	let run = w.lift(coreRun, typeIdx: runType)
+	let runShim = w.addComponent(runShimComponent())
+	let runInstance = w.instantiateComponent(runShim, argName: componentRunImportName, funcIdx: run)
+	w.exportInstance(wasiRunInterface, instance: runInstance)
+	return w.finish()
+end 'wrapInComponent'

@@ -54,7 +54,52 @@ export enum FixupKind
 	pageOffset12Vector
 	adr21
 	tableOffset
+	// wasmIndex is a WebAssembly index or address in the five bytes of a padded LEB128, which is what a call's function, an i64.const
+	// of the address of code or data and a table slot hold: the link fills in the function index of a symbol of code, or the
+	// linear-memory address of a symbol of data.
+	wasmIndex
 end 'FixupKind'
+
+// WasmSignature is the type of a function of a WebAssembly module. Every word is an i64 (a float is its bits), a String is two
+// words, and every function gives two words, then a third that says its error when it throwing: so a function's type is how many
+// words it takes and whether it throwing, which every caller can say from its own call.
+type WasmSignature
+	var words as Count
+	var throwing as bool
+
+	static function make(words Count, throwing bool) returns WasmSignature
+		return WasmSignature{words: words, throwing: throwing}
+	end 'make'
+end 'WasmSignature'
+
+// WasmIndirect is a call_indirect of a function's body, whose type index the link writes at pos once it has numbered the types.
+type WasmIndirect
+	var pos as Count
+	var signature as WasmSignature
+
+	static function make(pos Count, consumes signature WasmSignature) returns WasmIndirect
+		return WasmIndirect{pos: pos, signature: signature}
+	end 'make'
+end 'WasmIndirect'
+
+typealias WasmIndirectList = Array with WasmIndirect
+
+// WasmFunction is a function of a unit that is WebAssembly's: where it starts in the unit's code, its type, and, for one the
+// emitter wrote as bytes (a compiled function), the types of the locals it declares past its parameters and the places of its
+// indirect calls. One that a routine's steps make has bytes in the unit's code only as the placeholders of its steps, which
+// the link writes as wasm (wasm_routines.maxon).
+type WasmFunction
+	var at as Count
+	var signature as WasmSignature
+	var locals as WasmTypeList
+	var indirects as WasmIndirectList
+
+	static function make(at Count, consumes signature WasmSignature) returns WasmFunction
+		return WasmFunction{at: at, signature: signature, locals: WasmTypeList.create(0), indirects: WasmIndirectList.create(0)}
+	end 'make'
+end 'WasmFunction'
+
+typealias WasmFunctionList = Array with WasmFunction
 
 // fixupKindOf is the kind with a number, its rawValue, which a unit kept by the build cache holds.
 function fixupKindOf(number Count) returns FixupKind
@@ -273,7 +318,8 @@ function patchLabelField(mutates code ByteArray, kind FixupKind, at Count, targe
 		page21 or
 		pageOffset12 or
 		pageOffset12Word or
-		pageOffset12Vector then panic("backend: a label of the code is the target of an address's page or its low bits, which only the link fills in")
+		pageOffset12Vector or
+		wasmIndex then panic("backend: a label of the code is the target of an address's page or its low bits, which only the link fills in")
 	end 'kind'
 end 'patchLabelField'
 
@@ -538,6 +584,8 @@ export type CodeUnit
 	export var sections as CodeSectionList
 	// steps are the ops that rOp wrote in the sections of routines, in the order of their code.
 	export var steps as RoutineSteps
+	// wasmFunctions are the functions of a WebAssembly unit, in the order of their code: a section holds one or more.
+	var wasmFunctions as WasmFunctionList
 	// needed are the drop and copy routines this unit's code calls, in the order its code first does.
 	export var needed as RoutineSet
 	// preemptible is whether the sections it begins from now on are (CodeSection): none is until the unit's maker says
@@ -587,7 +635,7 @@ export type CodeUnit
 	var typeSymbols as TypeSymbols
 
 	export static function new() returns CodeUnit
-		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), sections: CodeSectionList.create(0), steps: RoutineSteps.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugConstWords: ConstWords.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, typeNames: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
+		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), sections: CodeSectionList.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugConstWords: ConstWords.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, typeNames: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
 	end 'new'
 
 	// addSites makes the inline sites and the origins of the function to be written next, whose callees' link names are
@@ -723,6 +771,27 @@ export type CodeUnit
 		end 'kind'
 	end 'noteStep'
 
+	// beginWasmFunction starts a function of a WebAssembly unit here, of the signature, which the code written next is: the bytes of
+	// a compiled function, or the steps of a routine.
+	function beginWasmFunction(mutates self, consumes signature WasmSignature)
+		wasmFunctions.push(WasmFunction.make(asm.pos(), signature: signature))
+	end 'beginWasmFunction'
+
+	// wasmPlaceholder is what RoutineOp.emit writes of an op on WebAssembly: one byte, so that the op has a place in the section's
+	// code, which the link replaces with the wasm of the op, and a reference to the symbol the op names, which keeps its code or data. A routine that begins no function of its own is a function of the
+	// routines' convention.
+	function wasmPlaceholder(mutates self, symbol Option with String)
+		if sections.count() == 0 then panic("backend: a routine's op written outside a section")
+		let last = self.lastSection()
+		let sectionStart = (try sections.get(last) otherwise panic("sections: index out of range")).code
+		if wasmFunctions.count() == 0 or wasmFunctions.get(wasmFunctions.count() - 1).at < sectionStart then self.beginWasmFunction(routineSignature())
+		match symbol 'named'
+			some(name) then asm.addSymbolFixup(FixupKind.wasmIndex, at: asm.pos(), symbol: name, addend: 0)
+			none then break 'named'
+		end 'named'
+		asm.code.push(wasmNop as Byte)
+	end 'wasmPlaceholder'
+
 	// setSectionStack says how much of the stack the code of the section begun last takes below its caller's stack pointer.
 	export function setSectionStack(mutates self, bytes Count)
 		let last = self.lastSection()
@@ -832,3 +901,12 @@ export type CodeUnit
 end 'CodeUnit'
 
 export typealias UnitList = Array with CodeUnit
+
+// routineWords is how many words every routine takes by the routines' convention, whatever it reads of them: the most that a call of
+// one passes (the copy of bytes, which takes three), so that a caller and a call through a function value pass what its callee has.
+let routineWords = 3 as Count
+
+// routineSignature is the type of a routine that no other is given: routineWords words, no error.
+function routineSignature() returns WasmSignature
+	return WasmSignature.make(routineWords, throwing: false)
+end 'routineSignature'

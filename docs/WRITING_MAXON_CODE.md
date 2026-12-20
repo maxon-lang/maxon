@@ -1590,9 +1590,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
-Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `arch(x64)`, `arch(arm64)`, `testing(...)`, `rcSanitize(...)`, `leakReport(...)`,
-`debugstream(true|false)` and `bootstrap(true|false)`; `testing`, `rcSanitize` and `leakReport` are off in every build, and `os(Wasi)` and `arch(wasm32)` are false. An unknown condition is **E2064**.
-Operators: `and`, `or`, `not`, plus parentheses for grouping. There is no `wasm32` target: it returns in a later release.
+Conditions: `os(Windows)`, `os(Linux)`, `os(Macos)`, `os(Wasi)`, `arch(x64)`, `arch(arm64)`, `arch(wasm32)`, `testing(...)`, `rcSanitize(...)`, `leakReport(...)`,
+`debugstream(true|false)` and `bootstrap(true|false)`; `testing`, `rcSanitize` and `leakReport` are off in every build, and `os(Wasi)` and `arch(wasm32)` are true only in a build for `wasm32-wasi`. An unknown condition is **E2064**.
+Operators: `and`, `or`, `not`, plus parentheses for grouping.
 
 ### Memory Model
 

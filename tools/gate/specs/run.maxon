@@ -71,6 +71,9 @@ let onlyFlag = "--only="
 
 let noSharedLibraryFlag = "--no-shared-library"
 
+// targetFlag names the target that a run compiles for (targetFlag in maxon-bin/commandline/flags.maxon).
+let targetFlag = "--target="
+
 // SpecSet is what a run takes its tests from: every spec file, or the named ones, which a run neither keeps nor replays.
 union SpecSet
 	every
@@ -126,6 +129,10 @@ end 'resultsStampPath'
 function passedPath() returns String
 	return FilePath.joinedSpelling(specsDirectory, name: passedName)
 end 'passedPath'
+
+function passedWasmPath() returns String
+	return FilePath.joinedSpelling(specsDirectory, name: passedWasmName)
+end 'passedWasmPath'
 
 // runSpecs is `gate specs`.
 export function runSpecs(root String, args StringArray, table hosts.Targets) returns ExitCode
@@ -225,13 +232,14 @@ end 'variable'
 // stampOf is the text a spec run's results are kept under, equal texts being equal inputs: the compiler, which holds the runner
 // and finds the runtime and the library beside itself, the spec files, whose skips are lines of them, the sources that every
 // test is compiled with, and the environment. The list of the tests that passed is
-// read again by every run, which is why it is left out.
+// read again by every run, which is why it is left out, and the list of wasm32-wasi, which no run of this host's target reads.
 function stampOf(root String, compiler String, runFlags StringArray, env EnvMap) returns String throws sys.Failure
 	let compilerDigest = try stamp.fileDigest(root, path: compiler)
 	var inputs = StringArray.create(0)
 	inputs.append(["specs", "runtime", "stdlib"])
 	var passed = StringArray.create(0)
 	passed.push(try sys.absolute(root, path: passedPath()))
+	passed.push(try sys.absolute(root, path: passedWasmPath()))
 	let inputsDigest = try stamp.pathsDigest(root, paths: inputs, omit: stamp.Omitted.make(passed, suffixes: StringArray.create(0)))
 	var values = StringArray.create(0)
 	for name in stampEnvironment 'names'
@@ -459,6 +467,25 @@ export function required(root String, compiler String, recording bool, sanitize 
 	end 'failed'
 	if run.replayed != "" then print("{run.replayed}\n")
 end 'required'
+
+// requiredOn is the spec step of a target that keeps a list of its own, where the passes of passed.txt are not its own: every spec
+// test compiled for the target and run where this host runs its executables, held to the tests of its list, run afresh in a
+// scratch directory. The new passes are counted, and recorded by the runner's own `spec-test specs --target=<target> --record-passed`,
+// which any host that runs the target's executables can make.
+export function requiredOn(root String, compiler String, target String) throws sys.Failure
+	var args = StringArray.create(0)
+	args.push("spec-test")
+	args.push(try sys.absolute(root, path: specsDirectory))
+	args.push("{targetFlag}{target}")
+	args.push(requireFlag.clone())
+	let out = try inScratch(root, compiler: compiler, args: args, env: environment())
+	let counts = try match countsOf(out.output) 'counts'
+		some(c) gives c.clone()
+		none throws noCount(out)
+	end 'counts'
+	if not out.succeeded then throw failedRun(out.output, ending: out.endText(), counts: counts)
+	print("specs on {target}: {counts}; {recordsStarting(out.output, prefix: "NEW ").count()} new, to add to the list of {target} with: maxon spec-test specs {targetFlag}{target} {recordPassedFlag}\n")
+end 'requiredOn'
 
 function requiredOf(root String, run SpecRun, compiler String, set SpecSet, recording bool, namesScoped bool) throws sys.Failure
 	let out = run.ran.output.clone()

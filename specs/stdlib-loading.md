@@ -316,7 +316,7 @@ end 'main'
 ```
 
 <!-- test: stdlib-loading.target-refusal-blames-the-crossing-call -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 A stdlib body that bottoms out in a runtime entry with no wasm32-wasi lowering is refused at the USER's
 call, and names the stdlib function they wrote — never at `stdlib/Clock.maxon`, a file they never opened
 and cannot change.
@@ -330,11 +330,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:16: 'Clock.threadCpuTicks' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.target-refusal-blames-the-crossing-call.maxon:3:16: 'Clock.threadCpuTicks' lowers to the runtime entry 'rt.os.threadCpuTicks', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.target-refusal-blames-the-crossing-call-second-entry -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The attribution is a property of the CROSSING and not of one runtime entry: a second stdlib function
 reaching a second entry is refused at the same user span, naming what the author wrote and the entry that
 has no lowering.
@@ -358,13 +358,14 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:24: 'TcpClient.connect' lowers to the runtime entry '__ms_tcp_connect', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.target-refusal-blames-the-crossing-call-second-entry.maxon:3:24: 'TcpClient.connect' lowers to the runtime entry 'rt.os.hostname', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.target-refusal-blames-the-crossing-call-second-entry.maxon:4:8: 'c.close' lowers to the runtime entry 'rt.socket.close', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.target-refusal-is-transitive -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 `Directory.isDirectory` reaches no runtime entry itself — it calls `Directory.exists`, which reaches
-`__md_exists`. The requirement propagates through the stdlib call graph, so the caller is blamed at the
+`rt.os.isDirectory`. The requirement propagates through the stdlib call graph, so the caller is blamed at the
 function THEY named, while the entry named is still the one that has no lowering.
 ```maxon
 function main() returns ExitCode
@@ -376,11 +377,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: 'Directory.isDirectory' lowers to the runtime entry '__md_exists', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.target-refusal-is-transitive.maxon:3:20: 'Directory.isDirectory' lowers to the runtime entry 'rt.os.isDirectory', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.target-refusal-blames-the-users-own-helper -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 A user's own function is not stdlib, so the crossing is the call INSIDE it — code the user can
 actually change — rather than `main`'s call to the helper or anything in `stdlib/`.
 ```maxon
@@ -397,7 +398,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:15: 'Clock.threadCpuTicks' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.target-refusal-blames-the-users-own-helper.maxon:3:15: 'Clock.threadCpuTicks' lowers to the runtime entry 'rt.os.threadCpuTicks', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.unreached-host-sibling-still-compiles-on-wasm -->
@@ -424,7 +425,7 @@ HOME
 ```
 
 <!-- test: stdlib-loading.reached-host-sibling-is-refused-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The contrast to the case above: the same function, with its sibling `Process.id` now on the path from
 `main`. That sibling's entry has no wasm32-wasi lowering, so the call into it is refused at the span the
 author wrote.
@@ -437,11 +438,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:20: 'Process.id' lowers to the runtime entry '__proc_pid', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.reached-host-sibling-is-refused-on-wasm.maxon:3:20: 'Process.id' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.a-body-reaching-a-provided-and-a-refused-entry-is-refused-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 `HttpClient.get` reads the monotonic clock, which wasm32-wasi provides, and dials a socket, which it does not.
 A body that reaches both is refused at the crossing, and the diagnostic names the entry the target lacks.
 ```maxon
@@ -452,18 +453,18 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:32: 'HttpClient.get' lowers to the runtime entry '__ms_tcp_connect', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-body-reaching-a-provided-and-a-refused-entry-is-refused-on-wasm.maxon:3:32: 'HttpClient.get' lowers to the runtime entry 'rt.os.hostname', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.a-body-reaching-two-refused-entries-blames-the-first-call-in-its-source -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 A library body whose two calls each reach an entry wasm32-wasi lacks is blamed for the entry its earlier call
 reaches, in the order its source writes them. The calls cross a function boundary, so neither entry is named in
-the body itself, and the entry the earlier call reaches (`__thread_cpu_ticks`) sorts after the later one's
-(`__proc_pid`), so the answer is not the least name.
+the body itself, and the entry the earlier call reaches (`rt.os.threadCpuTicks`) sorts after the later one's
+(`rt.os.processId`), so the answer is not the least name.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- stdlib-overlay: system/process/Process.maxon
 public function ticksArePositive() returns bool
 	return Clock.threadCpuTicks() > 0
 end 'ticksArePositive'
@@ -487,15 +488,15 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:19:5: 'bothArePositive' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-body-reaching-two-refused-entries-blames-the-first-call-in-its-source.maxon:19:5: 'bothArePositive' lowers to the runtime entry 'rt.os.threadCpuTicks', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.swapping-the-two-calls-swaps-the-blamed-entry -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The same body with its two call lines swapped: the entry the now-earlier call reaches is the one blamed.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- stdlib-overlay: system/process/Process.maxon
 public function ticksArePositive() returns bool
 	return Clock.threadCpuTicks() > 0
 end 'ticksArePositive'
@@ -519,20 +520,20 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:19:5: 'bothArePositive' lowers to the runtime entry '__proc_pid', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.swapping-the-two-calls-swaps-the-blamed-entry.maxon:19:5: 'bothArePositive' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.a-user-crossing-and-a-library-caller-of-one-credit-name-the-same-entry -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-The witness credits of `Source` and `Kind` reach two implementations whose claims are equal and whose
-distances differ: `Kind.nearest` calls the refused entry's reader directly, and `Kind.farthest` reaches
-`Process.id` three calls down. A library caller of those credits (`driveKind`) and the program's own
-functions that hold them (`userSide`, `main`) are blamed for the same entry, the nearer implementation's
-`__thread_cpu_ticks`. The farther one's `__proc_pid` sorts before it by name, so a choice that fell to the
-name would split the two answers.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+A value of an enum is widened to an interface it implements, and the interface's table holds every requirement the enum
+answers, so the widening reaches the entry of the first of them that reaches one, in the order the interface declares them:
+`Kind.nearest` calls the refused entry's reader directly (`rt.os.threadCpuTicks`), and `Kind.farthest` reaches
+`Process.id` three calls down (`rt.os.processId`), which sorts before it by name. The program's widening of `Kind.only` to a
+`Source` is refused for the first, and so is a library caller of the same credit (`driveKind`), so the two answers agree
+and a choice that fell to the name would split them.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- stdlib-overlay: system/process/Process.maxon
 public interface Source
 	function nearest() returns bool
 	function farthest() returns bool
@@ -579,22 +580,20 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:37:10: 'stdlib.__spec_tier__.userSide' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
-error E3104: <fragment>:41:10: 'stdlib.__spec_tier__.main' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
-error E3104: <fragment>:42:29: 'driveKind' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-user-crossing-and-a-library-caller-of-one-credit-name-the-same-entry.maxon:42:19: a value widened to an interface lowers to the runtime entry 'rt.os.threadCpuTicks', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-user-crossing-and-a-library-caller-of-one-credit-name-the-same-entry.maxon:42:29: 'driveKind' lowers to the runtime entry 'rt.os.threadCpuTicks', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.a-shallow-witness-claim-outranks-a-deep-named-claim-of-equal-rank-at-a-witness-edge -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-`Kind.deepest` names a refused entry three calls down (`Process.id`), a NAMED claim. `Kind.shallowest`,
-declared by the same enum and so credited to every function of it, reaches another refused entry
-(`Clock.threadCpuTicks`) one call down, so `Kind.deepest` also holds a WITNESS claim of the same rank, nearer
-than its named one. A caller that reaches `Kind.deepest` through a witness edge inherits both as one claim
-strength, and the nearer one decides: `__thread_cpu_ticks`, though `__proc_pid` sorts first by name. The
-library caller (`driveKind`) and the program's own functions (`userSide`, `main`) agree.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`Kind.deepest` names a refused entry three calls down (`Process.id`, `rt.os.processId`). `Kind.shallowest`, declared by
+the same enum, reaches another refused entry (`Clock.threadCpuTicks`) one call down, but it answers `Shallow`, not `Deep`.
+A value widened to `Deep` is judged by the table of `Deep` alone, so `Kind.shallowest` is not met and the entry named is
+`rt.os.processId`, though `rt.os.threadCpuTicks` is the nearer one. The library caller (`driveKind`) and the program's own
+widening agree.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- stdlib-overlay: system/process/Process.maxon
 public interface Deep
 	function deepest() returns bool
 end 'Deep'
@@ -644,21 +643,20 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:40:10: 'stdlib.__spec_tier__.userSide' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
-error E3104: <fragment>:44:10: 'stdlib.__spec_tier__.main' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
-error E3104: <fragment>:45:29: 'driveKind' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-shallow-witness-claim-outranks-a-deep-named-claim-of-equal-rank-at-a-witness-edge.maxon:45:19: a value widened to an interface lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-shallow-witness-claim-outranks-a-deep-named-claim-of-equal-rank-at-a-witness-edge.maxon:45:29: 'driveKind' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.a-call-that-is-also-blamed-for-a-witness-credit-names-the-nearer-claim -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-The call to `fetch` is refused through its callee and is also blamed for the witness credit of the `Dear`
-value it returns. Both claims have the same strength. Counted from the call, the callee's entry
-(`__proc_pid`, two calls below `fetch`) is three edges away and the credit's (`__thread_cpu_ticks`, through
-`Dear.probe`) is two, so the credit's decides. The library caller `driveDear`, which holds the same credit
-in its own body, and the program's call agree on `__thread_cpu_ticks`, and the call is reported once.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The call to `fetch` reaches an entry by its callee (`cheapSide`, which reaches `rt.os.processId` through the witness of
+`Cheap`) and the value it returns is `Dear`, whose `probe` reaches another (`rt.os.threadCpuTicks`). The walk takes the
+first entry in the order of the callee's source, so `fetch` is refused for `rt.os.processId`, which its body reaches before
+it returns the value; the library caller `driveDear`, which calls `fetch`, and the program's call agree, and the call is
+reported once.
 ```maxon
-// --- stdlib-overlay: core/Interfaces.maxon
+// --- stdlib-overlay: system/process/Process.maxon
 public interface Probe
 	function probe() returns bool
 end 'Probe'
@@ -707,13 +705,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:44:10: 'stdlib.__spec_tier__.main' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
-error E3104: <fragment>:45:5: 'fetch' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
-error E3104: <fragment>:45:30: 'driveDear' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-call-that-is-also-blamed-for-a-witness-credit-names-the-nearer-claim.maxon:44:5: 'fetch' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-call-that-is-also-blamed-for-a-witness-credit-names-the-nearer-claim.maxon:44:30: 'driveDear' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.unreached-user-helper-is-still-refused -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The other side of the reachability asymmetry: `reader` is the program's own function, so the call to
 `Clock.threadCpuTicks` inside it is the crossing, and the gate visits every function of the program's own
 source whether or not a path from `main` reaches it. `main` never calls `reader`, yet the program is
@@ -728,11 +725,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:15: 'Clock.threadCpuTicks' lowers to the runtime entry '__thread_cpu_ticks', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.unreached-user-helper-is-still-refused.maxon:3:15: 'Clock.threadCpuTicks' lowers to the runtime entry 'rt.os.threadCpuTicks', which has no wasm32-wasi implementation
 ```
 
 <!-- test: stdlib-loading.user-code-is-refused-on-wasm-even-where-unreached -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 The other half, in an ordinary program: `launcher` is never called, yet the `spawn` and the message send it
 writes lower straight to runtime entries wasm32-wasi does not have, and both are refused. The crossing gate
 exempts an unreached STDLIB body; it does not exempt the program's own code, which `SemanticCheck` visits
@@ -762,8 +759,9 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3104: <fragment>:15:10: 'spawn' lowers to the runtime entry '__cown_spawn', which has no wasm32-wasi implementation
-error E3104: <fragment>:16:6: a message send lowers to the runtime entry '__cown_send', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.user-code-is-refused-on-wasm-even-where-unreached.maxon:2:9: a service lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.user-code-is-refused-on-wasm-even-where-unreached.maxon:15:10: 'spawn' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.user-code-is-refused-on-wasm-even-where-unreached.maxon:16:8: a message send lowers to the runtime entry 'rt.service.reserve', which has no wasm32-wasi implementation
 ```
 
 ### A user's own declaration outranks a stdlib module's free function

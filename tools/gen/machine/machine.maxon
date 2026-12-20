@@ -33,8 +33,11 @@ export function run(root String) returns output.Outputs throws MachineError
 	let targets = try target.machineTargets(root) otherwise (error) 'targets'
 		throw MachineError.target(error)
 	end 'targets'
+	let bare = try target.registerlessTargets(root) otherwise (error) 'bare'
+		throw MachineError.target(error)
+	end 'bare'
 	var outs = output.Outputs.create(0)
-	outs.push(output.Output.make(outputPath.clone(), code: try generate(root, targets: targets)))
+	outs.push(output.Output.make(outputPath.clone(), code: try generate(root, targets: targets, bare: bare)))
 	return try output.withOutside(root, generator: generatorName, outputs: outs) otherwise (error) 'outside'
 		throw MachineError.outside(error)
 	end 'outside'
@@ -251,13 +254,13 @@ function indexOf(masks Masks, m isa.RegMask) returns Count
 end 'indexOf'
 
 // generate is the Maxon file of what the machine IR asks of every target, from the instruction tables of the repository at root.
-function generate(root String, targets target.MachineTargets) returns String throws MachineError
-	return try generateFrom(targets, machines: try instructionSets(root, targets: targets))
+function generate(root String, targets target.MachineTargets, bare StringArray) returns String throws MachineError
+	return try generateFrom(targets, machines: try instructionSets(root, targets: targets), bare: bare)
 end 'generate'
 
 // generateFrom is the Maxon file of what the machine IR asks of the targets and their instruction sets, which are in one
 // order.
-function generateFrom(targets target.MachineTargets, machines InstructionSets) returns String throws MachineError
+function generateFrom(targets target.MachineTargets, machines InstructionSets, bare StringArray) returns String throws MachineError
 	if targets.count() != machines.count() then throw MachineError.refused("{targets.count()} targets and {machines.count()} instruction sets")
 	for (i, t) in targets.enumerated() 'targets'
 		let m = try machines.get(i) otherwise panic("machine: a target past the instruction sets")
@@ -319,35 +322,35 @@ function generateFrom(targets target.MachineTargets, machines InstructionSets) r
 	for m in machines 'jump'
 		b = "{b}\t\t{m.name} gives {formID(m, name: requiredForm(m.named, role: isa.NamedRole.jump))}\n"
 	end 'jump'
-	b = archEnd(b, name: "jumpForm")
+	b = archEnd(b, name: "jumpForm", bare: bare)
 	b = archStart(b, name: "exclusiveOrForm", doc: "the exclusive or of two registers of a class of an architecture, three of which exchange two registers", params: ", class RegClass", ty: "FormID")
 	for m in machines 'xor'
 		b = "{b}\t\t{m.name} gives classForm(class, general: {formID(m, name: requiredForm(m.named, role: isa.NamedRole.xorGeneral))}, vector: {formID(m, name: requiredForm(m.named, role: isa.NamedRole.xorVector))})\n"
 	end 'xor'
-	b = archEnd(b, name: "exclusiveOrForm")
+	b = archEnd(b, name: "exclusiveOrForm", bare: bare)
 	b = archStart(b, name: "classMoveForm", doc: "the form of an architecture that moves the bits of a word into a register of the class into from one of the other", params: ", into RegClass", ty: "FormID")
 	for m in machines 'move'
 		b = "{b}\t\t{m.name} gives classForm(into, general: {formID(m, name: requiredForm(m.named, role: isa.NamedRole.toGeneral))}, vector: {formID(m, name: requiredForm(m.named, role: isa.NamedRole.toVector))})\n"
 	end 'move'
-	b = archEnd(b, name: "classMoveForm")
+	b = archEnd(b, name: "classMoveForm", bare: bare)
 	b = "{b}// classMaskOf is the mask of a class of a pair, one mask for each.\n"
 	b = "{b}function classMaskOf(class RegClass, general RegMask, vector RegMask) returns RegMask\n\treturn match class 'class'\n\t\tgpr gives general\n\t\txmm gives vector\n\tend 'class'\nend 'classMaskOf'\n\n"
 	b = archStart(b, name: "classMask", doc: "every register of a class of an architecture's register file", params: ", class RegClass", ty: "RegMask")
 	for m in machines 'class'
 		b = "{b}\t\t{m.name} gives {try classMasks(fileOf(targets, name: m.name), reserved: false, name: m.name)}\n"
 	end 'class'
-	b = archEnd(b, name: "classMask")
+	b = archEnd(b, name: "classMask", bare: bare)
 	b = archStart(b, name: "allocatable", doc: "the registers of a class of an architecture that a value may be given: those that are not reserved", params: ", class RegClass", ty: "RegMask")
 	for m in machines 'allocatable'
 		b = "{b}\t\t{m.name} gives {try classMasks(fileOf(targets, name: m.name), reserved: true, name: m.name)}\n"
 	end 'allocatable'
-	b = archEnd(b, name: "allocatable")
+	b = archEnd(b, name: "allocatable", bare: bare)
 	b = archStart(b, name: "reservedOf", doc: "the registers of an architecture that no value is given: those that hold the stack and the frame, and those the code or the system keeps for itself", params: "", ty: "RegMask")
 	for m in machines 'reserved'
 		let file = fileOf(targets, name: m.name)
 		b = "{b}\t\t{m.name} gives 0x{try mask(file, names: file.reserved, target: m.name):X}\n"
 	end 'reserved'
-	b = archEnd(b, name: "reservedOf")
+	b = archEnd(b, name: "reservedOf", bare: bare)
 	let internalNames = ["internalResultOf", "internalSecondResultOf", "internalFloatResultOf", "internalErrorOf"]
 	let internalDocs = ["the number in an architecture's register file of the register its internal convention returns a word in", "the number in an architecture's register file of the register its internal convention returns the second word of a String in", "the number in an architecture's register file of the register its internal convention returns a float in", "the number in an architecture's register file of the register of its internal convention's error flag"]
 	for (q, name) in internalNames.enumerated() 'internal'
@@ -357,7 +360,7 @@ function generateFrom(targets target.MachineTargets, machines InstructionSets) r
 			let reg = try internalRegister(t, question: q, name: name)
 			b = "{b}\t\t{m.name} gives {try number(t.file, name: reg, target: m.name)} as target.RegNum\n"
 		end 'machines'
-		b = archEnd(b, name: name)
+		b = archEnd(b, name: name, bare: bare)
 	end 'internal'
 	return "{b.trimEnd(CharacterSet.newlines)}\n"
 end 'generateFrom'
@@ -378,13 +381,18 @@ function internalRegister(t target.MachineTarget, question ElementIndex, name St
 	end 'named'
 end 'internalRegister'
 
-// archStart and archEnd write a function of every architecture, whose arms the caller writes between them.
+// archStart and archEnd write a function of every architecture, whose arms the caller writes between them: archEnd writes the
+// arms of the targets with no register file, which panic.
 function archStart(consumes b String, name String, doc String, params String, ty String) returns String
 	return "{b}// {name} is {doc}.\nfunction {name}(arch ast.TargetArch{params}) returns {ty}\n\treturn match arch 'arch'\n"
 end 'archStart'
 
-function archEnd(consumes b String, name String) returns String
-	return "{b}\tend 'arch'\nend '{name}'\n\n"
+function archEnd(consumes b String, name String, bare StringArray) returns String
+	var out = b
+	for t in bare 'bare'
+		out = "{out}\t\t{t} gives panic(\"backend: {t} has no register file\")\n"
+	end 'bare'
+	return "{out}\tend 'arch'\nend '{name}'\n\n"
 end 'archEnd'
 
 // number is a register's number in a target's register file.

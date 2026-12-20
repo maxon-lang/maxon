@@ -1,5 +1,6 @@
 // The __Raw vector intrinsics of the runtime's source: each is one vector operation of the IR on registers of kind
-// kindVector, which the back ends keep in xmm and q registers.
+// kindVector, which the native back ends keep in xmm and q registers and the wasm32 one in i64 locals, two a 128-bit vector
+// (maxon-bin/backend/wasm_ops.maxon).
 
 function vectorReg(mutates l Lowerer) returns Reg
 	return newReg(l, kind: IrKind.kindVector)
@@ -35,6 +36,13 @@ let matchStrideX64 = 1 as Count
 
 let matchStrideArm64 = 4 as Count
 
+// wasm32 has no vector registers, and its emitter does not use the engine's SIMD: it lowers the vector operations the runtime's
+// fill and compare paths use (zero, from words, constant, word, load, store, xor, and, or, lane adds, byte equality and the match
+// mask) word by word on i64 locals, so that code runs there; the shuffles, the vector shifts and the AES, SHA and CLMUL operations
+// become `unreachable`, and the runtime does not reach them on wasm32. Its stride is the smallest of MatchStride, so that the
+// operation lowers like x64's.
+let matchStrideWasm32 = 1 as Count
+
 // The architecture's answer is a constant of the code that it lowers to, and no fact that a lint judges, so it is not noted as a
 // target read: noting it would have every module that scans a vector differ between architectures.
 function matchStride(p ast.Project) returns Count
@@ -42,6 +50,7 @@ function matchStride(p ast.Project) returns Count
 	return match p.targetReadBy(unrecorded).arch 'arch'
 		x64 gives matchStrideX64
 		arm64 gives matchStrideArm64
+		wasm32 gives matchStrideWasm32
 	end 'arch'
 end 'matchStride'
 

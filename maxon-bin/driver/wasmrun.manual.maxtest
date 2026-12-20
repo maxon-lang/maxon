@@ -1,0 +1,87 @@
+// A WebAssembly component through the vendored wasmtime, as the test runner starts one: the variables and arguments a run gives its
+// program reach it, and a trap's report names its module by a stand-in. Run by hand where vendor/wasmtime is fetched
+// (tools/scripts/fetch-vendor.sh): `maxon test maxon-bin/driver --manual --filter=wasmrun`.
+
+// wasmProbeComponent is a component whose run ends with the number of variables it is given, and traps when it is given an
+// argument of its own. Its module, in the text format, is
+//
+//   (module
+//     (import "wasi:cli/exit@0.2.6" "exit-with-code" (func $exit (param i32)))
+//     (import "wasi:cli/environment@0.2.6" "get-environment" (func $env (param i32)))
+//     (import "wasi:cli/environment@0.2.6" "get-arguments" (func $args (param i32)))
+//     (memory (export "memory") 2)
+//     (global $bump (mut i32) (i32.const 65536))
+//     (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+//       global.get $bump
+//       i32.const 7
+//       i32.add
+//       i32.const -8
+//       i32.and
+//       global.set $bump
+//       global.get $bump
+//       global.get $bump
+//       local.get 3
+//       i32.add
+//       global.set $bump)
+//     (func (export "wasi:cli/run@0.2.6#run") (result i32)
+//       i32.const 1024
+//       call $args
+//       i32.const 1028
+//       i32.load
+//       i32.const 1
+//       i32.ne
+//       if
+//         unreachable
+//       end
+//       i32.const 1024
+//       call $env
+//       i32.const 1028
+//       i32.load
+//       call $exit
+//       i32.const 0)
+//   )
+//
+// embedded and lifted by `wasm-tools component embed vendor/wasi-wit --world command --features cli-exit-with-code` and
+// `wasm-tools component new`, and stripped of its custom sections (`wasm-tools strip -a`).
+let wasmProbeComponent = "0061736d0d00010007280142020140010b7374617475732d636f64657d010004000e657869742d776974682d636f646501000a18010013776173693a636c692f6578697440302e322e360500073e014207016f027373017000014000000104000f6765742d656e7669726f6e6d656e740102017073014000000304000d6765742d617267756d656e747301040a1f01001a776173693a636c692f656e7669726f6e6d656e7440302e322e36050101a0020061736d0100000001110360017f0060047f7f7f7f017f6000017f027e0313776173693a636c692f6578697440302e322e360e657869742d776974682d636f646500001a776173693a636c692f656e7669726f6e6d656e7440302e322e360f6765742d656e7669726f6e6d656e7400001a776173693a636c692f656e7669726f6e6d656e7440302e322e360d6765742d617267756d656e74730000030302010205030100020608017f01418080040b073203066d656d6f727902000c636162695f7265616c6c6f63000316776173693a636c692f72756e40302e322e362372756e00040a3b021500230041076a41787124002300230020036a24000b230041800810024184082802004101470440000b4180081001418408280200100041000b01480061736d0100000001050160017f0003030200000405017001020207140301300000013100010824696d706f72747301000a15020900200041001100000b0900200041011100000b01350061736d0100000001050160017f00021a0300013000000001310000000824696d706f72747301700102020908010041000b0200010204010001000613010100000e657869742d776974682d636f64650805010100000002140101010e657869742d776974682d636f64650000060d02000001000130000001000131025b0201020f6765742d656e7669726f6e6d656e7400010d6765742d617267756d656e7473000200000213776173693a636c692f6578697440302e322e3612011a776173693a636c692f656e7669726f6e6d656e7440302e322e361202063d0400020103066d656d6f7279000101000824696d706f7274730100010f6765742d656e7669726f6e6d656e74000001030c636162695f7265616c6c6f63080a010100010303000403000612010100010d6765742d617267756d656e7473080a01010002030300040300021c0201030824696d706f727473010001300004013100050002010012040708026a000040000002061c010000010316776173693a636c692f72756e40302e322e362372756e0806010000060003043f0061736d0d0001000708026a0000400000000a1401000f696d706f72742d66756e632d72756e01010708026a0000400000020b0b01000372756e01000101030516010000010f696d706f72742d66756e632d72756e01030b18010012776173693a636c692f72756e40302e322e36050200"
+
+let wasmProbeUse = "wasm-runs"
+
+// wasmProbeRunner is the runner of the WebAssembly target, which this test needs the vendored wasmtime for.
+function wasmProbeRunner() returns TargetRunner
+	let found = runnerFor(targetOrPanic("wasm32-wasi"))
+	if not found.runner().isSome() then panic("wasmrun: {noRunnerText(targetOrPanic("wasm32-wasi"), choice: found)}")
+	return found.runner().unwrap()
+end 'wasmProbeRunner'
+
+// wasmProbeRun writes the probe component in a directory of its own and runs it through wasmtime with the assignments and arguments.
+function wasmProbeRun(assignments StringArray, arguments StringArray) returns ProgramOutput
+	var made = TestDirectory.make(wasmProbeUse, of: "probe")
+	let exe = FilePath.joinedSpelling(made.path, name: "probe.wasm")
+	writeTestFile(exe, text: String.from(try Hex.decode(wasmProbeComponent) otherwise panic("wasmrun: the probe is no hexadecimal")))
+	let run = runExecutable(exe, runner: wasmProbeRunner(), directory: inheritedDirectory, environment: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: 60000, pins: HashPins.pinned("5", namedTier: "software", hostTier: "software"), serial: 0, runEnd: Option.none)
+	made.ended()
+	return match consumes run 'run'
+		ran(out) gives out
+		leftRunning(_, running) gives panic("wasmrun: the probe left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives panic("wasmrun: the probe did not start: {reason}")
+		timedOut(report) gives panic("wasmrun: the probe timed out: {report}")
+	end 'run'
+end 'wasmProbeRun'
+
+test 'a component that wasmtime runs is given the variables of the run and no others, and ends with the exit code it asks for'
+	var assignments = StringArray.create(0)
+	assignments.push("PROBE=1")
+	let out = wasmProbeRun(assignments, arguments: StringArray.create(0))
+	// The hash seed, the hash tier and PROBE: nothing of the environment of this process.
+	if target.exitCodeOf(out.status) != 3 then panic("wasmrun: the probe ended with {target.exitCodeOf(out.status)} when the run gave it 3 variables")
+end 'a component that wasmtime runs is given the variables of the run and no others, and ends with the exit code it asks for'
+
+test 'a trap of a component that wasmtime runs is reported with its module named by a stand-in, not by the path of the run'
+	var arguments = StringArray.create(0)
+	arguments.push("one")
+	let out = wasmProbeRun(StringArray.create(0), arguments: arguments)
+	if target.exitCodeOf(out.status) == 0 then panic("wasmrun: the trap of the probe ended with 0")
+	if not findText(out.stderr, needle: "failed to run main module `{wasmModuleStandIn}`").isSome() then panic("wasmrun: the report of the trap is {out.stderr}")
+	if findText(out.stderr, needle: wasmProbeUse).isSome() then panic("wasmrun: the report of the trap names the directory of the run: {out.stderr}")
+end 'a trap of a component that wasmtime runs is reported with its module named by a stand-in, not by the path of the run'

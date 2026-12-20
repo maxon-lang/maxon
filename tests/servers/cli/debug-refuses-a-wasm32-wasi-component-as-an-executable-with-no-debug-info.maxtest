@@ -1,0 +1,48 @@
+// A wasm32-wasi component carries no debug info and hosts no agent: its build writes no `.mxdbg` sidecar, and `debug` has no session
+// to run over it. It is refused as any executable with no sidecar is, with exit 1 and no stop, where maxon named wasm32-wasi in its
+// refusal. The debugger neither panics on a component nor stops it.
+
+let DebugWasmCaseDirName = "cli-debug-refuses-wasm32-wasi"
+
+let DebugWasmOutputStem = "main"
+
+let DebugDumpFlag = "--dump-info"
+
+let DebugRefusedExitCode = 1
+
+let NoDebugInfoWording = "no debug info at"
+
+let DebugRefusalPrefix = "debug: "
+
+let PanicWord = "panic"
+
+// expectRefusal holds a `debug` command over the component to refusing it: exit 1, a line of `debug` on standard error that holds each of
+// the words it must mention, and no panic.
+function expectRefusal(ran MxCollectedOutput, what String, mentioning StringArray) throws TestFailure
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	try Expect.equal(ran.exitCode(), expected: DebugRefusedExitCode, message: "{what} exited {ran.exitCode()}, where a refusal exits {DebugRefusedExitCode}. {said}")
+	try Expect.isTrue(ran.stderr.startsWith(DebugRefusalPrefix), message: "{what} did not refuse with a line of `debug`. {said}")
+	try Expect.isFalse(ran.stderr.toLower().contains(PanicWord), message: "{what} panicked. {said}")
+	for word in mentioning 'eachWord'
+		try Expect.contains(ran.stderr, needle: word, message: "{what} did not mention `{word}`. {said}")
+	end 'eachWord'
+end 'expectRefusal'
+
+test 'debug refuses a wasm32-wasi component, whose build wrote no debug info, and never stops it'
+	let staged = harness.CommandCase.stagedProgram(DebugWasmCaseDirName, program: harness.WellFormedMainSource)
+	let built = staged.run([harness.BuildCommandName, harness.StagedProgramFileName, WasmTargetOption, "{harness.OutputOptionPrefix}{DebugWasmOutputStem}"])
+	let builtSaid = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+	try Expect.equal(built.exitCode(), expected: 0, message: "the build for wasm32-wasi exited {built.exitCode()}. {builtSaid}")
+	let component = staged.tree.join("{DebugWasmOutputStem}{WasmSuffix}")
+	try expectComponentAt(component, said: builtSaid)
+	let sidecar = harness.debugInfoBeside(component)
+	try Expect.isFalse(File.exists(sidecar), message: "the build for wasm32-wasi wrote {sidecar.path}, and a component has no debug info. {builtSaid}")
+	let noInfo = "{NoDebugInfoWording} {sidecar.path}"
+	let dump = staged.run([harness.DebugCommandName, DebugDumpFlag, "{component.path}", "header"])
+	try expectRefusal(dump, what: "`debug --dump-info` of a component", mentioning: [noInfo.clone()])
+	let session = staged.run([harness.DebugCommandName, "--batch", "--commands=run", "{component.path}"])
+	let runsSessions = try harness.sessionsRun()
+	try expectRefusal(session, what: "a debug session over a component", mentioning: [noInfo.clone()] if runsSessions else StringArray.create(0))
+	try Expect.equal(eventLines(session.stdout, start: StopEventStart).count(), expected: 0, message: "a debug session over a component stopped it: {session.stdout}")
+	staged.discard()
+end 'debug refuses a wasm32-wasi component, whose build wrote no debug info, and never stops it'

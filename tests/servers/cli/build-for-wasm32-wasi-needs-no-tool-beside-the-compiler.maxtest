@@ -1,0 +1,26 @@
+// A build for wasm32-wasi needs no tool: the compiler writes the component itself, where maxon wrapped its core module with the external
+// `wasm-tools` and refused a build that found none. The case builds with a copy of the compiler installed outside every checkout, with
+// the library and the runtime beside it and no `vendor/` anywhere above it or its working directory (the checkout holds `vendor/wasm-tools`
+// and `vendor/wasmtime`, which the compiler would otherwise find by walking up), and holds the build to writing a component. The case
+// runs nothing, so it holds on a host that has no wasmtime.
+
+let NoToolCaseDirName = "cli-build-for-wasm32-wasi-needs-no-tool"
+
+let NoToolOutputStem = "main"
+
+let VendorDirName = "vendor"
+
+// The tool that maxon ran, whose name no word the build prints may hold.
+let ExternalToolName = "wasm-tools"
+
+test 'a build for wasm32-wasi with a compiler installed beside its library and no vendor directory writes a component and names no tool'
+	let installed = harness.installedWithLibrary(NoToolCaseDirName, layout: harness.InstallLayout.scriptInstall, files: [harness.TreeFile.make(harness.StagedProgramFileName, content: harness.WellFormedMainSource)])
+	try Expect.isFalse(Directory.isDirectory(installed.root.join(VendorDirName)), message: "the install at {installed.root.path} holds a {VendorDirName} directory, so the case does not show that a build needs none.")
+	let ran = installed.run([harness.BuildCommandName, harness.StagedProgramFileName, WasmTargetOption, "{harness.OutputOptionPrefix}{NoToolOutputStem}"])
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	try Expect.equal(ran.exitCode(), expected: 0, message: "a build for wasm32-wasi with no tool anywhere exited {ran.exitCode()}. {said}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{harness.CompiledReportPrefix}{NoToolOutputStem}{WasmSuffix}{harness.LineFeed}", message: "a build for wasm32-wasi with no tool did not report the component alone on standard output. {said}")
+	try Expect.isFalse("{ran.stdout}{ran.stderr}".contains(ExternalToolName), message: "a build for wasm32-wasi names {ExternalToolName}, which it does not run. {said}")
+	try expectComponentAt(installed.commands.tree.join("{NoToolOutputStem}{WasmSuffix}"), said: said)
+	installed.discard()
+end 'a build for wasm32-wasi with a compiler installed beside its library and no vendor directory writes a component and names no tool'

@@ -1,110 +1,112 @@
-// The stack of the window's cases is readable from heldStackLow to heldStackHigh; a byte there is the low byte of its address
-// plus the reader's mark, so the bytes a read gives say which reader answered it.
-let heldStackLow = 0x10000 as Count
+#if not os(Wasi)
+	// The stack of the window's cases is readable from heldStackLow to heldStackHigh; a byte there is the low byte of its address
+	// plus the reader's mark, so the bytes a read gives say which reader answered it.
+	let heldStackLow = 0x10000 as Count
 
-let heldStackHigh = 0x40000 as Count
+	let heldStackHigh = 0x40000 as Count
 
-let heldReadLimit = 0x4000 as Count
+	let heldReadLimit = 0x4000 as Count
 
-let heldSp = 0x12345 as Count
+	let heldSp = 0x12345 as Count
 
-let heldWindowStart = 0x12000 as Count
+	let heldWindowStart = 0x12000 as Count
 
-let heldWindowLastWord = 0x15FF8 as Count
+	let heldWindowLastWord = 0x15FF8 as Count
 
-let fillMark = 0 as Count
+	let fillMark = 0 as Count
 
-let systemMark = 7 as Count
+	let systemMark = 7 as Count
 
-let byteValues = 256 as Count
+	let byteValues = 256 as Count
 
-type MarkedMemory implements HeldReader
-	var low as Count
-	var high as Count
-	var mark as Count
-	var limit as Count
+	type MarkedMemory implements HeldReader
+		var low as Count
+		var high as Count
+		var mark as Count
+		var limit as Count
 
-	static function of(low Count, high Count, mark Count, limit Count) returns MarkedMemory
-		return MarkedMemory{low: low, high: high, mark: mark, limit: limit}
-	end 'of'
+		static function of(low Count, high Count, mark Count, limit Count) returns MarkedMemory
+			return MarkedMemory{low: low, high: high, mark: mark, limit: limit}
+		end 'of'
 
-	function readHeld(address Count, count Count) returns Option with ByteArray
-		if count > limit then panic("MarkedMemory: a read of {count} bytes past the limit of {limit}")
-		if address < low or plus(address, by: count) > high then return Option.none
-		return Option.some(markedBytes(address, count: count, mark: mark))
-	end 'readHeld'
+		function readHeld(address Count, count Count) returns Option with ByteArray
+			if count > limit then panic("MarkedMemory: a read of {count} bytes past the limit of {limit}")
+			if address < low or plus(address, by: count) > high then return Option.none
+			return Option.some(markedBytes(address, count: count, mark: mark))
+		end 'readHeld'
 
-	function readLimit() returns Count
-		return limit
-	end 'readLimit'
-end 'MarkedMemory'
+		function readLimit() returns Count
+			return limit
+		end 'readLimit'
+	end 'MarkedMemory'
 
-// NoSystem is a reader that a read inside the window must never reach.
-type NoSystem implements HeldReader
-	var limit as Count
+	// NoSystem is a reader that a read inside the window must never reach.
+	type NoSystem implements HeldReader
+		var limit as Count
 
-	static function of(limit Count) returns NoSystem
-		return NoSystem{limit: limit}
-	end 'of'
+		static function of(limit Count) returns NoSystem
+			return NoSystem{limit: limit}
+		end 'of'
 
-	function readHeld(address Count, count Count) returns Option with ByteArray
-		panic("a read of {count} bytes at {hexWord(address)}, inside the window, called the system")
-	end 'readHeld'
+		function readHeld(address Count, count Count) returns Option with ByteArray
+			panic("a read of {count} bytes at {hexWord(address)}, inside the window, called the system")
+		end 'readHeld'
 
-	function readLimit() returns Count
-		return limit
-	end 'readLimit'
-end 'NoSystem'
+		function readLimit() returns Count
+			return limit
+		end 'readLimit'
+	end 'NoSystem'
 
-function markedBytes(address Count, count Count, mark Count) returns ByteArray
-	var bytes = ByteArray.create(0)
-	for i in 0 upto count 'bytes'
-		bytes.push((plus(plus(address, by: i), by: mark) mod byteValues) as Byte)
-	end 'bytes'
-	return bytes
-end 'markedBytes'
+	function markedBytes(address Count, count Count, mark Count) returns ByteArray
+		var bytes = ByteArray.create(0)
+		for i in 0 upto count 'bytes'
+			bytes.push((plus(plus(address, by: i), by: mark) mod byteValues) as Byte)
+		end 'bytes'
+		return bytes
+	end 'markedBytes'
 
-function expectRead(window HeldWindow, reader R, address Count, count Count, mark Count, what String) uses R where R implements HeldReader
-	let read = window.read(reader, address: address, count: count)
-	if not read.isSome() then panic("{what}: the read gave nothing")
-	if read.unwrap() != markedBytes(address, count: count, mark: mark) then panic("{what}: the read gave bytes another reader marked")
-end 'expectRead'
+	function expectRead(window HeldWindow, reader R, address Count, count Count, mark Count, what String) uses R where R implements HeldReader
+		let read = window.read(reader, address: address, count: count)
+		if not read.isSome() then panic("{what}: the read gave nothing")
+		if read.unwrap() != markedBytes(address, count: count, mark: mark) then panic("{what}: the read gave bytes another reader marked")
+	end 'expectRead'
 
-function filledWindow(high Count) returns HeldWindow
-	return HeldWindow.filled(MarkedMemory.of(heldStackLow, high: high, mark: fillMark, limit: heldReadLimit), sp: heldSp)
-end 'filledWindow'
+	function filledWindow(high Count) returns HeldWindow
+		return HeldWindow.filled(MarkedMemory.of(heldStackLow, high: high, mark: fillMark, limit: heldReadLimit), sp: heldSp)
+	end 'filledWindow'
 
-test 'a hold copies the stack from the chunk of its stack pointer up to the read limit, and a read inside the copy calls no system'
-	let window = filledWindow(heldStackHigh)
-	if window.start != heldWindowStart or window.bytes.count() != heldReadLimit then panic("the window is {window.bytes.count()} bytes at {hexWord(window.start)}, not {heldReadLimit} at {hexWord(heldWindowStart)}")
-	let none = NoSystem.of(heldReadLimit)
-	expectRead(window, reader: none, address: heldSp, count: wordBytes, mark: fillMark, what: "the word at the stack pointer")
-	expectRead(window, reader: none, address: heldWindowStart, count: wordBytes, mark: fillMark, what: "the window's first word")
-	expectRead(window, reader: none, address: heldWindowLastWord, count: wordBytes, mark: fillMark, what: "the window's last word")
-end 'a hold copies the stack from the chunk of its stack pointer up to the read limit, and a read inside the copy calls no system'
+	test 'a hold copies the stack from the chunk of its stack pointer up to the read limit, and a read inside the copy calls no system'
+		let window = filledWindow(heldStackHigh)
+		if window.start != heldWindowStart or window.bytes.count() != heldReadLimit then panic("the window is {window.bytes.count()} bytes at {hexWord(window.start)}, not {heldReadLimit} at {hexWord(heldWindowStart)}")
+		let none = NoSystem.of(heldReadLimit)
+		expectRead(window, reader: none, address: heldSp, count: wordBytes, mark: fillMark, what: "the word at the stack pointer")
+		expectRead(window, reader: none, address: heldWindowStart, count: wordBytes, mark: fillMark, what: "the window's first word")
+		expectRead(window, reader: none, address: heldWindowLastWord, count: wordBytes, mark: fillMark, what: "the window's last word")
+	end 'a hold copies the stack from the chunk of its stack pointer up to the read limit, and a read inside the copy calls no system'
 
-test 'a read that leaves the window goes to the system whole'
-	let window = filledWindow(heldStackHigh)
-	let system = MarkedMemory.of(heldStackLow, high: heldStackHigh, mark: systemMark, limit: heldReadLimit)
-	expectRead(window, reader: system, address: heldWindowLastWord, count: 2 * wordBytes, mark: systemMark, what: "a read over the window's end")
-	let below = minus(heldWindowStart, by: wordBytes)
-	expectRead(window, reader: system, address: below, count: wordBytes, mark: systemMark, what: "a read below the window")
-end 'a read that leaves the window goes to the system whole'
+	test 'a read that leaves the window goes to the system whole'
+		let window = filledWindow(heldStackHigh)
+		let system = MarkedMemory.of(heldStackLow, high: heldStackHigh, mark: systemMark, limit: heldReadLimit)
+		expectRead(window, reader: system, address: heldWindowLastWord, count: 2 * wordBytes, mark: systemMark, what: "a read over the window's end")
+		let below = minus(heldWindowStart, by: wordBytes)
+		expectRead(window, reader: system, address: below, count: wordBytes, mark: systemMark, what: "a read below the window")
+	end 'a read that leaves the window goes to the system whole'
 
-test 'an unreadable chunk ends the window'
-	let readableEnd = plus(heldWindowStart, by: 2 * stackChunkBytes)
-	let window = filledWindow(readableEnd)
-	if window.bytes.count() != 2 * stackChunkBytes then panic("a stack readable for two chunks above its stack pointer's gives a window of {window.bytes.count()} bytes")
-	let lastWord = minus(readableEnd, by: wordBytes)
-	expectRead(window, reader: NoSystem.of(heldReadLimit), address: lastWord, count: wordBytes, mark: fillMark, what: "the last word of the readable chunks")
-	let system = MarkedMemory.of(heldStackLow, high: readableEnd, mark: systemMark, limit: heldReadLimit)
-	if window.read(system, address: readableEnd, count: wordBytes).isSome() then panic("a read past the readable chunks gives bytes")
-end 'an unreadable chunk ends the window'
+	test 'an unreadable chunk ends the window'
+		let readableEnd = plus(heldWindowStart, by: 2 * stackChunkBytes)
+		let window = filledWindow(readableEnd)
+		if window.bytes.count() != 2 * stackChunkBytes then panic("a stack readable for two chunks above its stack pointer's gives a window of {window.bytes.count()} bytes")
+		let lastWord = minus(readableEnd, by: wordBytes)
+		expectRead(window, reader: NoSystem.of(heldReadLimit), address: lastWord, count: wordBytes, mark: fillMark, what: "the last word of the readable chunks")
+		let system = MarkedMemory.of(heldStackLow, high: readableEnd, mark: systemMark, limit: heldReadLimit)
+		if window.read(system, address: readableEnd, count: wordBytes).isSome() then panic("a read past the readable chunks gives bytes")
+	end 'an unreadable chunk ends the window'
 
-test 'a read past the limit of the system is made of reads within it'
-	let window = filledWindow(heldStackHigh)
-	let small = stackChunkBytes
-	let system = MarkedMemory.of(heldStackLow, high: heldStackHigh, mark: systemMark, limit: small)
-	let count = plus(2 * small, by: wordBytes)
-	expectRead(window, reader: system, address: heldStackLow, count: count, mark: systemMark, what: "a read of more than two limits")
-end 'a read past the limit of the system is made of reads within it'
+	test 'a read past the limit of the system is made of reads within it'
+		let window = filledWindow(heldStackHigh)
+		let small = stackChunkBytes
+		let system = MarkedMemory.of(heldStackLow, high: heldStackHigh, mark: systemMark, limit: small)
+		let count = plus(2 * small, by: wordBytes)
+		expectRead(window, reader: system, address: heldStackLow, count: count, mark: systemMark, what: "a read of more than two limits")
+	end 'a read past the limit of the system is made of reads within it'
+#endif

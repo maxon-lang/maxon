@@ -173,20 +173,161 @@ function parseHexCount(text String) returns Count
 	return total
 end 'parseHexCount'
 
+// isProgramSymbol is whether a symbol of a map or of a module's name section is the program's function called name, and not a
+// function of the runtime that a function of the program shares its last word with.
+function isProgramSymbol(symbol String, name String) returns bool
+	return symbol == name or (symbol.endsWith("::{name}") and not symbol.startsWith("runtime::"))
+end 'isProgramSymbol'
+
 // mappedSymbolBytes reads the code byte size of the program symbol named name from <exe>.map.
 function mappedSymbolBytes(exe String, name String) returns Count
 	let text = readText("{exe}{mapExtension}")
-	let qualified = "::{name}"
 	for line in text.lines() 'lines'
 		let parts = line.split(" ")
 		if parts.count() < 3 then continue 'lines'
-		let symbol = parts.get(2)
-		if symbol == name or (symbol.endsWith(qualified) and not symbol.startsWith("runtime::")) 'hit'
-			return parseHexCount(parts.get(1))
-		end 'hit'
+		if isProgramSymbol(parts.get(2), name: name) then return parseHexCount(parts.get(1))
 	end 'lines'
 	panic("errorpathdrops: symbol '{name}' not found in {exe}{mapExtension}")
 end 'mappedSymbolBytes'
+
+// WasmCursor reads the LEB128 integers, names and bytes of a WebAssembly binary from a position on.
+type WasmCursor
+	var bytes as ByteArray
+	var at as Count
+
+	static function over(consumes bytes ByteArray) returns WasmCursor
+		return WasmCursor{bytes: bytes, at: wasmHeaderBytes}
+	end 'over'
+
+	function done() returns bool
+		return self.at >= self.bytes.count()
+	end 'done'
+
+	function byte(mutates self) returns Count
+		let raw = try self.bytes.get(self.at) otherwise panic("errorpathdrops: a WebAssembly binary that ends early")
+		let b = raw as Count
+		self.at = target.sum(self.at, b: 1)
+		return b
+	end 'byte'
+
+	function uleb(mutates self) returns Count
+		var value = 0 as Count
+		var scale = 1 as Count
+		while true 'digits'
+			let b = self.byte()
+			value = target.sum(value, b: target.product(b and 127, b: scale))
+			if (b and 128) == 0 then return value
+			scale = target.product(scale, b: 128)
+		end 'digits'
+		panic("errorpathdrops: a LEB128 that does not end")
+	end 'uleb'
+
+	function skip(mutates self, count Count)
+		self.at = target.sum(self.at, b: count)
+	end 'skip'
+
+	function name(mutates self) returns String
+		let length = self.uleb()
+		var text = ByteArray.create(0)
+		for _ in 0 upto length 'letters'
+			text.push(try self.bytes.get(self.at) otherwise panic("errorpathdrops: a WebAssembly binary that ends early"))
+			self.at = target.sum(self.at, b: 1)
+		end 'letters'
+		return String.from(text)
+	end 'name'
+end 'WasmCursor'
+
+let wasmSectionIdCustom = 0 as Count
+
+let wasmSectionIdImport = 2 as Count
+
+let wasmSectionIdCode = 10 as Count
+
+let wasmComponentSectionCoreModule = 1 as Count
+
+let wasmNameSubsectionIdFunction = 1 as Count
+
+// wasmHeaderBytes is the magic and the version, which a module and a component each start with.
+let wasmHeaderBytes = 8 as Count
+
+// wasmCoreModuleOf is the first core module of the component at exe, which is the program's.
+function wasmCoreModuleOf(exe String) returns WasmCursor
+	let path = try FilePath.from(exe) otherwise panic("errorpathdrops: {exe} is not a path")
+	var component = WasmCursor.over(try File.readBinary(path) otherwise panic("errorpathdrops: cannot read {exe}"))
+	while not component.done() 'sections'
+		let id = component.byte()
+		let length = component.uleb()
+		if id == wasmComponentSectionCoreModule 'core'
+			var module = ByteArray.create(0)
+			for i in 0 upto length 'bytes'
+				module.push(try component.bytes.get(target.sum(component.at, b: i)) otherwise panic("errorpathdrops: a core module past the end of {exe}"))
+			end 'bytes'
+			return WasmCursor.over(module)
+		end 'core'
+		component.skip(length)
+	end 'sections'
+	panic("errorpathdrops: {exe} holds no core module")
+end 'wasmCoreModuleOf'
+
+// wasmFunctionBytes reads the byte size of the body of the program's function called name from the module that is built at exe: the
+// name section gives the function's index, the import section how many functions come before the defined ones, and the code
+// section the size of each body. A WebAssembly module has no symbol map (the driver refuses --emit-map for it), whose sizes the other
+// targets are measured by.
+function wasmFunctionBytes(exe String, name String) returns Count
+	var module = wasmCoreModuleOf(exe)
+	var imported = 0 as Count
+	var index as Option with Count
+	index = Option.none
+	var sizes = project.CountList.create(0)
+	while not module.done() 'sections'
+		let id = module.byte()
+		let length = module.uleb()
+		let sectionEnd = target.sum(module.at, b: length)
+		if id == wasmSectionIdImport 'imports'
+			let count = module.uleb()
+			for _ in 0 upto count 'each'
+				_ = module.name()
+				_ = module.name()
+				let kind = module.byte()
+				if kind != 0 then panic("errorpathdrops: {exe} imports what is no function")
+				_ = module.uleb()
+				imported = target.sum(imported, b: 1)
+			end 'each'
+		end 'imports' else if id == wasmSectionIdCode 'code'
+			let count = module.uleb()
+			for _ in 0 upto count 'each'
+				let size = module.uleb()
+				sizes.push(size)
+				module.skip(size)
+			end 'each'
+		end 'code' else if id == wasmSectionIdCustom and module.name() == "name" 'names'
+			while module.at < sectionEnd 'subsections'
+				let sub = module.byte()
+				let subLength = module.uleb()
+				if sub != wasmNameSubsectionIdFunction then module.skip(subLength)
+				if sub == wasmNameSubsectionIdFunction 'functions'
+					let count = module.uleb()
+					for _ in 0 upto count 'each'
+						let at = module.uleb()
+						if isProgramSymbol(module.name(), name: name) then index = Option.some(at)
+					end 'each'
+				end 'functions'
+			end 'subsections'
+		end 'names'
+		module.at = sectionEnd
+	end 'sections'
+	match index 'found'
+		some(at) then return try sizes.get(try at - imported otherwise panic("errorpathdrops: {name} is an import of {exe}")) otherwise panic("errorpathdrops: {name} is past the code section of {exe}")
+		none then panic("errorpathdrops: function '{name}' not found in the name section of {exe}")
+	end 'found'
+end 'wasmFunctionBytes'
+
+// functionBytes is the code size of the program's function called name in the executable built at exe: from its symbol map, or for
+// a WebAssembly module, which has none, from its code section.
+function functionBytes(exe String, name String, target ast.Target) returns Count
+	if target.isWasm() then return wasmFunctionBytes(exe, name: name)
+	return mappedSymbolBytes(exe, name: name)
+end 'functionBytes'
 
 function measureWorkBytes(made TestDirectory, shared SharedRuntime, target ast.Target, shape ErrorPathShape, bindings BindingTally) returns Count
 	let stem = "{target.name()}-{shape.name}-{bindings}"
@@ -198,7 +339,7 @@ function measureWorkBytes(made TestDirectory, shared SharedRuntime, target ast.T
 	var errs = diag.ErrorList.create(0)
 	_ = compileSourceWith(shared, path: "{stem}{sourceExtension}", text: errorPathFixtureSource(shape, bindings: bindings), output: exe, options: options, errs: errs)
 	if errs.count() > 0 then panic("errorpathdrops: {stem} failed to compile: {joinErrors(errs)}")
-	return mappedSymbolBytes(exe, name: "work")
+	return functionBytes(exe, name: "work", target: target)
 end 'measureWorkBytes'
 
 function requireLinearErrorPathDrops(targetName String)
@@ -226,7 +367,7 @@ function requireLinearErrorPathDrops(targetName String)
 end 'requireLinearErrorPathDrops'
 
 test 'error-path drops test every known target'
-	let covered = ["x64-windows", "x64-linux", "arm64-linux", "arm64-macos"]
+	let covered = ["x64-windows", "x64-linux", "arm64-linux", "arm64-macos", "wasm32-wasi"]
 	let known = ast.knownTargets()
 	if known.count() != covered.count() then panic("errorpathdrops: knownTargets has {known.count()} targets, update per-target tests")
 	for target in known 'known'
@@ -249,6 +390,10 @@ end 'error-path drops grow linearly across all 8 shapes on arm64-linux'
 test 'error-path drops grow linearly across all 8 shapes on arm64-macos'
 	requireLinearErrorPathDrops("arm64-macos")
 end 'error-path drops grow linearly across all 8 shapes on arm64-macos'
+
+test 'error-path drops grow linearly across all 8 shapes on wasm32-wasi'
+	requireLinearErrorPathDrops("wasm32-wasi")
+end 'error-path drops grow linearly across all 8 shapes on wasm32-wasi'
 
 function edgeCasesSource() returns String
 	let lines = ["typealias StrList = Array with String", "", "type BigPlaced", "\tvar a as Count", "\tvar b as Count", "\tvar c as Count", "\tvar d as Count", "\tvar e as Count", "", "\tstatic function make(a Count, b Count, c Count, d Count, e Count) returns BigPlaced", "\t\treturn BigPlaced\{a: a, b: b, c: c, d: d, e: e\}", "\tend 'make'", "end 'BigPlaced'", "", "type LabelBox", "\tvar label as String", "\tvar n as Count", "", "\tstatic function make(consumes label String, n Count) returns LabelBox", "\t\treturn LabelBox\{label: label, n: n\}", "\tend 'make'", "", "\tfunction find(key Count) returns borrowed String throws SmallErr", "\t\tif key == 0 or key == 2 then throw SmallErr.first", "\t\treturn label", "\tend 'find'", "end 'LabelBox'", "", "let frozenList = [\"const-a\", \"const-bb\"]", "", "enum SmallErr implements Error", "\tfirst", "\tsecond", "end 'SmallErr'", "", "union BoxErr implements Error", "\tdetail(msg String)", "\tcode(n Count)", "end 'BoxErr'", "", "union NicheErr implements Error", "\tempty", "\tmsg(text String)", "end 'NicheErr'", "", "type StepIter", "\tvar tag as String", "\tvar cur as Count", "\tvar limit as Count", "", "\tstatic function make(consumes tag String, limit Count) returns StepIter", "\t\treturn StepIter\{tag: tag, cur: 0, limit: limit\}", "\tend 'make'", "", "\tfunction current() returns String", "\t\treturn \"\{tag\}:\{cur\}\"", "\tend 'current'", "", "\tfunction advance(mutates self) throws IterationError", "\t\tcur = (cur and 0xFFFF) + 1", "\t\tif cur >= limit then throw IterationError.exhausted", "\tend 'advance'", "end 'StepIter'", "", "type StepRange", "\tvar tag as String", "\tvar limit as Count", "", "\tstatic function make(consumes tag String, limit Count) returns StepRange", "\t\treturn StepRange\{tag: tag, limit: limit\}", "\tend 'make'", "", "\tfunction createIterator() returns StepIter throws IterationError", "\t\tif limit == 0 then throw IterationError.exhausted", "\t\treturn StepIter.make(tag.clone(), limit: limit)", "\tend 'createIterator'", "end 'StepRange'", "", "function lowLen(s String) returns Count", "\treturn s.byteLength() and 0xFFFF", "end 'lowLen'", "", "function addLow(a Count, b Count) returns Count", "\treturn (a and 0xFFFF) + (b and 0xFFFF)", "end 'addLow'", "", "function voidEarly(mode Count, mutates out Count)", "\tlet a = \"v-a-\{mode\}\"", "\tif mode == 0 'm0'", "\t\tout = lowLen(a)", "\t\treturn", "\tend 'm0'", "\tlet b = \"v-b-\{mode\}\"", "\tif mode == 1 'm1'", "\t\tout = addLow(lowLen(a), b: lowLen(b))", "\t\treturn", "\tend 'm1'", "\tlet c = \"v-c-\{mode\}\"", "\tif mode == 2 'm2'", "\t\tout = addLow(addLow(lowLen(a), b: lowLen(b)), b: lowLen(c))", "\t\treturn", "\tend 'm2'", "\tout = addLow(addLow(addLow(lowLen(a), b: lowLen(b)), b: lowLen(c)), b: 100)", "end 'voidEarly'", "", "function returnBig(mode Count) returns BigPlaced", "\tlet a = \"big-a-\{mode\}\"", "\tif mode == 0 then return BigPlaced.make(lowLen(a), b: 2, c: 3, d: 4, e: 5)", "\tlet b = \"big-b-\{mode\}\"", "\tlet built = BigPlaced.make(lowLen(a), b: lowLen(b), c: 30, d: 40, e: 50)", "\tif mode == 1 then return built", "\tlet c = \"big-c-\{mode\}\"", "\treturn BigPlaced.make(lowLen(a), b: lowLen(b), c: lowLen(c), d: 7, e: 8)", "end 'returnBig'", "", "function pickLentTuple(a String, b String, mode Count) returns borrowed (String, String)", "\tlet t0 = \"lt-0-\{mode\}\"", "\tif mode == 0 and t0.byteLength() > 0 then return (a, b)", "\tlet t1 = \"lt-1-\{mode\}\"", "\tif mode == 1 and t1.byteLength() > 0 then return (b, a)", "\treturn (a, a)", "end 'pickLentTuple'", "", "function pickBorrowedList(a Array with String, b Array with String, mode Count) returns borrowed Array with String", "\tlet t0 = \"lb-0-\{mode\}\"", "\tif mode == 0 and t0.byteLength() > 0 then return a", "\tlet t1 = \"lb-1-\{mode\}\"", "\tif mode == 1 and t1.byteLength() > 0 then return b", "\treturn a", "end 'pickBorrowedList'", "", "function pickBorrowedStr(other String, mode Count) returns borrowed String", "\tlet t0 = \"ls-0-\{mode\}\"", "\tif mode == 0 and t0.byteLength() > 0 then return \"const-str\"", "\tlet t1 = \"ls-1-\{mode\}\"", "\tif mode == 1 and t1.byteLength() > 0 then return other", "\treturn \"const-str\"", "end 'pickBorrowedStr'", "", "function drainAndCursor() returns Count", "\tvar xs = StrList.create(0)", "\txs.push(\"d0\")", "\txs.push(\"d11\")", "\txs.push(\"d222\")", "\txs.push(\"d3333\")", "\txs.push(\"d44444\")", "\tvar sum = 0 as Count", "\tvar idx = 0 as Count", "\tfor item in xs.drain() 'draining'", "\t\tlet i = idx", "\t\tidx = addLow(idx, b: 1)", "\t\tlet inner = \"wrap-\{i\}\"", "\t\tif i == 1 'skip'", "\t\t\tlet extra = \"skip-\{item\}\"", "\t\t\tsum = addLow(sum, b: lowLen(extra))", "\t\t\tcontinue 'draining'", "\t\tend 'skip'", "\t\tif i == 3 'stop'", "\t\t\tlet last = \"stop-\{inner\}\"", "\t\t\tsum = addLow(sum, b: lowLen(last))", "\t\t\tbreak 'draining'", "\t\tend 'stop'", "\t\tsum = addLow(sum, b: addLow(lowLen(item), b: lowLen(inner)))", "\tend 'draining'", "\tlet seq = StepRange.make(\"cur\", limit: 6)", "\tfor s in seq 'walking'", "\t\tlet keep = \"k-\{s\}\"", "\t\tif s == \"cur:1\" or s == \"cur:2\" then continue 'walking'", "\t\tif s == \"cur:4\" then break 'walking'", "\t\tsum = addLow(sum, b: lowLen(keep))", "\tend 'walking'", "\treturn addLow(sum, b: xs.count())", "end 'drainAndCursor'", "", "function raiseSmall(k Count) returns String throws SmallErr", "\tif k == 1 then throw SmallErr.first", "\tif k == 2 then throw SmallErr.second", "\treturn \"ok-\{k\}\"", "end 'raiseSmall'", "", "function raiseBox(k Count) returns String throws BoxErr", "\tif k == 1 then throw BoxErr.detail(\"box-err-\{k\}\")", "\tif k == 2 then throw BoxErr.code(42)", "\treturn \"ok-\{k\}\"", "end 'raiseBox'", "", "function raiseNiche(k Count) returns String throws NicheErr", "\tif k == 1 then throw NicheErr.empty", "\tif k == 2 then throw NicheErr.msg(\"niche-err-\{k\}\")", "\treturn \"ok-\{k\}\"", "end 'raiseNiche'", "", "function caughtTries() returns Count", "\tvar total = 0 as Count", "\ttry 'smallBound'", "\t\tlet a = try raiseSmall(0)", "\t\tlet b = try raiseSmall(1)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'smallBound' otherwise (e) 'h1'", "\t\tmatch e 'k'", "\t\t\tfirst then total = addLow(total, b: 10)", "\t\t\tsecond then total = addLow(total, b: 20)", "\t\tend 'k'", "\tend 'h1'", "\ttry 'smallUnbound'", "\t\tlet a = try raiseSmall(0)", "\t\tlet b = try raiseSmall(2)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'smallUnbound' otherwise 'h2'", "\t\ttotal = addLow(total, b: 30)", "\tend 'h2'", "\ttry 'boxBound'", "\t\tlet a = try raiseBox(0)", "\t\tlet b = try raiseBox(1)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'boxBound' otherwise (e) 'h3'", "\t\tmatch e 'k'", "\t\t\tdetail(msg) then total = addLow(total, b: lowLen(msg))", "\t\t\tcode(n) then total = addLow(total, b: n)", "\t\tend 'k'", "\tend 'h3'", "\ttry 'boxUnbound'", "\t\tlet a = try raiseBox(0)", "\t\tlet b = try raiseBox(1)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'boxUnbound' otherwise 'h4'", "\t\ttotal = addLow(total, b: 40)", "\tend 'h4'", "\ttry 'nicheBoundEmpty'", "\t\tlet a = try raiseNiche(0)", "\t\tlet b = try raiseNiche(1)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'nicheBoundEmpty' otherwise (e) 'h5'", "\t\tmatch e 'k'", "\t\t\tempty then total = addLow(total, b: 50)", "\t\t\tmsg(t) then total = addLow(total, b: lowLen(t))", "\t\tend 'k'", "\tend 'h5'", "\ttry 'nicheBoundMsg'", "\t\tlet a = try raiseNiche(0)", "\t\tlet b = try raiseNiche(2)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'nicheBoundMsg' otherwise (e) 'h6'", "\t\tmatch e 'k'", "\t\t\tempty then total = addLow(total, b: 1)", "\t\t\tmsg(t) then total = addLow(total, b: lowLen(t))", "\t\tend 'k'", "\tend 'h6'", "\ttry 'nicheUnbound'", "\t\tlet a = try raiseNiche(0)", "\t\tlet b = try raiseNiche(2)", "\t\ttotal = addLow(total, b: addLow(lowLen(a), b: lowLen(b)))", "\tend 'nicheUnbound' otherwise 'h7'", "\t\ttotal = addLow(total, b: 60)", "\tend 'h7'", "\treturn total", "end 'caughtTries'", "", "function keepValueExits(stop Count) returns Count", "\tlet base = LabelBox.make(\"init\", n: 0)", "\tvar view = try base.find(1) otherwise panic(\"base\")", "\tvar total = 0 as Count", "\tfor i in 0 upto 5 'loop'", "\t\tif i == 1 'earlyCont'", "\t\t\ttotal = addLow(total, b: lowLen(view))", "\t\t\tcontinue 'loop'", "\t\tend 'earlyCont'", "\t\tview = try base.find(i) otherwise (try LabelBox.make(\"val-\{i\}\", n: i).find(1) otherwise panic(\"fallback\"))", "\t\tif i == stop 'earlyRet'", "\t\t\treturn addLow(total, b: lowLen(view))", "\t\tend 'earlyRet'", "\t\tif i == 3 'lateCont'", "\t\t\ttotal = addLow(total, b: lowLen(view))", "\t\t\tcontinue 'loop'", "\t\tend 'lateCont'", "\t\ttotal = addLow(total, b: lowLen(view))", "\tend 'loop'", "\treturn addLow(total, b: lowLen(view))", "end 'keepValueExits'", "", "function main() returns ExitCode", "\tvar v0 = 0 as Count", "\tvar v1 = 0 as Count", "\tvar v2 = 0 as Count", "\tvar v3 = 0 as Count", "\tvoidEarly(0, out: v0)", "\tvoidEarly(1, out: v1)", "\tvoidEarly(2, out: v2)", "\tvoidEarly(3, out: v3)", "\tlet b0 = returnBig(0)", "\tlet b1 = returnBig(1)", "\tlet b2 = returnBig(2)", "\tvar other as Array with String", "\tother = Array.create(0)", "\tother.push(\"other-0\")", "\tlet p0 = pickLentTuple(\"left\", b: \"right\", mode: 0)", "\tlet p1 = pickLentTuple(\"left\", b: \"right\", mode: 1)", "\tlet lb0 = pickBorrowedList(frozenList, b: other, mode: 0)", "\tlet lb1 = pickBorrowedList(frozenList, b: other, mode: 1)", "\tlet ls0 = pickBorrowedStr(\"beta\", mode: 0)", "\tlet ls1 = pickBorrowedStr(\"beta\", mode: 1)", "\tlet dc = drainAndCursor()", "\tlet ct = caughtTries()", "\tlet kvRet = keepValueExits(2)", "\tlet kvEnd = keepValueExits(9)", "\tprint(\"void \{v0\} \{v1\} \{v2\} \{v3\}\\n\")", "\tprint(\"big \{addLow(b0.a, b: b0.e)\} \{addLow(addLow(b1.a, b: b1.b), b: b1.e)\} \{addLow(addLow(b2.a, b: b2.b), b: b2.c)\}\\n\")", "\tprint(\"tuple \{p0.0\}-\{p0.1\} \{p1.0\}-\{p1.1\}\\n\")", "\tprint(\"borrow \{lb0.count()\}:\{try lb0.get(0) otherwise \"\"\} \{lb1.count()\}:\{try lb1.get(0) otherwise \"\"\} \{ls0\} \{ls1\}\\n\")", "\tprint(\"dc \{dc\} ct \{ct\} kv \{kvRet\} \{kvEnd\}\\n\")", "\treturn 0", "end 'main'"]

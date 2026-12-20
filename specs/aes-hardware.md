@@ -50,8 +50,8 @@ program with `fatal error: a hardware crypto routine was handed a buffer or sche
 array that shares its buffer with another array is copied before it is written. The instructions take the same time
 for every input, so no branch or address depends on the key or the data.
 
-The routines are part of a program only when it calls one. wasm32-wasi has no AES instructions: a call is refused
-with E3104. Every `__Builtins` member is library-tier: a call from outside `stdlib/` and `runtime/` is E3185.
+The routines are part of a program only when it calls one. wasm32-wasi has no AES instructions: `cpuHasAes` answers
+`false` there, the library's `Aes` takes its software cipher, and a hardware call written outside that guard is refused at compile time with `E3104`, naming the entry (`rt.aes.expandKey`). Every `__Builtins` member is library-tier: a call from outside `stdlib/` and `runtime/` is E3185.
 
 ## Tests
 
@@ -467,41 +467,37 @@ end 'main'
 error E3185: specs/aes-hardware/aes-hardware.error.refused-outside-the-library-tiers.maxon:5:13: call to '__Builtins.aesExpandKey' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Aes.create(key)'
 ```
 
-<!-- test: aes-hardware.error.rejected-on-wasm -->
+<!-- test: aes-hardware.the-library-cipher-runs-on-wasm-without-the-instructions -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-WASI has no AES instructions, so this lane refuses the call at its own span with `E3104`.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+WebAssembly has no AES instructions, so `cpuHasAes` answers `false` there and the library's `Aes` takes its bitsliced
+cipher, which is what a program on this lane runs: FIPS 197 appendix C.1 (key `00 01 .. 0f`, block `00 11 .. ff`) gives
+`69 c4 e0 d8 6a 7b 04 30 d8 cd b7 80 70 b4 c5 5a`. The hardware calls of the table above are for the processors that
+have the instructions: a program that calls one of them directly, on a target that has none, is refused with `E3104`.
 ```maxon
-function init(keyBlock ByteArray, schedule ByteArray)
-	__Builtins.aesGcmInit(keyBlock, schedule)
-end 'init'
-
-function seal(output ByteArray, keyBlock ByteArray, nonce ByteArray, data ByteArray)
-	__Builtins.aesGcmSeal(output, 0, keyBlock, nonce, nonce, data)
-end 'seal'
-
-function open(output ByteArray, keyBlock ByteArray, nonce ByteArray, data ByteArray) returns bool
-	return __Builtins.aesGcmOpen(output, 0, keyBlock, nonce, nonce, data)
-end 'open'
-
 function main() returns ExitCode
-	var schedule = ByteArray.create(0)
 	var key = ByteArray.create(0)
-	var keyBlock = ByteArray.create(0)
-	var nonce = ByteArray.create(0)
-	var buffer = ByteArray.create(0)
-	__Builtins.aesExpandKey(schedule, key)
-	init(keyBlock, schedule: schedule)
-	seal(buffer, keyBlock: keyBlock, nonce: nonce, data: buffer)
-	_ = open(buffer, keyBlock: keyBlock, nonce: nonce, data: buffer)
+	var block = ByteArray.create(0)
+	for i in 0 upto 16 'bytes'
+		key.push(i as Byte)
+		block.push(i * 17 as Byte)
+	end 'bytes'
+	let aes = try Aes.create(key) otherwise return 2
+	let sealed = try aes.encryptBlock(block) otherwise return 3
+	var line = ""
+	for b in sealed 'each'
+		line = "{line}{b} "
+	end 'each'
+	print("{__Builtins.cpuHasAes()}\n{line}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3104: <fragment>:3:13: this construct lowers to the runtime entry '__cpufeat_aes_cipher_gcm_init', which has no wasm32-wasi implementation
-error E3104: <fragment>:7:13: this construct lowers to the runtime entry '__cpufeat_aes_cipher_gcm_seal', which has no wasm32-wasi implementation
-error E3104: <fragment>:11:20: this construct lowers to the runtime entry '__cpufeat_aes_cipher_gcm_open', which has no wasm32-wasi implementation
-error E3104: <fragment>:20:13: this construct lowers to the runtime entry '__cpufeat_aes_cipher_expand_key', which has no wasm32-wasi implementation
+```stdout
+false
+105 196 224 216 106 123 4 48 216 205 183 128 112 180 197 90 
+```
+```exitcode
+0
 ```
 
 <!-- test: aes-hardware.ctr-groups-match-the-bitsliced-cipher -->

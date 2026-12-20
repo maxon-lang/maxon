@@ -1,85 +1,87 @@
-// sidecarOfFunctions is a sidecar whose code is the functions named, each 16 bytes after the one before.
-function sidecarOfFunctions(names Array with String) returns mxdbg.MxdbgReader
-	var w = mxdbg.MxdbgWriter.create()
-	var start = 0 as Count
-	for name in names 'names'
-		let stop = sumCounts(start, b: 16)
-		w.addFunction(name, displayName: name, origin: mxdbg.MxdbgOrigin.runtime, codeStart: try start as mxdbg.MxdbgIndex otherwise panic("the code is past the index"), codeEnd: try stop as mxdbg.MxdbgIndex otherwise panic("the code is past the index"), prologueOffset: 0, frameSize: 0, paramCount: 0)
-		start = stop
-	end 'names'
-	return match consumes mxdbg.MxdbgReader.parse(w.build("heap-test".toByteArray(), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")) 'parsed'
-		read(r) gives r
-		refused(reason) gives panic("the sidecar was refused: {reason}")
-	end 'parsed'
-end 'sidecarOfFunctions'
+#if not os(Wasi)
+	// sidecarOfFunctions is a sidecar whose code is the functions named, each 16 bytes after the one before.
+	function sidecarOfFunctions(names Array with String) returns mxdbg.MxdbgReader
+		var w = mxdbg.MxdbgWriter.create()
+		var start = 0 as Count
+		for name in names 'names'
+			let stop = sumCounts(start, b: 16)
+			w.addFunction(name, displayName: name, origin: mxdbg.MxdbgOrigin.runtime, codeStart: try start as mxdbg.MxdbgIndex otherwise panic("the code is past the index"), codeEnd: try stop as mxdbg.MxdbgIndex otherwise panic("the code is past the index"), prologueOffset: 0, frameSize: 0, paramCount: 0)
+			start = stop
+		end 'names'
+		return match consumes mxdbg.MxdbgReader.parse(w.build("heap-test".toByteArray(), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")) 'parsed'
+			read(r) gives r
+			refused(reason) gives panic("the sidecar was refused: {reason}")
+		end 'parsed'
+	end 'sidecarOfFunctions'
 
-function heapLine(words Array with String) returns HeapParse
-	var args = StringArray.create(0)
-	args.push(commandline.heapCommandName)
-	for word in words 'words'
-		args.push(word.clone())
-	end 'words'
-	return heapRequestOf(args)
-end 'heapLine'
+	function heapLine(words Array with String) returns HeapParse
+		var args = StringArray.create(0)
+		args.push(commandline.heapCommandName)
+		for word in words 'words'
+			args.push(word.clone())
+		end 'words'
+		return heapRequestOf(args)
+	end 'heapLine'
 
-function requireHeapRefused(words Array with String)
-	let refused = match consumes heapLine(words) 'parsed'
-		refused(_) gives true
-		read(_) gives false
-	end 'parsed'
-	if not refused then panic("heap: the line {words.count()} words long is taken")
-end 'requireHeapRefused'
+	function requireHeapRefused(words Array with String)
+		let refused = match consumes heapLine(words) 'parsed'
+			refused(_) gives true
+			read(_) gives false
+		end 'parsed'
+		if not refused then panic("heap: the line {words.count()} words long is taken")
+	end 'requireHeapRefused'
 
-function heapRequestRead(words Array with String) returns HeapRequest
-	return match consumes heapLine(words) 'parsed'
-		read(request) gives request
-		refused(_) gives panic("heap: the line {words.count()} words long is refused")
-	end 'parsed'
-end 'heapRequestRead'
+	function heapRequestRead(words Array with String) returns HeapRequest
+		return match consumes heapLine(words) 'parsed'
+			read(request) gives request
+			refused(_) gives panic("heap: the line {words.count()} words long is refused")
+		end 'parsed'
+	end 'heapRequestRead'
 
-test 'the sampling rates the roster states are the rates heap takes, and no others'
-	if not heapRateOf("{commandline.fewestHeapProfileRate}").isSome() then panic("heap: the fewest rate is refused")
-	if not heapRateOf("{commandline.mostHeapProfileRate}").isSome() then panic("heap: the most rate is refused")
-	if not heapRateOf("{commandline.defaultHeapProfileRate}").isSome() then panic("heap: the default rate is refused")
-	if heapRateOf("0").isSome() then panic("heap: a rate below the fewest is taken")
-	if heapRateOf("{commandline.mostHeapProfileRate + 1}").isSome() then panic("heap: a rate above the most is taken")
-	if heapRateOf("1.5").isSome() or heapRateOf("").isSome() or heapRateOf("often").isSome() then panic("heap: a rate that is no whole number is taken")
-end 'the sampling rates the roster states are the rates heap takes, and no others'
+	test 'the sampling rates the roster states are the rates heap takes, and no others'
+		if not heapRateOf("{commandline.fewestHeapProfileRate}").isSome() then panic("heap: the fewest rate is refused")
+		if not heapRateOf("{commandline.mostHeapProfileRate}").isSome() then panic("heap: the most rate is refused")
+		if not heapRateOf("{commandline.defaultHeapProfileRate}").isSome() then panic("heap: the default rate is refused")
+		if heapRateOf("0").isSome() then panic("heap: a rate below the fewest is taken")
+		if heapRateOf("{commandline.mostHeapProfileRate + 1}").isSome() then panic("heap: a rate above the most is taken")
+		if heapRateOf("1.5").isSome() or heapRateOf("").isSome() or heapRateOf("often").isSome() then panic("heap: a rate that is no whole number is taken")
+	end 'the sampling rates the roster states are the rates heap takes, and no others'
 
-test 'a view is one of the three names the roster states'
-	if not heapViewOf(commandline.heapPeakViewName).isSome() or not heapViewOf(commandline.heapAllocatedViewName).isSome() or not heapViewOf(commandline.heapExitViewName).isSome() then panic("heap: a view of the roster is refused")
-	if heapViewOf("").isSome() or heapViewOf("Peak").isSome() or heapViewOf("live").isSome() then panic("heap: a view the roster does not state is taken")
-end 'a view is one of the three names the roster states'
+	test 'a view is one of the three names the roster states'
+		if not heapViewOf(commandline.heapPeakViewName).isSome() or not heapViewOf(commandline.heapAllocatedViewName).isSome() or not heapViewOf(commandline.heapExitViewName).isSome() then panic("heap: a view of the roster is refused")
+		if heapViewOf("").isSome() or heapViewOf("Peak").isSome() or heapViewOf("live").isSome() then panic("heap: a view the roster does not state is taken")
+	end 'a view is one of the three names the roster states'
 
-test 'heap run takes a launch, report takes none, and run reads no profile of another path'
-	let run = heapRequestRead(["run", "--rate=4096", "--timeout=900", "--env=A=1", "--view=exit", "app.exe", "--", "one", "two"])
-	if run.runRate() != 4096 or run.deadlineMs != 900 or run.program.executable != "app.exe" or run.program.arguments.count() != 2 then panic("heap: a run line is not read as its words say")
-	if heapRequestRead(["run", "app.exe"]).runRate() != commandline.defaultHeapProfileRate then panic("heap: a run states no rate and is not given the default")
-	let report = heapRequestRead(["report", "--data=other.mxheap", "--json", "app.exe"])
-	if report.dataPath() != "other.mxheap" or not report.json then panic("heap: a report line is not read as its words say")
-	if heapRequestRead(["report", "app.exe"]).dataPath() != mxdbg.mxheapPathOf("app.exe") then panic("heap: a report names no data and is not given the executable's own profile")
-	requireHeapRefused(["report", "--rate=4096", "app.exe"])
-	requireHeapRefused(["report", "--timeout=900", "app.exe"])
-	requireHeapRefused(["report", "--env=A=1", "app.exe"])
-	requireHeapRefused(["report", "--cwd=work", "app.exe"])
-	requireHeapRefused(["report", "app.exe", "--", "one"])
-	requireHeapRefused(["run", "--data=other.mxheap", "app.exe"])
-end 'heap run takes a launch, report takes none, and run reads no profile of another path'
+	test 'heap run takes a launch, report takes none, and run reads no profile of another path'
+		let run = heapRequestRead(["run", "--rate=4096", "--timeout=900", "--env=A=1", "--view=exit", "app.exe", "--", "one", "two"])
+		if run.runRate() != 4096 or run.deadlineMs != 900 or run.program.executable != "app.exe" or run.program.arguments.count() != 2 then panic("heap: a run line is not read as its words say")
+		if heapRequestRead(["run", "app.exe"]).runRate() != commandline.defaultHeapProfileRate then panic("heap: a run states no rate and is not given the default")
+		let report = heapRequestRead(["report", "--data=other.mxheap", "--json", "app.exe"])
+		if report.dataPath() != "other.mxheap" or not report.json then panic("heap: a report line is not read as its words say")
+		if heapRequestRead(["report", "app.exe"]).dataPath() != mxdbg.mxheapPathOf("app.exe") then panic("heap: a report names no data and is not given the executable's own profile")
+		requireHeapRefused(["report", "--rate=4096", "app.exe"])
+		requireHeapRefused(["report", "--timeout=900", "app.exe"])
+		requireHeapRefused(["report", "--env=A=1", "app.exe"])
+		requireHeapRefused(["report", "--cwd=work", "app.exe"])
+		requireHeapRefused(["report", "app.exe", "--", "one"])
+		requireHeapRefused(["run", "--data=other.mxheap", "app.exe"])
+	end 'heap run takes a launch, report takes none, and run reads no profile of another path'
 
-test 'a heap line is refused for a missing executable, two formats, a bad rate, a bad view and an unknown option'
-	requireHeapRefused(["run"])
-	requireHeapRefused(["report", "--json", "--folded", "app.exe"])
-	requireHeapRefused(["run", "--rate=0", "app.exe"])
-	requireHeapRefused(["run", "--rate=often", "app.exe"])
-	requireHeapRefused(["report", "--view=live", "app.exe"])
-	requireHeapRefused(["run", "--timeout=0", "app.exe"])
-	requireHeapRefused(["run", "--polish", "app.exe"])
-end 'a heap line is refused for a missing executable, two formats, a bad rate, a bad view and an unknown option'
+	test 'a heap line is refused for a missing executable, two formats, a bad rate, a bad view and an unknown option'
+		requireHeapRefused(["run"])
+		requireHeapRefused(["report", "--json", "--folded", "app.exe"])
+		requireHeapRefused(["run", "--rate=0", "app.exe"])
+		requireHeapRefused(["run", "--rate=often", "app.exe"])
+		requireHeapRefused(["report", "--view=live", "app.exe"])
+		requireHeapRefused(["run", "--timeout=0", "app.exe"])
+		requireHeapRefused(["run", "--polish", "app.exe"])
+	end 'a heap line is refused for a missing executable, two formats, a bad rate, a bad view and an unknown option'
 
-test 'a program was built with --heap-profile exactly when its sidecar lists the function that takes a sampled stack'
-	let sampling = heapStackTakerSymbol()
-	if not isHeapProfiled(sidecarOfFunctions(["app::main", sampling.clone()])) then panic("heap: a sidecar that lists the stack taker is not of a profiled build")
-	if isHeapProfiled(sidecarOfFunctions(["app::main", "{sampling}2"])) then panic("heap: a sidecar that lists a function named like the stack taker is of a profiled build")
-	if isHeapProfiled(sidecarOfFunctions(["app::main"])) then panic("heap: a sidecar without the stack taker is of a profiled build")
-	if isHeapProfiled(sidecarOfFunctions(StringArray.create(0))) then panic("heap: a sidecar with no function is of a profiled build")
-end 'a program was built with --heap-profile exactly when its sidecar lists the function that takes a sampled stack'
+	test 'a program was built with --heap-profile exactly when its sidecar lists the function that takes a sampled stack'
+		let sampling = heapStackTakerSymbol()
+		if not isHeapProfiled(sidecarOfFunctions(["app::main", sampling.clone()])) then panic("heap: a sidecar that lists the stack taker is not of a profiled build")
+		if isHeapProfiled(sidecarOfFunctions(["app::main", "{sampling}2"])) then panic("heap: a sidecar that lists a function named like the stack taker is of a profiled build")
+		if isHeapProfiled(sidecarOfFunctions(["app::main"])) then panic("heap: a sidecar without the stack taker is of a profiled build")
+		if isHeapProfiled(sidecarOfFunctions(StringArray.create(0))) then panic("heap: a sidecar with no function is of a profiled build")
+	end 'a program was built with --heap-profile exactly when its sidecar lists the function that takes a sampled stack'
+#endif

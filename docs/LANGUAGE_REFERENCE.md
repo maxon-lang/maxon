@@ -6108,8 +6108,10 @@ describes the dump).
 
 ### Targets
 
-Green threads, `async`, `sleep`, `awaitAny`, parallel loops and services run on every target. The `wasm32-wasi`
-target is not in this release; it returns in a later one.
+Green threads, `async`, `awaitAny`, parallel loops and services run on every native target (`x64-windows`, `x64-linux`, `arm64-linux`, `arm64-macos`). The `wasm32-wasi`
+target is one thread with no scheduler: a program that starts a green thread, an `async` call, a `parallel` loop, a `spawn` or a message send, or that uses a service or the scheduler's queries,
+is refused at compile time with `E3104`, naming the runtime entry the construct lowers to, and `sleep` blocks the whole program. It reads and writes what WASI's component
+interfaces give it (standard output and error, the arguments and the environment, the clocks and random numbers) and ends with its exit code.
 
 ---
 

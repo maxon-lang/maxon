@@ -172,7 +172,7 @@ test 'a parameter cell is read with its convention, label and default'
 	end 'refusals'
 end 'a parameter cell is read with its convention, label and default'
 
-let smallEntries = "unit\tRuntime\tthe runtime unit\nentry\tAlloc\trt.alloc\tRuntime\tinternal\tchange\tother\tfresh\t-\t(bytes) -> a box\nentry\tWrite\trt.write\tRuntime\tcall\tread\tpure\t-\t-\t(handle, byte)\nentry\tTable\tg.table\tRuntime\tglobal\tread\tother\t-\t-\ta global\nfunction\tAlloc\talloc(bytes Byte) Byte\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\n"
+let smallEntries = "unit\tRuntime\tthe runtime unit\nentry\tAlloc\trt.alloc\tRuntime\tinternal\tchange\tother\tfresh\t-\t-\t(bytes) -> a box\nentry\tWrite\trt.write\tRuntime\tcall\tread\tpure\t-\t-\t-\t(handle, byte)\nentry\tTable\tg.table\tRuntime\tglobal\tread\tother\t-\t-\t-\ta global\nfunction\tAlloc\talloc(bytes Byte) Byte\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\n"
 
 // entriesTypes is the small table of types with the result of a runtime function that gives nothing.
 function entriesTypes() returns String
@@ -240,12 +240,12 @@ end 'the runtime entries are read with their functions in the order of the entri
 
 test 'a runtime entry or function the table cannot hold is refused'
 	expectEntriesProblem("unit\tRuntime", new: "units\tRuntime", want: "{entriesPath}:1: \"units\" is none of its column's words: write unit, entry, function, readable, reason, family, parameter or interp")
-	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: an entry row has 10 tab-separated columns, found 9")
+	expectEntriesProblem("\t(handle, byte)", new: "", want: "{entriesPath}:3: an entry row has 11 tab-separated columns, found 10")
 	expectEntriesProblem("rt.alloc\tRuntime", new: "rt.alloc\tRuntimes", want: "entry Alloc is in unit Runtimes, which the table does not have")
 	expectEntriesProblem("\tcall\t", new: "\tcalled\t", want: "entry Write has the role \"called\"")
 	expectEntriesProblem("\tcall\tread", new: "\tcall\treads", want: "entry Write says \"reads\" of the arrays it is given, which is none of [read write change]")
-	expectEntriesProblem("\tpure\t-\t-\t(handle", new: "\tpuree\t-\t-\t(handle", want: "entry Write says \"puree\" of what else a call does, which is none of [pure first operands aborts other]")
-	expectEntriesProblem("\tpure\t-\t-\t(handle", new: "\tpure\tborrowed\t-\t(handle", want: "entry Write says \"borrowed\" of the value a call gives, which is none of [fresh lent -]")
+	expectEntriesProblem("\tpure\t-\t-\t-\t(handle", new: "\tpuree\t-\t-\t-\t(handle", want: "entry Write says \"puree\" of what else a call does, which is none of [pure first operands aborts other]")
+	expectEntriesProblem("\tpure\t-\t-\t-\t(handle", new: "\tpure\tborrowed\t-\t-\t(handle", want: "entry Write says \"borrowed\" of the value a call gives, which is none of [fresh lent -]")
 	expectEntriesProblem("function\tWrite", new: "function\tAlloc", want: "entry Alloc has two runtime functions")
 	expectEntriesProblem("function\tWrite", new: "function\tTable", want: "entry Table is a global, which no function defines")
 	expectEntriesProblem("function\tWrite", new: "function\tWritten", want: "runtime function \"write(handle Byte, consumes b Byte)\" names the entry Written, which the table does not have")
@@ -262,17 +262,57 @@ test 'a readable row names a global entry'
 end 'a readable row names a global entry'
 
 // writeProven is the place of the proven column of Write in smallEntries, which provenOf fills.
-let writeProven = "\tpure\t-\t-\t(handle"
+let writeProven = "\tpure\t-\t-\t-\t(handle"
 
 // provenOf is smallEntries with Write's proven column cell.
 function provenOf(cell String) returns String
-	return smallEntries.replaceFirst(writeProven, with: "\tpure\t-\t{cell}\t(handle")
+	return smallEntries.replaceFirst(writeProven, with: "\tpure\t-\t{cell}\t-\t(handle")
 end 'provenOf'
 
 // provenQuery is the query of what a proven call has proved that smallEntries generates with Write's proven column cell.
 function provenQuery(cell String) returns String
 	return provenAccessText(acceptedEntries(provenOf(cell), what: cell).table)
 end 'provenQuery'
+
+// missingOf is smallEntries with Write's missing column cell.
+function missingOf(cell String) returns String
+	return smallEntries.replaceFirst(writeProven, with: "\tpure\t-\t-\t{cell}\t(handle")
+end 'missingOf'
+
+test 'the systems an entry is missing on are read, held to the target table, and become the queries of the ast and the IR'
+	let read = acceptedEntries(missingOf("wasi"), what: "an entry missing on wasi")
+	let write = try read.table.entries.get(1) otherwise panic("the entry Write")
+	if write.missing != ["wasi"] or (try read.table.entries.get(0) otherwise panic("the entry Alloc")).missing.count() != 0 then panic("the systems of an entry")
+	if (try acceptedEntries(missingOf("linux,wasi"), what: "two systems").table.entries.get(1) otherwise panic("the entry Write")).missing != ["linux", "wasi"] then panic("two systems")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\t-\twasi,wasi\t(handle", want: "entry Write says \"wasi,wasi\" of the systems it is missing on, which is not - or systems apart by commas, each once")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\t-\twasi,\t(handle", want: "entry Write says \"wasi,\" of the systems it is missing on, which is not - or systems apart by commas, each once")
+	try checkMissingSystems(read.table, systems: ["linux", "wasi"]) otherwise (error) 'known'
+		panic("a system of the target table was refused: {error.text()}")
+	end 'known'
+	try checkMissingSystems(read.table, systems: ["linux"]) otherwise (error) 'unknown'
+		Expect.equal(error.text(), expected: "entry Write is missing on wasi, which is no system of the target table", message: "a system no table has")
+		let global = acceptedEntries(smallEntries.replaceFirst("\tother\t-\t-\t-\ta global", with: "\tother\t-\t-\twasi\ta global"), what: "a global missing on wasi")
+		try checkMissingSystems(global.table, systems: ["wasi"]) otherwise (error) 'global'
+			Expect.equal(error.text(), expected: "entry Table is a global, which no system lacks: a global is read, never called", message: "a global that is missing")
+			let query = entryMissingText(read.table)
+			Expect.contains(query, needle: "\tif system == ast.TargetSystem.wasi then return rtMissingOnWasi(r)\n", message: "the system's function is asked for it")
+			Expect.contains(query, needle: "\t\trtWrite gives true\n", message: "the entry that is missing")
+			Expect.contains(query, needle: "\t\trtNone or\n\t\trtAlloc or\n\t\trtTable gives false\n", message: "the entries that are not")
+			Expect.equal(entryMissingText(acceptedEntries(smallEntries, what: "no entry missing").table).contains("rtMissingOn"), expected: false, message: "a table that misses nothing asks no function")
+			let tables = Tables.read()
+			let built = tables.loaded()
+			let ast = missingEntriesText(tables.runtime, built: built)
+			Expect.contains(ast, needle: "\tif name == \"OsProcessId\" then return system == TargetSystem.wasi\n", message: "an entry the wasi runtime lacks")
+			Expect.contains(ast, needle: "\tif name == \"OsProcessId\" then return \"rt.os.processId\"\n", message: "its symbol")
+			Expect.contains(ast, needle: "\tif op == Intrinsic.intrProcessId then return Option.some(\"OsProcessId\")\n", message: "the built-in that calls it")
+			Expect.contains(ast, needle: "\tif op == Intrinsic.intrFileInfo then return Option.some(\"OsFileStat\")\n", message: "the built-in whose handler calls it, which its row says it reaches")
+			Expect.equal(ast.contains("\"Alloc\""), expected: false, message: "an entry every system has")
+			return
+		end 'global'
+		panic("a global that is missing was accepted")
+	end 'unknown'
+	panic("a system no table has was accepted")
+end 'the systems an entry is missing on are read, held to the target table, and become the queries of the ast and the IR'
 
 test 'a proven column is the query of what a proven call of its entry has proved'
 	let below = provenQuery("collection=0 index=1 requires=indexBelow access=byteRead")
@@ -284,25 +324,25 @@ end 'a proven column is the query of what a proven call of its entry has proved'
 
 test 'a proven column says the collection, the requirement with the arguments it reads, and the access'
 	let facts = "[collection index width requires access]=value once"
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tindex=1 requires=indexBelow access=byteRead\t(handle", want: "the proven column of Write says no collection=")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 access=byteRead\t(handle", want: "the proven column of Write says no requires=")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 requires=indexBelow\t(handle", want: "the proven column of Write says no access=")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 requires=range access=x\t(handle", want: "the proven column of Write says requires=range, which is none of [indexBelow nonEmpty room]")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 requires=indexBelow access=x\t(handle", want: "the proven column of Write says requires=indexBelow, which reads an index=, and only it does: write it for indexBelow and room alone")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 requires=nonEmpty access=x\t(handle", want: "the proven column of Write says requires=nonEmpty, which reads an index=, and only it does: write it for indexBelow and room alone")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 width=1 requires=indexBelow access=x\t(handle", want: "the proven column of Write says requires=indexBelow, and only room reads a width=: write it for room alone")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 requires=room access=x\t(handle", want: "the proven column of Write says requires=room, and only room reads a width=: write it for room alone")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 collection=1 requires=nonEmpty access=x\t(handle", want: "the proven column of Write says \"collection=1\", which is none of {facts}")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 requires=nonEmpty access=x at=1\t(handle", want: "the proven column of Write says \"at=1\", which is none of {facts}")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection requires=nonEmpty access=x\t(handle", want: "the proven column of Write says \"collection\", which is none of {facts}")
-	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=2 requires=indexBelow access=x\t(handle", want: "the proven column of Write names argument 2, and its runtime function takes 2")
-	expectEntriesProblem("\tfresh\t-\t(bytes)", new: "\tfresh\tcollection=0 requires=nonEmpty access=x\t(bytes)", want: "entry Alloc has a proven column, and only an entry the IR calls has one")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tindex=1 requires=indexBelow access=byteRead\t-\t(handle", want: "the proven column of Write says no collection=")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 access=byteRead\t-\t(handle", want: "the proven column of Write says no requires=")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 requires=indexBelow\t-\t(handle", want: "the proven column of Write says no access=")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 requires=range access=x\t-\t(handle", want: "the proven column of Write says requires=range, which is none of [indexBelow nonEmpty room]")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 requires=indexBelow access=x\t-\t(handle", want: "the proven column of Write says requires=indexBelow, which reads an index=, and only it does: write it for indexBelow and room alone")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 requires=nonEmpty access=x\t-\t(handle", want: "the proven column of Write says requires=nonEmpty, which reads an index=, and only it does: write it for indexBelow and room alone")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 width=1 requires=indexBelow access=x\t-\t(handle", want: "the proven column of Write says requires=indexBelow, and only room reads a width=: write it for room alone")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=1 requires=room access=x\t-\t(handle", want: "the proven column of Write says requires=room, and only room reads a width=: write it for room alone")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 collection=1 requires=nonEmpty access=x\t-\t(handle", want: "the proven column of Write says \"collection=1\", which is none of {facts}")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 requires=nonEmpty access=x at=1\t-\t(handle", want: "the proven column of Write says \"at=1\", which is none of {facts}")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection requires=nonEmpty access=x\t-\t(handle", want: "the proven column of Write says \"collection\", which is none of {facts}")
+	expectEntriesProblem(writeProven, new: "\tpure\t-\tcollection=0 index=2 requires=indexBelow access=x\t-\t(handle", want: "the proven column of Write names argument 2, and its runtime function takes 2")
+	expectEntriesProblem("\tfresh\t-\t-\t(bytes)", new: "\tfresh\tcollection=0 requires=nonEmpty access=x\t-\t(bytes)", want: "entry Alloc has a proven column, and only an entry the IR calls has one")
 	Expect.contains(entriesProblem(provenOf("collection=first requires=nonEmpty access=x")), needle: "{entriesPath}:3: \"first\"", message: "an argument that is no number")
 end 'a proven column says the collection, the requirement with the arguments it reads, and the access'
 
 // interpEntries is a small table of the runtime's entries whose call entries the interpreter runs each in another way: by a
 // family of an answer, of a flag, of nothing and of a halt, as another entry, and by a function of its own.
-let interpEntries = "unit\tRuntime\tthe runtime unit\nreason\tdebugger\tdrives a debuggee\nentry\tWrite\trt.write\tRuntime\tcall\tread\tpure\t-\t-\t(handle, byte)\nentry\tFlagged\trt.flagged\tRuntime\tcall\tread\tpure\t-\t-\t() -> bool\nentry\tCounted\trt.counted\tRuntime\tcall\tread\tpure\t-\t-\t() -> count\nentry\tHalted\trt.halted\tRuntime\tcall\tread\taborts\t-\t-\t()\nentry\tStopped\trt.stopped\tRuntime\tcall\tread\taborts\t-\t-\t()\nentry\tCopied\trt.copied\tRuntime\tcall\tread\tpure\t-\t-\t() -> count\nentry\tOwn\trt.own\tRuntime\tcall\tread\tpure\t-\t-\t() -> count\nentry\tTable\tg.table\tRuntime\tglobal\tread\tother\t-\t-\ta global\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\nfunction\tFlagged\tflagged() Bool\nfunction\tCounted\tcounted() Byte\nfunction\tCopied\tcopied() Byte\nfunction\tOwn\town() Byte\nfamily\tAnswer\tgiveNum\tvalue\t-\nparameter\tn\tByte\tzero=0 one=1\nfamily\tFlag\tgiveFlag\tbool\t-\nparameter\tb\tbool\tno=false\nfamily\tIdle\t-\tnone\t-\nfamily\tHalt\thaltRow\tany\t-\nfamily\tStopped\t-\tany\tdebugger\ninterp\tCounted\trun=Answer n=one\ninterp\tFlagged\trun=Flag b=no\ninterp\tWrite\trun=Idle\ninterp\tHalted\trun=Halt\ninterp\tStopped\trun=Stopped\ninterp\tCopied\tsame=Own\n"
+let interpEntries = "unit\tRuntime\tthe runtime unit\nreason\tdebugger\tdrives a debuggee\nentry\tWrite\trt.write\tRuntime\tcall\tread\tpure\t-\t-\t-\t(handle, byte)\nentry\tFlagged\trt.flagged\tRuntime\tcall\tread\tpure\t-\t-\t-\t() -> bool\nentry\tCounted\trt.counted\tRuntime\tcall\tread\tpure\t-\t-\t-\t() -> count\nentry\tHalted\trt.halted\tRuntime\tcall\tread\taborts\t-\t-\t-\t()\nentry\tStopped\trt.stopped\tRuntime\tcall\tread\taborts\t-\t-\t-\t()\nentry\tCopied\trt.copied\tRuntime\tcall\tread\tpure\t-\t-\t-\t() -> count\nentry\tOwn\trt.own\tRuntime\tcall\tread\tpure\t-\t-\t-\t() -> count\nentry\tTable\tg.table\tRuntime\tglobal\tread\tother\t-\t-\t-\ta global\nfunction\tWrite\twrite(handle Byte, consumes b Byte)\nfunction\tFlagged\tflagged() Bool\nfunction\tCounted\tcounted() Byte\nfunction\tCopied\tcopied() Byte\nfunction\tOwn\town() Byte\nfamily\tAnswer\tgiveNum\tvalue\t-\nparameter\tn\tByte\tzero=0 one=1\nfamily\tFlag\tgiveFlag\tbool\t-\nparameter\tb\tbool\tno=false\nfamily\tIdle\t-\tnone\t-\nfamily\tHalt\thaltRow\tany\t-\nfamily\tStopped\t-\tany\tdebugger\ninterp\tCounted\trun=Answer n=one\ninterp\tFlagged\trun=Flag b=no\ninterp\tWrite\trun=Idle\ninterp\tHalted\trun=Halt\ninterp\tStopped\trun=Stopped\ninterp\tCopied\tsame=Own\n"
 
 // interpTypes is the small table of types with the results of the runtime functions of interpEntries.
 function interpTypes() returns String
@@ -485,10 +525,8 @@ type Tables
 end 'Tables'
 
 function intrinsicNamed(b Built, name String) returns Intrinsic
-	for each in b.intrinsics 'intrinsics'
-		if each.name == name then return each.clone()
-	end 'intrinsics'
-	panic("no intrinsic {name}")
+	let at = try b.intrinsics.findFirstWhere(function(each Intrinsic) gives each.name == name) otherwise panic("no intrinsic {name}")
+	return (try b.intrinsics.get(at) otherwise panic("the intrinsic found is past the table")).clone()
 end 'intrinsicNamed'
 
 function entryCallOf(i Intrinsic) returns EntryCall
@@ -578,6 +616,7 @@ function changed(owner String, name String, column String, value String, field S
 		"measure" then f.measure = tsv.optionalCell(value)
 		"spans" then f.spans = tsv.optionalCell(value)
 		"entry" then f.entry = tsv.optionalCell(value)
+		"reaches" then f.reaches = tsv.optionalCell(value)
 		"receiver" then f.receiver = tsv.optionalCell(value)
 		"static" then f.isStatic = value == "static"
 		"bound" then f.bounds = [value.clone()]
@@ -637,6 +676,9 @@ test 'a row that is one call of its entry says how the lowering calls it'
 	// An entry of the runtime's own unit is called as a primitive's is.
 	if loweringText(intrinsicNamed(b, name: "StringByteLength")) != "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rtStrLen, recv: recv, args: args, result: EntryResult.entryResultWord, spans: 0, fails: false)" then panic("String.byteLength's entry of the runtime's unit")
 	changed("String", name: "byteLength", column: "entry", value: "Alloc").expectRefused("Entry names Alloc, which is no entry the IR calls")
+	changed("Builtins", name: "fileInfo", column: "reaches", value: "OsFileStatted").expectRefused("Reaches names OsFileStatted, which is no entry the IR calls")
+	changed("Builtins", name: "fileInfo", column: "reaches", value: "Alloc").expectRefused("Reaches names Alloc, which is no entry the IR calls")
+	changed("Builtins", name: "fileDelete", column: "reaches", value: "OsDelete").expectRefused("Reaches names OsDelete, and Entry the same call, which is the row's whole lowering and so reaches it already")
 end 'a row that is one call of its entry says how the lowering calls it'
 
 test 'a row of a family is lowered by the handler of the family, given the words of its parameters'
@@ -743,7 +785,7 @@ test 'the systems a row lowers on are read, held to the target table, and become
 	expectParseRefused([["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=\t-\n", "t.tsv:1: \"on=\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=windows,,macos\t-\n", "t.tsv:1: \"on=windows,,macos\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=,linux\t-\n", "t.tsv:1: \"on=,linux\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,\t-\n", "t.tsv:1: \"on=linux,\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,linux\t-\n", "t.tsv:1: \"on=linux,linux\" is no fact of a function row"]])
 	let tables = Tables.read()
 	let b = tables.loaded()
-	let wants = [["RawCallImport", "windows,macos"], ["RawCallHost", "windows,macos"], ["RawSyscall", "linux"], ["RawProcessStartAddress", "linux,macos"], ["RawSignalReturnAddress", "linux,macos"], ["RawPreemptHandlerAddress", "linux,macos"], ["RawHeapAddress", "windows"]]
+	let wants = [["RawCallImport", "windows,macos,wasi"], ["RawCallHost", "windows,macos,wasi"], ["RawSyscall", "linux"], ["RawProcessStartAddress", "linux,macos,wasi"], ["RawMemoryGrow", "wasi"], ["RawSignalReturnAddress", "linux,macos"], ["RawPreemptHandlerAddress", "linux,macos"], ["RawHeapAddress", "windows"]]
 	for want in wants 'wants'
 		let name = try want.get(0) otherwise panic("a want")
 		let systems = try want.get(1) otherwise panic("a want")
@@ -751,10 +793,10 @@ test 'the systems a row lowers on are read, held to the target table, and become
 		if not said.isSome() or output.joined(said.unwrap(), separator: ",") != systems then panic("{name} is lowered on other systems than {systems}")
 	end 'wants'
 	if intrinsicNamed(b, name: "RawStdoutAddress").on.isSome() then panic("an intrinsic every system lowers names no system")
-	let declared = try declareText(tables.types, built: b) otherwise (error) 'declare'
+	let declared = try declareText(tables.types, built: b, runtime: tables.runtime) otherwise (error) 'declare'
 		panic("{error.text()}")
 	end 'declare'
-	for each in ["function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n", "\tif op == Intrinsic.intrRawSyscall 'intrRawSyscall'\n\t\treturn system == TargetSystem.linux\n\tend 'intrRawSyscall'\n", "\tif op == Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn system == TargetSystem.windows or system == TargetSystem.macos\n\tend 'intrRawCallImport'\n"] 'predicate'
+	for each in ["function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n", "\tif op == Intrinsic.intrRawSyscall 'intrRawSyscall'\n\t\treturn system == TargetSystem.linux\n\tend 'intrRawSyscall'\n", "\tif op == Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi\n\tend 'intrRawCallImport'\n"] 'predicate'
 		if not declared.contains(each) then panic("the predicate of the ast lacks {output.quoted(each)}")
 	end 'predicate'
 	if declared.contains("\tif op == Intrinsic.intrRawStdoutAddress 'intrRawStdoutAddress'\n\t\treturn system") then panic("the predicate holds an intrinsic that names no system")

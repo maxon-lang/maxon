@@ -2,137 +2,140 @@
 // test that names this file names runtime/members too.
 // with: runtime/members
 
-// runStarted is tokensSpawned (runtime/members) of a program that is to start, and gives its handle.
-export function runStarted(argv Count, argc Count, output Count, flags Count) returns Count
-	let run = tokensSpawned(argv, argc: argc, output: output, flags: flags)
-	if run == noHandle then panic("a run of the test did not start")
-	return run
-end 'runStarted'
+// wasm32-wasi has none of the facilities this file reaches (sockets, processes, threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// runStarted is tokensSpawned (runtime/members) of a program that is to start, and gives its handle.
+	export function runStarted(argv Count, argc Count, output Count, flags Count) returns Count
+		let run = tokensSpawned(argv, argc: argc, output: output, flags: flags)
+		if run == noHandle then panic("a run of the test did not start")
+		return run
+	end 'runStarted'
 
-// runOutput waits for a run that is to exit with 0 within ms, and gives what it wrote to its output. A run that ends in any other way
-// fails the test with what it wrote to its errors, so the panic of a step in a program of the test is not lost.
-export function runOutput(run Count, ms Count) returns String
-	let result = subprocessWaitCollect(run, ms: ms)
-	if result == noHandle then panic("a run of the test gave no result")
-	let kind = subprocessResultStatusKind(result)
-	let code = subprocessResultStatusCode(result)
-	if kind == resultTimedOut then panic("a run of the test ran past its {ms} ms, and wrote: {takenText(subprocessResultStderr(result))}")
-	if kind != resultExited or code != 0 then panic("a run of the test ended with the status kind {kind} and the code {code}, and wrote: {takenText(subprocessResultStderr(result))}")
-	let text = takenText(subprocessResultStdout(result))
-	subprocessResultRelease(result)
-	subprocessReleaseHandle(run)
-	return text
-end 'runOutput'
+	// runOutput waits for a run that is to exit with 0 within ms, and gives what it wrote to its output. A run that ends in any other way
+	// fails the test with what it wrote to its errors, so the panic of a step in a program of the test is not lost.
+	export function runOutput(run Count, ms Count) returns String
+		let result = subprocessWaitCollect(run, ms: ms)
+		if result == noHandle then panic("a run of the test gave no result")
+		let kind = subprocessResultStatusKind(result)
+		let code = subprocessResultStatusCode(result)
+		if kind == resultTimedOut then panic("a run of the test ran past its {ms} ms, and wrote: {takenText(subprocessResultStderr(result))}")
+		if kind != resultExited or code != 0 then panic("a run of the test ended with the status kind {kind} and the code {code}, and wrote: {takenText(subprocessResultStderr(result))}")
+		let text = takenText(subprocessResultStdout(result))
+		subprocessResultRelease(result)
+		subprocessReleaseHandle(run)
+		return text
+	end 'runOutput'
 
-// runEnded waits for a run for ms, and stores at two addresses the kind of its result and the streams that its result names held.
-export function runEnded(run Count, ms Count, kindAddress Count, heldAddress Count)
-	let result = subprocessWaitCollect(run, ms: ms)
-	if result == noHandle then panic("a run of the test gave no result")
-	__Raw.storeWord(kindAddress, offset: 0, value: subprocessResultStatusKind(result))
-	__Raw.storeWord(heldAddress, offset: 0, value: subprocessResultHeld(result))
-	subprocessResultRelease(result)
-	subprocessReleaseHandle(run)
-end 'runEnded'
+	// runEnded waits for a run for ms, and stores at two addresses the kind of its result and the streams that its result names held.
+	export function runEnded(run Count, ms Count, kindAddress Count, heldAddress Count)
+		let result = subprocessWaitCollect(run, ms: ms)
+		if result == noHandle then panic("a run of the test gave no result")
+		__Raw.storeWord(kindAddress, offset: 0, value: subprocessResultStatusKind(result))
+		__Raw.storeWord(heldAddress, offset: 0, value: subprocessResultHeld(result))
+		subprocessResultRelease(result)
+		subprocessReleaseHandle(run)
+	end 'runEnded'
 
-// takenText is the text of a byte array, which it drops.
-function takenText(bytes Count) returns String
-	let text = bytesToStringSpan(bytes, at: 0, count: bytesLength(bytes))
-	dropBytes(bytes)
-	return text
-end 'takenText'
+	// takenText is the text of a byte array, which it drops.
+	function takenText(bytes Count) returns String
+		let text = bytesToStringSpan(bytes, at: 0, count: bytesLength(bytes))
+		dropBytes(bytes)
+		return text
+	end 'takenText'
 
-// memberRun starts this program as a run of its own that says a line to the test that listens on port and is held there
-// (runtime/members), its output discarded, and gives its handle.
-export function memberRun(line String, port String) returns Count
-	let argv = fourTokens(ownPath(), second: awaitVerb, third: port, fourth: line)
-	return runStarted(argv, argc: 4, output: spawnOutputDiscard, flags: 0)
-end 'memberRun'
+	// memberRun starts this program as a run of its own that says a line to the test that listens on port and is held there
+	// (runtime/members), its output discarded, and gives its handle.
+	export function memberRun(line String, port String) returns Count
+		let argv = fourTokens(ownPath(), second: awaitVerb, third: port, fourth: line)
+		return runStarted(argv, argc: 4, output: spawnOutputDiscard, flags: 0)
+	end 'memberRun'
 
-#if not os(Windows)
-	// scriptRun starts /bin/sh with a script as a run of its own, which finds this program at "$0" and the port of the test at "$1"
-	// (runtime/members), and gives its handle.
-	export function scriptRun(script String, port String, output Count) returns Count
-		let argv = fourTokens("sh", second: "-c", third: script, fourth: ownPath())
-		token(argv, text: port)
-		return runStarted(argv, argc: 5, output: output, flags: 0)
-	end 'scriptRun'
-#endif
+	#if not os(Windows)
+		// scriptRun starts /bin/sh with a script as a run of its own, which finds this program at "$0" and the port of the test at "$1"
+		// (runtime/members), and gives its handle.
+		export function scriptRun(script String, port String, output Count) returns Count
+			let argv = fourTokens("sh", second: "-c", third: script, fourth: ownPath())
+			token(argv, text: port)
+			return runStarted(argv, argc: 5, output: output, flags: 0)
+		end 'scriptRun'
+	#endif
 
-// fourTokens is a new blob of the tokens of a command line of four.
-function fourTokens(first String, second String, third String, fourth String) returns Count
-	let argv = bytesNew()
-	token(argv, text: first)
-	token(argv, text: second)
-	token(argv, text: third)
-	token(argv, text: fourth)
-	return argv
-end 'fourTokens'
-
-#if os(Windows)
-	// middleOutput is runOutput of this program run again in a mode, its first argument, with a console of its own that has no window.
-	export function middleOutput(mode String, ms Count) returns String
+	// fourTokens is a new blob of the tokens of a command line of four.
+	function fourTokens(first String, second String, third String, fourth String) returns Count
 		let argv = bytesNew()
-		token(argv, text: ownPath())
-		token(argv, text: mode)
-		return runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: spawnFlagHideWindow), ms: ms)
-	end 'middleOutput'
+		token(argv, text: first)
+		token(argv, text: second)
+		token(argv, text: third)
+		token(argv, text: fourth)
+		return argv
+	end 'fourTokens'
 
-	// The process snapshot of the system (CreateToolhelp32Snapshot with TH32CS_SNAPPROCESS) and its PROCESSENTRY32W: its size, at 0,
-	// the process's id at 8 and its parent's at 32.
-	let snapProcesses = 2 as Count
+	#if os(Windows)
+		// middleOutput is runOutput of this program run again in a mode, its first argument, with a console of its own that has no window.
+		export function middleOutput(mode String, ms Count) returns String
+			let argv = bytesNew()
+			token(argv, text: ownPath())
+			token(argv, text: mode)
+			return runOutput(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: spawnFlagHideWindow), ms: ms)
+		end 'middleOutput'
 
-	let entryBytes = 568 as Count
+		// The process snapshot of the system (CreateToolhelp32Snapshot with TH32CS_SNAPPROCESS) and its PROCESSENTRY32W: its size, at 0,
+		// the process's id at 8 and its parent's at 32.
+		let snapProcesses = 2 as Count
 
-	let entryPidOffset = 8 as Count
+		let entryBytes = 568 as Count
 
-	let entryParentOffset = 32 as Count
+		let entryPidOffset = 8 as Count
 
-	// The most children of one process that a snapshot is read for.
-	export let mostChildren = 64 as Count
+		let entryParentOffset = 32 as Count
 
-	// listedChildren stores the ids of the processes that list one as their parent at an address with room for mostChildren words, and
-	// gives how many. A process lists the id of the parent that made it for as long as it runs, though that parent has ended and the
-	// id is another process's.
-	export function listedChildren(parent Count, ids Count) returns Count
-		let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: snapProcesses, arg2: 0)
-		if snapshot == invalidHandle then panic("the system lists no processes")
-		let entry = alloc(entryBytes)
-		__Raw.storeWord32(entry, offset: 0, value: entryBytes)
-		var count = 0 as Count
-		var listed = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
-		while listed 'entries'
-			if __Raw.loadWord32(entry, offset: entryParentOffset) == parent 'child'
-				if count == mostChildren then panic("the process {parent} has more than {mostChildren} children")
-				__Raw.storeWord(ids, offset: entriesBytes(count, each: wordBytes), value: __Raw.loadWord32(entry, offset: entryPidOffset))
-				count = __Raw.wrappingAdd(count, right: 1)
-			end 'child'
-			listed = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
-		end 'entries'
-		free(entry)
-		closeHandle(snapshot)
-		return count
-	end 'listedChildren'
+		// The most children of one process that a snapshot is read for.
+		export let mostChildren = 64 as Count
 
-	let shellName = "cmd.exe"
+		// listedChildren stores the ids of the processes that list one as their parent at an address with room for mostChildren words, and
+		// gives how many. A process lists the id of the parent that made it for as long as it runs, though that parent has ended and the
+		// id is another process's.
+		export function listedChildren(parent Count, ids Count) returns Count
+			let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: snapProcesses, arg2: 0)
+			if snapshot == invalidHandle then panic("the system lists no processes")
+			let entry = alloc(entryBytes)
+			__Raw.storeWord32(entry, offset: 0, value: entryBytes)
+			var count = 0 as Count
+			var listed = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
+			while listed 'entries'
+				if __Raw.loadWord32(entry, offset: entryParentOffset) == parent 'child'
+					if count == mostChildren then panic("the process {parent} has more than {mostChildren} children")
+					__Raw.storeWord(ids, offset: entriesBytes(count, each: wordBytes), value: __Raw.loadWord32(entry, offset: entryPidOffset))
+					count = __Raw.wrappingAdd(count, right: 1)
+				end 'child'
+				listed = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
+			end 'entries'
+			free(entry)
+			closeHandle(snapshot)
+			return count
+		end 'listedChildren'
 
-	// shellRun starts the system's shell as a run on a script, which shellRunScriptDropped deletes once the run has ended: a command
-	// with quotes of its own does not pass through the quoting of an argument.
-	export function shellRun(script String, flags Count) returns Count
-		var refused = 0 as Count
-		let path = shellRunScript()
-		osWriteTextMode(path, content: script, executable: false, errorAddress: __Raw.addressOf(refused))
-		if refused != 0 then panic("the script of the shell could not be written to {path}")
-		let argv = fourTokens(shellName, second: "/d", third: "/c", fourth: path)
-		return runStarted(argv, argc: 4, output: spawnOutputDiscard, flags: flags)
-	end 'shellRun'
+		let shellName = "cmd.exe"
 
-	export function shellRunScriptDropped()
-		var refused = 0 as Count
-		osDelete(shellRunScript(), errorAddress: __Raw.addressOf(refused))
-	end 'shellRunScriptDropped'
+		// shellRun starts the system's shell as a run on a script, which shellRunScriptDropped deletes once the run has ended: a command
+		// with quotes of its own does not pass through the quoting of an argument.
+		export function shellRun(script String, flags Count) returns Count
+			var refused = 0 as Count
+			let path = shellRunScript()
+			osWriteTextMode(path, content: script, executable: false, errorAddress: __Raw.addressOf(refused))
+			if refused != 0 then panic("the script of the shell could not be written to {path}")
+			let argv = fourTokens(shellName, second: "/d", third: "/c", fourth: path)
+			return runStarted(argv, argc: 4, output: spawnOutputDiscard, flags: flags)
+		end 'shellRun'
 
-	function shellRunScript() returns String
-		var refused = 0 as Count
-		return "{osTemporaryPath(__Raw.addressOf(refused))}\\maxon-shell-run-{osProcessId()}.cmd"
-	end 'shellRunScript'
+		export function shellRunScriptDropped()
+			var refused = 0 as Count
+			osDelete(shellRunScript(), errorAddress: __Raw.addressOf(refused))
+		end 'shellRunScriptDropped'
+
+		function shellRunScript() returns String
+			var refused = 0 as Count
+			return "{osTemporaryPath(__Raw.addressOf(refused))}\\maxon-shell-run-{osProcessId()}.cmd"
+		end 'shellRunScript'
+	#endif
 #endif

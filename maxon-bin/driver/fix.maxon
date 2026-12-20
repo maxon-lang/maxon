@@ -499,10 +499,49 @@ function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, 
 		end 'errors'
 		found.push(own)
 	end 'targets'
+	if runsOnSomeTarget(found) then all = errorsOfTargetsThatRun(found)
 	reportTimings(timed, errs: all)
 	diag.sortErrors(all)
 	return FixCheck.of(all, reads: reads, targets: found)
 end 'checkFixing'
+
+// runsOnSomeTarget is whether the program was checked for a target that cannot run it, refused where it calls what that target's
+// runtime lacks (diag.ErrorCause.targetLacksEntry), and for another that can: the program is for the second, and the first is no
+// target it may run on.
+function runsOnSomeTarget(checks TargetChecks) returns bool
+	var refused = false
+	var accepted = false
+	for done in checks 'checks'
+		if refusesForTarget(done.errs) 'refuses'
+			refused = true
+		end 'refuses' else 'accepts'
+			accepted = true
+		end 'accepts'
+	end 'checks'
+	return refused and accepted
+end 'runsOnSomeTarget'
+
+// refusesForTarget is whether errs holds an error of a call that its target cannot run (diag.ErrorCause.targetLacksEntry).
+function refusesForTarget(errs diag.ErrorList) returns bool
+	for i in 0 upto errs.count() 'errors'
+		if errs.get(i).cause == diag.ErrorCause.targetLacksEntry then return true
+	end 'errors'
+	return false
+end 'refusesForTarget'
+
+// errorsOfTargetsThatRun is the errors of the checks of the targets that run the program, each once: a target that cannot run it
+// (refusesForTarget) gives its refusals and what follows from them, the bodies it refused being unsound, and none of that is a
+// finding of the program.
+function errorsOfTargetsThatRun(checks TargetChecks) returns diag.ErrorList
+	var kept = diag.ErrorList.create(0)
+	for done in checks 'checks'
+		if refusesForTarget(done.errs) then continue 'checks'
+		for e in done.errs 'errors'
+			if not holdsError(kept, e: e) then kept.push(e.clone())
+		end 'errors'
+	end 'checks'
+	return kept
+end 'errorsOfTargetsThatRun'
 
 // answersAlike is whether target answers every read of some check in seen as the target that check was made for did, so that
 // its check gives that check's diagnostics.

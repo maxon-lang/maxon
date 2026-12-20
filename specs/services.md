@@ -6120,43 +6120,47 @@ end 'main'
 0
 ```
 
-<!-- test: error.a-handle-clone-and-shutdown-are-rejected-on-wasm -->
-<!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-A `.clone()` or `.shutdown()` written on a service handle, or on an interface handle, lowers to an entry of the
-green-thread substrate, so on a target with none each call is refused with `E3104` at its own span. A clone that
-only an array's clone reaches is not refused.
+<!-- test: error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+A `.shutdown()` written on a service handle lowers to an entry of the green-thread substrate, so on a target with none the
+call is refused with `E3104` at its own span. A `.clone()` of a handle is no such call: it lowers to a copy of the handle's word and
+reaches no entry, as an array's clone of handles does, so neither is refused by itself; the program is refused for the service it
+declares, the `spawn` that starts it, and the `shutdown` and `wait` that end it.
 ```maxon
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-typealias TextHandles = Array with TextLogHandler.handle
+typealias Tally = int(0 to 1000)
 
-// TODO: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md)
-typealias LogHandlers = Array with LogHandler.handle
+service Counter
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function bump(mutates self)
+		self.n = try self.n + 1 otherwise self.n
+	end 'bump'
+end 'Counter'
+
+typealias CounterHandles = Array with Counter.handle
 
 function main() returns ExitCode
-	let texts = TextHandles.create(0)
-	let logs = LogHandlers.create(0)
-	let copies = TextHandles.create(0)
-	for handle in texts 'eachText'
-		copies.push(handle.clone())
+	let owner = spawn Counter.create()
+	var copies = CounterHandles.create(0)
+	copies.push(owner.handle.clone())
+	let cloned = copies.clone()
+	for handle in copies 'each'
 		handle.shutdown()
-	end 'eachText'
-	for handle in logs 'eachLog'
-		let copy = handle.clone()
-		handle.shutdown()
-		copy.shutdown()
-	end 'eachLog'
-	let cloned = texts.clone()
+	end 'each'
 	print("{copies.count()} {cloned.count()}\n")
+	owner.wait()
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:11:15: this construct lowers to the runtime entry '__cown_handle_clone_box', which has no wasm32-wasi implementation
-error E3104: <fragment>:12:3: this construct lowers to the runtime entry '__cown_close', which has no wasm32-wasi implementation
-error E3104: <fragment>:16:14: this construct lowers to the runtime entry '__cown_iface_clone_box', which has no wasm32-wasi implementation
-error E3104: <fragment>:17:3: this construct lowers to the runtime entry '__cown_close', which has no wasm32-wasi implementation
-error E3104: <fragment>:18:3: this construct lowers to the runtime entry '__cown_close', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:4:9: a service lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:19:14: 'spawn' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:24:10: 'handle.shutdown' lowers to the runtime entry 'rt.service.shutdown', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-handle-shutdown-is-rejected-on-wasm-and-a-clone-is-not.maxon:27:8: 'owner.wait' lowers to the runtime entry 'rt.service.stopped', which has no wasm32-wasi implementation
 ```
 
 <!-- test: a-handle-moved-into-another-service -->
@@ -7253,7 +7257,7 @@ error E3197: <fragment>:18:3: cannot write 'n' through 'c', which is immutable
 ```
 
 <!-- test: error.a-service-is-rejected-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 ⭐ On a target with no service substrate, BOTH ops are refused at their own source span with `E3104`,
 naming the runtime entry that has no lowering there — never a panic from inside a backend.
 
@@ -7292,8 +7296,9 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3104: <fragment>:15:10: 'spawn' lowers to the runtime entry '__cown_spawn', which has no wasm32-wasi implementation
-error E3104: <fragment>:16:6: a message send lowers to the runtime entry '__cown_send', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-service-is-rejected-on-wasm.maxon:2:9: a service lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-service-is-rejected-on-wasm.maxon:15:10: 'spawn' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-service-is-rejected-on-wasm.maxon:16:8: a message send lowers to the runtime entry 'rt.service.reserve', which has no wasm32-wasi implementation
 ```
 
 <!-- test: a-scalar-only-record-crosses-whole -->
@@ -19563,13 +19568,13 @@ end 'main'
 
 <!-- test: error.a-library-spawn-is-rejected-at-its-crossing-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 A library body that spawns reaches the green-thread substrate exactly as a `spawn` in the program does, so on a
 target with none the call that crosses into it is refused with `E3104` at its own span, naming the entry the
 spawn lowers to. The scheduler install is never reached.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-public typealias ProbeCount = int(i64.min to i64.max)
+public typealias ProbeCount = int(0 to 1000)
 
 public service Probe
 	var calls as ProbeCount
@@ -19578,34 +19583,37 @@ public service Probe
 		return Self{calls: 0}
 	end 'create'
 
-	export function ping() returns ProbeCount
-		self.calls = self.calls + 1
+	export function ping(mutates self) returns ProbeCount
+		self.calls = try self.calls + 1 otherwise self.calls
 		return self.calls
 	end 'ping'
 end 'Probe'
 
 public function startProbe() returns ProbeCount
 	let probe = spawn Probe.create()
-	return try await probe.ping() otherwise 0
+	let calls = try await probe.ping() otherwise 0
+	probe.handle.shutdown()
+	probe.wait()
+	return calls
 end 'startProbe'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return (startProbe() + 41) as ExitCode
+	return try (startProbe() + 41) as ExitCode otherwise 1
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:25:10: 'startProbe' lowers to the runtime entry '__cown_spawn', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-library-spawn-is-rejected-at-its-crossing-on-wasm.maxon:28:14: 'startProbe' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
 ```
 
 <!-- test: error.a-library-send-is-rejected-at-its-crossing-on-wasm -->
 <!-- tier: stdlib -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 A library body that sends a message to a service it was handed reaches the substrate the same way, so the call
 into it is refused with `E3104` naming the reply cell the awaited send mints, beside the `spawn` the program itself writes.
 ```maxon
 // --- stdlib-overlay: core/Interfaces.maxon
-public typealias ProbeCount = int(i64.min to i64.max)
+public typealias ProbeCount = int(0 to 1000)
 
 public service Probe
 	var calls as ProbeCount
@@ -19614,8 +19622,8 @@ public service Probe
 		return Self{calls: 0}
 	end 'create'
 
-	export function ping() returns ProbeCount
-		self.calls = self.calls + 1
+	export function ping(mutates self) returns ProbeCount
+		self.calls = try self.calls + 1 otherwise self.calls
 		return self.calls
 	end 'ping'
 end 'Probe'
@@ -19627,12 +19635,17 @@ end 'askProbe'
 // --- file: main.maxon
 function main() returns ExitCode
 	let probe = spawn Probe.create()
-	return askProbe(probe) as ExitCode
+	let calls = askProbe(probe.handle)
+	probe.handle.shutdown()
+	probe.wait()
+	return try calls as ExitCode otherwise 1
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:24:14: 'spawn' lowers to the runtime entry '__cown_spawn', which has no wasm32-wasi implementation
-error E3104: <fragment>:25:9: 'askProbe' lowers to the runtime entry '__gt_cell_alloc', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-library-send-is-rejected-at-its-crossing-on-wasm.maxon:24:14: 'spawn' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-library-send-is-rejected-at-its-crossing-on-wasm.maxon:25:14: 'askProbe' lowers to the runtime entry 'rt.service.reserve', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-library-send-is-rejected-at-its-crossing-on-wasm.maxon:26:15: 'probe.handle.shutdown' lowers to the runtime entry 'rt.service.shutdown', which has no wasm32-wasi implementation
+error E3104: specs/services/error.a-library-send-is-rejected-at-its-crossing-on-wasm.maxon:27:8: 'probe.wait' lowers to the runtime entry 'rt.service.stopped', which has no wasm32-wasi implementation
 ```
 
 ### A socket crosses into a service when its one owner sends it

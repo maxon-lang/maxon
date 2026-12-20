@@ -1,0 +1,1439 @@
+// The wasm binary encoder: the opcodes, the LEB128 integers, the instructions of a function body and the sections of a core
+// module, as the WebAssembly binary format specifies them. It sits one tier below the wasm emitter, which writes
+// instructions through WasmBody and never touches an opcode byte or a LEB128 immediate, and below the linker, which hands
+// the module's parts to WasmModuleBuilder. Converted from the old compiler's WasmBinary.maxon (tools/convert), and edited by
+// hand since.
+//
+// Only the opcodes and sections the emitter uses are here: integer and f64 arithmetic and comparisons, structured control
+// flow, calls, loads and stores, bulk memory, globals for the shadow stack, a funcref table and data segments. Nothing in it
+// iterates a map, so the same input gives the same bytes.
+
+typealias WasmIndexList = Array with Count
+
+typealias WasmTypeList = Array with WasmValType
+
+// --- LEB128 ---
+// A wasm module holds two variable-length integers, and confusing them is a failure at instantiation, not at compile
+// time: ULEB128 for every count, index, size and label depth, and SLEB128 for the immediates of i32.const and i64.const (a
+// ULEB128 whose last byte has bit 6 set reads as a negative SLEB128).
+
+// lebPayloadBits is the bits of a LEB128 byte that carry the value; the byte above them says another byte follows.
+let lebPayloadBits = 7 as Count
+
+let lebPayloadMask = 0x7F as Count
+
+let lebContinuation = 0x80 as Count
+
+// slebSignBit is the sign of a byte's payload, which the last byte of an SLEB128 must agree with the rest of the value on.
+let slebSignBit = 0x40 as Count
+
+// pushUleb128 appends v as an unsigned LEB128.
+function pushUleb128(mutates w ByteArray, v Count)
+	var rest = v
+	for _ in 0 upto lebMaxBytes 'bytes'
+		let low = rest and lebPayloadMask
+		rest = rest shr lebPayloadBits
+		if rest == 0 'last'
+			target.pushU8(w, v: low)
+			return
+		end 'last'
+		target.pushU8(w, v: low or lebContinuation)
+	end 'bytes'
+	panic("wasm: {v} does not end within {lebMaxBytes} LEB128 bytes")
+end 'pushUleb128'
+
+// lebMaxBytes is the most bytes of a 64-bit LEB128: 64 bits in groups of 7.
+let lebMaxBytes = 10 as Count
+
+// pushSleb128 appends v as a signed LEB128. The shift of a signed value fills with its sign, so the rest converges to 0
+// or -1 and the byte that ends the number is the one whose sign bit already agrees with it.
+function pushSleb128(mutates w ByteArray, v FullRangeInt)
+	var rest = v
+	for _ in 0 upto lebMaxBytes 'bytes'
+		let low = (rest and 0x7F) as Count
+		rest = rest shr lebPayloadBits
+		let negative = (low and slebSignBit) != 0
+		if (rest == 0 and not negative) or (rest == -1 and negative) 'last'
+			target.pushU8(w, v: low)
+			return
+		end 'last'
+		target.pushU8(w, v: low or lebContinuation)
+	end 'bytes'
+	panic("wasm: {v} does not end within {lebMaxBytes} LEB128 bytes")
+end 'pushSleb128'
+
+// paddedLebBytes is how many bytes a LEB128 takes that is written before its value is known and filled in by the link, so
+// that the instruction around it keeps its length: the most that a 32-bit index takes, which holds any non-negative value below
+// 2^34 as an SLEB128 as well.
+let paddedLebBytes = 5 as Count
+
+// pushPaddedLeb appends a value as paddedLebBytes bytes of LEB128, the bytes below the last with the continuation bit set.
+function pushPaddedLeb(mutates w ByteArray, v Count)
+	var rest = v
+	for i in 0 upto paddedLebBytes 'bytes'
+		let low = rest and lebPayloadMask
+		rest = rest shr lebPayloadBits
+		let last = i + 1 == paddedLebBytes
+		target.pushU8(w, v: low if last else low or lebContinuation)
+	end 'bytes'
+	if rest != 0 then panic("wasm: {v} does not fit the {paddedLebBytes} bytes of a padded LEB128")
+end 'pushPaddedLeb'
+
+// patchPaddedLeb writes a value over the padded LEB128 at an offset of the code.
+function patchPaddedLeb(mutates code ByteArray, at Count, v Count)
+	var written = ByteArray.create(0)
+	pushPaddedLeb(written, v: v)
+	for i in 0 upto paddedLebBytes 'bytes'
+		try code.set(target.sum(at, b: i), value: try written.get(i) otherwise panic("wasm: a padded LEB128 byte is missing")) otherwise panic("wasm: a padded LEB128 past the code")
+	end 'bytes'
+end 'patchPaddedLeb'
+
+// --- Value types ---
+
+// WasmValType is the types of the values an instruction takes. i32 backs a bool and an address's low half, i64 every word,
+// f64 a float; f32 is declared for the encoding's completeness and nothing produces one.
+enum WasmValType
+	i32
+	i64
+	f32
+	f64
+end 'WasmValType'
+
+let wasmTypeI32 = 0x7F as Count
+
+let wasmTypeI64 = 0x7E as Count
+
+let wasmTypeF32 = 0x7D as Count
+
+let wasmTypeF64 = 0x7C as Count
+
+// valTypeByte is the byte of a value type in the binary format, which the spec writes as a negative SLEB128.
+function valTypeByte(t WasmValType) returns Count
+	return match t 'ty'
+		i32 gives wasmTypeI32
+		i64 gives wasmTypeI64
+		f32 gives wasmTypeF32
+		f64 gives wasmTypeF64
+	end 'ty'
+end 'valTypeByte'
+
+// valTypeLetters is a distinct character for each value type, in the order of the enum, which a function type's key and the
+// signatures of the WASI imports are written in.
+let valTypeLetters = "ilfd"
+
+function valTypeLetter(t WasmValType) returns String
+	return valTypeLetters.sliceBytes(t.ordinal, endPos: target.sum(t.ordinal, b: 1)).clone()
+end 'valTypeLetter'
+
+function singleType(t WasmValType) returns WasmTypeList
+	var types = WasmTypeList.create(0)
+	types.push(t)
+	return types
+end 'singleType'
+
+// --- Opcodes, named for the spec's mnemonics ---
+
+let opUnreachable = 0x00 as Count
+
+let opBlock = 0x02 as Count
+
+let opLoop = 0x03 as Count
+
+let opIf = 0x04 as Count
+
+let opElse = 0x05 as Count
+
+let opEnd = 0x0B as Count
+
+let opBr = 0x0C as Count
+
+let opBrIf = 0x0D as Count
+
+let opBrTable = 0x0E as Count
+
+let opReturn = 0x0F as Count
+
+let opCall = 0x10 as Count
+
+let opCallIndirect = 0x11 as Count
+
+let opReturnCall = 0x12 as Count
+
+let opDrop = 0x1A as Count
+
+// opSelect is the untyped select, valid for the numeric types, which are all the backend has.
+let opSelect = 0x1B as Count
+
+// wasmBlockTypeEmpty is the signature of a block, loop or if that leaves nothing on the stack: every block the emitter writes
+// passes its values through locals.
+let wasmBlockTypeEmpty = 0x40 as Count
+
+let opLocalGet = 0x20 as Count
+
+let opLocalSet = 0x21 as Count
+
+let opLocalTee = 0x22 as Count
+
+let opGlobalGet = 0x23 as Count
+
+let opGlobalSet = 0x24 as Count
+
+let opI32Const = 0x41 as Count
+
+let opI64Const = 0x42 as Count
+
+// The i32 operations are the few that an address, a bool and a byte swap need: the emitter computes every integer
+// operation at the word's width, whatever width the IR type has, so there is no i32 multiply, divide or comparison.
+let opI32Eqz = 0x45 as Count
+
+let opI32Eq = 0x46 as Count
+
+let opI32Ne = 0x47 as Count
+
+let opI32LtU = 0x49 as Count
+
+let opI32Mul = 0x6C as Count
+
+let opI32ShrU = 0x76 as Count
+
+// The saturating conversions are the 0xFC prefix and a sub-opcode: a double past the range gives the nearest bound and a NaN 0,
+// where i64.trunc_f64_s traps.
+let opSaturatingPrefix = 0xFC as Count
+
+let opI64TruncSatF64S = 6 as Count
+
+let opI32GeU = 0x4F as Count
+
+let opI32Add = 0x6A as Count
+
+let opI32Sub = 0x6B as Count
+
+let opI32And = 0x71 as Count
+
+let opI32Or = 0x72 as Count
+
+let opI32Xor = 0x73 as Count
+
+let opI32Shl = 0x74 as Count
+
+let opI32Rotl = 0x77 as Count
+
+let opI64Eqz = 0x50 as Count
+
+let opI64Eq = 0x51 as Count
+
+let opI64Ne = 0x52 as Count
+
+// The signed and unsigned comparisons are a pair each, adjacent in the encoding: wasm has no flags, so the signedness of an
+// ordering rides in the opcode.
+let opI64LtS = 0x53 as Count
+
+let opI64LtU = 0x54 as Count
+
+let opI64GtS = 0x55 as Count
+
+let opI64GtU = 0x56 as Count
+
+let opI64LeS = 0x57 as Count
+
+let opI64LeU = 0x58 as Count
+
+let opI64GeS = 0x59 as Count
+
+let opI64GeU = 0x5A as Count
+
+let opI64Clz = 0x79 as Count
+
+let opI64Ctz = 0x7A as Count
+
+let opI64Popcnt = 0x7B as Count
+
+let opI64Add = 0x7C as Count
+
+let opI64Sub = 0x7D as Count
+
+let opI64Mul = 0x7E as Count
+
+let opI64DivS = 0x7F as Count
+
+let opI64DivU = 0x80 as Count
+
+let opI64RemS = 0x81 as Count
+
+let opI64RemU = 0x82 as Count
+
+let opI64And = 0x83 as Count
+
+let opI64Or = 0x84 as Count
+
+let opI64Xor = 0x85 as Count
+
+let opI64Shl = 0x86 as Count
+
+let opI64ShrS = 0x87 as Count
+
+let opI64ShrU = 0x88 as Count
+
+let opI64Rotl = 0x89 as Count
+
+let opI64Rotr = 0x8A as Count
+
+let opI32WrapI64 = 0xA7 as Count
+
+let opI64ExtendI32S = 0xAC as Count
+
+let opI64ExtendI32U = 0xAD as Count
+
+// The f64 operations are native: a float needs no runtime and no constant pool. f64.const's immediate is 8 raw
+// little-endian bytes, the one constant that is not a LEB128.
+let opF64Const = 0x44 as Count
+
+// An f64 comparison is false when an operand is NaN, and f64.ne is true: the answer the native backends build by hand.
+let opF64Eq = 0x61 as Count
+
+let opF64Ne = 0x62 as Count
+
+let opF64Lt = 0x63 as Count
+
+let opF64Gt = 0x64 as Count
+
+let opF64Le = 0x65 as Count
+
+let opF64Ge = 0x66 as Count
+
+let opF64Abs = 0x99 as Count
+
+let opF64Neg = 0x9A as Count
+
+let opF64Ceil = 0x9B as Count
+
+let opF64Floor = 0x9C as Count
+
+// opF64Nearest rounds ties to even, as x64's roundsd and arm64's frintn do; it is not C's round.
+let opF64Nearest = 0x9E as Count
+
+let opF64Sqrt = 0x9F as Count
+
+let opF64Add = 0xA0 as Count
+
+let opF64Sub = 0xA1 as Count
+
+let opF64Mul = 0xA2 as Count
+
+let opF64Div = 0xA3 as Count
+
+// opI64TruncF64S truncates toward zero.
+let opI64TruncF64S = 0xB0 as Count
+
+let opF64ConvertI64S = 0xB9 as Count
+
+let opF64ConvertI64U = 0xBA as Count
+
+// The reinterpretations keep the bits and change the type. The i64 to f64 direction is 0xBF: 0xBE is the f32 form.
+let opI64ReinterpretF64 = 0xBD as Count
+
+let opF64ReinterpretI64 = 0xBF as Count
+
+// WasmMemOp is a load or a store, each of one width and one natural alignment. A load or a store carries a memarg, the
+// alignment's log2 and then the constant offset, with the address being the i32 on the stack. The word forms serve fields and
+// globals, the narrow forms the bytes of a string and the halves of a word: a narrow load zero-extends and a narrow store
+// writes the low bytes. The alignment is a hint that never changes what an access means; validation only refuses one above
+// the natural.
+enum WasmMemOp
+	i32Load
+	i64Load
+	f64Load
+	i32Load8U
+	i32Load16U
+	i64Load8U
+	i64Load16U
+	i64Load32U
+	i32Store
+	i64Store
+	f64Store
+	i32Store8
+	i32Store16
+	i64Store8
+	i64Store16
+	i64Store32
+end 'WasmMemOp'
+
+function memOpcode(op WasmMemOp) returns Count
+	return match op 'op'
+		i32Load gives 0x28
+		i64Load gives 0x29
+		f64Load gives 0x2B
+		i32Load8U gives 0x2D
+		i32Load16U gives 0x2F
+		i64Load8U gives 0x31
+		i64Load16U gives 0x33
+		i64Load32U gives 0x35
+		i32Store gives 0x36
+		i64Store gives 0x37
+		f64Store gives 0x39
+		i32Store8 gives 0x3A
+		i32Store16 gives 0x3B
+		i64Store8 gives 0x3C
+		i64Store16 gives 0x3D
+		i64Store32 gives 0x3E
+	end 'op'
+end 'memOpcode'
+
+// memAlign is the log2 of the bytes that an access reads or writes.
+function memAlign(op WasmMemOp) returns Count
+	return match op 'op'
+		i32Load gives 2
+		i64Load gives 3
+		f64Load gives 3
+		i32Load8U gives 0
+		i32Load16U gives 1
+		i64Load8U gives 0
+		i64Load16U gives 1
+		i64Load32U gives 2
+		i32Store gives 2
+		i64Store gives 3
+		f64Store gives 3
+		i32Store8 gives 0
+		i32Store16 gives 1
+		i64Store8 gives 0
+		i64Store16 gives 1
+		i64Store32 gives 2
+	end 'op'
+end 'memAlign'
+
+// opMemoryGrow grows memory 0 by the page count on the stack, and gives the previous count or -1.
+let opMemoryGrow = 0x40 as Count
+
+let wasmMemoryZero = 0x00 as Count
+
+// The bulk-memory instructions are a 0xFC prefix and a sub-opcode. memory.copy takes two memory indices (destination, then
+// source) and memory.fill one.
+let opBulkMemoryPrefix = 0xFC as Count
+
+let opBulkMemoryCopy = 10 as Count
+
+let opBulkMemoryFill = 11 as Count
+
+// wasmTableZero is the table that call_indirect goes through: a module has one.
+let wasmTableZero = 0 as Count
+
+// --- WasmBody: the instructions of a function ---
+
+// WasmBody is a function's instructions under construction. The locals' declarations and the final end are WasmModuleBuilder's
+// to write, since it is the one place that knows them.
+type WasmBody
+	var buf as ByteArray
+
+	static function make() returns WasmBody
+		return WasmBody{buf: ByteArray.create(0)}
+	end 'make'
+
+	// bytes is a copy of the instructions written.
+	function bytes() returns ByteArray
+		return self.buf.clone()
+	end 'bytes'
+
+	// count is the bytes written so far, where a fixup of the body's next instruction would sit.
+	function count() returns Count
+		return self.buf.count()
+	end 'count'
+
+	function op(mutates self, opcode Count)
+		target.pushU8(self.buf, v: opcode)
+	end 'op'
+
+	// opIndexed is an instruction with one unsigned immediate: a label depth, a function, local or global index.
+	function opIndexed(mutates self, opcode Count, index Count)
+		self.op(opcode)
+		pushUleb128(self.buf, v: index)
+	end 'opIndexed'
+
+	// op2 is an instruction of two bytes: an opcode and the immediate byte that follows it.
+	function op2(mutates self, opcode Count, immediate Count)
+		self.op(opcode)
+		self.op(immediate)
+	end 'op2'
+
+	// memory is a load or a store at a constant offset from the address on the stack.
+	function memory(mutates self, access WasmMemOp, offset Count)
+		self.op(memOpcode(access))
+		pushUleb128(self.buf, v: memAlign(access))
+		pushUleb128(self.buf, v: offset)
+	end 'memory'
+
+	// Structured control flow. block, loop and if open a region that leaves nothing on the stack; if takes an i32, and
+	// endOp closes the innermost region (end is a keyword of the language).
+	function beginBlock(mutates self)
+		self.op2(opBlock, immediate: wasmBlockTypeEmpty)
+	end 'beginBlock'
+
+	function beginLoop(mutates self)
+		self.op2(opLoop, immediate: wasmBlockTypeEmpty)
+	end 'beginLoop'
+
+	// beginDispatch opens the loop of a function of blocks blocks, which each ends in a jump to the block of the i32 local pc: a
+	// block for each, nested, and the table that picks the one to go to.
+	function beginDispatch(mutates self, pc Count, blocks Count)
+		self.beginLoop()
+		var targets = WasmIndexList.create(0)
+		for i in 0 upto blocks 'blocks'
+			self.beginBlock()
+			targets.push(i)
+		end 'blocks'
+		self.localGet(pc)
+		self.brTable(targets, defaultTarget: table.predecessor(blocks))
+	end 'beginDispatch'
+
+	function beginIf(mutates self)
+		self.op2(opIf, immediate: wasmBlockTypeEmpty)
+	end 'beginIf'
+
+	// beginIfOf opens an if that leaves one value of the type on the stack, in both its arms.
+	function beginIfOf(mutates self, result WasmValType)
+		self.op2(opIf, immediate: valTypeByte(result))
+	end 'beginIfOf'
+
+	function elseClause(mutates self)
+		self.op(opElse)
+	end 'elseClause'
+
+	function endOp(mutates self)
+		self.op(opEnd)
+	end 'endOp'
+
+	// br and brIf leave relativeDepth enclosing regions, brIf only for a non-zero i32. brTable takes an i32 and goes to
+	// the label at that position of targets, or to defaultTarget past them.
+	function br(mutates self, relativeDepth Count)
+		self.opIndexed(opBr, index: relativeDepth)
+	end 'br'
+
+	function brIf(mutates self, relativeDepth Count)
+		self.opIndexed(opBrIf, index: relativeDepth)
+	end 'brIf'
+
+	function brTable(mutates self, targets WasmIndexList, defaultTarget Count)
+		self.opIndexed(opBrTable, index: targets.count())
+		for depth in targets 'each'
+			pushUleb128(self.buf, v: depth)
+		end 'each'
+		pushUleb128(self.buf, v: defaultTarget)
+	end 'brTable'
+
+	function returnOp(mutates self)
+		self.op(opReturn)
+	end 'returnOp'
+
+	function unreachable(mutates self)
+		self.op(opUnreachable)
+	end 'unreachable'
+
+	function drop(mutates self)
+		self.op(opDrop)
+	end 'drop'
+
+	// select takes (condition i32, value if false, value if true) with both values of one numeric type.
+	function select(mutates self)
+		self.op(opSelect)
+	end 'select'
+
+	function call(mutates self, funcIdx Count)
+		self.opIndexed(opCall, index: funcIdx)
+	end 'call'
+
+	// returnCall is the tail-call proposal's: a module holding one needs an engine with it enabled.
+	function returnCall(mutates self, funcIdx Count)
+		self.opIndexed(opReturnCall, index: funcIdx)
+	end 'returnCall'
+
+	// callIndirect calls the function that the i32 on the stack indexes in table 0, and traps where its type is not typeIdx.
+	function callIndirect(mutates self, typeIdx Count)
+		self.opIndexed(opCallIndirect, index: typeIdx)
+		pushUleb128(self.buf, v: wasmTableZero)
+	end 'callIndirect'
+
+	// callPadded is a call whose function index the link fills in, and gives where the five bytes of it are.
+	function callPadded(mutates self) returns Count
+		self.op(opCall)
+		let at = self.buf.count()
+		pushPaddedLeb(self.buf, v: 0)
+		return at
+	end 'callPadded'
+
+	// callIndirectPadded is a call_indirect whose type index the link fills in, and gives where the five bytes of it are.
+	function callIndirectPadded(mutates self) returns Count
+		self.op(opCallIndirect)
+		let at = self.buf.count()
+		pushPaddedLeb(self.buf, v: 0)
+		pushUleb128(self.buf, v: wasmTableZero)
+		return at
+	end 'callIndirectPadded'
+
+	// i64ConstPadded is an i64.const of a value the link fills in (a function's index or an address), and gives where the five
+	// bytes of it are.
+	function i64ConstPadded(mutates self) returns Count
+		self.op(opI64Const)
+		let at = self.buf.count()
+		pushPaddedLeb(self.buf, v: 0)
+		return at
+	end 'i64ConstPadded'
+
+	function localGet(mutates self, idx Count)
+		self.opIndexed(opLocalGet, index: idx)
+	end 'localGet'
+
+	function localSet(mutates self, idx Count)
+		self.opIndexed(opLocalSet, index: idx)
+	end 'localSet'
+
+	function localTee(mutates self, idx Count)
+		self.opIndexed(opLocalTee, index: idx)
+	end 'localTee'
+
+	function globalGet(mutates self, idx Count)
+		self.opIndexed(opGlobalGet, index: idx)
+	end 'globalGet'
+
+	function globalSet(mutates self, idx Count)
+		self.opIndexed(opGlobalSet, index: idx)
+	end 'globalSet'
+
+	function i32Const(mutates self, v FullRangeInt)
+		self.op(opI32Const)
+		pushSleb128(self.buf, v: v)
+	end 'i32Const'
+
+	function i64Const(mutates self, v FullRangeInt)
+		self.op(opI64Const)
+		pushSleb128(self.buf, v: v)
+	end 'i64Const'
+
+	// f64Const takes the double's IEEE-754 bits, written as 8 little-endian bytes.
+	function f64Const(mutates self, bits Count)
+		self.op(opF64Const)
+		target.pushU64(self.buf, v: bits)
+	end 'f64Const'
+
+	function i64Add(mutates self)
+		self.op(opI64Add)
+	end 'i64Add'
+
+	function i64Sub(mutates self)
+		self.op(opI64Sub)
+	end 'i64Sub'
+
+	function i64Mul(mutates self)
+		self.op(opI64Mul)
+	end 'i64Mul'
+
+	function i64DivS(mutates self)
+		self.op(opI64DivS)
+	end 'i64DivS'
+
+	// The unsigned division and remainder trap on a zero divisor and on nothing else.
+	function i64DivU(mutates self)
+		self.op(opI64DivU)
+	end 'i64DivU'
+
+	function i64RemS(mutates self)
+		self.op(opI64RemS)
+	end 'i64RemS'
+
+	function i64RemU(mutates self)
+		self.op(opI64RemU)
+	end 'i64RemU'
+
+	function i64And(mutates self)
+		self.op(opI64And)
+	end 'i64And'
+
+	function i64Or(mutates self)
+		self.op(opI64Or)
+	end 'i64Or'
+
+	function i64Xor(mutates self)
+		self.op(opI64Xor)
+	end 'i64Xor'
+
+	function i64Shl(mutates self)
+		self.op(opI64Shl)
+	end 'i64Shl'
+
+	function i64ShrS(mutates self)
+		self.op(opI64ShrS)
+	end 'i64ShrS'
+
+	function i64ShrU(mutates self)
+		self.op(opI64ShrU)
+	end 'i64ShrU'
+
+	function i64Rotl(mutates self)
+		self.op(opI64Rotl)
+	end 'i64Rotl'
+
+	function i64Rotr(mutates self)
+		self.op(opI64Rotr)
+	end 'i64Rotr'
+
+	function i64Clz(mutates self)
+		self.op(opI64Clz)
+	end 'i64Clz'
+
+	function i64Ctz(mutates self)
+		self.op(opI64Ctz)
+	end 'i64Ctz'
+
+	function i64Popcnt(mutates self)
+		self.op(opI64Popcnt)
+	end 'i64Popcnt'
+
+	function i64Eqz(mutates self)
+		self.op(opI64Eqz)
+	end 'i64Eqz'
+
+	function i64Eq(mutates self)
+		self.op(opI64Eq)
+	end 'i64Eq'
+
+	function i64Ne(mutates self)
+		self.op(opI64Ne)
+	end 'i64Ne'
+
+	function i64LtS(mutates self)
+		self.op(opI64LtS)
+	end 'i64LtS'
+
+	function i64GtS(mutates self)
+		self.op(opI64GtS)
+	end 'i64GtS'
+
+	function i64LeS(mutates self)
+		self.op(opI64LeS)
+	end 'i64LeS'
+
+	function i64GeS(mutates self)
+		self.op(opI64GeS)
+	end 'i64GeS'
+
+	function i64LtU(mutates self)
+		self.op(opI64LtU)
+	end 'i64LtU'
+
+	function i64GtU(mutates self)
+		self.op(opI64GtU)
+	end 'i64GtU'
+
+	function i64LeU(mutates self)
+		self.op(opI64LeU)
+	end 'i64LeU'
+
+	function i64GeU(mutates self)
+		self.op(opI64GeU)
+	end 'i64GeU'
+
+	function i32WrapI64(mutates self)
+		self.op(opI32WrapI64)
+	end 'i32WrapI64'
+
+	function i64ExtendI32S(mutates self)
+		self.op(opI64ExtendI32S)
+	end 'i64ExtendI32S'
+
+	function i64ExtendI32U(mutates self)
+		self.op(opI64ExtendI32U)
+	end 'i64ExtendI32U'
+
+	function i32Add(mutates self)
+		self.op(opI32Add)
+	end 'i32Add'
+
+	function i32Sub(mutates self)
+		self.op(opI32Sub)
+	end 'i32Sub'
+
+	function i32Xor(mutates self)
+		self.op(opI32Xor)
+	end 'i32Xor'
+
+	function i32Eq(mutates self)
+		self.op(opI32Eq)
+	end 'i32Eq'
+
+	function i32Ne(mutates self)
+		self.op(opI32Ne)
+	end 'i32Ne'
+
+	function i32LtU(mutates self)
+		self.op(opI32LtU)
+	end 'i32LtU'
+
+	function i32Mul(mutates self)
+		self.op(opI32Mul)
+	end 'i32Mul'
+
+	function i32ShrU(mutates self)
+		self.op(opI32ShrU)
+	end 'i32ShrU'
+
+	// i64TruncSatF64S is the double truncated toward zero, the word's nearest bound for one past it and 0 for a NaN.
+	function i64TruncSatF64S(mutates self)
+		self.op(opSaturatingPrefix)
+		pushUleb128(self.buf, v: opI64TruncSatF64S)
+	end 'i64TruncSatF64S'
+
+	function i32Eqz(mutates self)
+		self.op(opI32Eqz)
+	end 'i32Eqz'
+
+	function i32And(mutates self)
+		self.op(opI32And)
+	end 'i32And'
+
+	function i32Shl(mutates self)
+		self.op(opI32Shl)
+	end 'i32Shl'
+
+	function i32Or(mutates self)
+		self.op(opI32Or)
+	end 'i32Or'
+
+	function i32Rotl(mutates self)
+		self.op(opI32Rotl)
+	end 'i32Rotl'
+
+	function i32GeU(mutates self)
+		self.op(opI32GeU)
+	end 'i32GeU'
+
+	function f64Add(mutates self)
+		self.op(opF64Add)
+	end 'f64Add'
+
+	function f64Sub(mutates self)
+		self.op(opF64Sub)
+	end 'f64Sub'
+
+	function f64Mul(mutates self)
+		self.op(opF64Mul)
+	end 'f64Mul'
+
+	function f64Div(mutates self)
+		self.op(opF64Div)
+	end 'f64Div'
+
+	function f64Eq(mutates self)
+		self.op(opF64Eq)
+	end 'f64Eq'
+
+	function f64Ne(mutates self)
+		self.op(opF64Ne)
+	end 'f64Ne'
+
+	function f64Lt(mutates self)
+		self.op(opF64Lt)
+	end 'f64Lt'
+
+	function f64Gt(mutates self)
+		self.op(opF64Gt)
+	end 'f64Gt'
+
+	function f64Le(mutates self)
+		self.op(opF64Le)
+	end 'f64Le'
+
+	function f64Ge(mutates self)
+		self.op(opF64Ge)
+	end 'f64Ge'
+
+	function f64ConvertI64S(mutates self)
+		self.op(opF64ConvertI64S)
+	end 'f64ConvertI64S'
+
+	function f64ConvertI64U(mutates self)
+		self.op(opF64ConvertI64U)
+	end 'f64ConvertI64U'
+
+	function i64TruncF64S(mutates self)
+		self.op(opI64TruncF64S)
+	end 'i64TruncF64S'
+
+	function f64Floor(mutates self)
+		self.op(opF64Floor)
+	end 'f64Floor'
+
+	function f64Ceil(mutates self)
+		self.op(opF64Ceil)
+	end 'f64Ceil'
+
+	function f64Nearest(mutates self)
+		self.op(opF64Nearest)
+	end 'f64Nearest'
+
+	function f64Sqrt(mutates self)
+		self.op(opF64Sqrt)
+	end 'f64Sqrt'
+
+	function f64Abs(mutates self)
+		self.op(opF64Abs)
+	end 'f64Abs'
+
+	function f64Neg(mutates self)
+		self.op(opF64Neg)
+	end 'f64Neg'
+
+	function i64ReinterpretF64(mutates self)
+		self.op(opI64ReinterpretF64)
+	end 'i64ReinterpretF64'
+
+	function f64ReinterpretI64(mutates self)
+		self.op(opF64ReinterpretI64)
+	end 'f64ReinterpretI64'
+
+	function memoryGrow(mutates self)
+		self.op2(opMemoryGrow, immediate: wasmMemoryZero)
+	end 'memoryGrow'
+
+	// memoryCopy takes (destination, source, length), all i32, and copies as memmove does.
+	function memoryCopy(mutates self)
+		self.op(opBulkMemoryPrefix)
+		pushUleb128(self.buf, v: opBulkMemoryCopy)
+		self.op(wasmMemoryZero)
+		self.op(wasmMemoryZero)
+	end 'memoryCopy'
+
+	// memoryFill takes (destination, value, length), all i32, and writes the value's low byte length times. It is one
+	// instruction because the engine checks and fills a run at once, where a store at a time is checked each.
+	function memoryFill(mutates self)
+		self.op(opBulkMemoryPrefix)
+		pushUleb128(self.buf, v: opBulkMemoryFill)
+		self.op(wasmMemoryZero)
+	end 'memoryFill'
+end 'WasmBody'
+
+// --- Sections ---
+// The sections of a module appear in ascending id order; only a custom section may come between any two.
+let wasmSectionCustom = 0 as Count
+
+let wasmSectionType = 1 as Count
+
+let wasmSectionImport = 2 as Count
+
+let wasmSectionFunction = 3 as Count
+
+let wasmSectionTable = 4 as Count
+
+let wasmSectionMemory = 5 as Count
+
+let wasmSectionGlobal = 6 as Count
+
+let wasmSectionExport = 7 as Count
+
+let wasmSectionElement = 9 as Count
+
+let wasmSectionCode = 10 as Count
+
+let wasmSectionData = 11 as Count
+
+// The name section is a custom section of subsections, of which the backend writes the function names that an engine prints in
+// the frames of a trap.
+let wasmNameSectionName = "name"
+
+let wasmNameSubsectionFunction = 1 as Count
+
+// wasmSegmentActive is the flag of an active segment whose offset is a constant expression: of memory 0 in the data section,
+// where its bytes follow, and of table 0 in the element section, where function indices do.
+let wasmSegmentActive = 0x00 as Count
+
+// wasmFunctypeForm begins every function type of the type section.
+let wasmFunctypeForm = 0x60 as Count
+
+// The kind of what an import brings in or an export gives out, which is the byte beside its name. A global is exported by no
+// module of the backend.
+let wasmKindFunc = 0x00 as Count
+
+let wasmKindTable = 0x01 as Count
+
+let wasmKindMemory = 0x02 as Count
+
+// wasmRefTypeFuncref is the element type of the one table kind the backend uses.
+let wasmRefTypeFuncref = 0x70 as Count
+
+// A limits begins with a flag: 0 for a minimum alone and 1 for a minimum and a maximum.
+let wasmLimitsMin = 0x00 as Count
+
+let wasmLimitsMinMax = 0x01 as Count
+
+let wasmGlobalConst = 0x00 as Count
+
+let wasmGlobalMutable = 0x01 as Count
+
+let wasmMagic = 0x6D736100 as Count
+
+let wasmModuleVersion = 1 as Count
+
+// pushModuleHeader appends the preamble of a module: the magic "\0asm" and the version, each four bytes little-endian.
+function pushModuleHeader(mutates w ByteArray)
+	target.pushU32(w, v: wasmMagic)
+	target.pushU32(w, v: wasmModuleVersion)
+end 'pushModuleHeader'
+
+// pushName appends a name: its length in bytes as a ULEB128, and its UTF-8.
+function pushName(mutates w ByteArray, name String)
+	pushUleb128(w, v: name.byteLength())
+	w.append(name.toByteArray())
+end 'pushName'
+
+// pushSection appends a section or a subsection of the name section, which share one framing: its id, the length of its
+// payload as a ULEB128, and the payload.
+function pushSection(mutates w ByteArray, id Count, consumes payload ByteArray)
+	target.pushU8(w, v: id)
+	pushUleb128(w, v: payload.count())
+	w.append(payload)
+end 'pushSection'
+
+// pushActiveSegmentStart appends what begins an active segment of a data or an element section: the flag for memory 0 or table
+// 0, and the offset as the constant expression i32.const and end.
+function pushActiveSegmentStart(mutates w ByteArray, offset Count)
+	target.pushU8(w, v: wasmSegmentActive)
+	target.pushU8(w, v: opI32Const)
+	pushSleb128(w, v: try offset as FullRangeInt otherwise panic("wasm: an offset past the signed range"))
+	target.pushU8(w, v: opEnd)
+end 'pushActiveSegmentStart'
+
+// pushCountedSection appends a section that is a count and the items it counts, already written; it writes nothing for none.
+function pushCountedSection(mutates w ByteArray, id Count, count Count, consumes items ByteArray)
+	if count == 0 then return
+	var payload = ByteArray.create(0)
+	pushUleb128(payload, v: count)
+	payload.append(items)
+	pushSection(w, id: id, payload: payload)
+end 'pushCountedSection'
+
+// pushBlobSection appends a section that is a vector of items that each know their own size, as a type or a function body
+// does: the count and then the items as they are.
+function pushBlobSection(mutates w ByteArray, id Count, blobs ByteArrays)
+	var items = ByteArray.create(0)
+	for blob in blobs 'each'
+		items.append(blob.clone())
+	end 'each'
+	pushCountedSection(w, id: id, count: blobs.count(), items: items)
+end 'pushBlobSection'
+
+// pushIndexSection appends a section that is a vector of indices.
+function pushIndexSection(mutates w ByteArray, id Count, indices WasmIndexList)
+	var items = ByteArray.create(0)
+	for index in indices 'each'
+		pushUleb128(items, v: index)
+	end 'each'
+	pushCountedSection(w, id: id, count: indices.count(), items: items)
+end 'pushIndexSection'
+
+// pushSegmentSection appends the element or the data section: each active segment is its start at an offset and then its tail.
+function pushSegmentSection(mutates w ByteArray, id Count, segments WasmSegmentList)
+	var items = ByteArray.create(0)
+	for segment in segments 'each'
+		pushActiveSegmentStart(items, offset: segment.offset)
+		items.append(segment.tail.clone())
+	end 'each'
+	pushCountedSection(w, id: id, count: segments.count(), items: items)
+end 'pushSegmentSection'
+
+// pushLimits appends the limits of a memory or a table.
+function pushLimits(mutates w ByteArray, min Count)
+	target.pushU8(w, v: wasmLimitsMin)
+	pushUleb128(w, v: min)
+end 'pushLimits'
+
+function pushFixedLimits(mutates w ByteArray, size Count)
+	target.pushU8(w, v: wasmLimitsMinMax)
+	pushUleb128(w, v: size)
+	pushUleb128(w, v: size)
+end 'pushFixedLimits'
+
+function pushValTypes(mutates w ByteArray, types WasmTypeList)
+	pushUleb128(w, v: types.count())
+	for t in types 'each'
+		target.pushU8(w, v: valTypeByte(t))
+	end 'each'
+end 'pushValTypes'
+
+// encodeFuncType is a function type of the type section: the form byte, then the parameters and the results as vectors of
+// value types.
+function encodeFuncType(params WasmTypeList, results WasmTypeList) returns ByteArray
+	var enc = ByteArray.create(0)
+	target.pushU8(enc, v: wasmFunctypeForm)
+	pushValTypes(enc, types: params)
+	pushValTypes(enc, types: results)
+	return enc
+end 'encodeFuncType'
+
+// funcTypeKey is a string that is the same for two function types exactly when they are equal, which the type section's
+// interning is keyed by.
+function funcTypeKey(params WasmTypeList, results WasmTypeList) returns String
+	var key = ""
+	for t in params 'params'
+		key = "{key}{valTypeLetter(t)}"
+	end 'params'
+	key = "{key}:"
+	for t in results 'results'
+		key = "{key}{valTypeLetter(t)}"
+	end 'results'
+	return key
+end 'funcTypeKey'
+
+// pushLocalDecls appends a function's local declarations, run-length coded as (count, type) groups of adjacent locals of
+// one type. localTypes are the declared locals only, those past the parameters.
+function pushLocalDecls(mutates w ByteArray, localTypes WasmTypeList)
+	var groupCounts = WasmIndexList.create(0)
+	var groupTypes = WasmTypeList.create(0)
+	for t in localTypes 'each'
+		let groups = groupTypes.count()
+		if groups > 0 and groupTypes.get(groups - 1) == t 'sameRun'
+			let last = try groupCounts.get(groups - 1) otherwise panic("wasm: a local group is missing")
+			let next = target.sum(last, b: 1)
+			try groupCounts.set(groups - 1, value: next) otherwise panic("wasm: a local group is missing")
+			continue 'each'
+		end 'sameRun'
+		groupCounts.push(1)
+		groupTypes.push(t)
+	end 'each'
+	pushUleb128(w, v: groupTypes.count())
+	for (i, t) in groupTypes.enumerated() 'groups'
+		pushUleb128(w, v: try groupCounts.get(i) otherwise panic("wasm: a local group is missing"))
+		target.pushU8(w, v: valTypeByte(t))
+	end 'groups'
+end 'pushLocalDecls'
+
+// --- The module's parts ---
+
+// WasmImport is an import: the module and field it is named by and the bytes of its description, which differ by kind.
+type WasmImport
+	var moduleName as String
+	var fieldName as String
+	var description as ByteArray
+
+	static function make(consumes moduleName String, consumes fieldName String, consumes description ByteArray) returns WasmImport
+		return WasmImport{moduleName: moduleName, fieldName: fieldName, description: description}
+	end 'make'
+end 'WasmImport'
+
+typealias WasmImportList = Array with WasmImport
+
+// WasmExport is an export of a kind, in the order the module declared it.
+type WasmExport
+	var name as String
+	var kind as Count
+	var index as Count
+
+	static function make(consumes name String, kind Count, index Count) returns WasmExport
+		return WasmExport{name: name, kind: kind, index: index}
+	end 'make'
+end 'WasmExport'
+
+typealias WasmExportList = Array with WasmExport
+
+// WasmGlobal is a global of a value type with a constant initial value.
+type WasmGlobal
+	var valType as WasmValType
+	var mutable as bool
+	var initial as FullRangeInt
+
+	static function make(valType WasmValType, mutable bool, initial FullRangeInt) returns WasmGlobal
+		return WasmGlobal{valType: valType, mutable: mutable, initial: initial}
+	end 'make'
+end 'WasmGlobal'
+
+typealias WasmGlobalList = Array with WasmGlobal
+
+// WasmTable is a table of funcref, which the fixed ones of a shim have a maximum of its size.
+type WasmTable
+	var min as Count
+	var fixed as bool
+
+	static function make(min Count, fixed bool) returns WasmTable
+		return WasmTable{min: min, fixed: fixed}
+	end 'make'
+end 'WasmTable'
+
+typealias WasmTableList = Array with WasmTable
+
+// WasmSegment is an active segment of the element or the data section: the offset it is laid at and its tail as the section holds
+// it, which is the functions of an element segment and the bytes of a data segment, each behind its count.
+type WasmSegment
+	var offset as Count
+	var tail as ByteArray
+
+	static function make(offset Count, consumes tail ByteArray) returns WasmSegment
+		return WasmSegment{offset: offset, tail: tail}
+	end 'make'
+end 'WasmSegment'
+
+typealias WasmSegmentList = Array with WasmSegment
+
+// WasmFuncName is the name that the name section gives the function at an index.
+type WasmFuncName
+	var index as Count
+	var name as String
+
+	static function make(index Count, consumes name String) returns WasmFuncName
+		return WasmFuncName{index: index, name: name}
+	end 'make'
+end 'WasmFuncName'
+
+typealias WasmFuncNameList = Array with WasmFuncName
+
+typealias TypeIndexByKey = table.StringMap with Count
+
+// --- WasmModuleBuilder: a core module ---
+
+// WasmModuleBuilder assembles a core module. The function index space is the imported functions in the order they were added,
+// then the defined ones in theirs, so every import is added before any function: addFunction answers the index it assigned.
+type WasmModuleBuilder
+	// funcTypes are the interned function types, each as its encoding, at its type index.
+	var funcTypes as ByteArrays
+	var typeIndexByKey as TypeIndexByKey
+	var imports as WasmImportList
+	var importedFuncs as Count
+	var funcTypeIndices as WasmIndexList
+	// funcBodies are the defined functions' code as the code section holds it: the size, the local declarations, the
+	// instructions and the final end of each.
+	var funcBodies as ByteArrays
+	var tables as WasmTableList
+	var memoryMinPages as Count
+	var hasMemory as bool
+	var globals as WasmGlobalList
+	var exports as WasmExportList
+	var elements as WasmSegmentList
+	var dataSegments as WasmSegmentList
+	var funcNames as WasmFuncNameList
+
+	static function make() returns WasmModuleBuilder
+		return WasmModuleBuilder{funcTypes: ByteArrays.create(0), typeIndexByKey: TypeIndexByKey.new(), imports: WasmImportList.create(0), importedFuncs: 0, funcTypeIndices: WasmIndexList.create(0), funcBodies: ByteArrays.create(0), tables: WasmTableList.create(0), memoryMinPages: 0, hasMemory: false, globals: WasmGlobalList.create(0), exports: WasmExportList.create(0), elements: WasmSegmentList.create(0), dataSegments: WasmSegmentList.create(0), funcNames: WasmFuncNameList.create(0)}
+	end 'make'
+
+	// internFuncType is the type index of a function type, which the first call for a type adds. Two equal types share one
+	// index, found by a map of their keys and not by a scan, since the call is made once for each function.
+	function internFuncType(mutates self, params WasmTypeList, results WasmTypeList) returns Count
+		let key = funcTypeKey(params, results: results)
+		if self.typeIndexByKey.has(key) 'known'
+			return try self.typeIndexByKey.get(key) otherwise panic("wasm: an interned type is missing")
+		end 'known'
+		let index = self.funcTypes.count()
+		self.funcTypes.push(encodeFuncType(params, results: results))
+		self.typeIndexByKey.insert(key, value: index)
+		return index
+	end 'internFuncType'
+
+	// functionCount is the functions of the module, imported and defined: the index the next function gets.
+	function functionCount() returns Count
+		return target.sum(self.importedFuncs, b: self.funcBodies.count())
+	end 'functionCount'
+
+	// nameFunction gives the function at an index a name for the name section. An empty name leaves it unnamed.
+	function nameFunction(mutates self, index Count, name String)
+		if name.byteLength() > 0 then self.funcNames.push(WasmFuncName.make(index, name: name.clone()))
+	end 'nameFunction'
+
+	// addImportFunc adds an imported function of a type, and answers its index. debugName is what a frame in it prints.
+	function addImportFunc(mutates self, moduleName String, fieldName String, typeIdx Count, debugName String) returns Count
+		if self.funcBodies.count() > 0 then panic("wasm: an import added after a defined function would move every function's index")
+		var description = ByteArray.create(0)
+		target.pushU8(description, v: wasmKindFunc)
+		pushUleb128(description, v: typeIdx)
+		self.imports.push(WasmImport.make(moduleName.clone(), fieldName: fieldName.clone(), description: description))
+		let index = self.importedFuncs
+		self.importedFuncs = target.sum(index, b: 1)
+		self.nameFunction(index, name: debugName)
+		return index
+	end 'addImportFunc'
+
+	// addImportTable imports a table of funcref of a fixed size.
+	function addImportTable(mutates self, moduleName String, fieldName String, size Count)
+		var description = ByteArray.create(0)
+		target.pushU8(description, v: wasmKindTable)
+		target.pushU8(description, v: wasmRefTypeFuncref)
+		pushFixedLimits(description, size: size)
+		self.imports.push(WasmImport.make(moduleName.clone(), fieldName: fieldName.clone(), description: description))
+	end 'addImportTable'
+
+	// addFunction defines a function whose instructions are body, and answers its index. It frames them with the local
+	// declarations and the final end.
+	function addFunction(mutates self, typeIdx Count, localTypes WasmTypeList, body ByteArray, debugName String) returns Count
+		let index = self.functionCount()
+		var framed = ByteArray.create(0)
+		pushLocalDecls(framed, localTypes: localTypes)
+		framed.append(body.clone())
+		target.pushU8(framed, v: opEnd)
+		var sized = ByteArray.create(0)
+		pushUleb128(sized, v: framed.count())
+		sized.append(framed)
+		self.funcTypeIndices.push(typeIdx)
+		self.funcBodies.push(sized)
+		self.nameFunction(index, name: debugName)
+		return index
+	end 'addFunction'
+
+	// addTable declares a table of funcref of size entries, which is also its maximum where fixed.
+	function addTable(mutates self, size Count, fixed bool)
+		self.tables.push(WasmTable.make(size, fixed: fixed))
+	end 'addTable'
+
+	// addElement fills table 0 from offset with the functions, for call_indirect and for a function used as a value.
+	function addElement(mutates self, offset Count, funcs WasmIndexList)
+		var tail = ByteArray.create(0)
+		pushUleb128(tail, v: funcs.count())
+		for funcIdx in funcs 'funcs'
+			pushUleb128(tail, v: funcIdx)
+		end 'funcs'
+		self.elements.push(WasmSegment.make(offset, tail: tail))
+	end 'addElement'
+
+	// declareMemory declares the module's one memory of minPages pages of 64 KiB.
+	function declareMemory(mutates self, minPages Count)
+		self.hasMemory = true
+		self.memoryMinPages = minPages
+	end 'declareMemory'
+
+	// addGlobal declares a global and answers its index.
+	function addGlobal(mutates self, valType WasmValType, mutable bool, initial FullRangeInt) returns Count
+		let index = self.globals.count()
+		self.globals.push(WasmGlobal.make(valType, mutable: mutable, initial: initial))
+		return index
+	end 'addGlobal'
+
+	function exportFunc(mutates self, name String, funcIdx Count)
+		self.exports.push(WasmExport.make(name.clone(), kind: wasmKindFunc, index: funcIdx))
+	end 'exportFunc'
+
+	function exportTable(mutates self, name String, tableIdx Count)
+		self.exports.push(WasmExport.make(name.clone(), kind: wasmKindTable, index: tableIdx))
+	end 'exportTable'
+
+	// exportMemory exports memory 0 under a name.
+	function exportMemory(mutates self, name String)
+		self.exports.push(WasmExport.make(name.clone(), kind: wasmKindMemory, index: 0))
+	end 'exportMemory'
+
+	// addDataSegment lays bytes into memory 0 at base when the module is instantiated; each caller leaves out an empty one.
+	function addDataSegment(mutates self, base Count, consumes bytes ByteArray)
+		var tail = ByteArray.create(0)
+		pushUleb128(tail, v: bytes.count())
+		tail.append(bytes)
+		self.dataSegments.push(WasmSegment.make(base, tail: tail))
+	end 'addDataSegment'
+
+	// finish is the module: its preamble and its sections in id order. A section of nothing is left out.
+	function finish() returns ByteArray
+		var module = ByteArray.create(0)
+		pushModuleHeader(module)
+		self.pushTypeSection(module)
+		self.pushImportSection(module)
+		self.pushFunctionSection(module)
+		self.pushTableSection(module)
+		self.pushMemorySection(module)
+		self.pushGlobalSection(module)
+		self.pushExportSection(module)
+		self.pushElementSection(module)
+		self.pushCodeSection(module)
+		self.pushDataSection(module)
+		self.pushNameSection(module)
+		return module
+	end 'finish'
+
+	function pushTypeSection(mutates module ByteArray)
+		pushBlobSection(module, id: wasmSectionType, blobs: self.funcTypes)
+	end 'pushTypeSection'
+
+	function pushImportSection(mutates module ByteArray)
+		if self.imports.count() == 0 then return
+		var contents = ByteArray.create(0)
+		pushUleb128(contents, v: self.imports.count())
+		for entry in self.imports 'each'
+			pushName(contents, name: entry.moduleName)
+			pushName(contents, name: entry.fieldName)
+			contents.append(entry.description.clone())
+		end 'each'
+		pushSection(module, id: wasmSectionImport, payload: contents)
+	end 'pushImportSection'
+
+	function pushFunctionSection(mutates module ByteArray)
+		pushIndexSection(module, id: wasmSectionFunction, indices: self.funcTypeIndices)
+	end 'pushFunctionSection'
+
+	function pushTableSection(mutates module ByteArray)
+		if self.tables.count() == 0 then return
+		var contents = ByteArray.create(0)
+		pushUleb128(contents, v: self.tables.count())
+		for table in self.tables 'each'
+			target.pushU8(contents, v: wasmRefTypeFuncref)
+			if table.fixed 'bounded'
+				pushFixedLimits(contents, size: table.min)
+			end 'bounded' else 'open'
+				pushLimits(contents, min: table.min)
+			end 'open'
+		end 'each'
+		pushSection(module, id: wasmSectionTable, payload: contents)
+	end 'pushTableSection'
+
+	function pushMemorySection(mutates module ByteArray)
+		if not self.hasMemory then return
+		var contents = ByteArray.create(0)
+		pushUleb128(contents, v: 1)
+		pushLimits(contents, min: self.memoryMinPages)
+		pushSection(module, id: wasmSectionMemory, payload: contents)
+	end 'pushMemorySection'
+
+	function pushGlobalSection(mutates module ByteArray)
+		if self.globals.count() == 0 then return
+		var contents = ByteArray.create(0)
+		pushUleb128(contents, v: self.globals.count())
+		for entry in self.globals 'each'
+			target.pushU8(contents, v: valTypeByte(entry.valType))
+			target.pushU8(contents, v: wasmGlobalMutable if entry.mutable else wasmGlobalConst)
+			// The initial value is a constant expression of the global's own type.
+			target.pushU8(contents, v: opI32Const if entry.valType == WasmValType.i32 else opI64Const)
+			pushSleb128(contents, v: entry.initial)
+			target.pushU8(contents, v: opEnd)
+		end 'each'
+		pushSection(module, id: wasmSectionGlobal, payload: contents)
+	end 'pushGlobalSection'
+
+	function pushExportSection(mutates module ByteArray)
+		if self.exports.count() == 0 then return
+		var contents = ByteArray.create(0)
+		pushUleb128(contents, v: self.exports.count())
+		for entry in self.exports 'each'
+			pushName(contents, name: entry.name)
+			target.pushU8(contents, v: entry.kind)
+			pushUleb128(contents, v: entry.index)
+		end 'each'
+		pushSection(module, id: wasmSectionExport, payload: contents)
+	end 'pushExportSection'
+
+	function pushElementSection(mutates module ByteArray)
+		pushSegmentSection(module, id: wasmSectionElement, segments: self.elements)
+	end 'pushElementSection'
+
+	function pushCodeSection(mutates module ByteArray)
+		pushBlobSection(module, id: wasmSectionCode, blobs: self.funcBodies)
+	end 'pushCodeSection'
+
+	function pushDataSection(mutates module ByteArray)
+		pushSegmentSection(module, id: wasmSectionData, segments: self.dataSegments)
+	end 'pushDataSection'
+
+	// pushNameSection writes the names of the functions that have one, in index order: the frames an engine prints in a trap
+	// read `main` and not `<wasm function 7>`. A module with no named function has no name section.
+	function pushNameSection(mutates module ByteArray)
+		if self.funcNames.count() == 0 then return
+		var contents = ByteArray.create(0)
+		pushName(contents, name: wasmNameSectionName)
+		var namemap = ByteArray.create(0)
+		pushUleb128(namemap, v: self.funcNames.count())
+		for entry in self.funcNames 'each'
+			pushUleb128(namemap, v: entry.index)
+			pushName(namemap, name: entry.name)
+		end 'each'
+		pushSection(contents, id: wasmNameSubsectionFunction, payload: namemap)
+		pushSection(module, id: wasmSectionCustom, payload: contents)
+	end 'pushNameSection'
+end 'WasmModuleBuilder'

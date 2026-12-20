@@ -45,11 +45,11 @@ inliner's slow-arm re-run is gone, and a leaf with a store and a panic is inline
 `main` holds a `callDirect` to the callee or the callee's blocks; the exit codes below are the same either
 way, which is what makes them a control on the answer and not on the shape.
 
-**`wasm32-wasi` keeps the same positions in its own frame stack.** A wasm panic prints the frames each function
-recorded on entry (`StdToWasm.appendPanicRuntime`); a function holding a spliced body also records, before
-every call and every panic, which inline site that instruction sits in, and the walk prints the site's chain
-ahead of the function's own name. The stderr cases here therefore print the same trace on every target, with
-the splice made on every target.
+**`wasm32-wasi` keeps no frames, and so no positions of a splice.** A wasm panic prints only its message with the place it
+was raised at, `panic at <file>:<line>: <message>`, and ends the program with exit 2: the call stack of a WebAssembly program is the
+engine's, which no program can walk, and this compiler's wasm functions record no frame of their own. The stderr cases here
+therefore pin the message and the exit code on every target (the runner drops a trace from both sides before it compares stderr), and the
+trace itself is pinned by none; the splice is made on every target all the same.
 
 ## Tests
 

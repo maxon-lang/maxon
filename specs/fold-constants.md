@@ -66,7 +66,7 @@ rounded answer, and the compiler emits that one answer on all three targets (`ro
 `roundsd 0`, `frintn`, `f64.nearest` — and `min`/`max` are the compare-and-select
 `StdBinOpcode` defines, which is why a fold may never swap their operands).
 
-**Three things are declined, each for its own reason:**
+**Two things are declined, each for its own reason, and a third is answered, not declined:**
 
 - **A DIVISION BY A CONSTANT ZERO**, `+0.0` and `-0.0` alike — the emitted divide throws on both, and
   a constant has no run time to throw in.
@@ -78,12 +78,13 @@ rounded answer, and the compiler emits that one answer on all three targets (`ro
   back an OPERAND's pattern, so they could fold a NaN safely; they are declined with the rest because
   no program can spell a NaN CONSTANT to reach them with, and one rule is worth more than the case.)
 - **A TRUNCATION WHOSE ANSWER IS NOT AN `i64`** — `trunc` of a NaN, an infinity, or a magnitude at or
-  above `2^63`. The three targets disagree there and are entitled to: x64 `cvttsd2si` answers the
-  indefinite integer, arm64 `fcvtzs` saturates, and wasm's `i64.trunc_f64_s` **traps**. Folding one
-  would replace a wasm trap with a number.
+  above `2^63` — **IS FOLDED, AND THE IR GIVES IT ONE ANSWER ON EVERY TARGET: `i64.min`.** `FloatToInt` is a total
+  operation (`ir/evaluate.maxon`'s `floatToInt`), x64's `cvttsd2si` answers that word as its indefinite integer, and
+  the wasm emitter selects it in place of the trap of `i64.trunc_f64_s`, so the folded number is the number the
+  instruction gives and no target traps.
 
-⛔ **TWO OF THOSE THREE DECLINES HAVE NO CASE IN THIS FILE, AND SAYING SO IS THE POINT.** Removing
-either one LEAVES THE WHOLE SUITE GREEN, on this lane and on wasm, because the compiler here runs on an x64 host and on x64 the folded answer and the emitted
+⛔ **ONE OF THOSE DECLINES HAS NO CASE IN THIS FILE, AND SAYING SO IS THE POINT.** Removing
+it LEAVES THE WHOLE SUITE GREEN, on this lane and on wasm, because the compiler here runs on an x64 host and on x64 the folded answer and the emitted
 instruction's answer are the same number:
 
 - **The NaN decline** is visible only in `a-computed-nan-keeps-its-instruction`'s emitted code (`--emit-ir`),
@@ -91,14 +92,10 @@ instruction's answer are the same number:
   spells a NaN *constant* (there is no NaN literal, and `__Builtins.bitsToFloat` is library-tier, E3185), and every
   program that can make one prints `nan` and answers `y != y` true whichever payload it holds. The
   divergence is between two MACHINES, and one host's suite cannot stage it.
-- **The `fpToSi` range guard** IS observable, on wasm, and is not pinned for a harness reason
-  rather than a semantic one. With the guard removed, `trunc(1.0e300)` compiled to
-  `wasm32-wasi` prints `-9223372036854775808` — the compiling HOST's `cvttsd2si` answer, baked into a
-  binary for a machine that never ran it — and exits 0, where the guard leaves the emitted
-  `i64.trunc_f64_s` in place and wasmtime traps with exit 3. A case for it would have to pin
-  wasmtime's stderr, which names the module by ABSOLUTE PATH; `checkRunStderr` compares that text
-  exactly and has no normalizer for it. **A path normalizer for the wasm runner would make this a real
-  case, and it is the one thing missing.**
+- **The `fpToSi` answer past the `i64` range** is observable on every target and is pinned by
+  `a-truncation-past-the-i64-range-answers-the-least-word`: `trunc(1.0e300)` prints `-9223372036854775808` and
+  exits 0 on x64, and on `wasm32-wasi` too, where the emitter does not leave `i64.trunc_f64_s` to trap (a wasm trap
+  ends the run with wasmtime's own abort status, which no case here depends on: 134 on Unix hosts).
 
 ⚠ **The float control below pins the fold.** A sabotage one field along discriminates it: mint the folded float's `const` at `FoldedArithType` (i64) instead of `FoldedFloatType` and the
 x64 emitter dies with *"rax is in the gpr register file where the xmm file is required"* while the
@@ -822,13 +819,8 @@ end 'main'
 ```
 
 <!-- test: a-truncation-of-a-constant-folds-inside-the-i64-range -->
-`fpToSi` — `trunc` toward zero, folded, and ONLY where the answer is an `i64`. Inside the range the
-three targets and the host agree exactly, which is what these checks pin. **There is deliberately no
-out-of-range case here**: `trunc(1.0e300)` has three different right answers — x64's `cvttsd2si`
-gives the indefinite integer, arm64's `fcvtzs` saturates to `i64.max`, and wasm's
-`i64.trunc_f64_s` **TRAPS** — so the value that program prints is target-dependent and cannot be
-pinned by one expectation. The fold declines there, which is what keeps the wasm trap a trap; a case
-that could see it would have to be three cases with three answers.
+`fpToSi` — `trunc` toward zero, folded. Inside the range the targets and the host agree exactly, which is what
+these checks pin; the case after this one pins the answer past it.
 ```maxon
 typealias Real = float(f64.min to f64.max)
 
@@ -848,6 +840,40 @@ function main() returns ExitCode
 	if truncF(-0.5) != 0 'andTheFractionBelowZero'
 		return 3
 	end 'andTheFractionBelowZero'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: a-truncation-past-the-i64-range-answers-the-least-word -->
+`trunc` of a magnitude at or above `2^63`, of an infinity and of a NaN answers `i64.min` on every target: the IR's
+`FloatToInt` is total, x64's `cvttsd2si` answers that word as its indefinite integer, and the wasm emitter selects it where
+`i64.trunc_f64_s` would trap. The argument is a parameter, so the instruction runs; the fold of a constant gives the same word.
+```maxon
+typealias Real = float(f64.min to f64.max)
+
+typealias Word = int(i64.min to i64.max)
+
+function truncF(a Real) returns Word
+	return trunc(a)
+end 'truncF'
+
+function main() returns ExitCode
+	let least = i64.min as Word
+	if truncF(1.0e300) != least 'pastTheTop'
+		return 1
+	end 'pastTheTop'
+	if truncF(-1.0e300) != least 'pastTheBottom'
+		return 2
+	end 'pastTheBottom'
+	if truncF(9223372036854775808.0) != least 'atTwoToThe63'
+		return 3
+	end 'atTwoToThe63'
+	if (trunc(1.0e300) as Word) != least 'foldAgrees'
+		return 4
+	end 'foldAgrees'
 	return 0
 end 'main'
 ```

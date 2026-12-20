@@ -128,10 +128,12 @@ let ListingAskCapacity = 0 as Count
 // The share of the reported bytes that the second ask adds, as a divisor: a quarter.
 let ListingSlackDivisor = 4 as Count
 
-// The ticks of 100 ns between 1601-01-01, which a Windows start counts from, and 1970-01-01.
-let WindowsEpochTicks = 116444736000000000 as Count
+#if not os(Wasi)
+	// The ticks of 100 ns between 1601-01-01, which a Windows start counts from, and 1970-01-01.
+	let WindowsEpochTicks = 116444736000000000 as Count
 
-let NanosPerMilli = 1000000 as Count
+	let NanosPerMilli = 1000000 as Count
+#endif
 
 // wordOf is the word of the listing at an offset.
 function wordOf(bytes ByteArray, at Count) returns Count throws ProcessError
@@ -145,11 +147,13 @@ function paddedToWord(length Count) returns Count throws ProcessError
 	return words * ListingWordBytes
 end 'paddedToWord'
 
-// momentOf is the timestamp of nanoseconds since 1970, or `unsupported` where they are not one.
-function momentOf(nanos Count) returns core.Reading with Timestamp
-	let since = try nanos as UnixNanos otherwise return core.Reading.unsupported
-	return core.Reading.value(Timestamp.fromUnixNanos(since))
-end 'momentOf'
+#if not os(Wasi)
+	// momentOf is the timestamp of nanoseconds since 1970, or `unsupported` where they are not one.
+	function momentOf(nanos Count) returns core.Reading with Timestamp
+		let since = try nanos as UnixNanos otherwise return core.Reading.unsupported
+		return core.Reading.value(Timestamp.fromUnixNanos(since))
+	end 'momentOf'
+#endif
 
 #if os(Linux)
 	// bootNanos is the moment the machine booted, in nanoseconds since 1970: a start on Linux counts clock ticks from then, which the
@@ -193,6 +197,18 @@ end 'momentOf'
 	function startOf(raw Count, tickNanos Count, boot Count) returns core.Reading with Timestamp
 		let nanos = try raw * tickNanos otherwise return core.Reading.unsupported
 		return momentOf(nanos)
+	end 'startOf'
+#endif
+
+#if os(Wasi)
+	// bootNanos is none: a WebAssembly program lists no process.
+	function bootNanos() returns core.Reading with Count
+		return core.Reading.unsupported
+	end 'bootNanos'
+
+	// startOf is none: a WebAssembly program lists no process.
+	function startOf(raw Count, tickNanos Count, boot Count) returns core.Reading with Timestamp
+		return core.Reading.unsupported
 	end 'startOf'
 #endif
 

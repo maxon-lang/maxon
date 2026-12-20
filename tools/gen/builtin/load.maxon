@@ -175,6 +175,7 @@ type Intrinsic
 	export var changesSelf as bool
 	export var spans as Option with String
 	export var lowering as Lowering
+	export var reaches as Option with String
 	export var constant as Option with ConstantOperand
 	export var on as Option with StringArray
 	export var familyFacts as StringArray
@@ -185,11 +186,11 @@ type Intrinsic
 		let count = try said.countEffect(f.intrinsic)
 		var width = defaultWidth
 		if said.width.isSome() then width = said.width.clone().unwrap()
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), constant: f.constant.clone(), on: f.on.clone(), familyFacts: sortedFacts(f)}
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, atCall: f.atCall, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), reaches: f.reaches.clone(), constant: f.constant.clone(), on: f.on.clone(), familyFacts: sortedFacts(f)}
 	end 'ofRows'
 
 	static function synthesized(consumes name String) returns Intrinsic
-		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: Option.none, lowering: Lowering.handler, constant: Option.none, on: Option.none, familyFacts: StringArray.create(0)}
+		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, atCall: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: Option.none, lowering: Lowering.handler, reaches: Option.none, constant: Option.none, on: Option.none, familyFacts: StringArray.create(0)}
 	end 'synthesized'
 end 'Intrinsic'
 
@@ -225,7 +226,7 @@ function sameLowering(a Fn, b Fn) returns bool
 	let f = a.row.clone()
 	let g = b.row.clone()
 	let sameEntry = tsv.sameText(f.entry, b: g.entry) and (not f.entry.isSome() or EntryCall.ofRow(a).same(EntryCall.ofRow(b)))
-	return sameEntry and tsv.sameText(f.lower, b: g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.checked == g.checked and f.ownsOperands == g.ownsOperands and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2 and f.atCall == g.atCall and tsv.sameText(onText(f), b: onText(g))
+	return sameEntry and tsv.sameText(f.reaches, b: g.reaches) and tsv.sameText(f.lower, b: g.lower) and sortedFacts(f).joined(separator: wordSeparator) == sortedFacts(g).joined(separator: wordSeparator) and f.checked == g.checked and f.ownsOperands == g.ownsOperands and f.runtimeOnly == g.runtimeOnly and f.mayOverlap == g.mayOverlap and f.needsAvx2 == g.needsAvx2 and f.atCall == g.atCall and tsv.sameText(onText(f), b: onText(g))
 end 'sameLowering'
 
 // Said is what the rows of an intrinsic read so far say of its columns, a column none where none of them says it, and whether
@@ -329,6 +330,8 @@ export union FnError implements Error
 	entrySpans(key String, entry String, spans String)
 	entryReceiver(key String, receiver String)
 	entryNoEntry(key String, entry String)
+	reachesEntry(key String, entry String)
+	reachesNoEntry(key String, reaches String)
 	lowerEntry(key String, lower String)
 	family(error FamilyError)
 	familyAccess(intrinsic String, twin bool)
@@ -384,6 +387,8 @@ export union FnError implements Error
 			entrySpans(key, entry, spans) gives "{key}: Entry names {entry} and Spans {spans}; a row that is one call of its span entry names it in both"
 			entryReceiver(key, receiver) gives "{key}: Entry gives the entry the receiver as a word, which a row that takes it {receiver} does not have"
 			entryNoEntry(key, entry) gives "{key}: Entry names {entry}, which is no entry the IR calls"
+			reachesEntry(key, entry) gives "{key}: Reaches names {entry}, and Entry the same call, which is the row's whole lowering and so reaches it already"
+			reachesNoEntry(key, reaches) gives "{key}: Reaches names {reaches}, which is no entry the IR calls"
 			lowerEntry(key, lower) gives "{key}: Lower names the family {lower} whose handler lowers the row, and Entry the entry that is its whole lowering; a row has one"
 			family(error) gives error.text()
 			familyAccess(intrinsic, twin) gives "{intrinsic}: {familyAccessText(twin)}; the twin of a row that can fail (its Proven) is access=proven, and every other row access=checked"
@@ -659,6 +664,7 @@ function checkColumns(types Types, f Fn, runtime RuntimeTable) throws FnError
 	if row.proven.isSome() and not row.thrown.isSome() then throw FnError.provenThrows(key)
 	try checkSpans(f, key: key, runtime: runtime)
 	try checkEntry(f, key: key, runtime: runtime)
+	try checkReaches(f, key: key, runtime: runtime)
 	try checkConstant(f, key: key)
 end 'checkColumns'
 
@@ -756,6 +762,16 @@ function checkEntry(f Fn, key String, runtime RuntimeTable) throws FnError
 	if row.receiver.isSome() then throw FnError.entryReceiver(key.clone(), receiver: row.receiver.clone().unwrap())
 	if not isCallEntry(runtime, name: entry) then throw FnError.entryNoEntry(key.clone(), entry: entry)
 end 'checkEntry'
+
+// checkReaches holds a row's reaches to an entry the IR calls that the row is not the call of: a row that is one call of its entry
+// reaches it by Entry.
+function checkReaches(f Fn, key String, runtime RuntimeTable) throws FnError
+	let row = f.row.clone()
+	if not row.reaches.isSome() then return
+	let reaches = row.reaches.clone().unwrap()
+	if row.entry.isSome() then throw FnError.reachesEntry(key.clone(), entry: row.entry.clone().unwrap())
+	if not isCallEntry(runtime, name: reaches) then throw FnError.reachesNoEntry(key.clone(), reaches: reaches)
+end 'checkReaches'
 
 // sortedFacts are a row's facts of its family's parameters in one order, which the rows of an intrinsic say alike.
 function sortedFacts(f FunctionRow) returns StringArray

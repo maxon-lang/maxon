@@ -379,12 +379,12 @@ error E3005: <fragment>:3:24: '__Builtins.gtIsComplete' requires an argument of 
 ```
 
 <!-- test: promise-peek.rejected-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
-⭐ **THE REFUSAL NAMES THE YIELD POINT, NOT THE PEEK.** `__gt_is_complete` is a load and a compare and
-lowers on every backend, so it is not in the Win32-substrate set; what a peeking program cannot have on
-another target is a THUNK, because the only yield primitive is `__gt_resched`. This case
-exists to pin that attribution — an E3104 quoting `__gt_is_complete` here would mean the peek had been
-gated by reflex rather than by need.
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+⭐ **EVERY STEP OF A PROMISE'S LIFE IS REFUSED AT ITS OWN SPAN.** A wasm32-wasi program has no scheduler, so the yield, the
+`async` spawn that starts the thunk, the peek at the promise and the `await` each lower to a runtime entry of the
+scheduler that the target has no implementation of, and each is refused with `E3104` naming the entry its own call lowers
+to. The peek is no exception here: this compiler's `isComplete` reads the promise's state through the scheduler's entry
+(`rt.async.complete`), so a program that peeks is refused as one that awaits is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -406,6 +406,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:7:12: 'Scheduler.yield' lowers to the runtime entry '__gt_resched', which has no wasm32-wasi implementation
-error E3104: <fragment>:13:17: an `async` spawn lowers to the runtime entry '__gt_spawn', which has no wasm32-wasi implementation
+error E3104: specs/promise-peek/promise-peek.rejected-on-wasm.maxon:9:12: 'Scheduler.yield' lowers to the runtime entry 'rt.yield', which has no wasm32-wasi implementation
+error E3104: specs/promise-peek/promise-peek.rejected-on-wasm.maxon:15:17: an `async` spawn lowers to the runtime entry 'rt.async.start', which has no wasm32-wasi implementation
+error E3104: specs/promise-peek/promise-peek.rejected-on-wasm.maxon:17:20: 'p.isComplete' lowers to the runtime entry 'rt.async.complete', which has no wasm32-wasi implementation
+error E3104: specs/promise-peek/promise-peek.rejected-on-wasm.maxon:18:10: an `await` lowers to the runtime entry 'rt.async.await', which has no wasm32-wasi implementation
 ```

@@ -1303,7 +1303,7 @@ function finishSpecs(tally SpecRun) returns ExitCode throws ast.OutputRefusal
 	end 'minted'
 	var code = 0 as ExitCode
 	if tally.options.requirePassed and tally.lost > 0 'lost'
-		print("{counted(tally.lost, one: "test", many: "tests")} of {passedListName} did not pass\n")
+		print("{counted(tally.lost, one: "test", many: "tests")} of {ast.lastComponent(tally.listPath)} did not pass\n")
 		code = diagnosticsExitCode
 	end 'lost'
 	if not tally.options.requirePassed and tally.failed > 0 and not tally.options.record then code = diagnosticsExitCode
@@ -1511,11 +1511,12 @@ end 'refusedList'
 // are compiled for and whether they are only compiled; a run that runs them is for the host.
 function runSpecs(path String, options SpecOptions, compiling CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
 	let root = project.absolutePath(path)
-	let listPath = FilePath.joinedSpelling(root, name: passedListName)
+	let listName = passedListNameFor(compiling.target)
+	let listPath = FilePath.joinedSpelling(root, name: listName)
 	var before = PassedRows.create(0)
 	let listedFor = compiling.target.name()
 	if options.record and not recordsList(listedFor) 'unrecording'
-		printError("test: {commandline.recordPassedFlag} writes the list for a target that records ({recordingHosts().joined(separator: scopeSeparator)}), and {listedFor} holds the unscoped rows of {passedListName} and records none\n")
+		printError("test: {commandline.recordPassedFlag} writes the list for a target that records ({recordingHosts().joined(separator: scopeSeparator)}), and {listedFor} holds the unscoped rows of {listName} and records none\n")
 		return commandline.refusedExitCodeOf(commandline.specTestCommandName)
 	end 'unrecording'
 	var walk = project.Walk.new()
@@ -1527,7 +1528,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	end 'only'
 	if options.needsList() 'list'
 		if not project.isDirectoryPath(root) 'file'
-			printError("test: {commandline.recordPassedFlag}, {commandline.skipPassedFlag} and {commandline.requirePassedFlag} take the directory of the specs, which holds {passedListName}\n")
+			printError("test: {commandline.recordPassedFlag}, {commandline.skipPassedFlag} and {commandline.requirePassedFlag} take the directory of the specs, which holds {listName}\n")
 			return commandline.refusedExitCodeOf(commandline.specTestCommandName)
 		end 'file'
 		if options.skipPassed and options.requirePassed 'both'
@@ -2250,9 +2251,30 @@ function expectedFirstCode(test SpecTest, text String, target ast.Target) return
 	return Option.some(codes.get(0).clone())
 end 'expectedFirstCode'
 
+// targetRefusal is why a compile for target that gave errs says nothing of the test: among its errors is E3104, the target's
+// refusal of a call it has no implementation of (or of a library type or an intrinsic its system lacks), and the test does not
+// expect that code. The refusal is a property of the program, which the compiler states itself, so the test is unsupported on
+// the target, with the first refusal's line (it names the runtime entry) as its reason, and no spec file lists it; an error
+// case whose own errors come before or after the refusal is unsupported as well, since the target's errors are not the ones its
+// block lists. A test that expects E3104 is held to its block as any other.
+function targetRefusal(test SpecTest, text String, target ast.Target, mutates errs diag.ErrorList) returns Option with String
+	diag.sortErrors(errs)
+	let expects = expectedCodes(test, text: text, target: target).contains(diag.errTargetUnsupported)
+	for i in 0 upto errs.count() 'errors'
+		let found = errs.get(i)
+		if found.code != diag.errTargetUnsupported then continue 'errors'
+		if expects then return Option.none
+		return Option.some("unsupported on {target.name()}: {found.code} {oneLine(found.message, limit: detailLimit)}")
+	end 'errors'
+	return Option.none
+end 'targetRefusal'
+
 // checkSpecTest is whether a compile for target that gave errs is what the result blocks of the test say, or nothing when the
-// compile made an executable that is to say it (checkSpecRun).
+// compile made an executable that is to say it (checkSpecRun). A compile that the target refuses with E3104 where the test does
+// not expect it is no verdict: the test is unsupported on the target (targetRefusal).
 function checkSpecTest(test SpecTest, text String, stem String, target ast.Target, mutates errs diag.ErrorList, sections SourceSections) returns Option with TestResult
+	let refused = targetRefusal(test, text: text, target: target, errs: errs)
+	if refused.isSome() then return Option.some(TestResult.unsupported(refused.unwrap()))
 	if resultFence(test, base: compilerErrorFence, target: target).isSome() 'expectsError'
 		return Option.some(checkSpecError(test, text: text, stem: stem, target: target, errs: errs, sections: sections))
 	end 'expectsError'

@@ -105,7 +105,7 @@ error E3036: specs/process-namespace/process-namespace.arity-checked.maxon:3:36:
 ```
 
 <!-- test: process-namespace.rejected-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 A wasm32-wasi component has no pid space to name, so the call is refused at the span the program wrote.
 ```maxon
 function main() returns ExitCode
@@ -114,5 +114,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:21: 'Process.namespace' lowers to the runtime entry '__proc_namespace', which has no wasm32-wasi implementation
+error E3104: specs/process-namespace/process-namespace.rejected-on-wasm.maxon:3:21: 'Process.namespace' lowers to the runtime entry 'rt.os.processNamespace', which has no wasm32-wasi implementation
 ```

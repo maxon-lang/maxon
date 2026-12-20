@@ -177,6 +177,51 @@ export union RoutineOp
 		end 'op'
 	end 'synchronises'
 
+	// boundLabel is the label the op binds, none for an op that binds none.
+	export function boundLabel() returns Option with LabelID
+		return match self 'op'
+			bind(label) gives Option.some(label)
+			prologue or
+			leaveFrame or
+			enterStub or
+			leaveStub or
+			load or
+			store or
+			move or
+			moveImm or
+			zero or
+			addImm or
+			shrImm or
+			add or
+			sub or
+			mul or
+			branchCompare or
+			branchCompareImm or
+			branchTest or
+			jump or
+			callSymbol or
+			jumpSymbol or
+			callRegister or
+			address or
+			loadSymbol or
+			storeSymbol or
+			ret or
+			trap or
+			lockAdd or
+			copyBytes or
+			openArgs or
+			passArg or
+			closeArgs or
+			loadArgWord or
+			argFrom or
+			argOfRole or
+			roleOfArg or
+			addImmArg or
+			loadPlace or
+			resultFromFloat gives Option.none
+		end 'op'
+	end 'boundLabel'
+
 	// emit writes the op in the instructions of the architecture a into u, and records it, with where they are, among the
 	// steps of the routine being written (CodeUnit.noteStep).
 	function emit(consumes self, mutates u CodeUnit, a ast.TargetArch)
@@ -184,10 +229,57 @@ export union RoutineOp
 		match a 'arch'
 			x64 then x64Op(u, op: self)
 			arm64 then arm64Op(u, op: self)
+			wasm32 then u.wasmPlaceholder(routineSymbolOf(self))
 		end 'arch'
 		u.noteStep(self, at: at)
 	end 'emit'
 end 'RoutineOp'
+
+// routineSymbolOf is the symbol an op names, whose code or data the link keeps for it: that of a call, a jump, an address and a read or
+// a write of a global.
+function routineSymbolOf(op RoutineOp) returns Option with String
+	return match op 'op'
+		callSymbol(symbol) gives Option.some(symbol.clone())
+		jumpSymbol(symbol) gives Option.some(symbol.clone())
+		address(_, symbol) gives Option.some(symbol.clone())
+		loadSymbol(_, symbol) gives Option.some(symbol.clone())
+		storeSymbol(symbol, _) gives Option.some(symbol.clone())
+		prologue or
+		leaveFrame or
+		enterStub or
+		leaveStub or
+		load or
+		store or
+		move or
+		moveImm or
+		zero or
+		addImm or
+		shrImm or
+		add or
+		sub or
+		mul or
+		branchCompare or
+		branchCompareImm or
+		branchTest or
+		jump or
+		bind or
+		callRegister or
+		ret or
+		trap or
+		lockAdd or
+		copyBytes or
+		openArgs or
+		passArg or
+		closeArgs or
+		loadArgWord or
+		argFrom or
+		argOfRole or
+		roleOfArg or
+		addImmArg or
+		loadPlace or
+		resultFromFloat gives Option.none
+	end 'op'
+end 'routineSymbolOf'
 
 // RoutineStep is an op as RoutineOp.emit wrote it: the op, where its instructions start and where they finish. A unit's steps are offsets of
 // its code; a link's (SectionSource.routine) are addresses of its image.
@@ -632,10 +724,13 @@ end 'arm64CopyBytes'
 // requireThunkScratch holds a thunk's scratch registers to what it asks of them: neither passes one of a call's first
 // count words, and every call may leave both holding anything, so the thunk keeps no register of its caller's.
 function requireThunkScratch(a ast.TargetArch, count Count)
+	// A WebAssembly routine has locals and no registers to keep or to pass an argument in.
+	if a == ast.TargetArch.wasm32 then return
 	let args = internalArgRegs(a, count: internalArgsInRegisters(a, count: count))
 	let scratch = match a 'arch'
 		x64 gives regMaskOf(x64RoutineRegister(rThunkBase)) or regMaskOf(x64RoutineRegister(rThunkWord))
 		arm64 gives arm64RegMaskOf(arm64RoutineRegister(rThunkBase)) or arm64RegMaskOf(arm64RoutineRegister(rThunkWord))
+		wasm32 gives panic("backend: a WebAssembly routine has no scratch registers")
 	end 'arch'
 	if (scratch and (args or not internalCallerSaved(a))) != 0 'scratch'
 		panic("routines: a thunk's scratch register passes an argument or is one a call keeps")
@@ -675,11 +770,16 @@ function arm64LoadPlace(mutates u CodeUnit, number target.RegNum, float bool, ba
 	end 'word'
 end 'arm64LoadPlace'
 
+// wasmTableEntryWords is the size of an entry of the table of an interface value on WebAssembly: one, since the entries are
+// functions that follow one another, and the address of one is its function's index.
+let wasmTableEntryWords = 1 as Count
+
 // tableEntrySize is the size of an entry of the table of an interface value on an architecture: on arm64 the address of
 // a type's name and the return take three instructions.
 export function tableEntrySize(a ast.TargetArch) returns Count
 	return match a 'arch'
 		x64 gives tableEntryBytes
 		arm64 gives arm64TableEntryBytes
+		wasm32 gives wasmTableEntryWords
 	end 'arch'
 end 'tableEntrySize'

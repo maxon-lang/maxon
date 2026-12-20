@@ -31,30 +31,37 @@ type ProfiledProgram
 			none then break
 		end 'target'
 		return match ast.Target.host().system 'system'
-			macos gives ProfiledProgram.launchAttached(program, scratches: scratches, loaderHold: loaderHold)
+			#if not os(Wasi)
+				macos gives ProfiledProgram.launchAttached(program, scratches: scratches, loaderHold: loaderHold)
+			#else
+				macos gives panic("debugger: a Mach host is a macOS compiler's, and none runs on Wasi")
+			#endif
 			windows or
 			linux gives ProfiledProgram.launchUntraced(program, scratches: scratches, loaderHold: loaderHold)
+			wasi gives panic("debugger: the compiler runs on no Wasi")
 		end 'system'
 	end 'launch'
 
-	// launchAttached leaves the program suspended where the system created it, at its first instruction and before its loader,
-	// where MAXON_PROFILE_LOADER_HOLD asks: another process resumes its task, and the profile waits for its loader meanwhile. A
-	// SIGSTOP sent before the resume holds no such program: it takes effect only once the loader has run.
-	static function launchAttached(program ProgramLaunch, scratches scratch.Registry.handle, loaderHold bool) returns ProfileLaunch
-		var attached as AttachedChild
-		match consumes attachedChild(program, output: ProgramOutput.events, ring: Option.none, scratches: scratches) 'start'
-			started(taken) then attached = taken
-			refused(reason) then return ProfileLaunch.refused(reason)
-		end 'start'
-		if loaderHold 'held'
-			printError("{loaderHeldLinePrefix}{attached.child.processId()}\n")
-		end 'held' else if not attached.task.resume() 'resumed'
-			attached.abandon(scratches)
-			return ProfileLaunch.refused("the program cannot be started: the system would not resume it")
-		end 'resumed'
-		attached.task.close()
-		return ProfileLaunch.launched(ProfiledProgram{child: attached.child, copy: Option.some(attached.copy), scratches: scratches.clone()})
-	end 'launchAttached'
+	#if not os(Wasi)
+		// launchAttached leaves the program suspended where the system created it, at its first instruction and before its loader,
+		// where MAXON_PROFILE_LOADER_HOLD asks: another process resumes its task, and the profile waits for its loader meanwhile. A
+		// SIGSTOP sent before the resume holds no such program: it takes effect only once the loader has run.
+		static function launchAttached(program ProgramLaunch, scratches scratch.Registry.handle, loaderHold bool) returns ProfileLaunch
+			var attached as AttachedChild
+			match consumes attachedChild(program, output: ProgramOutput.events, ring: Option.none, scratches: scratches) 'start'
+				started(taken) then attached = taken
+				refused(reason) then return ProfileLaunch.refused(reason)
+			end 'start'
+			if loaderHold 'held'
+				printError("{loaderHeldLinePrefix}{attached.child.processId()}\n")
+			end 'held' else if not attached.task.resume() 'resumed'
+				attached.abandon(scratches)
+				return ProfileLaunch.refused("the program cannot be started: the system would not resume it")
+			end 'resumed'
+			attached.task.close()
+			return ProfileLaunch.launched(ProfiledProgram{child: attached.child, copy: Option.some(attached.copy), scratches: scratches.clone()})
+		end 'launchAttached'
+	#endif
 
 	static function launchUntraced(program ProgramLaunch, scratches scratch.Registry.handle, loaderHold bool) returns ProfileLaunch
 		if loaderHold then return ProfileLaunch.refused("{loaderHoldVariable} leaves the program suspended before its loader, which this host, {ast.Target.host().name()}, cannot: its profile starts the program running; unset it")
@@ -66,3 +73,17 @@ type ProfiledProgram
 		return ProfileLaunch.launched(ProfiledProgram{child: child, copy: Option.none, scratches: scratches.clone()})
 	end 'launchUntraced'
 end 'ProfiledProgram'
+
+// deleteHeldCopy deletes the attachable copy that a holder keeps, once: it holds none afterwards.
+function deleteHeldCopy(mutates held Option with FilePath, scratches scratch.Registry.handle)
+	match consumes exchange(held, value: Option.none as Option with FilePath) 'copy'
+		some(path) then deleteCopy(path, scratches: scratches)
+		none then break
+	end 'copy'
+end 'deleteHeldCopy'
+
+// deleteCopy removes an attachable copy, which may not be there, and lets scratches go of it.
+function deleteCopy(path FilePath, scratches scratch.Registry.handle)
+	_ = Directory.removeTree(path)
+	scratch.withdrawn(scratches, path: path.path.clone())
+end 'deleteCopy'

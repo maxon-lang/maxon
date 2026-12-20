@@ -23,12 +23,14 @@ enum ImageFormat
 	pe
 	elf
 	machO
+	wasm
 end 'ImageFormat'
 
 // SystemReach is a way a system's programs reach it, the cases of ast.SystemReach.
-enum SystemReach
+export enum SystemReach
 	imports
 	syscalls
+	components
 end 'SystemReach'
 
 // RowKind is a kind of row of the table, with its shape.
@@ -179,9 +181,9 @@ typealias Registers = Array with Register
 type Target
 	var name as String
 	var compiled as bool
-	var stackAlignment as Count
-	var stack as String
-	var frame as String
+	var stackAlignment as Option with Count
+	var stack as Option with String
+	var frame as Option with String
 	var link as Option with String
 	var reserved as StringArray
 	var registers as Registers
@@ -191,12 +193,37 @@ type Target
 	// fromRow reads a target row, with none of its registers, systems and conventions yet.
 	static function fromRow(row tsv.Row) returns Target throws tsv.CellError
 		let compiled = try row.choice(2, first: yesWord, second: noWord)
-		let alignment = try row.number(3)
-		return Target{name: row.column(1), compiled: compiled, stackAlignment: alignment, stack: row.column(4), frame: row.column(5), link: row.optional(6), reserved: tsv.words(row.column(7)), registers: Registers.create(0), systems: Systems.create(0), conventions: Conventions.create(0)}
+		var alignment = Option.none as Option with Count
+		if row.optional(3).isSome() then alignment = Option.some(try row.number(3))
+		return Target{name: row.column(1), compiled: compiled, stackAlignment: alignment, stack: row.optional(4), frame: row.optional(5), link: row.optional(6), reserved: tsv.words(row.column(7)), registers: Registers.create(0), systems: Systems.create(0), conventions: Conventions.create(0)}
 	end 'fromRow'
 
+	// hasRegisterFile is whether the target has registers: a target of none is a machine the backend does not give a register
+	// file or conventions, whose code another emitter writes.
+	function hasRegisterFile() returns bool
+		return self.registers.count() > 0
+	end 'hasRegisterFile'
+
+	// alignment is the stack alignment of a target with a register file, which the check has made sure names it.
+	function alignment() returns Count
+		return match stackAlignment 'held'
+			some(count) gives count
+			none gives panic("target: {name} has no stack alignment")
+		end 'held'
+	end 'alignment'
+
+	// stackRegister and frameRegister are the registers of a target with a register file that hold the stack and the frame.
+	function stackRegister() returns String
+		return tsv.held(stack, what: "stack register of {name}")
+	end 'stackRegister'
+
+	function frameRegister() returns String
+		return tsv.held(frame, what: "frame register of {name}")
+	end 'frameRegister'
+
 	// assembled is the target with its rows among those of every target: its registers, its systems and its conventions in
-	// their order. It has one internal convention and each of its systems one host convention.
+	// their order. A target with a register file has one internal convention and each of its systems one host convention; one
+	// without has no convention row.
 	function assembled(rows Rows) returns Target throws TableError
 		var out = self.clone()
 		for r in rows.registers 'registers'
@@ -205,6 +232,12 @@ type Target
 		for s in rows.systems 'systems'
 			if s.target == name then out.systems.push(s.clone())
 		end 'systems'
+		if out.registers.count() == 0 'registerless'
+			for c in rows.conventions 'conventions'
+				if c.target == name then throw TableError.conventionWithoutRegisters(c.prefix.clone(), target: name.clone())
+			end 'conventions'
+			return out
+		end 'registerless'
 		out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.internal, system: Option.none, what: Role.internal.name))
 		for s in out.systems.clone() 'each'
 			out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.host, system: Option.some(s.os.name.clone()), what: "{s.os.display} {Role.host.name}"))
@@ -248,6 +281,7 @@ export union TableError implements Error
 	noList(line Count, name String)
 	systemNotRun(line Count, target String, system String)
 	noConvention(target String, what String)
+	conventionWithoutRegisters(prefix String, target String)
 	noRows
 
 	export function text() returns String
@@ -261,6 +295,7 @@ export union TableError implements Error
 			noList(line, name) gives "{tablePath}:{line}: {listMark}{name} is no list of the target above"
 			systemNotRun(line, target, system) gives "{tablePath}:{line}: {target} has no system row of {system} above"
 			noConvention(target, what) gives "{tablePath}: {target} has no {what} convention"
+			conventionWithoutRegisters(prefix, target) gives "{tablePath}: the convention {prefix} is of {target}, which has no registers"
 			noRows gives "{tablePath} has no os or target rows"
 		end 'error'
 	end 'text'

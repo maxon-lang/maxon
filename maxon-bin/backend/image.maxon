@@ -23,6 +23,16 @@ type Image
 	static function make(consumes file ByteArray, format ast.ImageFormat, base Count, textRva Count, constRva Count, dataRva Count, iatRva Count, importSlots Count, codeOffset Count, constOffset Count, dataOffset Count) returns Image
 		return Image{file: file, format: format, base: base, textRva: textRva, constRva: constRva, dataRva: dataRva, iatRva: iatRva, importSlots: importSlots, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset}
 	end 'make'
+
+	// whole is the image of a format that has no parts the link patches or a loader maps by an offset: its file alone.
+	static function whole(consumes file ByteArray, format ast.ImageFormat) returns Image
+		return Image.make(file, format: format, base: 0, textRva: 0, constRva: 0, dataRva: 0, iatRva: 0, importSlots: 0, codeOffset: 0, constOffset: 0, dataOffset: 0)
+	end 'whole'
+
+	// none is the image of a link that made none, in the format of the target's system.
+	static function none(format ast.ImageFormat) returns Image
+		return Image.whole(ByteArray.create(0), format: format)
+	end 'none'
 end 'Image'
 
 // ImageLayout is what a writer lays an image out for: the sizes of the code, the read-only data and the data, the offset
@@ -97,12 +107,13 @@ end 'asciiOrEmpty'
 // buildImage lays out the executable of the system's format, as the target table names it, with a slot for each of
 // imports (LinkImports): a PE of the DLL functions the code calls for Windows, a static ELF of the target's machine, which imports
 // nothing, for Linux, and a Mach-O that binds the libSystem functions the code calls for macOS, each stamped where its format has
-// a place for it.
+// a place for it; the wasm linker writes a wasm module without it.
 function buildImage(target ast.Target, layout ImageLayout, imports NameList, stamp ImageStamp) returns Image
 	return match ast.imageFormatOf(target.system) 'format'
 		pe gives buildPeImage(layout, dll: ast.rtDll, imports: imports, stamp: stamp)
 		elf gives buildElfImage(target.arch, layout: layout)
 		machO gives buildMachOImage(layout, imports: imports, stamp: stamp)
+		wasm gives panic("backend: a wasm module is written by the wasm linker, which builds no ImageLayout")
 	end 'format'
 end 'buildImage'
 
@@ -114,6 +125,7 @@ function writePointers(system ast.TargetSystem, image Image, mutates data ByteAr
 		pe or
 		elf then writeAbsolutePointers(image, data: data, pointers: pointers)
 		machO then writeChainedRebases(image, data: data, pointers: pointers)
+		wasm then panic("backend: a wasm module holds no data pointer that the image writes")
 	end 'format'
 end 'writePointers'
 
@@ -194,12 +206,13 @@ end 'buildIdField'
 
 // deliveredBytesOf is the bytes of the files that the image and the bytes beside it (sidecar, symbolMap) make of the delivery's
 // executable. A Mach-O image is signed under the executable's name first, with the get-task-allow entitlement where it is
-// attachable (RuntimeOptions.attachable); Windows and Linux attach to any image. The image's file is taken from it.
+// attachable (RuntimeOptions.attachable); Windows and Linux attach to any image, and a wasm module is delivered as the linker wrote it. The image's file is taken from it.
 function deliveredBytesOf(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray) returns ast.DeliveredBytes
 	let format = image.format
 	let bytes = match format 'format'
 		pe or
-		elf gives exchange(image.file, value: ByteArray.create(0))
+		elf or
+		wasm gives exchange(image.file, value: ByteArray.create(0))
 		machO gives target.signedMachO(exchange(image.file, value: ByteArray.create(0)), identifier: target.machoIdentifierOf(try FilePath.from(delivery.executable) otherwise panic("backend: the executable {delivery.executable} is not a path")), attachable: attachable)
 	end 'format'
 	return ast.DeliveredBytes.make(bytes, sidecar: sidecar, symbolMap: symbolMap)

@@ -1,6 +1,7 @@
 // The check that the table does not contradict itself: the event entry is whole cache lines and its fields do not overlap,
 // no library function is listed twice in a system, no two import rows are one case of ast.HostImport, an import row is of a
-// system whose programs reach it through its libraries and Windows' has no fixed words, and a row a debugger, the tool child's
+// system whose programs reach it through its libraries or the interfaces of components, a row of the second has a signature and
+// neither Windows' nor a component function's has fixed words, and a row a debugger, the tool child's
 // layout or the sampler's reads is one value on every target, and no two bits of a word share a place.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
@@ -24,6 +25,7 @@ export union CheckError implements Error
 	importCase(line Count, name String, system String, other String, otherSystem String, caseName String)
 	importSystem(line Count, system String, systems String)
 	importNoReach(line Count, system String)
+	importSignature(line Count, name String, system String, wanted bool)
 	importFixedWords(line Count, name String, system String)
 	splitArm64(name String, reader String)
 	pastFigure(name String, value Count)
@@ -61,7 +63,8 @@ export union CheckError implements Error
 			importCase(line, name, system, other, otherSystem, caseName) gives "{at(line)}the functions {name} of {system} and {other} of {otherSystem} are both the case {caseName} of HostImport, which has one case for each name: list one of them only"
 			importSystem(line, system, systems) gives "{at(line)}an import row is of a system of the target table: {systems}, not {system}"
 			importNoReach(line, system) gives "{at(line)}the programs of {system} reach the system by system calls and import nothing: delete the row"
-			importFixedWords(line, name, system) gives "{at(line)}{name} has fixed words, which {system}'s convention does not use, since it passes a variadic word as a named one: write - for them"
+			importSignature(line, name, system, wanted) gives "{at(line)}{name} is {system}'s: write {signatureWanted if wanted else signatureUnwanted}"
+			importFixedWords(line, name, system) gives "{at(line)}{name} has fixed words, which {system}'s functions do not have: Win64 passes a variadic word as a named one, and a component function takes no variadic word: write - for them"
 			splitArm64(name, reader) gives "{tablePath}: {name} goes to {reader}, and the arm64 kernel's differs"
 			pastFigure(name, value) gives "{tablePath}: {name} goes to the debugger, and its {value} bytes are past a figure of the sidecar, at most {mostFigure}"
 			noFlags(line, name) gives "{at(line)}signal {name} has no flags: write Go's sigtable flags of it"
@@ -95,6 +98,10 @@ end 'CheckError'
 function at(line Count) returns String
 	return "{tablePath}:{line}: "
 end 'at'
+
+let signatureWanted = "its core WebAssembly signature in the last column, as `i32 -> -`: the programs of the system import the functions of components, whose types the emitter writes into the module"
+
+let signatureUnwanted = "- in the last column: a function of a library is called by the host convention of the system, and has no WebAssembly signature"
 
 // windowsSystem is the system whose Win64 convention passes a variadic word like a named one, so its import rows have no fixed
 // words.
@@ -273,7 +280,7 @@ function checkImports(table Table, systems target.OsReaches) throws CheckError
 	var cases = NameSet.create()
 	for f in table.imports 'imports'
 		try checkImportSystem(f, systems: systems)
-		if f.system == windowsSystem and f.variadic then throw CheckError.importFixedWords(f.line, name: f.name.clone(), system: f.system.clone())
+		if (f.system == windowsSystem or f.signature.isSome()) and f.variadic then throw CheckError.importFixedWords(f.line, name: f.name.clone(), system: f.system.clone())
 		if listed.contains("{f.system} {f.name}") then throw CheckError.importTwice(f.line, name: f.name.clone(), system: f.system.clone())
 		listed.insert("{f.system} {f.name}")
 		let caseName = f.caseName()
@@ -294,7 +301,8 @@ function importOfCase(table Table, caseName String) returns Import
 end 'importOfCase'
 
 // checkImportSystem refuses an import row of a system that is none of the target table's, or whose programs make system
-// calls and import nothing.
+// calls and import nothing, a row of a system whose programs import component functions that has no signature, and a row of
+// one whose programs import a library's functions that has one.
 function checkImportSystem(f Import, systems target.OsReaches) throws CheckError
 	var names = StringArray.create(0)
 	for s in systems 'systems'
@@ -302,7 +310,9 @@ function checkImportSystem(f Import, systems target.OsReaches) throws CheckError
 			names.push(s.name.clone())
 			continue 'systems'
 		end 'other'
-		if not s.imports then throw CheckError.importNoReach(f.line, system: f.system.clone())
+		if s.reach == target.SystemReach.syscalls then throw CheckError.importNoReach(f.line, system: f.system.clone())
+		let components = s.reach == target.SystemReach.components
+		if components != f.signature.isSome() then throw CheckError.importSignature(f.line, name: f.name.clone(), system: f.system.clone(), wanted: components)
 		return
 	end 'systems'
 	throw CheckError.importSystem(f.line, system: f.system.clone(), systems: output.joined(names, separator: ", "))

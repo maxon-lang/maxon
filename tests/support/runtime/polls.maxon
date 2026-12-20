@@ -3,95 +3,98 @@
 // with: runtime/drains
 // with: runtime/members
 
-// The socket and its peer.
-let readOffset = 0 as Count
+// wasm32-wasi has none of the facilities this file reaches (sockets, processes, threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// The socket and its peer.
+	let readOffset = 0 as Count
 
-let peerOffset = 8 as Count
+	let peerOffset = 8 as Count
 
-let pairBytes = 16 as Count
+	let pairBytes = 16 as Count
 
-// claimedPair claims the event queue for main and gives a pair, whose socket is registered after the claim, so that the first take to learn
-// of its room is the test's.
-export function claimedPair(scheduler Count) returns Count
-	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
-	let record = alloc(pairBytes)
-	let listener = rendezvousOpen()
-	pairConnect(record, listener: listener)
-	awaitPlaced(scheduler, watching: 0)
-	claimQueue(scheduler)
-	pairAccept(record, listener: listener)
-	return record
-end 'claimedPair'
+	// claimedPair claims the event queue for main and gives a pair, whose socket is registered after the claim, so that the first take to learn
+	// of its room is the test's.
+	export function claimedPair(scheduler Count) returns Count
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+		let record = alloc(pairBytes)
+		let listener = rendezvousOpen()
+		pairConnect(record, listener: listener)
+		awaitPlaced(scheduler, watching: 0)
+		claimQueue(scheduler)
+		pairAccept(record, listener: listener)
+		return record
+	end 'claimedPair'
 
-// pairConnect connects the peer, and returns once the listener has the connection, which pairAccept then takes without waiting.
-function pairConnect(record Count, listener Count)
-	var refused = 0 as Count
-	let address = loopbackAddress()
-	let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(refused))
-	let peer = socketConnect(address, port: port, ms: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
-	if peer == 0 then panic("the connect failed")
-	dropBytes(address)
-	__Raw.storeWord(record, offset: peerOffset, value: peer)
-	let came = eventWait(__Raw.loadWord(listener, offset: socketEntryOffset), mode: eventRead, deadline: eventNoDeadline)
-	if came != eventReady then panic("the listener's wait ended with no connection")
-end 'pairConnect'
+	// pairConnect connects the peer, and returns once the listener has the connection, which pairAccept then takes without waiting.
+	function pairConnect(record Count, listener Count)
+		var refused = 0 as Count
+		let address = loopbackAddress()
+		let port = socketBoundPort(listener, errorAddress: __Raw.addressOf(refused))
+		let peer = socketConnect(address, port: port, ms: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
+		if peer == 0 then panic("the connect failed")
+		dropBytes(address)
+		__Raw.storeWord(record, offset: peerOffset, value: peer)
+		let came = eventWait(__Raw.loadWord(listener, offset: socketEntryOffset), mode: eventRead, deadline: eventNoDeadline)
+		if came != eventReady then panic("the listener's wait ended with no connection")
+	end 'pairConnect'
 
-function pairAccept(record Count, listener Count)
-	var refused = 0 as Count
-	let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(refused))
-	if accepted == 0 then panic("the accept failed")
-	rendezvousClose(listener)
-	__Raw.storeWord(record, offset: readOffset, value: accepted)
-end 'pairAccept'
+	function pairAccept(record Count, listener Count)
+		var refused = 0 as Count
+		let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(refused))
+		if accepted == 0 then panic("the accept failed")
+		rendezvousClose(listener)
+		__Raw.storeWord(record, offset: readOffset, value: accepted)
+	end 'pairAccept'
 
-export function pairEntry(record Count) returns Count
-	return __Raw.loadWord(__Raw.loadWord(record, offset: readOffset), offset: socketEntryOffset)
-end 'pairEntry'
+	export function pairEntry(record Count) returns Count
+		return __Raw.loadWord(__Raw.loadWord(record, offset: readOffset), offset: socketEntryOffset)
+	end 'pairEntry'
 
-// pairClose closes both and gives the record back.
-export function pairClose(record Count)
-	var refused = 0 as Count
-	socketClose(__Raw.loadWord(record, offset: readOffset), errorAddress: __Raw.addressOf(refused))
-	socketClose(__Raw.loadWord(record, offset: peerOffset), errorAddress: __Raw.addressOf(refused))
-	free(record)
-end 'pairClose'
+	// pairClose closes both and gives the record back.
+	export function pairClose(record Count)
+		var refused = 0 as Count
+		socketClose(__Raw.loadWord(record, offset: readOffset), errorAddress: __Raw.addressOf(refused))
+		socketClose(__Raw.loadWord(record, offset: peerOffset), errorAddress: __Raw.addressOf(refused))
+		free(record)
+	end 'pairClose'
 
-// pairPeerEnd ends what the peer sends, in no blocking call, so that the socket is readable.
-export function pairPeerEnd(record Count)
-	if failed(shutdownWriteCall(__Raw.loadWord(__Raw.loadWord(record, offset: peerOffset), offset: socketFdOffset))) then panic("the peer's end was refused")
-end 'pairPeerEnd'
+	// pairPeerEnd ends what the peer sends, in no blocking call, so that the socket is readable.
+	export function pairPeerEnd(record Count)
+		if failed(shutdownWriteCall(__Raw.loadWord(__Raw.loadWord(record, offset: peerOffset), offset: socketFdOffset))) then panic("the peer's end was refused")
+	end 'pairPeerEnd'
 
-// pairReader waits for what the peer never sends, until its entry is evicted.
-export function pairReader(g Count) returns Count
-	let record = greenArgument(g, index: 0)
-	if eventWait(pairEntry(record), mode: eventRead, deadline: eventNoDeadline) != eventClosed then panic("the peer sent nothing")
-	write(standardOutputStream, text: "the wait to read was ended\n")
-	pairClose(record)
-	return 0
-end 'pairReader'
+	// pairReader waits for what the peer never sends, until its entry is evicted.
+	export function pairReader(g Count) returns Count
+		let record = greenArgument(g, index: 0)
+		if eventWait(pairEntry(record), mode: eventRead, deadline: eventNoDeadline) != eventClosed then panic("the peer sent nothing")
+		write(standardOutputStream, text: "the wait to read was ended\n")
+		pairClose(record)
+		return 0
+	end 'pairReader'
 
-export function pairWriter(g Count) returns Count
-	let entry = greenArgument(g, index: 0)
-	if eventWait(entry, mode: eventWrite, deadline: eventNoDeadline) != eventReady then panic("the wait to write ended with no event")
-	write(standardOutputStream, text: "the green thread that waits to write ran\n")
-	eventEvict(entry)
-	return 0
-end 'pairWriter'
+	export function pairWriter(g Count) returns Count
+		let entry = greenArgument(g, index: 0)
+		if eventWait(entry, mode: eventWrite, deadline: eventNoDeadline) != eventReady then panic("the wait to write ended with no event")
+		write(standardOutputStream, text: "the green thread that waits to write ran\n")
+		eventEvict(entry)
+		return 0
+	end 'pairWriter'
 
-// awaitPollStartHeld sleeps, in no blocking call, until a thread is held before it makes a socket's poll (testHoldPollStart).
-export function awaitPollStartHeld(scheduler Count)
-	watchOnThread(__Raw.codeAddress("pollStartIsHeld"), argument: scheduler)
-end 'awaitPollStartHeld'
+	// awaitPollStartHeld sleeps, in no blocking call, until a thread is held before it makes a socket's poll (testHoldPollStart).
+	export function awaitPollStartHeld(scheduler Count)
+		watchOnThread(__Raw.codeAddress("pollStartIsHeld"), argument: scheduler)
+	end 'awaitPollStartHeld'
 
-function pollStartIsHeld(scheduler Count) returns Count
-	return set if testHeld(scheduler, bits: testPollStartHeld) else unset
-end 'pollStartIsHeld'
+	function pollStartIsHeld(scheduler Count) returns Count
+		return set if testHeld(scheduler, bits: testPollStartHeld) else unset
+	end 'pollStartIsHeld'
 
-// awaitOwedAwaited sleeps, in no blocking call, until a take waits for the completion of a poll whose cancel is the test's (testHoldPollCancel).
-export function awaitOwedAwaited(scheduler Count)
-	watchOnThread(__Raw.codeAddress("owedIsAwaited"), argument: scheduler)
-end 'awaitOwedAwaited'
+	// awaitOwedAwaited sleeps, in no blocking call, until a take waits for the completion of a poll whose cancel is the test's (testHoldPollCancel).
+	export function awaitOwedAwaited(scheduler Count)
+		watchOnThread(__Raw.codeAddress("owedIsAwaited"), argument: scheduler)
+	end 'awaitOwedAwaited'
 
-function owedIsAwaited(scheduler Count) returns Count
-	return set if testHeld(scheduler, bits: testOwedAwaited) else unset
-end 'owedIsAwaited'
+	function owedIsAwaited(scheduler Count) returns Count
+		return set if testHeld(scheduler, bits: testOwedAwaited) else unset
+	end 'owedIsAwaited'
+#endif

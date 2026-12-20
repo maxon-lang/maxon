@@ -824,7 +824,7 @@ seeded fold: aad21b3d9e3c1ee5
 ```
 
 <!-- test: the-aes-tier-is-refused-on-wasm -->
-<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
 <!-- env: MAXON_HASH_TIER=aes -->
 The best tier on `wasm32-wasi` is software, so forcing `aes` there names a tier the host cannot run: `main`
 never runs, stderr holds the one line naming the best tier, and the exit code is 1. Only `wasm32-wasi` is

@@ -75,13 +75,17 @@ function exitVerdict(code ExitCode, what String, stderr String) returns ProbeVer
 end 'exitVerdict'
 
 // probesPresent is whether the host where the run's cases run has the capability: its probe program is compiled on the run's
-// runtime for target and started once through runner, as the program the run numbers serial, with its pins. A probe that fails
-// stops the run, and one with no directory to run in is refused.
+// runtime for target and started once through runner, as the program the run numbers serial, with its pins. A target that refuses
+// the probe program (wasm32-wasi has no sockets: every error of its compile is E3104) has none of the capability. A probe that
+// fails stops the run, and one with no directory to run in is refused.
 function probesPresent(capability HostCapability, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins, serial Count) returns bool throws ast.OutputRefusal
 	let what = capability.directiveValue()
 	let root = try emptyTemporaryDirectory(shared.scratches, use: "minimaxon-host-probe", of: what)
-	let ran = runSource(shared, dir: root.path, name: what, source: capability.probeSource(), target: target, runner: runner, deadlineMs: hostProbeDeadlineMs, what: "the probe of {hostDirective}: {what}", pins: pins, serial: serial, runEnd: Option.none)
-	let verdict = probeVerdictOf(capability, runner: runner, ran: ran)
+	let ran = runSourceUnlessRefused(shared, dir: root.path, name: what, source: capability.probeSource(), target: target, runner: runner, deadlineMs: hostProbeDeadlineMs, what: "the probe of {hostDirective}: {what}", pins: pins, serial: serial, runEnd: Option.none)
+	let verdict = match consumes ran 'probed'
+		some(run) gives probeVerdictOf(capability, runner: runner, ran: run)
+		none gives ProbeVerdict.absent
+	end 'probed'
 	_ = removeNamingStuck(shared.scratches, directory: root, command: commandline.testCommandName, where: "left by the probe of {hostDirective}: {what}")
 	return match consumes verdict 'verdict'
 		present gives true

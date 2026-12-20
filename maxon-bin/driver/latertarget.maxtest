@@ -179,6 +179,9 @@ let firstAlone = ""
 
 let wholeAgain = "x64-linux: whole"
 
+// wholeWithWasm is wholeAgain for a program that starts a service: wasm32-wasi lacks the runtime entry of a spawn, so its own check finds the refusal (E3104) that the first target's check does not, and is made whole too.
+let wholeWithWasm = "x64-linux: whole\nwasm32-wasi: whole"
+
 test 'an exported signature that differs on a later target remakes what calls the function'
 	let pick = onLinux("export function word(n Count = 2) returns Count\n\treturn n\nend 'word'\n", other: "export function word() returns Count\n\treturn 1\nend 'word'\n")
 	requirePick("signature", pick: pick, main: printing("pick.word()"), remade: reachersRemade, codes: noCodes())
@@ -247,7 +250,7 @@ end 'a function that only throws on the first target alone leaves its caller wit
 test 'a function that waits on a later target alone is refused in a message there'
 	let pick = "service Echo\n\tvar n as Count\n\n\tstatic function create() returns Echo\n\t\treturn Echo\{n: 1\}\n\tend 'create'\n\n\texport function told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Echo'\n\nexport function fetch() returns Count\n\tlet echo = spawn Echo.create()\n{indented(onLinux("let told = try await echo.told() otherwise 0\n", other: "let told = 3\n"))}\techo.shutdown()\n\treturn told\nend 'fetch'\n"
 	let main = "service Desk\n\tvar n as Count\n\n\tstatic function create() returns Desk\n\t\treturn Desk\{n: 1\}\n\tend 'create'\n\n\texport function ask() returns Count\n\t\treturn pick.fetch()\n\tend 'ask'\nend 'Desk'\n\nfunction main() returns ExitCode\n\tlet desk = spawn Desk.create()\n\tprint(\"\{try await desk.ask() otherwise 0\}\\n\")\n\tdesk.shutdown()\n\treturn 0\nend 'main'\n"
-	requirePick("waits", pick: pick, main: main, remade: wholeAgain, codes: ["E3221"])
+	requirePick("waits", pick: pick, main: main, remade: wholeWithWasm, codes: ["E3221"])
 end 'a function that waits on a later target alone is refused in a message there'
 
 let unreadMain = "function main() returns ExitCode\n\tlet n = pick.word()\n\treturn 0\nend 'main'\n"

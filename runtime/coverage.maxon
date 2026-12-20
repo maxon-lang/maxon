@@ -17,14 +17,17 @@ let coverageStatusOffset = 32 as Count
 function coverageAtExit(status Count)
 end 'coverageAtExit'
 
-// dumpCoverage stores the status in the image and writes the image, up to its path, to the file the path names.
-function dumpCoverage(status Count, image Count, path Count)
-	__Raw.storeWord(image, offset: coverageStatusOffset, value: status)
-	let slot = __Raw.frameBuffer(slotBytes)
-	if not openSidecar(path, slot: slot) then return
-	_ = writeSlot(slot, data: image, length: __Raw.wrappingSub(path, right: image))
-	closeSidecar(slot)
-end 'dumpCoverage'
+// dumpCoverage stores the status in the image and writes the image, up to its path, to the file the path names. The entry is
+// missing on wasm32-wasi (runtime_entries.tsv), which has no file to write it to.
+#if os(Windows) or os(Linux) or os(macOS)
+	function dumpCoverage(status Count, image Count, path Count)
+		__Raw.storeWord(image, offset: coverageStatusOffset, value: status)
+		let slot = __Raw.frameBuffer(slotBytes)
+		if not openSidecar(path, slot: slot) then return
+		_ = writeSlot(slot, data: image, length: __Raw.wrappingSub(path, right: image))
+		closeSidecar(slot)
+	end 'dumpCoverage'
+#endif
 
 // openSidecar opens the file at a path that the start unit holds, one the exit door writes beside the executable (.mxcov,
 // .mxheap), for writing, empty, made where it is not, by the system's own open, makes the memory at slot its slot, which
@@ -56,10 +59,13 @@ end 'dumpCoverage'
 	end 'openSidecar'
 #endif
 
-function closeSidecar(slot Count)
-	#if os(Windows)
-		closeHandle(slotHandle(slot))
-	#else
-		closeFd(slotHandle(slot))
-	#endif
-end 'closeSidecar'
+#if os(Windows) or os(Linux) or os(macOS)
+	function closeSidecar(slot Count)
+		#if os(Windows)
+			closeHandle(slotHandle(slot))
+		#endif
+		#if os(Linux) or os(macOS)
+			closeFd(slotHandle(slot))
+		#endif
+	end 'closeSidecar'
+#endif

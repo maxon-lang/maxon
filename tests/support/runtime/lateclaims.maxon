@@ -6,33 +6,36 @@
 // with: runtime/drains
 // with: runtime/watches
 
-let hourNanos = 3600000000000 as Count
+// wasm32-wasi has none of the facilities this file reaches (sockets, processes, threads): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	let hourNanos = 3600000000000 as Count
 
-// claimLate starts the parties, with testHoldLateClaim and the holds of after, and returns once the caller is in its blocking call.
-export function claimLate(after Count)
-	if not schedPin() then panic("main cannot keep its thread")
-	__Raw.storeRelease(schedulerOfThread(), offset: schedLateClaimantOffset, value: __Raw.threadContext())
-	let called = newWord()
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
-	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldLateClaim or after)
-	awaitParked(startParty(__Raw.codeAddress("sleepsAnHour"), argument: 0))
-	_ = startParty(__Raw.codeAddress("callsUntilHeld"), argument: called)
-	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
-end 'claimLate'
+	// claimLate starts the parties, with testHoldLateClaim and the holds of after, and returns once the caller is in its blocking call.
+	export function claimLate(after Count)
+		if not schedPin() then panic("main cannot keep its thread")
+		__Raw.storeRelease(schedulerOfThread(), offset: schedLateClaimantOffset, value: __Raw.threadContext())
+		let called = newWord()
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldLateClaim or after)
+		awaitParked(startParty(__Raw.codeAddress("sleepsAnHour"), argument: 0))
+		_ = startParty(__Raw.codeAddress("callsUntilHeld"), argument: called)
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	end 'claimLate'
 
-function sleepsAnHour(g Count) returns Count
-	greenSleep(hourNanos)
-	return 0
-end 'sleepsAnHour'
+	function sleepsAnHour(g Count) returns Count
+		greenSleep(hourNanos)
+		return 0
+	end 'sleepsAnHour'
 
-function callsUntilHeld(g Count) returns Count
-	let called = greenArgument(g, index: 0)
-	let scheduler = schedulerOfThread()
-	enterBlocking()
-	__Raw.storeRelease(called, offset: 0, value: set)
-	testStateChanged(scheduler)
-	holdUntil(scheduler, hold: testHoldLateClaim, bits: testEndHeld, value: testEndHeld)
-	exitBlocking()
-	free(called)
-	return 0
-end 'callsUntilHeld'
+	function callsUntilHeld(g Count) returns Count
+		let called = greenArgument(g, index: 0)
+		let scheduler = schedulerOfThread()
+		enterBlocking()
+		__Raw.storeRelease(called, offset: 0, value: set)
+		testStateChanged(scheduler)
+		holdUntil(scheduler, hold: testHoldLateClaim, bits: testEndHeld, value: testEndHeld)
+		exitBlocking()
+		free(called)
+		return 0
+	end 'callsUntilHeld'
+#endif

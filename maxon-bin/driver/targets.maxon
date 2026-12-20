@@ -36,40 +36,71 @@ function hostTarget() returns ast.Target
 end 'hostTarget'
 
 // TargetRunner is how the test runner starts an executable of a target on the system the compiler runs on, as maxon's
-// targets.tsv names a runner for each target: itself when the target is the host's, and a Linux executable on Windows
+// targets.tsv names a runner for each target: itself when the target is the host's, a Linux executable on Windows
 // through WSL, in its default distribution, as the library's Wsl starts a Maxon program there (an x64 one: no target of
-// another architecture has a runner, since no host starts an executable through an emulator).
+// another architecture has a runner, since no host starts an executable through an emulator), and a WebAssembly component
+// through the wasmtime at path, which every host that has the vendored one runs (wasmtimeRunner).
 union TargetRunner
 	native
 	wsl
+	wasmtime(path String)
 end 'TargetRunner'
 
 // RunnerChoice is the runner of a target's executables on the system the compiler runs on, or why there is none: no runner
-// exists here for the target, or WSL would run it and its default distribution runs no program (Wsl.readiness).
+// exists here for the target, WSL would run it and its default distribution runs no program (Wsl.readiness), or the tool that
+// runs it is not fetched (toolMissing, which says how to).
 union RunnerChoice
 	runs(runner TargetRunner)
 	absent
 	wslUnready(problem String)
+	toolMissing(problem String)
 
 	function runner() returns Option with TargetRunner
 		return match self 'choice'
 			runs(runner) gives Option.some(runner.clone())
 			absent or
-			wslUnready gives Option.none
+			wslUnready or
+			toolMissing gives Option.none
 		end 'choice'
 	end 'runner'
+
+	// isElsewhere is whether the refusal is that the executables run on another host, where the run can be only compiled here.
+	function isElsewhere() returns bool
+		return match self 'choice'
+			absent or
+			wslUnready gives true
+			runs or
+			toolMissing gives false
+		end 'choice'
+	end 'isElsewhere'
 end 'RunnerChoice'
+
+// wasmtimeName is the vendored tool that runs the executables of a WebAssembly target.
+let wasmtimeName = "wasmtime"
+
+// wasmtimeMissingText is what a run for a WebAssembly target says where the vendored wasmtime is not there.
+let wasmtimeMissingText = "vendor/wasmtime is absent: run tools/scripts/fetch-vendor.sh"
+
+// wasmtimeRunner is the runner of the WebAssembly target's executables where the vendored wasmtime was found at a path, and the
+// refusal that says how to fetch it where it was not.
+function wasmtimeRunner(consumes found Option with String) returns RunnerChoice
+	if not found.isSome() then return RunnerChoice.toolMissing(wasmtimeMissingText.clone())
+	return RunnerChoice.runs(TargetRunner.wasmtime(found.unwrap()))
+end 'wasmtimeRunner'
 
 // runnerFor is the runner of the target's executables on the system the compiler runs on. WSL counts only once its probe has
 // run a program, since wsl.exe without a distribution starts and fails every command; the probe starts a process, so it is
-// asked once per run, and only by a run that starts executables.
+// asked once per run, and only by a run that starts executables. A WebAssembly target's executables run on every host, through
+// the wasmtime that the compiler's checkout vendors.
 function runnerFor(target ast.Target) returns RunnerChoice
 	let host = hostTarget()
 	if target.arch == host.arch and target.system == host.system then return RunnerChoice.runs(TargetRunner.native)
+	if target.system == ast.TargetSystem.wasi then return wasmtimeRunner(project.vendoredTool(wasmtimeName))
 	return match host.system 'host'
 		windows gives runnerOnWindows(target)
 		linux or
-		macos gives RunnerChoice.absent
+		macos or
+		wasi gives RunnerChoice.absent
 	end 'host'
 end 'runnerFor'
 
@@ -79,7 +110,8 @@ function runnerOnWindows(target ast.Target) returns RunnerChoice
 	return match target.system 'system'
 		linux gives runnerOnWsl(target)
 		windows or
-		macos gives RunnerChoice.absent
+		macos or
+		wasi gives RunnerChoice.absent
 	end 'system'
 end 'runnerOnWindows'
 
@@ -97,6 +129,7 @@ function noRunnerText(target ast.Target, choice RunnerChoice) returns String
 		runs gives panic("noRunnerText: the host has a runner for {target.name()}")
 		absent gives refused
 		wslUnready(problem) gives "{refused}: {problem}"
+		toolMissing(problem) gives "{refused}: {problem}"
 	end 'choice'
 end 'noRunnerText'
 
@@ -105,6 +138,7 @@ function runnerName(runner TargetRunner) returns String
 	return match runner 'runner'
 		native gives "the host's own runner"
 		wsl gives "WSL"
+		wasmtime gives "wasmtime"
 	end 'runner'
 end 'runnerName'
 
@@ -127,14 +161,39 @@ end 'RunnerLaunch'
 // answer, and it is the one whose report is wanted.
 let dumpGraceMs = 60000 as Count
 
+// wasmtimeRunCommand starts a component, wasmtimeSettingFlag gives wasmtime a setting, which wasmtimeExitCodeSetting makes the
+// component's exit code the process's (the exit-with-code of WASI's cli/exit that the program ends with), and wasmtimeEnvFlag gives
+// the component a variable: wasmtime passes it none of its own, so every variable the program is meant to see is named.
+let wasmtimeRunCommand = "run"
+
+let wasmtimeSettingFlag = "-S"
+
+let wasmtimeExitCodeSetting = "cli-exit-with-code=y"
+
+let wasmtimeEnvFlag = "--env"
+
+// wasmModuleStandIn is what a program's standard error says for the path of its module, which wasmtime names in a trap by the
+// path it was given, a different one for each run (withoutModulePath).
+let wasmModuleStandIn = "<module>"
+
+// withoutModulePath is the standard error of a component's run with the path of its module, as wasmtime was given it, replaced by
+// wasmModuleStandIn, so that a trap's report is the same text in every directory a run is made in.
+function withoutModulePath(stderr String, module String) returns String
+	return stderr.replace(module, with: wasmModuleStandIn)
+end 'withoutModulePath'
+
 // runnerLaunch is what a run of the executable at exe with its own arguments, for no longer than deadlineMs, starts: the one place
 // a run's whole argument vector, its route and its deadline are built, so that no caller appends to the one or goes without the
 // others. Through WSL the launcher holds the program's deadline, counted from its start inside Linux, ends what the program left
 // running once it has ended, and names each, and the deadline, in a frame with token, which names the launcher to the route; the
-// deadline of wsl.exe's run is a backstop past it for WSL's own start and end of its session (WslRun.transportDeadline).
-function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, token String, deadlineMs Count) returns RunnerLaunch
+// deadline of wsl.exe's run is a backstop past it for WSL's own start and end of its session (WslRun.transportDeadline). Through
+// wasmtime the component gets each of forwarded (NAME=VALUE), the variables the run gives its program, as an --env of its own, since
+// nothing else of the run's environment reaches it, and the module's path comes after every flag, since what follows it is the
+// component's own arguments.
+function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, forwarded StringArray, token String, deadlineMs Count) returns RunnerLaunch
 	match runner 'runner'
 		native then return RunnerLaunch.make(arguments.clone(), route: Option.none, deadlineMs: deadlineMs)
+		wasmtime then return RunnerLaunch.make(wasmtimeArguments(exe, arguments: arguments, forwarded: forwarded), route: Option.none, deadlineMs: deadlineMs)
 		wsl then break
 	end 'runner'
 	#if bootstrap(true)
@@ -150,6 +209,23 @@ function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, to
 	end 'transport'
 	return RunnerLaunch.make(run.arguments.clone(), route: Option.some(run.route.clone()), deadlineMs: transportMs)
 end 'runnerLaunch'
+
+// wasmtimeArguments are the arguments of the wasmtime that runs the component at module with its own arguments.
+function wasmtimeArguments(module String, arguments StringArray, forwarded StringArray) returns StringArray
+	var started = StringArray.create(0)
+	started.push(wasmtimeRunCommand.clone())
+	started.push(wasmtimeSettingFlag.clone())
+	started.push(wasmtimeExitCodeSetting.clone())
+	for assignment in forwarded 'forwarded'
+		started.push(wasmtimeEnvFlag.clone())
+		started.push(assignment.clone())
+	end 'forwarded'
+	started.push(module.clone())
+	for argument in arguments 'arguments'
+		started.push(argument.clone())
+	end 'arguments'
+	return started
+end 'wasmtimeArguments'
 
 // executableExtension is what the name of an executable for the target ends with, as maxon names them: the target
 // table's suffix of its system, .exe on Windows and nothing elsewhere.

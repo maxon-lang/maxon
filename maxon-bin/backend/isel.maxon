@@ -169,21 +169,13 @@ export type Selector
 		for i in 0 upto f.callees.count() 'callees'
 			calleeSymbols.insert(f.callees.get(i) as Count, value: ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: f.callees.get(i)))
 		end 'callees'
-		for i in 0 upto f.tables.count() 'tables'
-			if firstSeen(tables, symbol: f.tables.get(i).symbol) 'new'
-				due.push(f.tables.get(i).clone())
-				_ = u.typeNameOf(p, ms: ms, t: f.tables.get(i).concrete)
-			end 'new'
-		end 'tables'
-		for i in 0 upto f.datums.count() 'datums'
-			if firstSeen(datums, symbol: f.datums.get(i).symbol) then u.defineDatum(f.datums.get(i))
-		end 'datums'
+		nameTablesAndDatums(u, p: p, ms: ms, f: f, tables: tables, datums: datums, due: due)
 		defs = definitionsOf(f)
 		for k in 0 upto f.instrs.count() 'instrs'
+			nameRoutinesOf(u, p: p, ms: ms, f: f, x: f.instrs.get(k))
 			let op = f.instrs.get(k).op
 			if op == ir.Opcode.opDrop or op == ir.Opcode.opDropSlot or op == ir.Opcode.opDropAt 'drop'
 				let dropped = droppedTy(f, x: f.instrs.get(k))
-				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: dropped)
 				if ast.heldAsString(ms.types, reads: p.types, t: dropped) and not stringPlaces.contains(dropped as Count) then stringPlaces.push(dropped as Count)
 			end 'drop' else if op == ir.Opcode.opAsync 'async'
 				let started = ir.asyncCallee(f, x: f.instrs.get(k))
@@ -191,16 +183,7 @@ export type Selector
 				let thunk = asyncThunkSymbol(self.calleeSymbol(started), owns: owns)
 				if firstSeen(thunks, symbol: thunk) then dueThunks.push(DueThunk.make(started, owns: owns))
 				asyncWords.insert(started as Count, value: asyncCallWords(p, ms: ms, callee: started))
-			end 'async' else if op == ir.Opcode.opIsType 'isType'
-				_ = u.typeNameOf(p, ms: ms, t: ir.isTypeTy(f, x: f.instrs.get(k)))
-			end 'isType' else if op == ir.Opcode.opCopy 'copy'
-				_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyRoutine, ty: ir.copyTy(f, x: f.instrs.get(k)))
-			end 'copy' else if op == ir.Opcode.opAlloc and sanitized 'alloc'
-				let boxed = ir.allocTy(f, x: f.instrs.get(k))
-				if boxed != ast.noType then _ = u.typeNameOf(p, ms: ms, t: boxed)
-			end 'alloc' else if op == ir.Opcode.opBox and sanitized 'box'
-				_ = u.typeNameOf(p, ms: ms, t: ir.boxTable(f, x: f.instrs.get(k)).concrete)
-			end 'box'
+			end 'async'
 		end 'instrs'
 		ir.countReads(f, counts: readCount, scratch: reads)
 	end 'prepare'
@@ -788,6 +771,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64ConstantInto(dst, value: value)
 			arm64 then self.arm64ConstantInto(dst, value: value)
+			wasm32 then panic("backend: wasm32 has no constantInto")
 		end 'arch'
 	end 'constantInto'
 
@@ -796,6 +780,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64LoadInto(dst, base: base, disp: disp)
 			arm64 then self.arm64LoadInto(dst, base: base, disp: disp)
+			wasm32 then panic("backend: wasm32 has no loadInto")
 		end 'arch'
 	end 'loadInto'
 
@@ -819,6 +804,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64Store(base, disp: disp, src: src)
 			arm64 then self.arm64StoreWord(base, disp: disp, src: src)
+			wasm32 then panic("backend: wasm32 has no store")
 		end 'arch'
 	end 'store'
 
@@ -827,6 +813,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64StoreImm(base, disp: disp, value: value)
 			arm64 then self.arm64StoreImm(base, disp: disp, value: value)
+			wasm32 then panic("backend: wasm32 has no storeImm")
 		end 'arch'
 	end 'storeImm'
 
@@ -835,6 +822,7 @@ export type Selector
 		return match arch 'arch'
 			x64 gives self.x64AddImm(src, imm: imm)
 			arm64 gives self.arm64AddConst(src, value: imm as FullRangeInt)
+			wasm32 gives panic("backend: wasm32 has no addImm")
 		end 'arch'
 	end 'addImm'
 
@@ -843,6 +831,7 @@ export type Selector
 		return match arch 'arch'
 			x64 gives self.x64Offset(src, disp: disp)
 			arm64 gives self.arm64AddConst(src, value: disp as FullRangeInt)
+			wasm32 gives panic("backend: wasm32 has no offset")
 		end 'arch'
 	end 'offset'
 
@@ -851,6 +840,7 @@ export type Selector
 		return match arch 'arch'
 			x64 gives self.x64Address(symbol)
 			arm64 gives self.arm64Address(symbol)
+			wasm32 gives panic("backend: wasm32 has no address")
 		end 'arch'
 	end 'address'
 
@@ -859,6 +849,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64ContextInto(dst)
 			arm64 then self.arm64ContextInto(dst)
+			wasm32 then panic("backend: wasm32 has no contextInto")
 		end 'arch'
 	end 'contextInto'
 
@@ -867,6 +858,7 @@ export type Selector
 		return match arch 'arch'
 			x64 gives x64PhysReg(rsp)
 			arm64 gives self.arm64StackPointer()
+			wasm32 gives panic("backend: wasm32 has no stackPointer")
 		end 'arch'
 	end 'stackPointer'
 
@@ -877,6 +869,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.referring(X64Form.leaRegRip, a: d, refers: refers)
 			arm64 then self.arm64Refer(Arm64Form.adr, a: d, b: noMReg, refers: refers)
+			wasm32 then panic("backend: wasm32 has no callReturnAddress")
 		end 'arch'
 		return d
 	end 'callReturnAddress'
@@ -904,6 +897,7 @@ export type Selector
 		let scaled = match arch 'arch'
 			x64 gives self.x64MulImm(index, value: words)
 			arm64 gives self.arm64MulImm(index, value: words)
+			wasm32 gives panic("backend: wasm32 has no strideAddress")
 		end 'arch'
 		return self.elementAddress(base, index: scaled, shift: wordElementShift)
 	end 'strideAddress'
@@ -925,6 +919,7 @@ export type Selector
 		return match arch 'arch'
 			x64 gives self.x64ElementAddress(base, index: index, shift: shift, disp: disp)
 			arm64 gives self.arm64ElementAddress(base, index: index, shift: shift, disp: disp)
+			wasm32 gives panic("backend: wasm32 has no elementAddressAt")
 		end 'arch'
 	end 'elementAddressAt'
 
@@ -933,6 +928,7 @@ export type Selector
 		return match arch 'arch'
 			x64 gives self.x64LoadIndexedByte(base, index: index, disp: disp)
 			arm64 gives self.arm64LoadIndexedByte(base, index: index, disp: disp)
+			wasm32 gives panic("backend: wasm32 has no loadIndexedByte")
 		end 'arch'
 	end 'loadIndexedByte'
 
@@ -941,6 +937,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64StoreIndexedByte(base, index: index, src: src)
 			arm64 then self.arm64StoreIndexedByte(base, index: index, src: src)
+			wasm32 then panic("backend: wasm32 has no storeIndexedByte")
 		end 'arch'
 	end 'storeIndexedByte'
 
@@ -949,6 +946,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.target(x64StoreOfWidth(bytes), a: base, b: src, c: noMReg, aux: 0, imm: 0)
 			arm64 then self.arm64Instr(arm64StoreOfWidth(bytes), a: src, b: base, c: noMReg, aux: 0, imm: 0)
+			wasm32 then panic("backend: wasm32 has no storeWidth")
 		end 'arch'
 	end 'storeWidth'
 
@@ -957,6 +955,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64StoreIndexedWord(base, index: index, src: src)
 			arm64 then self.arm64StoreIndexedWord(base, index: index, src: src)
+			wasm32 then panic("backend: wasm32 has no storeIndexedWord")
 		end 'arch'
 	end 'storeIndexedWord'
 
@@ -965,6 +964,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64Compare(a, b: b)
 			arm64 then self.arm64Compare(a, b: b)
+			wasm32 then panic("backend: wasm32 has no compare")
 		end 'arch'
 	end 'compare'
 
@@ -976,6 +976,7 @@ export type Selector
 		return match arch 'arch'
 			x64 gives self.define(X64Form.subRegReg, b: a, c: c, aux: 0, imm: 0)
 			arm64 gives self.arm64Define(Arm64Form.subRegReg, b: a, c: c, aux: 0, imm: 0)
+			wasm32 gives panic("backend: wasm32 has no subtractWord")
 		end 'arch'
 	end 'subtractWord'
 
@@ -985,6 +986,7 @@ export type Selector
 		return match arch 'arch'
 			x64 gives self.x64TableBase()
 			arm64 gives self.arm64TableBase()
+			wasm32 gives panic("backend: wasm32 has no tableBase")
 		end 'arch'
 	end 'tableBase'
 
@@ -992,6 +994,7 @@ export type Selector
 		return match arch 'arch'
 			x64 gives self.x64TableTarget(base, index: index)
 			arm64 gives self.arm64TableTarget(base, index: index)
+			wasm32 gives panic("backend: wasm32 has no tableTarget")
 		end 'arch'
 	end 'tableTarget'
 
@@ -999,6 +1002,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64TableEntry(refers)
 			arm64 then self.arm64TableEntry(refers)
+			wasm32 then panic("backend: wasm32 has no tableEntry")
 		end 'arch'
 	end 'tableEntry'
 
@@ -1006,6 +1010,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64TableJump(target)
 			arm64 then self.arm64TableJump(target)
+			wasm32 then panic("backend: wasm32 has no tableJump")
 		end 'arch'
 	end 'tableJump'
 
@@ -1014,6 +1019,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64CompareWith(a, value: value)
 			arm64 then self.arm64CompareWith(a, value: value)
+			wasm32 then panic("backend: wasm32 has no compareWith")
 		end 'arch'
 	end 'compareWith'
 
@@ -1022,6 +1028,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64FlagInto(dst, cond: cond)
 			arm64 then self.arm64FlagInto(dst, cond: cond)
+			wasm32 then panic("backend: wasm32 has no flagInto")
 		end 'arch'
 	end 'flagInto'
 
@@ -1030,6 +1037,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64ZeroInto(r, float: float)
 			arm64 then self.arm64ZeroInto(r, float: float)
+			wasm32 then panic("backend: wasm32 has no zeroInto")
 		end 'arch'
 	end 'zeroInto'
 
@@ -1038,6 +1046,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64CallSymbol(symbol)
 			arm64 then self.arm64CallSymbol(symbol)
+			wasm32 then panic("backend: wasm32 has no callSymbol")
 		end 'arch'
 	end 'callSymbol'
 
@@ -1047,6 +1056,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64CallRegister(code)
 			arm64 then self.arm64CallRegister(code)
+			wasm32 then panic("backend: wasm32 has no callRegister")
 		end 'arch'
 	end 'callRegister'
 
@@ -1055,6 +1065,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64JumpTo(block)
 			arm64 then self.arm64JumpTo(block)
+			wasm32 then panic("backend: wasm32 has no jumpTo")
 		end 'arch'
 	end 'jumpTo'
 
@@ -1063,6 +1074,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64JumpAlong(refers)
 			arm64 then self.arm64JumpAlong(refers)
+			wasm32 then panic("backend: wasm32 has no jumpAlong")
 		end 'arch'
 	end 'jumpAlong'
 
@@ -1071,6 +1083,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64BranchAlong(cond, refers: refers)
 			arm64 then self.arm64BranchAlong(cond, refers: refers)
+			wasm32 then panic("backend: wasm32 has no branchAlong")
 		end 'arch'
 	end 'branchAlong'
 
@@ -1080,6 +1093,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64BranchTo(cond, block: block)
 			arm64 then self.arm64BranchTo(cond, block: block)
+			wasm32 then panic("backend: wasm32 has no branchTo")
 		end 'arch'
 	end 'branchTo'
 
@@ -1089,6 +1103,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64FailTo(cond, block: block)
 			arm64 then self.arm64FailTo(cond, block: block)
+			wasm32 then panic("backend: wasm32 has no failTo")
 		end 'arch'
 	end 'failTo'
 
@@ -1097,6 +1112,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64Leave()
 			arm64 then self.arm64Leave()
+			wasm32 then panic("backend: wasm32 has no leave")
 		end 'arch'
 	end 'leave'
 
@@ -1106,6 +1122,7 @@ export type Selector
 		match arch 'arch'
 			x64 then self.x64TakeParams(f)
 			arm64 then self.arm64TakeParams(f)
+			wasm32 then panic("backend: wasm32 has no takeParams")
 		end 'arch'
 	end 'takeParams'
 
@@ -1209,6 +1226,7 @@ function carryOutCond(a ast.TargetArch, adds bool) returns MCond
 	return match a 'arch'
 		x64 gives MCond.below
 		arm64 gives MCond.aboveEqual if adds else MCond.below
+		wasm32 gives panic("backend: wasm32 has no carryOutCond")
 	end 'arch'
 end 'carryOutCond'
 
@@ -1216,6 +1234,7 @@ function carryFlag(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, chained
 	return match sel.arch 'arch'
 		x64 gives x64CarryFlag(sel, fn: fn, ins: ins, chained: chained)
 		arm64 gives arm64CarryFlag(sel, fn: fn, ins: ins, chained: chained)
+		wasm32 gives panic("backend: wasm32 has no carryFlag")
 	end 'arch'
 end 'carryFlag'
 
@@ -1319,6 +1338,7 @@ function emitImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, ho
 	match sel.arch 'arch'
 		x64 then emitHostCall(sel, fn: fn, ins: ins, start: start, count: count, form: X64Form.callRip, code: noMReg, ref: MRef.importSlot, aux: slot)
 		arm64 then emitArm64ImportCall(sel, fn: fn, ins: ins, host: host, slot: slot, start: start, count: count)
+		wasm32 then panic("backend: wasm32 has no emitImportCall")
 	end 'arch'
 end 'emitImportCall'
 
@@ -1343,6 +1363,12 @@ function emitKernelCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, nu
 	let result = physOfCount(conventionResult(sel.arch, kind: ConventionKind.syscall, system: sel.system) as Count)
 	if ins.dst != ir.noReg then sel.copy(vregOf(ins.dst), src: result)
 end 'emitKernelCall'
+
+// emitWasmOperation refuses an operation of WebAssembly's, which only the wasm32 emitter lowers: the runtime's source has it
+// only under #if os(Wasi).
+function emitWasmOperation(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	panic("backend: {ir.opcodeName(ins.op)} is a WebAssembly operation, which {ast.archName(sel.arch)} has no form of: the runtime's source has it only under #if os(Wasi)")
+end 'emitWasmOperation'
 
 // emitShift shifts by a count that is not negative. A count past the word gives what every bit leaving gives: 0, or the
 // sign for a signed right shift. A checked left shift goes to its failure block when a bit that is not 0, or the sign,
@@ -1371,6 +1397,7 @@ function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		match sel.arch 'arch'
 			x64 then sel.target(X64Form.testRegReg, a: x, b: x, c: noMReg, aux: 0, imm: 0)
 			arm64 then sel.arm64CompareWith(x, value: 0)
+			wasm32 then panic("backend: wasm32 has no emitShift")
 		end 'arch'
 		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
 	end 'lost'
@@ -1378,6 +1405,7 @@ function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		let sign = match sel.arch 'arch'
 			x64 gives sel.define(X64Form.sarRegImm8, b: x, c: noMReg, aux: 0, imm: signBitShift)
 			arm64 gives sel.arm64Define(Arm64Form.sbfmRegReg, b: x, c: noMReg, aux: arm64SignShift, imm: arm64SignShift)
+			wasm32 gives panic("backend: wasm32 has no emitShift")
 		end 'arch'
 		sel.jumpWith(done, value: sign)
 	end 'sign' else 'zero'
@@ -2219,6 +2247,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	match sel.arch 'arch'
 		x64 then sel.sharedWords.clear()
 		arm64 then sel.planWords(f)
+		wasm32 then panic("backend: wasm32 has no selectFunction")
 	end 'arch'
 	sel.mir.fixedSlots = try slotsWords(f) + f.frameBoxes * ifaceBoxWords otherwise panic("backend: a frame past memory")
 	for _ in 0 upto f.blocks.count() 'blocks'
@@ -2314,6 +2343,7 @@ function selectInstruction(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	match sel.arch 'arch'
 		x64 then x64SelectInstr(sel, fn: fn, ins: ins)
 		arm64 then arm64SelectInstr(sel, fn: fn, ins: ins)
+		wasm32 then panic("backend: wasm32 has no selectInstruction")
 	end 'arch'
 end 'selectInstruction'
 
@@ -2322,6 +2352,7 @@ function selectTerminator(mutates sel Selector, fn ir.IrFunction, ins ir.Term)
 	match sel.arch 'arch'
 		x64 then x64SelectTerm(sel, fn: fn, ins: ins)
 		arm64 then arm64SelectTerm(sel, fn: fn, ins: ins)
+		wasm32 then panic("backend: wasm32 has no selectTerminator")
 	end 'arch'
 end 'selectTerminator'
 
@@ -2330,6 +2361,7 @@ function encodeFunction(mutates sel Selector, fn MirFunction, instance bool)
 	match sel.arch 'arch'
 		x64 then encodeX64Function(sel.u, fn: fn, instance: instance, start: sel.functionStart, lay: sel.layout)
 		arm64 then encodeArm64Function(sel.u, fn: fn, instance: instance, start: sel.functionStart, lay: sel.layout)
+		wasm32 then panic("backend: wasm32 has no encodeFunction")
 	end 'arch'
 	sel.u.setSectionStack(stackTaken(fn, framed: sel.layout.framed))
 end 'encodeFunction'
@@ -2341,6 +2373,7 @@ function stackTaken(fn MirFunction, framed bool) returns Count
 	return match fn.arch 'arch'
 		x64 gives try wordBytes + x64FrameSize(fn, framed: framed) + fn.belowFrame otherwise panic("backend: a frame past memory")
 		arm64 gives arm64FrameSize(fn) if framed else 0
+		wasm32 gives panic("backend: wasm32 has no stackTaken")
 	end 'arch'
 end 'stackTaken'
 
@@ -2459,6 +2492,54 @@ function firstSeen(mutates seen TableSet, symbol String) returns bool
 	return true
 end 'firstSeen'
 
+// nameTablesAndDatums asks the unit for the tables of the interface values that f makes, of which tables holds the symbols it has
+// asked for and due the ones it still has to write (emitDueTables), and for the constants f reads, of which datums holds the symbols.
+function nameTablesAndDatums(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, mutates tables TableSet, mutates datums TableSet, mutates due ir.WitnessTableList)
+	for i in 0 upto f.tables.count() 'tables'
+		if firstSeen(tables, symbol: f.tables.get(i).symbol) 'new'
+			due.push(f.tables.get(i).clone())
+			_ = u.typeNameOf(p, ms: ms, t: f.tables.get(i).concrete)
+		end 'new'
+	end 'tables'
+	for i in 0 upto f.datums.count() 'datums'
+		if firstSeen(datums, symbol: f.datums.get(i).symbol) then u.defineDatum(f.datums.get(i))
+	end 'datums'
+end 'nameTablesAndDatums'
+
+// nameRoutinesOf asks the unit for what the instruction x of f names by handle and no code of f writes: the drop and copy routines
+// of its types and the names of the types a check or a sanitized allocation records. Any other instruction names none.
+function nameRoutinesOf(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, x ir.Instr)
+	if x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opDropSlot or x.op == ir.Opcode.opDropAt 'drop'
+		_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.dropRoutine, ty: droppedTy(f, x: x))
+	end 'drop' else if x.op == ir.Opcode.opCopy 'copy'
+		_ = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyRoutine, ty: ir.copyTy(f, x: x))
+	end 'copy' else if x.op == ir.Opcode.opIsType 'isType'
+		_ = u.typeNameOf(p, ms: ms, t: ir.isTypeTy(f, x: x))
+	end 'isType' else if x.op == ir.Opcode.opAlloc and p.switches.sanitizes 'alloc'
+		if ir.allocTy(f, x: x) != ast.noType then _ = u.typeNameOf(p, ms: ms, t: ir.allocTy(f, x: x))
+	end 'alloc' else if x.op == ir.Opcode.opBox and p.switches.sanitizes 'box'
+		_ = u.typeNameOf(p, ms: ms, t: ir.boxTable(f, x: x).concrete)
+	end 'box'
+end 'nameRoutinesOf'
+
+// emitDueTables writes the tables that nameTablesAndDatums left due, which the unit does not have yet.
+function emitDueTables(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, mutates due ir.WitnessTableList)
+	let tables = exchange(due, value: ir.WitnessTableList.create(0))
+	for i in 0 upto tables.count() 'tables'
+		emitTable(u, p: p, ms: ms, t: tables.get(i), typeSymbol: typeNameSymbol(p, ms: ms, t: tables.get(i).concrete))
+	end 'tables'
+end 'emitDueTables'
+
+// FunctionLinkage is how a function of a module is linked: by which name, and whether once for the whole program.
+type FunctionLinkage
+	var symbol as String
+	var instance as bool
+
+	static function of(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns FunctionLinkage
+		return FunctionLinkage{symbol: ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid), instance: ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid))}
+	end 'of'
+end 'FunctionLinkage'
+
 // droppedTy is the type of the value that a drop of any of its three kinds drops.
 export function droppedTy(f ir.IrFunction, x ir.Instr) returns ast.TypeID
 	if x.op == ir.Opcode.opDrop then return ir.dropTy(f, x: x)
@@ -2518,10 +2599,7 @@ end 'ownsCaptures'
 // f is the body of a closure. source is the function's source form as far as one of its bodies asked forms for it.
 function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, f ir.IrFunction, mutates path project.CountList, mutates source Source, mutates forms F, symbol String, instance bool, closure bool, mutates errs diag.ErrorList) uses F where F implements SourceForms
 	selectOrRefuse(sel, p: p, ms: ms, fns: fns, at: at, f: f, path: path, source: source, forms: forms, symbol: symbol, instance: instance, closure: closure, errs: errs)
-	let due = exchange(sel.due, value: ir.WitnessTableList.create(0))
-	for i in 0 upto due.count() 'tables'
-		emitTable(sel.u, p: p, ms: ms, t: due.get(i), typeSymbol: typeNameSymbol(p, ms: ms, t: due.get(i).concrete))
-	end 'tables'
+	emitDueTables(sel.u, p: p, ms: ms, due: sel.due)
 	let thunks = exchange(sel.dueThunks, value: DueThunks.create(0))
 	for thunk in thunks 'thunks'
 		let started = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: thunk.callee)
@@ -2566,6 +2644,7 @@ end 'functionStartOf'
 // its invariants. clock is charged the time of each phase.
 export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, mutates forms F, verifies bool, mutates clock EmitClock, mutates errs diag.ErrorList) uses F returns CodeUnit where F implements SourceForms
 	var unrecorded = ast.TargetReads.none()
+	if p.targetReadBy(unrecorded).isWasm() then return wasmEmitModule(p, ms: ms, fns: fns)
 	var sel = Selector.new(verifies, target: p.targetReadBy(unrecorded))
 	sel.allocator.spiller.clock = exchange(clock, value: EmitClock.off())
 	sel.allocator.spiller.clock.restart()
@@ -2574,12 +2653,11 @@ export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrF
 	var path = project.CountList.create(0)
 	var source = Source.new()
 	for i in 0 upto fns.count() 'each'
-		let symbol = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fns.get(i).decl)
-		let instance = ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fns.get(i).decl))
+		let linkage = FunctionLinkage.of(p, ms: ms, fid: fns.get(i).decl)
 		sel.u.preemptible = ast.preemptibleFunction(p, ms: ms, fid: fns.get(i).decl)
-		nameRuntimeStart(sel.u, p: p, ms: ms, symbol: symbol, fid: fns.get(i).decl)
+		nameRuntimeStart(sel.u, p: p, ms: ms, symbol: linkage.symbol, fid: fns.get(i).decl)
 		source.forget()
-		selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: i, f: fns.get(i), path: path, source: source, forms: forms, symbol: symbol, instance: instance, closure: false, errs: errs)
+		selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: i, f: fns.get(i), path: path, source: source, forms: forms, symbol: linkage.symbol, instance: linkage.instance, closure: false, errs: errs)
 	end 'each'
 	sel.u.asm.endLabels()
 	sel.allocator.spiller.clock.lap(EmitPhase.selection)
