@@ -1081,6 +1081,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-20 | 0afa9bd9 | The monitor's held-pipe test holds its grandchild past the program's end, and a rendezvous names a line that never came | 301487 | 4696 | 5121 | 4947 | 13612900 | 1243.5 | 1296.1 | desky x64-windows |  | 2597 | 86781 | 6.2 | 7.7 | 0.9 | 11004 | 4.0 |
 | 2026-12-20 | 171582ef | The library cache is written in key order and the compiler's stable digests are SHA-256 | 301227 | 7644 | 7110 | 7158 | 13581884 | 1204.7 | — | cloud x64-linux |  | 3608 | 86781 | 17.3 | 17.4 | 0.3 | 17183 | 17.1 |
 | 2026-12-20 | 9cece08d | An interface is reached at one binding only (E3995) | 301487 | 7133 | 7230 | 6889 | 13592124 | 1206.6 | — | cloud x64-linux |  | 3198 | 86781 | 7.7 | 10.4 | 1.2 | 15176 | 8.0 |
+| 2026-12-20 | 77970746 | In-process indexes hash under the process seed, and the key-order walks and cache verification stop costing time | 301690 | 8364 | 7649 | 7423 | 13619388 | 1206.6 | — | cloud x64-linux |  | 3452 | 86792 | 14.7 | 16.0 | 1.1 | 16712 | 6.5 |
 
 ## Growth with the size of a program
 
@@ -1320,6 +1321,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-20 | 0afa9bd9 | desky x64-windows | 6 | 69097679 | 10651.7 | 8984 | 1134.4 | 2.025 | 2.31 | 1.90 | — | 49939012 | 2.032 |
 | 2026-12-20 | 171582ef | cloud x64-linux | 6 | 68984385 | 10627.8 | 12448 | 1137.8 | 2.025 | 2.65 | 2.03 | — | 49946543 | 2.032 |
 | 2026-12-20 | 9cece08d | cloud x64-linux | 6 | 68999861 | 10628.9 | 11691 | 1126.9 | 2.025 | 1.89 | 1.81 | — | 49961987 | 2.032 |
+| 2026-12-20 | 77970746 | cloud x64-linux | 6 | 68997024 | 10613.1 | 13060 | 1128.1 | 2.025 | 1.93 | 1.86 | — | 49957241 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
