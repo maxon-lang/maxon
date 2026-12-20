@@ -101,56 +101,48 @@ test 'a take of an identity while a sweep that found it unheld removes its direc
 	let compilers = made.madeBelow("compilers")
 	let raced = identityNumbered(1)
 	withEntry(compilers, identity: raced)
-	let dir = FilePath.joinedSpelling(compilers, name: raced)
-	let sweep = async sweptPaused(compilers, identity: raced)
-	awaitSignal(raceSignal(dir, step: reachedStep), what: "the sweep's look at the holds")
-	let take = async takeIdentity(compilers, identity: raced, scratches: made.process.scratches())
-	awaitSignal(ownEntry(FilePath.joinedSpelling(compilers, name: holdersFolder), identity: raced, tail: heldTail), what: "the take's hold")
-	signal(raceSignal(dir, step: goStep))
+	var listener = try TcpListener.bind(loopbackHost, port: 0) otherwise panic("lineage test: cannot listen on the loopback")
+	let sweep = async sweptPaused(compilers, identity: raced, port: listener.port())
+	var pausedSweep = stepReached(listener, what: "the sweep's look at the holds")
+	let take = async takenTelling(compilers, identity: raced, scratches: made.process.scratches(), port: listener.port())
+	var heldTake = stepReached(listener, what: "the take's hold")
+	if not File.exists(ownEntry(FilePath.joinedSpelling(compilers, name: holdersFolder), identity: raced, tail: heldTail)) then panic("the take said that it holds {raced} with no hold made")
+	try heldTake.close() otherwise ignore
+	try pausedSweep.close() otherwise ignore
 	_ = await sweep
 	match consumes await take 'taken'
 		some(_) then expectKept(compilers, identity: raced, why: "a take was given it while the sweep ran")
 		none then panic("the take of {raced} was refused while a sweep ran")
 	end 'taken'
+	try listener.close() otherwise ignore
 	made.ended()
 end 'a take of an identity while a sweep that found it unheld removes its directory is given a directory that stays'
 
-let reachedStep = "reached"
+// raceWaitMs bounds each wait of a test that races a take with a sweep for a step of the other, far past what any step takes.
+let raceWaitMs = 30000
 
-let goStep = "go"
+// stepReached waits until the sweep or the take comes to the step that it says at the listener, where a sweep is held until the
+// connection ends, and panics naming what where none comes within raceWaitMs.
+function stepReached(mutates listener TcpListener, what String) returns TcpClient
+	try listener.setAcceptDeadline(raceWaitMs as SocketDeadlineMs) otherwise panic("lineage test: the listener takes no deadline")
+	return try listener.accept() otherwise panic("lineage test: {what} did not come within {raceWaitMs} ms")
+end 'stepReached'
 
-// raceWaitNanos bounds each wait of a test that races a take with a sweep for a step of the other, far past what any step takes.
-let raceWaitNanos = 30000000000 as Count
+// cameTo says at the listener on port that a step is reached, and stays there until the test ends the connection.
+function cameTo(port NetworkPort)
+	var told = try TcpClient.connect(loopbackHost, port: port, deadlineMs: connectMs as SocketDeadlineMs) otherwise panic("lineage test: no test listens for the step")
+	_ = try told.readSome(1) otherwise ByteArray.create(0)
+	try told.close() otherwise ignore
+end 'cameTo'
 
-// raceSignal is the file beside the identity's directory dir by which a test that races a take with a sweep says step is done: no
-// sweep takes it for an identity's directory or an entry of one.
-function raceSignal(dir String, step String) returns FilePath
-	return FilePath.init("{dir}.{step}")
-end 'raceSignal'
-
-function signal(at FilePath)
-	try File.writeText(at.clone(), content: "") otherwise panic("lineage test: the signal {at.path} could not be written")
-end 'signal'
-
-// awaitSignal waits until a file is at at, and panics naming what where none is within raceWaitNanos.
-function awaitSignal(at FilePath, what String)
-	let start = Clock.nowNanos() as Count
-	while not File.exists(at) 'waiting'
-		if (try Clock.nowNanos() as Count - start otherwise 0) > raceWaitNanos then panic("lineage test: {what} did not come within {raceWaitNanos / 1000000000} s")
-		sleep(1)
-	end 'waiting'
-end 'awaitSignal'
-
-// pausedUntilGo holds a sweep that found the identity of dir unheld until its test says go.
-function pausedUntilGo(dir String)
-	signal(raceSignal(dir, step: reachedStep))
-	awaitSignal(raceSignal(dir, step: goStep), what: "the go of the test that holds the sweep")
-end 'pausedUntilGo'
-
-function sweptPaused(compilers String, identity String) returns bool
-	sweepIdentity(compilers, identity: identity, paused: pausedUntilGo)
+function sweptPaused(compilers String, identity String, port NetworkPort) returns bool
+	sweepIdentity(compilers, identity: identity, paused: function(dir String) gives cameTo(port))
 	return true
 end 'sweptPaused'
+
+function takenTelling(compilers String, identity String, scratches scratch.Registry.handle, port NetworkPort) returns Option with String
+	return takeIdentity(compilers, identity: identity, scratches: scratches, held: function(dir String) gives cameTo(port))
+end 'takenTelling'
 
 test 'a process whose compile took an identity leaves no hold of its pid once it ends'
 	var made = TestDirectory.make("lineage-released", of: "cache")
@@ -194,7 +186,7 @@ end 'expectOrderReleases'
 
 // tookIdentity takes identity for a compile in the process of scratches and is the directory of its holders, where it holds it.
 function tookIdentity(compilers String, identity String, scratches scratch.Registry.handle) returns String
-	_ = takeIdentity(compilers, identity: identity, scratches: scratches)
+	_ = takeIdentity(compilers, identity: identity, scratches: scratches, held: unraced)
 	let holders = FilePath.joinedSpelling(compilers, name: holdersFolder)
 	if not File.exists(ownEntry(holders, identity: identity, tail: heldTail)) then panic("the compile's process holds no entry of {identity} while it runs")
 	return holders

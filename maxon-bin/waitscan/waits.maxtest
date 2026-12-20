@@ -1,0 +1,84 @@
+// shown is the loops that wait of a text, each `<scope> <label>`.
+function shown(text String) returns String
+	let scanned = scan("a.maxtest", text: text)
+	for e in scanned.errors 'errors'
+		panic("waitscan: a test's text does not parse: {e.format()}")
+	end 'errors'
+	var lines = ast.StringList.create(0)
+	for loop in scanned.loops 'loops'
+		lines.push("{loop.scope} {loop.label}")
+	end 'loops'
+	return lines.joined(separator: "; ")
+end 'shown'
+
+// body is a function of the lines, each one level into it.
+function body(lines ast.StringList) returns String
+	return "function look()\n\t{lines.joined(separator: "\n\t")}\nend 'look'\n"
+end 'body'
+
+test 'a loop whose body sleeps or yields waits, whichever call it writes'
+	for call in waitingCalls 'calls'
+		Expect.equal(shown(body(["while not come() 'looks'", "\t{call}(5)", "end 'looks'"])), expected: "look looks", message: call)
+	end 'calls'
+end 'a loop whose body sleeps or yields waits, whichever call it writes'
+
+test 'a call in a nested block, a handler, an arm, a closure and an expression is in the loop'
+	Expect.equal(shown(body(["for i in 0 upto 3 'each'", "\tif i == 1 'one'", "\t\tsleep(5)", "\tend 'one'", "end 'each'"])), expected: "look each")
+	Expect.equal(shown(body(["for i in 0 upto 3 'each'", "\ttry risky() otherwise 'failed'", "\t\tsleep(5)", "\tend 'failed'", "end 'each'"])), expected: "look each")
+	Expect.equal(shown(body(["for i in 0 upto 3 'each'", "\tmatch i 'which'", "\t\t0 then sleep(5)", "\t\tdefault then continue 'each'", "\tend 'which'", "end 'each'"])), expected: "look each")
+	Expect.equal(shown(body(["for i in 0 upto 3 'each'", "\trun(function() gives sleep(5))", "end 'each'"])), expected: "look each")
+	Expect.equal(shown(body(["for i in 0 upto 3 'each'", "\tif i == 1 then sleep(5)", "end 'each'"])), expected: "look each")
+end 'a call in a nested block, a handler, an arm, a closure and an expression is in the loop'
+
+test 'every loop that holds the call waits, and a loop beside it does not'
+	Expect.equal(shown(body(["while more() 'outer'", "\twhile not come() 'inner'", "\t\tsleep(5)", "\tend 'inner'", "\tfor i in 0 upto 3 'beside'", "\t\tcount(i)", "\tend 'beside'", "end 'outer'"])), expected: "look outer; look inner")
+end 'every loop that holds the call waits, and a loop beside it does not'
+
+test 'the condition of a while is in the loop, and what a for runs over is not'
+	Expect.equal(shown(body(["while osyield() == 0 'looks'", "\tcount(1)", "end 'looks'"])), expected: "look looks")
+	Expect.equal(shown(body(["for i in 0 upto osyield() 'each'", "\tcount(i)", "end 'each'"])), expected: "")
+end 'the condition of a while is in the loop, and what a for runs over is not'
+
+test 'a call of another function, a member of another value and the text of a string do not wait'
+	Expect.equal(shown(body(["sleep(5)", "while more() 'looks'", "\tpause()", "\ttree.sleep(5)", "\tprint(\"sleep(5)\")", "end 'looks'"])), expected: "")
+end 'a call of another function, a member of another value and the text of a string do not wait'
+
+test 'a loop is named by its function, its method or its test, on every branch of a directive'
+	let loop = "while not come() 'looks'\n\t\t\tsleep(5)\n\t\tend 'looks'"
+	let text = "type Nest\n\tvar bird as int\n\n\tfunction watch()\n\t\t{loop}\n\tend 'watch'\nend 'Nest'\n\n#if os(macOS)\n\tfunction first()\n\t\t{loop}\n\tend 'first'\n#else\n\tfunction second()\n\t\t{loop}\n\tend 'second'\n#endif\n"
+	Expect.equal(shown(text), expected: "Nest.watch looks; first looks; second looks")
+	Expect.equal(shown("test 'the bird comes'\n\twhile not come() 'looks'\n\t\tsleep(5)\n\tend 'looks'\nend 'the bird comes'\n"), expected: "test 'the bird comes' looks")
+end 'a loop is named by its function, its method or its test, on every branch of a directive'
+
+test 'an import of the host waits by the name of the function that it calls'
+	for call in ["__Raw.callImport1(\"Sleep\", 5)", "__Raw.callImport2(\"Sleep\", 5, 0)"] 'sleeps'
+		Expect.equal(shown(body(["while more() 'looks'", "\t_ = {call}", "end 'looks'"])), expected: "look looks", message: call)
+	end 'sleeps'
+	for call in ["__Raw.callImport1(\"CloseHandle\", 5)", "__Raw.callImport1(named, 5)", "pause(\"Sleep\")"] 'others'
+		Expect.equal(shown(body(["sleep(5)", "while more() 'looks'", "\t_ = {call}", "end 'looks'"])), expected: "", message: call)
+	end 'others'
+end 'an import of the host waits by the name of the function that it calls'
+
+test 'a call of a callable of the file that waits itself is a wait'
+	let loop = "while more() 'looks'\n\t\t"
+	let pause = "function pause()\n\tsleep(5)\nend 'pause'\n"
+	Expect.equal(shown("{pause}function look()\n\t{loop}pause()\n\tend 'looks'\nend 'look'\n"), expected: "look looks")
+	let nest = "type Nest\n\tvar bird as int\n\n\tfunction rest()\n\t\tsleep(5)\n\tend 'rest'\n\n\tfunction watch()\n\t\t{loop}\tself.rest()\n\t\tend 'looks'\n\tend 'watch'\nend 'Nest'\n"
+	Expect.equal(shown(nest), expected: "Nest.watch looks")
+	Expect.equal(shown("{nest}function look()\n\t{loop}Nest.rest()\n\tend 'looks'\nend 'look'\n"), expected: "Nest.watch looks; look looks")
+	Expect.equal(shown("{nest}type Tree\n\tvar leaf as int\n\n\tfunction watch()\n\t\t{loop}\tself.rest()\n\t\tend 'looks'\n\tend 'watch'\nend 'Tree'\n"), expected: "Nest.watch looks")
+end 'a call of a callable of the file that waits itself is a wait'
+
+test 'a loop that starts a coroutine waits for its arguments alone'
+	let pause = "function pause(n int)\n\tsleep(5)\nend 'pause'\n"
+	Expect.equal(shown("{pause}{body(["while more() 'looks'", "\tstarted.push(async pause(1))", "end 'looks'"])}"), expected: "")
+	Expect.equal(shown("{pause}{body(["while more() 'looks'", "\tstarted.push(async pause(osyield()))", "end 'looks'"])}"), expected: "look looks")
+end 'a loop that starts a coroutine waits for its arguments alone'
+
+test 'a text that the scan cannot read whole says where and why'
+	for (text, place) in [("function look()\n\tsleep(5)\n\tlet s = \"open\nend 'look'\n", "error E1002: a.maxon:3:"), ("function look()\n#if os(Windows)\n\twhile come() 'looks'\n#else\n\twhile more() 'looks'\n#endif\n\t\tsleep(5)\n\tend 'looks'\nend 'look'\n", "error E2")] 'texts'
+		let scanned = scan("a.maxon", text: text)
+		let first = try scanned.errors.first() otherwise panic("waitscan: no error of {text}")
+		if not first.format().startsWith(place) then panic("waitscan: {text} gave \"{first.format()}\"")
+	end 'texts'
+end 'a text that the scan cannot read whole says where and why'

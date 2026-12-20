@@ -68,11 +68,12 @@ typealias Lineages = Array with Lineage
 // left (sweepIdentity), so a sweep that removes the directory has done so before the take makes it. The hold comes before the
 // record too, so that a process that sweeps between the two finds it held. A compiler that goes with the run that copied it
 // (goesWithItsRun) records no lineage: its identity is its original's.
-function takeIdentity(compilers String, identity String, scratches scratch.Registry.handle) returns Option with String
+function takeIdentity(compilers String, identity String, scratches scratch.Registry.handle, held RaceStep) returns Option with String
 	let holders = FilePath.joinedSpelling(compilers, name: holdersFolder)
 	if not holdIdentity(holders, identity: identity, scratches: scratches) then return Option.none
-	if not sweepsPassed(holders, identity: identity) then return Option.none
 	let dir = FilePath.joinedSpelling(compilers, name: identity)
+	held(dir)
+	if not sweepsPassed(holders, identity: identity) then return Option.none
 	try project.makeDirectories(dir) otherwise return Option.none
 	let image = checkout.runningImage().path.clone()
 	if not goesWithItsRun(image) then recordLineage(compilers, image: image, identity: identity, now: fileSystemNow(compilers), stamp: Clock.nowNanos() as Count)
@@ -242,16 +243,17 @@ function sweepSuperseded(compilers String)
 			continue 'entries'
 		end 'swept'
 		if not isIdentityName(name) or named.contains(name) then continue 'entries'
-		sweepIdentity(compilers, identity: name, paused: unpaused)
+		sweepIdentity(compilers, identity: name, paused: unraced)
 	end 'entries'
 end 'sweepSuperseded'
 
-// SweepPause is called where a sweep has found an identity unheld, before the identity's directory, which it is given, leaves
-// its name: a test holds the sweep there to race a take with it.
-typealias SweepPause = function(String)
+// RaceStep is called with an identity's directory at the step of a sweep or of a take of it that a race between the two turns on:
+// where the sweep has found the identity unheld, before the directory leaves its name, and where the take has made its hold, before
+// it looks for marks. A test holds the sweep at its step, and is told of the take's.
+typealias RaceStep = function(String)
 
-function unpaused(dir String)
-end 'unpaused'
+function unraced(dir String)
+end 'unraced'
 
 // sweepIdentity deletes the directory of identity in compilers, which no record names, where no process holds identity. Its mark
 // in holdersFolder is made before it looks at the holds and stays until the directory has left its name, and a take makes its
@@ -260,7 +262,7 @@ end 'unpaused'
 // has is another of its sweeps of identity, which decides alone. The directory leaves its name whole, by one rename to an
 // entry of this process, and is deleted once the mark is gone, so a take waits no longer than a look and a rename; one the
 // system does not rename, as Windows does not while a file in it is open, stays for the next sweep.
-function sweepIdentity(compilers String, identity String, paused SweepPause)
+function sweepIdentity(compilers String, identity String, paused RaceStep)
 	let holders = FilePath.joinedSpelling(compilers, name: holdersFolder)
 	try project.makeDirectories(holders) otherwise return
 	let aside = ownEntry(compilers, identity: identity, tail: sweptTail)

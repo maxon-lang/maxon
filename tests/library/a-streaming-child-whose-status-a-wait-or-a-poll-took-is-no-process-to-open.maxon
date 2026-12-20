@@ -31,11 +31,6 @@ let childMode = "exit"
 
 let childExitCode = 7 as ExitInt
 
-// How long the program polls a child that is to exit at once, and how long it pauses between two polls.
-let pollBoundMs = 10000
-
-let pollLookMs = 1 as Milliseconds
-
 function spawnChild() returns StreamingSubprocess throws MxSubprocessError
 	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
 	var arguments = StringArray.create(0)
@@ -109,26 +104,25 @@ function waitsOutTheEnd(held ProcessHandle) returns bool
 	#endif
 end 'waitsOutTheEnd'
 
-// polledExit polls a child until a poll sees its exit, as long as pollBoundMs.
-function polledExit(streaming StreamingSubprocess) returns bool
-	let begun = Clock.nowMs()
-	while true 'polls'
-		match streaming.pollExit() 'polled'
-			exited(code) then return code == childExitCode
-			reapedElsewhere then return false
-			running then sleep(pollLookMs)
-		end 'polled'
-		if Clock.elapsedMs(begun) >= pollBoundMs then return false
-	end 'polls'
+// polledExit waits for the child's end on a handle of it, which takes no status, and polls once. On Linux the handle tells of the end
+// before the run's reaper has passed on the status, which a poll reads, so the end of the tree, which waits for the status and takes
+// none, comes between the two.
+function polledExit(streaming StreamingSubprocess, held ProcessHandle) returns bool
+	if not waitsOutTheEnd(held) then return false
+	#if os(Linux)
+		_ = streaming.endTree()
+	#endif
+	return match streaming.pollExit() 'polled'
+		exited(code) gives code == childExitCode
+		reapedElsewhere or
+		running gives false
+	end 'polled'
 end 'polledExit'
 
-// statusTaken has a wait, or polls that end with the one that sees the exit, take the child's status, and says whether it gave the
-// child's exit code.
-function statusTaken(streaming StreamingSubprocess, byPoll bool) returns bool
-	if byPoll then return polledExit(streaming)
+function waitGivesCode(streaming StreamingSubprocess) returns bool
 	let code = try streaming.wait() otherwise return false
 	return code == childExitCode
-end 'statusTaken'
+end 'waitGivesCode'
 
 // letGo starts a child and opens a handle of it, has a wait or a poll take its status, and asks the child, its id and the handle what
 // is left of it, before its run is released.
@@ -144,14 +138,14 @@ function letGo(byPoll bool) returns bool
 		return false
 	end 'unopened'
 	let kept = held.identity()
-	let taken = statusTaken(streaming, byPoll: byPoll)
+	let taken = polledExit(streaming, held: held) if byPoll else waitGivesCode(streaming)
 	if taken 'asked'
 		print("{after} the details are notFound: {detailsNotFound(streaming)}\n")
 		print("{after} openProcess is notFound: {openProcessNotFound(streaming)}\n")
 		print("{after} the id names no other process: {namesNoOther(id, kept: kept)}\n")
 		print("{after} the child has ended: {try streaming.hasEnded() otherwise false}\n")
 		print("{after} waitExit gives the exit code: {waitExitGivesCode(streaming)}\n")
-		print("{after} another wait gives the exit code: {statusTaken(streaming, byPoll: false)}\n")
+		print("{after} another wait gives the exit code: {waitGivesCode(streaming)}\n")
 		print("{after} the handle opened before it has ended: {try held.hasEnded() otherwise false}\n")
 		print("{after} the handle opened before it keeps the child's identity: {held.identity() == kept}\n")
 		print("{after} the handle opened before it waits out the end: {waitsOutTheEnd(held)}\n")

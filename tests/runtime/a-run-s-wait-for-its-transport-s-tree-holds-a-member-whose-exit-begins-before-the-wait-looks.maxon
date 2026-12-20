@@ -9,6 +9,7 @@
 // count would return while the member still ends. The run waits on a green thread of its own, which looks at the member's handle, as
 // ProcessHandle.hasEnded does, as soon as the run returns. The trial runs in a middle program started with a console of its own, which
 // the child shares, so that the run's tree holds no console host.
+// with: runtime/looks
 // with: runtime/members
 // with: runtime/runs
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
@@ -90,7 +91,7 @@ let runRecordBytes = 24 as Count
 				let process = processOpened(pid, ends: true)
 				if process == 0 then panic("the member {pid} did not open")
 				_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: 1)
-				unlisted = unlistedWithin(job, pid: pid)
+				unlisted = lookUntil(UnsignalledState.unlistedByJob(job, pid: pid), withinNanos: unlistedWithinMs * nanosPerMilli)
 				__Raw.storeRelease(record, offset: runMemberOffset, value: process)
 			end 'first'
 			letHeldGo()
@@ -106,27 +107,6 @@ let runRecordBytes = 24 as Count
 		rendezvousClose(rendezvous)
 		return 0
 	end 'trial'
-
-	// unlistedWithin waits until the job lists an ended member no more, and says whether it came to within its bound.
-	function unlistedWithin(job Count, pid Count) returns bool
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: unlistedWithinMs * nanosPerMilli)
-		while monotonicNanos() < deadline 'look'
-			if not jobLists(job, pid: pid) then return true
-		end 'look'
-		return false
-	end 'unlistedWithin'
-
-	// jobLists is whether a job's list of its processes names an id.
-	function jobLists(job Count, pid Count) returns bool
-		let ids = jobIds(job)
-		if ids == 0 then panic("the job of the run gave no list")
-		var listed = false
-		for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'ids'
-			if __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes)) == pid then listed = true
-		end 'ids'
-		freeUncounted(ids)
-		return listed
-	end 'jobLists'
 
 	// runAwaitedMain waits for the run whose handle is in the record that is its argument, and says in the record, as soon as the run
 	// has returned, whether the handle of the member that the trial opened was signalled then. It ends the holds, of which none is to come.

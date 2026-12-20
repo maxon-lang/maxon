@@ -18,7 +18,9 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    origin/main": main moves, and such a diff reverts what landed meanwhile. **A change to Maxon source is held to the
    duplication ledger** (the step `duplication ledger`, `tools/dupes/`; `maxon-bin/AGENTS.md`, "No duplicated
    logic"): every group the change takes part in is folded, or gets a row with its
-   reason, and the landing report says what was folded. Squash a task's commits into one before you rebase, and keep
+   reason, and the landing report says what was folded. **A change to a test is held to the waits ledger** (the step `waits
+   ledger`, `tools/waits/README.md`): a loop that sleeps or yields to look again for a state with an event waits for that event instead,
+   and any other such loop gets its row. Squash a task's commits into one before you rebase, and keep
    `git rerere` off in a task's worktree: a replayed resolution from an earlier rebase is stale. A red variant (the
    tree with the fix undone, to show a test fails before it) is built as its own binary under `temp/<task>/`, from a
    tree of its own, never by editing the tree you land.
@@ -193,7 +195,7 @@ file that declares no test runs its directory, or its project, unfiltered. A cas
 **By the paths changed** (the landing commits their output, or they test the gate or the compiler): a generator change, a path of
 `tools/gen/`, a generator's input or a `*_gen.*` file, adds `generators`, which fail on a stale generated file, and `generators' tests`;
 `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`; a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`,
-`runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; any path under `maxon-bin/` or `stdlib/`, or `docs/STDLIB_REFERENCE.md`, adds `selftest` (the
+`runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/` or `tools/`, `tools/waits/`, or the sources of the scan (`maxon-bin/waitscan/`), of the spec runner (`maxon-bin/driver/spec*.maxon`) or of the step (`tools/gate/waits/`) adds `waits ledger`; any path under `maxon-bin/` or `stdlib/`, or `docs/STDLIB_REFERENCE.md`, adds `selftest` (the
 compiler's tests, which the build and the chain do not hold it to, and which hold the library reference to the library's public declarations); a `.maxon` file, or a `.maxtest` file but a manual one (a deleted
 one too), of a module of `stdlib/` whose directory holds files of tests adds `stdlib's tests`, run as `test stdlib/<module>` for each
 such module, the library's base (`core`, `_helpers`) as any other (a module whose files of tests declare no test, helpers its spec

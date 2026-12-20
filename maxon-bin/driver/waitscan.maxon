@@ -1,0 +1,148 @@
+// The waitscan command reports the loops under its paths that sleep or yield (waitscan.scan), in programs, files of tests, driver
+// files, stored fixtures and the live cases of spec files.
+
+// caseHonours is every run that the scan takes a spec case to be live in: a run that includes the network, on a host that lacks
+// nothing.
+let caseHonours = RunHonours.make(true, present: HostCapability.allCases)
+
+// PlacedWait is a loop that waits by its file, where it is in it, and what a report calls the code that holds it.
+type PlacedWait
+	var file as String
+	var scope as String
+	var label as String
+	var line as Count
+
+	static function make(file String, scope String, label String, line Count) returns PlacedWait
+		return PlacedWait{file: file.clone(), scope: scope.clone(), label: label.clone(), line: line}
+	end 'make'
+end 'PlacedWait'
+
+typealias PlacedWaits = Array with PlacedWait
+
+// WaitReport is what a scan of files found, and each text that it could not read whole, by its place and why.
+type WaitReport
+	var files as Count
+	var waits as PlacedWaits
+	var skipped as ast.StringList
+
+	static function new() returns WaitReport
+		return WaitReport{files: 0, waits: PlacedWaits.create(0), skipped: ast.StringList.create(0)}
+	end 'new'
+
+	// addFile scans the file, whose path the report shows with `/` between its parts on every host.
+	function addFile(mutates self, path String, text String)
+		files = table.successor(files)
+		let shown = FilePath.toSlash(path)
+		if endsWith(path, suffix: specExtension) 'spec'
+			self.addSpec(shown, text: text)
+		end 'spec' else 'source'
+			if not isRefusedProgram(path, text: text) then self.addSource(shown, text: text, source: project.builtName(path), part: text, begin: 0, specCase: Option.none)
+		end 'source'
+	end 'addFile'
+
+	function addSpec(mutates self, path String, text String)
+		match consumes parseSpec(text, grantsStaging: true) 'parsed'
+			ok(tests) then self.addCases(path, text: text, tests: tests)
+			malformed(line, reason) then skipped.push("{path}:{line}: {reason}")
+		end 'parsed'
+	end 'addSpec'
+
+	function addCases(mutates self, path String, text String, tests SpecTests)
+		for test in tests 'tests'
+			if not isLiveCase(test, text: text) then continue 'tests'
+			let program = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
+			let sections = markedSections(program)
+			if sections.count() == 0 then self.addSource(path, text: text, source: "{test.name}{sourceExtension}", part: program, begin: test.sourceStart, specCase: Option.some(test.name.clone()))
+			for section in sections 'sections'
+				if project.isSourceFile(section.name) then self.addSource(path, text: text, source: section.name, part: section.text, begin: offsetBy(test.sourceStart, by: section.start), specCase: Option.some(test.name.clone()))
+			end 'sections'
+		end 'tests'
+	end 'addCases'
+
+	// addSource scans a part of the text of the file that is the source of the name, which begins at begin. A loop of a spec case is the case's,
+	// whichever of its functions holds it.
+	function addSource(mutates self, path String, text String, source String, part String, begin Count, specCase Option with String)
+		let scanned = waitscan.scan(source, text: part)
+		for e in scanned.errors 'errors'
+			let within = e.line if e.located else lineAtOffset(part, offset: e.site.offset as Count)
+			skipped.push("{path}:{offsetBy(lineAtOffset(text, offset: begin), by: table.predecessor(within))}: {e.code}: {e.message}")
+		end 'errors'
+		for loop in scanned.loops 'loops'
+			let scope = match specCase 'scope'
+				some(name) gives name.clone()
+				none gives loop.scope.clone()
+			end 'scope'
+			waits.push(PlacedWait.make(path, scope: scope, label: loop.label, line: lineAtOffset(text, offset: offsetBy(begin, by: loop.offset))))
+		end 'loops'
+	end 'addSource'
+
+	function shown() returns String
+		var out = ""
+		for reason in skipped 'skipped'
+			out = "{out}skipped  {reason}\n"
+		end 'skipped'
+		for w in waits 'waits'
+			out = "{out}{w.file}:{w.line}  {w.label}  in {w.scope}\n"
+		end 'waits'
+		return "{out}\n{counted(waits.count(), one: "loop", many: "loops")} that wait in {counted(files, one: "file", many: "files")}, {skipped.count()} skipped\n"
+	end 'shown'
+
+	function json() returns String
+		var doc = JsonDoc.create()
+		var listed = JsonNodeIdArray.create(0)
+		for w in waits 'waits'
+			var fields = JsonFields.new()
+			fields.text(doc, key: "file", value: w.file)
+			fields.text(doc, key: "scope", value: w.scope)
+			fields.text(doc, key: "label", value: w.label)
+			fields.number(doc, key: "line", value: w.line)
+			listed.push(fields.object(doc))
+		end 'waits'
+		var fields = JsonFields.new()
+		fields.number(doc, key: "files", value: files)
+		fields.node("skipped", value: stringsJson(doc, texts: skipped))
+		fields.array(doc, key: "loops", items: listed)
+		return fields.root(doc)
+	end 'json'
+end 'WaitReport'
+
+// isRefusedProgram is whether the file is a program of the corpus that claims a compile error, which runs nowhere and may not parse.
+function isRefusedProgram(path String, text String) returns bool
+	if not path.endsWith(sourceExtension) then return false
+	for line in text.split(newlineText) 'lines'
+		if line.startsWith(expectErrorPrefix) then return true
+	end 'lines'
+	return false
+end 'isRefusedProgram'
+
+// isLiveCase is whether some target runs the case's program: it has one, nothing skips it there, and the case pins no refusal of it.
+function isLiveCase(test SpecTest, text String) returns bool
+	if not test.hasSource then return false
+	for target in ast.knownTargets() 'targets'
+		if not skipReasonFor(test, text: text, target: target, honours: caseHonours).isSome() and not resultFence(test, base: compilerErrorFence, target: target).isSome() then return true
+	end 'targets'
+	return false
+end 'isLiveCase'
+
+// waitscanCommand is the waitscan command: rest holds the command's name, then the paths and the option in any order.
+function waitscanCommand(rest StringArray) returns ExitCode
+	return match consumes pathWords(rest, command: commandline.waitscanCommandName, known: [commandline.jsonFlag]) 'words'
+		some(words) gives waitscanPaths(words.paths, json: words.has(commandline.jsonFlag))
+		none gives commandline.refusedExitCodeOf(commandline.waitscanCommandName)
+	end 'words'
+end 'waitscanCommand'
+
+function waitscanPaths(paths ast.StringList, json bool) returns ExitCode
+	var found = ast.StringList.create(0)
+	if not collectSourceFilesOf(paths, kinds: SourceKinds.run, files: found) then return diagnosticsExitCode
+	var made = WaitReport.new()
+	for path in found 'files'
+		made.addFile(path, text: readText(path))
+	end 'files'
+	if json 'json'
+		print("{made.json()}\n")
+	end 'json' else 'text'
+		print(made.shown())
+	end 'text'
+	return 0
+end 'waitscanPaths'

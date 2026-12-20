@@ -323,8 +323,9 @@ r=421
 **A RENOUNCED COROUTINE THAT PARKS AFTER ITS DROP IS ABANDONED AT EXIT, NOT RUN AND NOT AN ABORT.** `child`
 has started when `p.cancel()` renounces it, so it runs its body out — and parks on `sleep(0)` after `main` has
 returned. No promise is outstanding, so the exit drain ends at once and the workers are stopped; the service
-spawned first leaves a worker parked, which the teardown's signal wakes with `child`'s deadline already due. The
-worker may fire that deadline onto its own processor, and the exit it takes next must still leave cleanly.
+spawned first leaves a worker parked once `Scheduler.quiesce()` has answered, which the teardown's signal wakes
+with `child`'s deadline already due. The worker may fire that deadline onto its own processor, and the exit it takes
+next must still leave cleanly.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -355,11 +356,7 @@ end 'startAndStopAService'
 
 function main() returns ExitCode
 	startAndStopAService()
-	var i = 0 as Integer
-	while i < 2000 'settle'
-		Scheduler.yield()
-		i = i + 1
-	end 'settle'
+	_ = Scheduler.quiesce()
 	let p = async child()
 	Scheduler.yield()
 	p.cancel()

@@ -138,6 +138,21 @@ export function isLaidOutFile(name String) returns bool
 	return isMaxonText(name) or name.endsWith(markdownExtension)
 end 'isLaidOutFile'
 
+// storedFixtureExtension ends the name of Maxon text that a test keeps beside it and builds under the name without this ending, so
+// that no walk takes it for a program where it lies.
+let storedFixtureExtension = ".fixture"
+
+// isStoredFixture is whether a file name is that of Maxon text stored so.
+export function isStoredFixture(name String) returns bool
+	return name.endsWith(storedFixtureExtension) and isMaxonText(builtName(name))
+end 'isStoredFixture'
+
+// builtName is the name that the text of a file is built under, its own but for one stored as a fixture.
+export function builtName(name String) returns String
+	if not name.endsWith(storedFixtureExtension) then return name.clone()
+	return name.sliceBytes(0, endPos: try name.byteLength() - storedFixtureExtension.byteLength() otherwise panic("a name shorter than its own ending")).clone()
+end 'builtName'
+
 // ignoreMarkerName is the name of the file that keeps a directory, and what is below it, out of the program that discovers it.
 export let ignoreMarkerName = ".maxonignore"
 
@@ -2477,25 +2492,25 @@ export function testFilesUnder(dir String, includesManual bool, mutates walk Wal
 	return found
 end 'testFilesUnder'
 
-// formattedFilesUnder are the files that isLaidOutFile names of each directory the walk goes into at and under dir: what `fmt` and
-// the commands that rewrite source read.
-export function formattedFilesUnder(dir String, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
+// maxonTextUnder are the files that isLaidOutFile or isStoredFixture names of each directory the walk goes into at and under dir, for
+// the commands that read files as text, each of which takes the kinds it reads.
+export function maxonTextUnder(dir String, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
 	var found = ast.StringList.create(0)
 	for listed in listedUnder(dir, given: dir, walk: walk, errs: errs) 'listed'
 		if not listed.walked then continue 'listed'
-		addLaidOut(listed.listing.files, found: found)
-		addLaidOut(listed.listing.tests, found: found)
-		addLaidOut(listed.listing.projectFiles, found: found)
-		addLaidOut(listed.listing.others, found: found)
+		addMaxonText(listed.listing.files, found: found)
+		addMaxonText(listed.listing.tests, found: found)
+		addMaxonText(listed.listing.projectFiles, found: found)
+		addMaxonText(listed.listing.others, found: found)
 	end 'listed'
 	return found
-end 'formattedFilesUnder'
+end 'maxonTextUnder'
 
-function addLaidOut(paths ast.StringList, mutates found ast.StringList)
+function addMaxonText(paths ast.StringList, mutates found ast.StringList)
 	for path in paths 'paths'
-		if isLaidOutFile(path) then found.push(path.clone())
+		if isLaidOutFile(path) or isStoredFixture(path) then found.push(path.clone())
 	end 'paths'
-end 'addLaidOut'
+end 'addMaxonText'
 
 function addFilesUnder(dir String, given String, tests bool, includesManual bool, mutates walk Walk, mutates found ast.StringList, mutates errs diag.ErrorList)
 	for listed in listedUnder(dir, given: given, walk: walk, errs: errs) 'listed'

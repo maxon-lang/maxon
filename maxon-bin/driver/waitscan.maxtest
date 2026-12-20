@@ -1,0 +1,54 @@
+let waitingProgram = "```maxon\nfunction main() returns ExitCode\n\tfor i in 0 upto 3 'naps'\n\t\tsleep(5)\n\tend 'naps'\n\treturn 0\nend 'main'\n```\n"
+
+// waitingCase is a case whose program waits in a loop, with the lines before the program and the blocks after it.
+function waitingCase(name String, lines String, blocks String) returns String
+	return "<!-- test: {name} -->\n{lines}{waitingProgram}{blocks}\n"
+end 'waitingCase'
+
+// waitsShown is the loops found in a file of the text, each `<scope> <label> <line>`, with what the scan skipped.
+function waitsShown(path String, text String) returns String
+	var made = WaitReport.new()
+	made.addFile(path, text: text)
+	var lines = made.skipped.clone()
+	for w in made.waits 'waits'
+		lines.push("{w.scope} {w.label} {w.line}")
+	end 'waits'
+	return lines.joined(separator: "; ")
+end 'waitsShown'
+
+test 'a loop of a spec case is the live case that holds it, by its line of the spec file'
+	let refused = "```maxoncstderr\nerror E3005: <fragment>:1:1: no\n```\n"
+	let live = waitingCase("waits.live", lines: "<!-- unsupported-targets: x64-windows -->\n", blocks: readExit)
+	let byHand = waitingCase("waits.by-hand", lines: "<!-- manual: it is slow -->\n", blocks: readExit)
+	Expect.equal(waitsShown("specs/waits.md", text: "{readHeader}{live}{byHand}"), expected: "waits.live naps 12; waits.by-hand naps 26")
+	let skipped = waitingCase("waits.skipped", lines: "<!-- skip: it is not of this language -->\n", blocks: readExit)
+	let pinned = waitingCase("waits.refused", lines: "", blocks: refused)
+	Expect.equal(waitsShown("specs/waits.md", text: "{readHeader}{skipped}{pinned}"), expected: "")
+end 'a loop of a spec case is the live case that holds it, by its line of the spec file'
+
+test 'each Maxon file of a spec case is scanned, and its data is not'
+	let program = "```maxon\n// --- file: main.maxon\nfunction main() returns ExitCode\n\treturn nap()\nend 'main'\n// --- file: notes.txt\nsleep(\"\n// --- file: nap.maxon\nfunction nap() returns ExitCode\n\twhile more() 'naps'\n\t\tsleep(5)\n\tend 'naps'\n\treturn 0\nend 'nap'\n```\n"
+	Expect.equal(waitsShown("specs/waits.md", text: "{readHeader}<!-- test: waits.files -->\n{program}{readExit}"), expected: "waits.files naps 18")
+end 'each Maxon file of a spec case is scanned, and its data is not'
+
+let nappingText = "function nap()\n\twhile more() 'naps'\n\t\tsleep(5)\n\tend 'naps'\nend 'nap'\n"
+
+test 'a program of the corpus and a stored fixture are scanned, and a program that claims a compile error is not'
+	Expect.equal(waitsShown("tests/run/naps.maxon", text: nappingText), expected: "nap naps 2")
+	Expect.equal(waitsShown("tests/servers/dap/fixtures/naps/main.maxon.fixture", text: nappingText), expected: "nap naps 2")
+	Expect.equal(waitsShown("tests/errors/naps.maxon", text: "{expectErrorPrefix} E2001\n{nappingText}function\n"), expected: "")
+end 'a program of the corpus and a stored fixture are scanned, and a program that claims a compile error is not'
+
+test 'a text that the scan cannot read is skipped by its place and why'
+	let unparsed = waitsShown("tests/run/naps.maxon", text: "{nappingText}function look()\n\twhile come() 'looks'\n\t\tsleep(5)\nend 'look'\n")
+	if not unparsed.startsWith("tests/run/naps.maxon:") or not unparsed.contains(": E") then panic("a function that does not parse is not skipped: {unparsed}")
+	if not unparsed.contains("nap naps 2") then panic("the functions beside it are not scanned: {unparsed}")
+	Expect.equal(waitsShown("specs/waits.md", text: "{readHeader}<!-- test: waits.open -->\n```maxon\nsleep(\"\n```\n{readExit}"), expected: "specs/waits.md:10: E1002: Unterminated string literal")
+	Expect.equal(waitsShown("specs/waits.md", text: "{readHeader}<!-- test: waits.unclosed -->\n{waitingProgram}"), expected: "specs/waits.md:8: the case has no block that says what its run prints, exits with or is refused with")
+end 'a text that the scan cannot read is skipped by its place and why'
+
+test 'the JSON report of waitscan holds each loop by its file, its scope, its label and its line'
+	var made = WaitReport.new()
+	made.addFile("naps.maxon", text: nappingText)
+	Expect.equal(made.json(), expected: "\{\"files\":1,\"skipped\":[],\"loops\":[\{\"file\":\"naps.maxon\",\"scope\":\"nap\",\"label\":\"naps\",\"line\":2\}]\}")
+end 'the JSON report of waitscan holds each loop by its file, its scope, its label and its line'

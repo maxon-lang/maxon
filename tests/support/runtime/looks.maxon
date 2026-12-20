@@ -22,6 +22,9 @@ export union UnsignalledState
 	// This many threads sleep on the runtime's lock at an address: a sleeper is linked through the word that a wait for the lock of a
 	// test's holds would take, so lock2 tells no test of it.
 	asleepOnRuntimeLock(lockAddress Count, sleepers Count)
+	// A job of the runtime lists an ending member no more: its handle is signalled only later, and the job's port, which hears of the
+	// member's exit, is the runtime's own.
+	unlistedByJob(job Count, pid Count)
 end 'UnsignalledState'
 
 // lookUntil looks until the state has come, for at most withinNanos, and is whether it has.
@@ -41,6 +44,7 @@ function hasCome(state UnsignalledState) returns bool
 		reapedByAnother(pid) gives isReaped(pid)
 		consoleGone gives hasNoConsole()
 		asleepOnRuntimeLock(lockAddress, sleepers) gives lockSleepers(lockAddress) >= sleepers
+		unlistedByJob(job, pid) gives not jobLists(job, pid: pid)
 	end 'state'
 end 'hasCome'
 
@@ -116,8 +120,24 @@ end 'lockSleepers'
 	function hasNoConsole() returns bool
 		return dword(__Raw.callImport0("GetConsoleCP")) == 0
 	end 'hasNoConsole'
+
+	// jobLists is whether a job's list of its processes names an id.
+	function jobLists(job Count, pid Count) returns bool
+		let ids = jobIds(job)
+		if ids == 0 then panic("the job of the run gave no list")
+		var listed = false
+		for i in 0 upto __Raw.loadWord32(ids, offset: jobListedOffset) 'ids'
+			if __Raw.loadWord(ids, offset: headedBytes(jobIdsOffset, count: i, each: wordBytes)) == pid then listed = true
+		end 'ids'
+		freeUncounted(ids)
+		return listed
+	end 'jobLists'
 #else
 	function hasNoConsole() returns bool
 		panic("a console is Windows's alone")
 	end 'hasNoConsole'
+
+	function jobLists(job Count, pid Count) returns bool
+		panic("the job {job} that would list process {pid} is Windows's alone")
+	end 'jobLists'
 #endif

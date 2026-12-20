@@ -1,0 +1,218 @@
+// The scan for the loops that wait: a loop whose body holds a call that sleeps or gives its thread up.
+
+// waitingCalls are those calls as a program writes them: the library's, the runtime's, and the library's own by its module's name.
+let waitingCalls = ["sleep", "sleep.sleep", "__Builtins.sleep", "Scheduler.yield", "greenSleep", "greenYield", "sleepMicros", "sleepMs", "sysNanosleep", "osyield"]
+
+// hostSleeps are the host's calls that sleep, which a program of the runtime tier makes by name (importCall).
+let hostSleeps = ["Sleep"]
+
+// importCall starts the name of every intrinsic that calls the function of the host that its first argument names.
+let importCall = "__Raw.callImport"
+
+let ownMember = "self."
+
+let scopeSeparator = "."
+
+// scannedModule numbers the module of one file's parse, whose diagnostics the scan never shows.
+let scannedModule = 0 as diag.ModuleID
+
+// WaitingLoop is a loop that waits: the callable that writes it, its label, and where it starts in the text.
+export type WaitingLoop
+	export var scope as String
+	export var label as String
+	export var offset as Count
+
+	static function make(consumes scope String, consumes label String, offset Count) returns WaitingLoop
+		return WaitingLoop{scope: scope, label: label, offset: offset}
+	end 'make'
+end 'WaitingLoop'
+
+export typealias WaitingLoops = Array with WaitingLoop
+
+// Scanned is what the scan makes of a text: its loops that wait, in their order, and the errors of its lexing and its parse. A
+// syntax error leaves the declaration that holds it out of the scan, so a text with errors may have loops that are not among them.
+export type Scanned
+	export var loops as WaitingLoops
+	export var errors as diag.ErrorList
+
+	static function make(consumes loops WaitingLoops, consumes errors diag.ErrorList) returns Scanned
+		return Scanned{loops: loops, errors: errors}
+	end 'make'
+end 'Scanned'
+
+// LoopDraft is a loop of the callable that is walked, and whether a call that waits has been met in it.
+type LoopDraft
+	var id as ast.NodeID
+	var label as String
+	var waits as bool
+
+	static function make(id ast.NodeID, consumes label String) returns LoopDraft
+		return LoopDraft{id: id, label: label, waits: false}
+	end 'make'
+end 'LoopDraft'
+
+typealias LoopDrafts = Array with LoopDraft
+
+typealias LoopPlaces = Array with Count
+
+// Walk is the loops met in a callable, the places among them of those that hold the node being walked, and whether a call that waits
+// has been met, in a loop or not. Such a call is one of waitingCalls or hostSleeps, or of a callable of the file by its scope.
+type Walk
+	var loops as LoopDrafts
+	var open as LoopPlaces
+	var waits as bool
+	var scope as String
+	var waiters as ast.StringList
+
+	static function make(scope String, waiters ast.StringList) returns Walk
+		return Walk{loops: LoopDrafts.create(0), open: LoopPlaces.create(0), waits: false, scope: scope.clone(), waiters: waiters.clone()}
+	end 'make'
+
+	function enter(mutates self, id ast.NodeID, label String)
+		open.push(loops.count())
+		loops.push(LoopDraft.make(id, label: label.clone()))
+	end 'enter'
+
+	function leave(mutates self)
+		_ = try open.pop() otherwise panic("waitscan: a loop left that was not entered")
+	end 'leave'
+
+	// met marks every loop that holds the call, so that a wait in a nested loop is the outer loop's too: a loop written round one
+	// that has its row is another.
+	function met(mutates self)
+		waits = true
+		for at in open 'open'
+			(try loops.get(at) otherwise panic("waitscan: an open loop that was not met")).waits = true
+		end 'open'
+	end 'met'
+
+	// callsWaiter is whether the callee is a callable of the file that waits: a function by its name, or a method of the type that
+	// holds the walked one by `self.` or any type's by the type's name.
+	function callsWaiter(callee String) returns bool
+		let member = try callee.cutPrefix(ownMember) otherwise return waiters.contains(callee)
+		let holder = scope.split(scopeSeparator)
+		if holder.count() < 2 then return false
+		return waiters.contains("{holder.get(0)}{scopeSeparator}{member}")
+	end 'callsWaiter'
+end 'Walk'
+
+// scan finds the loops of the text that wait, on every branch of its directives.
+export function scan(path String, text String) returns Scanned
+	var errs = diag.ErrorList.create(0)
+	if not mentionsWait(text) then return Scanned.make(WaitingLoops.create(0), errors: errs)
+	var toks = syntax.Tokens.create(0)
+	try 'lex'
+		toks = syntax.lexSource(syntax.sourceOf(text.clone(), path: path), errs: errs)
+	end 'lex' otherwise 'refused'
+		if errs.count() == 0 then panic("waitscan: the lexer failed with no error")
+		return Scanned.make(WaitingLoops.create(0), errors: errs)
+	end 'refused'
+	return match consumes syntax.parseFile(scannedModule, path: path, text: text.clone(), everyBranch: true) 'parsed'
+		ok(m) gives Scanned.make(loopsOf(m, toks: toks), errors: errs)
+		recovered(m, errors) gives Scanned.make(loopsOf(m, toks: toks), errors: errors)
+		err(_, errors) gives Scanned.make(WaitingLoops.create(0), errors: errors)
+	end 'parsed'
+end 'scan'
+
+// mentionsWait spares the parse of a text that writes no call that waits, which is most of them.
+function mentionsWait(text String) returns bool
+	for call in waitingCalls 'calls'
+		if text.contains(call) then return true
+	end 'calls'
+	for name in hostSleeps 'names'
+		if text.contains("\"{name}\"") then return true
+	end 'names'
+	return false
+end 'mentionsWait'
+
+// loopsOf finds first the callables of the file that wait by a call of their own, since a loop that calls one waits as well.
+function loopsOf(m ast.ParsedModule, toks syntax.Tokens) returns WaitingLoops
+	let callables = syntax.callablesOf(m, toks: toks)
+	var found = WaitingLoops.create(0)
+	var waiters = ast.StringList.create(0)
+	for callable in callables 'waiters'
+		if walked(m.tree, callable: callable, waiters: ast.StringList.create(0)).waits then waiters.push(callable.scope.clone())
+	end 'waiters'
+	for callable in callables 'callables'
+		for loop in walked(m.tree, callable: callable, waiters: waiters).loops 'loops'
+			if loop.waits then found.push(WaitingLoop.make(callable.scope.clone(), label: loop.label.clone(), offset: m.tree.startOf(loop.id) as Count))
+		end 'loops'
+	end 'callables'
+	return found
+end 'loopsOf'
+
+function walked(t ast.Tree, callable syntax.Callable, waiters ast.StringList) returns Walk
+	var w = Walk.make(callable.scope, waiters: waiters)
+	walkList(t, w: w, ref: callable.body)
+	return w
+end 'walked'
+
+function walkList(t ast.Tree, mutates w Walk, ref diag.U32)
+	for i in 0 upto t.listLen(ref) 'each'
+		walkNode(t, w: w, id: t.listAt(ref, index: i) as ast.NodeID)
+	end 'each'
+end 'walkList'
+
+// walkNode walks the node. A while asks its condition at each turn, so all of it is in the loop. A call that `async` starts runs beside
+// the loop, which waits for its arguments alone.
+function walkNode(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let kind = t.kindOf(id)
+	if kind == ast.NodeKind.callExpr and isWait(t, w: w, call: id) then w.met()
+	if kind == ast.NodeKind.whileStmt 'while'
+		w.enter(id, label: ast.whileStmtLabel(t, id: id))
+		walkChildren(t, w: w, id: id)
+		w.leave()
+		return
+	end 'while'
+	if kind == ast.NodeKind.asyncExpr 'started'
+		walkChildren(t, w: w, id: ast.asyncExprCall(t, id: id))
+		return
+	end 'started'
+	walkChildren(t, w: w, id: id)
+end 'walkNode'
+
+function walkChildren(t ast.Tree, mutates w Walk, id ast.NodeID)
+	var children = ast.ChildList.create(0)
+	ast.childrenOf(t, id: id, out: children)
+	for child in children 'children'
+		match child 'child'
+			node(n) then walkNode(t, w: w, id: n)
+			nodes(ref) then walkList(t, w: w, ref: ref)
+			statements(ref) then walkBlock(t, w: w, holder: id, ref: ref)
+		end 'child'
+	end 'children'
+end 'walkChildren'
+
+// walkBlock walks a block of the node that holds it. What a for runs over is read once, before its first turn, so its block alone is
+// in the loop.
+function walkBlock(t ast.Tree, mutates w Walk, holder ast.NodeID, ref diag.U32)
+	let isFor = t.kindOf(holder) == ast.NodeKind.forStmt
+	if isFor then w.enter(holder, label: ast.forStmtLabel(t, id: holder))
+	walkList(t, w: w, ref: ref)
+	if isFor then w.leave()
+end 'walkBlock'
+
+function isWait(t ast.Tree, w Walk, call ast.NodeID) returns bool
+	let callee = calleeText(t, callee: ast.callExprCallee(t, id: call))
+	if callee.startsWith(importCall) then return importsSleep(t, call: call)
+	return waitingCalls.contains(callee) or w.callsWaiter(callee)
+end 'isWait'
+
+// importsSleep is whether the first argument of the call, which imports a function of the host, is the name of one that sleeps.
+function importsSleep(t ast.Tree, call ast.NodeID) returns bool
+	return match ast.firstArgument(t, call: call) 'first'
+		some(first) gives t.kindOf(first) == ast.NodeKind.strLit and hostSleeps.contains(ast.strPartsText(t, partsRef: ast.strLitPartsRef(t, id: first)))
+		none gives false
+	end 'first'
+end 'importsSleep'
+
+// calleeText is the function a call names as the program writes it, a name or a member of a name, and empty for any other callee.
+function calleeText(t ast.Tree, callee ast.NodeID) returns String
+	let kind = t.kindOf(callee)
+	if kind == ast.NodeKind.nameExpr then return ast.nameExprName(t, id: callee).clone()
+	if kind != ast.NodeKind.memberExpr then return ""
+	let holder = ast.memberExprObj(t, id: callee)
+	if t.kindOf(holder) == ast.NodeKind.selfExpr then return "{ownMember}{ast.memberExprName(t, id: callee)}"
+	if t.kindOf(holder) != ast.NodeKind.nameExpr then return ""
+	return "{ast.nameExprName(t, id: holder)}.{ast.memberExprName(t, id: callee)}"
+end 'calleeText'

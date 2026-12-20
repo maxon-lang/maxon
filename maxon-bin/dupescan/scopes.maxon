@@ -2,10 +2,6 @@
 // consecutive statements of one block inside one callable, so the table holds the callables, the declarations whose
 // bodies hold statements, and the statements of their blocks, each with its tokens and its shape.
 
-let scopeSeparator = "."
-
-let extensionShown = "extension"
-
 // scannedModule numbers the module of one file's parse, whose diagnostics the scan never shows.
 let scannedModule = 0 as diag.ModuleID
 
@@ -161,21 +157,6 @@ type SyntaxTable
 	end 'siblings'
 end 'SyntaxTable'
 
-// CallableDraft is a callable as the parse declares it: where its declaration starts and its `end` label ends, in its
-// text, its body and its name.
-type CallableDraft
-	var start as Count
-	var until as Count
-	var body as diag.U32
-	var scope as String
-
-	static function make(start Count, until Count, body diag.U32, consumes scope String) returns CallableDraft
-		return CallableDraft{start: start, until: until, body: body, scope: scope}
-	end 'make'
-end 'CallableDraft'
-
-typealias CallableDrafts = Array with CallableDraft
-
 typealias NodeIDs = Array with ast.NodeID
 
 // BlockDraft is a block's statements and where the first of them starts in the text.
@@ -202,9 +183,7 @@ function fileSyntax(path String, text String, toks syntax.Tokens) returns Syntax
 end 'fileSyntax'
 
 function tableOf(m ast.ParsedModule, toks syntax.Tokens) returns SyntaxTable
-	var drafts = CallableDrafts.create(0)
-	addDeclarations(m, toks: toks, drafts: drafts)
-	drafts.sortBy(function(a CallableDraft, b CallableDraft) gives table.countOrder(a.start, b: b.start))
+	let drafts = syntax.callablesOf(m, toks: toks)
 	let blocks = blocksOf(m.tree, drafts: drafts)
 	var built = SyntaxTable.new()
 	built.named = namedTokens(m.tree, toks: toks)
@@ -219,9 +198,9 @@ function tableOf(m ast.ParsedModule, toks syntax.Tokens) returns SyntaxTable
 			next = next + 1
 		end 'blocks'
 		let n = m.tree.listLen(d.body)
-		let first = firstTokenFrom(toks, offset: m.tree.startOf(m.tree.listAt(d.body, index: 0) as ast.NodeID) as Count)
-		let last = firstTokenFrom(toks, offset: m.tree.startOf(m.tree.listAt(d.body, index: backward(n, by: 1)) as ast.NodeID) as Count)
-		built.callables.push(Callable.make(firstTokenFrom(toks, offset: d.start), bodyFirst: first, bodyLimit: statementLimit(toks, start: last), endLimit: lineLimit(toks, at: firstTokenFrom(toks, offset: d.until)), scope: d.scope.clone(), firstStretch: firstStretch, stretchLimit: built.stretches.count()))
+		let first = syntax.firstTokenFrom(toks, offset: m.tree.startOf(m.tree.listAt(d.body, index: 0) as ast.NodeID) as Count)
+		let last = syntax.firstTokenFrom(toks, offset: m.tree.startOf(m.tree.listAt(d.body, index: backward(n, by: 1)) as ast.NodeID) as Count)
+		built.callables.push(Callable.make(syntax.firstTokenFrom(toks, offset: d.start), bodyFirst: first, bodyLimit: statementLimit(toks, start: last), endLimit: lineLimit(toks, at: syntax.firstTokenFrom(toks, offset: d.until)), scope: d.scope.clone(), firstStretch: firstStretch, stretchLimit: built.stretches.count()))
 	end 'callables'
 	alikeOwners(m.tree, toks: toks, into: built)
 	addOperandChains(m.tree, toks: toks, into: built)
@@ -256,7 +235,7 @@ function addOperandChains(tree ast.Tree, toks syntax.Tokens, mutates into Syntax
 			let found = ast.innerExtent(tree, e: id)
 			if not found.isSome() then continue 'roots'
 			let extent = found.unwrap()
-			drafts.push(ChainDraft.make(operandsBetween(firstTokenFrom(toks, offset: extent.begin as Count), limit: firstTokenFrom(toks, offset: extent.until as Count), separators: operators)))
+			drafts.push(ChainDraft.make(operandsBetween(syntax.firstTokenFrom(toks, offset: extent.begin as Count), limit: syntax.firstTokenFrom(toks, offset: extent.until as Count), separators: operators)))
 		end 'binary' else if kind == ast.NodeKind.matchCore 'match'
 			let arms = matchArmRegions(tree, toks: toks, id: id)
 			if arms.count() >= 2 and table.itemAt(into.owners, at: arms.get(0).start) != outsideStatements 'arms'
@@ -299,23 +278,23 @@ function armPatternRegions(tree ast.Tree, toks syntax.Tokens, id ast.NodeID, own
 	if n < 2 then return empty
 	let firstOffset = tree.startOf(tree.listAt(ref, index: 0) as ast.NodeID) as Count
 	if not tokenAt(toks, offset: firstOffset).isSome() then return empty
-	let first = firstTokenFrom(toks, offset: firstOffset)
+	let first = syntax.firstTokenFrom(toks, offset: firstOffset)
 	if table.itemAt(owners, at: first) == outsideStatements then return empty
 	let bodyNode = ast.matchArmValue(tree, id: id) if ast.matchArmValue(tree, id: id) != 0 else ast.matchArmAction(tree, id: id)
 	if bodyNode == 0 then return empty
 	let bodyOffset = tree.startOf(bodyNode) as Count
 	if not tokenAt(toks, offset: bodyOffset).isSome() then return empty
-	var patLimit = firstTokenFrom(toks, offset: bodyOffset)
+	var patLimit = syntax.firstTokenFrom(toks, offset: bodyOffset)
 	if patLimit > first 'keyword'
 		let beforeKind = (try toks.get(backward(patLimit, by: 1)) otherwise panic("dupescan: a match arm past its tokens")).kind
 		if beforeKind == syntax.TokenKind.kw_then or beforeKind == syntax.TokenKind.kw_gives then patLimit = backward(patLimit, by: 1)
 	end 'keyword'
 	var operands = Regions.create(0)
 	for i in 0 upto n 'patterns'
-		let start = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: i) as ast.NodeID) as Count)
+		let start = syntax.firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: i) as ast.NodeID) as Count)
 		var limit = patLimit
 		if forward(i, by: 1) < n 'next'
-			let nextStart = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: forward(i, by: 1)) as ast.NodeID) as Count)
+			let nextStart = syntax.firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: forward(i, by: 1)) as ast.NodeID) as Count)
 			var at = nextStart
 			var foundOr = false
 			while at > start 'findOr'
@@ -377,7 +356,7 @@ end 'addOperators'
 
 // operatorToken is the token of a binary expression's operator, where the parse starts the expression.
 function operatorToken(tree ast.Tree, toks syntax.Tokens, id ast.NodeID) returns Count
-	return firstTokenFrom(toks, offset: tree.startOf(id) as Count)
+	return syntax.firstTokenFrom(toks, offset: tree.startOf(id) as Count)
 end 'operatorToken'
 
 // sameLevel is whether the child is a binary expression of the parent's operator outside parentheses of its own, so that
@@ -445,10 +424,10 @@ function matchArmRegions(tree ast.Tree, toks syntax.Tokens, id ast.NodeID) retur
 	let ref = ast.matchCoreArmsRef(tree, id: id)
 	let n = tree.listLen(ref)
 	for i in 0 upto n 'arms'
-		let start = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: i) as ast.NodeID) as Count)
+		let start = syntax.firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: i) as ast.NodeID) as Count)
 		var limit = start
 		if forward(i, by: 1) < n 'next'
-			limit = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: forward(i, by: 1)) as ast.NodeID) as Count)
+			limit = syntax.firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: forward(i, by: 1)) as ast.NodeID) as Count)
 		end 'next' else 'last'
 			limit = armsDedent(toks, from: start)
 		end 'last'
@@ -497,7 +476,7 @@ end 'lineLimit'
 function addBlock(tree ast.Tree, toks syntax.Tokens, stmts NodeIDs, mutates into SyntaxTable)
 	let first = into.statements.count()
 	for id in stmts 'statements'
-		let start = firstTokenFrom(toks, offset: tree.startOf(id) as Count)
+		let start = syntax.firstTokenFrom(toks, offset: tree.startOf(id) as Count)
 		let limit = statementLimit(toks, start: start)
 		into.statements.push(Statement.make(start, limit: limit, block: into.blocks, shape: shapeOf(toks, text: tree.text, named: into.named, start: start, limit: limit)))
 	end 'statements'
@@ -617,7 +596,7 @@ end 'isNamedCallee'
 // tokenAt is the token that starts at the offset, past an indentation there, or none when the offset is inside a token's
 // text: a string's interpolation.
 function tokenAt(toks syntax.Tokens, offset Count) returns Option with Count
-	let at = firstTokenFrom(toks, offset: offset)
+	let at = syntax.firstTokenFrom(toks, offset: offset)
 	if at < toks.count() and (toks.get(at).start as Count) == offset then return Option.some(at)
 	if at > 0 'inside'
 		let before = try toks.get(at - 1) otherwise panic("dupescan: a search past the tokens")
@@ -701,7 +680,7 @@ end 'repeats'
 
 // blocksOf is the blocks of statements of the tree, the callables' bodies among them, in the order of their first
 // statements.
-function blocksOf(tree ast.Tree, drafts CallableDrafts) returns BlockDrafts
+function blocksOf(tree ast.Tree, drafts syntax.CallableList) returns BlockDrafts
 	var blocks = BlockDrafts.create(0)
 	for d in drafts 'bodies'
 		addListBlock(tree, ref: d.body, blocks: blocks)
@@ -827,112 +806,3 @@ function addListBlock(tree ast.Tree, ref diag.U32, mutates blocks BlockDrafts)
 	let first = tree.startOf(tree.listAt(ref, index: 0) as ast.NodeID) as Count
 	blocks.push(BlockDraft.make(first, stmts: stmts))
 end 'addListBlock'
-
-function addDeclarations(m ast.ParsedModule, toks syntax.Tokens, mutates drafts CallableDrafts)
-	for d in m.decls 'decls'
-		if not isWritten(m.tree, d: d) then continue 'decls'
-		match d 'decl'
-			funcDecl(f) then addCallable(m.tree, f: f, holder: "", toks: toks, drafts: drafts)
-			typeDecl(td) then addMethods(m.tree, holder: td.name, methods: td.methods, toks: toks, drafts: drafts)
-			enumDecl(ed) then addMethods(m.tree, holder: ed.name, methods: ed.methods, toks: toks, drafts: drafts)
-			unionDecl(ud) then addMethods(m.tree, holder: ud.name, methods: ud.methods, toks: toks, drafts: drafts)
-			extensionDecl(xd) then addMethods(m.tree, holder: extensionName(m.tree, id: xd.id, toks: toks), methods: xd.methods, toks: toks, drafts: drafts)
-			interfaceDecl(_) then continue 'decls'
-			constDecl(_) then continue 'decls'
-			aliasDecl(_) then continue 'decls'
-		end 'decl'
-	end 'decls'
-end 'addDeclarations'
-
-// isWritten is whether the source writes the declaration: the parse also keeps one it abandoned by its name alone, and
-// files declarations of its own, a union's companion enum and a type's message union, at the node of the declaration they
-// come from.
-function isWritten(tree ast.Tree, d ast.Decl) returns bool
-	let id = d.nodeID()
-	if tree.isAbandoned(id) then return false
-	let kind = tree.kindOf(id)
-	return match d 'decl'
-		funcDecl(_) gives kind == ast.NodeKind.funcDecl
-		constDecl(_) gives kind == ast.NodeKind.constDecl
-		typeDecl(_) gives kind == ast.NodeKind.typeDecl
-		enumDecl(_) gives kind == ast.NodeKind.enumDecl
-		unionDecl(_) gives kind == ast.NodeKind.unionDecl
-		aliasDecl(_) gives kind == ast.NodeKind.aliasDecl
-		interfaceDecl(_) gives kind == ast.NodeKind.interfaceDecl
-		extensionDecl(_) gives kind == ast.NodeKind.extensionDecl
-	end 'decl'
-end 'isWritten'
-
-// addMethods adds the methods of a declaration that holds them and did not abandon them, each named by the holder too.
-function addMethods(tree ast.Tree, holder String, methods ast.FuncDeclList, toks syntax.Tokens, mutates drafts CallableDrafts)
-	for f in methods 'methods'
-		if not tree.isAbandoned(f.id) then addCallable(tree, f: f, holder: holder, toks: toks, drafts: drafts)
-	end 'methods'
-end 'addMethods'
-
-// addCallable adds the function when its body holds a statement.
-function addCallable(tree ast.Tree, f ast.FuncDecl, holder String, toks syntax.Tokens, mutates drafts CallableDrafts)
-	if tree.listLen(f.body) == 0 then return
-	var shown = f.name.clone()
-	if f.testName != "" then shown = ast.testHeading(f.testName)
-	if holder != "" then shown = "{holder}{scopeSeparator}{shown}"
-	let start = tree.startOf(f.id) as Count
-	drafts.push(CallableDraft.make(start, until: endOf(tree, endRef: f.endRef, start: start, toks: toks), body: f.body, scope: shown))
-end 'addCallable'
-
-// endOf is where the label of a declaration's `end` ends, past its closing apostrophe. The tree holds no `end` that has no
-// label: that one is the first `end` at the depth the declaration starts at.
-function endOf(tree ast.Tree, endRef ast.NodeID, start Count, toks syntax.Tokens) returns Count
-	if endRef != 0 as ast.NodeID then return (tree.startOf(endRef) as Count) + ast.endLabelName(tree, id: endRef).byteLength() + 1
-	var depth = 0 as Count
-	for t in firstTokenFrom(toks, offset: start) upto toks.count() 'tokens'
-		let tok = toks.get(t)
-		if tok.kind == syntax.TokenKind.indent 'deeper'
-			depth = table.successor(depth)
-		end 'deeper' else if tok.kind == syntax.TokenKind.dedent 'shallower'
-			depth = table.predecessor(depth)
-		end 'shallower' else if tok.kind == syntax.TokenKind.kw_end and depth == 0 'end'
-			return (tok.start as Count) + (tok.length as Count)
-		end 'end'
-	end 'tokens'
-	panic("dupescan: a declaration with no end")
-end 'endOf'
-
-// firstTokenFrom is the first token that starts at or after the offset and is not an indent or a dedent: those start
-// where the first word of their line does, so a node's offset finds them first.
-function firstTokenFrom(toks syntax.Tokens, offset Count) returns Count
-	var (low, _) = toks.binarySearchBy(function(token syntax.Token) gives Ordering.lessThan if (token.start as Count) < offset else Ordering.greaterThan)
-	while low < toks.count() and isIndentation(toks.get(low).kind) 'indentation'
-		low = low + 1
-	end 'indentation'
-	return low
-end 'firstTokenFrom'
-
-function isIndentation(kind syntax.TokenKind) returns bool
-	return kind == syntax.TokenKind.indent or kind == syntax.TokenKind.dedent
-end 'isIndentation'
-
-// extensionName is `extension` and the extension's target as written, from the word after its keyword up to its
-// conformances, its constraints or the end of its line, each run of whitespace one space.
-function extensionName(tree ast.Tree, id ast.NodeID, toks syntax.Tokens) returns String
-	var at = firstTokenFrom(toks, offset: tree.startOf(id) as Count)
-	while at < toks.count() and toks.get(at).kind != syntax.TokenKind.kw_extension 'keyword'
-		at = at + 1
-	end 'keyword'
-	if at >= toks.count() then panic("dupescan: an extension with no keyword")
-	var shown = extensionShown
-	var lastEnd = 0 as Count
-	for t in at + 1 upto toks.count() 'target'
-		let tok = toks.get(t)
-		if tok.kind == syntax.TokenKind.kw_implements or tok.kind == syntax.TokenKind.kw_where or tok.kind == syntax.TokenKind.newline then break 'target'
-		let from = tok.start as Count
-		let text = tree.text.sliceBytes(from, endPos: from + (tok.length as Count))
-		if from == lastEnd 'joined'
-			shown = "{shown}{text}"
-		end 'joined' else 'spaced'
-			shown = "{shown} {text}"
-		end 'spaced'
-		lastEnd = from + (tok.length as Count)
-	end 'target'
-	return shown
-end 'extensionName'

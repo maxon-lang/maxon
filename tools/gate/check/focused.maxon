@@ -190,6 +190,16 @@ function lintInputsChange() returns Trigger
 	return Trigger.under("maxon-bin/ runtime/ stdlib/")
 end 'lintInputsChange'
 
+// waitsLedgerChange is a change to what the waits ledger holds: a source below tests/, a spec file, a file of tests of another tree, a
+// list of what the scan leaves out, the ledger, or the scan, the reader of spec files that it uses and the step themselves.
+function waitsLedgerChange() returns Trigger
+	let tests = Trigger.within("a source below tests/", prefixes: "tests/", suffixes: ".maxon .maxtest .maxproj .maxtasks .fixture .maxonignore")
+	let specs = Trigger.within("a spec file", prefixes: "specs/", suffixes: ".md .maxonignore")
+	let filesOfTests = Trigger.within("a file of tests or a .maxonignore file under maxon-bin/, stdlib/ or tools/", prefixes: "maxon-bin/ stdlib/ tools/", suffixes: ".maxtest .maxonignore")
+	let specReader = Trigger.of("a source of the spec runner", kind: Match.classedAs(PathKind.specRunner))
+	return tests.plus(specs).plus(filesOfTests).plus(specReader).plus(Trigger.under("tools/waits/ tools/gate/waits/ maxon-bin/waitscan/ maxon-bin/driver/waitscan.maxon maxon-bin/syntax/callables.maxon"))
+end 'waitsLedgerChange'
+
 // Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, when the run has a generator
 // change (Focused.generatorPaths), or never (no rule: CI runs it).
 union Rule
@@ -241,6 +251,9 @@ function namedRule(name String) returns Rule
 	if name == suites.libraryTestsStep then return Rule.when(Trigger.of("the modules of stdlib/ that hold files of tests", kind: Match.testedLibraryModule))
 	// The scan reads the Maxon source of its roots, which a .maxonignore below them leaves out of it, and the ledger is tools/dupes/.
 	if name == suites.duplicationLedgerStep then return Rule.when(Trigger.within("a .maxon, .maxtest or .maxonignore file under maxon-bin/, runtime/, stdlib/ or tools/", prefixes: "maxon-bin/ runtime/ stdlib/ tools/", suffixes: ".maxon .maxtest .maxonignore").plus(Trigger.under("tools/dupes/")))
+	// The scan reads the programs and projects of tests/, the cases of specs/ and the files of tests of the other trees, as the compiler's
+	// walk lists them, and the ledger is tools/waits/, with the union of the states in tests/support/.
+	if name == suites.waitsLedgerStep then return Rule.when(waitsLedgerChange())
 	// The ladder is compiled and linted by the compiler under test, so a change to it, to what it builds with or to the ladder bends it.
 	if name == suites.growthStep then return Rule.when(Trigger.under("maxon-bin/ runtime/ stdlib/ tools/gate/scale/"))
 	// The build, the chain and the library's tests compile the library for the host alone, and only what they reach of it: a branch

@@ -1,0 +1,362 @@
+// The gate's step "waits ledger". The ledger is exact both ways: every loop of a test that sleeps or yields has its row, and every row
+// its loop, so a test that looks again and again for a state is written down, with the reason, before it lands.
+
+let ledgerDirectory = "tools/waits"
+
+let ledgerPath = "tools/waits/waits.tsv"
+
+// statesPath holds the states that only a test which can name no file of tests/support/ looks for.
+let statesPath = "tools/waits/states.tsv"
+
+let documentPath = "tools/waits/README.md"
+
+// listedStates is the union whose members are the states that lookUntil looks for, and stateHomes the files that declare it.
+let listedStates = "UnsignalledState"
+
+let stateHomes = ["tests/support/looks.maxon", "tests/support/runtime/looks.maxon"]
+
+let commentPrefix = "#"
+
+let fieldSeparator = "\t"
+
+let rowForm = "`<file><tab><function or spec case><tab><loop's label><tab><reason>`"
+
+let stateForm = "`<state><tab><why nothing reports it>`"
+
+let sourceCommentPrefix = "//"
+
+let subjectReason = "subject"
+
+let pacedReason = "paced"
+
+let noEventPrefix = "no event: "
+
+let reasonPlaceholder = "<reason>"
+
+let reasonForms = "`subject` (the sleep is what is tested), `paced` (it spaces input or work) or `no event: <state>`"
+
+let scanCommand = "waitscan"
+
+let jsonFlag = "--json"
+
+let testsRoot = "tests/"
+
+let specsRoot = "specs/"
+
+let testFileExtension = ".maxtest"
+
+// scannedTrees are the trees whose tests the ledger holds: all of tests/, the live cases of specs/, and the files of tests of the rest.
+let scannedTrees = ["tests", "specs", "maxon-bin", "stdlib", "tools"]
+
+// doorsText is what a test has instead of a loop that looks again, for each kind of party that it waits for.
+function doorsText() returns String
+	var lines = StringArray.create(0)
+	lines.push("A loop that looks again for what another party does waits for that party's word instead:")
+	lines.push("  an attached child: a line or the end of its output, or the end of its input as the go")
+	lines.push("  any process: its end, on a handle opened before it is ended (waitExit)")
+	lines.push("  a process that no pipe of the test reaches: `// with: rendezvous` (met, letGo), or runtime/members")
+	lines.push("  a state of the runtime: watchUntil; a thread caught at a hold: awaitHeld")
+	lines.push("  a service: the reply of a message sent behind the one that it is to have handled")
+	lines.push("  a coroutine that is to park: one yield")
+	lines.push("A loop that has none of these keeps its place with a row of {ledgerPath}, whose reason is {reasonForms}. docs/COMPILER.md, \"Tests\", and {documentPath} say when each holds.")
+	return lines.joined(separator: "\n")
+end 'doorsText'
+
+// Loop is a loop that waits, of a test that the ledger holds: a row names it by its file, the function or spec case that holds it and
+// its label, and a failure shows its line too.
+type Loop
+	var file as String
+	var scope as String
+	var label as String
+	var line as JsonInt
+
+	static function make(file String, scope String, label String, line JsonInt) returns Loop
+		return Loop{file: file.clone(), scope: scope.clone(), label: label.clone(), line: line}
+	end 'make'
+
+	function rowLine(reason String) returns String
+		return "{file}{fieldSeparator}{scope}{fieldSeparator}{label}{fieldSeparator}{reason}"
+	end 'rowLine'
+
+	function shown() returns String
+		return "{file}:{line}: the loop '{label}' of {scope} sleeps or yields, and {ledgerPath} has no row for it. Convert it, or add\n{self.rowLine(reasonPlaceholder)}"
+	end 'shown'
+end 'Loop'
+
+typealias Loops = Array with Loop
+
+// Row is a line of the ledger: the loop it explains, the reason, and its number in the file.
+type Row
+	var loop as Loop
+	var reason as String
+	var line as Count
+
+	static function make(loop Loop, reason String, line Count) returns Row
+		return Row{loop: loop.clone(), reason: reason.clone(), line: line}
+	end 'make'
+
+	function explains(other Loop) returns bool
+		return loop.file == other.file and self.namesAlike(other)
+	end 'explains'
+
+	// namesAlike is whether the loop is named as the row's, in whatever file: that of a test that moved.
+	function namesAlike(other Loop) returns bool
+		return loop.scope == other.scope and loop.label == other.label
+	end 'namesAlike'
+end 'Row'
+
+typealias Rows = Array with Row
+
+// States is the closed list of what nothing reports to a test that needs it: the members of the union, and the states of the ledger's
+// own file.
+type States
+	var members as StringArray
+	var own as StringArray
+
+	static function new() returns States
+		return States{members: StringArray.create(0), own: StringArray.create(0)}
+	end 'new'
+
+	function contains(name String) returns bool
+		return members.contains(name) or own.contains(name)
+	end 'contains'
+end 'States'
+
+// Texts are the files that the ledger is read from: its rows, its own states, and those that declare the union, by their paths.
+type Texts
+	var rows as String
+	var states as String
+	var homes as StringArray
+
+	static function of(rows String, states String, consumes homes StringArray) returns Texts
+		return Texts{rows: rows.clone(), states: states.clone(), homes: homes}
+	end 'of'
+
+	static function read(root String) returns Texts throws sys.Failure
+		var homes = StringArray.create(0)
+		for home in stateHomes 'homes'
+			homes.push(try sys.readText(sys.inRoot(root, path: home)))
+		end 'homes'
+		return Texts.of(try sys.readText(sys.inRoot(root, path: ledgerPath)), states: try sys.readText(sys.inRoot(root, path: statesPath)), homes: homes)
+	end 'read'
+end 'Texts'
+
+// check is the step: the scan by the compiler, then the ledger held to its loops, every problem in one failure.
+export function check(root String, compiler String, env EnvMap) throws sys.Failure
+	var args = [scanCommand, jsonFlag]
+	args.append(scannedTrees)
+	let found = try problems(try sys.standardOutputOf(root, env: env, name: compiler, args: args), texts: try Texts.read(root))
+	if found.count() == 0 then return
+	throw sys.fail("the waits ledger ({ledgerDirectory}/) does not hold what the scan found\n\n{found.joined(separator: "\n\n")}\n\n{doorsText()}")
+end 'check'
+
+// problems are every way the ledger and the scanner's report disagree, each with its fix; a report that is not the scanner's, or a
+// file that does not declare the union as it is read, throws.
+function problems(report String, texts Texts) returns StringArray throws sys.Failure
+	var found = StringArray.create(0)
+	let loops = try loopsOf(report, problems: found)
+	let rows = rowsOf(texts.rows, problems: found)
+	let states = try statesOf(texts, problems: found)
+	for row in rows 'reasons'
+		match reasonFault(row, states: states) 'fault'
+			some(wrong) then found.push("{ledgerPath}:{row.line}: {wrong}")
+			none then continue 'reasons'
+		end 'fault'
+	end 'reasons'
+	addUnused(states, rows: rows, problems: found)
+	addMismatches(rows, loops: loops, problems: found)
+	return found
+end 'problems'
+
+// holds is whether a loop of the file is a test's, which the ledger holds.
+function holds(file String) returns bool
+	return file.startsWith(testsRoot) or file.startsWith(specsRoot) or file.endsWith(testFileExtension)
+end 'holds'
+
+// loopsOf are the loops of the scanner's report that the ledger holds. A text that it could not read whole is a problem, since a loop
+// of it may go unseen.
+function loopsOf(report String, mutates problems StringArray) returns Loops throws sys.Failure
+	let doc = try Json.parse(report) otherwise throw sys.fail("the scanner's report is not JSON, as `maxon {scanCommand} {jsonFlag}` writes it")
+	let skipped = try doc.getChild(doc.root, key: "skipped") otherwise throw notReport("skipped")
+	for i in 0 upto try doc.arrayLength(skipped) otherwise throw notReport("skipped") 'skipped'
+		let reason = doc.get(try doc.arrayAt(skipped, index: i) otherwise throw notReport("skipped")).stringValue.clone()
+		problems.push("the scanner could not read all of {reason}")
+	end 'skipped'
+	let listed = try doc.getChild(doc.root, key: "loops") otherwise throw notReport("loops")
+	var loops = Loops.create(0)
+	for i in 0 upto try doc.arrayLength(listed) otherwise throw notReport("loops") 'loops'
+		let entry = try doc.arrayAt(listed, index: i) otherwise throw notReport("loops")
+		let file = try doc.getString(entry, key: "file") otherwise throw notReport("file")
+		let scope = try doc.getString(entry, key: "scope") otherwise throw notReport("scope")
+		let label = try doc.getString(entry, key: "label") otherwise throw notReport("label")
+		let line = try doc.getInt(entry, key: "line") otherwise throw notReport("line")
+		if holds(file) then loops.push(Loop.make(file, scope: scope, label: label, line: line))
+	end 'loops'
+	return loops
+end 'loopsOf'
+
+function notReport(key String) returns sys.Failure
+	return sys.fail("the scanner's report has no {key} as `maxon {scanCommand} {jsonFlag}` writes it")
+end 'notReport'
+
+// Entry is a line of a table of the ledger that is no comment: its fields, and its number in the file.
+type Entry
+	var fields as StringArray
+	var line as Count
+
+	static function make(consumes fields StringArray, line Count) returns Entry
+		return Entry{fields: fields, line: line}
+	end 'make'
+
+	function field(at Count) returns String
+		return (try fields.get(at) otherwise panic("a field past those that the table's form has")).clone()
+	end 'field'
+end 'Entry'
+
+typealias Entries = Array with Entry
+
+// entriesOf are the lines of a table of the ledger that have the form's count of fields, none of them empty. Every other line but a
+// comment is a problem, as is one out of its sorted place, so that two changes which add lines meet in a conflict only where they touch.
+function entriesOf(path String, text String, form String, mutates problems StringArray) returns Entries
+	let wanted = form.split("<tab>").count()
+	var entries = Entries.create(0)
+	var before = ""
+	for (i, line) in text.lines().enumerated() 'lines'
+		if line.startsWith(commentPrefix) then continue 'lines'
+		let number = try (i as Count) + 1 otherwise panic("a file of more lines than a count holds")
+		let fields = line.split(fieldSeparator)
+		if fields.count() != wanted or fields.contains("") 'malformed'
+			problems.push("{path}:{number}: a line is {form}, not \"{line}\"")
+			continue 'lines'
+		end 'malformed'
+		if line < before then problems.push("{path}:{number}: the lines are sorted, and this one comes before \"{before}\"")
+		before = line.clone()
+		entries.push(Entry.make(fields, line: number))
+	end 'lines'
+	return entries
+end 'entriesOf'
+
+function rowsOf(text String, mutates problems StringArray) returns Rows
+	var rows = Rows.create(0)
+	for e in entriesOf(ledgerPath, text: text, form: rowForm, problems: problems) 'entries'
+		rows.push(Row.make(Loop.make(e.field(0), scope: e.field(1), label: e.field(2), line: 0), reason: e.field(3), line: e.line))
+	end 'entries'
+	return rows
+end 'rowsOf'
+
+// statesOf is the closed list: the members of the union in each of its homes, and the states of the ledger's own file, which names none a
+// second time.
+function statesOf(texts Texts, mutates problems StringArray) returns States throws sys.Failure
+	var states = States.new()
+	for (i, home) in stateHomes.enumerated() 'homes'
+		states.members.append(try membersOf(home, text: try texts.homes.get(i as Count) otherwise panic("a home of the union was not read")))
+	end 'homes'
+	for e in entriesOf(statesPath, text: texts.states, form: stateForm, problems: problems) 'entries'
+		let name = e.field(0)
+		if states.contains(name) 'twice'
+			problems.push("{statesPath}:{e.line}: {name} is listed already: delete this line")
+			continue 'entries'
+		end 'twice'
+		states.own.push(name)
+	end 'entries'
+	return states
+end 'statesOf'
+
+// membersOf are the members of the union that the file declares: the name that begins each line of its body that is no comment, up to
+// the payload. A member without the comment that says why nothing reports it is refused, as is a body that is not read whole.
+function membersOf(home String, text String) returns StringArray throws sys.Failure
+	var members = StringArray.create(0)
+	var inside = false
+	var explained = false
+	for line in text.lines() 'lines'
+		if line == "export union {listedStates}" 'opens'
+			inside = true
+			continue 'lines'
+		end 'opens'
+		if not inside then continue 'lines'
+		if line == "end '{listedStates}'" then return members
+		let written = line.trim()
+		if written.startsWith(sourceCommentPrefix) 'comment'
+			explained = true
+			continue 'lines'
+		end 'comment'
+		let name = (try written.split("(").get(0) otherwise panic("a split text has a first part")).clone()
+		if not isName(name) then throw sys.fail("{home}: \"{written}\" is no member of {listedStates} as the waits ledger reads one")
+		if not explained then throw sys.fail("{home}: {listedStates}.{name} has no comment that says why nothing reports it")
+		explained = false
+		members.push(name)
+	end 'lines'
+	throw sys.fail("{home} declares no `export union {listedStates}`, whose members are the states of the waits ledger")
+end 'membersOf'
+
+// isName is whether the text is one word of letters, as the members of the union are.
+function isName(text String) returns bool
+	if text == "" then return false
+	for c in text.codepoints() 'characters'
+		if not Ascii.isAlpha(Character.fromCodepoint(c)) then return false
+	end 'characters'
+	return true
+end 'isName'
+
+// namesNoSupportFile is whether the file is one that cannot call lookUntil, which a program or a project of tests/ can.
+function namesNoSupportFile(file String) returns bool
+	return file.startsWith(specsRoot) or file.endsWith(testFileExtension)
+end 'namesNoSupportFile'
+
+// reasonFault is what is wrong with the reason of the row, if it is none of the closed set. lookUntil is itself a loop that looks
+// again, for the state it is given: its row names the union, which no other may.
+function reasonFault(row Row, states States) returns Option with String
+	if row.reason == subjectReason or row.reason == pacedReason then return Option.none
+	let state = try row.reason.cutPrefix(noEventPrefix) otherwise return Option.some("\"{row.reason}\" is no reason: one is {reasonForms}")
+	if state == listedStates and stateHomes.contains(row.loop.file) then return Option.none
+	if not namesNoSupportFile(row.loop.file) then return Option.some("a program of {testsRoot} looks for a state that nothing reports with lookUntil ({stateHomes.joined(separator: ", ")}), never in a loop of its own: make {state} a member of {listedStates}, if it is none, and call lookUntil")
+	if states.contains(state) then return Option.none
+	return Option.some("\"{state}\" is no state of the closed list, which is the members of {listedStates} ({stateHomes.joined(separator: ", ")}) and the lines of {statesPath}: look for its event on every host that the test runs on, and only where there is none add the state, with why nothing reports it")
+end 'reasonFault'
+
+// addUnused adds each state of the ledger's own file that no row names. A member of the union has its use in hasCome and its callers.
+function addUnused(states States, rows Rows, mutates problems StringArray)
+	var reasons = StringArray.create(0)
+	for row in rows 'rows'
+		reasons.push(row.reason.clone())
+	end 'rows'
+	for state in states.own 'own'
+		if not reasons.contains("{noEventPrefix}{state}") then problems.push("{statesPath}: no row of {ledgerPath} names {state}: delete its line")
+	end 'own'
+end 'addUnused'
+
+typealias Taken = Array with bool
+
+// addMismatches matches the rows and the loops one to one: two loops of one name in one file, as the branches of an `#if` hold them, have
+// two rows. A row left over reads as a loop left over of its name in another file, where its test moved to, or is deleted.
+function addMismatches(rows Rows, loops Loops, mutates problems StringArray)
+	var taken = Taken.create(0)
+	for _ in loops 'loops'
+		taken.push(false)
+	end 'loops'
+	var stale = Rows.create(0)
+	for row in rows 'rows'
+		if not takeFirst(loops, taken: taken, row: row, anywhere: false).isSome() then stale.push(row.clone())
+	end 'rows'
+	for row in stale 'stale'
+		let fix = match takeFirst(loops, taken: taken, row: row, anywhere: true) 'moved'
+			some(at) gives "it now reads\n{(try loops.get(at) otherwise panic("a loop out of the report")).rowLine(row.reason)}"
+			none gives "delete it"
+		end 'moved'
+		problems.push("{ledgerPath}:{row.line}: {row.loop.file} has no loop '{row.loop.label}' of {row.loop.scope} that sleeps or yields: {fix}")
+	end 'stale'
+	for (i, loop) in loops.enumerated() 'unexplained'
+		if not (try taken.get(i as Count) otherwise panic("a loop with no mark")) then problems.push(loop.shown())
+	end 'unexplained'
+end 'addMismatches'
+
+// takeFirst marks as taken the first loop not taken yet that the row explains, or anywhere that it names, and gives its place.
+function takeFirst(loops Loops, mutates taken Taken, row Row, anywhere bool) returns Option with Count
+	for (i, loop) in loops.enumerated() 'loops'
+		let fits = row.namesAlike(loop) if anywhere else row.explains(loop)
+		if not fits or (try taken.get(i as Count) otherwise panic("a loop with no mark")) then continue 'loops'
+		_ = try taken.set(i as Count, value: true) otherwise panic("a loop with no mark")
+		return Option.some(i as Count)
+	end 'loops'
+	return Option.none
+end 'takeFirst'

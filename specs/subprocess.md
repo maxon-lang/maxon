@@ -963,7 +963,6 @@ armed=0 laps=200 ended=200 ranOn=0 leaked=0
 ```
 
 <!-- test: subprocess-the-tree-end-awaits-a-process-the-shell-left-in-its-group -->
-<!-- manual: runs past the ten seconds a test's executable has under WSL (it was ended at the deadline): fifty laps that each end a tree and wait for the sleep a shell left in its group, which is waiting -->
 <!-- process: own -->
 <!-- unsupported-targets: x64-windows -->
 A shell that backgrounds a `sleep` and exits leaves it in the group the shell led, with no live parent. The
@@ -972,7 +971,15 @@ live descendants right after each tree end finds none.
 ```maxon
 let Laps = 50
 
-let ShellExitsWithinMs = 150
+let ShellExitsWithinMs = 10000
+
+function exitedInTime(shell ProcessHandle) returns bool
+	let found = try shell.waitExit(WaitDeadline.within(ShellExitsWithinMs)) otherwise panic("the wait for the shell's end failed")
+	return match found 'found'
+		ended gives true
+		stillRunning gives false
+	end 'found'
+end 'exitedInTime'
 
 function treeEndedCleanly(found TreeEnd) returns bool
 	return match found 'seen'
@@ -995,7 +1002,10 @@ function main() returns ExitCode
 		argv.push("-c")
 		argv.push("sleep 60 </dev/null >/dev/null 2>&1 & exit 0")
 		var child = try StreamingSubprocess.spawn(exe, arguments: argv) otherwise return 3
-		sleep(ShellExitsWithinMs)
+		let shell = try child.openProcess() otherwise return 4
+		let exited = exitedInTime(shell)
+		shell.close()
+		if not exited then return 5
 		if treeEndedCleanly(child.endTree()) 'cleanly'
 			endedCleanly = try endedCleanly + 1 otherwise panic("out of range")
 		end 'cleanly'

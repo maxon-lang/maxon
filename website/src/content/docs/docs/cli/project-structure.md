@@ -370,7 +370,7 @@ fixtures/sample.maxon` compiles that file, and so does `maxon build fixtures` wh
 marker *below* the path you named can exclude anything. `maxon test` of a directory or a file of tests below its project's root
 compiles the source of the walk from the root, which goes into each directory from the root to the path named whatever it holds,
 so `maxon test app/fixtures` runs the tests of `fixtures/` with its source where it holds the marker, which keeps it out of
-`maxon test app`. `maxon corpus`, `maxon fmt`, `maxon fix`, `maxon rewrite` (both its file and program walks) and `maxon dupescan` walk a directory they are given by the same rule: they skip these
+`maxon test app`. `maxon corpus`, `maxon fmt`, `maxon fix`, `maxon rewrite` (both its file and program walks), `maxon dupescan` and `maxon waitscan` walk a directory they are given by the same rule: they skip these
 directories below it, so the staged sources of a `.maxon/` products directory and a checkout kept under a dot directory are
 read by none of them, and they read a file or a directory they are given whatever its name.
 

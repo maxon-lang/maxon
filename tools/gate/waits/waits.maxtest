@@ -1,0 +1,130 @@
+// unionText is a home's text whose union holds the body.
+function unionText(body String) returns String
+	return "let LookPauseMs = 5\n\nexport union UnsignalledState\n{body}end 'UnsignalledState'\n"
+end 'unionText'
+
+let stoppedMember = "\t// A stop is told to the parent alone.\n\tstoppedNotOurs(pid Pid)\n"
+
+// ledgerOf is the ledger of the rows and the states of its own, beside a union whose homes have one member each.
+function ledgerOf(rows String, states String) returns Texts
+	return Texts.of(rows, states: states, homes: [unionText(stoppedMember), unionText("\t// No console says that it has gone.\n\tconsoleGone\n")])
+end 'ledgerOf'
+
+// loopJson is a loop of the scanner's report, written `file|scope|label`.
+function loopJson(written String) returns String
+	let parts = written.split("|")
+	let file = Json.quote(try parts.get(0) otherwise panic("{written} names no file"))
+	let scope = Json.quote(try parts.get(1) otherwise panic("{written} names no scope"))
+	let label = Json.quote(try parts.get(2) otherwise panic("{written} names no label"))
+	return "\{\"file\":{file},\"scope\":{scope},\"label\":{label},\"line\":7\}"
+end 'loopJson'
+
+// reportOf is the scanner's report of the loops, separated by spaces, with the text of what it skipped.
+function reportOf(loops String, skipped String) returns String
+	var listed = StringArray.create(0)
+	for loop in loops.split(" ") 'loops'
+		if loop != "" then listed.push(loopJson(loop))
+	end 'loops'
+	let left = "" if skipped == "" else Json.quote(skipped)
+	return "\{\"files\":9,\"skipped\":[{left}],\"loops\":[{listed.joined(separator: ",")}]\}"
+end 'reportOf'
+
+function problemsOf(report String, texts Texts) returns String
+	let found = try problems(report, texts: texts) otherwise (error) 'failed'
+		return error.text()
+	end 'failed'
+	return found.joined(separator: "\n\n")
+end 'problemsOf'
+
+function expectHeld(loops String, rows String, states String)
+	let found = problemsOf(reportOf(loops, skipped: ""), texts: ledgerOf(rows, states: states))
+	if found != "" then panic("{loops} by {rows}: {found}")
+end 'expectHeld'
+
+function expectProblems(loops String, rows String, states String, want String)
+	let found = problemsOf(reportOf(loops, skipped: ""), texts: ledgerOf(rows, states: states))
+	if found != want then panic("{loops} by {rows}: \"{found}\", not \"{want}\"")
+end 'expectProblems'
+
+let polled = "tests/run/a.maxon|main|polls"
+
+let polledRow = "tests/run/a.maxon\tmain\tpolls\t"
+
+test 'each loop that waits has its row and each row its loop'
+	expectHeld("", rows: "", states: "")
+	expectHeld(polled, rows: "# why\n{polledRow}subject\n", states: "")
+	expectHeld("maxon-bin/check/check.maxtest|waits|each specs/abs.md|abs.case|each {polled}", rows: "maxon-bin/check/check.maxtest\twaits\teach\tpaced\nspecs/abs.md\tabs.case\teach\tsubject\n{polledRow}paced\n", states: "")
+	expectHeld("maxon-bin/driver/serve.maxon|serve|each tools/gate/land/lock.maxon|wait|each", rows: "", states: "")
+	expectProblems(polled, rows: "", states: "", want: "tests/run/a.maxon:7: the loop 'polls' of main sleeps or yields, and tools/waits/waits.tsv has no row for it. Convert it, or add\n{polledRow}<reason>")
+	expectProblems("", rows: "# why\n{polledRow}subject\n", states: "", want: "tools/waits/waits.tsv:2: tests/run/a.maxon has no loop 'polls' of main that sleeps or yields: delete it")
+end 'each loop that waits has its row and each row its loop'
+
+// The branches of an `#if` may each hold a loop of one name, and a row explains one loop alone.
+test 'two loops of one name have two rows'
+	expectHeld("{polled} {polled}", rows: "{polledRow}paced\n{polledRow}subject\n", states: "")
+	expectProblems("{polled} {polled}", rows: "{polledRow}paced\n", states: "", want: "tests/run/a.maxon:7: the loop 'polls' of main sleeps or yields, and tools/waits/waits.tsv has no row for it. Convert it, or add\n{polledRow}<reason>")
+	expectProblems(polled, rows: "{polledRow}paced\n{polledRow}subject\n", states: "", want: "tools/waits/waits.tsv:2: tests/run/a.maxon has no loop 'polls' of main that sleeps or yields: delete it")
+end 'two loops of one name have two rows'
+
+test 'the row of a test that moved reads as its loop now does'
+	expectProblems("tests/runtime/b.maxon|main|polls", rows: "{polledRow}paced\n", states: "", want: "tools/waits/waits.tsv:1: tests/run/a.maxon has no loop 'polls' of main that sleeps or yields: it now reads\ntests/runtime/b.maxon\tmain\tpolls\tpaced")
+end 'the row of a test that moved reads as its loop now does'
+
+let specPolled = "specs/abs.md|abs.case|polls"
+
+let specRow = "specs/abs.md\tabs.case\tpolls\t"
+
+test 'a reason is of the closed set and its state of the closed list'
+	expectHeld(specPolled, rows: "{specRow}no event: stoppedNotOurs\n", states: "")
+	expectHeld(specPolled, rows: "{specRow}no event: consoleGone\n", states: "")
+	expectHeld(specPolled, rows: "{specRow}no event: imageReleased\n", states: "# why\nimageReleased\tnobody is told\n")
+	expectHeld("tests/support/looks.maxon|lookUntil|looks", rows: "tests/support/looks.maxon\tlookUntil\tlooks\tno event: UnsignalledState\n", states: "")
+	expectProblems(polled, rows: "{polledRow}it is slow\n", states: "", want: "tools/waits/waits.tsv:1: \"it is slow\" is no reason: one is `subject` (the sleep is what is tested), `paced` (it spaces input or work) or `no event: <state>`")
+	for state in ["fileWritten", "UnsignalledState"] 'unlisted'
+		let found = problemsOf(reportOf(specPolled, skipped: ""), texts: ledgerOf("{specRow}no event: {state}\n", states: ""))
+		if not found.startsWith("tools/waits/waits.tsv:1: \"{state}\" is no state of the closed list") then panic("a row of the state {state}: {found}")
+	end 'unlisted'
+end 'a reason is of the closed set and its state of the closed list'
+
+test 'only a test that can name no support file has a loop of its own for a state that nothing reports'
+	expectHeld("tests/servers/lsp/a.maxtest|waits|polls", rows: "tests/servers/lsp/a.maxtest\twaits\tpolls\tno event: consoleGone\n", states: "")
+	for (file, state) in [("tests/run/a.maxon", "consoleGone"), ("tests/servers/lsp/LspClient.maxon", "stoppedNotOurs"), ("tests/support/holders.maxon", "consoleGone"), ("tests/run/a.maxon", "UnsignalledState")] 'own'
+		let found = problemsOf(reportOf("{file}|main|polls", skipped: ""), texts: ledgerOf("{file}\tmain\tpolls\tno event: {state}\n", states: ""))
+		if not found.startsWith("tools/waits/waits.tsv:1: a program of tests/ looks for a state that nothing reports with lookUntil") then panic("a loop of {file} for {state}: \"{found}\"")
+	end 'own'
+end 'only a test that can name no support file has a loop of its own for a state that nothing reports'
+
+test 'a state is listed once, with its reason, and is used'
+	expectProblems("", rows: "", states: "imageReleased\tnobody is told\n", want: "tools/waits/states.tsv: no row of tools/waits/waits.tsv names imageReleased: delete its line")
+	expectProblems("", rows: "", states: "consoleGone\tnobody is told\n", want: "tools/waits/states.tsv:1: consoleGone is listed already: delete this line")
+	expectProblems("", rows: "", states: "imageReleased\n", want: "tools/waits/states.tsv:1: a line is `<state><tab><why nothing reports it>`, not \"imageReleased\"")
+	let home = "tests/support/looks.maxon"
+	for (body, want) in [("\tstoppedNotOurs(pid Pid)\n", "{home}: UnsignalledState.stoppedNotOurs has no comment that says why nothing reports it"), ("{stoppedMember}\treaped(pid Pid)\n", "{home}: UnsignalledState.reaped has no comment that says why nothing reports it"), ("\t// Why.\n\tleft + right\n", "{home}: \"left + right\" is no member of UnsignalledState as the waits ledger reads one")] 'bodies'
+		let texts = Texts.of("", states: "", homes: [unionText(body), unionText(stoppedMember)])
+		let found = problemsOf(reportOf("", skipped: ""), texts: texts)
+		if found != want then panic("a union of {body}: \"{found}\", not \"{want}\"")
+	end 'bodies'
+	let homeless = Texts.of("", states: "", homes: ["let LookPauseMs = 5\n", unionText(stoppedMember)])
+	let found = problemsOf(reportOf("", skipped: ""), texts: homeless)
+	if found != "{home} declares no `export union UnsignalledState`, whose members are the states of the waits ledger" then panic("a home with no union: {found}")
+end 'a state is listed once, with its reason, and is used'
+
+test 'the lines of the ledger are of its form and sorted'
+	let form = "a line is `<file><tab><function or spec case><tab><loop's label><tab><reason>`, not"
+	for line in ["tests/run/a.maxon\tmain\tpolls", "tests/run/a.maxon\tmain\tpolls\t", "{polledRow}paced\tmore", ""] 'malformed'
+		expectProblems("", rows: "{line}\n# end\n", states: "", want: "tools/waits/waits.tsv:1: {form} \"{line}\"")
+	end 'malformed'
+	expectProblems("{polled} specs/abs.md|abs.case|each", rows: "{polledRow}paced\nspecs/abs.md\tabs.case\teach\tsubject\n", states: "", want: "tools/waits/waits.tsv:2: the lines are sorted, and this one comes before \"{polledRow}paced\"")
+end 'the lines of the ledger are of its form and sorted'
+
+test 'a text that the scanner could not read whole fails, and a report of another form'
+	let texts = ledgerOf("", states: "")
+	for skipped in ["specs/abs.md:3: no such target", "tests/run/a.maxon:1: E1001: an unknown character", "maxon-bin/check/check.maxtest:9: E2010: no end"] 'skipped'
+		let unread = problemsOf(reportOf("", skipped: skipped), texts: texts)
+		if unread != "the scanner could not read all of {skipped}" then panic("a skipped text {skipped}: {unread}")
+	end 'skipped'
+	for report in ["", "\{\}", "\{\"skipped\":[],\"loops\":[\{\"file\":\"a\"\}]\}"] 'reports'
+		let found = problemsOf(report, texts: texts)
+		if not found.contains("as `maxon waitscan --json` writes it") then panic("the report \"{report}\": {found}")
+	end 'reports'
+end 'a text that the scanner could not read whole fails, and a report of another form'
