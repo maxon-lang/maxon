@@ -1063,6 +1063,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | 1296be58 | A message's await error and a generic service's request union have names (#432, #433) | 292749 | 3299 | 3286 | 3071 | 12967084 | 1194.5 | — | joyces-macbook-pro.local arm64-macos |  | 1628 | 85998 | 7.7 | 1.6 | 1.8 | 5698 | 1.2 |
 | 2026-12-19 | 299f3eb7 | The language server runs a project file again by one rule, and a runner ended from outside is the host's (#517) | 293762 | 4492 | 4530 | 4557 | 13255268 | 1200.2 | 1249.6 | desky x64-windows |  | 2625 | 86056 | 1.3 | 9.4 | 1.2 | 9985 | 2.9 |
 | 2026-12-19 | abacafc3 | Add PendingView.age(i) for shedding policies and fix wedged single-message horizon | 293854 | 5206 | 5409 | 5439 | 13257892 | 1191.4 | 1239.0 | eric-pc x64-windows |  | 3208 | 86082 | 2.1 | 4.6 | 0.5 | 11766 | 0.9 |
+| 2026-12-19 | bde9a57e | memcheck runs a preempted x64 program with no error: the stop keeps rsp (#669) | 293946 | 4693 | 5135 | 4646 | 13261860 | 1200.7 | 1250.2 | desky x64-windows |  | 2562 | 86094 | 3.4 | 3.8 | 1.7 | 10014 | 2.2 |
 
 ## Growth with the size of a program
 
@@ -1284,6 +1285,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | 1296be58 | joyces-macbook-pro.local arm64-macos | 6 | 67958309 | 10487.9 | 5457 | 1128.8 | 2.026 | 2.20 | 1.90 | — | 49957405 | 2.032 |
 | 2026-12-19 | 299f3eb7 | desky x64-windows | 6 | 68313354 | 10489.8 | 9000 | 1124.3 | 2.025 | 2.07 | 1.86 | — | 49935601 | 2.032 |
 | 2026-12-19 | abacafc3 | eric-pc x64-windows | 6 | 68306113 | 10480.1 | 11125 | 1121.7 | 2.025 | 2.07 | 1.84 | — | 49932367 | 2.032 |
+| 2026-12-19 | bde9a57e | desky x64-windows | 6 | 68319151 | 10490.1 | 9140 | 1122.6 | 2.025 | 1.96 | 1.81 | — | 49935639 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
