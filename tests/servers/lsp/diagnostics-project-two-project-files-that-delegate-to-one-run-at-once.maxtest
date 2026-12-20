@@ -11,16 +11,16 @@ type SharedDelegateRuns
 
 	// across opens both projects and, once both runs are held, or the second is not seen to begin, releases the first and waits for what
 	// it gave before it releases the second.
-	static function across(mutates client LspClient, root FilePath, inner FilePath) returns SharedDelegateRuns throws LspClientError
+	static function across(mutates client LspClient, root FilePath, mutates held HeldRuns) returns SharedDelegateRuns throws LspClientError
 		let left = fileUriOf(root.join(SharedDelegateLeftDirName).join(harness.StagedProgramFileName))
 		let right = fileUriOf(root.join(SharedDelegateRightDirName).join(harness.StagedProgramFileName))
 		try client.openedAtRoot(root, uri: left, content: DeclaredInputsMainSource)
-		try runsReachedUnasked(inner, wanted: 1)
+		try held.reached(1)
 		try client.openDocument(right, content: DeclaredInputsMainSource)
-		let atOnce = try runsReached(client, uri: right, project: inner, wanted: 2, boundMs: DeclaredInputsRunBoundMs)
-		releasedRun(inner, number: 1)
+		let atOnce = held.runsOnceAnotherComes(DeclaredInputsRunBoundMs)
+		held.letGo()
 		let onLeft = ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(left))
-		releasedRun(inner, number: 2)
+		held.letAllGo()
 		return Self{left: onLeft, right: ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(right)), atOnce: atOnce}
 	end 'across'
 end 'SharedDelegateRuns'
@@ -35,15 +35,17 @@ test 'project diagnostics: two project files that delegate to one target run it 
 	end 'eachOuter'
 	let inner = delegatedDirectoryOf(staged)
 	writtenIn(inner, fileName: harness.StagedProjectFileName, content: heldDelegateManifest("../{SharedDelegateLeftDirName}"))
-	harness.writeCorpusFile(inner, fileName: DeclaredInputsHoldFileName, content: "hold")
 	var client = LspClient.start()
-	if let ran = try SharedDelegateRuns.across(client, root: staged.root, inner: inner) 'answered'
+	var held = HeldRuns.holding(inner)
+	if let ran = try SharedDelegateRuns.across(client, root: staged.root, held: held) 'answered'
+		held.close()
 		client.release()
 		harness.discardStagedDir(staged.root)
 		try Expect.equal(ran.atOnce, expected: 2, message: "Both project files delegate to one target, and the run for the second is begun while the one for the first is held.")
 		try expectNoProjectDiagnostics(ran.left, note: "The target describes the left directory as the root, which holds `answer.maxon`.")
 		try expectSharedUndefined(ran.right, note: "The root that the target describes does not hold the right directory's `main.maxon`, which is a program of its own.")
 	end 'answered' else (e) 'failed'
+		held.close()
 		try abandonedInputsSession(client, staged: staged, failure: e)
 	end 'failed'
 end 'project diagnostics: two project files that delegate to one target run it at once, each from a runner of its own'

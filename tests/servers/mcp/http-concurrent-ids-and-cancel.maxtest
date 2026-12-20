@@ -35,11 +35,11 @@ function sendDupAndCancel(address HttpMcpAddress, sessionId Option with String, 
 	return (duplicate, aliveAfterDup, cancelled)
 end 'sendDupAndCancel'
 
-function runDuplicateInFlightId(mutates server HttpMcpServer, program FilePath, pidFile FilePath) returns (HttpWireAnswer, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
+function runDuplicateInFlightId(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous) returns (HttpWireAnswer, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
 	let sessionId = try server.initializeOk()
-	let body = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
+	let body = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meeting))
 	let firstPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-	let identity = try tryRecordedIdentity(pidFile) otherwise (e) 'noPid'
+	let identity = try tryToldIdentity(meeting) otherwise (e) 'noPid'
 		firstPost.cancel()
 		throw e
 	end 'noPid'
@@ -61,20 +61,20 @@ function runDuplicateInFlightId(mutates server HttpMcpServer, program FilePath, 
 	return (duplicate, cancelled, firstOutcome, aliveAfterDup)
 end 'runDuplicateInFlightId'
 
-function waitIdentities(pidFileA FilePath, pidFileB FilePath) returns (ProcessIdentity, ProcessIdentity) throws McpClientError
-	let identityA = try tryRecordedIdentity(pidFileA)
-	let identityB = try tryRecordedIdentity(pidFileB)
+function waitIdentities(mutates meetingA harness.Rendezvous, mutates meetingB harness.Rendezvous) returns (ProcessIdentity, ProcessIdentity) throws McpClientError
+	let identityA = try tryToldIdentity(meetingA)
+	let identityB = try tryToldIdentity(meetingB)
 	return (identityA, identityB)
 end 'waitIdentities'
 
-function runCancelIsolation(mutates server HttpMcpServer, program FilePath, pidFileA FilePath, pidFileB FilePath) returns (HttpWireAnswer, HttpRawOutcome, bool, bool, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
+function runCancelIsolation(mutates server HttpMcpServer, program FilePath, mutates meetingA harness.Rendezvous, mutates meetingB harness.Rendezvous) returns (HttpWireAnswer, HttpRawOutcome, bool, bool, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
 	let sessionA = try server.initializeOk()
 	let sessionB = try server.initializeOk()
-	let bodyA = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFileA, extra: StringArray.create(0)))
-	let bodyB = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFileB, extra: StringArray.create(0)))
+	let bodyA = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meetingA))
+	let bodyB = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meetingB))
 	let postA = async postOutcomeAsync(server.address.clone(), body: bodyA, sessionId: sessionA.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
 	let postB = async postOutcomeAsync(server.address.clone(), body: bodyB, sessionId: sessionB.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-	let (identityA, identityB) = try waitIdentities(pidFileA, pidFileB: pidFileB) otherwise (e) 'err'
+	let (identityA, identityB) = try waitIdentities(meetingA, meetingB: meetingB) otherwise (e) 'err'
 		postA.cancel()
 		postB.cancel()
 		throw e
@@ -121,17 +121,17 @@ function runCancelIsolation(mutates server HttpMcpServer, program FilePath, pidF
 	return (cancelA, outcomeA, endedA, aliveB, cancelB, outcomeB, endedB)
 end 'runCancelIsolation'
 
-function waitIdentityAndDelete(address HttpMcpAddress, sessionId Option with String, pidFile FilePath) returns (ProcessIdentity, HttpWireAnswer) throws McpClientError
-	let identity = try tryRecordedIdentity(pidFile)
+function waitIdentityAndDelete(address HttpMcpAddress, sessionId Option with String, mutates meeting harness.Rendezvous) returns (ProcessIdentity, HttpWireAnswer) throws McpClientError
+	let identity = try tryToldIdentity(meeting)
 	let deleted = try address.delete(sessionId)
 	return (identity, deleted)
 end 'waitIdentityAndDelete'
 
-function runDeleteDuringCall(mutates server HttpMcpServer, program FilePath, pidFile FilePath) returns (HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
+function runDeleteDuringCall(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous) returns (HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
 	let sessionId = try server.initializeOk()
-	let body = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
+	let body = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meeting))
 	let runningPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-	let (identity, deleted) = try waitIdentityAndDelete(server.address, sessionId: sessionId, pidFile: pidFile) otherwise (e) 'err'
+	let (identity, deleted) = try waitIdentityAndDelete(server.address, sessionId: sessionId, meeting: meeting) otherwise (e) 'err'
 		runningPost.cancel()
 		throw e
 	end 'err'
@@ -159,11 +159,13 @@ test 'a duplicate in-flight request id in the same session is refused 400 while 
 	let program = harness.stagedProgram(DuplicateIdStagingDir, source: sleeperSource())
 	let caseDir = harness.testScratchDir().join(DuplicateIdStagingDir)
 	let dirs = [caseDir.clone()]
-	let pidFile = caseDir.join(harness.PidFileName)
 	var server = try startHttpServer()
-	let (duplicate, cancelled, firstOutcome, aliveAfterDup) = try runDuplicateInFlightId(server, program: program, pidFile: pidFile) otherwise (e) 'failed'
+	var meeting = harness.Rendezvous.open()
+	let (duplicate, cancelled, firstOutcome, aliveAfterDup) = try runDuplicateInFlightId(server, program: program, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
+	meeting.close()
 	let code = try stopHttpServer(server, cleanupDirs: dirs)
 	try Expect.equal(code, expected: 0)
 	try Expect.equal(duplicate.statusCode, expected: HttpBadRequestStatus, message: "a duplicate in-flight request id in the same session must be refused 400; got {duplicate.statusCode} with {duplicate.body}")
@@ -177,12 +179,16 @@ test 'notifications/cancelled in one session closes its POST unanswered and does
 	let program = harness.stagedProgram(CancelIsolationStagingDir, source: sleeperSource())
 	let caseDir = harness.testScratchDir().join(CancelIsolationStagingDir)
 	let dirs = [caseDir.clone()]
-	let pidFileA = caseDir.join("identity-a.txt")
-	let pidFileB = caseDir.join("identity-b.txt")
 	var server = try startHttpServer()
-	let (cancelA, outcomeA, endedA, aliveB, cancelB, outcomeB, endedB) = try runCancelIsolation(server, program: program, pidFileA: pidFileA, pidFileB: pidFileB) otherwise (e) 'failed'
+	var meetingA = harness.Rendezvous.open()
+	var meetingB = harness.Rendezvous.open()
+	let (cancelA, outcomeA, endedA, aliveB, cancelB, outcomeB, endedB) = try runCancelIsolation(server, program: program, meetingA: meetingA, meetingB: meetingB) otherwise (e) 'failed'
+		meetingA.close()
+		meetingB.close()
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
+	meetingA.close()
+	meetingB.close()
 	let code = try stopHttpServer(server, cleanupDirs: dirs)
 	try Expect.equal(code, expected: 0)
 	try Expect.equal(cancelA.statusCode, expected: HttpAcceptedStatus)
@@ -198,11 +204,13 @@ test 'DELETE during a running call ends its tree and closes its held POST unansw
 	let program = harness.stagedProgram(DeleteRunningStagingDir, source: sleeperSource())
 	let caseDir = harness.testScratchDir().join(DeleteRunningStagingDir)
 	let dirs = [caseDir.clone()]
-	let pidFile = caseDir.join(harness.PidFileName)
 	var server = try startHttpServer()
-	let (deleted, outcome, ended) = try runDeleteDuringCall(server, program: program, pidFile: pidFile) otherwise (e) 'failed'
+	var meeting = harness.Rendezvous.open()
+	let (deleted, outcome, ended) = try runDeleteDuringCall(server, program: program, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
+	meeting.close()
 	let code = try stopHttpServer(server, cleanupDirs: dirs)
 	try Expect.equal(code, expected: 0)
 	try Expect.equal(deleted.statusCode, expected: HttpNoContentStatus, message: "`DELETE /mcp` during a running call must answer 204; got {deleted.statusCode}")

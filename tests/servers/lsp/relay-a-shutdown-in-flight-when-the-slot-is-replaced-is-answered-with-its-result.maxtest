@@ -4,22 +4,24 @@ test 'relay: a shutdown in flight when the slot compiler is replaced is answered
 	let caseDir = stagedRelayCase(ShutdownSwapCaseDirName)
 	installRelaySlot(caseDir, generation: 1)
 	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
-	if let observed = try shutDownAcrossAReplacement(client, caseDir: caseDir) 'shutDown'
+	var swapped = harness.Rendezvous.open()
+	if let observed = try shutDownAcrossAReplacement(client, caseDir: caseDir, swapped: swapped) 'shutDown'
+		swapped.close()
 		client.release()
 		harness.discardStagedDir(caseDir)
 		try Expect.equal(observed, expected: "0", message: "a session whose shutdown request outlived the compiler it was sent to did not end with code 0.")
 	end 'shutDown' else (e) 'failed'
+		swapped.close()
 		abandonedStagedSession(client, staged: caseDir, failure: e, doing: "the shutdown request was not answered with its result")
 	end 'failed'
 end 'relay: a shutdown in flight when the slot compiler is replaced is answered with its result'
 
-function shutDownAcrossAReplacement(mutates client LspClient, caseDir FilePath) returns String throws LspClientError
+function shutDownAcrossAReplacement(mutates client LspClient, caseDir FilePath, mutates swapped harness.Rendezvous) returns String throws LspClientError
 	_ = try client.initializeAtRoot(relayCheckout(caseDir))
 	try client.initialized()
-	armRelaySwapOnShutdown(caseDir)
-	let before = relaySlotModifiedAt(caseDir)
+	armRelaySwapOnShutdown(caseDir, swapped: swapped)
 	let shutdown = try client.startShutdown()
-	awaitRelaySlotSwap(caseDir, before: before)
+	try awaitRelaySlotSwap(swapped)
 	try relaySlotChanged(client, caseDir: caseDir)
 	try client.awaitReplyTo(shutdown)
 	try client.exit()

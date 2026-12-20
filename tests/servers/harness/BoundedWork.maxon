@@ -1,0 +1,45 @@
+// Timed is what one coroutine of a bounded wait gives: the value of the work, or that the bound passed.
+public union Timed uses T
+	came(value T)
+	boundPassed
+end 'Timed'
+
+let WorkSlot = 0
+
+let TimerSlot = WorkSlot + 1
+
+// BoundedWork is work a caller waits for with a bound. Work that outlives a bound goes on, and may be waited for again; dropping
+// it cancels the work.
+public type BoundedWork uses T
+	var waits as Array with Promise with Timed with T
+
+	public static function of(consumes work Promise with Timed with T) returns Self
+		var waits = Array.create(0) as Array with Promise with Timed with T
+		waits.push(work)
+		return Self{waits: waits}
+	end 'of'
+
+	static function timer(boundMs DurationMs) returns Timed with T
+		sleep(boundMs as Milliseconds)
+		return Timed.boundPassed
+	end 'timer'
+
+	// endedWithin waits until the work has ended or boundMs has passed, and is whether the work has ended.
+	public function endedWithin(mutates self, boundMs DurationMs) returns bool
+		self.waits.push(async Self.timer(boundMs))
+		_ = self.waits.awaitAny()
+		let timer = try self.waits.remove(TimerSlot) otherwise panic("BoundedWork.endedWithin: the timer is the second wait")
+		timer.cancel()
+		return (try self.waits.get(WorkSlot) otherwise panic("BoundedWork.endedWithin: the work is the first wait")).isComplete()
+	end 'endedWithin'
+
+	// value is what the work gave, waited for with no bound.
+	public function value(consumes self) returns T
+		var ended = self
+		let work = try ended.waits.remove(WorkSlot) otherwise panic("BoundedWork.value: the work is the first wait")
+		match consumes await work 'work'
+			came(value) then return value
+			boundPassed panic("BoundedWork.value: work gives a value")
+		end 'work'
+	end 'value'
+end 'BoundedWork'

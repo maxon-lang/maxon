@@ -11,15 +11,18 @@ let DebuggerStopWaitMs = 10000
 
 test 'a stop timeout of a fraction of a second is honoured, and one under a millisecond is refused by name'
 	let executable = harness.debuggeeIn(FractionalCaseDirName, source: sleeperSource())
-	let pidFile = harness.testScratchDir().join(FractionalCaseDirName).join(harness.PidFileName)
 	var session = McpSession.start()
-	session.handshake()
-	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()]), stopTimeoutMember(HalfASecond)]))
-	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(FractionalCaseDirName)])) then return
+	match consumes try sleeperStart(session, executable: executable, caseDirName: FractionalCaseDirName, stopTimeout: HalfASecond) 'start'
+		started(answer, meeting) then try expectFractionHonoured(session, started: answer, meeting: meeting, executable: executable)
+		endedAtStart then return
+	end 'start'
+end 'a stop timeout of a fraction of a second is honoured, and one under a millisecond is refused by name'
+
+function expectFractionHonoured(mutates session McpSession, started JsonDoc, consumes meeting harness.Rendezvous, executable FilePath) throws TestFailure
 	let since = Clock.nowMs()
 	let ran = session.call(3, tool: DebugContinueTool)
 	let waitedMs = Clock.elapsedMs(since)
-	let identity = recordedIdentity(pidFile, launchedBy: ran)
+	let identity = toldIdentity(meeting, launchedBy: ran)
 	let ended = session.call(4, tool: DebugStopTool)
 	let tiny = session.call(5, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(UnderAMillisecond)]))
 	let code = session.close()
@@ -35,7 +38,7 @@ test 'a stop timeout of a fraction of a second is honoured, and one under a mill
 	try Expect.contains(toolRefusal(tiny), needle: StopTimeoutArgument, message: "the refusal must name the argument it refused")
 	try Expect.isTrue(toolRefusal(tiny).endsWith(StopTimeoutBounds), message: "the refusal must end in the bounds {StopTimeoutBounds}, as the tool's description states them: {toolRefusal(tiny)}")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
-end 'a stop timeout of a fraction of a second is honoured, and one under a millisecond is refused by name'
+end 'expectFractionHonoured'
 
 test 'the description of a stop timeout states its bounds'
 	let description = propertyDescription(listTools(), toolName: DebugStartTool, property: StopTimeoutArgument)

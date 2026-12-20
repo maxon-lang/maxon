@@ -7,33 +7,34 @@ let ResolvingBesideSoloFileName = "solo.maxon"
 test 'project diagnostics: a slow project file does not delay the check of a standalone document'
 	let root = harness.freshOutsideCheckoutDir(ResolvingBesideDirName)
 	let solo = harness.freshOutsideCheckoutDir(ResolvingBesideSoloDirName)
-	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: GatedManifestSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: gatedManifestSource())
 	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
 	harness.writeCorpusFile(solo, fileName: ResolvingBesideSoloFileName, content: harness.WellFormedMainSource)
 	var client = LspClient.start()
-	if let answered = try checkedWhileResolving(client, root: root, solo: solo) 'answered'
-		releaseGatedManifest(root)
+	var held = HeldRuns.holding(root)
+	if let answered = try checkedWhileResolving(client, held: held, root: root, solo: solo) 'answered'
+		held.close()
 		client.release()
 		harness.discardStagedDir(root)
 		harness.discardStagedDir(solo)
 		let (reported, finishedMeanwhile) = answered
 		expectCheckedWhileResolving(reported, finishedMeanwhile: finishedMeanwhile)
 	end 'answered' else (e) 'failed'
-		releaseGatedManifest(root)
+		held.close()
 		abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'project diagnostics: a slow project file does not delay the check of a standalone document'
 
 function expectCheckedWhileResolving(reported ElementIndex, finishedMeanwhile bool) throws TestFailure
-	try Expect.isFalse(finishedMeanwhile, message: "`{harness.StagedProjectFileName}` waits for `{GatedReleaseFileName}`, which the test writes only after the standalone document's diagnostics were published, and it had finished by then: the compile driver the document's check runs on waited for the project file.")
+	try Expect.isFalse(finishedMeanwhile, message: "`{harness.StagedProjectFileName}` is held by the test, which lets it go only after the standalone document's diagnostics were published, and it had finished by then: the compile driver the document's check runs on waited for the project file.")
 	try Expect.equal(reported, expected: 0, message: "`{ResolvingBesideSoloFileName}` is a clean program, so its check reports nothing")
 end 'expectCheckedWhileResolving'
 
-function checkedWhileResolving(mutates client LspClient, root FilePath, solo FilePath) returns (ElementIndex, bool) throws LspClientError
+function checkedWhileResolving(mutates client LspClient, mutates held HeldRuns, root FilePath, solo FilePath) returns (ElementIndex, bool) throws LspClientError
 	let mainUri = fileUriOf(root.join(harness.StagedProgramFileName))
 	let soloUri = fileUriOf(solo.join(ResolvingBesideSoloFileName))
 	try client.openedAtRoot(root, uri: mainUri, content: harness.WellFormedMainSource)
-	try awaitGatedManifestRunning(root)
+	try held.reached(1)
 	let published = try client.publishedOnOpen(soloUri, content: harness.WellFormedMainSource)
-	return (published.items.count(), File.exists(root.join(GatedFinishedFileName)))
+	return (published.items.count(), heldRunHasFinished(root))
 end 'checkedWhileResolving'

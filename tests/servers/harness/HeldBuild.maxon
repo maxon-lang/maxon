@@ -1,22 +1,22 @@
 let WaitingLineBoundMs = 30000 as DurationMs
 
-let WaitingPollPauseMs = 1
-
 let ExitBoundMs = 60000 as WaitDeadlineMs
 
 public typealias KeptReader = Option with ChildOutputReader
 
+typealias HeardRead = (ChildOutputReader, String)
+
 // stderrUntil reads lines of reader until one holds needle or the stream ends, and is the reader with the text read.
-function stderrUntil(consumes reader ChildOutputReader, needle String) returns (ChildOutputReader, String)
+function stderrUntil(consumes reader ChildOutputReader, consumes needle String) returns Timed with HeardRead
 	var owned = reader
 	var heard = ""
 	while true 'eachLine'
-		let read = try owned.readLine() otherwise return (owned, heard)
+		let read = try owned.readLine() otherwise return Timed.came((owned, heard))
 		match consumes read 'read'
 			line(text) then heard = "{heard}{text}{LineFeed}"
-			ended then return (owned, heard)
+			ended then return Timed.came((owned, heard))
 		end 'read'
-		if heard.contains(needle) then return (owned, heard)
+		if heard.contains(needle) then return Timed.came((owned, heard))
 	end 'eachLine'
 	panic("the read of the standard error returns when it holds the line, ends or fails")
 end 'stderrUntil'
@@ -25,17 +25,9 @@ end 'stderrUntil'
 // and not by the runner's kill of the whole process. The reader is none when the bound passed, and is abandoned with the read.
 function waitedFor(consumes reader ChildOutputReader, needle String) returns (KeptReader, String)
 	let target = needle.clone()
-	let pending = async stderrUntil(reader, needle: target)
-	let started = Clock.nowMs()
-	while not pending.isComplete() 'awaiting'
-		if Clock.elapsedMs(started) >= WaitingLineBoundMs then break 'awaiting'
-		sleep(WaitingPollPauseMs)
-	end 'awaiting'
-	if not pending.isComplete() 'silent'
-		pending.cancel()
-		return (KeptReader.none, "")
-	end 'silent'
-	let (kept, heard) = await pending
+	var pending = BoundedWork.of(async stderrUntil(reader, needle: target))
+	if not pending.endedWithin(WaitingLineBoundMs) then return (KeptReader.none, "")
+	let (kept, heard) = pending.value()
 	return (KeptReader.some(kept), heard)
 end 'waitedFor'
 

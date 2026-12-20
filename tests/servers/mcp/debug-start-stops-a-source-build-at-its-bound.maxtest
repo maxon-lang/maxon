@@ -10,16 +10,16 @@ let DuringBuildId = 5
 // does.
 let StandInOrderEndedExitCode = 130
 
-// standInCompilerSource writes its own id to pidFile and then ends only at the order: as a checkout's compiler, its build of
-// the program to debug outlasts any bound.
-function standInCompilerSource(pidFile FilePath) returns String
-	return "function main() returns ExitCode\n\tlet path = try FilePath.from({Json.quote("{pidFile.path}")}) otherwise panic(\"not a path\")\n{harness.ownIdentityText()}\ttry File.writeText(path, content: \"\{ownIdentity\}\") otherwise panic(\"could not write the process id\")\n{AwaitTheOrderStatements}\treturn {StandInOrderEndedExitCode}\nend 'main'\n"
+// standInCompilerSource tells its own id at meeting and then ends only at the order: as a checkout's compiler, its build of the
+// program to debug outlasts any bound.
+function standInCompilerSource(meeting harness.Rendezvous) returns String
+	return "function main() returns ExitCode\n{harness.ownIdentityText()}\t{identityToldStatement(Json.quote(portText(meeting)))}\n{AwaitTheOrderStatements}\treturn {StandInOrderEndedExitCode}\nend 'main'\n\n{harness.cameToSource()}"
 end 'standInCompilerSource'
 
 test 'debug_start stops the build of a path at its bound, ends its tree, and answers instead of launching'
 	let (checkout, slot) = stagedCheckout(SourceBuildBoundCaseDirName)
-	let pidFile = harness.testScratchDir().join(SourceBuildBoundCaseDirName).join(harness.PidFileName)
-	let standIn = harness.debuggeeIn(StandInCaseDirName, source: standInCompilerSource(pidFile))
+	let meeting = harness.Rendezvous.open()
+	let standIn = harness.debuggeeIn(StandInCaseDirName, source: standInCompilerSource(meeting))
 	try File.writeBinary(slot, content: harness.fileBytes(standIn), mode: FilePermission.executable) otherwise panic("could not write the stand-in compiler into {slot.path}")
 	let program = checkout.join(harness.StagedProgramFileName)
 	harness.writeStagedFile(program, content: LoopProgramSource)
@@ -31,7 +31,7 @@ test 'debug_start stops the build of a path at its bound, ends its tree, and ans
 	let unbounded = session.call(3, tool: DebugStartTool, argumentsJson: sourceArgument(LoopProgramSource))
 	let ended = session.call(4, tool: DebugStopTool)
 	let code = session.close()
-	let identity = recordedIdentity(pidFile, launchedBy: bounded)
+	let identity = toldIdentity(meeting, launchedBy: bounded)
 	let gone = treeEnded(identity)
 	harness.discardStagedDir(harness.testScratchDir().join(SourceBuildBoundCaseDirName))
 	harness.discardStagedDir(harness.testScratchDir().join(StandInCaseDirName))

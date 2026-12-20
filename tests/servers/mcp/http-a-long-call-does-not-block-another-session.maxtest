@@ -5,13 +5,13 @@ let ConcurrentSleepMs = 1500
 let ConcurrentIdleTimeoutSeconds = 5
 
 function concurrentSleeperSource() returns String
-	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet named = try given.get(1) otherwise panic(\"name the file for the process id\")\n\tlet path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")\n{harness.ownIdentityText()}\ttry File.writeText(path, content: \"\{ownIdentity\}\") otherwise panic(\"could not write \{named\}\")\n\tsleep({ConcurrentSleepMs})\n\treturn 0\nend 'main'\n"
+	return tellerSource(["sleep({ConcurrentSleepMs})", "return 0"])
 end 'concurrentSleeperSource'
 
-function runConcurrentSessionsCheck(mutates server HttpMcpServer, program FilePath, pidFile FilePath) returns (HttpWireAnswer, bool, JsonDoc, HttpWireAnswer, HttpWireAnswer) throws McpClientError
+function runConcurrentSessionsCheck(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous) returns (HttpWireAnswer, bool, JsonDoc, HttpWireAnswer, HttpWireAnswer) throws McpClientError
 	let longSession = try server.initializeOk()
-	let longCall = async runHttpExecuteAsync(server.address.clone(), sessionId: longSession.clone(), id: 2, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
-	let (otherSession, duringCall, stillAliveDuringList) = try listWhileSleeping(server, pidFile: pidFile) otherwise (e) 'err'
+	let longCall = async runHttpExecuteAsync(server.address.clone(), sessionId: longSession.clone(), id: 2, argumentsJson: sleeperArguments(program, meeting: meeting))
+	let (otherSession, duringCall, stillAliveDuringList) = try listWhileSleeping(server, meeting: meeting) otherwise (e) 'err'
 		longCall.cancel()
 		throw e
 	end 'err'
@@ -23,8 +23,8 @@ end 'runConcurrentSessionsCheck'
 
 // listWhileSleeping opens the other session once the long call's program runs: opened earlier, the build of that program could
 // outlast the idle timeout and sweep it.
-function listWhileSleeping(server HttpMcpServer, pidFile FilePath) returns (Option with String, HttpWireAnswer, bool) throws McpClientError
-	let identity = try tryRecordedIdentity(pidFile)
+function listWhileSleeping(server HttpMcpServer, mutates meeting harness.Rendezvous) returns (Option with String, HttpWireAnswer, bool) throws McpClientError
+	let identity = try tryToldIdentity(meeting)
 	let sleeper = try tryOpenedSleeper(identity)
 	let (otherSession, duringCall) = try listOnOtherSession(server) otherwise (e) 'err'
 		sleeper.close()
@@ -45,11 +45,13 @@ test 'another sessions tools/list is answered while a long execute runs, and bot
 	let program = harness.stagedProgram(ConcurrentSessionStagingDir, source: concurrentSleeperSource())
 	let caseDir = harness.testScratchDir().join(ConcurrentSessionStagingDir)
 	let dirs = [caseDir.clone()]
-	let pidFile = caseDir.join(harness.PidFileName)
 	var server = try startHttpServer(["{McpIdleTimeoutOptionPrefix}{ConcurrentIdleTimeoutSeconds}"])
-	let (duringCall, stillAliveDuringList, ran, longAfter, otherAfter) = try runConcurrentSessionsCheck(server, program: program, pidFile: pidFile) otherwise (e) 'failed'
+	var meeting = harness.Rendezvous.open()
+	let (duringCall, stillAliveDuringList, ran, longAfter, otherAfter) = try runConcurrentSessionsCheck(server, program: program, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
+	meeting.close()
 	let code = try stopHttpServer(server, cleanupDirs: dirs)
 	try Expect.equal(code, expected: 0)
 	try Expect.equal(duringCall.statusCode, expected: HttpOkStatus, message: "another session's `tools/list` must be answered while a long call runs; it answered {duringCall.statusCode}")

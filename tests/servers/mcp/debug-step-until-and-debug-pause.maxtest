@@ -52,13 +52,16 @@ end 'debug_step runs until a later line of the stopped function, or to a target,
 
 test 'debug_pause stops a running program, and the session it leaves stopped ends with exit code 0'
 	let executable = harness.debuggeeIn(PauseCaseDirName, source: sleeperSource())
-	let pidFile = harness.testScratchDir().join(PauseCaseDirName).join(harness.PidFileName)
 	var session = McpSession.start()
-	session.handshake()
-	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()]), stopTimeoutMember(ShortStopWaitSeconds)]))
-	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(PauseCaseDirName)])) then return
+	match consumes try sleeperStart(session, executable: executable, caseDirName: PauseCaseDirName, stopTimeout: ShortStopWaitSeconds) 'start'
+		started(_, meeting) then try expectPaused(session, meeting: meeting)
+		endedAtStart then return
+	end 'start'
+end 'debug_pause stops a running program, and the session it leaves stopped ends with exit code 0'
+
+function expectPaused(mutates session McpSession, consumes meeting harness.Rendezvous) throws TestFailure
 	let ran = session.call(3, tool: DebugContinueTool)
-	let identity = recordedIdentity(pidFile, launchedBy: ran)
+	let identity = toldIdentity(meeting, launchedBy: ran)
 	let paused = session.call(4, tool: DebugPauseTool)
 	let again = session.call(5, tool: DebugPauseTool)
 	let ended = session.call(6, tool: DebugStopTool)
@@ -73,4 +76,4 @@ test 'debug_pause stops a running program, and the session it leaves stopped end
 	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "the pause clears the failure of the stop wait that ended before it: {toolCallText(ended)}")
 	try Expect.isTrue(gone, message: "the program {identity} is still alive after `{DebugStopTool}`")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
-end 'debug_pause stops a running program, and the session it leaves stopped ends with exit code 0'
+end 'expectPaused'

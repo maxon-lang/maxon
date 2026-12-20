@@ -420,31 +420,30 @@ public function heldIdentityRecordedStatements(fileName String, handle String) r
 	return ["let recordedIdentity = {handle}.identity()", "{handle}.close()", identityRecordedStatement(fileName, identity: "recordedIdentity")]
 end 'heldIdentityRecordedStatements'
 
-// The argument that makes a case's program a pipe holder, the file the holder writes as it begins to sleep, and how long it
-// sleeps: far beyond any run, so only the end of the process tree does.
-public let PipeHolderArgument = "hold"
-
-public let PipeHolderGateFile = "hold.go"
+// The argument that makes a case's program a pipe holder, and how long the holder sleeps: far beyond any run, so only the end of
+// the process tree does.
+let PipeHolderArgument = "hold"
 
 let PipeHolderLifeMs = 3600000
 
 // pipeHoldingSource is the source of a case's program whose `main` first starts a child, the program itself re-run with
 // PipeHolderArgument, that shares the case's output pipes and holds them open after the case has ended; holds it as `sleeper`, a
-// handle the case closes; lets go of the child without waiting; waits for the child's gate file; and then runs `following`. The
-// child only sleeps, so on every host a write it makes at its start would be the case's to see, and the case's output is the
-// same however the holder is scheduled.
+// handle the case closes; lets go of the child without waiting; waits for the child to come to a connection it listens on; and then
+// runs `following`. The child only sleeps, so on every host a write it makes at its start would be the case's to see, and the case's
+// output is the same however the holder is scheduled.
 public function pipeHoldingSource(following StringArray) returns String
-	let gatePath = "try FilePath.from(\"../{PipeHolderGateFile}\") otherwise return 3"
-	let hold = functionSource("hold", statements: ["let gate = {gatePath}", "try File.writeText(gate, content: \"asleep\") otherwise return 2", "sleep({PipeHolderLifeMs})", "return 0"])
-	var statements = ["if CommandLine.args().count() > 1 then return hold()", "let me = try Process.executablePath() otherwise return 2", "let gate = {gatePath}"]
-	statements.push("var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: [\"{PipeHolderArgument}\"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1")
-	statements.push("let sleeper = try child.openProcess() otherwise return 2")
+	let hold = functionSource("hold", statements: ["_ = cameTo(try CommandLine.args().get(2) otherwise panic(\"the holder was given no port\"), said: \"asleep\", held: false)", "sleep({PipeHolderLifeMs})", "return 0"])
+	var statements = ["if CommandLine.args().count() > 1 then return hold()", "let me = try Process.executablePath() otherwise return 2"]
+	statements.push("var listener = try TcpListener.bind(\"{LoopbackHost}\", port: 0) otherwise return 3")
+	statements.push("var child = try StreamingSubprocess.spawnTraceable(Executable.path(me), arguments: [\"{PipeHolderArgument}\", \"\{listener.port()\}\"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise panic(\"the holder did not start\")")
+	statements.push("let sleeper = try child.openProcess() otherwise panic(\"the holder could not be opened\")")
 	statements.push("child.release()")
-	statements.push("while not File.exists(gate) 'asleep'")
-	statements.push("\tsleep(1)")
-	statements.push("end 'asleep'")
+	statements.push("try listener.setAcceptDeadline({ChildRunDeadlineMs}) otherwise panic(\"the wait for the holder has no bound\")")
+	statements.push("let holder = try listener.accept() otherwise panic(\"the holder did not come\")")
+	statements.push("try holder.close() otherwise panic(\"the holder's connection was not closed\")")
+	statements.push("try listener.close() otherwise panic(\"the listener was not closed\")")
 	statements.append(following.clone())
-	return sourceText([hold, "", functionSource("main", statements: statements)])
+	return sourceText([cameToSource(), hold, "", functionSource("main", statements: statements)])
 end 'pipeHoldingSource'
 
 // statementText is the statements of a body, one to a line, each with its indent and its line feed; a statement that opens a
@@ -552,13 +551,12 @@ public let EndedProcessId = 2147483647 as Pid
 
 	let HolderAnnouncement = "holding"
 
-	let HolderMarkerPollMs = 20
-
 	// fileHeld starts a process that holds `path` open against deletion and returns once it holds it, which is the hold point: no
-	// clock is waited on before the run starts. `releasedWhen` is the rest of its script, what it waits for before it lets go.
-	function fileHeld(path FilePath, releasedWhen String) returns StreamingSubprocess
+	// clock is waited on before the run starts. `releasedWhen` is the rest of its script, what it waits for before it lets go, and
+	// `armed` what it does ahead of saying that it holds the file.
+	function fileHeld(path FilePath, releasedWhen String, armed String = "") returns StreamingSubprocess
 		let opened = "[System.IO.File]::Open('{path.path}', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)"
-		let script = "$ErrorActionPreference = 'Stop'; $held = {opened}; [Console]::Out.WriteLine('{HolderAnnouncement}'); [Console]::Out.Flush(); {releasedWhen}; $held.Dispose()"
+		let script = "$ErrorActionPreference = 'Stop'; $held = {opened}; {armed}[Console]::Out.WriteLine('{HolderAnnouncement}'); [Console]::Out.Flush(); {releasedWhen}; $held.Dispose()"
 		var holder = try StreamingSubprocess.spawn(Executable.name(HolderShellName), arguments: ["-NoProfile", "-Command", script]) otherwise (e) 'notStarted'
 			panic("{spawnFailureMessage("the file holder", failure: e)}")
 		end 'notStarted'
@@ -583,7 +581,11 @@ public let EndedProcessId = 2147483647 as Pid
 	// run's removal must wait for. A run removes a directory's entries in name order, so `path` must sort before `marker`
 	// for the first attempt at `path` to be refused before the release.
 	public function fileHeldPastRemovalOf(path FilePath, marker FilePath) returns StreamingSubprocess
-		return fileHeld(path, releasedWhen: "while (Test-Path -LiteralPath '{marker.path}') \{ Start-Sleep -Milliseconds {HolderMarkerPollMs} \}")
+		let directory = try marker.parent() otherwise panic("the gate could not run — the marker {marker.path} has no directory.")
+		// The watch begins before the holder says it holds the file, so no removal of a run that starts then is missed, and ends
+		// before the file is let go, so it holds the directory past no removal.
+		let armed = "$gone = New-Object System.IO.FileSystemWatcher '{directory.path}', '{marker.filename()}'; [void](Register-ObjectEvent $gone Deleted -SourceIdentifier gone); $gone.EnableRaisingEvents = $true; "
+		return fileHeld(path, releasedWhen: "[void](Wait-Event -SourceIdentifier gone); $gone.Dispose()", armed: armed)
 	end 'fileHeldPastRemovalOf'
 
 	public function releasedFile(mutates holder StreamingSubprocess)

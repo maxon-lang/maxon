@@ -5,20 +5,20 @@
 
 	let HttpTerminateCallId = 2
 
-	function waitAndTerminate(mutates server HttpMcpServer, pidFile FilePath, scratchDir FilePath) returns (ProcessIdentity, bool, ExitInt) throws McpClientError
-		let childIdentity = try tryRecordedIdentity(pidFile)
+	function waitAndTerminate(mutates server HttpMcpServer, mutates meeting harness.Rendezvous, scratchDir FilePath) returns (ProcessIdentity, bool, ExitInt) throws McpClientError
+		let childIdentity = try tryToldIdentity(meeting)
 		let scratchBefore = File.exists(scratchDir)
 		let code = try server.managed.tryTerminateAndWait()
 		return (childIdentity, scratchBefore, code)
 	end 'waitAndTerminate'
 
-	function runTerminateCheck(mutates server HttpMcpServer, program FilePath, pidFile FilePath, temp FilePath) returns (bool, ExitInt, HttpRawOutcome, bool, bool) throws McpClientError
+	function runTerminateCheck(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous, temp FilePath) returns (bool, ExitInt, HttpRawOutcome, bool, bool) throws McpClientError
 		let serverPid = try server.managed.tryProcessId()
 		let scratchDir = temp.join("{ServerScratchPrefix}{harness.processTag(serverPid)}")
 		let sessionId = try server.initializeOk()
-		let body = toolCallRequest(HttpTerminateCallId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0)))
+		let body = toolCallRequest(HttpTerminateCallId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meeting))
 		let runningPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-		let (childIdentity, scratchBefore, code) = try waitAndTerminate(server, pidFile: pidFile, scratchDir: scratchDir) otherwise (e) 'err'
+		let (childIdentity, scratchBefore, code) = try waitAndTerminate(server, meeting: meeting, scratchDir: scratchDir) otherwise (e) 'err'
 			runningPost.cancel()
 			throw e
 		end 'err'
@@ -33,13 +33,15 @@ test 'terminate ends the http server with exit 0, closes held POSTs and leaves n
 	#if not os(Windows)
 		let program = harness.stagedProgram(HttpTerminateCaseDirName, source: sleeperSource())
 		let caseDir = harness.testScratchDir().join(HttpTerminateCaseDirName)
-		let pidFile = caseDir.join(harness.PidFileName)
 		let temp = harness.freshCaseDir(HttpTerminateTempDirName)
 		let dirs = [caseDir.clone(), temp.clone()]
 		var server = try startHttpServer(environment: tempAreaAt(temp), endsWithItsStdin: false)
-		let (scratchBefore, code, postOutcome, childEnded, scratchAfter) = try runTerminateCheck(server, program: program, pidFile: pidFile, temp: temp) otherwise (e) 'failed'
+		var meeting = harness.Rendezvous.open()
+		let (scratchBefore, code, postOutcome, childEnded, scratchAfter) = try runTerminateCheck(server, program: program, meeting: meeting, temp: temp) otherwise (e) 'failed'
+			meeting.close()
 			throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 		end 'failed'
+		meeting.close()
 		server.managed.finish(not childEnded or code != 0)
 		discardStagedDirs(dirs)
 		try Expect.isTrue(scratchBefore, message: "the HTTP server must have made its scratch directory")

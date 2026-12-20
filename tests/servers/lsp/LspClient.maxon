@@ -504,11 +504,8 @@ typealias VersionPublishTally = int(0 to 64)
 
 let PublishesPerProjectDocumentVersion = 1 as VersionPublishTally
 
-// A failure bound and nothing else: the waits count publishes and outcome lines, so a passing case never
-// runs it out.
+// A failure bound and nothing else: the waits end at the message they are for, so a passing case never runs it out.
 let ProjectCheckPublishFailureBoundMs = 100000 as DurationMs
-
-let ProjectCheckPollPauseMs = 50
 
 let ProjectCheckPublishedOutcome = "published"
 
@@ -528,6 +525,20 @@ end 'stashTakeIsSatisfied'
 public union StashedPublish
 	found(published PublishedDiagnostics)
 	none
+
+	function isFound() returns bool
+		return match self 'publish'
+			found gives true
+			none gives false
+		end 'publish'
+	end 'isFound'
+
+	function isUnwanted(wanted AwaitedPublishTest) returns bool
+		return match self 'publish'
+			found(published) gives not wanted(published)
+			none gives false
+		end 'publish'
+	end 'isUnwanted'
 end 'StashedPublish'
 
 // How a session can go wrong in a way that is the SERVER's answer rather than the harness's failure.
@@ -851,34 +862,32 @@ public type LspClient
 			let stashed = try self.takeStashedPublish(uri)
 			match stashed 'arrived'
 				found(published) then return published.clone()
-				none then try self.stashFrame()
+				none then _ = try self.admitNext(harness.FrameSilenceBoundMs)
 			end 'arrived'
 			waited = waited + 1
 		end 'awaitPublish'
 		throw LspClientError.transportFailed("no textDocument/publishDiagnostics for {uri} arrived within {harness.UnaddressedMessageBudget} messages")
 	end 'awaitPublishedDiagnostics'
 
-	// polledPublishes are the publishes for uri that have arrived by the answer of a request on polled, oldest first, each taken
-	// from the stash. A request is what reads the wire: every notification that arrives ahead of its reply is stashed.
-	function polledPublishes(mutates self, uri String, polled String) returns PublishedDiagnosticsArray throws LspClientError
-		_ = try self.documentSymbols(polled)
-		var published = PublishedDiagnosticsArray.create(0)
-		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
-			published.push(try readPublishedDiagnostics(doc, uri: uri))
-		end 'eachPublish'
-		return published
-	end 'polledPublishes'
-
-	public function awaitPublishWhilePolling(mutates self, uri String, polled String, wanted AwaitedPublishTest) returns StashedPublish throws LspClientError
+	// awaitPublishWhere is the first publish for uri that is wanted, and drops the ones before it.
+	public function awaitPublishWhere(mutates self, uri String, wanted AwaitedPublishTest, within DurationMs = ProjectCheckPublishFailureBoundMs) returns StashedPublish throws LspClientError
 		let started = Clock.nowMs()
-		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilPublished'
-			for published in try self.polledPublishes(uri, polled: polled) 'eachPublish'
-				if wanted(published) then return StashedPublish.found(published.clone())
-			end 'eachPublish'
-			sleep(ProjectCheckPollPauseMs)
+		var arrived = try self.awaitPublishWithin(uri, started: started, boundMs: within)
+		while arrived.isUnwanted(wanted) 'untilWanted'
+			arrived = try self.awaitPublishWithin(uri, started: started, boundMs: within)
+		end 'untilWanted'
+		return arrived
+	end 'awaitPublishWhere'
+
+	// awaitPublishWithin is the next publish for uri, where one arrives before boundMs has passed since started.
+	function awaitPublishWithin(mutates self, uri String, started InstantMs, boundMs DurationMs) returns StashedPublish throws LspClientError
+		var arrived = try self.takeStashedPublish(uri)
+		while not arrived.isFound() 'untilPublished'
+			if not try self.admittedBefore(started, boundMs: boundMs) then break 'untilPublished'
+			arrived = try self.takeStashedPublish(uri)
 		end 'untilPublished'
-		return StashedPublish.none
-	end 'awaitPublishWhilePolling'
+		return arrived
+	end 'awaitPublishWithin'
 
 	public function awaitProjectCheckPublish(mutates self, uri String, within DurationMs = ProjectCheckPublishFailureBoundMs) returns PublishedDiagnostics throws LspClientError
 		return try self.awaitPublishesOfThisVersion(uri, still: PublishesPerProjectDocumentVersion, within: within)
@@ -888,18 +897,18 @@ public type LspClient
 		let started = Clock.nowMs()
 		var arrived = 0 as VersionPublishTally
 		var latest = PublishedDiagnostics.nothingYet(uri)
-		while Clock.elapsedMs(started) < within 'untilChecked'
-			for published in try self.polledPublishes(uri, polled: uri) 'eachPublish'
-				latest = published.clone()
-				arrived = try arrived + 1 otherwise panic("out of range")
-			end 'eachPublish'
-			if arrived > still 'tooMany'
-				throw LspClientError.malformedResponse("{arrived} publishes for {uri} arrived where {still} were still owed for one document version: the server publishes once for each version it checks")
-			end 'tooMany'
-			if arrived == still then return latest
-			sleep(ProjectCheckPollPauseMs)
+		while arrived < still 'untilChecked'
+			match try self.awaitPublishWithin(uri, started: started, boundMs: within) 'publish'
+				found(published) then latest = published.clone()
+				none then throw LspClientError.transportFailed("{arrived} of the {still} publishes still owed for one version of {uri} arrived within {within} ms, so the project check's set never did; the last publish held {latest.items.count()} diagnostic(s) [{projectDiagnosticCodesAndLines(latest.items)}]")
+			end 'publish'
+			arrived = arrived + 1
 		end 'untilChecked'
-		throw LspClientError.transportFailed("{arrived} of the {still} publishes still owed for one version of {uri} arrived within {within} ms, so the project check's set never did; the last publish held {latest.items.count()} diagnostic(s) [{projectDiagnosticCodesAndLines(latest.items)}]")
+		_ = try self.documentSymbols(uri)
+		match try self.takeLastStashedPublish(uri) 'oneMore'
+			found then throw LspClientError.malformedResponse("more publishes for {uri} arrived where {still} were still owed for one document version: the server publishes once for each version it checks")
+			none then return latest
+		end 'oneMore'
 	end 'awaitPublishesOfThisVersion'
 
 	// The OLDEST stashed publish for `uri`, and only that one: a later one belongs to a later version, which a
@@ -935,45 +944,34 @@ public type LspClient
 	public function takeLogMessages(mutates self, needle String) returns StringArray throws LspClientError
 		var messages = StringArray.create(0)
 		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives isLogMessageContaining(candidate, needle: needle), take: StashTake.every) 'eachLog'
-			messages.push(try stringMember(doc, of: try memberNode(doc, of: doc.root, key: JsonRpcParamsKey), key: MessageKey))
+			messages.push(try logMessageText(doc))
 		end 'eachLog'
 		return messages
 	end 'takeLogMessages'
 
-	public function awaitLogMessage(mutates self, needle String, polled String) returns String throws LspClientError
+	public function awaitLogMessage(mutates self, needle String) returns String throws LspClientError
 		let started = Clock.nowMs()
-		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilLogged'
-			for message in try self.takeLogMessages(needle) 'eachMessage'
-				return message.clone()
-			end 'eachMessage'
-			try self.pollForNotifications(polled)
-			sleep(ProjectCheckPollPauseMs)
+		while true 'untilLogged'
+			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives isLogMessageContaining(candidate, needle: needle), take: StashTake.first) 'eachLog'
+				return try logMessageText(doc)
+			end 'eachLog'
+			if not try self.admittedBefore(started, boundMs: ProjectCheckPublishFailureBoundMs) then throw LspClientError.transportFailed("no log message containing `{needle}` arrived within {ProjectCheckPublishFailureBoundMs} ms")
 		end 'untilLogged'
-		throw LspClientError.transportFailed("no log message containing `{needle}` arrived within {ProjectCheckPublishFailureBoundMs} ms")
+		panic("LspClient.awaitLogMessage: the wait ends at a message or at its bound")
 	end 'awaitLogMessage'
 
-	public function countLogMessagesWhilePolling(mutates self, needle String, polled String, forMs DurationMs) returns ElementIndex throws LspClientError
+	// countLogMessagesAcross is how many log messages containing needle arrive across requests requests about the document at asked
+	// and quietMs after the last answer.
+	public function countLogMessagesAcross(mutates self, requests Count, asked String, quietMs DurationMs, needle String) returns ElementIndex throws LspClientError
+		for _ in 0 upto requests 'eachRequest'
+			_ = try self.documentSymbols(asked)
+		end 'eachRequest'
 		let started = Clock.nowMs()
-		var seen = 0 as ElementIndex
-		while Clock.elapsedMs(started) < forMs 'untilTime'
-			let tried1 = try self.takeLogMessages(needle)
-			seen = try seen + tried1.count() otherwise panic("out of range")
-			try self.pollForNotifications(polled)
-			sleep(ProjectCheckPollPauseMs)
-		end 'untilTime'
-		let tried2 = try self.takeLogMessages(needle)
-		return try seen + tried2.count() otherwise panic("out of range")
-	end 'countLogMessagesWhilePolling'
-
-	function pollForNotifications(mutates self, polled String) throws LspClientError
-		_ = try self.documentSymbols(polled) otherwise (e) 'answered'
-			match e 'reason'
-				serverRefused then return
-				transportFailed or
-				malformedResponse then throw e
-			end 'reason'
-		end 'answered'
-	end 'pollForNotifications'
+		while try self.admittedBefore(started, boundMs: quietMs) 'untilQuiet'
+			continue
+		end 'untilQuiet'
+		return (try self.takeLogMessages(needle)).count()
+	end 'countLogMessagesAcross'
 
 	public function discardPublishes(mutates self, uri String) throws LspClientError
 		_ = try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every)
@@ -983,33 +981,30 @@ public type LspClient
 		_ = try self.takeProjectCheckReports(projectCheckReportPrefix(uri))
 	end 'discardProjectCheckReports'
 
+	// awaitSettledProjectCheckSet is the last publish for uri ahead of the outcome line of a project check that published: the server
+	// writes a check's publishes before its outcome.
 	public function awaitSettledProjectCheckSet(mutates self, uri String) returns PublishedDiagnostics throws LspClientError
 		let started = Clock.nowMs()
 		let prefix = projectCheckReportPrefix(uri)
 		var latest = PublishedDiagnostics.nothingYet(uri)
-		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilChecked'
-			for published in try self.polledPublishes(uri, polled: uri) 'eachPublish'
-				latest = published.clone()
-			end 'eachPublish'
+		while true 'untilChecked'
+			match try self.takeLastStashedPublish(uri) 'publish'
+				found(published) then latest = published.clone()
+				none then break
+			end 'publish'
 			for report in try self.takeProjectCheckReports(prefix) 'eachReport'
 				if report.outcome == ProjectCheckPublishedOutcome then return latest
 			end 'eachReport'
-			sleep(ProjectCheckPollPauseMs)
+			if not try self.admittedBefore(started, boundMs: ProjectCheckPublishFailureBoundMs) then throw LspClientError.transportFailed("no project check set was published for {uri} within {ProjectCheckPublishFailureBoundMs} ms; the last publish held {latest.items.count()} diagnostic(s)")
 		end 'untilChecked'
-		throw LspClientError.transportFailed("no project check set was published for {uri} within {ProjectCheckPublishFailureBoundMs} ms; the last publish held {latest.items.count()} diagnostic(s)")
+		panic("LspClient.awaitSettledProjectCheckSet: the wait ends at an outcome or at its bound")
 	end 'awaitSettledProjectCheckSet'
 
 	public function awaitPublishOfSize(mutates self, uri String, size ElementIndex) returns PublishedDiagnostics throws LspClientError
-		let started = Clock.nowMs()
-		var latest = PublishedDiagnostics.nothingYet(uri)
-		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilPublished'
-			for published in try self.polledPublishes(uri, polled: uri) 'eachPublish'
-				latest = published.clone()
-			end 'eachPublish'
-			if latest.items.count() == size then return latest
-			sleep(ProjectCheckPollPauseMs)
-		end 'untilPublished'
-		throw LspClientError.transportFailed("no publish for {uri} held {size} diagnostic(s) within {ProjectCheckPublishFailureBoundMs} ms; the last held {latest.items.count()}")
+		match try self.awaitPublishWhere(uri, wanted: function(published PublishedDiagnostics) gives published.items.count() == size) 'publish'
+			found(published) then return published.clone()
+			none then throw LspClientError.transportFailed("no publish for {uri} held {size} diagnostic(s) within {ProjectCheckPublishFailureBoundMs} ms")
+		end 'publish'
 	end 'awaitPublishOfSize'
 
 	public function awaitProjectCheckReports(mutates self, uri String, through DocumentVersion) returns ProjectCheckReportArray throws LspClientError
@@ -1017,17 +1012,16 @@ public type LspClient
 		let prefix = projectCheckReportPrefix(uri)
 		let last = "{through}"
 		var reports = ProjectCheckReportArray.create(0)
-		while Clock.elapsedMs(started) < ProjectCheckPublishFailureBoundMs 'untilReported'
-			_ = try self.documentSymbols(uri)
+		var reported = false
+		while not reported 'untilReported'
 			for report in try self.takeProjectCheckReports(prefix) 'eachReport'
 				reports.push(report.clone())
+				if report.version == last then reported = true
 			end 'eachReport'
-			for report in reports.clone() 'eachTaken'
-				if report.version == last then return reports
-			end 'eachTaken'
-			sleep(ProjectCheckPollPauseMs)
+			if reported then break 'untilReported'
+			if not try self.admittedBefore(started, boundMs: ProjectCheckPublishFailureBoundMs) then throw LspClientError.transportFailed("no project check outcome for version {through} of {uri} arrived within {ProjectCheckPublishFailureBoundMs} ms; {reports.count()} outcome line(s) for earlier versions did")
 		end 'untilReported'
-		throw LspClientError.transportFailed("no project check outcome for version {through} of {uri} arrived within {ProjectCheckPublishFailureBoundMs} ms; {reports.count()} outcome line(s) for earlier versions did")
+		return reports
 	end 'awaitProjectCheckReports'
 
 	// projectCheckHasPublished is whether the project check of uri had published by the time a request about the document at
@@ -1358,10 +1352,23 @@ public type LspClient
 		try self.writeFrame(Json.stringify(doc))
 	end 'sendNotification'
 
-	function stashFrame(mutates self) throws LspClientError
-		let frame = try self.readFrame()
-		self.notifications.push(frame)
-	end 'stashFrame'
+	// admitNext reads the server's next message, where it arrives within boundMs, and keeps it for whoever asks: whether one came.
+	function admitNext(mutates self, boundMs DurationMs) returns bool throws LspClientError
+		let frame = try self.replies.nextWithin(boundMs) otherwise (e) 'readFailed'
+			throw LspClientError.transportFailed(e.explained())
+		end 'readFailed'
+		match consumes frame 'frame'
+			arrived(body) then try self.admit(body, doc: try parsedMessage(body))
+			silent then return false
+		end 'frame'
+		return true
+	end 'admitNext'
+
+	// admittedBefore is admitNext within what is left of boundMs since started, and false once none is left.
+	function admittedBefore(mutates self, started InstantMs, boundMs DurationMs) returns bool throws LspClientError
+		let remaining = Clock.remainingMs(started, deadlineMs: boundMs)
+		return remaining > 0 and try self.admitNext(remaining)
+	end 'admittedBefore'
 
 	function writeFrame(body String) throws LspClientError
 		try harness.writeFramed(self.server, body: body) otherwise (e) 'writeFailed'
@@ -1389,9 +1396,7 @@ public type LspClient
 		var skipped = 0 as harness.SkippedMessageTally
 		while skipped < harness.UnaddressedMessageBudget 'correlate'
 			let body = try self.readFrame()
-			var doc = try Json.parse(body) otherwise 'notJson'
-				throw LspClientError.malformedResponse("a message body is not valid JSON: {body}")
-			end 'notJson'
+			let doc = try parsedMessage(body)
 			if addressesRequest(doc, id: id) then return try replyOf(doc)
 			try self.admit(body, doc: doc)
 			skipped = skipped + 1
@@ -1464,10 +1469,7 @@ public type LspClient
 				none then break
 			end 'search'
 			let body = try self.readFrame()
-			var doc = try Json.parse(body) otherwise 'notJson'
-				throw LspClientError.malformedResponse("a message body is not valid JSON: {body}")
-			end 'notJson'
-			try self.admit(body, doc: doc)
+			try self.admit(body, doc: try parsedMessage(body))
 			waited = waited + 1
 		end 'untilRegistered'
 		throw LspClientError.transportFailed("no client/registerCapability request for a file watcher arrived within {harness.UnaddressedMessageBudget} messages")
@@ -1518,6 +1520,16 @@ public type LspClient
 		_ = try self.awaitReply(id)
 	end 'awaitReplyTo'
 end 'LspClient'
+
+function parsedMessage(body String) returns JsonDoc throws LspClientError
+	return try Json.parse(body) otherwise 'notJson'
+		throw LspClientError.malformedResponse("a message body is not valid JSON: {body}")
+	end 'notJson'
+end 'parsedMessage'
+
+function logMessageText(doc JsonDoc) returns String throws LspClientError
+	return try stringMember(doc, of: try memberNode(doc, of: doc.root, key: JsonRpcParamsKey), key: MessageKey)
+end 'logMessageText'
 
 union WatchRegistrationSearch
 	found(registration WatchRegistration)

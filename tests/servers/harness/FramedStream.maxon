@@ -8,10 +8,6 @@ public let UnaddressedMessageBudget = 64 as SkippedMessageTally
 // over a cold check of a project against the whole library.
 public let FrameSilenceBoundMs = 60000 as DurationMs
 
-let FramePollPauseMs = 1
-
-typealias HeldReader = Option with ChildOutputReader
-
 public union FramedStreamError implements Error
 	broken(detail String)
 
@@ -28,53 +24,72 @@ union FrameOutcome
 	failed(detail String)
 end 'FrameOutcome'
 
-// framedFrom reads one framed message with reader, and gives the reader back with what the read gave.
-function framedFrom(consumes reader ChildOutputReader) returns (ChildOutputReader, FrameOutcome)
+// AwaitedFrame is what a wait for the server's next message gave: its body, or that none came within the bound.
+public union AwaitedFrame
+	arrived(body String)
+	silent
+end 'AwaitedFrame'
+
+// FrameRead is the reader that a read moved into it and gives back, with what the read gave.
+typealias FrameRead = (ChildOutputReader, FrameOutcome)
+
+// ReaderState is whether a message is being read: a read that outlives a bound stays under way for the next wait.
+union ReaderState
+	idle(reader ChildOutputReader)
+	reading(read BoundedWork with FrameRead)
+	abandoned
+end 'ReaderState'
+
+function framedFrom(consumes reader ChildOutputReader) returns Timed with FrameRead
 	var owned = reader
 	let body = try owned.readContentLengthFrame() otherwise (failure) 'unframed'
-		return (owned, FrameOutcome.failed(failure.displayReason()))
+		return Timed.came((owned, FrameOutcome.failed(failure.displayReason())))
 	end 'unframed'
-	return (owned, FrameOutcome.read(body))
+	return Timed.came((owned, FrameOutcome.read(body)))
 end 'framedFrom'
 
 // FramedReader reads the Content-Length framed messages of a server under test from its standard output.
 public type FramedReader
-	var held as HeldReader
+	var state as ReaderState
 
 	public static function over(consumes reader ChildOutputReader) returns FramedReader
-		return Self{held: HeldReader.some(reader)}
+		return Self{state: ReaderState.idle(reader)}
 	end 'over'
 
 	// next is the server's next message, read beside this strand so that a server that falls silent fails the wait here,
-	// within FrameSilenceBoundMs, rather than by the runner's kill of the whole process. A read that outlives the bound is
+	// within FrameSilenceBoundMs, rather than by the runner's kill of the whole process. A silent server's read is
 	// abandoned with the reader, and every later read fails.
 	public function next(mutates self) returns String throws FramedStreamError
-		var reader as ChildOutputReader
-		match consumes exchange(self.held, value: HeldReader.none) 'held'
-			some(kept) then reader = kept
-			none then throw FramedStreamError.broken("an earlier read outlived {FrameSilenceBoundMs} ms and was abandoned")
-		end 'held'
-		let pending = async framedFrom(reader)
-		let started = Clock.nowMs()
-		var silent = false
-		while not pending.isComplete() 'awaitFrame'
-			if Clock.elapsedMs(started) >= FrameSilenceBoundMs 'silent'
-				silent = true
-				break 'awaitFrame'
-			end 'silent'
-			sleep(FramePollPauseMs)
-		end 'awaitFrame'
-		if silent 'abandoned'
-			pending.cancel()
-			throw FramedStreamError.broken("no message arrived from the server within {FrameSilenceBoundMs} ms")
-		end 'abandoned'
-		let (kept, outcome) = await pending
-		self.held = HeldReader.some(kept)
+		match try self.nextWithin(FrameSilenceBoundMs) 'frame'
+			arrived(body) then return body.clone()
+			silent then break
+		end 'frame'
+		self.state = ReaderState.abandoned
+		throw FramedStreamError.broken("no message arrived from the server within {FrameSilenceBoundMs} ms")
+	end 'next'
+
+	// nextWithin is the server's next message where it arrives within boundMs. A message that comes later is the next wait's.
+	public function nextWithin(mutates self, boundMs DurationMs) returns AwaitedFrame throws FramedStreamError
+		var read = try self.readUnderWay()
+		if not read.endedWithin(boundMs) 'silent'
+			self.state = ReaderState.reading(read)
+			return AwaitedFrame.silent
+		end 'silent'
+		let (reader, outcome) = read.value()
+		self.state = ReaderState.idle(reader)
 		match consumes outcome 'outcome'
-			read(body) then return body
+			read(body) then return AwaitedFrame.arrived(body)
 			failed(detail) then throw FramedStreamError.broken(detail)
 		end 'outcome'
-	end 'next'
+	end 'nextWithin'
+
+	function readUnderWay(mutates self) returns BoundedWork with FrameRead throws FramedStreamError
+		match consumes exchange(self.state, value: ReaderState.abandoned) 'state'
+			idle(reader) then return BoundedWork.of(async framedFrom(reader))
+			reading(read) then return read
+			abandoned then throw FramedStreamError.broken("an earlier read outlived {FrameSilenceBoundMs} ms and was abandoned")
+		end 'state'
+	end 'readUnderWay'
 end 'FramedReader'
 
 public function writeFramed(server StreamingSubprocess, body String) throws FramedStreamError

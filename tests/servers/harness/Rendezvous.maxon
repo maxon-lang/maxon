@@ -1,0 +1,124 @@
+// A program a test starts tells the test where it has come to by a line on a loopback connection, and is held there by the test
+// keeping the connection: the test waits for the line and the program for the end of the connection, and neither looks again and
+// again. The port goes to the program as its argument, in a file it reads, or in its own source.
+
+// How long a program that says a line waits for the test to let it go: past every bound of a test's own wait, and short of the
+// life of a process a test may leave behind.
+let ProgramHeldMs = 120000
+
+let ProgramConnectMs = 10000
+
+let RendezvousLineMost = 4096
+
+let LineFeedByte = 10
+
+let LoopbackHost = "127.0.0.1"
+
+public union RendezvousError implements Error
+	nobodyCame(withinMs SocketDeadlineMs)
+	brokeOff(detail String)
+
+	public function explained() returns String
+		return match self 'error'
+			nobodyCame(withinMs) gives "no program came to the rendezvous within {withinMs} ms"
+			brokeOff(detail) gives "a program came to the rendezvous and broke off: {detail}"
+		end 'error'
+	end 'explained'
+end 'RendezvousError'
+
+// cameToSource is the function of a program the test writes that says a line to the test listening on port, and where held waits
+// until the test lets it go. It is whether the test was there: a program that comes once the rendezvous is closed goes on.
+public function cameToSource() returns String
+	let lines = ["function cameTo(port String, said String, held bool) returns bool", "\tlet number = try int.fromString(port.trim()) otherwise return false", "\tlet place = try number as NetworkPort otherwise return false", "\tvar line = try TcpClient.connect(\"{LoopbackHost}\", port: place, deadlineMs: {ProgramConnectMs}) otherwise return false", "\tlet sent = try line.send(\"\{said\}\\n\") otherwise 0", "\tif held 'untilLetGo'", "\t\ttry line.setReadDeadline({ProgramHeldMs}) otherwise panic(\"the wait to be let go has no bound\")", "\t\t_ = try line.readSome(1) otherwise ByteArray.create(0)", "\tend 'untilLetGo'", "\ttry line.close() otherwise return false", "\treturn sent > 0", "end 'cameTo'", ""]
+	return lines.joined(separator: LineFeed)
+end 'cameToSource'
+
+typealias MetPrograms = Array with TcpClient
+
+// Rendezvous is where the programs of one test come to: a loopback port, and the connections of those that came and are held.
+public type Rendezvous
+	var listener as TcpListener
+	var met as MetPrograms
+
+	public static function open() returns Rendezvous
+		let listener = try TcpListener.bind(LoopbackHost, port: 0) otherwise (e) 'unbound'
+			panic("the test could not run: could not listen on the loopback ({e})")
+		end 'unbound'
+		return Self{listener: listener, met: MetPrograms.create(0)}
+	end 'open'
+
+	public function port() returns NetworkPort
+		return self.listener.port()
+	end 'port'
+
+	// heard waits until the next program comes, and is the line it said. The program is held until it is let go.
+	public function heard(mutates self, boundMs SocketDeadlineMs) returns String throws RendezvousError
+		try self.listener.setAcceptDeadline(boundMs) otherwise (e) 'unbounded'
+			throw RendezvousError.brokeOff("{e}")
+		end 'unbounded'
+		let program = try self.listener.accept() otherwise (e) 'nobody'
+			match e 'why'
+				timedOut then throw RendezvousError.nobodyCame(boundMs)
+				default then throw RendezvousError.brokeOff("{e}")
+			end 'why'
+		end 'nobody'
+		let place = self.met.count()
+		self.met.push(program)
+		return try lineFrom(self.met.get(place), boundMs: boundMs)
+	end 'heard'
+
+	// letGo ends the hold of the program met first of those still held, where one is.
+	public function letGo(mutates self)
+		if self.met.isEmpty() then return
+		let program = self.met.remove(0)
+		released(program)
+	end 'letGo'
+
+	// letAllGo ends the hold of every program that has come, met or not.
+	public function letAllGo(mutates self)
+		releaseUnmet(self.listener)
+		for program in self.met.drain() 'eachMet'
+			released(program)
+		end 'eachMet'
+	end 'letAllGo'
+
+	// close ends every hold, and a program that comes later finds nobody.
+	public function close(destructs self)
+		releaseUnmet(self.listener)
+		var programs = self.met
+		for program in programs.drain() 'eachMet'
+			released(program)
+		end 'eachMet'
+		try self.listener.close() otherwise panic("the test could not run: could not close the rendezvous")
+	end 'close'
+end 'Rendezvous'
+
+// lineFrom is the line program says, without its line feed: what it said before it ended its sending, where it said no whole line.
+function lineFrom(mutates program TcpClient, boundMs SocketDeadlineMs) returns String throws RendezvousError
+	try program.setReadDeadline(boundMs) otherwise (e) 'unbounded'
+		throw RendezvousError.brokeOff("{e}")
+	end 'unbounded'
+	var said = ByteArray.create(0)
+	while said.isEmpty() or said.get(said.count() - 1) != LineFeedByte 'untilTheLine'
+		let more = try program.readSome(RendezvousLineMost) otherwise (e) 'unread'
+			throw RendezvousError.brokeOff(e.displayReason())
+		end 'unread'
+		if more.isEmpty() then break 'untilTheLine'
+		said.append(more)
+	end 'untilTheLine'
+	return String.from(said).trim().clone()
+end 'lineFrom'
+
+// releaseUnmet ends the connection of every program that came to listener and was not heard.
+function releaseUnmet(mutates listener TcpListener)
+	while true 'eachUnmet'
+		match consumes try listener.tryAccept() otherwise AcceptAttempt.wouldBlock 'attempt'
+			accepted(program) then released(program)
+			wouldBlock then return
+		end 'attempt'
+	end 'eachUnmet'
+end 'releaseUnmet'
+
+function released(consumes program TcpClient)
+	try program.close() otherwise panic("the test could not run: could not close the connection of a held program")
+end 'released'

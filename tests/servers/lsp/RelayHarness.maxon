@@ -12,6 +12,8 @@ let RelaySourceDirName = "source"
 
 let RelayBuildDirName = "build"
 
+let RelayCameToFileName = "cameTo.maxon"
+
 let RelayGenerationFileName = "generation"
 
 let RelayPreviousImageName = "previous.image"
@@ -52,8 +54,6 @@ let RelayTriesFirstPauseMs = 10
 
 let RelayTriesLongestPauseMs = 200
 
-let RelaySwapPauseMs = 20
-
 let RelayHoverLine = 0
 
 let RelayHoverCharacter = 0
@@ -86,6 +86,7 @@ public function stagedRelayCase(caseDirName String) returns FilePath
 	let caseDir = harness.freshCaseDir(caseDirName)
 	let source = harness.stagingDir("{caseDir.join(RelaySourceDirName).path}")
 	harness.stageStoredTree(harness.fixtureDir("{RelayFixturesDirName}/{RelayFixtureName}"), into: source)
+	harness.writeStagedFile(source.join(RelayCameToFileName), content: harness.cameToSource())
 	let build = harness.stagingDir("{caseDir.join(RelayBuildDirName).path}")
 	_ = harness.buildStagedSource(source, staged: build, what: "the fake slot compiler")
 	_ = harness.stagedCheckoutIn(caseDir)
@@ -128,35 +129,23 @@ public function relaySlotChanged(client LspClient, caseDir FilePath) throws LspC
 	try client.notifyWatchedFileChanged(relaySlotUri(caseDir), change: WatchedFileChange.changed)
 end 'relaySlotChanged'
 
-public function relaySlotModifiedAt(caseDir FilePath) returns Timestamp
-	let info = try File.info(relaySlotPath(caseDir)) otherwise return Timestamp.fromUnixNanos(0)
-	return info.modifiedTime
-end 'relaySlotModifiedAt'
-
-public function awaitRelaySlotSwap(caseDir FilePath, before Timestamp)
-	let started = Clock.nowMs()
-	while Clock.elapsedMs(started) < RelayWaitBoundMs 'untilSwapped'
-		let now = relaySlotModifiedAt(caseDir)
-		if now != Timestamp.fromUnixNanos(0) and now != before then return
-		sleep(RelaySwapPauseMs)
-	end 'untilSwapped'
-	panic("the gate could not run — the fake slot compiler did not replace its own image within {RelayWaitBoundMs} ms.")
-end 'awaitRelaySlotSwap'
-
-function armRelayMarker(caseDir FilePath, marker String)
-	harness.writeStagedFile(relaySlotDirectory(caseDir).join(marker), content: marker)
+function armRelayMarker(caseDir FilePath, marker String, content String = "")
+	harness.writeStagedFile(relaySlotDirectory(caseDir).join(marker), content: content)
 end 'armRelayMarker'
 
-public function armRelaySwapOnHover(caseDir FilePath)
-	armRelayMarker(caseDir, marker: RelaySwapMarkerName)
+// armRelaySwapOnHover has the slot compiler replace its own image at the next hover, say so at swapped and leave the hover
+// unanswered.
+public function armRelaySwapOnHover(caseDir FilePath, swapped harness.Rendezvous)
+	armRelayMarker(caseDir, marker: RelaySwapMarkerName, content: "{swapped.port()}")
 end 'armRelaySwapOnHover'
 
 public function armRelaySwapOnInitialize(caseDir FilePath)
 	armRelayMarker(caseDir, marker: RelaySwapOnInitializeMarkerName)
 end 'armRelaySwapOnInitialize'
 
-public function armRelaySwapOnShutdown(caseDir FilePath)
-	armRelayMarker(caseDir, marker: RelaySwapOnShutdownMarkerName)
+// armRelaySwapOnShutdown is armRelaySwapOnHover for the next shutdown.
+public function armRelaySwapOnShutdown(caseDir FilePath, swapped harness.Rendezvous)
+	armRelayMarker(caseDir, marker: RelaySwapOnShutdownMarkerName, content: "{swapped.port()}")
 end 'armRelaySwapOnShutdown'
 
 public function armRelayCrashOnHover(caseDir FilePath)
@@ -272,14 +261,6 @@ public function relayFirstMessage(published PublishedDiagnostics) returns String
 	return first.message.clone()
 end 'relayFirstMessage'
 
-function relayIsContentModified(failure LspClientError) returns bool
-	return match failure 'reason'
-		serverRefused(code, _) gives code == ContentModifiedCode
-		transportFailed or
-		malformedResponse gives false
-	end 'reason'
-end 'relayIsContentModified'
-
 public function awaitFakePublish(mutates client LspClient, uri String, generation RelayGeneration, text String) returns PublishedDiagnostics throws LspClientError
 	return try awaitFakeMessage(client, uri: uri, message: "generation {generation} saw: {text}")
 end 'awaitFakePublish'
@@ -288,24 +269,17 @@ public function awaitFakeDocumentVersion(mutates client LspClient, uri String, g
 	return try awaitFakeMessage(client, uri: uri, message: "generation {generation} version {version}")
 end 'awaitFakeDocumentVersion'
 
+// awaitFakeNoDocument asks for the document's symbols, at which the fake compiler publishes what it holds of it.
 public function awaitFakeNoDocument(mutates client LspClient, uri String, generation RelayGeneration) returns PublishedDiagnostics throws LspClientError
+	_ = try client.documentSymbols(uri)
 	return try awaitFakeMessage(client, uri: uri, message: "generation {generation} holds no document")
 end 'awaitFakeNoDocument'
 
 function awaitFakeMessage(mutates client LspClient, uri String, message String) returns PublishedDiagnostics throws LspClientError
-	let started = Clock.nowMs()
-	while Clock.elapsedMs(started) < RelayWaitBoundMs 'untilPublished'
-		let needle = message.clone()
-		let attempt = try client.awaitPublishWhilePolling(uri, polled: uri, wanted: function(published) gives relayPublishCarries(published, message: needle)) otherwise (e) 'refused'
-			if relayIsContentModified(e) then continue
-			throw e
-		end 'refused'
-		match attempt 'taken'
-			found(published) then return published.clone()
-			none then continue
-		end 'taken'
-	end 'untilPublished'
-	throw LspClientError.transportFailed("no publish carrying `{message}` reached {uri} within {RelayWaitBoundMs} ms")
+	match try client.awaitPublishWhere(uri, wanted: function(published) gives relayPublishCarries(published, message: message), within: RelayWaitBoundMs) 'publish'
+		found(published) then return published.clone()
+		none then throw LspClientError.transportFailed("no publish carrying `{message}` reached {uri} within {RelayWaitBoundMs} ms")
+	end 'publish'
 end 'awaitFakeMessage'
 
 public function relayHoverRefusal(mutates client LspClient, uri String) returns String throws LspClientError
@@ -336,10 +310,16 @@ public function relayWatchSettled(mutates client LspClient, uri String) throws L
 	_ = try relayHoverRefusal(client, uri: uri)
 end 'relayWatchSettled'
 
-public function relayHoverRefusalAcrossASwap(mutates client LspClient, caseDir FilePath, uri String) returns String throws LspClientError
-	let before = relaySlotModifiedAt(caseDir)
+// awaitRelaySlotSwap waits until the slot compiler has said at swapped that it has replaced its own image.
+public function awaitRelaySlotSwap(mutates swapped harness.Rendezvous) throws LspClientError
+	_ = try swapped.heard(RelayWaitBoundMs) otherwise (e) 'unswapped'
+		throw LspClientError.transportFailed("the fake slot compiler did not say that it had replaced its own image: {e.explained()}")
+	end 'unswapped'
+end 'awaitRelaySlotSwap'
+
+public function relayHoverRefusalAcrossASwap(mutates client LspClient, caseDir FilePath, uri String, mutates swapped harness.Rendezvous) returns String throws LspClientError
 	let id = try client.startHover(uri, line: RelayHoverLine, character: RelayHoverCharacter)
-	awaitRelaySlotSwap(caseDir, before: before)
+	try awaitRelaySlotSwap(swapped)
 	try relaySlotChanged(client, caseDir: caseDir)
 	return try refusalTextOf(client, id: id)
 end 'relayHoverRefusalAcrossASwap'

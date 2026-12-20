@@ -38,7 +38,7 @@ end 'project diagnostics: a project file that writes its own declared input is p
 test 'project diagnostics: a project file that writes a file of the library at each run is published, and runs at most twice for an event'
 	let toolchain = stagedToolchain(ToolchainFile.ofTheLibrary, written: SelfMovingLibrarySource)
 	let written = toolchain.directory.join(toolchain.fileName).path.split("\\").joined(separator: "/")
-	let manifest = "export function build() returns ExitCode\n{DeclaredInputsGate}\tlet part = try FilePath.from(\"{written}\") otherwise return 1\n{SelfMovingLibraryWriting}\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+	let manifest = "export function build() returns ExitCode\n{DeclaredInputsGate}\tlet part = try FilePath.from(\"{written}\") otherwise return 1\n{SelfMovingLibraryWriting}\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n{harness.cameToSource()}"
 	let staged = stagedDelegatingTo(manifest)
 	var client = LspClient.start(binary: toolchain.slot)
 	if let moved = try SelfMoved.across(client, staged: staged) 'answered'
@@ -60,30 +60,31 @@ end 'project diagnostics: a project file that writes a file of the library at ea
 test 'project diagnostics: an input edited during the run that only the end of another asked for is seen at the next event'
 	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndGated, plan: PlanFile.listing(DeclaredInputsNoListing))
 	var client = LspClient.start()
-	if let published = try publishedAcrossTwoEditedRuns(client, staged: staged) 'answered'
+	var held = HeldRuns.holding(staged.project)
+	if let published = try publishedAcrossTwoEditedRuns(client, staged: staged, held: held) 'answered'
+		held.close()
 		client.release()
 		harness.discardStagedDir(staged.root)
 		let (settled, later) = published
 		try expectSharedUndefined(settled, note: "`{DeclaredInputsPlanFileName}` was edited during the second run too, which only the end of the first asked for, so what the second read is published: the root is `main.maxon` alone.")
 		try expectNoProjectDiagnostics(later, note: "The text sent again finds the edit made during the second run: `{DeclaredInputsPlanFileName}` names the directory as the root.")
 	end 'answered' else (e) 'failed'
+		held.close()
 		try abandonedInputsSession(client, staged: staged, failure: e)
 	end 'failed'
 end 'project diagnostics: an input edited during the run that only the end of another asked for is seen at the next event'
 
 // publishedAcrossTwoEditedRuns gives the publish of a session whose input is edited during each of its first two runs, and the one after the
 // text is sent again.
-function publishedAcrossTwoEditedRuns(mutates client LspClient, staged DeclaredInputsProject) returns (ProjectDiagnosticsProbe, ProjectDiagnosticsProbe) throws LspClientError
+function publishedAcrossTwoEditedRuns(mutates client LspClient, staged DeclaredInputsProject, mutates held HeldRuns) returns (ProjectDiagnosticsProbe, ProjectDiagnosticsProbe) throws LspClientError
 	let uri = fileUriOf(staged.project.join(harness.StagedProgramFileName))
-	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsHoldFileName, content: "hold")
 	try client.openedAtRoot(staged.project, uri: uri, content: DeclaredInputsMainSource)
-	try runsReachedUnasked(staged.project, wanted: 1)
+	try held.reached(1)
 	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsBlankListing)
-	releasedRun(staged.project, number: 1)
-	try runsReachedUnasked(staged.project, wanted: 2)
+	held.letGo()
+	try held.reached(2)
 	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsSharedListing)
-	releasedRun(staged.project, number: 3)
-	releasedRun(staged.project, number: 2)
+	held.letAllGo()
 	let settled = ProjectDiagnosticsProbe.of(try client.awaitPublishedDiagnostics(uri))
 	return (settled, try projectCheckAfterAnEdit(client, uri: uri, diskEdits: CorpusDiskEditArray.create(0), content: DeclaredInputsMainSource, version: DeclaredInputsEditedVersion))
 end 'publishedAcrossTwoEditedRuns'

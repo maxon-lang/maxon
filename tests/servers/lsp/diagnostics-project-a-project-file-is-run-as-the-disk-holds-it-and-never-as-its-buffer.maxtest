@@ -6,8 +6,6 @@ let UnsavedEditHead = "// edited\n"
 
 let ProjectFileBufferVersion = 2
 
-let SavedRerunBoundMs = 20000
-
 typealias RepublishedItems = Option with PublishedDiagnosticArray
 
 // OpenedRun is the first publish of a document under a project file that is open with a buffer, and how often the project file had
@@ -85,11 +83,14 @@ end 'brokenBufferRun'
 
 function editedBufferRun(staged DeclaredInputsProject) returns EditedBufferRun throws TestFailure
 	var client = LspClient.start()
-	if let probe = try bufferEditedThenSaved(client, staged: staged) 'finished'
+	var held = HeldRuns.of(staged.project)
+	if let probe = try bufferEditedThenSaved(client, staged: staged, held: held) 'finished'
+		held.close()
 		client.release()
 		harness.discardStagedDir(staged.root)
 		return probe
 	end 'finished' else (e) 'failed'
+		held.close()
 		try abandonedInputsSession(client, staged: staged, failure: e)
 	end 'failed'
 	panic("editedBufferRun: a failed session is reported by `abandonedInputsSession`, which always throws")
@@ -141,15 +142,18 @@ end 'bufferHeldBroken'
 
 // bufferEditedThenSaved opens the project file and a source under it, lets the first run settle, sends the project file's text
 // edited as a buffer, and then writes the same text on disk and tells the server the file changed.
-function bufferEditedThenSaved(mutates client LspClient, staged DeclaredInputsProject) returns EditedBufferRun throws LspClientError
+function bufferEditedThenSaved(mutates client LspClient, staged DeclaredInputsProject, mutates held HeldRuns) returns EditedBufferRun throws LspClientError
 	let disk = manifestFor(InputDeclaration.declaredAndGated)
 	let edited = "{UnsavedEditHead}{disk}"
 	let opened = try openedOverBuffer(client, staged: staged, buffer: disk)
 	let rerun = try bufferSent(client, staged: staged, content: edited)
 	let runsAfterTheEdit = runsOf(staged.project)
 	harness.writeCorpusFile(staged.project, fileName: harness.StagedProjectFileName, content: edited)
+	held.hold()
 	try client.notifyWatchedFileChanged(projectFileUriOf(staged), change: WatchedFileChange.changed)
-	let runsAfterTheSave = try runsReached(client, uri: sourceUriOf(staged), project: staged.project, wanted: 2, boundMs: SavedRerunBoundMs)
+	try held.reached(2)
+	let runsAfterTheSave = runsOf(staged.project)
+	_ = try client.documentSymbols(sourceUriOf(staged))
 	let rerunAtTheSave = try loadRequested(client)
 	return EditedBufferRun.make(opened.runsAtOpen, rerunAtTheEdit: rerun, runsAfterTheEdit: runsAfterTheEdit, runsAfterTheSave: runsAfterTheSave, rerunAtTheSave: rerunAtTheSave)
 end 'bufferEditedThenSaved'

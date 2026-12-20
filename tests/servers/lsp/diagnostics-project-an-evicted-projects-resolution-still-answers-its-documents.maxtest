@@ -18,35 +18,35 @@ test 'project diagnostics: a project evicted while its project file runs still a
 		let project = evictedProjectDir(workspace, index: index)
 		try Directory.createAll(project) otherwise panic("the test could not run: could not create {project.path}")
 		markedAsAProject(project)
-		if index == 0 then harness.writeCorpusFile(project, fileName: harness.StagedProjectFileName, content: GatedManifestSource)
+		if index == 0 then harness.writeCorpusFile(project, fileName: harness.StagedProjectFileName, content: gatedManifestSource())
 		harness.writeCorpusFile(project, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
 	end 'eachProject'
 	let gated = evictedProjectDir(workspace, index: 0)
 	var client = LspClient.start()
-	if let answered = try gatedProjectAnswersAfterEviction(client, workspace: workspace) 'answered'
+	var held = HeldRuns.holding(gated)
+	if let answered = try gatedProjectAnswersAfterEviction(client, held: held, workspace: workspace) 'answered'
+		held.close()
 		client.release()
-		releaseGatedManifest(gated)
 		harness.discardStagedDir(workspace)
 		expectNoProjectDiagnostics(ProjectDiagnosticsProbe.published(answered), note: "`p0` was opened and its project file was running, parked on a gate, when {EvictedProjectCount - 1} other projects were opened and resolved, which evicts `p0` from the projects the server holds. Once `p0`'s gate opens, its open document is checked against the answer.")
 	end 'answered' else (e) 'failed'
-		releaseGatedManifest(gated)
+		held.close()
 		abandonedStagedSession(client, staged: workspace, failure: e, doing: "`p0`, whose project file was still running when {EvictedProjectCount - 1} other projects pushed it out of the held projects, never had its open document checked against the answer")
 	end 'failed'
 end 'project diagnostics: a project evicted while its project file runs still answers its documents'
 
-function gatedProjectAnswersAfterEviction(mutates client LspClient, workspace FilePath) returns PublishedDiagnosticArray throws LspClientError
-	let gated = evictedProjectDir(workspace, index: 0)
+function gatedProjectAnswersAfterEviction(mutates client LspClient, mutates held HeldRuns, workspace FilePath) returns PublishedDiagnosticArray throws LspClientError
 	let gatedUri = evictedMainUri(workspace, index: 0)
 	_ = try client.initializeAtRoot(workspace)
 	try client.initialized()
 	try client.openDocument(gatedUri, content: harness.WellFormedMainSource)
-	try awaitGatedManifestRunning(gated)
+	try held.reached(1)
 	for index in 1 upto EvictedProjectCount 'eachOtherProject'
 		let uri = evictedMainUri(workspace, index: index)
 		try client.openDocument(uri, content: harness.WellFormedMainSource)
 		_ = try client.awaitSettledProjectCheckSet(uri)
 	end 'eachOtherProject'
-	harness.writeCorpusFile(gated, fileName: GatedReleaseFileName, content: "go")
+	held.letAllGo()
 	let settled = try client.awaitSettledProjectCheckSet(gatedUri)
 	return settled.items
 end 'gatedProjectAnswersAfterEviction'

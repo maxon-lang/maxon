@@ -8,13 +8,7 @@ let DeclaredInputsBlankListing = "\n"
 
 let DeclaredInputsHoldFileName = "hold.txt"
 
-let DeclaredInputsReleasePrefix = "release-"
-
-let DeclaredInputsReleaseSuffix = ".txt"
-
 let DeclaredInputsLaterAskMs = 1200
-
-let DeclaredInputsRunPollMs = 100
 
 let DeclaredInputsRunBoundMs = 20000
 
@@ -26,7 +20,9 @@ let DeclaredInputsRootDirName = "diagnostics-project-declared-inputs"
 
 let DeclaredInputsReadingBody = "\tlet plan = try FilePath.from(\"sources.txt\") otherwise return 1\n\tvar source = \"main.maxon\"\n\tif File.exists(plan) 'planned'\n\t\tlet text = try File.readText(plan) otherwise return 1\n\t\tfor line in text.split(\"\\n\") 'eachLine'\n\t\t\tif not line.isEmpty() 'aSource'\n\t\t\t\tsource = line.clone()\n\t\t\tend 'aSource'\n\t\tend 'eachLine'\n\tend 'planned'\n"
 
-let DeclaredInputsGate = "\tlet runs = try FilePath.from(\"runs.txt\") otherwise return 1\n\tvar earlier = \"\"\n\tif File.exists(runs) 'ranBefore'\n\t\tearlier = try File.readText(runs) otherwise return 1\n\tend 'ranBefore'\n\ttry File.writeText(runs, content: \"\{earlier\}ran\\n\") otherwise return 1\n\tlet hold = try FilePath.from(\"hold.txt\") otherwise return 1\n\tvar number = 1 as Count\n\tfor line in earlier.split(\"\\n\") 'eachRun'\n\t\tif not line.isEmpty() 'aRun'\n\t\t\tnumber = try number + 1 otherwise return 1\n\t\tend 'aRun'\n\tend 'eachRun'\n\tlet release = try FilePath.from(\"release-\{number\}.txt\") otherwise return 1\n\tvar polls = 0 as Count\n\twhile File.exists(hold) and not File.exists(release) and polls < 1200 'untilReleased'\n\t\tsleep(50)\n\t\tpolls = polls + 1\n\tend 'untilReleased'\n"
+// DeclaredInputsGate are the statements of a project file that count its run (runsOf) and come to the rendezvous whose port the hold
+// file names, where one is there, until the test lets the run go (HeldRuns).
+let DeclaredInputsGate = "\tlet runs = try FilePath.from(\"runs.txt\") otherwise return 1\n\tvar earlier = \"\"\n\tif File.exists(runs) 'ranBefore'\n\t\tearlier = try File.readText(runs) otherwise return 1\n\tend 'ranBefore'\n\ttry File.writeText(runs, content: \"\{earlier\}ran\\n\") otherwise return 1\n\tlet hold = try FilePath.from(\"hold.txt\") otherwise return 1\n\tvar number = 1 as Count\n\tfor line in earlier.split(\"\\n\") 'eachRun'\n\t\tif not line.isEmpty() 'aRun'\n\t\t\tnumber = try number + 1 otherwise return 1\n\t\tend 'aRun'\n\tend 'eachRun'\n\tif let port = try File.readText(hold) 'held'\n\t\t_ = cameTo(port, said: \"\{number\}\", held: true)\n\tend 'held'\n"
 
 // The plan that names DeclaredInputsRefusedListing makes the refusable project file exit with no build described, so that its run is
 // refused and declares no input.
@@ -106,8 +102,13 @@ end 'readingTarget'
 // heldDelegateManifest is a project file to delegate to, whose run describes the build of source, and then counts itself and can be
 // held.
 function heldDelegateManifest(source String) returns String
-	return "export function build() returns ExitCode\n\tBuild.build(\"{source}\", output: \"program\")\n{DeclaredInputsGate}\treturn 0\nend 'build'\n"
+	return "export function build() returns ExitCode\n\tBuild.build(\"{source}\", output: \"program\")\n{DeclaredInputsGate}\treturn 0\nend 'build'\n{harness.cameToSource()}"
 end 'heldDelegateManifest'
+
+// gatedManifest is a project file that counts its runs and can be held, and whose program then goes on as body says.
+function gatedManifest(body String) returns String
+	return "{readingTarget("build", gate: "{DeclaredInputsGate}{body}", declaration: DeclaredInputsDeclaration)}{harness.cameToSource()}"
+end 'gatedManifest'
 
 // whereRun is statements, for the runs of a gated project file that condition, on their number, admits.
 function whereRun(condition String, statements String) returns String
@@ -122,10 +123,10 @@ function manifestFor(declaration InputDeclaration) returns String
 	return match declaration 'declaration'
 		declared gives readingTarget("build", gate: "", declaration: DeclaredInputsDeclaration)
 		undeclared gives readingTarget("build", gate: "", declaration: "")
-		declaredAndGated gives readingTarget("build", gate: DeclaredInputsGate, declaration: DeclaredInputsDeclaration)
-		declaredAndRefusable gives readingTarget("build", gate: "{DeclaredInputsGate}{DeclaredInputsRefusal}", declaration: DeclaredInputsDeclaration)
-		declaredAndEndedFromOutsideOnce gives readingTarget("build", gate: "{DeclaredInputsGate}{whereRun("number == 1", statements: DeclaredInputsEnding)}", declaration: DeclaredInputsDeclaration)
-		declaredAndWritten gives readingTarget("build", gate: "{DeclaredInputsGate}{DeclaredInputsWriting}", declaration: DeclaredInputsDeclaration)
+		declaredAndGated gives gatedManifest("")
+		declaredAndRefusable gives gatedManifest(DeclaredInputsRefusal)
+		declaredAndEndedFromOutsideOnce gives gatedManifest(whereRun("number == 1", statements: DeclaredInputsEnding))
+		declaredAndWritten gives gatedManifest(DeclaredInputsWriting)
 		declaredByTheFirstOfTwoTargets gives twoTargets(readingTarget("alpha", gate: "", declaration: DeclaredInputsDeclaration), second: staticTarget("beta"))
 		declaredByTheLastOfTwoTargets gives twoTargets(staticTarget("alpha"), second: readingTarget("beta", gate: "", declaration: DeclaredInputsDeclaration))
 	end 'declaration'
@@ -348,60 +349,66 @@ end 'abandonedInputsSession'
 
 function gatedRunsAfterAnInputEditedMidRun(staged DeclaredInputsProject, edit MidRunEdit) returns InputEditRuns throws TestFailure
 	var client = LspClient.start()
-	if let runs = try editInputMidRun(client, staged: staged, edit: edit) 'finished'
+	var held = HeldRuns.of(staged.project)
+	if let runs = try editInputMidRun(client, staged: staged, held: held, edit: edit) 'finished'
+		held.close()
 		let waitedOn = waitedOnText(client, staged: staged)
 		client.release()
 		harness.discardStagedDir(staged.root)
 		return InputEditRuns.make(runs, waitedOn: waitedOn)
 	end 'finished' else (e) 'failed'
+		held.close()
 		try abandonedInputsSession(client, staged: staged, failure: e)
 	end 'failed'
 	panic("gatedRunsAfterAnInputEditedMidRun: a failed session is reported by `abandonedInputsSession`, which always throws")
 end 'gatedRunsAfterAnInputEditedMidRun'
 
-function editInputMidRun(mutates client LspClient, staged DeclaredInputsProject, edit MidRunEdit) returns ElementIndex throws LspClientError
+function editInputMidRun(mutates client LspClient, staged DeclaredInputsProject, mutates held HeldRuns, edit MidRunEdit) returns ElementIndex throws LspClientError
 	let project = staged.project.clone()
 	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
 	let resolvedFirst = edit == MidRunEdit.restoringAnOldModifiedTime
 	var gatedRun = 1 as ElementIndex
-	if not resolvedFirst then harness.writeCorpusFile(project, fileName: DeclaredInputsHoldFileName, content: "hold")
+	if not resolvedFirst then held.hold()
 	_ = try client.initializeAtRoot(project)
 	try client.initialized()
 	try client.openDocument(uri, content: DeclaredInputsMainSource)
 	if resolvedFirst 'resolvedBeforeTheEdit'
 		_ = try client.awaitProjectCheckPublish(uri)
-		harness.writeCorpusFile(project, fileName: DeclaredInputsHoldFileName, content: "hold")
+		held.hold()
 		harness.writeCorpusFile(project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsBlankListing)
 		try client.changeDocument(uri, content: DeclaredInputsMainSource, version: DeclaredInputsEditedVersion)
 		gatedRun = 2
 	end 'resolvedBeforeTheEdit'
-	_ = try runsReached(client, uri: uri, project: project, wanted: gatedRun, boundMs: DeclaredInputsRunBoundMs)
+	try held.reached(gatedRun)
 	if edit == MidRunEdit.afterAnUnsettledRun 'anEditThatUnsettlesTheFirstRun'
 		harness.writeCorpusFile(project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsBlankListing)
-		releasedRun(project, number: gatedRun)
+		held.letGo()
 		gatedRun = gatedRun + 1
-		_ = try runsReached(client, uri: uri, project: project, wanted: gatedRun, boundMs: DeclaredInputsRerunBoundMs)
+		try held.reached(gatedRun)
 	end 'anEditThatUnsettlesTheFirstRun'
 	harness.writeCorpusFile(project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsSharedListing)
 	if edit != MidRunEdit.onTheFirstResolution then harness.backdatedToTheYear2000(project.join(DeclaredInputsPlanFileName))
-	releasedRun(project, number: gatedRun)
+	held.letGo()
 	if edit == MidRunEdit.afterAnUnsettledRun 'settledAfterTheSecond'
 		// Only the end of the first run asked for the second, so the second settles, and the text sent again owes the third.
 		_ = try client.awaitProjectCheckPublish(uri)
 		try client.changeDocument(uri, content: DeclaredInputsMainSource, version: DeclaredInputsEditedVersion)
 	end 'settledAfterTheSecond'
-	return try runsReached(client, uri: uri, project: project, wanted: gatedRun + 1, boundMs: DeclaredInputsRerunBoundMs)
+	return held.runsOnceAnotherComes(DeclaredInputsRerunBoundMs)
 end 'editInputMidRun'
 
 function publishAfterAnInputDeletedMidRun(staged DeclaredInputsProject, deleted String = DeclaredInputsPlanFileName) returns InputEditProbes throws TestFailure
 	var client = LspClient.start()
-	if let published = try deleteInputMidRun(client, staged: staged, deleted: deleted) 'finished'
+	var held = HeldRuns.of(staged.project)
+	if let published = try deleteInputMidRun(client, staged: staged, held: held, deleted: deleted) 'finished'
+		held.close()
 		var probes = InputEditProbes.none()
 		probes.keep(client, staged: staged, step: "After the input was deleted during the first run, which owes a second", probe: ProjectDiagnosticsProbe.of(published))
 		client.release()
 		harness.discardStagedDir(staged.root)
 		return probes
 	end 'finished' else (e) 'failed'
+		held.close()
 		try abandonedInputsSession(client, staged: staged, failure: e)
 	end 'failed'
 	panic("publishAfterAnInputDeletedMidRun: a failed session is reported by `abandonedInputsSession`, which always throws")
@@ -409,22 +416,76 @@ end 'publishAfterAnInputDeletedMidRun'
 
 // The gated project file reads the plan before it waits, so the plan is deleted after the first run read it and before
 // that run ends; the hold goes with it, so every later run runs through.
-function deleteInputMidRun(mutates client LspClient, staged DeclaredInputsProject, deleted String) returns PublishedDiagnostics throws LspClientError
+function deleteInputMidRun(mutates client LspClient, staged DeclaredInputsProject, mutates held HeldRuns, deleted String) returns PublishedDiagnostics throws LspClientError
 	let project = staged.project.clone()
 	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
-	harness.writeCorpusFile(project, fileName: DeclaredInputsHoldFileName, content: "hold")
+	held.hold()
 	_ = try client.initializeAtRoot(project)
 	try client.initialized()
 	try client.openDocument(uri, content: DeclaredInputsMainSource)
-	_ = try runsReached(client, uri: uri, project: project, wanted: 1, boundMs: DeclaredInputsRunBoundMs)
+	try held.reached(1)
 	deleteCorpusFile(project, fileName: deleted)
-	deleteCorpusFile(project, fileName: DeclaredInputsHoldFileName)
+	held.letAllGo()
 	return try client.awaitProjectCheckPublish(uri)
 end 'deleteInputMidRun'
 
-function releasedRun(project FilePath, number ElementIndex)
-	harness.writeCorpusFile(project, fileName: "{DeclaredInputsReleasePrefix}{number}{DeclaredInputsReleaseSuffix}", content: "release")
-end 'releasedRun'
+// HeldRuns holds the runs of one gated project file. It is closed ahead of the session, whose server may be waiting for a held run.
+type HeldRuns
+	var rendezvous as harness.Rendezvous
+	let project as FilePath
+
+	static function of(project FilePath) returns HeldRuns
+		return Self{rendezvous: harness.Rendezvous.open(), project: project.clone()}
+	end 'of'
+
+	// holding is of(project), with every run from now on held.
+	static function holding(project FilePath) returns HeldRuns
+		let held = HeldRuns.of(project)
+		held.hold()
+		return held
+	end 'holding'
+
+	// hold has every run from now on held.
+	function hold()
+		harness.writeCorpusFile(self.project, fileName: DeclaredInputsHoldFileName, content: "{self.rendezvous.port()}")
+	end 'hold'
+
+	// reached waits for run number to hold, and asks the server nothing meanwhile: a request is an event of the client, which may run
+	// the project file again.
+	function reached(mutates self, number ElementIndex) throws LspClientError
+		let said = try self.rendezvous.heard(DeclaredInputsRunBoundMs) otherwise (e) 'unreached'
+			throw LspClientError.transportFailed("run {number} of the project file in {self.project.path} was not held: {e.explained()}; it has run {runsOf(self.project)} time(s)")
+		end 'unreached'
+		if said != "{number}" then throw LspClientError.transportFailed("run {said} of the project file in {self.project.path} was held, where run {number} was awaited")
+	end 'reached'
+
+	// runsOnceAnotherComes is how many times the project file has run once another run holds, or once boundMs has passed with none.
+	function runsOnceAnotherComes(mutates self, boundMs SocketDeadlineMs) returns ElementIndex
+		_ = try self.rendezvous.heard(boundMs) otherwise ""
+		return runsOf(self.project)
+	end 'runsOnceAnotherComes'
+
+	// letGo lets the run held first go on, and those that follow it still hold.
+	function letGo(mutates self)
+		self.rendezvous.letGo()
+	end 'letGo'
+
+	// letAllGo lets every held run go on, and no later run holds.
+	function letAllGo(mutates self)
+		self.unheld()
+		self.rendezvous.letAllGo()
+	end 'letAllGo'
+
+	function unheld()
+		if not File.exists(self.project.join(DeclaredInputsHoldFileName)) then return
+		deleteCorpusFile(self.project, fileName: DeclaredInputsHoldFileName)
+	end 'unheld'
+
+	function close(destructs self)
+		self.unheld()
+		self.rendezvous.close()
+	end 'close'
+end 'HeldRuns'
 
 function runsAfterAnIdenticalRewrite(staged DeclaredInputsProject) returns InputEditRuns throws TestFailure
 	var client = LspClient.start()
@@ -454,27 +515,6 @@ function rewriteInputIdentically(mutates client LspClient, staged DeclaredInputs
 	_ = try client.awaitProjectCheckPublish(uri)
 	return runsOf(project)
 end 'rewriteInputIdentically'
-
-function runsReached(mutates client LspClient, uri String, project FilePath, wanted ElementIndex, boundMs DurationMs) returns ElementIndex throws LspClientError
-	let started = Clock.nowMs()
-	var runs = runsOf(project)
-	while runs < wanted and Clock.elapsedMs(started) < boundMs 'untilReached'
-		_ = try client.documentSymbols(uri)
-		sleep(DeclaredInputsRunPollMs)
-		runs = runsOf(project)
-	end 'untilReached'
-	return runs
-end 'runsReached'
-
-// runsReachedUnasked waits for the project file's program to have run wanted times, and asks the server nothing meanwhile: a
-// request is an event of the client, which may run the project file again.
-function runsReachedUnasked(project FilePath, wanted ElementIndex) throws LspClientError
-	let started = Clock.nowMs()
-	while runsOf(project) < wanted and Clock.elapsedMs(started) < DeclaredInputsRunBoundMs 'untilReached'
-		sleep(DeclaredInputsRunPollMs)
-	end 'untilReached'
-	if runsOf(project) < wanted then throw LspClientError.transportFailed("the project file in {project.path} ran {runsOf(project)} time(s) within {DeclaredInputsRunBoundMs} ms, not {wanted}")
-end 'runsReachedUnasked'
 
 function runsOf(project FilePath) returns ElementIndex
 	let marker = project.join(ProjectFileRunsFileName)

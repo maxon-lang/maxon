@@ -14,11 +14,13 @@ let QuickFixTypedBufferLine = 11
 
 test 'a buffer whose tokens differ from the saved file is published with the repair of its own text, and with none of the saved file'
 	let root = harness.freshOutsideCheckoutDir(QuickFixTypedDirName)
-	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: GatedManifestSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: gatedManifestSource())
 	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: QuickFixTypedSavedSource)
 	let uri = fileUriOf(root.join(harness.StagedProgramFileName))
 	var client = LspClient.start()
-	if let record = try askedOnceTheProjectFileSettles(client, root: root, uri: uri, text: QuickFixTypedBufferSource) 'answered'
+	var held = HeldRuns.holding(root)
+	if let record = try askedOnceTheProjectFileSettles(client, held: held, root: root, uri: uri, text: QuickFixTypedBufferSource) 'answered'
+		held.close()
 		client.release()
 		harness.discardStagedDir(root)
 		let note = "The file on disk discards the existing `total` on line {QuickFixTypedSavedLine + 1}, which is {harness.DiscardOfExistingValueCode}. The buffer has deleted that statement and written `_ = count` on line {QuickFixTypedBufferLine + 1} instead, so its tokens are no longer the saved file's and the saved file's finding is gone. The one check reads the buffer, so its repair is computed against the buffer's own bytes."
@@ -31,19 +33,19 @@ test 'a buffer whose tokens differ from the saved file is published with the rep
 		let fixedText = try appliedEdits(QuickFixTypedBufferSource, edits: fix.edits)
 		try Expect.equal(fixedText, expected: QuickFixTypedFixedSource, message: "{note} Applying the offered edits to the buffer must delete exactly its own `_ = count` and leave every other line standing. An edit computed against the saved file would delete the buffer's line {QuickFixTypedSavedLine + 1}, `return total`.")
 	end 'answered' else (e) 'failed'
-		releaseGatedManifest(root)
+		held.close()
 		abandonedStagedSession(client, staged: root, failure: e, doing: "the session over the buffer whose tokens differ did not complete")
 	end 'failed'
 end 'a buffer whose tokens differ from the saved file is published with the repair of its own text, and with none of the saved file'
 
 // askedOnceTheProjectFileSettles holds the project file's first run open until the buffer is sent, then releases it: the
 // documents under a project file in its first run wait, so the publish asked about is the settled run's check.
-function askedOnceTheProjectFileSettles(mutates client LspClient, root FilePath, uri String, text String) returns QuickFixRecord throws LspClientError
+function askedOnceTheProjectFileSettles(mutates client LspClient, mutates held HeldRuns, root FilePath, uri String, text String) returns QuickFixRecord throws LspClientError
 	_ = try client.initializeAtRoot(root)
 	try client.initialized()
 	try client.openDocument(uri, content: text)
-	try awaitGatedManifestRunning(root)
-	releaseGatedManifest(root)
+	try held.reached(1)
+	held.letAllGo()
 	let published = (try client.awaitSettledProjectCheckSet(uri)).items.clone()
 	let asked = try askedAtEachDiagnostic(client, uri: uri, published: published)
 	return QuickFixRecord.create(published, asked: asked, applied: QuickFixApplied.notApplied(QuickFixNothingAppliedReason))

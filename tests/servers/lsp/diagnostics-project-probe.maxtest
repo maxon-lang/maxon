@@ -24,41 +24,17 @@ end 'ProjectDiagnosticsProbe'
 
 let ProjectDiagnosticsBuildFileContent = ""
 
-let GatedReleaseFileName = "release.txt"
-
-let GatedStartedFileName = "started.txt"
-
 let GatedFinishedFileName = "finished.txt"
 
-let GatedManifestSource = "export function build() returns ExitCode\n\tlet gate = try FilePath.from(\"release.txt\") otherwise return 1\n\tlet started = try FilePath.from(\"started.txt\") otherwise return 1\n\tlet marker = try FilePath.from(\"finished.txt\") otherwise return 1\n\tvar polls = 0 as Count\n\ttry File.writeText(started, content: \"running\") otherwise return 1\n\twhile not File.exists(gate) and polls < 2400 'untilReleased'\n\t\tsleep(50)\n\t\tpolls = polls + 1\n\tend 'untilReleased'\n\ttry File.writeText(marker, content: \"done\") otherwise return 1\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n"
+// gatedManifestSource is a project file whose runs can be held (HeldRuns), and leave a file behind once they go on.
+function gatedManifestSource() returns String
+	return "export function build() returns ExitCode\n{DeclaredInputsGate}\tlet marker = try FilePath.from(\"{GatedFinishedFileName}\") otherwise return 1\n\ttry File.writeText(marker, content: \"done\") otherwise return 1\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n{harness.cameToSource()}"
+end 'gatedManifestSource'
 
-let GatedFinishBoundMs = 30000
-
-let GatedFinishPollMs = 200
-
-let GatedStartPollMs = 25
-
-function awaitGatedManifestRunning(project FilePath) throws LspClientError
-	let started = project.join(GatedStartedFileName)
-	let begun = Clock.nowMs()
-	while not File.exists(started) and Clock.elapsedMs(begun) < ProjectCheckPublishFailureBoundMs 'untilItRuns'
-		sleep(GatedStartPollMs)
-	end 'untilItRuns'
-	if not File.exists(started) 'neverRan'
-		throw LspClientError.transportFailed("the project file in {project.path} never started within {ProjectCheckPublishFailureBoundMs} ms")
-	end 'neverRan'
-end 'awaitGatedManifestRunning'
-
-function releaseGatedManifest(project FilePath)
-	harness.writeCorpusFile(project, fileName: GatedReleaseFileName, content: "go")
-	if not File.exists(project.join(GatedStartedFileName)) then return
-	let marker = project.join(GatedFinishedFileName)
-	let started = Clock.nowMs()
-	while not File.exists(marker) and Clock.elapsedMs(started) < GatedFinishBoundMs 'untilItFinishes'
-		sleep(GatedFinishPollMs)
-	end 'untilItFinishes'
-	sleep(GatedFinishPollMs)
-end 'releaseGatedManifest'
+// heldRunHasFinished is whether a run of the gated project file in project has gone on past its hold.
+function heldRunHasFinished(project FilePath) returns bool
+	return File.exists(project.join(GatedFinishedFileName))
+end 'heldRunHasFinished'
 
 function markedAsAProject(directory FilePath)
 	harness.writeCorpusFile(directory, fileName: harness.StagedProjectFileName, content: ProjectDiagnosticsBuildFileContent)

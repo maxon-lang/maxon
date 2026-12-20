@@ -182,15 +182,6 @@ function corpusRefusalSentence(code JsonRpcErrorCode, message String) returns St
 	return "`textDocument/definition` was refused with JSON-RPC {code}: {message}. The definition handler IS served, so a refusal here is a REGRESSION rather than an answer."
 end 'corpusRefusalSentence'
 
-union CorpusSettledWhen
-	anAnswerArrives
-	theAnswerStops
-	theAnswerNames(fileTail String)
-	// Never settles: the poll spends the whole window and the case reads the last answer. An answer
-	// asked before the re-sweep a case is waiting out is not evidence about where the server settles.
-	theWindowCloses
-end 'CorpusSettledWhen'
-
 union CorpusDiskEdit
 	wrote(directory FilePath, fileName String, content String)
 	deleted(directory FilePath, fileName String)
@@ -217,23 +208,18 @@ type CorpusStaleSourceRun
 	let reader as CorpusProbePoint
 	let readerSource as String
 	let edits as CorpusDiskEditArray
-	let settledWhen as CorpusSettledWhen
-	let windowMs as DurationMs
-	let pauseMs as Milliseconds
-	let alsoAsk as CorpusProbePointArray
 
-	static function create(reader CorpusProbePoint, readerSource String, edits CorpusDiskEditArray, settledWhen CorpusSettledWhen, windowMs DurationMs, pauseMs Milliseconds, alsoAsk CorpusProbePointArray) returns CorpusStaleSourceRun
-		return Self{reader: reader.clone(), readerSource: readerSource.clone(), edits: edits.clone(), settledWhen: settledWhen.clone(), windowMs: windowMs, pauseMs: pauseMs, alsoAsk: alsoAsk.clone()}
+	static function create(reader CorpusProbePoint, readerSource String, edits CorpusDiskEditArray) returns CorpusStaleSourceRun
+		return Self{reader: reader.clone(), readerSource: readerSource.clone(), edits: edits.clone()}
 	end 'create'
 end 'CorpusStaleSourceRun'
 
 type CorpusStaleSourceAnswers
 	export let before as CorpusDefinitionProbe
 	export let after as CorpusDefinitionProbe
-	export let alsoAsked as CorpusDefinitionProbeArray
 
-	static function of(before CorpusDefinitionProbe, after CorpusDefinitionProbe, alsoAsked CorpusDefinitionProbeArray) returns CorpusStaleSourceAnswers
-		return Self{before: before.clone(), after: after.clone(), alsoAsked: alsoAsked.clone()}
+	static function of(before CorpusDefinitionProbe, after CorpusDefinitionProbe) returns CorpusStaleSourceAnswers
+		return Self{before: before.clone(), after: after.clone()}
 	end 'of'
 end 'CorpusStaleSourceAnswers'
 
@@ -250,28 +236,20 @@ function collectCorpusStaleSourceSession(mutates client LspClient, run CorpusSta
 	if let answers = try corpusStaleSourceSession(client, run: run) 'answered'
 		return answers
 	end 'answered' else (e) 'failed'
-		return corpusAnswersThatAllSay(corpusProbeOfFailure(e), run: run)
+		let failed = corpusProbeOfFailure(e)
+		return CorpusStaleSourceAnswers.of(failed, after: failed)
 	end 'failed'
 end 'collectCorpusStaleSourceSession'
 
+// corpusStaleSourceSession asks once after the edits: the server asks the disk before it answers, so its first answer is of them.
 function corpusStaleSourceSession(mutates client LspClient, run CorpusStaleSourceRun) returns CorpusStaleSourceAnswers throws LspClientError
 	_ = try client.initialize()
 	try client.initialized()
 	try client.openDocument(run.reader.uri, content: run.readerSource)
 	let before = try corpusProbeAt(client, point: run.reader)
 	applyCorpusDiskEdits(run.edits)
-	let after = try corpusAnswerAcrossTheWindow(client, run: run)
-	let alsoAsked = try corpusProbesAt(client, points: run.alsoAsk)
-	return CorpusStaleSourceAnswers.of(before, after: after, alsoAsked: alsoAsked)
+	return CorpusStaleSourceAnswers.of(before, after: try corpusProbeAt(client, point: run.reader))
 end 'corpusStaleSourceSession'
-
-function corpusAnswersThatAllSay(probe CorpusDefinitionProbe, run CorpusStaleSourceRun) returns CorpusStaleSourceAnswers
-	var alsoAsked = CorpusDefinitionProbeArray.create(0)
-	for _ in 0 upto run.alsoAsk.count() 'eachPointNeverReached'
-		alsoAsked.push(probe.clone())
-	end 'eachPointNeverReached'
-	return CorpusStaleSourceAnswers.of(probe, after: probe, alsoAsked: alsoAsked)
-end 'corpusAnswersThatAllSay'
 
 function applyCorpusDiskEdits(edits CorpusDiskEditArray)
 	for edit in edits 'eachEdit'
@@ -289,19 +267,6 @@ function relinkedDirectory(link FilePath, target FilePath)
 	harness.plantedDirectoryLink(link, target: target.path)
 end 'relinkedDirectory'
 
-// Hands back the last answer either way, so a failure reports what the server said rather than that
-// a loop ended.
-function corpusAnswerAcrossTheWindow(mutates client LspClient, run CorpusStaleSourceRun) returns CorpusDefinitionProbe throws LspClientError
-	let started = Clock.nowMs()
-	var latest = try corpusProbeAt(client, point: run.reader)
-	while Clock.elapsedMs(started) < run.windowMs 'untilSettled'
-		if corpusProbeSettled(latest, when: run.settledWhen) then return latest
-		sleep(run.pauseMs)
-		latest = try corpusProbeAt(client, point: run.reader)
-	end 'untilSettled'
-	return latest
-end 'corpusAnswerAcrossTheWindow'
-
 function corpusProbesAt(mutates client LspClient, points CorpusProbePointArray) returns CorpusDefinitionProbeArray throws LspClientError
 	var probes = CorpusDefinitionProbeArray.create(0)
 	for point in points 'eachPoint'
@@ -314,30 +279,3 @@ end 'corpusProbesAt'
 function corpusProbeAt(mutates client LspClient, point CorpusProbePoint) returns CorpusDefinitionProbe throws LspClientError
 	return corpusProbeOf(try client.definition(point.uri, line: point.line, character: point.character))
 end 'corpusProbeAt'
-
-function corpusProbeSettled(probe CorpusDefinitionProbe, when CorpusSettledWhen) returns bool
-	return match probe 'probe'
-		located(uri, _) gives corpusLocatedAnswerSettles(uri, when: when)
-		absent gives corpusAbsentAnswerSettles(when)
-		refused or
-		broke gives true
-	end 'probe'
-end 'corpusProbeSettled'
-
-function corpusLocatedAnswerSettles(uri String, when CorpusSettledWhen) returns bool
-	return match when 'when'
-		anAnswerArrives gives true
-		theAnswerStops gives false
-		theAnswerNames(fileTail) gives corpusFoldedUri(uri).endsWith(fileTail)
-		theWindowCloses gives false
-	end 'when'
-end 'corpusLocatedAnswerSettles'
-
-function corpusAbsentAnswerSettles(when CorpusSettledWhen) returns bool
-	return match when 'when'
-		anAnswerArrives gives false
-		theAnswerStops gives true
-		theAnswerNames gives false
-		theWindowCloses gives false
-	end 'when'
-end 'corpusAbsentAnswerSettles'

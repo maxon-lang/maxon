@@ -82,11 +82,10 @@ function publishedAcrossARelinkedRoot(mutates client LspClient, staged DeclaredI
 	return (atOpen, try publishAfterAHover(client, uri: uri, wanted: function(published) gives not published.items.isEmpty()))
 end 'publishedAcrossARelinkedRoot'
 
-// publishAfterAHover is the first publish wanted on uri once a hover there is answered: the symbols that a poll asks for are read
-// from the text alone, and a hover asks the disk first.
+// publishAfterAHover is the first publish wanted on uri once a hover there is answered, which asks the disk first.
 function publishAfterAHover(mutates client LspClient, uri String, wanted AwaitedPublishTest) returns StashedPublish throws LspClientError
 	_ = try client.hover(uri, line: 0, character: 0)
-	return try client.awaitPublishWhilePolling(uri, polled: uri, wanted: wanted)
+	return try client.awaitPublishWhere(uri, wanted: wanted)
 end 'publishAfterAHover'
 
 // RelinkedProject is a project that link leads to, whose run is held in the directory it delegates to, and the project second that link
@@ -97,13 +96,12 @@ type RelinkedProject
 	export let link as FilePath
 	export let second as FilePath
 
-	// staged holds the run in the directory delegated to, which no link leads to: the gate would find no hold through a link that is
+	// The run that is held is of the directory delegated to, which no link leads to: the gate would find no hold through a link that is
 	// gone.
 	static function staged() returns RelinkedProject
 		let first = stagedDelegatingTo(DelegatedPlainSoleManifest)
 		let held = delegatedDirectoryOf(first)
 		writtenIn(held, fileName: harness.StagedProjectFileName, content: heldDelegateManifest("../{harness.StagedProjectDirName}"))
-		harness.writeCorpusFile(held, fileName: DeclaredInputsHoldFileName, content: "hold")
 		let second = first.root.join(RelinkedSecondDirName)
 		harness.writeCorpusFile(second, fileName: harness.StagedProjectFileName, content: manifestFor(InputDeclaration.declaredAndGated))
 		harness.writeCorpusFile(second, fileName: harness.StagedProgramFileName, content: DeclaredInputsMainSource)
@@ -118,50 +116,58 @@ test 'project diagnostics: a link on the path of the project that is pointed els
 	let relinked = RelinkedProject.staged()
 	let staged = relinked.first.clone()
 	var client = LspClient.start()
-	if let published = try publishedAcrossTheRelink(client, relinked: relinked) 'answered'
+	var held = HeldRuns.holding(relinked.held)
+	if let published = try publishedAcrossTheRelink(client, relinked: relinked, held: held) 'answered'
+		held.close()
 		client.release()
 		harness.discardStagedDir(staged.root)
 		try expectSharedUndefined(published, note: "The link that the project is opened through led to another directory before the first run of its project file ended. That directory's project file reads no input, so its root is `main.maxon` alone, and nothing is published of the first directory's.")
 	end 'answered' else (e) 'failed'
+		held.close()
 		try abandonedInputsSession(client, staged: staged, failure: e)
 	end 'failed'
 end 'project diagnostics: a link on the path of the project that is pointed elsewhere while its project file runs re-resolves the project there'
 
 // publishedAcrossTheRelink is the first publish of a session on the project that the link leads to, where the link is pointed at the
 // second project while the first run of the project file is held.
-function publishedAcrossTheRelink(mutates client LspClient, relinked RelinkedProject) returns ProjectDiagnosticsProbe throws LspClientError
+function publishedAcrossTheRelink(mutates client LspClient, relinked RelinkedProject, mutates held HeldRuns) returns ProjectDiagnosticsProbe throws LspClientError
 	let uri = fileUriOf(relinked.link.join(harness.StagedProgramFileName))
 	try client.openedAtRoot(relinked.link, uri: uri, content: DeclaredInputsMainSource)
-	try runsReachedUnasked(relinked.held, wanted: 1)
+	try held.reached(1)
 	relinkedDirectory(relinked.link, target: relinked.second)
-	releasedRun(relinked.held, number: 1)
+	held.letGo()
 	return ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(uri))
 end 'publishedAcrossTheRelink'
 
 test 'project diagnostics: a project whose run is held while a link of another is pointed at it is published'
 	let relinked = RelinkedProject.staged()
-	harness.writeCorpusFile(relinked.second, fileName: DeclaredInputsHoldFileName, content: "hold")
 	var client = LspClient.start()
-	if let published = try publishedAcrossTheMeeting(client, relinked: relinked) 'answered'
+	var held = HeldRuns.holding(relinked.held)
+	var heldSecond = HeldRuns.holding(relinked.second)
+	if let published = try publishedAcrossTheMeeting(client, relinked: relinked, held: held, heldSecond: heldSecond) 'answered'
+		held.close()
+		heldSecond.close()
 		client.release()
 		harness.discardStagedDir(relinked.first.root)
 		try expectSharedUndefined(published, note: "The link of the first project leads to the second now, so the two are one place, and each run that ends is still its own project file's. The second reads no input, so its root is `main.maxon` alone.")
 	end 'answered' else (e) 'failed'
+		held.close()
+		heldSecond.close()
 		try abandonedInputsSession(client, staged: relinked.first, failure: e)
 	end 'failed'
 end 'project diagnostics: a project whose run is held while a link of another is pointed at it is published'
 
 // publishedAcrossTheMeeting is the first publish on the second project's document, where the link of the first is pointed at it while
 // the runs of both are held.
-function publishedAcrossTheMeeting(mutates client LspClient, relinked RelinkedProject) returns ProjectDiagnosticsProbe throws LspClientError
+function publishedAcrossTheMeeting(mutates client LspClient, relinked RelinkedProject, mutates held HeldRuns, mutates heldSecond HeldRuns) returns ProjectDiagnosticsProbe throws LspClientError
 	let uri = fileUriOf(relinked.second.join(harness.StagedProgramFileName))
 	try client.openedAtRoot(relinked.first.root, uri: fileUriOf(relinked.link.join(harness.StagedProgramFileName)), content: DeclaredInputsMainSource)
-	try runsReachedUnasked(relinked.held, wanted: 1)
+	try held.reached(1)
 	try client.openDocument(uri, content: DeclaredInputsMainSource)
-	try runsReachedUnasked(relinked.second, wanted: 1)
+	try heldSecond.reached(1)
 	relinkedDirectory(relinked.link, target: relinked.second)
-	deleteCorpusFile(relinked.second, fileName: DeclaredInputsHoldFileName)
-	releasedRun(relinked.held, number: 1)
+	heldSecond.letAllGo()
+	held.letGo()
 	return ProjectDiagnosticsProbe.of(try client.awaitProjectCheckPublish(uri))
 end 'publishedAcrossTheMeeting'
 

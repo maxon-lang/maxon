@@ -6,17 +6,20 @@ test 'relay: a request in flight when the slot compiler is replaced is answered 
 	let caseDir = stagedRelayCase(InFlightCaseDirName)
 	installRelaySlot(caseDir, generation: 1)
 	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
-	if let observed = try replacedWithARequestInFlight(client, caseDir: caseDir) 'replaced'
+	var swapped = harness.Rendezvous.open()
+	if let observed = try replacedWithARequestInFlight(client, caseDir: caseDir, swapped: swapped) 'replaced'
+		swapped.close()
 		client.release()
 		harness.discardStagedDir(caseDir)
 		try Expect.equal(observed.0, expected: RelayFakeServerName, message: "the initialize reply came from the compiler that was launched, not from the compiler the checkout's slot holds.")
 		try Expect.equal(observed.1, expected: "{ContentModifiedCode}", message: "the hover the replaced compiler never answered was not refused with the LSP ContentModified code.")
 	end 'replaced' else (e) 'failed'
+		swapped.close()
 		abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'relay: a request in flight when the slot compiler is replaced is answered ContentModified'
 
-function replacedWithARequestInFlight(mutates client LspClient, caseDir FilePath) returns (String, String) throws LspClientError
+function replacedWithARequestInFlight(mutates client LspClient, caseDir FilePath, mutates swapped harness.Rendezvous) returns (String, String) throws LspClientError
 	let uri = fileUriOf(relayCheckout(caseDir).join(harness.OneFileName))
 	let advertised = try client.initializeAtRoot(relayCheckout(caseDir))
 	let served = try advertised.serverIdentity.serverName()
@@ -24,8 +27,8 @@ function replacedWithARequestInFlight(mutates client LspClient, caseDir FilePath
 	try client.initialized()
 	try client.openDocument(uri, content: InFlightDocumentText)
 	_ = try awaitFakePublish(client, uri: uri, generation: 1, text: InFlightDocumentText)
-	armRelaySwapOnHover(caseDir)
-	let refusal = try relayHoverRefusalAcrossASwap(client, caseDir: caseDir, uri: uri)
+	armRelaySwapOnHover(caseDir, swapped: swapped)
+	let refusal = try relayHoverRefusalAcrossASwap(client, caseDir: caseDir, uri: uri, swapped: swapped)
 	_ = try awaitFakePublish(client, uri: uri, generation: 2, text: InFlightDocumentText)
 	_ = try client.documentSymbols(uri)
 	return (served, refusal)

@@ -1,5 +1,8 @@
 let WrittenFileWaitMs = 60000
 
+// ToldAlreadyMs bounds the wait for what a program that runs no more told before it ended.
+let ToldAlreadyMs = 1000
+
 let TreeEndWaitMs = 10000
 
 let PollPauseMs = 50
@@ -7,40 +10,74 @@ let PollPauseMs = 50
 // How long a sleeper sleeps: far past any bound a case sets.
 let SleeperLifeMs = 600000
 
-// identityWriterStatements are the statements of a program that writes its own identity to the file its first argument names.
-function identityWriterStatements() returns StringArray
-	var statements = ["let given = CommandLine.args()", "let named = try given.get(1) otherwise panic(\"name the file for the process id\")", "let path = try FilePath.from(named) otherwise panic(\"not a path: \{named\}\")"]
+// identityTellerStatements are the statements of a program that tells its own identity at the port its first argument names. The
+// identity is in the test's hands from then on, though the program is ended before the test reads it.
+function identityTellerStatements() returns StringArray
+	var statements = ["let given = CommandLine.args()", "let port = try given.get(1) otherwise panic(\"name the port to tell the process id at\")"]
 	for statement in harness.OwnIdentityStatements 'eachIdentityStatement'
 		statements.push(statement.clone())
 	end 'eachIdentityStatement'
-	statements.push("try File.writeText(path, content: ownIdentity) otherwise panic(\"could not write \{named\}\")")
+	statements.push(identityToldStatement("port"))
 	return statements
-end 'identityWriterStatements'
+end 'identityTellerStatements'
 
-// sleeperSource writes its own identity to the file its first argument names, then sleeps far past any bound a case sets, so only
+// identityToldStatement is the statement that tells `ownIdentity` (harness.OwnIdentityStatements) at the port the expression port
+// gives. A program of it holds harness.cameToSource().
+public function identityToldStatement(port String) returns String
+	return "if not cameTo({port}, said: ownIdentity, held: false) then panic(\"nobody came for the process id\")"
+end 'identityToldStatement'
+
+// tellerSource is a program that tells its own identity at the port its first argument names, and then runs the statements.
+public function tellerSource(following StringArray) returns String
+	var statements = identityTellerStatements()
+	statements.append(following.clone())
+	return "{harness.functionSource("main", statements: statements)}\n\n{harness.cameToSource()}"
+end 'tellerSource'
+
+// sleeperSource tells its own identity at the port its first argument names, then sleeps far past any bound a case sets, so only
 // the end of its tree stops it.
 public function sleeperSource() returns String
-	var statements = identityWriterStatements()
-	statements.push("sleep({SleeperLifeMs})")
-	statements.push("return 0")
-	return harness.functionSource("main", statements: statements)
+	return tellerSource(["sleep({SleeperLifeMs})", "return 0"])
 end 'sleeperSource'
 
-// pidWriterSource writes its own identity to the file its first argument names, and ends.
-public function pidWriterSource() returns String
-	var statements = identityWriterStatements()
-	statements.push("return 0")
-	return harness.functionSource("main", statements: statements)
-end 'pidWriterSource'
-
-// sleeperArguments is `execute`'s arguments for the sleeper at `program`, writing its identity to `pidFile`.
-public function sleeperArguments(program FilePath, pidFile FilePath, extra StringArray) returns String
-	var members = [pathMember(program), "\"arguments\":[{Json.quote("{pidFile.path}")}]"]
+// sleeperArguments is `execute`'s arguments for the sleeper at `program`, telling its identity at `meeting`.
+public function sleeperArguments(program FilePath, meeting harness.Rendezvous, extra StringArray = StringArray.create(0)) returns String
+	var members = [pathMember(program), argumentsMember([portText(meeting)])]
 	for member in extra 'extra'
 		members.push(member.clone())
 	end 'extra'
 	return argumentsOf(members)
 end 'sleeperArguments'
+
+// builtAhead builds program, so that the bound of a later call that runs it, which covers the build as well, is spent on the run.
+public function builtAhead(program FilePath)
+	let built = callTool(BuildTool, argumentsJson: argumentsOf([pathMember(program)]))
+	if toolCallIsError(built) then panic("the program of the case did not build: {toolCallText(built)}")
+end 'builtAhead'
+
+public function portText(meeting harness.Rendezvous) returns String
+	return "{meeting.port()}"
+end 'portText'
+
+// tryToldIdentity is the identity a program tells at meeting, waited for while it can still come: where launchedBy, the answer of
+// the call that runs the program, says that the program runs no more, what it told is there already.
+public function tryToldIdentity(mutates meeting harness.Rendezvous, launchedBy Option with JsonDoc = Option.none) returns ProcessIdentity throws McpClientError
+	let refusal = launchRefusal(launchedBy)
+	let told = try meeting.heard(ToldAlreadyMs if refusal.isSome() else WrittenFileWaitMs) otherwise (e) 'untold'
+		throw McpClientError.failed("the program told no process identity: {e.explained()}; the answer of the call that runs it: {answerText(launchedBy)}")
+	end 'untold'
+	return try ProcessIdentity.fromString(told) otherwise throw McpClientError.failed("the program told no process identity, but: {told}")
+end 'tryToldIdentity'
+
+// toldIdentity is tryToldIdentity for the program of a call that was answered launchedBy, which ends the meeting.
+public function toldIdentity(consumes meeting harness.Rendezvous, launchedBy JsonDoc) returns ProcessIdentity
+	var met = meeting
+	let identity = try tryToldIdentity(met, launchedBy: Option.some(launchedBy.clone())) otherwise (e) 'untold'
+		panic("{e.message()}")
+	end 'untold'
+	met.close()
+	return identity
+end 'toldIdentity'
 
 // tryRecordedIdentity is the identity a program wrote to pidFile, waited for as tryWrittenText waits.
 public function tryRecordedIdentity(pidFile FilePath, launchedBy Option with JsonDoc = Option.none) returns ProcessIdentity throws McpClientError
@@ -158,21 +195,22 @@ function answerText(launchedBy Option with JsonDoc) returns String
 	return toolCallText(launchedBy.clone().unwrap())
 end 'answerText'
 
-// recordedIdentity is the identity the sleeper wrote, waiting for it to be written while the call answered launchedBy may still start it.
-public function recordedIdentity(pidFile FilePath, launchedBy JsonDoc) returns ProcessIdentity
-	return try tryRecordedIdentity(pidFile, launchedBy: Option.some(launchedBy.clone())) otherwise (e) 'noPid'
-		panic("{e.message()}")
-	end 'noPid'
-end 'recordedIdentity'
-
 // startSleeperCall runs handshake, starts a sleeperSource() execute call in caseDir, and waits for its identity.
 public function startSleeperCall(mutates session McpSession, caseDir FilePath, callId RequestId) returns ProcessIdentity throws McpClientError
-	let program = caseDir.join(harness.StagedProgramFileName)
-	let pidFile = caseDir.join(harness.PidFileName)
-	try session.tryHandshake()
-	try session.trySend(toolCallRequest(callId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, pidFile: pidFile, extra: StringArray.create(0))))
-	return try tryRecordedIdentity(pidFile)
+	var meeting = harness.Rendezvous.open()
+	let identity = try sleeperCalled(session, program: caseDir.join(harness.StagedProgramFileName), callId: callId, meeting: meeting) otherwise (e) 'uncalled'
+		meeting.close()
+		throw e
+	end 'uncalled'
+	meeting.close()
+	return identity
 end 'startSleeperCall'
+
+function sleeperCalled(mutates session McpSession, program FilePath, callId RequestId, mutates meeting harness.Rendezvous) returns ProcessIdentity throws McpClientError
+	try session.tryHandshake()
+	try session.trySend(toolCallRequest(callId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meeting)))
+	return try tryToldIdentity(meeting)
+end 'sleeperCalled'
 
 // tryOpenedSleeper opens the process of `identity`, which its program wrote while it held itself and which runs until its tree is
 // ended, so that every later question is about that process and never about one that took its id.
