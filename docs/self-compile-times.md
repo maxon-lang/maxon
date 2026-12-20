@@ -1072,6 +1072,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-19 | 41b93fca | The runtime's process tests wait for a process's own word or its end, and poll nothing | 300027 | 4846 | 5010 | 5319 | 13529380 | 1229.0 | 1280.9 | desky x64-windows | busy machine | 2827 | 86339 | 15.2 | 3.8 | 1.8 | 10777 | 3.0 |
 | 2026-12-19 | c62315a4 | The cli, debugger, driver, modules and profile tests wait for the event they are for, never for a file or a clock | 300648 | 5409 | 5967 | 5217 | 13559588 | 1233.6 | 1285.1 | desky x64-windows | busy machine | 2813 | 86339 | 8.8 | 6.2 | 0.8 | 10893 | 3.5 |
 | 2026-12-19 | 0c1dfdd0 | Make SplitDebug sparse over active blocks to eliminate quadratic inline time | 301163 | 5216 | 5550 | 5489 | 13586788 | 1243.9 | 1295.8 | eric-pc x64-windows | Peak MB +2.1% | 3187 | 86339 | 1.8 | 2.4 | 0.6 | 11602 | 0.8 |
+| 2026-12-19 | 6d4aaa93 | A processor taken back from another green thread's call stops and starts in --async-trace, by its syscalltick | 301163 | 4693 | 4859 | 4830 | 13587044 | 1239.8 | 1292.1 | desky x64-windows |  | 2698 | 86367 | 9.3 | 11.4 | 0.6 | 10523 | 2.7 |
 
 ## Growth with the size of a program
 
@@ -1302,6 +1303,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-19 | 41b93fca | desky x64-windows | 6 | 68852203 | 10540.0 | 9656 | 1120.6 | 2.025 | 1.79 | 1.78 | — | 49938964 | 2.032 |
 | 2026-12-19 | c62315a4 | desky x64-windows | 6 | 68960197 | 10637.6 | 12625 | 1129.9 | 2.025 | 2.35 | 2.05 | — | 49938964 | 2.032 |
 | 2026-12-19 | 0c1dfdd0 | eric-pc x64-windows | 6 | 69010103 | 10633.0 | 11109 | 1139.1 | 2.025 | 2.10 | 1.87 | — | 49935697 | 2.032 |
+| 2026-12-19 | 6d4aaa93 | desky x64-windows | 6 | 69026478 | 10643.6 | 9046 | 1126.5 | 2.025 | 2.27 | 1.90 | — | 49938964 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
