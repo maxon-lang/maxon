@@ -7991,7 +7991,7 @@ drops what it holds and counts as handled for its sender's order. Every message 
 | `count` | `Count` | — | How many messages are pending. |
 | `turnSize` | `Count` | — | The runtime's turn. |
 | `message(i Count)` | `Message` | `ArrayError.indexOutOfBounds` | Lends the message at `i` where it waits in the queue, as a case of the service's message union, which `shed` may read but never keep. |
-| `age(i Count)` | `DurationNanos` | `ArrayError.indexOutOfBounds` | Nanoseconds the message at `i` has waited since it was queued, measured against the monotonic clock snapshot taken when the view opened (`0` if the snapshot precedes the enqueue timestamp). |
+| `age(i Count)` | `DurationNanos` | `ArrayError.indexOutOfBounds` | Nanoseconds the message at `i` has waited since it was queued, measured against the monotonic clock snapshot taken when the view opened. |
 | `shed(i Count)` | — | `ArrayError.indexOutOfBounds` | Marks the message at `i` as not handled; an index past `count` fails. |
 | `keep(i Count)` | — | `ArrayError.indexOutOfBounds` | Takes the mark of the message at `i` back. |
 | `isShed(i Count)` | `bool` | `ArrayError.indexOutOfBounds` | Whether the message at `i` is marked. |
