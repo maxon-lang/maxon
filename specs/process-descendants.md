@@ -203,40 +203,77 @@ armed=0 ran=true found=0
 
 <!-- test: process-descendants.a-child-that-has-signalled-is-a-descendant-until-it-ends -->
 <!-- process: own -->
-A child that removes a flag file and only then lingers has signalled, not ended: it is still running and still
-a descendant. `Process.endDescendants()` lists it and answers once it has ended.
+A child that says on a connection that it runs and only then lingers has signalled, not ended: it is still running
+and still a descendant. `Process.endDescendants()` lists it and answers once it has ended. The test listens on the
+loopback, port 0, and the child runs this program again to say `up` on it, which the test waits for on its own end
+of the connection. The wait ends inside the runner's deadline, so a child that never says it runs fails the case at
+that step and names it.
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
-let FlagName = "process-descendants-signalled-child.flag"
+let SayMode = "say"
+
+let SaidWithinMs = 8000 as SocketDeadlineMs
+
+let SaidText = "up"
+
+let SaidReadMost = 64
+
+// say is the program the child runs to tell the test that it runs: one line on the connection, and it ends.
+function say(port String) returns ExitCode
+	let at = try NetworkPort.fromString(port) otherwise return 2
+	var client = try TcpClient.connect("127.0.0.1", port: at, deadlineMs: SaidWithinMs) otherwise return 3
+	_ = try client.send(SaidText) otherwise 'unsent'
+		try client.close() otherwise ignore
+		return 4
+	end 'unsent'
+	try client.close() otherwise return 5
+	return 0
+end 'say'
+
+// saidUp accepts the child's connection and says whether the line on it is the one the child says.
+function saidUp(mutates listener TcpListener) returns bool
+	var said = try listener.accept() otherwise return false
+	try said.setReadDeadline(SaidWithinMs) otherwise 'unread'
+		try said.close() otherwise ignore
+		return false
+	end 'unread'
+	let heard = try said.readSome(SaidReadMost) otherwise 'unheard'
+		try said.close() otherwise ignore
+		return false
+	end 'unheard'
+	try said.close() otherwise ignore
+	return String.from(heard) == SaidText
+end 'saidUp'
 
 function main() returns ExitCode
-	let flag = try FilePath.from(FlagName) otherwise return 2
-	try File.writeText(flag, content: "go") otherwise return 3
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == SayMode then return say((try CommandLine.args().get(2) otherwise "").clone())
+	let path = try Process.executablePath() otherwise return 2
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 3
+	try listener.setAcceptDeadline(SaidWithinMs) otherwise panic("the listener takes a deadline")
+	let port = listener.port()
 	#if os(Windows)
-		var config = Configuration.create(Executable.name("cmd"), deadline: childRunDeadlineMs)
+		let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+		let script = area.join("process-descendants-signalling-child-{Process.id()}.cmd")
+		try File.writeText(script, content: "@echo off\r\n\"{path.path}\" {SayMode} {port}\r\nping -n 30 127.0.0.1 >nul\r\n") otherwise panic("the script cannot be written")
+		var config = Configuration.create(Executable.name("cmd.exe"), deadline: childRunDeadlineMs)
+		config.arguments.push("/d")
 		config.arguments.push("/c")
-		config.arguments.push("del")
-		config.arguments.push(FlagName)
-		config.arguments.push("&")
-		config.arguments.push("ping")
-		config.arguments.push("-n")
-		config.arguments.push("30")
-		config.arguments.push("127.0.0.1")
-		config.arguments.push(">nul")
+		config.arguments.push(script.path.clone())
 	#else
-		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise return 4), deadline: childRunDeadlineMs)
+		var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is no path")), deadline: childRunDeadlineMs)
 		config.arguments.push("-c")
-		config.arguments.push("rm -f {FlagName}; sleep 30")
+		config.arguments.push("\"$0\" {SayMode} {port}; sleep 30")
+		config.arguments.push(path.path.clone())
 	#endif
 	let armed = try Process.endDescendants() otherwise (unended) 'unended7'
 		panic("the descendants did not end: {unended.text()}")
 	end 'unended7'
-	let handle = try config.runDetached() otherwise return 5
+	let handle = try config.runDetached() otherwise panic("the child did not start")
 	let pid = handle.identity().pid
-	while File.exists(flag) 'childRemovesFlag'
-		sleep(20)
-	end 'childRemovesFlag'
+	if not saidUp(listener) then panic("the child did not say that it runs")
+	try listener.close() otherwise ignore
 	let aliveAtSignal = not (try handle.hasEnded() otherwise panic("the end of the child could not be asked"))
 	let found = try Process.endDescendants() otherwise (unended) 'unended8'
 		panic("the descendants did not end: {unended.text()}")
@@ -249,6 +286,9 @@ function main() returns ExitCode
 	end 'eachEntry'
 	let ended = try handle.hasEnded() otherwise panic("the end of the child could not be asked")
 	handle.close()
+	#if os(Windows)
+		try File.delete(script) otherwise panic("the script cannot be deleted")
+	#endif
 	print("armed={armed.count()} aliveAtSignal={aliveAtSignal} listed={listed} ended={ended}\n")
 	return 0
 end 'main'

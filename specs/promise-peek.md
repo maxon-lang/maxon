@@ -151,8 +151,11 @@ in `main`; `SpecWorkerPool.drainHasAnswered` takes the promise as a BY-VALUE PAR
 ⛔⛔ **A PROMISE PARAMETER IS NOT OWNED BY THE CALLEE BY TYPE, OR EVERY SUCH PEEK WOULD CANCEL THE
 CALLER'S THREAD.** The callee's scope exit would run `__gt_promise_drop`, the reclaim would take the green
 thread back while the caller went on naming it, and the promise would never complete — so `before` and
-`after` would both read `false` and the poll would spin to its bound. A callee OWNS a promise exactly when it CONSUMES it, which is what
+`after` would both read `false`. A callee OWNS a promise exactly when it CONSUMES it, which is what
 `the-handle-survives-a-field-chain` below pins from the other side.
+
+⚠ **TWO YIELDS RUN THE COROUTINE TO ITS END.** A member of a strand gives it up only where it waits, yields or finishes, so
+the first yield of `main` runs the coroutine to its own yield and the second runs it to its return.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -168,16 +171,11 @@ function peek(p IntPromise) returns bool
 end 'peek'
 
 function main() returns ExitCode
-	let maxSpins = 100
 	let p = async makeValue()
 	let before = peek(p)
-	var spins = 0 as Count
-	var after = false
-	while spins < maxSpins and not after 'drive'
-		Scheduler.yield()
-		after = peek(p)
-		spins = spins + 1
-	end 'drive'
+	Scheduler.yield()
+	Scheduler.yield()
+	let after = peek(p)
 	var score = 0 as Count
 	if not before 'notCompleteOnArrival'
 		score = score + 1

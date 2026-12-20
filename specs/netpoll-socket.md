@@ -906,9 +906,10 @@ socket's read direction, and `first.cancel()` ends that wait and waits for the r
 then parks and completes like any other: the cancelled reader left nothing published on the direction word, so the
 owner's wait is the only one and the bytes the peer sends arrive whole.
 
-⭐ **THE PARK IS A READING, NOT A SLEEP.** The owner yields until the netpoll count has moved past the value it read
-before starting the reader, so the cancel always lands on a reader that is parked on the poller. The wait has no bound,
-so a reader that never parks is a TIMEOUT and no sleep has to outlast the host.
+⭐ **THE PARK IS A READING, NOT A SLEEP.** The owner yields once and then reads the netpoll count against the value it
+read before starting the reader. A member of a strand gives it up only where it waits, yields or finishes, so the owner
+runs again only once the reader has parked on the poller and the cancel lands on a parked reader. A reader that is not
+parked after the yield ends the case there, naming it, and no sleep has to outlast the host.
 
 ⚠ **THE PEER SENDS ONLY AFTER THE CANCEL.** The reader cannot be the one to take the bytes, so the read that returns
 them is the owner's.
@@ -921,9 +922,10 @@ end 'readNothing'
 function readOver(mutates client TcpClient, mutates peer TcpClient) returns String
 	let parksBefore = Scheduler.counters().netpollBlocks
 	let first = async readNothing(client)
-	while Scheduler.counters().netpollBlocks == parksBefore 'untilParked'
-		Scheduler.yield()
-	end 'untilParked'
+	Scheduler.yield()
+	if Scheduler.counters().netpollBlocks == parksBefore 'readerNotParked'
+		panic("the reader is not parked on the poller after a yield")
+	end 'readerNotParked'
 	first.cancel()
 	_ = try peer.send("late") otherwise return "the send failed"
 	let heard = try client.readSome(1024) otherwise (e) 'unheard'

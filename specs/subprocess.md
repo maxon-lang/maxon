@@ -1389,7 +1389,8 @@ holds the run until its deadline, which then throws `timeout`. With `endsTreeAtE
 the child exit, the streams end, and the run returns the child's own status, the holder named in `exitTreeEnd`. The child
 is a shell that leaves a sleep holding its standard output (on Windows, `cmd` running a script that starts this program
 run again as the holder with `start /b`, which shares its standard output and error, and then this program run again as
-the child, which waits until the holder has said it runs); the run's deadline is far past the end. The shell prints the
+the child, which waits until the holder has said it runs, each over a connection to the test, which tells the child to go
+once it has heard the holder); the run's deadline is far past the end. The shell prints the
 holder's identity, which this program, run again by the shell to name the sleep it started, reads from the handle it
 opens while the shell holds the sleep (on Windows the holder prints its own).
 ```maxon
@@ -1408,33 +1409,82 @@ let childMode = "child"
 let identifyMode = "identify"
 
 #if os(Windows)
-	let readyPollMs = 5
+	let toldWithinMs = 8000 as SocketDeadlineMs
 
-	let readyWithinMs = 20000
+	let toldReadMost = 64
 
-	// holdPipe is the shell's background job on Windows, which shares its standard output and error: it prints its identity, says in
-	// the file at a path that it runs, and holds the run's pipe.
-	function holdPipe(ready String) returns ExitCode
-		let at = try FilePath.from(ready) otherwise return 5
+	let holderSays = "holder"
+
+	let childSays = "child"
+
+	let goSays = "go"
+
+	// waitsForGo reads the one line that the test answers a process with.
+	function waitsForGo(mutates client TcpClient) returns bool
+		try client.setReadDeadline(toldWithinMs) otherwise return false
+		let heard = try client.readSome(toldReadMost) otherwise return false
+		return String.from(heard) == goSays
+	end 'waitsForGo'
+
+	// tell is what a process says to the test, on the loopback port the test gave it: its text and, for one that is to wait, the
+	// go that the test answers it.
+	function tell(port String, text String, waits bool) returns bool
+		let at = try NetworkPort.fromString(port) otherwise return false
+		var client = try TcpClient.connect("127.0.0.1", port: at, deadlineMs: toldWithinMs) otherwise return false
+		_ = try client.send(text) otherwise 'unsent'
+			try client.close() otherwise ignore
+			return false
+		end 'unsent'
+		let told = not waits or waitsForGo(client)
+		try client.close() otherwise ignore
+		return told
+	end 'tell'
+
+	// holdPipe is the shell's background job on Windows, which shares its standard output and error: it prints its identity, says to
+	// the test that it runs, and holds the run's pipe.
+	function holdPipe(port String) returns ExitCode
 		let own = try Process.open(Process.id()) otherwise return 4
 		print("{own.identity()}\n")
 		own.close()
-		try File.writeText(at, content: "") otherwise return 6
+		if not tell(port, text: holderSays, waits: false) then return 6
 		sleep(holderLifeMs)
 		return 0
 	end 'holdPipe'
 
-	// waitForHolder is the shell's foreground program on Windows: it ends once the holder has said that it runs.
-	function waitForHolder(ready String) returns ExitCode
-		let at = try FilePath.from(ready) otherwise return 5
-		var waited = 0 as Count
-		while not File.exists(at) 'up'
-			if waited >= readyWithinMs then return 7
-			sleep(readyPollMs)
-			waited = waited + readyPollMs
-		end 'up'
+	// waitForHolder is the shell's foreground program on Windows: it ends once the test has told it to go, which it does when the holder
+	// has said that it runs.
+	function waitForHolder(port String) returns ExitCode
+		if not tell(port, text: childSays, waits: true) then return 7
 		return 0
 	end 'waitForHolder'
+
+	function saidOver(mutates client TcpClient) returns String
+		try client.setReadDeadline(toldWithinMs) otherwise panic("the connection takes a deadline")
+		let heard = try client.readSome(toldReadMost) otherwise panic("a process did not say what it is")
+		return String.from(heard)
+	end 'saidOver'
+
+	function tellToGo(mutates client TcpClient)
+		_ = try client.send(goSays) otherwise panic("the child cannot be told to go")
+	end 'tellToGo'
+
+	// introduce hears the holder and the child, in the order they come, and tells the child to go once both have said that they run.
+	function introduce(mutates listener TcpListener)
+		var first = try listener.accept() otherwise panic("neither the holder nor the child connected")
+		let firstSaid = saidOver(first)
+		var second = try listener.accept() otherwise panic("only one of the holder and the child connected")
+		let secondSaid = saidOver(second)
+		if firstSaid == secondSaid then panic("the holder and the child both said {firstSaid}")
+		if firstSaid == childSays 'childFirst'
+			tellToGo(first)
+		end 'childFirst' else 'holderFirst'
+			tellToGo(second)
+		end 'holderFirst'
+		try first.close() otherwise ignore
+		try second.close() otherwise ignore
+	end 'introduce'
+#else
+	let noRendezvous = ""
 #endif
 
 // identify prints the identity of the process of the id it is given: the sleep of the shell that runs it, which that shell holds
@@ -1447,10 +1497,10 @@ function identify(id String) returns ExitCode
 	return 0
 end 'identify'
 
-function heldRun(path String, ready String) returns Configuration
+function heldRun(path String, scriptBase String, port String) returns Configuration
 	#if os(Windows)
-		let script = "{ready}.cmd"
-		try File.writeText(try FilePath.from(script) otherwise panic("{script} is no path"), content: "@echo off\r\nstart \"\" /b \"{path}\" {holderMode} \"{ready}\"\r\n\"{path}\" {childMode} \"{ready}\"\r\n") otherwise panic("the script {script} cannot be written")
+		let script = "{scriptBase}.cmd"
+		try File.writeText(try FilePath.from(script) otherwise panic("{script} is no path"), content: "@echo off\r\nstart \"\" /b \"{path}\" {holderMode} {port}\r\n\"{path}\" {childMode} {port}\r\n") otherwise panic("the script {script} cannot be written")
 		var config = Configuration.create(Executable.name("cmd.exe"), deadline: childRunDeadlineMs)
 		config.arguments.push("/d")
 		config.arguments.push("/c")
@@ -1509,11 +1559,20 @@ function main() returns ExitCode
 	#endif
 	if mode == identifyMode then return identify(argument)
 	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
-	let ready = area.join("minimaxon-spec-holder-{Process.id()}").path.clone()
-	let ran = try heldRun(path.path, ready: ready).run() otherwise panic("the run held by the holder threw")
+	let scriptBase = area.join("minimaxon-spec-holder-{Process.id()}").path.clone()
 	#if os(Windows)
-		try File.delete(try FilePath.from(ready) otherwise panic("{ready} is no path")) otherwise panic("the file that the holder wrote cannot be deleted")
-		try File.delete(try FilePath.from("{ready}.cmd") otherwise panic("{ready}.cmd is no path")) otherwise panic("the script cannot be deleted")
+		var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("the test cannot listen on the loopback")
+		try listener.setAcceptDeadline(toldWithinMs) otherwise panic("the listener takes a deadline")
+		let port = "{listener.port()}"
+		let introducing = async introduce(listener)
+	#else
+		let port = noRendezvous
+	#endif
+	let ran = try heldRun(path.path, scriptBase: scriptBase, port: port).run() otherwise panic("the run held by the holder threw")
+	#if os(Windows)
+		await introducing
+		try listener.close() otherwise ignore
+		try File.delete(try FilePath.from("{scriptBase}.cmd") otherwise panic("{scriptBase}.cmd is no path")) otherwise panic("the script cannot be deleted")
 	#endif
 	let holder = try ProcessIdentity.fromString(ran.stdout.trim()) otherwise panic("the child printed no holder's identity: {ran.stdout}")
 	print("success {ran.succeeded()}, {endText(ran.exitTreeEnd, pid: holder.pid)}, the holder has ended {endedOrLeft(holder)}\n")

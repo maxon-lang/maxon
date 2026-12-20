@@ -522,9 +522,13 @@ chain built
 <!-- test: passing-the-handle-with-each-message-is-accepted -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-`Asker` and `Oracle` need each other's handle for one exchange, so each message carries the handle it needs and neither service's state keeps one.
+`Asker` and `Oracle` need each other's handle for one exchange, so each message carries the handle it needs and neither service's state keeps one. `main` asks `Asker` for the result, which answers (`reply.later()`) once `Oracle`'s answer has reached it.
 ```maxon
 typealias Tally = int(0 to u64.max)
+
+typealias TallyReply = Reply with Tally
+
+typealias TallyReplyArray = Array with TallyReply
 
 service Oracle
 	var asked as Tally
@@ -541,9 +545,10 @@ end 'Oracle'
 
 service Asker
 	var got as Tally
+	var waiting as TallyReplyArray
 
 	static function create() returns Self
-		return Self{got: 0}
+		return Self{got: 0, waiting: TallyReplyArray.create(0)}
 	end 'create'
 
 	export function start(oracle Oracle.handle, me Asker.handle)
@@ -552,11 +557,21 @@ service Asker
 
 	export function answer(mutates self, value Tally)
 		self.got = value
+		self.settle()
 	end 'answer'
 
-	export function result() returns Tally
-		return self.got
+	export function result(mutates self) returns Tally throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		self.settle()
+		return
 	end 'result'
+
+	function settle(mutates self)
+		if self.got == 0 then return
+		let pending = try self.waiting.pop() otherwise return
+		pending.answer(self.got)
+	end 'settle'
 end 'Asker'
 
 function main() returns ExitCode
@@ -569,11 +584,7 @@ function main() returns ExitCode
 		oracle.wait()
 		return 1
 	end 'oracleEnded'
-	var got = 0 as Tally
-	while got == 0 'untilAnswered'
-		Scheduler.yield()
-		got = try await asker.result() otherwise 0
-	end 'untilAnswered'
+	let got = try await asker.result() otherwise panic("the asker answers once the oracle's answer has reached it")
 	print("answer {got}\n")
 	asker.handle.shutdown()
 	asker.wait()

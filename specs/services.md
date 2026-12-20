@@ -5451,8 +5451,13 @@ refused=2 total=1
 <!-- test: a-request-and-its-reply-are-two-messages -->
 A service that needs another service's answer sends the request with its own handle and receives the answer as a
 message. `Asker.start` posts `Oracle.ask` with a clone of its own handle and returns at once; `Oracle.ask` posts
-`Asker.answer` back and returns; neither waits. `main` polls `Asker.result` until the answer has landed.
+`Asker.answer` back and returns; neither waits. `main` awaits `Asker.result`, which answers (`reply.later()`) once the
+answer has landed.
 ```maxon
+typealias IntegerReply = Reply with Integer
+
+typealias IntegerReplyArray = Array with IntegerReply
+
 service Oracle
 	var n as Integer
 
@@ -5467,9 +5472,10 @@ end 'Oracle'
 
 service Asker
 	var got as Integer
+	var waiting as IntegerReplyArray
 
 	static function create() returns Self
-		return Self{got: 0}
+		return Self{got: 0, waiting: IntegerReplyArray.create(0)}
 	end 'create'
 
 	export function start(oracle Oracle.handle, me Asker.handle)
@@ -5478,22 +5484,28 @@ service Asker
 
 	export function answer(mutates self, value Integer)
 		self.got = value
+		self.settle()
 	end 'answer'
 
-	export function result() returns Integer
-		return self.got
+	export function result(mutates self) returns Integer throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		self.settle()
+		return
 	end 'result'
+
+	function settle(mutates self)
+		if self.got == 0 then return
+		let pending = try self.waiting.pop() otherwise return
+		pending.answer(self.got)
+	end 'settle'
 end 'Asker'
 
 function main() returns ExitCode
 	let oracle = spawn Oracle.create()
 	let asker = spawn Asker.create()
 	try asker.start(oracle, me: asker.handle) otherwise panic("an open mailbox with room takes the send")
-	var answer = 0 as Integer
-	while answer == 0 'untilAnswered'
-		Scheduler.yield()
-		answer = try await asker.result() otherwise 0
-	end 'untilAnswered'
+	let answer = try await asker.result() otherwise panic("the asker answers once the oracle's answer has reached it")
 	print("answer={answer}\n")
 	asker.handle.shutdown()
 	asker.wait()
@@ -6350,11 +6362,15 @@ typealias Integer = int(i64.min to i64.max)
 ⭐⭐ **A POST IS NOT A WAIT, SO A RING OF POSTS IS A REQUEST AND ITS REPLY.** `A.kick` posts `B.work` and answers
 at once; `B.work` posts `A.ack` with `B`'s own handle and returns; `A.ack` posts the answer back to `B.acked` and
 returns. The services name each other in a ring, and no message waits for anything, so `A` is free to serve `B`'s
-`ack` when it arrives. `main` polls `B.replies` until the answer has landed.
+`ack` when it arrives. `main` awaits `B.awaitAcked`, which answers (`reply.later()`) once the answer has landed.
 
 ⚠ `B.work` sends its own handle (`me`, a clone `A.kick` made of `peer`) so that the reply can come back as a
 message. A handle a message was given is borrowed and a send moves, so each forward is a `.clone()`.
 ```maxon
+typealias IntegerReply = Reply with Integer
+
+typealias IntegerReplyArray = Array with IntegerReply
+
 service A
 	var n as Integer
 
@@ -6374,9 +6390,10 @@ end 'A'
 
 service B
 	var heard as Integer
+	var waiting as IntegerReplyArray
 
 	static function create() returns Self
-		return Self{heard: 0}
+		return Self{heard: 0, waiting: IntegerReplyArray.create(0)}
 	end 'create'
 
 	export function work(back A.handle, me B.handle)
@@ -6386,20 +6403,28 @@ service B
 	export function acked(mutates self, v Integer)
 		print("acked {v}\n")
 		self.heard = try self.heard + 1 otherwise panic("out of range")
+		self.settle()
 	end 'acked'
 
-	export function replies() returns Integer
-		return self.heard
-	end 'replies'
+	export function awaitAcked(mutates self) returns Integer throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		self.settle()
+		return
+	end 'awaitAcked'
+
+	function settle(mutates self)
+		if self.heard < 1 then return
+		let pending = try self.waiting.pop() otherwise return
+		pending.answer(self.heard)
+	end 'settle'
 end 'B'
 
 function main() returns ExitCode
 	let a = spawn A.create()
 	let b = spawn B.create()
 	let v = try await a.kick(b.handle, mine: a.handle) otherwise 0
-	while (try await b.replies() otherwise 0) < 1 'untilAcked'
-		Scheduler.yield()
-	end 'untilAcked'
+	_ = try await b.awaitAcked() otherwise panic("b answers once the answer has landed")
 	let result = try (v + 5) as ExitCode otherwise panic("out of range")
 	b.handle.shutdown()
 	b.wait()
@@ -12610,29 +12635,46 @@ main awaits the stop of Idle
 <!-- test: deep-chain-of-continuations-runs -->
 Three services in a chain, each handing the work to the next. A message never waits for another service's reply,
 so each one posts its request to the next with the handle it was given and answers at once; the replies the old
-shape awaited arrive as messages to `Sink`, which `main` polls until all three have landed. Nothing in the chain
-can deadlock, because no service ever waits.
+shape awaited arrive as messages to `Sink`, whose `awaitArrived` answers (`reply.later()`) to `main` once all three
+have landed. Nothing in the chain can deadlock, because no service ever waits.
 
 ⚠ `A.value` forwards `last` and `sink` with a `.clone()`: a message PARAMETER arrives borrowed, and a send MOVES —
 so the handle it forwards has to be one this frame owns. The originals are dropped with the messages, which is
 what shuts `C` and `Sink` down once the chain has answered.
 ```maxon
+typealias IntegerReply = Reply with Integer
+
+typealias IntegerReplyArray = Array with IntegerReply
+
+let arrivals = 3
+
 service Sink
 	var count as Integer
 	var sum as Integer
+	var waiting as IntegerReplyArray
 
 	static function create() returns Self
-		return Self{count: 0, sum: 0}
+		return Self{count: 0, sum: 0, waiting: IntegerReplyArray.create(0)}
 	end 'create'
 
 	export function add(mutates self, by Integer)
 		self.count = try self.count + 1 otherwise panic("out of range")
 		self.sum = try self.sum + by otherwise panic("out of range")
+		self.settle()
 	end 'add'
 
-	export function arrived() returns Integer
-		return self.count
-	end 'arrived'
+	export function awaitArrived(mutates self) returns Integer throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		self.settle()
+		return
+	end 'awaitArrived'
+
+	function settle(mutates self)
+		if self.count < arrivals then return
+		let pending = try self.waiting.pop() otherwise return
+		pending.answer(self.count)
+	end 'settle'
 
 	export function total() returns Integer
 		return self.sum
@@ -12683,9 +12725,7 @@ function main() returns ExitCode
 	let b = spawn B.create()
 	let a = spawn A.create()
 	try a.value(b, last: c, sink: sink.handle) otherwise panic("an open mailbox with room takes the send")
-	while (try await sink.arrived() otherwise 0) < 3 'untilAllArrived'
-		Scheduler.yield()
-	end 'untilAllArrived'
+	_ = try await sink.awaitArrived() otherwise panic("the sink answers once all three have landed")
 	let v = try await sink.total() otherwise 0
 	let result = try v as ExitCode otherwise panic("out of range")
 	a.handle.shutdown()

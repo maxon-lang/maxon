@@ -555,9 +555,10 @@ however promptly it is reaped.
 
 ⚠ **THE SECOND IS THE CHILD'S AND NOT A RACE.** The child exits only once a flag file exists, and `release`
 creates it a full second after the netpoll count has moved past the mark `main` took before the spawn, so the
-child is parked on the poller for at least that second however slow the host is. The wait for the count has no
-bound: a child wait that never parks on the poller leaves `release` waiting and the runner reports the case TIMED
-OUT. `release` waits by yielding and not by sleeping, because a sleep in that window is a timer wake of its own
+child is parked on the poller for at least that second however slow the host is. `release` yields once and then
+reads the count: a member of the strand gives it up only where it waits, yields or finishes, so `release` runs again
+only once the child's wait has parked, and a child wait that does not park on the poller stops the case at that read,
+which says so. `release` yields and does not sleep, because a sleep in that window is a timer wake of its own
 inside the span `quiet=` counts. The span ends at the instant `release` reads `parkWakes`, just before it writes
 the flag: the write and the child's exit are kernel work of their own, and what `quiet=` bounds is the second
 the child was parked.
@@ -597,9 +598,10 @@ function slow() returns Integer
 end 'slow'
 
 function release(parkedFrom SchedulerEventCount) returns SchedulerEventCount
-	while Scheduler.counters().netpollBlocks < parkedFrom 'untilChildParked'
-		Scheduler.yield()
-	end 'untilChildParked'
+	Scheduler.yield()
+	if Scheduler.counters().netpollBlocks < parkedFrom 'childNotParked'
+		panic("the child's wait is not parked on the poller after a yield")
+	end 'childNotParked'
 	sleep(childRunsMs)
 	let wakesAtRelease = Scheduler.counters().parkWakes
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
@@ -673,9 +675,10 @@ function slow() returns Integer
 end 'slow'
 
 function release(parkedFrom SchedulerEventCount) returns SchedulerEventCount
-	while Scheduler.counters().netpollBlocks < parkedFrom 'untilChildParked'
-		Scheduler.yield()
-	end 'untilChildParked'
+	Scheduler.yield()
+	if Scheduler.counters().netpollBlocks < parkedFrom 'childNotParked'
+		panic("the child's wait is not parked on the poller after a yield")
+	end 'childNotParked'
 	sleep(childRunsMs)
 	let wakesAtRelease = Scheduler.counters().parkWakes
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")

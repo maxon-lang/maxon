@@ -1207,29 +1207,32 @@ REFUSES.** This case's subject is an ORDER ACROSS SERVICES, so its tally cannot 
 mailbox is FIFO, so the order the notes are enqueued is the order the leaves ran, with no word two green
 threads both step.
 
-⚠ **THE DRAIN HAS NO BOUND, SO A LEAF THE OVERFLOW DROPPED IS A TIMEOUT.** `main` asks `Tally` for the count
-rather than reading a word, and a count that never reaches `leafCount` leaves `main` asking for ever, which the
-runner reports as TIMED OUT; a bound in polls would be a clock against how long the leaves take on a slow host.
-`main` sleeps between asks: back to back, ask and reply would keep `main` and `Tally` handing the `runnext`
-slot to each other, which `preempt: off` leaves nothing to break.
+⚠ **THE DRAIN HAS NO BOUND, SO A LEAF THE OVERFLOW DROPPED IS A TIMEOUT.** `main` sends `Tally` one message,
+`awaitCount`, which answers (`reply.later()`) once the notes it holds reach `leafCount`; a count that never gets
+there leaves `main` waiting for ever, which the runner reports as TIMED OUT, and a bound would be a clock against
+how long the leaves take on a slow host.
 ```maxon
 typealias LeafHandleArray = Array with Leaf.owner
+
+typealias IntegerReply = Reply with Integer
+
+typealias IntegerReplyArray = Array with IntegerReply
 
 let leafCount = 300
 
 let fairnessInterval = 61
 
-let drainPollMs = 1
-
 // The 301st service, and the only shared sequence in the program. A send is an ENQUEUE, so the order these
 // arrive in is the order the leaves ran — with no word two green threads both step.
 service Tally
 	var n as Integer
+	var wanted as Integer
+	var waiting as IntegerReplyArray
 	var firstSlice as Integer
 	var oldestSlice as Integer
 
 	static function create() returns Self
-		return Self{n: 0, firstSlice: 0, oldestSlice: 0}
+		return Self{n: 0, wanted: 0, waiting: IntegerReplyArray.create(0), firstSlice: 0, oldestSlice: 0}
 	end 'create'
 
 	export function note(mutates self, id Integer, slice Integer)
@@ -1240,11 +1243,22 @@ service Tally
 		if id == 1 'oldest'
 			self.oldestSlice = slice
 		end 'oldest'
+		self.settle()
 	end 'note'
 
-	export function count() returns Integer
-		return self.n
-	end 'count'
+	export function awaitCount(mutates self, count Integer) returns Integer throws ReplyStopped
+		let pending = reply.later()
+		self.wanted = count
+		self.waiting.push(pending)
+		self.settle()
+		return
+	end 'awaitCount'
+
+	function settle(mutates self)
+		if self.n < self.wanted then return
+		let pending = try self.waiting.pop() otherwise return
+		pending.answer(self.n)
+	end 'settle'
 
 	export function slicesWaited() returns Integer
 		return try self.oldestSlice - self.firstSlice otherwise panic("out of range")
@@ -1292,11 +1306,7 @@ function main() returns ExitCode
 		k = k + 1
 	end 'sendEach'
 	let burstPushes = try Scheduler.counters().globalPushes - pushedBefore otherwise panic("out of range")
-	var runCount = 0 as Integer
-	while runCount < leafCount 'drain'
-		sleep(drainPollMs)
-		runCount = try await tally.count() otherwise 0
-	end 'drain'
+	let runCount = try await tally.awaitCount(leafCount) otherwise panic("the collector answers once every leaf has noted")
 	let waited = try await tally.slicesWaited() otherwise 0 - 1
 	print("runCount={runCount} pushed={burstPushes > 0} within={waited <= fairnessInterval}\n")
 	tally.handle.shutdown()
@@ -1326,21 +1336,24 @@ yielder was drained still runs BEFORE the yielder resumes. That is Go's split ex
 
 ⚠ **AND IT TAKES THREE GREEN THREADS, BECAUSE TWO CANNOT TELL THE TWO ENDS APART.** Both ends are FIFO,
 so a yielder routed to either one lands behind everything already queued — the difference only shows
-against a thread queued AFTERWARDS. `yielder` yields (and is drained while `spawner` is still waiting in
-the ring); `spawner` then runs and `spawn`s `spawnee` into the ring; the ring is preferred, so `spawnee`
-runs FIRST and the yielder resumes second. Routed to the ring instead, the yielder would sit ahead of
-`spawnee` and the two positions would swap.
+against threads queued AFTERWARDS. `yielder` yields; `spawner` runs and `spawn`s two services, `kicked` and then
+`latest`: `latest` takes the processor's next slot and `kicked`, which it displaces, goes to the tail of the
+processor's ring. The next slot and the ring are preferred, so `latest` runs, then `kicked`, and the yielder
+resumes last from the global queue: `latestPos=1 kickedPos=2 yPos=3`. The yielder's slice counts are a handful,
+far under the 61 after which the scheduler looks at the global queue before its own.
 
-⭐⭐ **IT GOES RED FOR TWO DIFFERENT CAUSES, AND IT IS THE ONLY CASE IN THIS FILE THAT CATCHES EITHER.**
+⭐⭐ **IT GOES RED FOR THREE DIFFERENT CAUSES, AND IT IS THE ONLY CASE IN THIS FILE THAT CATCHES ANY OF THEM.**
 A yield that hands off to nobody at all — one that asks only about its owner's coroutines — reads
-`sPos=2 yPos=1`, and so does a yielder's publish re-pointed at the local ring, for the reason this case's
-own prose names. **Under that second sabotage every other case in this file stays GREEN, `a-yield-hands-the-processor-to-a-never-run-sibling`
+`yPos=1`. A yielder's publish re-pointed at the processor's own next slot (`runqput` with next) reads
+`latestPos=2 kickedPos=3 yPos=1`: it resumes at once. One re-pointed at the tail of the processor's ring
+(`runqput` without next) reads `latestPos=1 kickedPos=3 yPos=2`: it queued before `kicked` was kicked there,
+so it runs ahead of it, which the global queue's tail never does. **Under the last two sabotages every other case in this file stays GREEN, `a-yield-hands-the-processor-to-a-never-run-sibling`
 included**: that one discriminates the FRONT of a queue from its TAIL, which a single FIFO can express,
 and is blind to RING-versus-GLOBAL, which only a green thread has two tiers to have. The publish this case
 guards is the strand runner's `__gt_enqueue` of the strand's token when a yielder's strand has nothing else
 runnable (`GtRuntime.buildGtRunStrand`).
 
-⚠ **`spawnee`'s HANDLE IS DROPPED BEFORE IT HAS RUN, AND THAT IS THE POINT AT WHICH IT IS STILL QUEUED.**
+⚠ **EACH SPAWNEE'S HANDLE IS DROPPED BEFORE IT HAS RUN, AND THAT IS THE POINT AT WHICH IT IS STILL QUEUED.**
 A drop closes the mailbox, and a closed mailbox DRAINS what is already in it — so the message survives
 its handle and the service still runs it once.
 
@@ -1353,41 +1366,70 @@ order — the same discrimination a shared word would make, through a channel wi
 ⚠ **`Tally` IS SPAWNED THIRD, AFTER `y` AND `s`.** Both of those keep the publication slots the argument
 above turns on; a collector spawned ahead of them would take `y`'s.
 
-`main` sleeps between its asks for the count, for the fairness case's reason above, and the drain has no bound:
-a note that never arrives is a TIMEOUT.
+⚠ **NOTHING OF `main`'S ENTERS A QUEUE BEFORE `y` AND `s` HAVE RUN.** All three services are runnable from their
+spawns, one processor with preemption off runs none of them while `main` runs, and a ready of a runnable green
+thread queues nothing (it leaves a permit), so the three sends and `awaitCount` put no one on the processor's
+queues. `main` then parks on `awaitCount`, which `Tally` answers (`reply.later()`) once both notes are in, as the
+fairness case's does; the drain has no bound, so a note that never arrives is a TIMEOUT.
 ```maxon
-let drainPollMs = 1
+typealias IntegerReply = Reply with Integer
 
-let spawneeId = 1
+typealias IntegerReplyArray = Array with IntegerReply
 
-let yielderId = 2
+let noteCount = 3
+
+let kickedId = 1
+
+let latestId = 2
+
+let yielderId = 3
 
 // The only shared sequence in the program — see the note above.
 service Tally
 	var n as Integer
-	var sPos as Integer
+	var kickedPos as Integer
+	var latestPos as Integer
 	var yPos as Integer
+	var wanted as Integer
+	var waiting as IntegerReplyArray
 
 	static function create() returns Self
-		return Self{n: 0, sPos: 0, yPos: 0}
+		return Self{n: 0, kickedPos: 0, latestPos: 0, yPos: 0, wanted: 0, waiting: IntegerReplyArray.create(0)}
 	end 'create'
 
 	export function note(mutates self, id Integer)
 		self.n = try self.n + 1 otherwise panic("out of range")
-		if id == spawneeId 'theSpawnee'
-			self.sPos = self.n
-		end 'theSpawnee' else 'theYielder'
+		if id == kickedId 'theKicked'
+			self.kickedPos = self.n
+		end 'theKicked' else if id == latestId 'theLatest'
+			self.latestPos = self.n
+		end 'theLatest' else 'theYielder'
 			self.yPos = self.n
 		end 'theYielder'
+		self.settle()
 	end 'note'
 
-	export function count() returns Integer
-		return self.n
-	end 'count'
+	export function awaitCount(mutates self, count Integer) returns Integer throws ReplyStopped
+		let pending = reply.later()
+		self.wanted = count
+		self.waiting.push(pending)
+		self.settle()
+		return
+	end 'awaitCount'
 
-	export function spawneePosition() returns Integer
-		return self.sPos
-	end 'spawneePosition'
+	function settle(mutates self)
+		if self.n < self.wanted then return
+		let pending = try self.waiting.pop() otherwise return
+		pending.answer(self.n)
+	end 'settle'
+
+	export function kickedPosition() returns Integer
+		return self.kickedPos
+	end 'kickedPosition'
+
+	export function latestPosition() returns Integer
+		return self.latestPos
+	end 'latestPosition'
 
 	export function yielderPosition() returns Integer
 		return self.yPos
@@ -1395,16 +1437,23 @@ service Tally
 end 'Tally'
 
 service Spawnee
-	var n as Integer
+	var id as Integer
 
-	static function create() returns Self
-		return Self{n: 0}
+	static function create(id Integer) returns Self
+		return Self{id: id}
 	end 'create'
 
 	export function go(sink Tally.handle)
-		try sink.note(spawneeId) otherwise panic("the collector's mailbox holds every note")
+		try sink.note(self.id) otherwise panic("the collector's mailbox holds every note")
 	end 'go'
 end 'Spawnee'
+
+function launch(sink Tally.handle, id Integer)
+	let child = spawn Spawnee.create(id)
+	// A parameter cannot be moved by a send, so the child gets its own reference.
+	try child.go(sink.clone()) otherwise panic("an open mailbox with room takes the send")
+	child.shutdown()
+end 'launch'
 
 service Spawner
 	var n as Integer
@@ -1414,10 +1463,8 @@ service Spawner
 	end 'create'
 
 	export function go(sink Tally.handle)
-		let child = spawn Spawnee.create()
-		// A parameter cannot be moved by a send, so the child gets its own reference.
-		try child.go(sink.clone()) otherwise panic("an open mailbox with room takes the send")
-		child.shutdown()
+		launch(sink, id: kickedId)
+		launch(sink, id: latestId)
 	end 'go'
 end 'Spawner'
 
@@ -1440,14 +1487,11 @@ function main() returns ExitCode
 	let tally = spawn Tally.create()
 	try y.go(tally.handle) otherwise panic("an open mailbox with room takes the send")
 	try s.go(tally.handle) otherwise panic("an open mailbox with room takes the send")
-	var order = 0 as Integer
-	while order < 2 'drain'
-		sleep(drainPollMs)
-		order = try await tally.count() otherwise 0
-	end 'drain'
-	let sPos = try await tally.spawneePosition() otherwise 0
+	_ = try await tally.awaitCount(noteCount) otherwise panic("the collector answers once every note is in")
+	let latestPos = try await tally.latestPosition() otherwise 0
+	let kickedPos = try await tally.kickedPosition() otherwise 0
 	let yPos = try await tally.yielderPosition() otherwise 0
-	print("sPos={sPos} yPos={yPos}")
+	print("latestPos={latestPos} kickedPos={kickedPos} yPos={yPos}")
 	tally.handle.shutdown()
 	tally.wait()
 	s.handle.shutdown()
@@ -1460,7 +1504,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
-sPos=1 yPos=2
+latestPos=1 kickedPos=2 yPos=3
 ```
 ```exitcode
 0
