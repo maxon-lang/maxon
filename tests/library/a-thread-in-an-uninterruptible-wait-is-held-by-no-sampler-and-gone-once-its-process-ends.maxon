@@ -52,21 +52,43 @@ function startedBy(trace ProcessTrace, thread DebuggeeThreadId, pid Pid) returns
 	return Option.none
 end 'startedBy'
 
-// letGo detaches a thread of the child that runs traced: it is interrupted and its next stop answered with the signal it held.
+function detached(trace ProcessTrace, thread DebuggeeThreadId, signal DebuggeeSignal)
+	if not trace.detach(thread, signal: signal) then panic("the stopped thread {thread} was not detached")
+end 'detached'
+
+// letGo detaches a thread of the child: it is interrupted and its next stop answered with the signal it held. A thread that is not
+// traced refuses the interrupt and needs nothing.
 function letGo(trace ProcessTrace, thread DebuggeeThreadId)
-	_ = traced(ptraceInterrupt, thread: thread, data: 0)
+	if not traced(ptraceInterrupt, thread: thread, data: 0) then return
 	match trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(thread)) 'report'
-		nothing or
+		nothing then panic("the interrupted thread {thread} gave no stop")
 		exited or
 		killed then return
-		stopped(_, signal, event) then _ = trace.detach(thread, signal: signal if event == TraceEvent.signalStop else 0)
+		stopped(_, signal, event) then detached(trace, thread: thread, signal: signal if event == TraceEvent.signalStop else 0)
 	end 'report'
 end 'letGo'
 
+// othersLetGo detaches every thread of the child but one. A thread that a traced one makes is traced from its start, reported or not,
+// and is listed by the time its maker is let go, so the list is read again until it names no other. One left traced would stay
+// a zombie for its tracer to wait for once the child is killed, and the child would never be seen to end.
+function othersLetGo(trace ProcessTrace, mutates sampled SampledProcess, kept DebuggeeThreadId)
+	var gone = TracedThreads.create(0)
+	var found = true
+	while found 'rounds'
+		found = false
+		for thread in sampled.threads() 'listed'
+			let id = thread.id as DebuggeeThreadId
+			if id == kept or gone.contains(id) then continue 'listed'
+			letGo(trace, thread: id)
+			gone.push(id)
+			found = true
+		end 'listed'
+	end 'rounds'
+end 'othersLetGo'
+
 // heldStart runs the traced child until one of its threads starts a process, lets every thread of the child go, that one into the
 // wait of its clone, and is the thread and the process, which stays stopped.
-function heldStart(trace ProcessTrace, pid Pid, threads TracedThreads) returns (DebuggeeThreadId, DebuggeeThreadId)
-	var known = threads.clone()
+function heldStart(trace ProcessTrace, mutates sampled SampledProcess, pid Pid) returns (DebuggeeThreadId, DebuggeeThreadId)
 	while true 'reports'
 		let (thread, signal, event) = match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(pid as DebuggeeProcessId)) 'report'
 			stopped(at, held, what) gives (at, held, what)
@@ -76,18 +98,15 @@ function heldStart(trace ProcessTrace, pid Pid, threads TracedThreads) returns (
 		end 'report'
 		// The started process may report its first stop before the thread that started it does, and stays in it.
 		if not isThreadOf(trace, pid: pid, thread: thread) then continue 'reports'
-		if not known.contains(thread) then known.push(thread)
 		let plain = event == TraceEvent.signalStop
 		let made = Option.none as Option with DebuggeeThreadId if plain or signal != trapSignal else startedBy(trace, thread: thread, pid: pid)
 		if made.isSome() 'started'
 			let started = made.unwrap()
-			_ = trace.detach(thread, signal: 0)
-			for other in known 'others'
-				if other != thread then letGo(trace, thread: other)
-			end 'others'
+			detached(trace, thread: thread, signal: 0)
+			othersLetGo(trace, sampled: sampled, kept: thread)
 			return (thread, started)
 		end 'started'
-		_ = trace.resume(thread, signal: signal if plain else 0, stepping: false)
+		if not trace.resume(thread, signal: signal if plain else 0, stepping: false) then panic("the stopped thread {thread} was not resumed")
 	end 'reports'
 end 'heldStart'
 
@@ -118,14 +137,12 @@ function main() returns ExitCode
 	let pid = try streaming.processId() otherwise return 6
 	var sampled = try SampledProcess.open(pid) otherwise return 7
 	var trace = ProcessTrace.create()
-	var threads = TracedThreads.create(0)
 	for thread in sampled.threads() 'threads'
 		let id = thread.id as DebuggeeThreadId
 		if not traced(ptraceSeize, thread: id, data: traceStarts) then return 8
-		threads.push(id)
 	end 'threads'
 	try streaming.writeStdinLine("go") otherwise return 9
-	let (waiting, started) = heldStart(trace, pid: pid, threads: threads)
+	let (waiting, started) = heldStart(trace, sampled: sampled, pid: pid)
 	for thread in sampled.threads() 'listed'
 		if thread.id != (waiting as SampledThreadId) then continue 'listed'
 		// The thread runs on from its detach into the wait, where the hold finds it.
