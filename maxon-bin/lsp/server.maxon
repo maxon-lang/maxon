@@ -616,6 +616,14 @@ type Session
 		end 'placed'
 	end 'libraryTierAt'
 
+	// supportPathAt is the path of the document at i where it is a support file of the corpus (project.supportPathOf).
+	function supportPathAt(mutates self, i Count) returns Option with String
+		return match consumes self.placedClimbAt(i) 'placed'
+			some(placed) gives placed.supportPath.clone()
+			none gives Option.none
+		end 'placed'
+	end 'supportPathAt'
+
 	// placedClimbAt is the placed climb of the document at i, which a document that is no file has none of. The record's service
 	// climbs every open file document the event has not climbed yet, in one question, so that no stat or listing runs on the
 	// session's strand.
@@ -1650,6 +1658,7 @@ type Session
 	// runs is stopped. A document that waits for its project file's first run is checked by none, and one in no project has its
 	// diagnostics cleared. A project file is checked as a program of its own and loads the project it describes.
 	function arrived(mutates self, i Count)
+		if self.supportPathAt(i).isSome() then self.supersedeSupported()
 		self.ensureRunOf(i)
 		let awaited = self.runAwaitedBy(i)
 		if i >= documents.count() then panic("Session.arrived: no document is at the place")
@@ -1691,19 +1700,32 @@ type Session
 		end 'projects'
 	end 'supersedeReaders'
 
+	// supersedeSupported supersedes every project that may read an open support file (namesSupport).
+	function supersedeSupported(mutates self)
+		for at in 0 upto projects.count() 'projects'
+			if namesSupport(documents, root: projects.get(at).root, places: places) then projects.get(at).supersede()
+		end 'projects'
+	end 'supersedeSupported'
+
 	// buffersOf are the texts of the open documents of the project at root, which a check reads in place of their files, each at
-	// its path spelled under the root's spelling (spelledUnder), whatever spelling the client opened it under.
+	// its path spelled under the root's spelling (spelledUnder), whatever spelling the client opened it under, and those of the open
+	// support files where the root names one (namesSupport), each at its path in the corpus.
 	function buffersOf(mutates self, root ProjectRoot) returns project.SourceFileList
 		var files = project.SourceFileList.create(0)
+		let readsSupport = namesSupport(documents, root: root, places: places)
 		for i in 0 upto documents.count() 'buffers'
 			let read = match consumes self.placementAt(i).root() 'root'
 				some(held) gives root.reads(held, places: places)
 				none gives false
 			end 'root'
-			if not read then continue 'buffers'
+			var path = Option.none as Option with String
+			if readsSupport and not read then path = self.supportPathAt(i)
 			if i >= documents.count() then panic("Session.buffersOf: a placement dropped a document")
-			let path = spelledUnder(documents.get(i).path, root: root, places: places)
-			files.push(project.SourceFile.make(path, text: documents.get(i).text.clone()))
+			if read then path = Option.some(spelledUnder(documents.get(i).path, root: root, places: places))
+			match consumes path 'path'
+				some(at) then files.push(project.SourceFile.make(at, text: documents.get(i).text.clone()))
+				none then continue 'buffers'
+			end 'path'
 		end 'buffers'
 		return files
 	end 'buffersOf'
@@ -1715,10 +1737,12 @@ type Session
 			none then return
 		end 'open'
 		let placement = self.placementAt(i)
+		let isSupport = self.supportPathAt(i).isSome()
 		let removed = try documents.remove(i) otherwise panic("Session.close: the document was just found")
 		publishCleared(removed.uri)
 		self.closedIn(placement.root())
 		self.closedIn(placement.project())
+		if isSupport then self.supersedeSupported()
 		self.announceLoads()
 	end 'close'
 
@@ -1857,6 +1881,17 @@ function stoppedRun(ident Count, stop projectfile.StopRequest.handle) returns Op
 	stop.shutdown()
 	return Option.some(ProjectFileRun.ending(ident, again: false))
 end 'stoppedRun'
+
+// namesSupport is whether root is an open program whose text names a support file. Which one it names is its discovery's to say, so
+// its check is given every open one.
+function namesSupport(documents Documents, root ProjectRoot, mutates places project.Places) returns bool
+	if not root.isSingleFile() then return false
+	let path = root.path()
+	for document in documents 'documents'
+		if document.isFile and places.samePlace(document.path, b: path) then return project.namesSupportFile(document.text)
+	end 'documents'
+	return false
+end 'namesSupport'
 
 // addRoot adds root to roots, once: targets that describe one root share one project.
 function addRoot(mutates roots ast.StringList, root String, mutates places project.Places)

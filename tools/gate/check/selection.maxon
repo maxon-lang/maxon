@@ -1,6 +1,7 @@
 // The change's own cases: every changed path is classified by one closed table (PathKind), and the focused gate's case steps run
 // what it selects, each kind in one run however many cases it has (the files of tests in one for each directory). A case is a file
-// the diff itself changes: nothing is inferred from a source file's text, and a change of the compiler, its runtime or its library
+// the diff itself changes, or a program that names a support file it changes (PathKind.supportFile): nothing else is inferred from a
+// source file's text, and a change of the compiler, its runtime or its library
 // selects no case of its own, as the build and the chain hold it on the host and CI's lanes hold it everywhere else, but the cases of
 // what only cases pin: the IR it makes (PathKind.irSource), the spec runner's reads (PathKind.specRunner) and, for any path of the
 // library, the verdict of a compile that judges a library given whole (Selection.addLibraryTierCases).
@@ -46,6 +47,9 @@ enum PathKind
 	// debugInfo is a program of the debug info step, or the step itself: the step runs, and a program is a case of the corpus too.
 	debugInfo
 	project
+	// supportFile is a support file of the corpus, a deleted one included: no case itself, it selects each program that names it, which
+	// is compiled with it (addSupportUsers).
+	supportFile
 	// libraryTest is a file of tests of a module of the library, a manual one apart, a deleted one included: the step `stdlib's tests`
 	// runs its module's tests (a module of only helpers runs none, where `test files` refuses a directory with no test), so it is no
 	// case of `test files`.
@@ -80,6 +84,7 @@ function classify(root String, path String) returns PathKind
 		if present(root, path: projectOf(path)) then return PathKind.project
 		return PathKind.noCase
 	end 'project'
+	if suites.isSupportFile(path) then return PathKind.supportFile
 	if path.startsWith(libraryDirectory) and path.endsWith(suites.testFileExtension) and not path.endsWith(suites.manualTestFileSuffix) then return PathKind.libraryTest
 	if path.endsWith(suites.testFileExtension) 'testFile'
 		if present(root, path: path) then return PathKind.testFile
@@ -202,6 +207,7 @@ export type Selection
 		match classify(root, path: path) 'kind'
 			debugInfo then try self.addDebugInfo(path)
 			project then try self.addProgram(projectOf(path))
+			supportFile then try self.addSupportUsers(path)
 			program then try self.addProgram(programCase(path))
 			benchmark then once(benchmarks, path: path)
 			testFile then once(testFiles, path: path)
@@ -230,6 +236,13 @@ export type Selection
 		end 'elsewhere'
 		once(corpus, path: unit)
 	end 'addProgram'
+
+	// addSupportUsers adds every program of the corpus that names the support file, as a change of the program would.
+	function addSupportUsers(mutates self, supportFile String) throws sys.Failure
+		for path in try supportUsers(root, supportFile: supportFile) 'users'
+			try self.add(path, passedBefore: "", passedAfter: "", irClaiming: StringArray.create(0))
+		end 'users'
+	end 'addSupportUsers'
 
 	// addSpecRunnerTests adds the server tests of the spec-test command, in the order of their names, but a manual one.
 	function addSpecRunnerTests(mutates self) throws sys.Failure
@@ -274,13 +287,31 @@ end 'Selection'
 // irClaimingSources are the source files of the corpus that claim their IR (`// expect-ir:`), in the order of their paths. Finding them
 // reads every file of the corpus, so a gate run reads them once and hands them to its selection.
 function irClaimingSources(root String) returns StringArray throws sys.Failure
-	var claiming = StringArray.create(0)
+	return try corpusSources(root, holds: function(text String) gives suites.claimsIr(text))
+end 'irClaimingSources'
+
+// supportUsers are the programs of the corpus that name the support file, in the order of their paths. A file of a project is none:
+// the line binds in a program of one file alone.
+function supportUsers(root String, supportFile String) returns StringArray throws sys.Failure
+	var users = StringArray.create(0)
+	for path in try corpusSources(root, holds: function(text String) gives suites.supportFilesNamed(text).contains(supportFile)) 'sources'
+		let kind = classify(root, path: path)
+		if kind == PathKind.program or kind == PathKind.benchmark or kind == PathKind.debugInfo then users.push(path.clone())
+	end 'sources'
+	return users
+end 'supportUsers'
+
+typealias TextTest = function(String) returns bool
+
+// corpusSources are the source files of the corpus whose text holds what holds asks, in the order of their paths.
+function corpusSources(root String, holds TextTest) returns StringArray throws sys.Failure
+	var found = StringArray.create(0)
 	for listed in try sys.filesBelowRoot(root, dir: suites.corpusDirectory) 'files'
 		let path = FilePath.toSlash(listed)
-		if path.endsWith(programExtension) and suites.claimsIr(try sys.readText(sys.inRoot(root, path: path))) then claiming.push(path.clone())
+		if path.endsWith(programExtension) and holds(try sys.readText(sys.inRoot(root, path: path))) then found.push(path.clone())
 	end 'files'
-	return claiming
-end 'irClaimingSources'
+	return found
+end 'corpusSources'
 
 // irClaimingFor are the sources that claim their IR when a changed path selects them, and none when no path does, which then reads no
 // file of the corpus.

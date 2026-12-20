@@ -1741,10 +1741,11 @@ end 'loadStagedCases'
 
 // loadStagedPrograms adds to p, a compile that judges the library tier whole (stageDiscovered), a module for each test of the
 // library in its home's corpus (`tests/library`) that its tier line stages in a module of the library (project.libraryStagingOf,
-// as its own compile stages it) and that the corpus compiles on target expecting no compile error. Such a program is compiled
-// with that module's files of tests and may call their helpers (project.addStagedTestFiles), so what it names counts as a use of
-// that module's declarations, as a staged spec case's does (loadStagedCases); it gets no finding of its own. Its text is read
-// with memory, through walk's view, so that the language server's store sees a change to it.
+// as its own compile stages it) and that the corpus compiles on target expecting no compile error, with the support files it names
+// (project.supportFilesOf). Such a program is compiled with that module's files of tests and may call their helpers
+// (project.addStagedTestFiles), so what it names counts as a use of that module's declarations, as a staged spec case's does
+// (loadStagedCases); it gets no finding of its own. Its text is read with memory, through walk's view, so that the language server's
+// store sees a change to it.
 function loadStagedPrograms(mutates p ast.Project, target ast.Target, memory project.SourceFiles, mutates walk project.Walk)
 	let tests = match consumes p.home.tests.clone() 'tests'
 		some(found) gives found
@@ -1771,6 +1772,10 @@ function loadStagedPrograms(mutates p ast.Project, target ast.Target, memory pro
 		if staging.refused.isSome() or staging.module == "" or not holdsLibraryModule(p, path: staging.module) or not compilesCleanOn(text, file: path, target: target) then continue 'programs'
 		var paths = ast.StringList.create(0)
 		paths.push(path.clone())
+		var unnamed = diag.ErrorList.create(0)
+		paths.append(project.supportFilesOf(p.home, path: path, text: text, memory: memory, walk: walk, errs: unnamed))
+		// A line that names no support file is refused by the program's own compile, and what that file declares is missing here.
+		if unnamed.count() > 0 then continue 'programs'
 		addStagedUse(p, paths: paths, module: staging.module, modulePath: "{staging.module}.{stagedProgramModule}{ordinal}")
 	end 'programs'
 end 'loadStagedPrograms'

@@ -1,0 +1,135 @@
+let SupportCaseDirName = "cli-a-corpus-program-names-support-files"
+
+let SupportFilePath = "tests/support/offers.maxon"
+
+let RuntimeSupportFilePath = "tests/support/runtime/offers.maxon"
+
+let SupportUserPath = "tests/run/a-user.maxon"
+
+let SupportUserDirective = "// with: offers"
+
+let MissingSupportCode = "E1912"
+
+let UnusedHelperName = "offeredToNobody"
+
+let FmtCommandWord = "fmt"
+
+let FixCommandWord = "fix"
+
+let CorpusWord = "corpus"
+
+// supportSource is a support file whose offered function answers with code, beside an export that the users here leave unused and
+// a helper that nothing calls.
+function supportSource(code String) returns String
+	return harness.sourceText([exitCodeFunction("offered", code: code), "", exitCodeFunction("offeredToOthers", code: "1"), "", "function {UnusedHelperName}() returns ExitCode", "\treturn 2", "end '{UnusedHelperName}'", ""])
+end 'supportSource'
+
+function exitCodeFunction(name String, code String) returns String
+	return harness.sourceText(["export function {name}() returns ExitCode", "\treturn {code}", "end '{name}'"])
+end 'exitCodeFunction'
+
+function userSource(lines StringArray) returns String
+	var all = lines.clone()
+	all.append(["function main() returns ExitCode", "\treturn offered()", "end 'main'", ""])
+	return harness.sourceText(all)
+end 'userSource'
+
+function stagedUser(name String, more harness.TreeFileArray = harness.TreeFileArray.create(0)) returns CorpusHomeCase
+	var files = [harness.TreeFile.make(SupportFilePath, content: supportSource("0")), harness.TreeFile.make(SupportUserPath, content: userSource([SupportUserDirective]))]
+	files.append(more.clone())
+	return CorpusHomeCase.staged("{SupportCaseDirName}-{name}", files: files)
+end 'stagedUser'
+
+function saidBy(ran MxCollectedOutput) returns String
+	return "{ran.stdout}{ran.stderr}"
+end 'saidBy'
+
+function requireClean(ran MxCollectedOutput, what String)
+	if not ran.succeeded() then panic("{what} failed: {saidBy(ran)}")
+end 'requireClean'
+
+test 'every command that reads a corpus program alone compiles it with the support files it names'
+	let library = "tests/library/a-user.maxon"
+	let runtime = "tests/runtime/a-user.maxon"
+	let home = stagedUser("commands", more: [harness.TreeFile.make(library.clone(), content: userSource([SupportUserDirective])), harness.TreeFile.make(RuntimeSupportFilePath, content: harness.RuntimeRawCallerSource.replaceFirst("function main()", with: "export function offered()").replaceFirst("end 'main'", with: "end 'offered'")), harness.TreeFile.make(runtime.clone(), content: userSource(["// with: runtime/offers"]))])
+	let output = "--output={harness.stagedOutput(home.commands.root, stem: harness.ProgramOutputStem).path}"
+	let checked = home.run([harness.CheckCommandName, SupportUserPath])
+	let built = home.run([harness.BuildCommandName, SupportUserPath, output.clone()])
+	let fixed = home.run([FixCommandWord, SupportUserPath])
+	let formatted = home.run([FmtCommandWord, "--check", SupportUserPath])
+	let linted = home.run([LintCommandWord, SupportUserPath])
+	let checkedLibrary = home.run([harness.CheckCommandName, library.clone()])
+	let checkedRuntime = home.run([harness.CheckCommandName, runtime.clone()])
+	let supportAfter = harness.fileText(home.commands.tree.join(FilePath.fromSlash(SupportFilePath)))
+	home.discard()
+	requireClean(checked, what: "`maxon check` of a program that names a support file")
+	requireClean(built, what: "`maxon build` of a program that names a support file")
+	requireClean(fixed, what: "`maxon fix` of a program that names a support file")
+	requireClean(formatted, what: "`maxon fmt --check` of a program that names a support file")
+	requireClean(linted, what: "`maxon lint` of a program whose support file holds declarations it does not use")
+	requireClean(checkedLibrary, what: "`maxon check` of a test of the library that names a support file")
+	requireClean(checkedRuntime, what: "`maxon check` of a test of the runtime that names a support file of the runtime's tier")
+	if supportAfter != supportSource("0") then panic("`maxon fix` of a program changed the support file it names: {supportAfter}")
+end 'every command that reads a corpus program alone compiles it with the support files it names'
+
+test 'a name with no support file is refused on its line'
+	let missing = "tests/run/a-missing-name.maxon"
+	let home = stagedUser("missing", more: [harness.TreeFile.make(missing.clone(), content: userSource([SupportUserDirective, "// with: nosuch", "// with: ../run/a-user", "// with: Offers", "// with"]))])
+	let checked = home.run([harness.CheckCommandName, missing.clone()])
+	home.discard()
+	let output = saidBy(checked)
+	if checked.succeeded() then panic("a program that names support files there are none of was passed")
+	for line in 2 upto 6 'lines'
+		if not output.contains("error {MissingSupportCode}: {missing}:{line}:1:") then panic("line {line}, which names no support file, got no {MissingSupportCode}: {output}")
+	end 'lines'
+	if output.contains("E3004") or output.split("error ").count() != 5 then panic("the program was not checked with the one support file it does name: {output}")
+end 'a name with no support file is refused on its line'
+
+test 'the directive binds in the corpus of the home alone'
+	let outside = "scratch/tests/run/a-user.maxon"
+	let home = stagedUser("outside", more: [harness.TreeFile.make("scratch/{SupportFilePath}", content: supportSource("0")), harness.TreeFile.make(outside.clone(), content: userSource([SupportUserDirective]))])
+	let checked = home.run([harness.CheckCommandName, outside.clone()])
+	home.discard()
+	if checked.succeeded() or saidBy(checked).contains(MissingSupportCode) then panic("a program outside the home's corpus was not checked as the one file it is: {saidBy(checked)}")
+end 'the directive binds in the corpus of the home alone'
+
+test 'a support file is linted on its own terms, and by itself alone'
+	let home = stagedUser("linted")
+	let checked = home.run([harness.CheckCommandName, SupportFilePath])
+	let linted = home.run([LintCommandWord, SupportFilePath])
+	let built = home.run([harness.BuildCommandName, SupportFilePath, "--output={harness.stagedOutput(home.commands.root, stem: harness.ProgramOutputStem).path}"])
+	home.discard()
+	let output = saidBy(linted)
+	requireClean(checked, what: "`maxon check` of a support file, which has no main,")
+	if linted.succeeded() or not output.contains("E3219") or not output.contains("'{UnusedHelperName}'") or output.split("error ").count() != 2 then panic("the lint of a support file did not report the helper that nothing calls, E3219 on {UnusedHelperName}, alone: {output}")
+	if built.succeeded() or not saidBy(built).contains("E3001") then panic("`maxon build` made a program of a support file: {saidBy(built)}")
+end 'a support file is linted on its own terms, and by itself alone'
+
+test 'the corpus runs the programs that name a support file and takes no support file for one'
+	let home = stagedUser("corpus")
+	let ran = home.run([CorpusWord, "--verbose", "tests"])
+	let file = home.run([CorpusWord, SupportFilePath])
+	let directory = home.run([CorpusWord, "tests/support"])
+	home.discard()
+	requireClean(ran, what: "the corpus with a support file")
+	if not ran.stdout.contains("a-user.maxon") or ran.stdout.contains("offers.maxon") then panic("the corpus did not run the program alone: {saidBy(ran)}")
+	for refused in [file, directory] 'refused'
+		if refused.succeeded() or not saidBy(refused).contains("support files") then panic("the corpus took a support file for a program: {saidBy(refused)}")
+	end 'refused'
+end 'the corpus runs the programs that name a support file and takes no support file for one'
+
+test 'a build is up to date until a support file it names changes'
+	let home = stagedUser("stale")
+	let program = harness.stagedOutput(home.commands.root, stem: harness.ProgramOutputStem)
+	let arguments = [harness.BuildCommandName, SupportUserPath, "--output={program.path}"]
+	let first = home.run(arguments)
+	let again = home.run(arguments)
+	harness.writeStagedFile(home.commands.tree.join(FilePath.fromSlash(SupportFilePath)), content: supportSource("7"))
+	let changed = home.run(arguments)
+	let ran = home.commands.runWithEnvironment(StringArray.create(0), overrides: EnvMap.create(), binary: program)
+	home.discard()
+	requireClean(first, what: "the first build")
+	if not again.stdout.contains("Up to date -> ") then panic("a build that nothing changed was compiled again: {saidBy(again)}")
+	if not changed.stdout.contains("Compiled -> ") then panic("a build whose support file changed was not compiled again: {saidBy(changed)}")
+	if ran.exitCode() != 7 then panic("the program built after its support file changed exited {ran.exitCode()}, not 7")
+end 'a build is up to date until a support file it names changes'

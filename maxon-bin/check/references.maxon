@@ -360,6 +360,7 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 			none then continue 'extensions'
 		end 'extension'
 	end 'extensions'
+	enterSupport(decls, module: module)
 	let resolution = p.resolutionAt(m)
 	for i in 0 upto resolution.decls.capacity() 'resolved'
 		if table.mapSlotOccupied(resolution.decls.stateAt(i)) then walk.addDecl(p, site: walk.siteAt(keyStart(module.tree, key: resolution.decls.keyAt(i)), demands: true), ref: resolution.decls.valueAt(i))
@@ -400,6 +401,16 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 	let refs = exchange(walk.refs, value: TopRefList.create(0))
 	return ModuleReferences.make(ms.module, path: module.path.clone(), decls: decls, refs: refs, unread: unreadLocals(p, ms: ms, t: module.tree, typing: typing))
 end 'moduleReferences'
+
+// enterSupport marks entered the declarations of decls, of module, that the audits leave to another lint or another user: every one
+// of a support file that the program is compiled with, and what a support file compiled by itself exports.
+function enterSupport(mutates decls TopDeclList, module ast.Module)
+	if module.tier.supportFiles == 0 and not module.tier.isSupportFile then return
+	for i in 0 upto decls.count() 'decls'
+		let offered = module.tier.isSupportFile and decls.get(i).level == ast.Visibility.exported
+		if offered or module.inSupportFile(decls.get(i).nameAt) then decls.get(i).entered = true
+	end 'decls'
+end 'enterSupport'
 
 // readLocals are the locals of typing that a name or a closure's capture reads, by local.
 function readLocals(typing ast.Typing) returns table.IntMap with bool
@@ -453,10 +464,10 @@ function blockReaches(t ast.Tree, depth Count, from Count, until Count) returns 
 	return true
 end 'blockReaches'
 
-// pruneReadBindings drops from typing's discards the sites that bind (ast.bindsLocal) the locals of t that something reads.
-// It runs once the module's check has recorded every read, and before its lower, which records the lowering of each statement
+// pruneDiscards drops from typing's discards the sites in the support files of module (ast.Module.inSupportFile), which the lint of
+// the program leaves alone, and those that bind (ast.bindsLocal) the locals of t that something reads. It runs once the module's check has recorded every read, and before its lower, which records the lowering of each statement
 // a site is of: the verdicts on those left choose the repairs of the unread locals (judgeReferences).
-function pruneReadBindings(mutates typing ast.Typing, t ast.Tree)
+function pruneDiscards(mutates typing ast.Typing, module ast.Module, t ast.Tree)
 	let read = readLocals(typing)
 	var unread = table.IntMap.new() as table.IntMap with bool
 	for local in typing.locals 'locals'
@@ -464,10 +475,11 @@ function pruneReadBindings(mutates typing ast.Typing, t ast.Tree)
 	end 'locals'
 	var kept = ast.DiscardSites.create(0)
 	for site in typing.discards 'sites'
+		if module.inSupportFile(site.offset) then continue 'sites'
 		if not ast.bindsLocal(site.door) or unread.has(site.statement as Count) then kept.push(site.copy())
 	end 'sites'
 	typing.discards = kept
-end 'pruneReadBindings'
+end 'pruneDiscards'
 
 // keyStart is where the node that key, a map by node's, names starts in t's text.
 function keyStart(t ast.Tree, key Count) returns diag.U32
@@ -692,13 +704,14 @@ function startsWith(text String, at Count, word String) returns bool
 	return until <= text.byteLength() and text.sliceBytes(at, endPos: until) == word
 end 'startsWith'
 
-// unreadLocals are the locals of the module that a `let` or a `var` binds and that nothing reads.
+// unreadLocals are the locals of the module that a `let` or a `var` binds and that nothing reads, but those of its support files.
 function unreadLocals(p ast.Project, ms ast.ModuleState, t ast.Tree, typing ast.Typing) returns UnreadLocalList
 	let read = readLocals(typing)
 	var unread = UnreadLocalList.create(0)
 	for local in typing.locals 'locals'
 		if not isUnread(t, local: local, read: read) then continue 'locals'
 		let bind = local.definedAt
+		if p.moduleAt(ast.modIndex(ms.module)).inSupportFile(t.startOf(bind)) then continue 'locals'
 		let value = ast.letStmtInit(t, id: bind)
 		if value == 0 as ast.NodeID 'declared'
 			// A `let` or `var` with no value is no site, so it gets no verdict and no repair, which read nothing more of it.

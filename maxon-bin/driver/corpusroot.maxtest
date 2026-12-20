@@ -51,8 +51,10 @@ function roleDirectoryHolding(tests String, below StringArray, file String) retu
 	return at
 end 'roleDirectoryHolding'
 
-function expectRole(tests String, dir String, role DirectoryRole, what String)
-	if directoryRole(dir, root: tests) != role then panic("role: {what}")
+function expectRole(tests String, dirs StringArray, role DirectoryRole, what String)
+	for dir in dirs 'each'
+		if directoryRole(dir, root: tests) != role then panic("role: {dir} is not {what}")
+	end 'each'
 end 'expectRole'
 
 // expectUsageError fails unless the command line words, run as mode, is refused with its command's refused exit code; what says what they hold.
@@ -78,29 +80,25 @@ test 'a directory of the corpus has the role of the directory of the corpus root
 	let inOwn = roleDirectory(tests, below: ["lsp", ".maxon", "staged"])
 	let ownBelow = roleDirectoryHolding(tests, below: ["run", "own"], file: "own.maxproj")
 	let nestedModules = roleDirectory(tests, below: ["run", modulesDir])
-	expectRole(tests, dir: tests, role: DirectoryRole.programs, what: "the root is not programs")
-	expectRole(tests, dir: corpus.run, role: DirectoryRole.programs, what: "tests/run is not programs")
-	expectRole(tests, dir: sub, role: DirectoryRole.programs, what: "a directory of tests/run is not programs")
-	expectRole(tests, dir: nestedModules, role: DirectoryRole.programs, what: "a modules directory below the top is not programs")
-	expectRole(tests, dir: modules, role: DirectoryRole.projects, what: "tests/modules is not projects")
-	expectRole(tests, dir: corpus.ofCase, role: DirectoryRole.projects, what: "a case that holds a project file is not projects")
-	expectRole(tests, dir: corpus.bench, role: DirectoryRole.benchmarks, what: "tests/bench is not benchmarks")
-	expectRole(tests, dir: ofBench, role: DirectoryRole.benchmarks, what: "a program of tests/bench is not benchmarks")
-	expectRole(tests, dir: corpus.hidden, role: DirectoryRole.leftOut, what: "a directory named for a dot is not left out")
-	expectRole(tests, dir: inHidden, role: DirectoryRole.leftOut, what: "a directory in a left-out one is not left out")
-	expectRole(tests, dir: corpus.own, role: DirectoryRole.ownProject, what: "a directory that holds a project file is not an own project")
-	expectRole(tests, dir: inOwn, role: DirectoryRole.ownProject, what: "a directory in an own project is not an own project")
-	expectRole(tests, dir: ownBelow, role: DirectoryRole.ownProject, what: "a project below the top is not an own project")
+	let ofSupport = roleDirectory(tests, below: [project.supportDirName, "runtime"])
+	let nestedSupport = roleDirectory(tests, below: ["run", project.supportDirName])
+	expectRole(tests, dirs: [tests.clone(), corpus.run.clone(), sub, nestedModules, nestedSupport], role: DirectoryRole.programs, what: "programs")
+	expectRole(tests, dirs: [modules, corpus.ofCase.clone()], role: DirectoryRole.projects, what: "projects")
+	expectRole(tests, dirs: [corpus.bench.clone(), ofBench], role: DirectoryRole.benchmarks, what: "benchmarks")
+	expectRole(tests, dirs: [corpus.support.clone(), ofSupport], role: DirectoryRole.support, what: "support files")
+	expectRole(tests, dirs: [corpus.hidden.clone(), inHidden], role: DirectoryRole.leftOut, what: "left out")
+	expectRole(tests, dirs: [corpus.own.clone(), inOwn, ownBelow], role: DirectoryRole.ownProject, what: "an own project")
 	corpus.ended()
 end 'a directory of the corpus has the role of the directory of the corpus root that holds it'
 
 // RoleCorpus is a scratch corpus of one directory of each role, each holding a file: a program in run, a benchmark, a case of
-// tests/modules, a left-out directory and an own project.
+// tests/modules, a support file, a left-out directory and an own project.
 type RoleCorpus
 	var made as TestDirectory
 	let run as String
 	let bench as String
 	let ofCase as String
+	let support as String
 	let hidden as String
 	let own as String
 
@@ -110,10 +108,11 @@ type RoleCorpus
 		let run = roleDirectoryHolding(made.path, below: ["run"], file: "a.maxon")
 		let bench = roleDirectoryHolding(made.path, below: [benchDir], file: "c.maxon")
 		let ofCase = roleDirectoryHolding(made.path, below: [modulesDir, "a-case"], file: caseFile)
+		let support = roleDirectoryHolding(made.path, below: [project.supportDirName], file: "f.maxon")
 		let hidden = roleDirectoryHolding(made.path, below: [".maxon"], file: "d.maxon")
 		let own = roleDirectoryHolding(made.path, below: ["lsp"], file: "lsp.maxproj")
 		writeEmptyTestFile(FilePath.joinedSpelling(own, name: "e.maxon"))
-		return RoleCorpus{made: made, run: run, bench: bench, ofCase: ofCase, hidden: hidden, own: own}
+		return RoleCorpus{made: made, run: run, bench: bench, ofCase: ofCase, support: support, hidden: hidden, own: own}
 	end 'of'
 
 	function ended(destructs self)
@@ -146,6 +145,7 @@ test 'a directory of an own project is refused by corpus, and one of programs or
 	var corpus = RoleCorpus.of("refusal", caseFile: "main.maxon")
 	let tests = corpus.made.path.clone()
 	if not refusalOfRole(corpus.own, role: directoryRole(corpus.own, root: tests)).isSome() then panic("corpus: a directory of an own project is run")
+	if not refusalOfRole(corpus.support, role: directoryRole(corpus.support, root: tests)).isSome() then panic("corpus: the directory of support files is run")
 	if corpusRootOfDirectory(corpus.hidden) != corpus.hidden then panic("corpus: a left-out directory is not its own root")
 	if refusalOfRole(corpus.hidden, role: directoryRole(corpus.hidden, root: tests)).isSome() then panic("corpus: a named left-out directory is refused")
 	if refusalOfRole(corpus.run, role: directoryRole(corpus.run, root: tests)).isSome() then panic("corpus: a directory of programs is refused")
@@ -167,6 +167,7 @@ test 'the programs of a service rewrite are those of the role of each directory 
 	expectOneServiceProgram(FilePath.joinedSpelling(corpus.made.path, name: modulesDir), only: corpus.ofCase, what: "tests/modules")
 	expectOneServiceProgram(corpus.ofCase, only: corpus.ofCase, what: "a case of tests/modules")
 	expectOneServiceProgram(corpus.own, only: corpus.own, what: "an own project")
+	expectOneServiceProgram(corpus.support, only: FilePath.joinedSpelling(corpus.support, name: "f.maxon"), what: "the directory of support files")
 	expectOneServiceProgram(corpus.hidden, only: FilePath.joinedSpelling(corpus.hidden, name: "d.maxon"), what: "a named left-out directory")
 	corpus.ended()
 end 'the programs of a service rewrite are those of the role of each directory it is given'

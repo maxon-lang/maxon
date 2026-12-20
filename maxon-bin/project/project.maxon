@@ -443,6 +443,7 @@ export function tierHolding(home ast.Home, path String) returns Option with Held
 		library(_) gives heldIn(home, tier: HomeTier.library, package: Option.none)
 		compiler(_) gives heldIn(home, tier: HomeTier.compiler, package: Option.none)
 		scriptlib(package) gives heldIn(home, tier: HomeTier.scriptlib, package: package)
+		support(_) gives Option.none
 		runtimeTest or
 		libraryTest or
 		ordinary gives Option.none
@@ -2238,7 +2239,8 @@ export function loadProjectInto(mutates p ast.Project, rootPath String, testsRoo
 end 'loadProjectInto'
 
 // discoverProjectInto is loadProjectInto short of parsing: it adds the modules of the project at rootPath to p, and gives the
-// files that parseModule reads their source from, which is none but the one file of a single-file project, or the files of
+// files that parseModule reads their source from, which is none but the one file of a single-file project, with those of its support
+// files that are held, or the files of
 // the project around a file of tests (testFileProject), or none at all when the path names no file or directory, or one that
 // cannot be read, which errs then refuses. The files
 // given lie over the disk, as the language server's open buffers do. The root of p stays the path named, which a compile that
@@ -2262,7 +2264,7 @@ export function discoverProjectInto(mutates p ast.Project, rootPath String, test
 		return Option.some(exchange(held.files, value: SourceFiles.whole(SourceFileList.create(0))))
 	end 'tests'
 	match consumes files.readText(rootPath, walk: walk) 'rf'
-		some(text) then return Option.some(discoverSingleFile(p, path: rootPath, text: text, walk: walk, errs: errs))
+		some(text) then return Option.some(discoverSingleFile(p, path: rootPath, text: text, tier: tierOf(p.home, path: rootPath, places: walk.places), over: files, walk: walk, errs: errs))
 		none then pushUnreadableSource(errs, path: rootPath)
 	end 'rf'
 	return Option.none
@@ -2333,23 +2335,45 @@ end 'loadSourceInto'
 export function discoverSourceInto(mutates p ast.Project, path String, text String, mutates errs diag.ErrorList) returns SourceFiles
 	p.root = path.clone()
 	var walk = Walk.new()
-	return discoverSingleFile(p, path: path, text: text, walk: walk, errs: errs)
+	return discoverSingleFile(p, path: path, text: text, tier: tierOf(p.home, path: path, places: walk.places), over: SourceFiles.disk(), walk: walk, errs: errs)
 end 'discoverSourceInto'
+
+// discoverRuntimeTest is discoverSourceInto for a file that the caller, and not its place, says is a test of the runtime: the
+// compiler's own tests write one to a directory of their own and compile it here. No command that is given a path may ask for it,
+// since a program outside the home has no tier.
+export function discoverRuntimeTest(mutates p ast.Project, path String, text String, mutates walk Walk, mutates errs diag.ErrorList) returns SourceFiles
+	p.root = path.clone()
+	return discoverSingleFile(p, path: path, text: text, tier: FileTier.runtimeTest, over: SourceFiles.disk(), walk: walk, errs: errs)
+end 'discoverRuntimeTest'
 
 // discoverSingleFile adds a module that is the one file at path, whose text is given, makes it the root, adds the library and
 // the scriptlib's packages where it sees them (seesScriptlib), and gives the file. A test of the runtime is a module of its own
-// beside the runtime's instead, and a test of the library is staged in it, so that the tier of a file is decided here alone, by
-// its place (tierOf) and its text, for every command.
-function discoverSingleFile(mutates p ast.Project, path String, text String, mutates walk Walk, mutates errs diag.ErrorList) returns SourceFiles
+// beside the runtime's instead, and a test of the library is staged in it, and the module of a program of the corpus holds the
+// support files it names too (supportFilesOf), so that what a file is compiled with is decided here alone, by its tier, its place
+// and its text, for every command. The tier is its place's (tierOf), but for discoverRuntimeTest. A support file that over
+// holds, as the language server's open buffers are held, is among the files given, and the parse reads any other from disk.
+function discoverSingleFile(mutates p ast.Project, path String, text String, tier FileTier, over SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns SourceFiles
 	var held = SourceFileList.create(0)
 	held.push(SourceFile.make(path.clone(), text: text.clone()))
+	let support = supportFilesOf(p.home, path: path, text: text, memory: over, walk: walk, errs: errs)
+	for file in support 'support'
+		match consumes over.textOf(file) 'open'
+			some(open) then held.push(SourceFile.make(file.clone(), text: open))
+			none then continue 'support'
+		end 'open'
+	end 'support'
 	let files = SourceFiles.whole(held)
-	let tier = tierOf(p.home, path: path, places: walk.places)
+	var moduleTier = ast.ModuleTier.new()
+	moduleTier.supportFiles = support.count()
+	moduleTier.isSupportFile = tier.isSupportFile()
 	if tier.compilesAsRuntime() 'runtimeTest'
-		discoverRuntimeTest(p, path: path, walk: walk)
+		discoverRuntime(p, walk: walk)
+		moduleTier.isRuntime = true
+		moduleTier.testsRuntime = true
+		_ = addRootFile(p, path: path, support: support, tier: moduleTier)
 		return files
 	end 'runtimeTest'
-	let rootMid = addRootFile(p, path: path, tier: ast.ModuleTier.new())
+	let rootMid = addRootFile(p, path: path, support: support, tier: moduleTier)
 	addLibrary(p, rootTier: tier, walk: walk, errs: errs)
 	addScriptlib(p, rootTier: tier, rootPath: path, walk: walk, errs: errs)
 	match tier 'staged'
@@ -2358,6 +2382,7 @@ function discoverSingleFile(mutates p ast.Project, path String, text String, mut
 		library(_) then break
 		compiler(_) then break
 		scriptlib(_) then break
+		support(_) then break
 		runtimeTest or
 		ordinary then break
 	end 'staged'
@@ -2432,22 +2457,13 @@ export function runtimeReadings(home ast.Home, mutates walk Walk) returns Rested
 	return kept
 end 'runtimeReadings'
 
-// discoverRuntimeTest makes p the runtime and, as its root, the test of it at path (tierOf): a module of its own in the
-// runtime's tier (ast.ModuleTier.testsRuntime).
-export function discoverRuntimeTest(mutates p ast.Project, path String, mutates walk Walk)
-	discoverRuntime(p, walk: walk)
-	var tier = ast.ModuleTier.new()
-	tier.isRuntime = true
-	tier.testsRuntime = true
-	_ = addRootFile(p, path: path, tier: tier)
-end 'discoverRuntimeTest'
-
-// addRootFile adds to p, as its root, a module of the one file at path in tier, and gives its id.
-function addRootFile(mutates p ast.Project, path String, consumes tier ast.ModuleTier) returns diag.ModuleID
+// addRootFile adds to p, as its root, a module of the file at path and then its support files in tier, and gives its id.
+function addRootFile(mutates p ast.Project, path String, consumes support ast.StringList, consumes tier ast.ModuleTier) returns diag.ModuleID
 	var m = ast.Module.new(0 as diag.ModuleID, path: "", files: ast.FileSpanList.create(0))
 	m.dir = parentDir(path)
 	m.tier = tier
 	m.filePaths.push(path.clone())
+	m.filePaths.append(support)
 	let mid = ast.addModule(p, m: m)
 	p.rootModule = mid
 	return mid
@@ -2538,9 +2554,10 @@ function refuseTestFileProject(mutates errs diag.ErrorList, unread String) retur
 end 'refuseTestFileProject'
 
 // mayChangeFile is whether a command that changes the files of the project loaded from root may change the file at path: any
-// file of a project, and of one named by a file of tests that file alone, the source around it being read to check it.
+// file of a project, and of one named by a file of tests or by a program of one file that file alone, the source around it, a support
+// file among it, being read to check it.
 export function mayChangeFile(root String, path String) returns bool
-	if not endsWithMaxtest(root) then return true
+	if not (endsWithMaxtest(root) or endsWithMaxon(root)) then return true
 	return samePlace(path, b: root)
 end 'mayChangeFile'
 

@@ -1,0 +1,103 @@
+let SupportChangeCaseDirName = "diagnostics-project-support-changes"
+
+let SupportChangeProgramPath = "tests/run/a-user.maxon"
+
+let SupportChangeFilePath = "tests/support/offers.maxon"
+
+let SupportChangeProgramSource = "// with: offers\nfunction main() returns ExitCode\n\treturn offered()\nend 'main'\n"
+
+let SupportChangeOfferingSource = "export function offered() returns ExitCode\n\treturn 0\nend 'offered'\n"
+
+let SupportChangeRenamedSource = "export function offeredNoMore() returns ExitCode\n\treturn 0\nend 'offeredNoMore'\n"
+
+let SupportChangeSecondVersion = 2
+
+// The program's call of what the support file no longer offers, on the call's line from 0.
+let SupportChangeUndefinedCall = "E3004@2"
+
+// The program's `// with:` line that names no file, on its line from 0.
+let SupportChangeMissingFile = "E1912@0"
+
+typealias PublishedSets = Array with String
+
+// SupportChange is what a case does to the support file of an open program, each step told the server by one notification.
+enum SupportChange
+	edited
+	made
+	changedOnDisk
+end 'SupportChange'
+
+test 'an edit of an open support file publishes the program that names it again, and so does its close'
+	try expectPublishedAround(SupportChange.edited, staged: true, expected: ["", SupportChangeUndefinedCall, "", SupportChangeUndefinedCall, ""], note: "The support file on disk offers what the program calls, is opened with a text that does not, is edited to offer it, then not, and is closed, which leaves the file on disk.")
+end 'an edit of an open support file publishes the program that names it again, and so does its close'
+
+test 'a support file that only an unsaved buffer holds is the one its program names'
+	try expectPublishedAround(SupportChange.made, staged: false, expected: [SupportChangeMissingFile, "", SupportChangeMissingFile], note: "The disk holds no support file of the name, a buffer is opened at its path, and is closed.")
+end 'a support file that only an unsaved buffer holds is the one its program names'
+
+test 'a support file changed on disk publishes the program that names it again at the notice of its change'
+	try expectPublishedAround(SupportChange.changedOnDisk, staged: true, expected: ["", SupportChangeUndefinedCall], note: "The support file is written on disk without what the program calls, and the client says that the file changed.")
+end 'a support file changed on disk publishes the program that names it again at the notice of its change'
+
+// expectPublishedAround opens the program in a home's corpus, with its support file on disk where staged, makes the change, and holds
+// what the server publishes on the program, at its open and then at each step, to expected, each set by its codes and lines.
+function expectPublishedAround(change SupportChange, staged bool, expected PublishedSets, note String) throws TestFailure
+	var files = [harness.TreeFile.make(SupportChangeProgramPath, content: SupportChangeProgramSource)]
+	if staged then files.push(harness.TreeFile.make(SupportChangeFilePath, content: SupportChangeOfferingSource))
+	let home = cli.CorpusHomeCase.staged("{SupportChangeCaseDirName}-{change.name}", files: files)
+	var client = LspClient.start(binary: home.compiler)
+	if let published = try publishedAround(client, tree: home.commands.tree, change: change) 'published'
+		client.release()
+		home.discard()
+		try Expect.equal(published.joined(separator: " | "), expected: expected.joined(separator: " | "), message: "{note} The program's publishes, in order, are not the ones its support file calls for.")
+	end 'published' else (e) 'failed'
+		client.release()
+		home.discard()
+		try Expect.fail("{note} The program was not published again: {e.explained()}")
+	end 'failed'
+end 'expectPublishedAround'
+
+function publishedAround(mutates client LspClient, tree FilePath, change SupportChange) returns PublishedSets throws LspClientError
+	let program = fileUriOf(tree.join(FilePath.fromSlash(SupportChangeProgramPath)))
+	let supportFile = tree.join(FilePath.fromSlash(SupportChangeFilePath))
+	let support = fileUriOf(supportFile)
+	var published = PublishedSets.create(0)
+	try client.openedAtRoot(tree, uri: program, content: SupportChangeProgramSource)
+	published.push(try nextSetOf(client, program: program))
+	match change 'change'
+		edited then try publishEdits(client, program: program, support: support, published: published)
+		made then try publishMade(client, program: program, support: support, published: published)
+		changedOnDisk then try publishDiskChange(client, program: program, supportFile: supportFile, published: published)
+	end 'change'
+	return published
+end 'publishedAround'
+
+function publishEdits(mutates client LspClient, program String, support String, mutates published PublishedSets) throws LspClientError
+	try client.openDocument(support, content: SupportChangeRenamedSource)
+	published.push(try nextSetOf(client, program: program))
+	try client.changeDocument(support, content: SupportChangeOfferingSource, version: SupportChangeSecondVersion)
+	published.push(try nextSetOf(client, program: program))
+	try client.changeDocument(support, content: SupportChangeRenamedSource, version: SupportChangeSecondVersion + 1)
+	published.push(try nextSetOf(client, program: program))
+	try client.closeDocument(support)
+	published.push(try nextSetOf(client, program: program))
+end 'publishEdits'
+
+function publishMade(mutates client LspClient, program String, support String, mutates published PublishedSets) throws LspClientError
+	try client.openDocument(support, content: SupportChangeOfferingSource)
+	published.push(try nextSetOf(client, program: program))
+	try client.closeDocument(support)
+	published.push(try nextSetOf(client, program: program))
+end 'publishMade'
+
+function publishDiskChange(mutates client LspClient, program String, supportFile FilePath, mutates published PublishedSets) throws LspClientError
+	harness.writeStagedFile(supportFile, content: SupportChangeRenamedSource)
+	try client.notifyWatchedFileChanged(fileUriOf(supportFile), change: WatchedFileChange.changed)
+	published.push(try nextSetOf(client, program: program))
+end 'publishDiskChange'
+
+// nextSetOf waits for the next publish on the program, and is its diagnostics by their codes and lines.
+function nextSetOf(mutates client LspClient, program String) returns String throws LspClientError
+	let published = try client.awaitPublishedDiagnostics(program)
+	return projectDiagnosticCodesAndLines(published.items)
+end 'nextSetOf'

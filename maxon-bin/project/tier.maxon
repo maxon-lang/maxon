@@ -1,15 +1,20 @@
 // libraryTestsDirName is the directory of a corpus of tests whose programs are tests of the library.
 export let libraryTestsDirName = "library"
 
+// supportDirName is the directory of a corpus of tests whose files are no programs: the support files that programs name
+// (supportFilesOf). Those below its directory of the runtime's name are in the runtime's tier, as the tests that name them are.
+export let supportDirName = "support"
+
 // FileTier is the tier of a path (tierOf). A tier of the home's own source says whether the path is the tier's directory, the
 // root of the project a load of it makes; a path of the scriptlib names its package, none for the scriptlib itself. A test of
 // the runtime is a module of its own in the runtime's tier, and a test of the library a file of the library, in the module its
-// tier line names.
+// tier line names. A support file is a module of its own where a command is given it, in the runtime's tier or a program's.
 export union FileTier
 	runtime(atRoot bool)
 	runtimeTest
 	library(atRoot bool)
 	libraryTest
+	support(inRuntime bool)
 	compiler(atRoot bool)
 	scriptlib(package Option with String)
 	ordinary
@@ -21,6 +26,7 @@ export union FileTier
 			library(atRoot) gives atRoot and tier == HomeTier.library
 			compiler(atRoot) gives atRoot and tier == HomeTier.compiler
 			scriptlib(package) gives not package.isSome() and tier == HomeTier.scriptlib
+			support(_) gives false
 			runtimeTest or
 			libraryTest or
 			ordinary gives false
@@ -28,13 +34,14 @@ export union FileTier
 	end 'isRootOf'
 
 	// compilesAsRuntime is whether a program at the path is compiled as the runtime, with no program's runtime to link with and
-	// no library: the runtime's own directory, or a test of it.
+	// no library: the runtime's own directory, a test of it or a support file of one.
 	export function compilesAsRuntime() returns bool
 		return match self 'file'
 			runtime(atRoot) gives atRoot
 			library(_) gives false
 			compiler(_) gives false
 			scriptlib(_) gives false
+			support(inRuntime) gives inRuntime
 			runtimeTest gives true
 			libraryTest or
 			ordinary gives false
@@ -49,6 +56,7 @@ export union FileTier
 			library(_) gives false
 			compiler(_) gives false
 			scriptlib(_) gives false
+			support(_) gives false
 			libraryTest or
 			ordinary gives false
 		end 'file'
@@ -62,10 +70,25 @@ export union FileTier
 			library(_) gives false
 			compiler(_) gives false
 			scriptlib(_) gives false
+			support(_) gives false
 			runtimeTest or
 			ordinary gives false
 		end 'file'
 	end 'isLibraryTest'
+
+	// isSupportFile is whether the path is a support file of the corpus.
+	function isSupportFile() returns bool
+		return match self 'file'
+			support(_) gives true
+			runtime(_) gives false
+			library(_) gives false
+			compiler(_) gives false
+			scriptlib(_) gives false
+			runtimeTest or
+			libraryTest or
+			ordinary gives false
+		end 'file'
+	end 'isSupportFile'
 
 	// isCheckedWhole is whether the path is the directory of a tier that `maxon check` reads whole, with no project file: the
 	// library's, the runtime's or the scriptlib's.
@@ -74,13 +97,15 @@ export union FileTier
 	end 'isCheckedWhole'
 
 	// parsesInLibrary is whether a file at the path is parsed in the library tier, where a declaration may take the names
-	// reserved for it: a file of the home's runtime, library or compiler, or a test of the runtime or the library.
+	// reserved for it: a file of the home's runtime, library or compiler, a test of the runtime or the library, or a support file of
+	// the runtime's tests.
 	export function parsesInLibrary() returns bool
 		return match self 'file'
 			runtime(_) gives true
 			library(_) gives true
 			compiler(_) gives true
 			scriptlib(_) gives false
+			support(inRuntime) gives inRuntime
 			runtimeTest or
 			libraryTest gives true
 			ordinary gives false
@@ -101,6 +126,7 @@ export union FileTier
 			library(atRoot) gives not atRoot
 			compiler(_) gives true
 			scriptlib(_) gives false
+			support(inRuntime) gives not inRuntime
 			runtimeTest or
 			libraryTest gives false
 			ordinary gives true
@@ -112,8 +138,8 @@ end 'FileTier'
 // names of the directories it lies in. The physical place of path, every link along it and the file itself followed, is compared
 // with the physical place of each tier's directory (Places.identityOf), so a link into the home's tier is a file of it and a link
 // out of it is not, and the rest that decides a tier's root and the scriptlib's package is spelled physically. A test of the
-// runtime or of the library is a source file below the runtime or library directory of the home's own corpus, which only a
-// checkout's home has (homeFrom).
+// runtime or of the library is a source file below the runtime or library directory of the home's own corpus, and a support file one
+// below its support directory, which only a checkout's home has (homeFrom).
 export function tierOf(home ast.Home, path String, mutates places Places) returns FileTier
 	let full = absolutePath(path)
 	let physical = places.identityOf(full)
@@ -161,6 +187,9 @@ function corpusTierOf(mutates places Places, tests String, physical String) retu
 	let corpus = places.identityOf(absolutePath(tests))
 	if belowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: runtimeDirName)).isSome() then return FileTier.runtimeTest
 	if belowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: libraryTestsDirName)).isSome() then return FileTier.libraryTest
+	let support = FilePath.joinedSpelling(corpus, name: supportDirName)
+	if belowAbsolute(physical, base: FilePath.joinedSpelling(support, name: runtimeDirName)).isSome() then return FileTier.support(true)
+	if belowAbsolute(physical, base: support).isSome() then return FileTier.support(false)
 	return FileTier.ordinary
 end 'corpusTierOf'
 
@@ -173,9 +202,14 @@ export let libraryTier = "stdlib"
 // writes from the listing).
 export let libraryTierPrefix = "stdlib/"
 
-// tierLinePrefix starts the line comment that holds a test of the library's tier directive, `// tier: stdlib/net/tls`, as
-// Go's in-package test is compiled in its package.
-let tierLinePrefix = "// "
+// directiveLinePrefix starts the line comment that holds a directive of a program of the corpus: the tier of a test of the library,
+// `// tier: stdlib/net/tls`, as Go's in-package test is compiled in its package, or a support file, `// with: rendezvous`.
+let directiveLinePrefix = "// "
+
+// supportDirective names a support file that a program of the corpus is compiled with (supportFilesOf).
+let supportDirective = "with"
+
+let supportNameSeparator = "/"
 
 // TierPlace is where a tier directive stages its case: the library's root, a module of the library (`stdlib.net.tls`), a
 // directory the listing names no module of, or a value that names no tier; unstaged is a case with no tier directive.
@@ -224,27 +258,116 @@ export function corpusRootAtOrAbove(start String) returns Option with String
 	return Option.none
 end 'corpusRootAtOrAbove'
 
-// TierLine is a tier directive of a test of the library that names no tier: its line, from 1, and its value.
-export type TierLine
+// DirectiveLine is a directive of a program of the corpus: its line, from 1, and its value.
+export type DirectiveLine
 	export var line as Count
 	export var value as String
 
-	static function make(line Count, consumes value String) returns TierLine
-		return TierLine{line: line, value: value}
+	static function make(line Count, consumes value String) returns DirectiveLine
+		return DirectiveLine{line: line, value: value}
 	end 'make'
-end 'TierLine'
+end 'DirectiveLine'
+
+typealias DirectiveLines = Array with DirectiveLine
+
+// directivesCalled are the directives of text whose key is key, in order. One written without its colon has an empty value, which its
+// reader refuses as it does one that ends at its colon.
+function directivesCalled(key String, text String) returns DirectiveLines
+	var found = DirectiveLines.create(0)
+	var line = 0 as Count
+	for written in text.split("\n") 'lines'
+		line = table.successor(line)
+		let body = written.trimEnd()
+		if not body.startsWith(directiveLinePrefix) then continue 'lines'
+		let comment = body.sliceBytes(directiveLinePrefix.byteLength(), endPos: body.byteLength())
+		if Markdown.commentKey(comment) != key then continue 'lines'
+		let value = match consumes Markdown.commentValue(comment) 'written'
+			some(written) gives written
+			none gives ""
+		end 'written'
+		found.push(DirectiveLine.make(line, value: value))
+	end 'lines'
+	return found
+end 'directivesCalled'
+
+// namesSupportFile is whether a line of text, of a program of the corpus, names a support file (supportFilesOf).
+export function namesSupportFile(text String) returns bool
+	return not directivesCalled(supportDirective, text: text).isEmpty()
+end 'namesSupportFile'
+
+// supportFilesOf are the support files that the program at path, whose text is text, is compiled with, as further files of its own
+// module: those its `// with:` lines name, each once, in the order of the lines. The lines bind in the home's own corpus alone, as
+// the tiers do (tierOf), in the file that is compiled and not in a support file it names, and one that names no support file is
+// refused in errs. The files of memory lie over the disk, so that a file only memory holds is named too.
+export function supportFilesOf(home ast.Home, path String, text String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
+	var files = ast.StringList.create(0)
+	let physical = walk.places.identityOf(absolutePath(path))
+	if not restBelow(walk.places, found: home.tests, physical: physical).isSome() then return files
+	let tests = match home.tests 'tests'
+		some(dir) gives dir.clone()
+		none panic("project: a program lies in the corpus of a home that has none")
+	end 'tests'
+	for directive in directivesCalled(supportDirective, text: text) 'directives'
+		match consumes supportFileNamed(FilePath.joinedSpelling(tests, name: supportDirName), name: directive.value, memory: memory, walk: walk, errs: errs) 'named'
+			some(file) then addSupportFile(files, file: file, path: path, walk: walk)
+			none then diag.pushLocatedError(errs, code: diag.errNoSupportFile, message: diag.noSupportFile(directive.value), file: path.clone(), line: directive.line, col: 1 as Count)
+		end 'named'
+	end 'directives'
+	return files
+end 'supportFilesOf'
+
+// supportPathOf is the path of the support file at path spelled as supportFilesOf spells it, or none where path is no support file of
+// home, or is one spelled through a link from outside their directory (Places.placeBelow).
+export function supportPathOf(home ast.Home, path String, mutates places Places) returns Option with String
+	if not tierOf(home, path: path, places: places).isSupportFile() then return Option.none
+	let tests = match home.tests 'tests'
+		some(dir) gives dir.clone()
+		none panic("project: a support file lies in the corpus of a home that has none")
+	end 'tests'
+	let dir = FilePath.joinedSpelling(tests, name: supportDirName)
+	return match consumes places.placeBelow(path, dir: dir) 'below'
+		some(rest) gives Option.some(FilePath.joinedSpelling(dir, name: rest))
+		none gives Option.none
+	end 'below'
+end 'supportPathOf'
+
+// addSupportFile adds to files the support file at file of the program at path, where it is neither there already nor the program.
+function addSupportFile(mutates files ast.StringList, consumes file String, path String, mutates walk Walk)
+	if not files.contains(file) and not walk.places.samePlace(file, b: path) then files.push(file)
+end 'addSupportFile'
+
+// supportFileNamed is the support file that name names below the directory dir of them, or none. Each part of the name is read from
+// the listing of its directory, so that its spelling is the file's on every system, and a file made or removed later is seen.
+function supportFileNamed(dir String, name String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Option with String
+	var at = dir.clone()
+	let parts = name.split(supportNameSeparator)
+	for (i, part) in parts.enumerated() 'parts'
+		var listing as DirectoryListing
+		match consumes listingOrRefused(listOverDisk(at, memory: memory, walk: walk), reached: DirectoryReached.listed, errs: errs) 'listed'
+			some(found) then listing = found
+			none then return Option.none
+		end 'listed'
+		if table.successor(i as Count) == parts.count() 'file'
+			let file = FilePath.joinedSpelling(at, name: "{part}{sourceExtension}")
+			return Option.some(file) if listing.files.contains(file) else Option.none
+		end 'file'
+		if not listing.dirs.contains(part) then return Option.none
+		at = FilePath.joinedSpelling(at, name: part)
+	end 'parts'
+	panic("project: a name splits into no part")
+end 'supportFileNamed'
 
 // LibraryStaging is where a test of the library is staged: the library module's path, "" for the library's root, and the tier
 // line that names no tier where it has one, which is refused (errLibraryTierLine) while the test is staged in the root.
 export type LibraryStaging
 	export var module as String
-	export var refused as Option with TierLine
+	export var refused as Option with DirectiveLine
 
 	static function inModule(consumes module String) returns LibraryStaging
 		return LibraryStaging{module: module, refused: Option.none}
 	end 'inModule'
 
-	static function refusing(consumes line TierLine) returns LibraryStaging
+	static function refusing(consumes line DirectiveLine) returns LibraryStaging
 		return LibraryStaging{module: "", refused: Option.some(line)}
 	end 'refusing'
 end 'LibraryStaging'
@@ -252,26 +375,15 @@ end 'LibraryStaging'
 // libraryStagingOf is where the test of the library whose text is text is staged, by its first tier directive; one with none
 // is staged in the library's root.
 export function libraryStagingOf(text String) returns LibraryStaging
-	var line = 0 as Count
-	for written in text.split("\n") 'lines'
-		line = table.successor(line)
-		let body = written.trimEnd()
-		if not body.startsWith(tierLinePrefix) then continue 'lines'
-		let comment = body.sliceBytes(tierLinePrefix.byteLength(), endPos: body.byteLength())
-		if Markdown.commentKey(comment) != tierDirective then continue 'lines'
-		// A tier line without its colon is refused as one that ends at its colon is.
-		let value = match consumes Markdown.commentValue(comment) 'written'
-			some(written) gives written
-			none gives ""
-		end 'written'
-		return match consumes tierPlaceOf(value) 'place'
+	for tier in directivesCalled(tierDirective, text: text) 'first'
+		return match consumes tierPlaceOf(tier.value) 'place'
 			root gives LibraryStaging.inModule("")
 			module(path) gives LibraryStaging.inModule(path)
-			absent(_) gives LibraryStaging.refusing(TierLine.make(line, value: value.clone()))
-			unrecognized gives LibraryStaging.refusing(TierLine.make(line, value: value.clone()))
+			absent(_) gives LibraryStaging.refusing(tier.clone())
+			unrecognized gives LibraryStaging.refusing(tier.clone())
 			unstaged panic("project: a tier directive's value is read as no tier directive")
 		end 'place'
-	end 'lines'
+	end 'first'
 	return LibraryStaging.inModule("")
 end 'libraryStagingOf'
 

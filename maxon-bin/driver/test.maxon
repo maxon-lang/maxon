@@ -462,9 +462,10 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 	end 'stdout'
 end 'applyDirective'
 
-// mentionsConcurrency is whether a line has a word that every program that runs the scheduler has.
+// mentionsConcurrency is whether a line has a word that every program that runs the scheduler has, or names a support file, whose own
+// lines may have one and which this does not read.
 function mentionsConcurrency(line String) returns bool
-	return findText(line, needle: asyncWord).isSome() or findText(line, needle: sleepWord).isSome() or findText(line, needle: schedulerWord).isSome() or findText(line, needle: parallelWord).isSome() or findText(line, needle: spawnWord).isSome() or findText(line, needle: postWord).isSome() or findText(line, needle: notifyAfterWord).isSome() or findText(line, needle: timerWord).isSome()
+	return project.namesSupportFile(line) or findText(line, needle: asyncWord).isSome() or findText(line, needle: sleepWord).isSome() or findText(line, needle: schedulerWord).isSome() or findText(line, needle: parallelWord).isSome() or findText(line, needle: spawnWord).isSome() or findText(line, needle: postWord).isSome() or findText(line, needle: notifyAfterWord).isSome() or findText(line, needle: timerWord).isSome()
 end 'mentionsConcurrency'
 
 // readExpectation reads the directives of a program, a file or a project's directory, whose files are read in order: a project's
@@ -545,6 +546,7 @@ enum DirectoryRole
 	projects
 	benchmarks
 	ownProject
+	support
 	leftOut
 end 'DirectoryRole'
 
@@ -558,6 +560,7 @@ end 'holdsProjectFile'
 function ownRole(dir String, root String, walked bool, holdsProjectFile bool) returns DirectoryRole
 	if dir == FilePath.joinedSpelling(root, name: modulesDir) then return DirectoryRole.projects
 	if dir == FilePath.joinedSpelling(root, name: benchDir) then return DirectoryRole.benchmarks
+	if dir == FilePath.joinedSpelling(root, name: project.supportDirName) then return DirectoryRole.support
 	if not walked then return DirectoryRole.leftOut
 	if holdsProjectFile then return DirectoryRole.ownProject
 	return DirectoryRole.programs
@@ -923,6 +926,7 @@ function corpusRootOfDirectory(dir String) returns String
 		leftOut then return dir.clone()
 		programs or
 		projects or
+		support or
 		ownProject then return root
 	end 'role'
 end 'corpusRootOfDirectory'
@@ -933,6 +937,7 @@ function refusalOfRole(dir String, role DirectoryRole) returns Option with Strin
 		projects or
 		benchmarks or
 		leftOut then return Option.none
+		support then return Option.some("{dir} is of the support files, which the programs of the corpus are compiled with and are no programs of it")
 		ownProject then return Option.some("{dir} is part of a project, whose files are no programs of the corpus; run its tests with `maxon {commandline.testCommandName} <the directory of its project file>`")
 	end 'role'
 end 'refusalOfRole'

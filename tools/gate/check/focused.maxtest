@@ -211,6 +211,14 @@ test 'a program of the corpus is run, a project as a whole, and a fix case by it
 	expectCases("tests/fix/a-slice-is-re-branded-through-its-array.fixed tests/fix/a-slice-is-re-branded-through-its-array.fix", host: "x64-windows", want: "corpus tests/fix/a-slice-is-re-branded-through-its-array.fix")
 end 'a program of the corpus is run, a project as a whole, and a fix case by its .fix file'
 
+// A support file is no program: a change of one selects every program that names it, in the place of its path below tests/support/,
+// and of no other.
+test 'a support file selects the programs that name it'
+	expectCases("tests/support/with_directive.maxon", host: "x64-windows", want: "corpus tests/run/a-program-is-compiled-with-the-support-files-it-names.maxon")
+	expectCases("tests/support/runtime/with_directive.maxon", host: "x64-windows", want: "corpus tests/runtime/a-test-of-the-runtime-is-compiled-with-the-support-files-it-names.maxon")
+	expectCases("tests/support/no-such-file.maxon tests/support/fixtures/holders/holders.ps1", host: "x64-windows", want: "")
+end 'a support file selects the programs that name it'
+
 // The corpus refuses the files of a project of its own below tests/, as tests/servers/ is, as programs: its files of tests are its
 // cases, and a source of it is a helper that any of them may call.
 test 'a source of a project of its own below tests is no program, and selects the tests of its project'
@@ -419,13 +427,15 @@ test 'the steps whose output is committed are chosen by the paths'
 	if not chooses("maxon-bin/diag/codes.tsv", step: "generators") or not chooses("tools/gen/main.maxon", step: "generators' tests") then panic("the generators are misread")
 end 'the steps whose output is committed are chosen by the paths'
 
-// lintSteps are the steps that lint what the gate compiles, in the order of the steps: the trees of the table, then the driver files.
+// lintSteps are the steps that lint what the gate compiles, in the order of the steps: the trees of the table, the driver files, then the
+// support files.
 function lintSteps() returns StringArray
 	var names = StringArray.create(0)
 	for tree in suites.trees() 'trees'
 		names.push(tree.lintStep())
 	end 'trees'
 	names.push(suites.lintDriverFilesStep.clone())
+	names.push(suites.lintSupportFilesStep.clone())
 	return names
 end 'lintSteps'
 
@@ -446,9 +456,10 @@ test 'a change of a tree, or of the lint rules, lints that tree'
 	for tree in suites.trees() 'trees'
 		if document.contains(tree.lintStep()) then panic("a document chose {tree.lintStep()}")
 	end 'trees'
-	expectChosenBy("lint stdlib", choosing: "stdlib/net/net/addrselect.maxon tests/library/a-nameserver-is-asked-over-udp-first.maxon", notChoosing: "tools/gate/check/check.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon docs/COMPILER.md")
+	expectChosenBy("lint stdlib", choosing: "stdlib/net/net/addrselect.maxon tests/library/a-nameserver-is-asked-over-udp-first.maxon tests/support/with_directive.maxon", notChoosing: "tools/gate/check/check.maxon tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon docs/COMPILER.md")
 	expectChosenBy("lint tools/scripts", choosing: "tools/scripts/multicore-stress/lib.sh tools/scripts/multicore-stress/steal-torture.maxon tools/scripts/script-programs.sh", notChoosing: "tests/library/a-nameserver-is-asked-over-udp-first.maxon examples/wc.maxon tools/gate/suites/examples.maxon docs/COMPILER.md")
 	expectChosenBy(suites.lintDriverFilesStep, choosing: "maxon.maxtasks tools/gate/gate.maxproj tools/gen/gen.maxproj maxon-bin/check/references.maxon", notChoosing: "tests/modules/a-project/app.maxproj tools/gate.sh docs/COMPILER.md")
+	expectChosenBy(suites.lintSupportFilesStep, choosing: "tests/support/with_directive.maxon tests/support/no-such-file.maxon maxon-bin/check/references.maxon", notChoosing: "tests/support/fixtures/holders/holders.ps1 tests/run/a-program-is-compiled-with-the-support-files-it-names.maxon docs/COMPILER.md")
 end 'a change of a tree, or of the lint rules, lints that tree'
 
 // What the focused gate leaves to CI is never run by it, whatever changed.

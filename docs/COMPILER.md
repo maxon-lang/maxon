@@ -368,7 +368,7 @@ and "Building on macOS"). In
 order, it has the host's seed build `maxon-bin\.maxon\maxon.exe`
 (`maxon-bin/.maxon/maxon` on Linux and macOS); runs the generators (`tools/gen/` built by the seed) and fails if a generated file
 (`*_gen.*`) changed; and then runs the
-suites on it (`.\tools\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` and `check stdlib` for the host's target and each target whose executables it runs (the others' are units of the table below), `maxon test stdlib` (the step `stdlib's tests`: every module's files of tests, each compiled in its module with the whole library, `test` of a path in the library rooting it at the library, CLI_REFERENCE.md, "Which project a path is in"), `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), the lint of each tree that a step compiles (the table of trees, below), `check` of each driver file below the checkout but in `tests/` (the step `driver files`: `maxon.maxtasks`, and the project files of the gate and the generators, which only the seed otherwise compiles) and `lint` of each but `maxon.maxtasks`, which only the installed release compiles, against its own library (the step `lint driver files`), then each of them run (the step `driver tasks`, `tools/gate/suites/drivertasks.maxon`: every task of each `.maxtasks` file, as `maxon run` lists them, and every target of each `.maxproj` file, run by the compiler under test, all in one copy of the repository at `bin/driver-tasks`, which every run replaces: the files that `git ls-files --cached --others --exclude-standard` lists of the checkout (a commit of the working tree: what git ignores is not in it, and a tracked file the working tree no longer holds is left out; a tree that is no git working tree fails the step) among its own files and those of the source trees and `vscode-extension/`, with the seed staged once as the gate stages it for another tree. The copy is at the same place on every run, so its builds meet the build cache's entries of the run before. Each is held to a proof of what it makes: `build` to a compiler whose stamp says the chain built it, `build-extension` to the extension's package, `extension.vsix` in `vscode-extension/`, `install-extension` to its own package and to the extension installed, by the VS Code that the extension's end-to-end suite pins, into the copy, and a target to the program its build names. A task's proof is absent from the copy before the task runs, or the step fails naming it, and is taken out of the copy once it has held, so that no task is proven by what another made. A task held to no proof fails the step. The step prints `driver tasks: copy <t> s` and a line `driver tasks: <file> <task or target> <t> s` for each entry (`build` for a project file that declares one target); a failing run fails the step naming the file, the task or target, the command and its output, and keeps the copy and names it, until the next command of the gate that takes the machine's lock cleans `bin/`; a pass removes it; a host with no seed skips the step), `fmt --check maxon-bin runtime tests stdlib docs`, the programs of `tools/` and `tools/scripts`, `examples` and `bench` (the Maxon blocks of the documents included), the samples of the documents (below), the ladder of generated programs built and linted at growing sizes (`compile grows linearly`, "The compile grows linearly with the program" below), `maxon test tests/servers` (the step `server tests`: the corpus of the compiler's servers, a project of its own whose cases start the compiler that runs them as a server, `maxon lsp` (`TestCompiler`), and speak to it over its standard streams, or run a command of it and read what it prints (`tests/servers/cli`), on every host, arm64 Linux included), `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the duplication ledger (below), the corpus (`corpus --verify-ir`, with no standard
+suites on it (`.\tools\gate.ps1 suites`), which run, with the compiler: `selftest`, `check runtime` and `check stdlib` for the host's target and each target whose executables it runs (the others' are units of the table below), `maxon test stdlib` (the step `stdlib's tests`: every module's files of tests, each compiled in its module with the whole library, `test` of a path in the library rooting it at the library, CLI_REFERENCE.md, "Which project a path is in"), `check maxon-bin --tests` (the compiler's own source and its files of tests under the rules it has just been given), the lint of each tree that a step compiles (the table of trees, below), `check` of each driver file below the checkout but in `tests/` (the step `driver files`: `maxon.maxtasks`, and the project files of the gate and the generators, which only the seed otherwise compiles) and `lint` of each but `maxon.maxtasks`, which only the installed release compiles, against its own library (the step `lint driver files`), `lint` of each support file of the corpus (the step `lint support files`), then each of the driver files run (the step `driver tasks`, `tools/gate/suites/drivertasks.maxon`: every task of each `.maxtasks` file, as `maxon run` lists them, and every target of each `.maxproj` file, run by the compiler under test, all in one copy of the repository at `bin/driver-tasks`, which every run replaces: the files that `git ls-files --cached --others --exclude-standard` lists of the checkout (a commit of the working tree: what git ignores is not in it, and a tracked file the working tree no longer holds is left out; a tree that is no git working tree fails the step) among its own files and those of the source trees and `vscode-extension/`, with the seed staged once as the gate stages it for another tree. The copy is at the same place on every run, so its builds meet the build cache's entries of the run before. Each is held to a proof of what it makes: `build` to a compiler whose stamp says the chain built it, `build-extension` to the extension's package, `extension.vsix` in `vscode-extension/`, `install-extension` to its own package and to the extension installed, by the VS Code that the extension's end-to-end suite pins, into the copy, and a target to the program its build names. A task's proof is absent from the copy before the task runs, or the step fails naming it, and is taken out of the copy once it has held, so that no task is proven by what another made. A task held to no proof fails the step. The step prints `driver tasks: copy <t> s` and a line `driver tasks: <file> <task or target> <t> s` for each entry (`build` for a project file that declares one target); a failing run fails the step naming the file, the task or target, the command and its output, and keeps the copy and names it, until the next command of the gate that takes the machine's lock cleans `bin/`; a pass removes it; a host with no seed skips the step), `fmt --check maxon-bin runtime tests stdlib docs`, the programs of `tools/` and `tools/scripts`, `examples` and `bench` (the Maxon blocks of the documents included), the samples of the documents (below), the ladder of generated programs built and linted at growing sizes (`compile grows linearly`, "The compile grows linearly with the program" below), `maxon test tests/servers` (the step `server tests`: the corpus of the compiler's servers, a project of its own whose cases start the compiler that runs them as a server, `maxon lsp` (`TestCompiler`), and speak to it over its standard streams, or run a command of it and read what it prints (`tests/servers/cli`), on every host, arm64 Linux included), `rewrite --single-line-if --check maxon-bin runtime stdlib` (no block if is left that the single-line form says the same), the duplication ledger (below), the corpus (`corpus --verify-ir`, with no standard
 input, every program compiled with the selection and the allocation of its functions held to their invariants, for every target: about five seconds on a corpus of a minute and a half), the programs that schedule behaviours again under one, two and four workers (`corpus --behaviours --worker-counts=`, one compile for the
 counts; `behaviourWorkers` in `tools/gate/suites` names them), the same corpus and the same reruns for the `x64-linux` target (`corpus --target=x64-linux --verify-ir`, the
 executables run under WSL, to which `MAXON_MAX_PROCS` is passed by `WSLENV`; a machine with no WSL or no distribution fails these
@@ -484,7 +484,7 @@ or its library: C2 is built by the changed back end, linked with the changed run
 The paths are those changed since `--since` (the merge base with `origin/main` unless given) and in the working tree, or, on a tip that a
 landing rebased, those its rebase calls for (`rebasedPaths`, below). **The change's own cases** are chosen by one closed table
 (`Selection` and `classify` in `tools/gate/check/selection.maxon`), a path being of the first row that holds it. A case is a file the
-diff itself changes: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library is held by
+diff itself changes, or a program that names a support file it changes: nothing else is inferred from a source file's text, and a source of the compiler, its runtime or its library is held by
 the build and the chain on the host and CI's lanes everywhere else, but for what only cases pin: the optimized IR of what it compiles,
 which only the corpus's `// expect-ir:` claims hold, the reads, skips and refusals of the spec runner, which only the server tests of
 `spec-test` pin, and the verdict of a compile that judges a library given whole, which only the library-tier cases pin:
@@ -493,6 +493,7 @@ which only the corpus's `// expect-ir:` claims hold, the reads, skips and refusa
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the debug info step, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
+| `tests/support/**/*.maxon`, a deleted one too | every program of the corpus whose `// with:` line names it, as a change of each selects it |
 | a `.maxtest` file anywhere, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`), or a `.maxon` file of a project of tests of its own below `tests/` (`tests/servers/`) | its tests, compiled with its directory's other files of tests, or with its whole project in a project of its own, whose other modules it may name; a file that declares no test runs every test of its directory, or of its project (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other `tests/**/*.maxon` but a file of a project of its own, `tests/fix/<stem>.fix` or `.fixed` | the program as a corpus case, a fix case by its `.fix` file |
@@ -522,12 +523,12 @@ is the tests that call it. `real git tests` runs its file the same way. A case s
 
 The first-party trees that the gate compiles are the rows of one table, `trees()` in `tools/gate/suites/trees.maxon`: each row names a
 directory, how its own step compiles it (`check`, `check` for each target, a build, `maxon test`, or the scripts of `tools/scripts/`), whether
-its lint reads its files of tests, and the paths besides its own whose change calls for its lint (`tests/library/` for the library). A row
+its lint reads its files of tests, and the paths besides its own whose change calls for its lint (`tests/library/` and `tests/support/` for the library). A row
 makes both its steps, the one that compiles the tree and `lint <tree>`, which `maxon lint` runs: `check`, `build` and `test` leave the lint
 tier out ("The lint tier"), so a tree that only a compile step held would never meet a discarded result, an unused export or an unused
 declaration. A gate test holds every unit that is compiled for every target (`tools/gate/suites/targetunits.maxon`) to a row, so no tree is
 compiled by the gate without being linted, and holds a row's `--tests` to whether its tree holds a file of tests. The driver files have
-the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` is judged only by the release that `tools/scripts/release-tag` pins, which `driver files` checks and `driver tasks` runs, and the tree's compiler never lints it, since a fresh clone builds with that release alone and a release without a `lint` verb leaves the file no lint tier.
+the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` is judged only by the release that `tools/scripts/release-tag` pins, which `driver files` checks and `driver tasks` runs, and the tree's compiler never lints it, since a fresh clone builds with that release alone and a release without a `lint` verb leaves the file no lint tier. The step `lint support files` lints each support file of the corpus by itself, since no lint of a program that names one judges it ("Tests", `// with:`).
 
 By the paths changed, the steps whose output a landing commits or that test the gate or the compiler: `tools/gate/land/` or what a landing merges and
 regenerates by (the sources of `tools/gate/main.maxon`, `tools/gate/programs/`, `tools/gate/rows/`, `tools/gate/passedrows/`,
@@ -550,9 +551,9 @@ would meet a change first on main; a path under a tree of the table of trees (`t
 `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/benchrun/`, `tools/gen/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`
 and `tools/scripts/`), or one under `maxon-bin/`, `runtime/` or `stdlib/`, which hold the lint rules and what every lint judges a tree
 against, adds that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests, which no check, build or test
-runs), and a path under `tests/library/` adds `lint stdlib`, since its lint judges the library whole against its uses, the tests of the
-library staged in its modules among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md); a driver file the repository ships adds
-`lint driver files` too; `examples/` or `bench/` adds `examples and benchmarks`; `tools/scripts/` adds `script programs`; a change under
+runs), and a path under `tests/library/` or `tests/support/` adds `lint stdlib`, since its lint judges the library whole against its uses, the tests of the
+library staged in its modules, with the support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md); a driver file the repository ships adds
+`lint driver files` too; a support file of the corpus, or a path under `maxon-bin/`, `runtime/` or `stdlib/`, adds `lint support files`; `examples/` or `bench/` adds `examples and benchmarks`; `tools/scripts/` adds `script programs`; a change under
 `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/` or `vscode-extension/`, or of `RELEASE_NOTES.md`
 (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) adds `site pages`:
 `node scripts/sync-docs.mjs --check` run in `website/`, which fails on a
@@ -836,7 +837,7 @@ only natively, which is how a program meets other worker counts: the gate runs t
 which holds every program to the interpreter too, and then `corpus --behaviours --worker-counts=1,2,4`:
 the programs are compiled once and each executable is run under each count in turn (twice each), with its `MAXON_MAX_PROCS` set for it
 alone (and `WSLENV` naming it, for WSL), so the runner keeps its own width; so the gate runs each such program 8 times natively under four counts; it compiles only the
-programs that have one of the words `async`, `sleep`, `Scheduler`, `parallel`, `spawn`, `post`, `notifyAfter` and `Timer` in a file, or are tests of the runtime, and
+programs that have one of the words `async`, `sleep`, `Scheduler`, `parallel`, `spawn`, `post`, `notifyAfter` and `Timer` in a file, name a support file (whose text is not read for them), or are tests of the runtime, and
 leaves out the rest uncounted. A soak
 is the same flags with `--repeat=300`, which runs 300 copies of each program under each count. A failure names the copy and the worker count. Programs of
 `tests/library/` hold one path of the runtime each to it (a frozen value shared into messages to many services, services
@@ -852,6 +853,25 @@ buffer), so the corpus, `maxon check <file>`, `maxon build <file>`, `fix` and th
 stages only a source at no such path (a spec case, a generated program), and every stage after discovery reads the modules' tier. A
 line that names no tier of the library (neither `stdlib` nor `stdlib/` and a listed module) is `E1910` on that line, and the file is still
 checked, staged in the library's root; a file with no such line is staged in the root.
+
+A program of the corpus may share code with others through support files, the `.maxon` files below `tests/support/`. A line
+`// with: <name>` names one, by its path there with `/` between its parts and without the extension (`// with: with_directive` is
+`tests/support/with_directive.maxon`), one line for each, and the program is compiled with each as a further file of its own module, in the
+program's tier: what a support file offers is `export`ed, and is named bare. A test of the runtime names files that go through the
+runtime's doors, which are below `tests/support/runtime/` (`// with: runtime/<name>`), so that each is in the runtime's tier by itself too.
+The line binds in a program of one file below the home's own `tests/`, as `// tier:` does, and in the file that is compiled alone: a
+support file's own `// with:` lines are not followed. Discovery decides it (`project.supportFilesOf`, from
+`project.discoverSingleFile`), so the corpus, `check`, `build`, `execute`, `fix`, `lint` and the language server compile the program with
+the same files; `fmt` lays out each file by itself. The language server reads the line and an open support file from the editor's
+buffers, as it reads the files of a project, a support file that the disk does not hold yet among them, and checks the program again when
+a support file changes in the editor or on disk. A name of no support file, or one spelled in another case than the file, is `E1912` on its line, and the
+program is still checked, without it. `fix` and a rename change the program alone and no support file. The support files are sources
+of the program's build record, so a build after a change of one compiles.
+
+A support file is no program: the corpus leaves `tests/support/` out of its walk and refuses a path of it. `check` and `lint` take one by
+itself, with no `main`, and only there is it linted: what it exports counts as used, since the programs that name it use it, and an
+unexported declaration that nothing live names is `E3219`. The lint of a program reports nothing in the support files it names, so a
+function of one that the program does not call is no finding of it.
 
 A `.fix` file under `tests/fix/` is a case of `maxon fix`: the program, fixed, must check clean in at most two rounds and be the text
 of the `.fixed` file beside it; a program of one file whose first line is `// expect-error: <code>` must be left with that error first
@@ -894,7 +914,7 @@ link along it and the file itself followed: a link that leads into the tier make
 leads out of it does not, and a network path to a file of the corpus, `\\localhost\c$\...` on Windows, is another place and so
 ordinary; only a checkout's home has a corpus, `project.homeFrom`, and a directory called `tests` anywhere else grants no
 tier), and the corpus, `maxon check <file>`, `maxon build <file>` and the language
-server's check of the open document all ask that one predicate and load it the same way (`project.discoverRuntimeTest`), so no
+server's check of the open document all ask that one predicate and load it the same way (`project.discoverSingleFile`), so no
 command reports a call there as `E3152` that the corpus compiles. It is run natively, since the interpreter does not run the runtime's source, and, when its targets include x64-linux and its link there runs no scheduler, a second time on the machine model by a job of its own (`name [model]`; see "The machine model"). It may
 carry `// expect-ir:` directives as well, which are held, before it runs, to the host's IR of the compile, its own functions' and
 the runtime's (so a claim may be about code only the runtime can write, such as a vector's); a run for another target runs it
@@ -938,6 +958,7 @@ Directives in comments say what the program must do:
 
 | Directive | Meaning |
 |---|---|
+| `// with: name` | the program is compiled with the support file `tests/support/<name>.maxon` as a further file of its module, one line for each (above) |
 | `//> text` | one expected line of stdout, in order (none means stdout must be empty) |
 | `// expect-exit: N` | expected exit code (default 0; a panic exits 2) |
 | `// expect-stderr: text` | the native run's standard error must hold the text (a part of it, as a command case's); the interpreter's run is not held to it |
@@ -2194,7 +2215,7 @@ runner compiles on the target expecting no compile error (`loadStagedCases`), as
 lowered, so that what the case names is a use of the module's declarations; no audit judges the case itself (`ast.ModuleTier.addsUsesOnly`). It reads
 each program of `tests/library` that its `// tier: stdlib/<module>` line stages in a module and that the corpus compiles on the target expecting
 no compile error (`loadStagedPrograms`) the same way: such a program is compiled with the module's files of tests and may call their helpers
-(`project.addStagedTestFiles`), so every program that may call a helper counts as its user. A test that reaches what a module keeps to itself is staged in that module, as Go compiles an
+(`project.addStagedTestFiles`), and with the support files it names, so every program that may call a helper counts as its user. A test that reaches what a module keeps to itself is staged in that module, as Go compiles an
 in-package `_test.go` file in its package: its line `// tier: stdlib/<module>` (the spelling of a spec case's `tier`, read by the same
 `project.tierPlaceOf`) names a module that `stdlib/files.txt` lists. A library declaration that the compiler calls in place of a built-in is
 entered, never named (`ast.reachedThroughBuiltin`). A library that a program gives in place of the shipped one (a spec case's

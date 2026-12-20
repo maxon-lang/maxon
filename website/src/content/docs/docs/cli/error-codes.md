@@ -128,6 +128,14 @@ The compiler reports it as:
 
 - `'{program}' reaches '{place}', a place of the compiler's {tier}, which is part of no program: move the program out of the directory that holds the compiler's {tier}`
 
+### E1912 — `noSupportFile`
+
+A program of the compiler's own corpus of tests has a `// with:` line that names no support file. A support file is a `.maxon` file below `tests/support/`, named by its path there with `/` between its parts and without the extension, spelled as the file is: `// with: with_directive` is `tests/support/with_directive.maxon`. The program is still checked, without that file; correct the name, or write the support file.
+
+The compiler reports it as:
+
+- `'{name}' names no support file: write the path of a '.maxon' file below 'tests/support/', without the extension`
+
 ## Parser (E2xxx)
 
 ### E2001 — `parserUnexpectedToken`
