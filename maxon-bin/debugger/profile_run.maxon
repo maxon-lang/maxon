@@ -172,8 +172,13 @@ function attachedProfile(request ProfileRequest, mutates program ProfiledProgram
 			none gives program.child.billed.clone()
 		end 'billed'
 	#endif
-	sampler.close()
 	let completed = exit.isSome()
+	// The close waits for a thread that stands in an uninterruptible wait, which may last until the program is killed. The finish
+	// comes after the close: the program's end is not reported while a thread of it is the sampler's to collect.
+	#if os(Linux)
+		if not completed then _ = program.child.signalled(Signal.kill)
+	#endif
+	sampler.close()
 	if not completed then program.child.finish()
 	let kind = ProfileRunKind.cpu(request.rateHz as Count, ticks: ticks, durationNanos: minus(lastTick, by: firstTick), billedNanos: billed)
 	let run = ProfileRun.make(executable, exitCode: exit, completed: completed, kind: kind, minPercent: request.minPercent)

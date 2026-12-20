@@ -699,7 +699,8 @@ end 'profileClose'
 // caller surrendered (0 for none), whether a kill ended the process (Linux), and from heldEntriesOffset an entry of
 // heldEntryBytes for each hold, in heldTableBytes of pages of their own. An entry is the key of the thread, or on macOS of
 // the task (heldKeyOf), the table's own reference to it (a duplicated handle on Windows, a send right on macOS, the thread's
-// id on Linux), the signal the thread's stop holds for delivery (Linux), which its resume hands back, and its kind. The own
+// id on Linux), the signal the thread's stop holds for delivery (Linux), which its resume hands back, or heldOwedUnread until
+// its caller has said it, and its kind. The own
 // reference is what lets the table's drop resume a thread whose handle the caller's drop closed first.
 let heldTableBytes = 32768 as Count
 
@@ -728,6 +729,9 @@ let heldKindThread = 0 as Count
 
 let heldKindTask = 1 as Count
 
+// heldOwedUnread is past every signal's number: no one has read what the thread's stop holds, so its detach reads it.
+let heldOwedUnread = 256 as Count
+
 // heldNoKey is GetThreadId's answer for a handle that names no thread; no thread has the id 0.
 let heldNoKey = 0 as Count
 
@@ -737,6 +741,18 @@ let heldNoKey = 0 as Count
 	let heldPtraceDetach = 17 as Count
 
 	let heldPtraceInterrupt = 0x4207 as Count
+
+	let heldPtraceGetSigInfo = 0x4202 as Count
+
+	// The size of a siginfo, where its si_code is, and what the code of a stop that holds no signal carries above its low byte
+	// (PTRACE_EVENT_STOP).
+	let heldSigInfoBytes = 128 as Count
+
+	let heldSigInfoCodeOffset = 8 as Count
+
+	let heldSignalCodeScale = 256 as Count
+
+	let heldEventStop = 128 as Count
 
 	let heldStopBudgetMillis = 10000 as Count
 
@@ -770,7 +786,7 @@ function profileHeldAdd(a0 Count, a1 Count, a2 Count) returns Count
 	let entry = heldEntryAt(a0, index: count)
 	if not heldReferenced(entry, thread: a1) then return 0
 	__Raw.storeWord(entry, offset: heldKeyOffset, value: key)
-	__Raw.storeWord(entry, offset: heldOwedOffset, value: 0)
+	__Raw.storeWord(entry, offset: heldOwedOffset, value: heldOwedUnread)
 	__Raw.storeWord(entry, offset: heldKindOffset, value: a2)
 	__Raw.storeWord(a0, offset: heldCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 	return 1
@@ -804,8 +820,16 @@ function profileHeldResume(a0 Count, a1 Count) returns Count
 end 'profileHeldResume'
 
 // profileHeldLetAllGo is __Builtins.profileHeldLetAllGo(table): every thread the table holds is let go, the last first
-// (heldLetGo), and the table stays open, holding none.
+// (heldLetGo), and the table stays open, holding none. On Linux those that go at once go first, so that none stands stopped
+// while the let-go of another waits out its wait of the kernel.
 function profileHeldLetAllGo(a0 Count)
+	#if os(Linux)
+		var index = heldCount(a0)
+		while index != 0 'atOnce'
+			index = __Raw.wrappingSub(index, right: 1)
+			if heldDetachedOrCollected(a0, entry: heldEntryAt(a0, index: index)) then heldRemoveAt(a0, index: index)
+		end 'atOnce'
+	#endif
 	while heldCount(a0) != 0 'eachHeld'
 		_ = heldLetGo(a0, index: __Raw.wrappingSub(heldCount(a0), right: 1))
 	end 'eachHeld'
@@ -870,7 +894,7 @@ function heldLetGo(base Count, index Count) returns bool
 		_ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: own)
 	#endif
 	#if os(Linux)
-		if not heldDetached(base, thread: own, owed: __Raw.loadWord(entry, offset: heldOwedOffset)) 'stillSeized'
+		if not heldDetached(base, entry: entry) 'stillSeized'
 			heldKill(base, thread: own)
 			return false
 		end 'stillSeized'
@@ -968,24 +992,56 @@ end 'heldUnpin'
 
 	// heldDetached detaches a thread the table holds, handing back the signal its stop held, or collects it where it has left
 	// (heldCollected). A detach is refused while the thread runs, so a refused one is interrupted and asked again until it
-	// stops, within heldStopBudgetMillis; it says whether the thread was let go.
-	function heldDetached(base Count, thread Count, owed Count) returns bool
-		if heldDetachedOrCollected(base, thread: thread, owed: owed) then return true
+	// stops, within heldStopBudgetMillis; it says whether the thread was let go. The time a thread spends in an uninterruptible
+	// wait is not counted, however long: the kernel detaches no thread in one but at the end of the thread that traces it, which
+	// a machine of the scheduler does not reach, and the thread stops once the wait is over.
+	function heldDetached(base Count, entry Count) returns bool
+		if heldDetachedOrCollected(base, entry: entry) then return true
+		let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
 		_ = traceRequest(heldPtraceInterrupt, a1: thread, a2: 0, a3: 0)
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: heldStopBudgetMillis * nanosPerMilli)
+		var deadline = heldStopDeadline()
 		let pause = tracePauseNew()
 		var gone = false
 		while not gone and monotonicNanos() < deadline 'untilStopped'
 			tracePause(pause)
-			gone = heldDetachedOrCollected(base, thread: thread, owed: owed)
+			gone = heldDetachedOrCollected(base, entry: entry)
+			if not gone and threadUninterruptible(thread) then deadline = heldStopDeadline()
 		end 'untilStopped'
 		freeUncounted(pause)
 		return gone
 	end 'heldDetached'
 
-	function heldDetachedOrCollected(base Count, thread Count, owed Count) returns bool
-		return traceRequest(heldPtraceDetach, a1: thread, a2: 0, a3: owed) != 0 or heldCollected(base, thread: thread)
+	function heldStopDeadline() returns Count
+		return __Raw.wrappingAdd(monotonicNanos(), right: heldStopBudgetMillis * nanosPerMilli)
+	end 'heldStopDeadline'
+
+	function heldDetachedOrCollected(base Count, entry Count) returns bool
+		let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
+		return heldDetachedAtStop(thread, owed: __Raw.loadWord(entry, offset: heldOwedOffset)) or heldCollected(base, thread: thread)
 	end 'heldDetachedOrCollected'
+
+	// heldDetachedAtStop detaches a thread that stands stopped, and says whether it did. A thread whose signal is unread is not
+	// detached where the read finds no stop: it could stop for a signal between the two, and a detach that names none cancels it.
+	function heldDetachedAtStop(thread Count, owed Count) returns bool
+		var signal = owed
+		if owed == heldOwedUnread 'unread'
+			signal = heldSignalAtStop(thread)
+			if signal == heldOwedUnread then return false
+		end 'unread'
+		return traceRequest(heldPtraceDetach, a1: thread, a2: 0, a3: signal) != 0
+	end 'heldDetachedAtStop'
+
+	// heldSignalAtStop is the signal the thread's stop holds for delivery, 0 where the stop is an event's, and heldOwedUnread
+	// where the thread is not stopped.
+	function heldSignalAtStop(thread Count) returns Count
+		let info = allocUncounted(heldSigInfoBytes)
+		let stopped = traceRequest(heldPtraceGetSigInfo, a1: thread, a2: 0, a3: info) != 0
+		let signal = __Raw.loadWord(info, offset: 0) and lowHalfMask
+		let code = __Raw.loadWord(info, offset: heldSigInfoCodeOffset) and lowHalfMask
+		freeUncounted(info)
+		if not stopped then return heldOwedUnread
+		return 0 if code / heldSignalCodeScale == heldEventStop else signal
+	end 'heldSignalAtStop'
 
 	// heldCollected is whether a thread the table holds has left and is collected. A traced thread that has left, its process
 	// with it, is hidden from its real parent's wait until its tracer waits for it, so this process collects it with that wait,

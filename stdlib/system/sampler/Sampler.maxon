@@ -243,22 +243,25 @@
 		end 'CpuNanos'
 
 		// `owed` is the signal the stop was holding for delivery, and the detach hands it back: detaching
-		// with `NoTraceSignal` from a signal-delivery-stop cancels it, and a cancelled preemption `SIGURG`
+		// with no signal from a signal-delivery-stop cancels it, and a cancelled preemption `SIGURG`
 		// leaves that machine unpreempted for the rest of the run.
-		// `left` is a thread that is leaving (TraceThreadState.isLeaving), which no stop will hold, and `unstopped` one that did
-		// not stop within TraceStopBudgetNanos.
+		// `left` is a thread that is leaving (TraceThreadState.isLeaving), which no stop will hold, `waiting` one in an
+		// uninterruptible wait, which stops once the wait is over, and `unstopped` one that did not stop within
+		// TraceStopBudgetNanos.
 		union StopArrival
 			left
+			waiting
 			unstopped
 			held(owed debuggee.DebuggeeSignal)
 
-			function owedSignal() returns debuggee.DebuggeeSignal
+			function isWaiting() returns bool
 				return match self 'which'
+					waiting gives true
 					left or
-					unstopped gives debuggee.NoTraceSignal
-					held(owed) gives owed
+					unstopped or
+					held gives false
 				end 'which'
-			end 'owedSignal'
+			end 'isWaiting'
 		end 'StopArrival'
 	#endif
 
@@ -341,6 +344,8 @@
 	end 'ThreadWatch'
 
 	typealias ThreadWatchArray = Array with ThreadWatch
+
+	typealias PendingThreads = Array with debuggee.RegisterWord
 
 	public type SampledModule
 		public let base as debuggee.RegisterWord
@@ -458,12 +463,15 @@
 		var heldTable as debuggee.__ManagedHeldThreads
 		let cyclesPerNano as FullRangeFloat
 		var watches as ThreadWatchArray
+		// pending are the threads of the held table that were seized and interrupted on Linux and whose stop is still to come: a
+		// detach needs the stop, and the stop comes whether or not anyone still asks for the thread (letStoppedGo).
+		var pending as PendingThreads
 		export var trace as debuggee.ProcessTrace
 
 		// opened is the process every `open` builds: a piece the host has no use of is the empty one, no handle on Linux, no cycle
 		// rate off Windows, no trace off Linux.
 		static function opened(consumes process debuggee.__ManagedHandle, pid debuggee.RegisterWord, consumes scratch debuggee.ScratchPages, consumes window debuggee.ScratchPages, consumes heldTable debuggee.__ManagedHeldThreads, cyclesPerNano FullRangeFloat, consumes trace debuggee.ProcessTrace) returns SampledProcess
-			return Self{process: process, pid: pid, scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), heldTable: heldTable, cyclesPerNano: cyclesPerNano, watches: ThreadWatchArray.create(0), trace: trace}
+			return Self{process: process, pid: pid, scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), heldTable: heldTable, cyclesPerNano: cyclesPerNano, watches: ThreadWatchArray.create(0), pending: PendingThreads.create(0), trace: trace}
 		end 'opened'
 
 		/// True where a frame-pointer walk may continue through code outside the sampled program (macOS,
@@ -563,6 +571,7 @@
 		end 'track'
 
 		public function threads(mutates self) returns SampledThreadArray
+			self.letStoppedGo()
 			var found = SampledThreadArray.create(0)
 			#if os(Windows) and arch(x64)
 				var cursor = 0 as debuggee.RegisterWord
@@ -608,18 +617,69 @@
 			end 'held'
 		end 'requireHeld'
 
-		/// Let go of a thread `threads()` handed out, resuming it first where this process holds it.
+		/// Let go of a thread `threads()` handed out, resuming it first where this process holds it. On Linux the release of a
+		/// thread whose last hold answered `uninterruptible` or `unreadable` takes that hold's stop back, which can be done only
+		/// once the thread's wait is over, so it returns then, however long the wait is; where `threads()` handed the thread out
+		/// more than once, the release of the last does.
 		public function release(mutates self, thread SampledThread)
 			match self.slotOf(thread) 'held'
 				none then return
 				at(index) then break
 			end 'held'
-			_ = self.heldTable.letGo(thread.rawHandle())
+			self.letStoppedGo()
+			let raw = thread.rawHandle()
+			if self.isHeld(raw) or (self.heldTable.holds(raw) and not self.isOpenTwice(thread)) then _ = self.letGo(raw)
 			match self.slotOf(thread) 'stillKnown'
 				none then panic("SampledProcess.release: resuming a thread forgot it")
 				at(index) then self.dropThread(index)
 			end 'stillKnown'
 		end 'release'
+
+		// isOpenTwice is whether `threads()` handed the thread out more than once, and more than one of them is still open.
+		function isOpenTwice(thread SampledThread) returns bool
+			var found = false
+			for open in self.openThreads 'eachHandle'
+				if not open.names(thread) then continue
+				if found then return true
+				found = true
+			end 'eachHandle'
+			return false
+		end 'isOpenTwice'
+
+		// isHeld is whether a hold keeps the thread stopped, which the held table alone does not say: it has the pending ones too.
+		function isHeld(raw debuggee.RegisterWord) returns bool
+			return self.heldTable.holds(raw) and not self.pending.contains(raw)
+		end 'isHeld'
+
+		// forgetPending takes the thread off the pending ones, and says whether it was one.
+		function forgetPending(mutates self, raw debuggee.RegisterWord) returns bool
+			if not self.pending.contains(raw) then return false
+			var kept = PendingThreads.create(0)
+			for other in self.pending 'eachPending'
+				if other != raw then kept.push(other)
+			end 'eachPending'
+			self.pending = kept
+			return true
+		end 'forgetPending'
+
+		// letGo lets a thread the held table has go: false where its process was killed instead, on Linux, which leaves the table
+		// with none.
+		function letGo(mutates self, raw debuggee.RegisterWord) returns bool
+			_ = self.forgetPending(raw)
+			if self.heldTable.resume(raw) then return true
+			self.pending.clear()
+			return false
+		end 'letGo'
+
+		// letStoppedGo lets every pending thread go that can go without a wait. Every operation that changes the sampler begins
+		// with it, since a pending thread stops when its wait ends, and would stand stopped until someone asked for it.
+		function letStoppedGo(mutates self)
+			#if os(Linux)
+				for raw in self.pending.clone() 'eachPending'
+					if self.goesAtOnce(raw) then _ = self.letGo(raw)
+				end 'eachPending'
+			#endif
+		end 'letStoppedGo'
 
 		function dropThread(mutates self, index ElementIndex)
 			var dropped = try self.openThreads.remove(index) otherwise panic("SampledProcess.dropThread: index {index} came from a search of the table")
@@ -630,6 +690,7 @@
 		/// leave the reading behind (Linux, macOS), the least it has run.
 		public function cycles(mutates self, thread SampledThread) returns SampleReading throws SamplerError
 			try self.requireHeld(thread)
+			self.letStoppedGo()
 			#if os(Windows) and arch(x64)
 				return SampleReading.settled(self.nanosOfCycles(__Builtins.profileThreadCycles(thread.rawHandle()) as debuggee.RegisterWord))
 			#endif
@@ -663,7 +724,7 @@
 			// readingOf is a reading of a thread's clock the host may leave behind while the thread runs: the clock moves when the
 			// thread leaves its processor, as a hold makes it.
 			function readingOf(thread SampledThread, cycles SampleCycles, running bool) returns SampleReading
-				if running and not self.heldTable.holds(thread.rawHandle()) then return SampleReading.running(cycles)
+				if running and not self.isHeld(thread.rawHandle()) then return SampleReading.running(cycles)
 				return SampleReading.settled(cycles)
 			end 'readingOf'
 		#endif
@@ -743,41 +804,49 @@
 		/// where the process is the caller's own, whose held thread could hold a lock the caller's next step takes. `uninterruptible`,
 		/// on Linux, is a thread in a wait of the kernel that nothing but its end ends, which no stop reaches: it is not held, and
 		/// a hold asked again once the wait is over stops it or finds it gone, since an exiting thread may wait so before the
-		/// system shows its exit.
+		/// system shows its exit. The thread may stop as its wait ends, and stays stopped until the next call of `threads`, `hold`,
+		/// `cycles`, `resume`, `modules`, `listedModules` or `release` finds it so: after `uninterruptible`, and after `unreadable`,
+		/// hold the thread again or release it.
 		public function hold(mutates self, thread SampledThread) returns SampleHold throws SamplerError
 			try self.requireHeld(thread)
 			let raw = thread.rawHandle()
-			if self.heldTable.holds(raw) then throw SamplerError.alreadyHeld
+			if self.isHeld(raw) then throw SamplerError.alreadyHeld
 			if self.pid == (try Process.id() as debuggee.RegisterWord otherwise panic("out of range")) then throw SamplerError.ownProcess
 			#if os(Linux)
-				let id = try raw as debuggee.DebuggeeThreadId otherwise panic("out of range")
-				match self.seizeForStop(id) 'seized'
-					uninterruptible then return SampleHold.uninterruptible
-					gone then return SampleHold.threadGone
-					held then break
-				end 'seized'
-				match self.interruptedAndHeld(id) 'arrival'
-					left then return self.letGoAs(id, hold: SampleHold.threadGone)
-					unstopped then return self.letGoAs(id, hold: SampleHold.unreadable)
-					held(owed) then self.heldTable.owe(raw, signal: owed as debuggee.RegisterWord)
-				end 'arrival'
+				// A pending thread stays seized, so it is taken off the list before the others are let go.
+				let seized = self.forgetPending(raw)
+				self.letStoppedGo()
+				if not seized 'unseized'
+					match self.seizeForStop(try raw as debuggee.DebuggeeThreadId otherwise panic("out of range")) 'seized'
+						uninterruptible then return SampleHold.uninterruptible
+						gone then return SampleHold.threadGone
+						held then break
+					end 'seized'
+				end 'unseized'
+				return self.heldOnceSeized(thread)
 			#else
 				if not self.heldTable.suspend(raw) then return SampleHold.threadGone
+				// Windows suspends a thread whose exit has begun and reads its registers as at its last stop.
+				#if os(Windows) and arch(x64)
+					if self.exiting(raw) 'exiting'
+						_ = self.letGo(raw)
+						return SampleHold.threadGone
+					end 'exiting'
+				#endif
+				return self.heldAsRead(thread)
 			#endif
-			// Windows suspends a thread whose exit has begun and reads its registers as at its last stop.
-			#if os(Windows) and arch(x64)
-				if self.exiting(raw) 'exiting'
-					_ = self.heldTable.letGo(raw)
-					return SampleHold.threadGone
-				end 'exiting'
-			#endif
+		end 'hold'
+
+		// heldAsRead is the hold of a thread that stands stopped, let go where its registers cannot be read.
+		function heldAsRead(mutates self, thread SampledThread) returns SampleHold
+			let raw = thread.rawHandle()
 			let registers = self.heldRegisters(raw)
 			if not registers.isSome() 'noRegisters'
-				_ = self.heldTable.letGo(raw)
+				_ = self.letGo(raw)
 				return self.unreadHold(raw)
 			end 'noRegisters'
 			return SampleHold.held(HeldThread.of(thread, registers: registers.unwrap()))
-		end 'hold'
+		end 'heldAsRead'
 
 		// unreadHold is the hold of a thread let go after its registers could not be read, which is gone where it ended meanwhile.
 		function unreadHold(raw debuggee.RegisterWord) returns SampleHold
@@ -910,12 +979,13 @@
 		/// Let `held` run again. Throws `notHeld` where it was resumed already.
 		public function resume(mutates self, held HeldThread) throws SamplerError
 			try self.requireHold(held)
-			_ = self.heldTable.letGo(held.thread.rawHandle())
+			_ = self.letGo(held.thread.rawHandle())
+			self.letStoppedGo()
 		end 'resume'
 
 		function requireHold(held HeldThread) throws SamplerError
 			try self.requireHeld(held.thread)
-			if not self.heldTable.holds(held.thread.rawHandle()) then throw SamplerError.notHeld
+			if not self.isHeld(held.thread.rawHandle()) then throw SamplerError.notHeld
 		end 'requireHold'
 
 		// copiedFrom copies up to `count` bytes of the process's memory at `address` into the window, a page at a time, and
@@ -981,7 +1051,43 @@
 				return self.trace.threadState(try self.pid as debuggee.DebuggeeProcessId otherwise panic("out of range"), thread: try id as debuggee.DebuggeeThreadId otherwise panic("out of range"))
 			end 'threadState'
 
-			function canBeTraced() returns TraceProbe
+			// heldOnceSeized interrupts a thread this sampler has seized and holds it at its stop. The seize cannot be undone while
+			// the thread does not stop, so a thread that waits, or that did not stop within the budget, stays seized as pending.
+			function heldOnceSeized(mutates self, thread SampledThread) returns SampleHold
+				let raw = thread.rawHandle()
+				match self.interruptedAndHeld(try raw as debuggee.DebuggeeThreadId otherwise panic("out of range")) 'arrival'
+					left then return self.leavingHold(raw)
+					waiting then return self.pendingHold(raw, hold: SampleHold.uninterruptible)
+					unstopped then return self.pendingHold(raw, hold: SampleHold.unreadable)
+					held(owed) then self.heldTable.owe(raw, signal: owed as debuggee.RegisterWord)
+				end 'arrival'
+				return self.heldAsRead(thread)
+			end 'heldOnceSeized'
+
+			function pendingHold(mutates self, raw debuggee.RegisterWord, consumes hold SampleHold) returns SampleHold
+				self.pending.push(raw)
+				return hold
+			end 'pendingHold'
+
+			// leavingHold is the hold of a seized thread that is leaving, which is collected once it has left; one that waits
+			// uninterruptibly on its way out is left pending, since the wait may be long.
+			function leavingHold(mutates self, raw debuggee.RegisterWord) returns SampleHold
+				if self.threadState(raw).isIn(debuggee.TraceProcessState.uninterruptible) then return self.pendingHold(raw, hold: SampleHold.threadGone)
+				_ = self.letGo(raw)
+				return SampleHold.threadGone
+			end 'leavingHold'
+
+			// goesAtOnce is whether the let-go of a seized thread has nothing to wait for: the thread stands stopped, or has left
+			// and can be collected, which a leader can be only once no other thread of its process is left.
+			function goesAtOnce(raw debuggee.RegisterWord) returns bool
+				if self.trace.readGeneralRegisters(try raw as debuggee.DebuggeeThreadId otherwise panic("out of range")) then return true
+				if not self.threadState(raw).hasLeft() then return false
+				return raw != self.pid or SampledProcess.noProcessRuns(try self.pid as Pid otherwise panic("out of range"))
+			end 'goesAtOnce'
+
+			// The leader is let go whatever its probe found, but for one that waits past the budget or does not stop within it, which
+			// stays pending: the seize was taken, so the process can be traced.
+			function canBeTraced(mutates self) returns TraceProbe
 				let leader = try self.pid as debuggee.DebuggeeThreadId otherwise panic("out of range")
 				var outcome = self.seizeForStop(leader)
 				let started = Clock.nowNanos()
@@ -994,8 +1100,18 @@
 					uninterruptible then return TraceProbe.traceable
 					held then break
 				end 'seized'
-				let arrival = self.interruptedAndHeld(leader)
-				return TraceProbe.traceable if self.letGo(leader, owed: arrival.owedSignal()) else TraceProbe.killed
+				var arrival = self.interruptedAndHeld(leader)
+				while arrival.isWaiting() and Clock.elapsedNanos(started) <= TraceStopBudgetNanos 'untilItsWaitEnds'
+					self.pauseAfterSpinning(started)
+					arrival = self.awaitStop(leader)
+				end 'untilItsWaitEnds'
+				match arrival 'arrival'
+					waiting or
+					unstopped then self.pending.push(self.pid)
+					left or
+					held then return TraceProbe.traceable if self.letGo(self.pid) else TraceProbe.killed
+				end 'arrival'
+				return TraceProbe.traceable
 			end 'canBeTraced'
 
 			// A thread that is leaving is gone before it is seized: the seize would succeed and no stop would follow.
@@ -1014,20 +1130,6 @@
 				end 'refused'
 				return true
 			end 'holdForStop'
-
-			// letGo detaches a seized thread, handing back the signal its stop owes, or kills its process where it cannot be
-			// detached within the budget (the runtime's heldLetGo); false for the kill.
-			function letGo(thread debuggee.DebuggeeThreadId, owed debuggee.DebuggeeSignal) returns bool
-				let raw = try thread as debuggee.RegisterWord otherwise panic("out of range")
-				self.heldTable.owe(raw, signal: owed as debuggee.RegisterWord)
-				return self.heldTable.resume(raw)
-			end 'letGo'
-
-			// letGoAs lets go of a seized thread that never stopped, which owes no signal, and answers its hold.
-			function letGoAs(thread debuggee.DebuggeeThreadId, consumes hold SampleHold) returns SampleHold
-				_ = self.letGo(thread, owed: debuggee.NoTraceSignal)
-				return hold
-			end 'letGoAs'
 
 			function pauseAfterSpinning(started InstantNanos)
 				if Clock.elapsedNanos(started) > TraceStopSpinNanos 'spunLongEnough'
@@ -1049,9 +1151,11 @@
 					if self.trace.readGeneralRegisters(thread) 'stopped'
 						return StopArrival.held(self.trace.signalAwaitingDelivery(thread))
 					end 'stopped'
-					if Clock.elapsedNanos(started) > TraceStopSpinNanos and self.threadState(try thread as debuggee.RegisterWord otherwise panic("out of range")).isLeaving() 'leaving'
-						return StopArrival.left
-					end 'leaving'
+					if Clock.elapsedNanos(started) > TraceStopSpinNanos 'spunLongEnough'
+						let state = self.threadState(try thread as debuggee.RegisterWord otherwise panic("out of range"))
+						if state.isLeaving() then return StopArrival.left
+						if state.isIn(debuggee.TraceProcessState.uninterruptible) then return StopArrival.waiting
+					end 'spunLongEnough'
 					self.pauseAfterSpinning(started)
 				end 'untilItHasStopped'
 				return StopArrival.unstopped
@@ -1062,6 +1166,7 @@
 		/// has ended (`noSuchProcess`) or `deadlineMs` has passed since `started`, a reading of `Clock.nowMs` (`moduleListUnavailable`),
 		/// and is read at least once whatever the deadline.
 		public function modules(mutates self, started InstantMs, deadlineMs clock.DurationMs) returns SampledModuleArray throws SamplerError
+			self.letStoppedGo()
 			let processId = try self.pid as Pid otherwise panic("out of range")
 			#if not os(Linux)
 				// How long the loader takes is the target's to decide: a starved or stopped target lists late, never wrongly, so only
@@ -1083,6 +1188,7 @@
 		/// The modules the system lists for the process now, with none of the wait of `modules`: none while the loader has not
 		/// listed them, nor for a process whose exit has taken its list, and on Linux, whose images are static.
 		public function listedModules(mutates self) returns SampledModuleArray
+			self.letStoppedGo()
 			var modules = SampledModuleArray.create(0)
 			#if os(Windows) and arch(x64)
 				if not self.loaderHasInitialized() then return modules
@@ -1225,8 +1331,11 @@
 			end 'machBaseName'
 		#endif
 
+		/// Let every thread go and release what the sampler holds. On Linux a thread whose last hold answered `uninterruptible` or
+		/// `unreadable` is let go once its wait is over, as `release` lets it, and the close returns then.
 		public function close(mutates self)
 			self.heldTable.release()
+			self.pending.clear()
 			for mutates thread in self.openThreads 'eachThread'
 				thread.release()
 			end 'eachThread'

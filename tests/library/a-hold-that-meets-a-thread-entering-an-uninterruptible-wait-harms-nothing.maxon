@@ -1,0 +1,200 @@
+// tier: stdlib/system/sampler
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// A hold looks at its thread before it seizes it, and the thread may enter an uninterruptible wait between the two. The program
+// makes that certain: it seizes the thread itself, as the hold does, with options that stop the process the thread starts, so the
+// thread goes into the wait of its clone, and only then runs the rest of the hold. The process it samples is itself as a child,
+// which starts a process for each line it reads and then says so, which a child left stopped, or killed, does not.
+//> the hold: uninterruptible, at once: true, the child runs: true
+//> a hold in the wait: uninterruptible
+//> a hold after the wait: held
+//> the child: ran
+//> after a listing, the child: ran
+//> after a release, the child: ran
+//> after a close, the child: ran
+//> the child ended with 0
+typealias TraceWord = int(0 to i64.max)
+
+typealias SeizedIds = Array with SampledThreadId
+
+let ptraceSeize = 0x4206 as TraceWord
+
+let ptraceInterrupt = 0x4207 as TraceWord
+
+// startsAreTraced is PTRACE_O_TRACEVFORK and PTRACE_O_TRACECLONE: a process a thread starts is seized too, and begins stopped.
+let startsAreTraced = 0x0000000C as TraceWord
+
+let reportBudgetMs = 10000
+
+let startDeadlineMs = 20000
+
+// atOnceMs is far below the 10 s a hold gives a thread to stop, and far above what a loaded host takes to answer one.
+let atOnceMs = 5000
+
+// StartHeld is a thread seized as a hold seizes it, in the wait of a clone, and the process of that clone, which stays stopped.
+type StartHeld
+	let thread as SampledThread
+	let started as DebuggeeThreadId
+
+	static function of(consumes thread SampledThread, started DebuggeeThreadId) returns StartHeld
+		return StartHeld{thread: thread, started: started}
+	end 'of'
+end 'StartHeld'
+
+function child() returns ExitCode
+	print("ready\n")
+	var input = Console.stdin()
+	while true 'lines'
+		match try input.readLine() otherwise return 9 'read'
+			line then startOne()
+			ended then return 0
+		end 'read'
+		print("ran\n")
+	end 'lines'
+	return 0
+end 'child'
+
+function startOne()
+	let own = try Process.executablePath() otherwise return
+	_ = try Subprocess.run(Executable.path(own), arguments: ["one", "two"], deadline: startDeadlineMs) otherwise return
+end 'startOne'
+
+function traced(request TraceWord, thread SampledThreadId, data TraceWord) returns bool
+	return __Builtins.debugTraceRequest(request, try thread as TraceWord otherwise panic("a thread id is no negative word"), 0, data) != 0
+end 'traced'
+
+// listedIds is the threads of the child, none of them kept open.
+function listedIds(mutates sampled SampledProcess) returns SeizedIds
+	var ids = SeizedIds.create(0)
+	for thread in sampled.threads() 'threads'
+		ids.push(thread.id)
+		sampled.release(thread)
+	end 'threads'
+	return ids
+end 'listedIds'
+
+// listedAs is the thread of the child with an id, the one thread kept open.
+function listedAs(mutates sampled SampledProcess, id SampledThreadId) returns SampledThread
+	var found = Option.none as Option with SampledThread
+	for thread in sampled.threads() 'threads'
+		if thread.id == id 'named'
+			found = Option.some(thread.clone())
+		end 'named' else 'other'
+			sampled.release(thread)
+		end 'other'
+	end 'threads'
+	return found.unwrap()
+end 'listedAs'
+
+// unseized lets a seized thread that runs go: it is interrupted, and its stop answered with the signal the stop holds.
+function unseized(trace ProcessTrace, id SampledThreadId)
+	_ = traced(ptraceInterrupt, thread: id, data: 0)
+	let thread = id as DebuggeeThreadId
+	if trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(thread)).arrived() then _ = trace.detach(thread, signal: trace.signalAwaitingDelivery(thread))
+end 'unseized'
+
+// startHeld seizes every thread of the child and has it start a process, which is kept stopped, and lets every thread go but the
+// one that started it, which the sampler's table takes as it takes a thread the hold has seized.
+function startHeld(mutates sampled SampledProcess, trace ProcessTrace, streaming StreamingSubprocess) returns StartHeld
+	var seized = listedIds(sampled)
+	for id in seized 'seizes'
+		if not traced(ptraceSeize, thread: id, data: startsAreTraced) then panic("thread {id} of the child could not be seized")
+	end 'seizes'
+	try streaming.writeStdinLine("go") otherwise panic("the child reads its input")
+	let child = try sampled.pid as DebuggeeProcessId otherwise panic("a process id is no negative word")
+	var begun = SeizedIds.create(0)
+	while true 'reports'
+		let (at, signal, event) = match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(child)) 'report'
+			stopped(thread, held, what) gives (thread, held, what)
+			nothing or
+			exited or
+			killed panic("the child started no process")
+		end 'report'
+		let id = at as SampledThreadId
+		// The started process reports its first stop before its clone's thread reports the clone or after it, and stays in it.
+		if trace.threadState(child, thread: at).hasLeft() 'ofTheStarted'
+			begun.push(id)
+			continue 'reports'
+		end 'ofTheStarted'
+		if not seized.contains(id) then seized.push(id)
+		// A thread that begins seized, or stopped for an interrupt, made nothing: the kernel's message is 0 there.
+		let made = 0 as DebuggeeThreadId if event == TraceEvent.signalStop else try trace.cloneChild(at) otherwise 0
+		_ = trace.resume(at, signal: signal if event == TraceEvent.signalStop else 0, stepping: false)
+		if made == 0 or not trace.threadState(child, thread: made).hasLeft() then continue 'reports'
+		// A detach is refused until the process stands in its first stop.
+		if not begun.contains(made as SampledThreadId) and not trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(made)).arrived() then panic("the started process did not begin stopped")
+		for other in seized 'others'
+			if other != id then unseized(trace, id: other)
+		end 'others'
+		if not sampled.heldTable.add(try id as RegisterWord otherwise panic("a thread id fits a word")) then panic("the held table takes every thread on Linux")
+		return StartHeld.of(listedAs(sampled, id: id), started: made)
+	end 'reports'
+end 'startHeld'
+
+// letStart lets the started process run, which ends the wait of its clone.
+function letStart(trace ProcessTrace, held StartHeld)
+	if not trace.detach(held.started, signal: 0) then panic("the started process could not be let go")
+end 'letStart'
+
+// waitEnded ends the wait of the clone and returns once the thread has stopped for the hold's interrupt.
+function waitEnded(trace ProcessTrace, held StartHeld)
+	letStart(trace, held: held)
+	if not trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(held.thread.id as DebuggeeThreadId)).arrived() then panic("the thread did not stop once its wait was over")
+end 'waitEnded'
+
+function nextLine(mutates out ChildOutputReader) returns String
+	return match consumes try out.readLine() otherwise return "unread" 'read'
+		line(text) gives text
+		ended gives "ended"
+	end 'read'
+end 'nextLine'
+
+function main() returns ExitCode
+	if CommandLine.args().count() == 3 then return 0
+	if CommandLine.args().count() == 2 then return child()
+	let own = try Process.executablePath() otherwise return 2
+	var streaming = try StreamingSubprocess.spawn(Executable.path(own), arguments: ["child"]) otherwise return 3
+	var out = try streaming.takeStdout() otherwise return 4
+	if nextLine(out) != "ready" then return 5
+	let pid = try streaming.processId() otherwise return 6
+	var sampled = try SampledProcess.open(pid) otherwise return 7
+	var trace = ProcessTrace.create()
+	let holding = startHeld(sampled, trace: trace, streaming: streaming)
+	let began = Clock.nowMs()
+	let first = sampled.heldOnceSeized(holding.thread)
+	print("the hold: {first.name}, at once: {Clock.remainingMs(began, deadlineMs: atOnceMs) > 0}, the child runs: {not SampledProcess.noProcessRuns(pid)}\n")
+	let second = try sampled.hold(holding.thread) otherwise return 8
+	print("a hold in the wait: {second.name}\n")
+	waitEnded(trace, held: holding)
+	let third = try sampled.hold(holding.thread) otherwise return 9
+	print("a hold after the wait: {third.name}\n")
+	match third 'third'
+		held(stopped) then try sampled.resume(stopped) otherwise return 10
+		threadGone or
+		uninterruptible or
+		unreadable then return 11
+	end 'third'
+	print("the child: {nextLine(out)}\n")
+	sampled.release(holding.thread)
+	let listing = startHeld(sampled, trace: trace, streaming: streaming)
+	_ = sampled.heldOnceSeized(listing.thread)
+	waitEnded(trace, held: listing)
+	_ = listedIds(sampled)
+	print("after a listing, the child: {nextLine(out)}\n")
+	sampled.release(listing.thread)
+	let releasing = startHeld(sampled, trace: trace, streaming: streaming)
+	_ = sampled.heldOnceSeized(releasing.thread)
+	letStart(trace, held: releasing)
+	sampled.release(releasing.thread)
+	print("after a release, the child: {nextLine(out)}\n")
+	let closing = startHeld(sampled, trace: trace, streaming: streaming)
+	_ = sampled.heldOnceSeized(closing.thread)
+	letStart(trace, held: closing)
+	sampled.close()
+	print("after a close, the child: {nextLine(out)}\n")
+	trace.close()
+	streaming.closeStdin()
+	print("the child ended with {try streaming.wait() otherwise 99}\n")
+	streaming.release()
+	return 0
+end 'main'
