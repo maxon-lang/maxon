@@ -53,6 +53,13 @@ function expectDebugAt(f ir.IrFunction, kind ir.DebugKind, binding Count, reg ir
 	panic("{label}: missing {kind.name}(binding={binding}, reg=%{reg}, block=b{block})")
 end 'expectDebugAt'
 
+function expectNoDebugAt(f ir.IrFunction, kind ir.DebugKind, binding Count, block Count, label String)
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if e.kind == kind and e.binding == binding and e.block == block then panic("{label}: unexpected {kind.name}(binding={binding}, block=b{block})")
+	end 'entries'
+end 'expectNoDebugAt'
+
 function expectPieceValues(f ir.IrFunction, name String, off0 Count, off1 Count, r0 ir.Reg, r1 ir.Reg, rMut ir.Reg, rJoin ir.Reg, sets p0 Count, sets p1 Count)
 	p0 = expectPiece(f, name: name, piece: off0, body: ir.ownBody, label: "{name}+{off0}")
 	p1 = expectPiece(f, name: name, piece: off1, body: ir.ownBody, label: "{name}+{off1}")
@@ -88,12 +95,34 @@ function runSplitAndVerify(mutates f ir.IrFunction, p ast.Project, isBox bool, l
 	splitVerify(p, f: f, label: label)
 end 'runSplitAndVerify'
 
-function emitJoinArm(mutates b ir.BpFn, arm ir.BlockID, join ir.BlockID, tyIdx ir.Index, first ir.Word, second ir.Word)
+function allocBox(mutates b ir.BpFn, blk ir.BlockID, bytes Count, tyIdx ir.Index) returns ir.Reg
 	let box = b.b.f.newReg(ir.IrKind.kindManaged)
-	b.b.emit(arm, i: ir.newAlloc(box, bytes: 16, ty: tyIdx, drop: 0))
-	let c0 = b.konst(arm, value: first)
-	let c1 = b.konst(arm, value: second)
-	initAggregate(b, blk: arm, obj: box, off0: 0, v0: c0, off1: 8, v1: c1)
+	b.b.emit(blk, i: ir.newAlloc(box, bytes: bytes, ty: tyIdx, drop: 0))
+	return box
+end 'allocBox'
+
+function allocInitPairBox(mutates b ir.BpFn, blk ir.BlockID, tyIdx ir.Index, first ir.Word, second ir.Word) returns ir.Reg
+	let box = allocBox(b, blk: blk, bytes: 16, tyIdx: tyIdx)
+	let c0 = b.konst(blk, value: first)
+	let c1 = b.konst(blk, value: second)
+	initAggregate(b, blk: blk, obj: box, off0: 0, v0: c0, off1: 8, v1: c1)
+	return box
+end 'allocInitPairBox'
+
+function storeFieldWord(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Count, value ir.Word) returns ir.Reg
+	let r = b.konst(blk, value: value)
+	b.b.emit(blk, i: ir.newStoreField(obj, offset: offset, src: r, borrow: false))
+	return r
+end 'storeFieldWord'
+
+function finishAfterFieldStore(mutates b ir.BpFn, join ir.BlockID, obj ir.Reg, offset Count, value ir.Word, left ir.Reg, sets stored ir.Reg) returns ir.IrFunction
+	stored = storeFieldWord(b, blk: join, obj: obj, offset: offset, value: value)
+	let loaded = emitLoadField(b, blk: join, obj: obj, offset: offset)
+	return finishReturningSum(b, join: join, left: left, right: loaded)
+end 'finishAfterFieldStore'
+
+function emitJoinArm(mutates b ir.BpFn, arm ir.BlockID, join ir.BlockID, tyIdx ir.Index, first ir.Word, second ir.Word)
+	let box = allocInitPairBox(b, blk: arm, tyIdx: tyIdx, first: first, second: second)
 	b.jumpTo(arm, target: join, args: ir.regs1(box))
 end 'emitJoinArm'
 
@@ -154,8 +183,7 @@ function buildConditionalMutFn(mutates b ir.BpFn, obj ir.Reg, off0 Count, v0 ir.
 	let cond = b.loadedParam(entry, param: 0)
 	initAggregate(b, blk: entry, obj: obj, off0: off0, v0: v0, off1: off1, v1: v1)
 	b.b.terminate(entry, t: ir.newBranch(cond, ifTrue: branch, ifFalse: joinBlk))
-	v2 = b.konst(branch, value: mutVal)
-	b.b.emit(branch, i: ir.newStoreField(obj, offset: off1, src: v2, borrow: false))
+	v2 = storeFieldWord(b, blk: branch, obj: obj, offset: off1, value: mutVal)
 	b.b.terminate(branch, t: ir.newJump(joinBlk))
 	joinRead = emitLoadField(b, blk: joinBlk, obj: obj, offset: off1)
 	return joinBlk
@@ -182,8 +210,7 @@ test 'BoxSlots split debug handles aliasing, field mutation, conditional join wa
 	let v1 = b.konst(entry, value: 11)
 	let tyIdx = ir.indexOf(b.b.f.types.count())
 	b.b.f.types.push(ty)
-	let box1 = b.b.f.newReg(ir.IrKind.kindManaged)
-	b.b.emit(entry, i: ir.newAlloc(box1, bytes: 24, ty: tyIdx, drop: 0))
+	let box1 = allocBox(b, blk: entry, bytes: 24, tyIdx: tyIdx)
 	var v2 as ir.Reg
 	var readB as ir.Reg
 	let join = buildConditionalMutFn(b, obj: box1, off0: 0, v0: sInit, off1: 16, v1: v1, mutVal: 22, v2: v2, joinRead: readB)
@@ -192,12 +219,9 @@ test 'BoxSlots split debug handles aliasing, field mutation, conditional join wa
 	let moved0 = b.b.f.newReg(ir.IrKind.kindString)
 	b.b.emit(join, i: ir.newMoveAt(moved0, addr: addr0))
 	b.b.emit(join, i: ir.newDrop(box1, ty: tyIdx))
-	let box2 = b.b.f.newReg(ir.IrKind.kindManaged)
-	b.b.emit(join, i: ir.newAlloc(box2, bytes: 24, ty: tyIdx, drop: 0))
-	let v3 = b.konst(join, value: 33)
-	b.b.emit(join, i: ir.newStoreField(box2, offset: 16, src: v3, borrow: false))
-	let read2 = emitLoadField(b, blk: join, obj: box2, offset: 16)
-	var f = finishReturningSum(b, join: join, left: readB, right: read2)
+	let box2 = allocBox(b, blk: join, bytes: 24, tyIdx: tyIdx)
+	var v3 as ir.Reg
+	var f = finishAfterFieldStore(b, join: join, obj: box2, offset: 16, value: 33, left: readB, stored: v3)
 	let idA = addLocal(f, name: "a", ty: ty, body: ir.ownBody, reg: box1, block: 0, offset: 6)
 	let idAlias = addLocal(f, name: "alias", ty: ty, body: ir.ownBody, reg: box1, block: 0, offset: 6)
 	f.debug.push(ir.DebugEntry.value(idA, reg: box2, block: 2, offset: 7))
@@ -237,3 +261,100 @@ test 'FrameAreas split debug splits frame area words into pieces and watches joi
 	expectPieceValues(f, name: "tup", off0: 0, off1: 8, r0: c0, r1: c1, rMut: c2, rJoin: expectSoleJoinParam(f, block: 2), p0: t0, p1: t8)
 	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: 0, reg: ir.noReg, block: 0, label: "whole tuple end")
 end 'FrameAreas split debug splits frame area words into pieces and watches joins'
+
+function blockLen(f ir.IrFunction, blk Count) returns Count
+	return try f.blockAt(blk).endAt - f.blockAt(blk).first otherwise panic("block ends before start")
+end 'blockLen'
+
+function startFourBlockPair(mutates p ast.Project, ty ast.TypeID, sets cond ir.Reg, sets box ir.Reg, sets b1 ir.BlockID, sets b2 ir.BlockID, sets b3 ir.BlockID) returns ir.BpFn
+	var b = keptBp(p)
+	let tyIdx = ir.indexOf(b.b.f.types.count())
+	b.b.f.types.push(ty)
+	let entry = b.block()
+	b1 = b.block()
+	b2 = b.block()
+	b3 = b.block()
+	cond = b.loadedParam(entry, param: 0)
+	box = allocInitPairBox(b, blk: entry, tyIdx: tyIdx, first: 10, second: 20)
+	return b
+end 'startFourBlockPair'
+
+function expectJoinWatchAndStore(f ir.IrFunction, block Count, storeReg ir.Reg, agreed bool, label String)
+	let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "{label}+8")
+	if agreed 'agree'
+		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: expectSoleJoinParam(f, block: block), block: block, label: "{label}: join watches phi")
+		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: storeReg, block: block, label: "{label}: join emits store")
+	end 'agree' else 'partial'
+		expectNoDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, block: block, label: "{label}: partial merge must not emit")
+	end 'partial'
+end 'expectJoinWatchAndStore'
+
+function verifyLoopHeaderCase(mutates p ast.Project, ty ast.TypeID, defInPreheader bool, label String)
+	var cond as ir.Reg
+	var box as ir.Reg
+	var header as ir.BlockID
+	var latch as ir.BlockID
+	var exit as ir.BlockID
+	var b = startFourBlockPair(p, ty: ty, cond: cond, box: box, b1: header, b2: latch, b3: exit)
+	b.b.terminate(ir.blockOf(0), t: ir.newJump(header))
+	let cur = emitLoadField(b, blk: header, obj: box, offset: 8)
+	let one = b.konst(header, value: 1)
+	let nextReg = b.bin(header, op: ir.BinOp.binAdd, left: cur, right: one, fail: ir.noBlock)
+	b.b.emit(header, i: ir.newStoreField(box, offset: 8, src: nextReg, borrow: false))
+	let exitVal = emitLoadField(b, blk: exit, obj: box, offset: 8)
+	b.b.terminate(exit, t: ir.newRet(exitVal))
+	b.b.terminate(header, t: ir.newBranch(cond, ifTrue: latch, ifFalse: exit))
+	b.b.terminate(latch, t: ir.newJump(header))
+	var f = finishKept(b)
+	let defBlk = 0 as Count if defInPreheader else 2 as Count
+	_ = addLocal(f, name: "pt", ty: ty, body: ir.ownBody, reg: box, block: defBlk, offset: blockLen(f, blk: defBlk))
+	runSplitAndVerify(f, p: p, isBox: true, label: label)
+	expectJoinWatchAndStore(f, block: 1, storeReg: nextReg, agreed: defInPreheader, label: label)
+	if not defInPreheader 'latch'
+		let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "latch+8")
+		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: nextReg, block: 2, label: "latch defines pt+8")
+	end 'latch'
+end 'verifyLoopHeaderCase'
+
+test 'SplitDebug loop header requires preheader and backedge agreement'
+	var p = ir.irProject()
+	let ty = splitRecordType(p, name: "LoopPair", hasString: false)
+	verifyLoopHeaderCase(p, ty: ty, defInPreheader: false, label: "loop backedge only")
+	verifyLoopHeaderCase(p, ty: ty, defInPreheader: true, label: "loop preheader and backedge")
+end 'SplitDebug loop header requires preheader and backedge agreement'
+
+function verifyMergeSplit(mutates p ast.Project, ty ast.TypeID, useFailEdge bool, defInRight bool, label String)
+	var cond as ir.Reg
+	var box as ir.Reg
+	var left as ir.BlockID
+	var right as ir.BlockID
+	var join as ir.BlockID
+	var b = startFourBlockPair(p, ty: ty, cond: cond, box: box, b1: left, b2: right, b3: join)
+	b.b.terminate(ir.blockOf(0), t: ir.newBranch(cond, ifTrue: left, ifFalse: right))
+	_ = storeFieldWord(b, blk: left, obj: box, offset: 8, value: 30)
+	if useFailEdge 'fail'
+		let sum = b.bin(left, op: ir.BinOp.binAdd, left: cond, right: cond, fail: join)
+		b.b.terminate(left, t: ir.newRet(sum))
+	end 'fail' else 'jump'
+		b.b.terminate(left, t: ir.newJump(join))
+	end 'jump'
+	_ = storeFieldWord(b, blk: right, obj: box, offset: 8, value: 40)
+	b.b.terminate(right, t: ir.newJump(join))
+	let before = emitLoadField(b, blk: join, obj: box, offset: 8)
+	var storeReg as ir.Reg
+	var f = finishAfterFieldStore(b, join: join, obj: box, offset: 8, value: 50, left: before, stored: storeReg)
+	let leftDefOff = table.predecessor(blockLen(f, blk: 1)) if useFailEdge else blockLen(f, blk: 1)
+	let loc = addLocal(f, name: "pt", ty: ty, body: ir.ownBody, reg: box, block: 1, offset: leftDefOff)
+	if defInRight then f.debug.push(ir.DebugEntry.value(loc, reg: box, block: 2, offset: blockLen(f, blk: 2)))
+	runSplitAndVerify(f, p: p, isBox: true, label: label)
+	expectJoinWatchAndStore(f, block: 3, storeReg: storeReg, agreed: defInRight, label: label)
+end 'verifyMergeSplit'
+
+test 'SplitDebug diamond and failTarget merges require all incoming edges to agree'
+	var p = ir.irProject()
+	let ty = splitRecordType(p, name: "MergePair", hasString: false)
+	verifyMergeSplit(p, ty: ty, useFailEdge: false, defInRight: false, label: "diamond one arm")
+	verifyMergeSplit(p, ty: ty, useFailEdge: false, defInRight: true, label: "diamond both arms")
+	verifyMergeSplit(p, ty: ty, useFailEdge: true, defInRight: false, label: "failTarget partial catch")
+	verifyMergeSplit(p, ty: ty, useFailEdge: true, defInRight: true, label: "failTarget agreed catch")
+end 'SplitDebug diamond and failTarget merges require all incoming edges to agree'
