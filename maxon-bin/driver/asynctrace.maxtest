@@ -54,14 +54,35 @@ end 'TracedGreen'
 
 typealias TracedGreens = Array with TracedGreen
 
-// TraceOrder follows each green thread of a trace through Go's states and gathers the names of the events seen.
+// TracedProc is a processor of a trace, by the id its lines give: whether a thread holds it (ProcStart to ProcStop), and the green thread
+// whose start on it is the last thing the trace says of it, none once the processor stops or that run ends.
+type TracedProc
+	var id as String
+	var started as bool
+	var green as Option with String
+
+	static function make(consumes id String, started bool, consumes green Option with String) returns TracedProc
+		return TracedProc{id: id, started: started, green: green}
+	end 'make'
+end 'TracedProc'
+
+typealias TracedProcs = Array with TracedProc
+
+// offProcessor are the events whose line names a processor that the green thread does not run on: its maker's or its readier's, and
+// none's of one that lost its processor in a blocking call.
+let offProcessor = ["GoCreate", "GoUnblock", "GoSysBlock"]
+
+// TraceOrder follows each green thread of a trace through Go's states and gathers the names of the events seen. It follows each
+// processor too: it starts and stops in turn, a green thread's events come only while it is started, and a run that started on it ends
+// by its own green thread's event or the processor's stop before another starts.
 type TraceOrder
 	var greens as TracedGreens
+	var procs as TracedProcs
 	var seen as ast.StringList
 	var ended as Count
 
 	static function make() returns TraceOrder
-		return TraceOrder{greens: TracedGreens.create(0), seen: ast.StringList.create(0), ended: 0}
+		return TraceOrder{greens: TracedGreens.create(0), procs: TracedProcs.create(0), seen: ast.StringList.create(0), ended: 0}
 	end 'make'
 
 	// step takes the line `<event> g=<id> p=<id>`, or a processor's `<event> p=<id>`, of the sink named sink.
@@ -69,9 +90,16 @@ type TraceOrder
 		let fields = line.split(" ")
 		let name = (try fields.get(0) otherwise panic("async trace: {sink}: a split gives no piece")).clone()
 		if not seen.contains(name) then seen.push(name.clone())
-		if fields.count() == 2 and fields.get(1).startsWith(traceProcPrefix) then return
+		if fields.count() == 2 and fields.get(1).startsWith(traceProcPrefix) 'processor'
+			self.stepProc(line, proc: fields.get(1), name: name, sink: sink)
+			return
+		end 'processor'
 		if fields.count() != 3 or not fields.get(2).startsWith(traceProcPrefix) then panic("async trace: {sink}: the line {line} is no event's")
 		let id = (try fields.get(1).cutPrefix(traceGreenPrefix) otherwise panic("async trace: {sink}: the line {line} names no green thread")).clone()
+		if not offProcessor.contains(name) 'onProcessor'
+			self.checkRuns(line, proc: fields.get(2), name: name, green: id, sink: sink)
+			self.holds(fields.get(2), started: true, green: Option.some(id.clone()) if name == "GoStart" else Option.none)
+		end 'onProcessor'
 		for i in 0 upto greens.count() 'known'
 			if greens.get(i).id == id 'found'
 				let next = match consumes nextState(greens.get(i).state, name: name) 'next'
@@ -86,6 +114,46 @@ type TraceOrder
 		if name != "GoCreate" then panic("async trace: {sink}: {line} names a green thread before its GoCreate")
 		greens.push(TracedGreen.make(id, state: TracedState.runnable))
 	end 'step'
+
+	// stepProc takes a processor's start or stop, which come in turn.
+	function stepProc(mutates self, line String, proc String, name String, sink String)
+		let starts = name == "ProcStart"
+		if not starts and name != "ProcStop" then panic("async trace: {sink}: the line {line} is no processor's event")
+		if self.isStarted(proc) == starts then panic("async trace: {sink}: {line} is of a processor that the trace has {"started" if starts else "stopped"} already")
+		self.holds(proc, started: starts, green: Option.none)
+	end 'stepProc'
+
+	// checkRuns holds the line of an event of a green thread to its processor: started, and with no other green thread's run on it, nor for
+	// a start one of its own.
+	function checkRuns(line String, proc String, name String, green String, sink String)
+		if not self.isStarted(proc) then panic("async trace: {sink}: {line} is of a processor that the trace has stopped")
+		for held in procs 'known'
+			if held.id != proc then continue 'known'
+			let own = match held.green 'last'
+				some(last) gives last == green and name != "GoStart"
+				none gives true
+			end 'last'
+			if not own then panic("async trace: {sink}: {line} is of a processor that the trace last gave to a green thread that has not left it")
+		end 'known'
+	end 'checkRuns'
+
+	// isStarted is whether the trace last started the processor: one it has not named is stopped.
+	function isStarted(proc String) returns bool
+		for known in procs 'known'
+			if known.id == proc then return known.started
+		end 'known'
+		return false
+	end 'isStarted'
+
+	// holds takes what a processor runs from now: the green thread that starts on it, or none.
+	function holds(mutates self, proc String, started bool, consumes green Option with String)
+		for i in 0 upto procs.count() 'known'
+			if procs.get(i).id != proc then continue 'known'
+			procs.set(i, value: TracedProc.make(proc.clone(), started: started, green: green))
+			return
+		end 'known'
+		procs.push(TracedProc.make(proc.clone(), started: started, green: green))
+	end 'holds'
 end 'TraceOrder'
 
 // checkTraceOrder holds the lines of a trace to Go's order of each green thread's events and to the events every run writes,
@@ -174,6 +242,30 @@ test 'an --async-trace build writes its green threads events in Go order on stde
 	table.assertEqStr(monitored.joined(separator: "\n"), expected: written.joined(separator: "\n"), label: "the events of the ring against those of standard error")
 end 'an --async-trace build writes its green threads events in Go order on stderr, and monitor --filter=sched reads the same'
 
+// takenBackSource is a test of the runtime for one processor. The monitor is stopped at each step that it could spoil: it takes the
+// scheduler's lock in every round before it looks at a processor while a green thread is held, so main takes that lock and goes on once
+// the monitor sleeps on it. First a call that keeps its processor leaves main's run in the log one segment. Then main's blocking call loses
+// the processor to another green thread, and main's end takes it back from that one's own call. The log is turned on just before that end,
+// as a start on another processor would, so that the other's run has no segment, and main's must have one.
+let takenBackSource = "let readyOffset = 0 as Count\n\nlet goOffset = 8 as Count\n\nlet inCallOffset = 16 as Count\n\nlet letOutOffset = 24 as Count\n\nlet wordsBytes = 32 as Count\n\nlet lookMicros = 50 as Count\n\nlet room = 64 * runSegmentBytes\n\nfunction main() returns ExitCode\n\tlet scheduler = schedulerOfThread()\n\ttestHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)\n\tlet held = greenSpawn(__Raw.codeAddress(\"heldGreen\"))\n\thold(scheduler, g: held, word: greenHeld)\n\tgreenReady(held)\n\tgreenYield()\n\tif __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) != held then panic(\"the held green thread is not listed\")\n\tlet segments = alloc(room)\n\trunLogStart()\n\tmonitorStopped(scheduler)\n\tenterBlocking()\n\texitBlocking()\n\tunlock(scheduler, offset: schedLockOffset)\n\trunLogStop()\n\tif runLogDrainInto(segments, room: room) != runSegmentBytes then panic(\"a call that kept its processor did not leave its run whole\")\n\tlet words = alloc(wordsBytes)\n\tfor at in [readyOffset, goOffset, inCallOffset, letOutOffset] 'words'\n\t\t__Raw.storeWord(words, offset: at, value: unset)\n\tend 'words'\n\tlet other = greenSpawn(__Raw.codeAddress(\"otherCall\"))\n\tgreenSetArgument(other, index: 0, value: words)\n\tgreenReady(other)\n\tenterBlocking()\n\tawaitTold(words, offset: readyOffset)\n\tmonitorStopped(scheduler)\n\tlet retakes = __Raw.loadAcquire(scheduler, offset: schedRetakesOffset)\n\ttell(words, offset: goOffset)\n\tawaitTold(words, offset: inCallOffset)\n\t__Raw.storeRelease(scheduler, offset: schedRunLogOnOffset, value: set)\n\texitBlocking()\n\tlet taken = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedRetakesOffset), right: retakes)\n\tunlock(scheduler, offset: schedLockOffset)\n\trunLogStop()\n\ttell(words, offset: letOutOffset)\n\t_ = greenAwait(other)\n\thold(scheduler, g: held, word: greenNotHeld)\n\t_ = greenAwait(held)\n\tif taken != 0 then panic(\"the monitor took a processor while it was stopped\")\n\tlet logged = runLogDrainInto(segments, room: room)\n\tif logged != runSegmentBytes or __Raw.loadWord(segments, offset: runSegmentGreenOffset) != runLogGreenId() then panic(\"the green thread that took its processor back has not the one run in the log\")\n\tfree(words)\n\tfree(segments)\n\treturn 0\nend 'main'\n\nfunction monitorStopped(scheduler Count)\n\tlet context = __Raw.threadContext()\n\tlock(scheduler, offset: schedLockOffset)\n\twhile mutexWaitListHead(scheduler, v: __Raw.loadAcquire(scheduler, offset: schedLockOffset)) == noThread 'look'\n\t\tsleepMicros(context, micros: lookMicros)\n\tend 'look'\nend 'monitorStopped'\n\nfunction hold(scheduler Count, g Count, word Count)\n\t__Raw.storeWord(g, offset: greenHoldOffset, value: word)\n\t_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: set if word == greenHeld else unset)\nend 'hold'\n\nfunction tell(words Count, offset Count)\n\t__Raw.storeRelease(words, offset: offset, value: set)\n\ttestStateChanged(schedulerOfThread())\nend 'tell'\n\nfunction awaitTold(words Count, offset Count)\n\twatchOnThread(__Raw.codeAddress(\"isTold\"), argument: __Raw.wrappingAdd(words, right: offset))\nend 'awaitTold'\n\nfunction isTold(word Count) returns Count\n\treturn __Raw.loadAcquire(word, offset: 0)\nend 'isTold'\n\nfunction heldGreen(g Count) returns Count\n\treturn 0\nend 'heldGreen'\n\nfunction otherCall(g Count) returns Count\n\tlet words = greenArgument(g, index: 0)\n\ttell(words, offset: readyOffset)\n\tawaitTold(words, offset: goOffset)\n\tenterBlocking()\n\ttell(words, offset: inCallOffset)\n\tawaitTold(words, offset: letOutOffset)\n\texitBlocking()\n\treturn 0\nend 'otherCall'\n"
+
+let takenBackName = "taken-back"
+
+test 'a blocking call that takes its processor back from the call of another green thread stops and starts it in the trace, and its run is logged'
+	var made = TestDirectory.make("async-trace", of: takenBackName)
+	var switches = ast.RuntimeSwitches.none()
+	switches.tracesAsync = true
+	_ = switchedProbe(made, name: takenBackName, source: takenBackSource, switches: switches, what: "async trace")
+	let exe = stagedExecutable(made.path, name: takenBackName, target: hostTarget())
+	let out = ranProgram(exe, environment: ["{ir.maxProcsVariable}=1"], arguments: StringArray.create(0), what: "async trace: the program")
+	made.ended()
+	if target.exitCodeOf(out.status) != 0 then panic("async trace: the program ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	var order = TraceOrder.make()
+	for line in out.stderr.lines() 'lines'
+		order.step(line, sink: "standard error")
+	end 'lines'
+end 'a blocking call that takes its processor back from the call of another green thread stops and starts it in the trace, and its run is logged'
+
 test 'a build without a runtime switch writes no trace and links none of the functions only a switch calls'
 	var plain = TestDirectory.make("async-trace", of: "plain")
 	let exe = tracedBuild(plain, traced: false)
@@ -192,7 +284,7 @@ end 'a build without a runtime switch writes no trace and links none of the func
 let traceSymbols = ["schedTrace", "schedTraceWrite", "schedTraceBlock", "schedTraceBlockWrite"]
 
 // tracedPoints are functions of the scheduler with a trace point of an event, each calling traceEventWrite when traced.
-let tracedPoints = ["execute", "markReady", "newGreen", "acquireProc", "releaseProc"]
+let tracedPoints = ["execute", "markReady", "newGreen", "acquireProc", "releaseProc", "retake", "procTakenBack"]
 
 // blockedPoints are functions of the runtime with a trace point of a block, each calling traceBlockWrite when traced, or
 // traceEventWrite where the inliner copied traceBlockWrite in.

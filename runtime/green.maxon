@@ -978,9 +978,8 @@ function enterBlocking()
 	let context = __Raw.threadContext()
 	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen then return
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
-	__Raw.storeWord(context, offset: contextSyscallOffset, value: set)
 	stepCount(proc, offset: procSyscallsOffset)
-	_ = addWord(proc, offset: procSyscallTickOffset, change: 1)
+	__Raw.storeWord(context, offset: contextSyscallOffset, value: addWord(proc, offset: procSyscallTickOffset, change: 1))
 	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
 	_ = __Raw.atomicExchange(proc, offset: procStatusOffset, value: procSyscall)
 end 'enterBlocking'
@@ -991,14 +990,15 @@ end 'enterBlocking'
 // in the call and stopped nothing (stopFinding), as Go's exitsyscall leaves gp.preempt set for the next prologue to take.
 function exitBlocking()
 	let context = __Raw.threadContext()
-	if __Raw.loadWord(context, offset: contextSyscallOffset) == unset then return
+	let entered = __Raw.loadWord(context, offset: contextSyscallOffset)
+	if entered == unset then return
 	// Go's exitsyscall leaves for its slow path at a freeze (freezetheworld's stopwait), which stops there.
 	if stopsAtFreeze(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) then freezeStop(context)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	if __Raw.compareExchange(proc, offset: procStatusOffset, expected: procSyscall, desired: procRunning) == procSyscall 'kept'
 		__Raw.storeRelease(proc, offset: procThreadOffset, value: context)
 		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
-		runLogTakenBack(__Raw.loadWord(context, offset: contextSchedulerOffset), proc: proc, g: __Raw.loadWord(context, offset: contextGreenOffset))
+		if __Raw.loadWord(proc, offset: procSyscallTickOffset) != entered then procTakenBack(context, proc: proc)
 		honourAsk(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
 		return
 	end 'kept'
@@ -1021,6 +1021,17 @@ function exitBlocking()
 	takeGreenClockBack(context)
 	switchToScheduler(context, intent: intentNoProc)
 end 'exitBlocking'
+
+// procTakenBack is Go's exitsyscallfast_reacquired where the processor's syscalltick has moved since the call began: the monitor took the
+// processor from the call and handed it to a green thread that then entered a call of its own, from which the end of the first call has
+// taken it. The processor stops for that green thread, whose run in the log ends, and starts for this one, whose run opens.
+function procTakenBack(context Count, proc Count)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	schedTrace(traceProcStop, subject: proc)
+	runLogClose(scheduler, proc: proc)
+	schedTrace(traceProcStart, subject: proc)
+	runLogOpen(scheduler, proc: proc, g: __Raw.loadWord(context, offset: contextGreenOffset))
+end 'procTakenBack'
 
 // asyncPreempted is the code rt.asyncPreempt calls (contextPreemptCodeOffset), on the stack of the green thread the
 // monitor stopped, once every register is saved: Go's asyncPreempt2 and gopreempt_m, the green thread goes to the global

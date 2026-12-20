@@ -6211,8 +6211,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   open segment then and puts its buffer on the scheduler's list (Go's traceAdvance(stopTrace)): it never waits for the
   scheduler to go quiet, so a green thread held in a blocking call does not hold it. `__Builtins.schedRunLogDrain` writes the
   records of the scheduler's list into a byte array and takes them out of the log, and `__Builtins.schedRunLogGreenId` is the
-  id of the running green thread that its records name. Off, each end of a switch, and the end of a blocking call that
-  kept its processor, reads one word of the scheduler's record.
+  id of the running green thread that its records name. Off, each end of a switch reads one word of the scheduler's record.
 - **The monitor** (Go's sysmon) is a thread of its own that holds no processor and allocates nothing. It wakes every 20 µs
   to 10 ms, the sleep short again only after it took a processor (Go's sysmon), and on Windows sleeps on a high-resolution
   waitable timer as Go's does, since `Sleep` counts in the system's 15.6 ms ticks. On Windows its thread runs at

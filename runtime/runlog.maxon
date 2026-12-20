@@ -95,7 +95,8 @@ end 'runLogTask'
 // runLogOpen opens the segment of g's run on the processor from now, Go's traceGoStart.
 function runLogOpen(scheduler Count, proc Count, g Count)
 	if not runLogOn(scheduler) or not runWriteTake(scheduler, proc: proc) then return
-	runOpen(scheduler, proc: proc, g: g)
+	let segment = runRecordNew(scheduler, proc: proc, g: g, kind: runKindRun, start: monotonicNanos())
+	__Raw.storeWord(proc, offset: procRunOpenOffset, value: segment)
 	runWriteGive(proc)
 end 'runLogOpen'
 
@@ -106,21 +107,6 @@ function runLogClose(scheduler Count, proc Count)
 	runClose(proc)
 	runWriteGive(proc)
 end 'runLogClose'
-
-// runLogTakenBack is the run log's part of a blocking call that ends on the processor it began on. The monitor may have taken the
-// processor meanwhile and handed it to a green thread that then entered a blocking call of its own, from which this end takes it: that
-// green thread's run ends here and g's opens, Go's exitsyscallfast_reacquired, which traces the steal where the processor's syscalltick
-// has moved. Here the open segment says whose the processor was, read under the write flag: a stop flushes the segment's buffer, which a
-// drain then frees.
-function runLogTakenBack(scheduler Count, proc Count, g Count)
-	if not runLogOn(scheduler) or not runWriteTake(scheduler, proc: proc) then return
-	let open = __Raw.loadWord(proc, offset: procRunOpenOffset)
-	if open != noRunSegment and __Raw.loadWord(open, offset: runSegmentGreenOffset) != __Raw.loadWord(g, offset: greenIdOffset) 'another'
-		runClose(proc)
-		runOpen(scheduler, proc: proc, g: g)
-	end 'another'
-	runWriteGive(proc)
-end 'runLogTakenBack'
 
 // runWriteTake takes the processor's write flag (Go's m.trace.writing) by a full barrier, then says whether the log is on; off,
 // it gives the flag back. Only what holds the processor writes, so no other writer holds the flag.
@@ -149,12 +135,6 @@ function runRecordNew(scheduler Count, proc Count, g Count, kind Count, start Co
 	__Raw.storeWord(buffer, offset: runBufferCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 	return record
 end 'runRecordNew'
-
-// runOpen opens the segment of g's run on a processor whose write flag the caller holds.
-function runOpen(scheduler Count, proc Count, g Count)
-	let segment = runRecordNew(scheduler, proc: proc, g: g, kind: runKindRun, start: monotonicNanos())
-	__Raw.storeWord(proc, offset: procRunOpenOffset, value: segment)
-end 'runOpen'
 
 // runClose ends the processor's open segment now, where it has one.
 function runClose(proc Count)

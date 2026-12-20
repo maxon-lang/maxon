@@ -263,7 +263,9 @@
   gives back: `GoCreate`, `GoStart`, `GoSched`, `GoPreempt`, `GoSleep`, `GoBlock`, `GoBlockSend`, `GoBlockRecv`,
   `GoBlockSelect`, `GoBlockSync`, `GoBlockNet`, `GoSysBlock`, `GoUnblock`, `GoEnd`, `ProcStart` and `ProcStop`, each a line
   `<event> g=<id> p=<id>` (`<event> p=<id>` for a processor's) on standard error and, under `maxon monitor --filter=sched`, an
-  entry of the scheduler's family (`runtime/schedtrace.maxon`). The spec tests marked `AsyncTrace` pin those lines, run natively.
+  entry of the scheduler's family (`runtime/schedtrace.maxon`). A green thread whose blocking call ends while the processor that the
+  monitor took from it is in another's call takes it back, and the processor's `ProcStop` and `ProcStart` say so, where Go traces a
+  `ProcSteal` and a `ProcStart`. The spec tests marked `AsyncTrace` pin those lines, run natively.
 - **A message kind may name an overload policy**, `@policy T` on the line above its `export function` or `public function`, which maxon has no form
   for: what becomes of its work while the service is behind (see "Overload policies" in SUBSET.md). A send of a kind with a reply and
   a policy other than `Keep` fails with `SendBusyError` (`serviceStopped`, `busy`), where maxon's send of any kind fails
